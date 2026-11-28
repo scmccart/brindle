@@ -33,7 +33,8 @@ Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target
 
 ## 4. brindle-ui (decision 6)
 
-- [ ] 4.1 Add `FooterNote { label, tone }`, `FooterTone::{Muted, Warning}` and `PromptInput::set_footer_note` in `ui/src/components/prompt_input.rs`, drawn at the footer row's end and neither pressable nor a stop; unit tests for a note beside items, a note alone, a press asking nothing, and no new stops; show both in `ui/examples/gallery.rs`; verify with `cargo test -p brindle-ui prompt_input`.
+- [x] 4.1 Add `FooterNote { label, tone }`, `FooterTone::{Muted, Warning}` and `PromptInput::set_footer_note` in `ui/src/components/prompt_input.rs`, drawn at the footer row's end and neither pressable nor a stop; unit tests for a note beside items, a note alone, a press asking nothing, and no new stops; show both in `ui/examples/gallery.rs`; verify with `cargo test -p brindle-ui prompt_input`.
+  Done: the warning tone takes the held label's colour (`set_held_color`; the tokens have no warning colour), listed in `ui/README.md`'s differences. The gallery's `--check` under `scripts/with-xvfb`: 67 ok, 53 skipped, 0 failed.
 
 ## 5. Brindle (decisions 5, 7, 8, 9)
 
