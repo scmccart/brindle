@@ -580,6 +580,11 @@ pub struct SpawnAgent {
     /// 14. The server clamps it to 3650.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments_keep_days: Option<u32>,
+    /// Whether the agent is offered ACP's terminal methods, so the server
+    /// runs commands for it on its host, as its user, with its environment
+    /// (OpenSpec change `agents-client-terminals`). Left out, it isn't.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminals: bool,
 }
 
 /// `SPAWN_AGENT`'s `start`.
@@ -663,6 +668,10 @@ pub struct AgentRestart {
     /// The agent's complete environment; the server adds nothing.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Whether the agent started again is offered the terminal methods,
+    /// as [`SpawnAgent::terminals`] says.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminals: bool,
 }
 
 /// `AGENT_LOGIN` (protocol 4): log the agent in with the login method whose
@@ -1487,6 +1496,7 @@ pub(crate) mod samples {
                 start: None,
                 attachments_dir: None,
                 attachments_keep_days: None,
+                terminals: false,
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -1503,6 +1513,7 @@ pub(crate) mod samples {
                 start: None,
                 attachments_dir: Some("~/brindle-attachments".into()),
                 attachments_keep_days: Some(0),
+                terminals: true,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentAttach(AgentAttach {
@@ -1556,6 +1567,7 @@ pub(crate) mod samples {
                 command: "npx".into(),
                 args: vec!["@agentclientprotocol/claude-agent-acp".into()],
                 env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                terminals: true,
             }),
             ToCore::AgentLogin(AgentLogin {
                 req: 17,
