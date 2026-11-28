@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::time::Instant;
 
+use brindle_remote_protocol::client::StartingOption;
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 use brindle_transcript::{
     Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
@@ -222,6 +223,12 @@ pub(super) fn write_state(
             }),
         )?;
     }
+    // The starting values not yet set (`agents-option-defaults` decision
+    // 13): small and bounded, so whole, and left out when empty, as they
+    // are from a conversation's first ready on.
+    if !session.starting.is_empty() {
+        state.value("starting", &json!(session.starting))?;
+    }
     match body {
         Body::Log(log) => serde_json::to_writer(state.key("log")?, &log),
         Body::Events(events) => serde_json::to_writer(state.key("events")?, events),
@@ -268,6 +275,18 @@ fn phase_value(phase: &Phase) -> Value {
             value
         }
         Phase::Ready { session } => json!({ "phase": "ready", "session": session }),
+        Phase::Applying {
+            session,
+            greeting,
+            option,
+            value,
+        } => {
+            let mut phase = greeting_value("applying", greeting);
+            phase["session"] = json!(session);
+            phase["option"] = json!(option);
+            phase["value"] = json!(value);
+            phase
+        }
         Phase::Choosing { greeting } => greeting_value("choosing", greeting),
         Phase::LoginRequired(login) => login_value("login_required", login),
         Phase::LoggingIn { login, method } => {
@@ -356,6 +375,9 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         Purpose::Resume => "resume",
         Purpose::Load => "load",
         Purpose::Authenticate => "authenticate",
+        // The applying phase waits on it (`agents-option-defaults`
+        // decision 13).
+        Purpose::Starting => "starting",
         Purpose::List { .. } | Purpose::SetOption { .. } => return None,
     })
 }
@@ -638,6 +660,18 @@ pub(super) fn restore(
     if named.into_iter().any(|id| id.0 == 0 || id.0 >= store.next) {
         return Err(Unreadable::Field { name: "store" });
     }
+    let starting: Vec<StartingOption> = match state.get("starting") {
+        None => Vec::new(),
+        Some(starting) => serde_json::from_value(starting.clone())
+            .map_err(|_| Unreadable::Field { name: "starting" })?,
+    };
+    // An applying phase awaits its set (`agents-option-defaults` decision
+    // 12), or it would never be ready.
+    if matches!(phase, Phase::Applying { .. })
+        && !rpc.outgoing().values().any(|purpose| *purpose == Purpose::Starting)
+    {
+        return Err(Unreadable::Field { name: "phase" });
+    }
     // Each key is a held option's.
     if keys.len() != transcript.options().len()
         || transcript
@@ -737,6 +771,7 @@ pub(super) fn restore(
         prompts,
         directories,
         texts: BTreeMap::new(),
+        starting,
     })
 }
 
@@ -861,6 +896,13 @@ fn restore_phase(phase: &Map<String, Value>) -> Result<Phase, Unreadable> {
         "ready" => Phase::Ready {
             session: text(phase, "session")?.to_owned(),
         },
+        "applying" => Phase::Applying {
+            session: text(phase, "session")?.to_owned(),
+            greeting: restore_greeting(phase)?,
+            option: text(phase, "option")?.to_owned(),
+            value: serde_json::from_value(field(phase, "value")?.clone())
+                .map_err(|_| Unreadable::Field { name: "value" })?,
+        },
         "choosing" => Phase::Choosing {
             greeting: restore_greeting(phase)?,
         },
@@ -977,6 +1019,7 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
             Some("resume") => Purpose::Resume,
             Some("load") => Purpose::Load,
             Some("authenticate") => Purpose::Authenticate,
+            Some("starting") => Purpose::Starting,
             Some(_) | None => return Err(Unreadable::Field { name }),
         };
         outgoing.insert(id, purpose);

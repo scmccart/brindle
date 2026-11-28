@@ -253,7 +253,9 @@ impl Step<'_> {
     /// is ready, never before (a load's replay, a start not yet answered).
     pub(super) fn comparing(&self) -> Compare {
         match self.s.phase {
-            Phase::Ready { .. } => Compare::Held,
+            // A starting mode is a change on the record (`agents-option-defaults`
+            // decision 4).
+            Phase::Ready { .. } | Phase::Applying { .. } => Compare::Held,
             Phase::Spawning { .. }
             | Phase::Initializing { .. }
             | Phase::Creating { .. }
@@ -441,6 +443,12 @@ impl Step<'_> {
             },
             Err(error) => clean(&error.message),
         };
+        self.not_changed(id, value, &why);
+    }
+
+    /// The notice for a set of option `id` to `value` that didn't take,
+    /// because of `why`.
+    pub(super) fn not_changed(&mut self, id: &str, value: &OptionValue, why: &str) {
         let (name, shown) = match self.s.transcript.options().iter().find(|option| option.id == id) {
             Some(option) => (option.name.clone(), shown_value(option, value)),
             None => (id.to_owned(), value_text(value).to_owned()),
