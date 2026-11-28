@@ -72,6 +72,7 @@ pub enum Icon {
     Wrench,
     CircleAlert,
     LoaderCircle,
+    Image,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -370,9 +371,17 @@ const LOADER_CIRCLE: &[Stroke] = &[Stroke::Polyline(&[
     p(12.565, 3.017),
     p(14.781, 3.44),
 ])];
+// lucide `image`: rect width=18 height=18 x=3 y=3 rx=2 ry=2, circle cx=9
+// cy=9 r=2, m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21 (the arc through its
+// top, (16.5, 11.328))
+const IMAGE: &[Stroke] = &[
+    rect(3., 3., 18., 18., 2.),
+    Stroke::Circle { center: p(9., 9.), radius: 2. / GRID },
+    Stroke::Polyline(&[p(21., 15.), p(17.914, 11.914), p(16.5, 11.328), p(15.086, 11.914), p(6., 21.)]),
+];
 
 impl Icon {
-    pub const ALL: [Icon; 29] = [
+    pub const ALL: [Icon; 30] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -402,6 +411,7 @@ impl Icon {
         Icon::Wrench,
         Icon::CircleAlert,
         Icon::LoaderCircle,
+        Icon::Image,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -435,6 +445,7 @@ impl Icon {
             Icon::Wrench => WRENCH,
             Icon::CircleAlert => CIRCLE_ALERT,
             Icon::LoaderCircle => LOADER_CIRCLE,
+            Icon::Image => IMAGE,
         }
     }
 

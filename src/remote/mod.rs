@@ -79,18 +79,29 @@ impl AgentLink {
         self.0.prompt_with(text, attachments)
     }
 
-    /// Keeps `text`, named `name`, for the next prompt (`AGENT_ATTACH`, OpenSpec
-    /// change `agents-prompt-context`), as [`AgentLink::prompt`]: the request's
-    /// id is its upload number, which that prompt names.
-    pub fn attach(&self, name: &str, text: &str) -> Result<protocol::RequestId, NotSent> {
-        self.0.attach_text(name, text)
+    /// Uploads an attachment for the next prompt in pieces (OpenSpec change
+    /// `agents-prompt-images`), as [`AgentLink::prompt`]: the request's id
+    /// is its upload number, which that prompt names; its progress comes
+    /// as `AgentEvent::UploadProgress`.
+    pub fn upload(
+        &self,
+        kind: protocol::client::UploadKind,
+        name: &str,
+        bytes: std::sync::Arc<[u8]>,
+    ) -> Result<protocol::RequestId, NotSent> {
+        self.0.upload(kind, name, bytes)
     }
 
-    /// Reads the kept text `id` (`AGENT_READ_ATTACHMENT`), as
-    /// [`AgentLink::prompt`]: the text comes as `AgentEvent::Attachment` in
-    /// place of a reply.
-    pub fn read_attachment(&self, id: u64) -> Result<protocol::RequestId, NotSent> {
-        self.0.read_attachment(id)
+    /// Stops upload `req`, keeping nothing of it on the server.
+    pub fn stop_upload(&self, req: protocol::RequestId) -> Result<(), NotSent> {
+        self.0.stop_upload(req)
+    }
+
+    /// Reads a piece of the kept attachment `id` from `offset`
+    /// (`AGENT_READ_ATTACHMENT`), as [`AgentLink::prompt`]: it comes as
+    /// `AgentEvent::Attachment` in place of a reply.
+    pub fn read_attachment(&self, id: u64, offset: u64) -> Result<protocol::RequestId, NotSent> {
+        self.0.read_attachment(id, offset)
     }
 
     /// Sends the held prompt again, as [`AgentLink::prompt`].
@@ -189,11 +200,20 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn attach(&self, _name: &str, _text: &str) -> Result<protocol::RequestId, NotSent> {
+    pub fn upload(
+        &self,
+        _kind: protocol::client::UploadKind,
+        _name: &str,
+        _bytes: std::sync::Arc<[u8]>,
+    ) -> Result<protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn read_attachment(&self, _id: u64) -> Result<protocol::RequestId, NotSent> {
+    pub fn stop_upload(&self, _req: protocol::RequestId) -> Result<(), NotSent> {
+        match *self {}
+    }
+
+    pub fn read_attachment(&self, _id: u64, _offset: u64) -> Result<protocol::RequestId, NotSent> {
         match *self {}
     }
 

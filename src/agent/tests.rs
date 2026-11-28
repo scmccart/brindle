@@ -719,45 +719,76 @@ fn a_growing_message_is_drawn_once_per_frame() {
     });
 }
 
-/// `agents-prompt-context` 6.1: a prompt with a draft sends an attach per
-/// text, in order, then the prompt naming them by their requests' ids; an
-/// attach that can't go stops the rest with the draft kept; a refusal
-/// shown on the notice line leaves the draft unchanged.
+/// `agents-prompt-images` 4.3 and 6.3: a prompt with a draft uploads each
+/// kept attachment in turn, the next once the last is kept, its progress
+/// shown as the connection takes its pieces, then sends the prompt naming
+/// them by their numbers; escape stops a send with the draft kept and the
+/// upload stopped; an upload that can't go ends it with the draft kept; a
+/// refusal shown on the notice line leaves the draft unchanged.
 #[test]
-fn a_prompt_sends_its_attachments_first_and_names_them() {
-    use crate::agent::model::Draft;
-    use crate::remote::protocol::client::PromptAttachment;
+fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
+    use crate::agent::model::{Draft, PromptStatus, ReplyError};
+    use crate::remote::protocol::client::{PromptAttachment, UploadKind};
+    use gpui::TestAppContext;
     let mut cx = app();
     let mut zone = Zone::new(None, &mut cx);
     let mut refused = cx.events::<AttachRefused, _>(&zone.agent);
     zone.feed(&[ready()]);
     settle(&cx);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend_from_slice(b"pixels");
+    let shot = Draft::image("shot.png", png.clone()).expect("a PNG");
     zone.agent.update(&mut cx, |agent, cx| {
         assert!(agent.attach_draft(Draft::text("cargo test", "ok\n"), "the output", cx));
         assert!(agent.attach_draft(Draft::link("src/a.rs"), "a.rs", cx));
-        assert!(agent.attach_draft(Draft::text("notes", "n\n"), "notes", cx));
+        assert!(agent.attach_draft(shot, "shot.png", cx));
     });
     zone.agent.update(&mut cx, |agent, cx| agent.prompt("why?", false, cx));
-    let link = PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-    assert_eq!(
-        zone.take_calls(),
-        [
-            Call::Attach("cargo test".into(), "ok\n".into()),
-            Call::Attach("notes".into(), "n\n".into()),
-            Call::PromptWith("why?".into(), vec![PromptAttachment::Text { upload: 1 }, link, PromptAttachment::Text { upload: 2 }]),
-        ]
-    );
+    assert_eq!(zone.take_calls(), [Call::Upload(UploadKind::Text, "cargo test".into(), b"ok\n".to_vec())]);
+    let status = |zone: &Zone, cx: &TestAppContext| zone.agent.read_with(cx, |agent, _| agent.model().prompt_status());
+    assert_eq!(status(&zone, &cx), PromptStatus::Sending { sent: 0, total: 3 + 14 });
+    zone.sink.upload_progress(1, 3);
+    settle(&cx);
+    assert_eq!(status(&zone, &cx), PromptStatus::Sending { sent: 3, total: 17 });
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("again?", false, cx));
+    assert_eq!(zone.take_calls(), [], "no second send while one goes");
     zone.sink.reply(1, Ok(()));
+    settle(&cx);
+    assert_eq!(zone.take_calls(), [Call::Upload(UploadKind::Png, "shot.png".into(), png)]);
+    zone.sink.upload_progress(2, 6);
+    settle(&cx);
+    assert_eq!(status(&zone, &cx), PromptStatus::Sending { sent: 9, total: 17 }, "counted on from the first");
     zone.sink.reply(2, Ok(()));
+    settle(&cx);
+    let link = PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
+    let parts = vec![PromptAttachment::Upload { upload: 1 }, link, PromptAttachment::Upload { upload: 2 }];
+    assert_eq!(zone.take_calls(), [Call::PromptWith("why?".into(), parts)]);
+    assert_eq!(status(&zone, &cx), PromptStatus::Submitted);
     zone.sink.reply(3, Ok(()));
     settle(&cx);
     zone.agent.read_with(&cx, |agent, _| assert!(agent.model().attachments().is_empty(), "taken, the draft clears"));
 
+    // Escape mid-send: the upload stops, the draft stays, nothing more
+    // goes, and its late answer changes nothing.
     zone.agent.update(&mut cx, |agent, cx| agent.attach_draft(Draft::text("out", "x\n"), "the output", cx));
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("stop me", false, cx));
+    assert_eq!(zone.take_calls(), [Call::Upload(UploadKind::Text, "out".into(), b"x\n".to_vec())]);
+    zone.agent.update(&mut cx, |agent, cx| agent.cancel(cx));
+    assert_eq!(zone.take_calls(), [Call::StopUpload(4)], "the send stops, not the agent");
+    assert_eq!(status(&zone, &cx), PromptStatus::Ready);
+    zone.sink.reply(4, Err(ReplyError::Failed("upload 4 is incomplete".into())));
+    settle(&cx);
+    assert_eq!(zone.take_calls(), []);
+    zone.agent.read_with(&cx, |agent, _| {
+        assert_eq!(agent.model().attachments().len(), 1, "the draft is kept");
+        assert_eq!(agent.model().refusal(), None, "a stop isn't a refusal");
+    });
+
     zone.refuse.set(Some(NotSent::Gone));
     zone.agent.update(&mut cx, |agent, cx| agent.prompt("again", false, cx));
-    assert_eq!(zone.take_calls(), [Call::Attach("out".into(), "x\n".into())], "the prompt doesn't go");
+    assert_eq!(zone.take_calls(), [Call::Upload(UploadKind::Text, "out".into(), b"x\n".to_vec())], "the prompt doesn't go");
     zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().attachments().len(), 1, "the draft is kept"));
+    assert_eq!(status(&zone, &cx), PromptStatus::Ready);
     zone.refuse.set(None);
 
     zone.agent.update(&mut cx, |agent, cx| {

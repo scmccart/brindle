@@ -31,27 +31,27 @@ use brindle_ui::{
     PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued, Reasoning,
     Resend as UiResend, Response, RichBlock, Shimmer, TextAreaEvent, Tool, ToolStatus as UiToolStatus, TooltipFor as _,
 };
-use brindle_ui::{AttachmentItem, FooterItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace};
+use brindle_ui::{AttachmentItem, FooterItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace, TextInputPaste};
 
 use crate::agent::commands::{Completion, CompletionKey, OptionItem};
 use brindle_ui::{Code, CodeBlock, Diff, IconElement};
 
 use crate::actions::{
-    AgentAttachFile, AgentCancel, AgentClearAttachments, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
+    AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleAgentToolDetails,
 };
 use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
 use crate::agent::model::{
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PromptStatus,
-    QueueRow, Resend, ShownPart, TextState, WorkingRow, ZoneChoice,
+    QueueRow, Resend, ShownPart, AttachedState, WorkingRow, ZoneChoice,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
 use crate::agent::transcript::{
     Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome, ToolKind, ToolStatus,
 };
-use crate::agent::{Agent, AgentUpdate};
+use crate::agent::{Agent, AgentUpdate, AttachRefused};
 use crate::settings::Settings;
 use crate::terminal::links::{self, OpenError, Plan};
 use crate::terminal_view::LinkFailed;
@@ -191,6 +191,9 @@ pub fn prompt_state(model: &ChatModel, offer: &Offer) -> PromptState {
         PromptStatus::Ready => (UiStatus::Ready, None),
         PromptStatus::Submitted => (UiStatus::Submitted, None),
         PromptStatus::Streaming => (UiStatus::Streaming, None),
+        // The stop square stops the send (`agents-prompt-images`, flag
+        // 16); the reason line says how far it got.
+        PromptStatus::Sending { sent, total } => (UiStatus::Streaming, Some(SharedString::from(model::sending_text(sent, total)))),
         PromptStatus::Disabled(why) => (UiStatus::Disabled, Some(SharedString::from(why.text()))),
     };
     let refusal = model.refusal().map(|refusal| SharedString::from(refusal.to_string()));
@@ -227,23 +230,92 @@ pub fn suggestions_of(completion: &Completion) -> Suggestions {
 
 /// The prompt input's attachment items for the draft (OpenSpec change
 /// `agents-prompt-context`), each keyed by its [`DraftKey`]: a link by its
-/// name with its path as the detail, a text with its size.
-pub fn attachment_items(draft: &[Attached]) -> Vec<AttachmentItem> {
+/// name with its path as the detail, a text with its size, an image with
+/// its type and size and its picture once `picture` has built it.
+pub fn attachment_items(
+    draft: &[Attached],
+    picture: impl Fn(&model::Bytes) -> Option<Arc<gpui::Image>>,
+) -> Vec<AttachmentItem> {
     draft
         .iter()
         .map(|Attached { key, draft }| {
-            let icon = match draft {
-                Draft::Link { .. } => Icon::FileText,
-                Draft::Text { .. } => Icon::Terminal,
+            let (icon, picture) = match draft {
+                Draft::Link { .. } => (Icon::FileText, None),
+                Draft::Text { .. } => (Icon::Terminal, None),
+                Draft::Image { bytes, .. } => (Icon::Image, picture(bytes)),
             };
             AttachmentItem {
                 key: key.0.to_string().into(),
                 icon,
                 name: draft.name().to_string().into(),
                 detail: Some(draft.detail().into()),
+                picture,
             }
         })
         .collect()
+}
+
+/// GPUI's format for an image of `kind`.
+fn image_format(kind: crate::agent::transcript::ImageType) -> gpui::ImageFormat {
+    use crate::agent::transcript::ImageType;
+    match kind {
+        ImageType::Png => gpui::ImageFormat::Png,
+        ImageType::Jpeg => gpui::ImageFormat::Jpeg,
+        ImageType::Gif => gpui::ImageFormat::Gif,
+        ImageType::Webp => gpui::ImageFormat::Webp,
+    }
+}
+
+/// The zone's pictures (OpenSpec change `agents-prompt-images`, tasks 6.2
+/// and 6.4): a GPUI image for each image the zone draws, the draft's and
+/// the shown rows', by its kept bytes (the same `Arc`, not equal bytes).
+/// Each is built once, on a background task (it copies and hashes up to
+/// 5 MiB), and dropped once nothing draws it; GPUI's `img` decodes it.
+#[derive(Default)]
+struct Pictures(Vec<(model::Bytes, Option<Arc<gpui::Image>>)>);
+
+impl Pictures {
+    /// The picture of `bytes`, once it is built.
+    fn get(&self, bytes: &model::Bytes) -> Option<Arc<gpui::Image>> {
+        self.0.iter().find(|(own, _)| Arc::ptr_eq(&own.0, &bytes.0)).and_then(|(_, picture)| picture.clone())
+    }
+
+    /// Keeps the pictures of `wanted` and drops the rest; the ones of
+    /// `wanted` it had none of are given back, to build.
+    fn keep(&mut self, wanted: &[model::Bytes]) -> Vec<model::Bytes> {
+        self.0.retain(|(own, _)| wanted.iter().any(|bytes| Arc::ptr_eq(&own.0, &bytes.0)));
+        let mut new = Vec::new();
+        for bytes in wanted {
+            if !self.0.iter().any(|(own, _)| Arc::ptr_eq(&own.0, &bytes.0)) {
+                self.0.push((bytes.clone(), None));
+                new.push(bytes.clone());
+            }
+        }
+        new
+    }
+
+    /// `picture` was built for `bytes`: whether it is still wanted.
+    fn built(&mut self, bytes: &model::Bytes, picture: Arc<gpui::Image>) -> bool {
+        match self.0.iter_mut().find(|(own, _)| Arc::ptr_eq(&own.0, &bytes.0)) {
+            Some((_, slot)) => {
+                *slot = Some(picture);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// What the clipboard holds, for [`model::paste_plan`]: its text and its
+/// first image's bytes. GPUI's name for the image's format isn't kept: the
+/// bytes decide (`agents-prompt-images`, decision 2).
+pub fn clipboard_of(item: Option<ClipboardItem>) -> model::Clipboard {
+    let Some(item) = item else { return model::Clipboard::default() };
+    let image = item.entries().iter().find_map(|entry| match entry {
+        gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
+        gpui::ClipboardEntry::String(_) => None,
+    });
+    model::Clipboard { text: item.text(), image }
 }
 
 /// The draft key a remove mark's item key names.
@@ -395,6 +467,8 @@ pub struct AgentView {
     measure: Measure,
     /// Whether the modifiers held last made the link gesture.
     link_gesture: bool,
+    /// The pictures of the images the zone draws.
+    pictures: Pictures,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -502,6 +576,7 @@ impl AgentView {
             earlier: Earlier::None,
             measure: measure_of(font_size_override, cx),
             link_gesture: false,
+            pictures: Pictures::default(),
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -717,6 +792,28 @@ impl AgentView {
         cx.notify();
     }
 
+    /// Builds the picture of `bytes` on a background task (`process R13`),
+    /// then draws it where it is still wanted. Bytes that aren't an image
+    /// GPUI knows stay without one, their icon shown.
+    fn build_picture(&mut self, bytes: model::Bytes, cx: &mut Context<Self>) {
+        let Some(kind) = crate::agent::transcript::image_type(&bytes.0) else { return };
+        let source = bytes.0.clone();
+        let build = cx
+            .background_executor()
+            .spawn(async move { Arc::new(gpui::Image::from_bytes(image_format(kind), source.to_vec())) });
+        cx.spawn(async move |this, cx| {
+            let picture = build.await;
+            this.update(cx, |view, cx| {
+                if view.pictures.built(&bytes, picture) {
+                    view.refresh(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let agent = self.agent.read(cx);
         let state = prompt_state(agent.model(), &agent.offer(cx));
@@ -735,7 +832,12 @@ impl AgentView {
         self.login = login;
         let suggestions = agent.model().completion().map(suggestions_of);
         let footer = footer_of(&agent.model().option_items());
-        let attachments = attachment_items(agent.model().attachments());
+        let wanted = agent.model().drawn_images();
+        let pictures = &self.pictures;
+        let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
+        for bytes in self.pictures.keep(&wanted) {
+            self.build_picture(bytes, cx);
+        }
         self.prompt.update(cx, |prompt, cx| {
             prompt.set_status(state.status, cx);
             prompt.set_queued(state.queued, cx);
@@ -865,6 +967,32 @@ impl AgentView {
         let (at_start, selected) = (selection.end == 0, !selection.is_empty());
         if self.agent.update(cx, |agent, cx| agent.backspace_at_start(at_start, selected, cx)) {
             cx.stop_propagation();
+        }
+    }
+
+    /// Paste in the prompt input, before the text area takes it (a capture
+    /// listener; OpenSpec change `agents-prompt-images`, decision 6): a
+    /// clipboard with text pastes it as before, through the text area; an
+    /// image alone is attached, and the text area never sees the paste.
+    fn paste(&mut self, _: &TextInputPaste, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prompt.read(cx).area().read(cx).is_focused(window) {
+            return;
+        }
+        if let model::Paste::Image(draft) = model::paste_plan(clipboard_of(cx.read_from_clipboard()), false) {
+            cx.stop_propagation();
+            self.agent.update(cx, |agent, cx| agent.attach_draft(draft, model::PASTED_IMAGE, cx));
+        }
+    }
+
+    /// `agent_paste_image`: the clipboard's image is attached whatever else
+    /// it holds, or the notice line says why not.
+    fn paste_image(&mut self, _: &AgentPasteImage, _: &mut Window, cx: &mut Context<Self>) {
+        match model::paste_plan(clipboard_of(cx.read_from_clipboard()), true) {
+            model::Paste::Image(draft) => {
+                self.agent.update(cx, |agent, cx| agent.attach_draft(draft, model::PASTED_IMAGE, cx));
+            }
+            model::Paste::Refused(why) => self.agent.update(cx, |_, cx| cx.emit(AttachRefused(why.text()))),
+            model::Paste::Text(_) | model::Paste::Nothing => {}
         }
     }
 
@@ -1035,7 +1163,12 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         false
     };
     let muted = cx.ui_theme().muted_foreground;
-    let body = block_element(view.clone(), &block, &handles, colors, code_font, (below, muted));
+    let picture = if let BlockBody::Attached { state: AttachedState::Image(bytes), .. } = &block.body {
+        this.pictures.get(bytes)
+    } else {
+        None
+    };
+    let body = block_element(view.clone(), &block, &handles, colors, code_font, (below, muted), picture);
     let (top, bottom) = item_padding(&block);
     div().px_3().when(top, |d| d.pt_1()).when(bottom, |d| d.pb_1()).w_full().child(body).into_any_element()
 }
@@ -1194,6 +1327,7 @@ fn block_element(
     (error, warning): (gpui::Hsla, gpui::Hsla),
     code_font: SharedString,
     (below, muted): (bool, gpui::Hsla),
+    picture: Option<Arc<gpui::Image>>,
 ) -> gpui::AnyElement {
     let entry = block.entry;
     let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
@@ -1307,23 +1441,31 @@ fn block_element(
                 .into_any_element()
         }
         BlockBody::Attached { index, attachment, state } => {
-            let content = attached_element(view.clone(), entry, *index, attachment, state, &code_font, muted);
+            let content = attached_element(view.clone(), entry, *index, attachment, state, picture, &code_font, muted);
             message(view, MessageFrom::User, content)
         }
     }
 }
 
+/// The tallest an image row's picture is drawn, in rems (`agents-prompt-images`).
+const PICTURE_HEIGHT: f32 = 24.;
+
 /// A user message's attachment, inside its bubble under its text (OpenSpec
-/// change `agents-prompt-context`, decision 9): a link as its path; a kept
-/// text as a row with its name and size, which a press opens and closes,
-/// and under it the text as code, in words while it loads, or why it is
-/// gone. Nothing in it moves, and the row is no keyboard stop.
+/// changes `agents-prompt-context`, decision 9, and `agents-prompt-images`):
+/// a link as its path; a kept text or image as a row with its name and
+/// size, which a press opens and closes, and under it the text as code
+/// (its first 256 KiB, with a line saying how long the whole is) or the
+/// picture scaled whole into the message's width and at most
+/// [`PICTURE_HEIGHT`] tall, how much came while it loads, or why it is gone
+/// or can't be drawn. Nothing in it moves, and the row is no keyboard stop.
+#[allow(clippy::too_many_arguments)]
 fn attached_element(
     view: WeakEntity<AgentView>,
     entry: EntryId,
     index: usize,
     attachment: &Attachment,
-    state: &TextState,
+    state: &AttachedState,
+    picture: Option<Arc<gpui::Image>>,
     code_font: &SharedString,
     muted: gpui::Hsla,
 ) -> gpui::AnyElement {
@@ -1342,32 +1484,67 @@ fn attached_element(
         Attachment::Link { path, name } => {
             line(Icon::FileText, name.clone(), path.clone()).debug_selector(|| "agent-attached-link".into()).into_any_element()
         }
-        Attachment::Text { name, bytes, .. } => {
-            let open = matches!(state, TextState::Loading | TextState::Shown(_));
-            let row = line(Icon::Terminal, name.clone(), model::size(*bytes))
+        Attachment::Text { name, bytes, .. } | Attachment::Image { name, bytes, .. } => {
+            let (icon, detail, selector) = match attachment {
+                Attachment::Image { kind, .. } => (Icon::Image, format!("{kind} · {}", model::size(*bytes)), "agent-attached-image"),
+                Attachment::Text { .. } | Attachment::Link { .. } => (Icon::Terminal, model::size(*bytes), "agent-attached-text"),
+            };
+            let open = state.open();
+            let row = line(icon, name.clone(), detail)
                 .id(id("row"))
-                .debug_selector(|| "agent-attached-text".into())
+                .debug_selector(move || selector.into())
                 .cursor_pointer()
                 .child(IconElement::new(Icon::ChevronDown).size(gpui::rems(0.75)).color(muted).turn(if open { 0.5 } else { 0. }))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx))).ok();
                 });
+            let words = |text: String| div().text_size(gpui::rems(0.75)).text_color(muted).child(text).into_any_element();
             let below = match state {
-                TextState::Closed => None,
-                TextState::Loading => Some(div().text_size(gpui::rems(0.75)).text_color(muted).child("Loading…").into_any_element()),
-                TextState::Shown(text) => Some(
-                    CodeBlock::new(id("code"), Code { label: Some(name.clone().into()), text: text.clone().into() })
+                AttachedState::Closed => Vec::new(),
+                AttachedState::Loading { got, total } => vec![words(model::loading_text(*got, *total))],
+                AttachedState::Text { text, total } => {
+                    let code = CodeBlock::new(id("code"), Code { label: Some(name.clone().into()), text: text.clone().into() })
                         .font(code_font.clone())
                         .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
-                        .into_any_element(),
-                ),
-                TextState::Gone(why) => {
-                    Some(div().text_size(gpui::rems(0.75)).text_color(muted).child(why.clone()).into_any_element())
+                        .into_any_element();
+                    let line = model::long_text_line(text.len() as u64, *total).map(|line| {
+                        div()
+                            .debug_selector(|| "agent-attached-long".into())
+                            .child(words(line))
+                            .into_any_element()
+                    });
+                    std::iter::once(code).chain(line).collect()
                 }
+                AttachedState::Image(bytes) => vec![picture_element(id("picture"), bytes, picture)],
+                AttachedState::Gone(why) => vec![words(why.clone())],
+                AttachedState::Undrawable => vec![words(model::UNDRAWABLE.into())],
             };
             div().flex().flex_col().gap_1().child(row).children(below).into_any_element()
         }
     }
+}
+
+/// An open image row's picture: a box as tall as the image, at most
+/// [`PICTURE_HEIGHT`], laid out from its header so nothing moves when GPUI
+/// has decoded it, the image scaled whole into it and never up. Empty
+/// while its picture is built.
+fn picture_element(id: ElementId, bytes: &model::Bytes, picture: Option<Arc<gpui::Image>>) -> gpui::AnyElement {
+    let most = gpui::rems(PICTURE_HEIGHT);
+    let height = match model::image_size(&bytes.0) {
+        // Its height in the zone's pixels, but no taller than the most.
+        Some((_, height)) => gpui::DefiniteLength::from(gpui::px(height as f32)),
+        None => most.into(),
+    };
+    div()
+        .id(id)
+        .debug_selector(|| "agent-attached-picture".into())
+        .w_full()
+        .h(height)
+        .max_h(most)
+        .when_some(picture, |d, picture| {
+            d.child(gpui::StyledImage::object_fit(gpui::img(picture).size_full(), gpui::ObjectFit::ScaleDown))
+        })
+        .into_any_element()
 }
 
 /// Lays out, prepaints and paints its child with the rem as `size`, so the
@@ -1479,7 +1656,9 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::copy_queued))
             .on_action(cx.listener(Self::attach_file))
             .on_action(cx.listener(Self::clear_attachments))
+            .on_action(cx.listener(Self::paste_image))
             .capture_action(cx.listener(Self::backspace))
+            .capture_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::copy_last))
             .on_action(cx.listener(Self::copy_last_code))
             .on_action(cx.listener(Self::toggle_thoughts))

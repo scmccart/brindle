@@ -6,7 +6,7 @@ use crate::FirstPrompt;
 use crate::agent::transcript::{AgentState, Entry, EntryId, Slot, Window};
 
 use super::{ChatModel, RequestId};
-use super::attach::{Draft, same_attachments};
+use super::attach::{Draft, SendStep, same_attachments};
 use super::choosing::{LaunchChoice, ListDone, ListFor};
 use super::paging::Paging;
 use super::phase::AgentPhase;
@@ -155,13 +155,14 @@ pub enum Sent {
     /// `AGENT_SET_OPTION` (OpenSpec change `agents-commands`) for the
     /// option named `name`: a refusal goes to the window's notice line.
     SetOption { name: String },
-    /// `AGENT_ATTACH` of a text the prompt sent after it names (OpenSpec
-    /// change `agents-prompt-context`): a refusal is shown beside the
-    /// prompt input, in place of the prompt's own that follows.
-    Attach,
+    /// An upload of a send (OpenSpec change `agents-prompt-images`,
+    /// decision 6): its begin, pieces and end answered as one; `OK` goes on
+    /// to the send's next step, a refusal ends the send beside the prompt
+    /// input, the draft kept.
+    Upload,
     /// `AGENT_READ_ATTACHMENT` for user entry `entry`'s attachment `index`:
-    /// its text comes in place of the reply; a refusal says the row's text
-    /// is no longer kept.
+    /// a piece of its bytes comes in place of the reply; a refusal says the
+    /// row's attachment is no longer kept.
     Read { entry: EntryId, index: usize },
 }
 
@@ -177,6 +178,9 @@ pub enum Replied {
     /// A set was refused (OpenSpec change `agents-commands`, flag 11):
     /// this text goes to the window's notice line, and nothing changes.
     OptionRefused(String),
+    /// An upload of a send was kept (OpenSpec change
+    /// `agents-prompt-images`): the shell sends this next.
+    Send(SendStep),
     /// The input is left as it is.
     Nothing,
 }
@@ -264,8 +268,13 @@ impl ChatModel {
             // A set that couldn't go is said beside the input, as any
             // request's (`agents-commands` decision 9); the server's
             // refusals go to the notice line.
-            Sent::SetOption { .. } | Sent::Attach => {
+            Sent::SetOption { .. } => {
                 self.refusal = Some(text.into());
+                Replied::Nothing
+            }
+            // The send ends, the draft kept.
+            Sent::Upload => {
+                self.upload_failed(text.into());
                 Replied::Nothing
             }
             // The row closes again, with why beside the input.
@@ -317,8 +326,13 @@ impl ChatModel {
             | Sent::Login
             | Sent::Fetch
             | Sent::Choose
-            | Sent::SetOption { .. }
-            | Sent::Attach => Replied::Nothing,
+            | Sent::SetOption { .. } => Replied::Nothing,
+            // The send ends, refusing nothing: the draft stays to send
+            // again once the session runs.
+            Sent::Upload => {
+                self.sending = None;
+                Replied::Nothing
+            }
         }
     }
 
@@ -368,26 +382,20 @@ impl ChatModel {
         match outcome {
             (Sent::Prompt(_), Ok(())) => {
                 self.refusal = None;
-                self.attach_refused = false;
                 self.attached.clear();
                 Replied::ClearDraft
             }
-            // The prompt after it says so, or is refused for it.
-            (Sent::Attach, Ok(())) => Replied::Nothing,
-            (Sent::Attach, Err(why)) => {
-                self.refusal = Some(why);
-                self.attach_refused = true;
+            // The upload was kept: the send's next step (OpenSpec change
+            // `agents-prompt-images`, decision 6).
+            (Sent::Upload, Ok(())) => self.uploaded().map_or(Replied::Nothing, Replied::Send),
+            (Sent::Upload, Err(why)) => {
+                self.upload_failed(why);
                 Replied::Nothing
             }
-            // Its text comes as `ATTACHMENT`; an `OK` answers none.
+            // Its bytes come as `ATTACHMENT`; an `OK` answers none.
             (Sent::Read { .. }, Ok(())) => Replied::Nothing,
-            (Sent::Read { entry, index }, Err(why)) => {
-                self.row_answered(entry, index, Err(why));
-                Replied::Nothing
-            }
-            // Refused for an attach before it: that one's reason stays.
-            (Sent::Prompt(_), Err(_)) if self.attach_refused => {
-                self.attach_refused = false;
+            (Sent::Read { entry, index }, Err(_)) => {
+                self.row_refused(entry, index);
                 Replied::Nothing
             }
             (

@@ -489,6 +489,9 @@ fn menu_tokens(on: MenuFor, requested: Option<Tokens>) -> Option<Tokens> {
     }
 }
 
+/// What `--attach-file` says in a zone that takes no attachments.
+pub const ATTACH_FILE_NO_AGENT: &str = "--attach-file: the active zone isn't an agent's, so it attaches nothing";
+
 /// How long the sessions palette waits for a remote endpoint's listing
 /// before it counts the endpoint as offline.
 #[cfg(any(target_os = "linux", windows))]
@@ -2754,6 +2757,20 @@ impl Workspace {
     }
 
     /// Debug hook for `--find`: searches the active terminal for `query`.
+    /// Debug hook for `--attach-file` (OpenSpec change `agents-prompt-images`,
+    /// task 6.5): the active agent zone takes `path` as if it were dropped
+    /// on it; a terminal zone says on the notice line that it takes none.
+    pub fn attach_file_to_active(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let agent = self.active_tab().and_then(|tab| {
+            let zones = tab.zones.read(cx);
+            zones.active_content()?.agent_view().map(|view| view.read(cx).agent().clone())
+        });
+        match agent {
+            Some(agent) => agent.update(cx, |agent, cx| agent.drop_paths(vec![path.to_path_buf()], cx)),
+            None => self.show_notice(ATTACH_FILE_NO_AGENT.into(), cx),
+        }
+    }
+
     pub fn find_in_active(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.active_tab().and_then(|t| t.active_view(cx)) {
             view.update(cx, |view, cx| view.find_text(query, window, cx));

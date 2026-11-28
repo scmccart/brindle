@@ -116,6 +116,7 @@ use parking_lot::{Condvar, Mutex};
 use super::endpoint_env::{self, EndpointEnv, Fallback};
 use super::link::{Link, Wire};
 use super::relay::{self, Dial, Timings};
+use super::upload::{Answered, Stopped, UploadRequest, Uploads, Written};
 use super::{Connected, Endpoint, Refused};
 use crate::remote::budget::{Delivery, InputBudget, Offer};
 use crate::agent::model::{LINK_DOWN, NotSent, ReplyError, agent_start};
@@ -153,6 +154,9 @@ pub type Budget = Arc<Mutex<InputBudget>>;
 struct Outgoing {
     message: ToCore,
     backlog: Option<(Budget, usize)>,
+    /// A piece of this upload: once the writer is done with it, the
+    /// upload's next piece goes ([`Connection::upload_written`]).
+    upload: Option<RequestId>,
 }
 
 impl Outgoing {
@@ -262,11 +266,16 @@ pub trait SessionSink: Send {
         );
     }
     /// `ATTACHMENT` answering the agent request `request` (an
-    /// `AGENT_READ_ATTACHMENT`, OpenSpec change `agents-prompt-context`): a
-    /// kept text. A terminal's sink never gets one.
-    fn attachment(&mut self, _request: RequestId, kept: client::AttachmentText) {
-        log::debug!("terminal server: attachment {} for session {} dropped", kept.id, kept.session);
+    /// `AGENT_READ_ATTACHMENT`, OpenSpec changes `agents-prompt-context`
+    /// and `agents-prompt-images`): a piece of a kept attachment. A
+    /// terminal's sink never gets one.
+    fn attachment(&mut self, _request: RequestId, piece: client::AttachmentPiece) {
+        log::debug!("terminal server: attachment {} for session {} dropped", piece.id, piece.session);
     }
+    /// The writer took `sent` bytes of upload `request`'s pieces (OpenSpec
+    /// change `agents-prompt-images`, decision 6). A terminal's sink never
+    /// gets one.
+    fn upload_progress(&mut self, _request: RequestId, _sent: u64) {}
     /// The link to the core went down; the session stays shown, and a
     /// reconnect's replay of it (or its loss) follows.
     fn link_down(&mut self) {}
@@ -662,6 +671,9 @@ struct State {
     on_end: Option<Box<dyn FnOnce() + Send>>,
     /// What was last reported ([`Connection::report`]).
     reported: Option<LinkState>,
+    /// The agent uploads on this connection, one at a time (OpenSpec
+    /// change `agents-prompt-images`).
+    uploads: Uploads,
 }
 
 /// The client protocol a link's `WELCOME` agreed on.
@@ -977,6 +989,9 @@ impl State {
     fn link_lost(&mut self) -> LinkLost {
         self.list = None;
         self.link = self.link.down();
+        // The core abandons an upload with its link; their requests never
+        // cross a link ([`Carry::Never`]), so they fail below.
+        self.uploads.link_lost();
         let lost: Vec<RequestId> = self
             .requests
             .iter()
@@ -1386,7 +1401,64 @@ impl Connection {
     }
 
     fn send(&self, message: ToCore) {
-        self.queue(Outgoing { message, backlog: None });
+        self.queue(Outgoing { message, backlog: None, upload: None });
+    }
+
+    /// Sends a piece of upload `req`: the next goes once the writer is done
+    /// with it.
+    fn send_piece(&self, req: RequestId, message: ToCore) {
+        self.queue(Outgoing { message, backlog: None, upload: Some(req) });
+    }
+
+    /// The writer is done with a piece of upload `req` (`agents-prompt-images`,
+    /// decision 6): the next piece, or the end, goes, and the zone is told
+    /// how much went. Nothing once the upload was stopped or lost.
+    fn upload_written(&self, req: RequestId) {
+        let told = {
+            let mut state = self.state.lock();
+            let sent = match state.uploads.written(req) {
+                Written::Piece { message, sent } => {
+                    self.send_piece(req, message);
+                    sent
+                }
+                Written::End { message, sent } => {
+                    self.send(message);
+                    sent
+                }
+                Written::Nothing => return,
+            };
+            match state.requests.get(&req).map(|pending| &pending.waiting) {
+                Some(Waiting::Agent { session, sink, .. }) => Some((*session, sink.clone(), sent)),
+                Some(Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Done(_)) | None => None,
+            }
+        };
+        if let Some((session, sink, sent)) = told {
+            self.deliver(session, &sink, |sink| sink.upload_progress(req, sent));
+        }
+    }
+
+    /// What an `OK` (`ok`) or `ERROR` for `req` does to the uploads: true
+    /// when it answered an upload's begin and the upload goes on, so it
+    /// answers nothing yet; else an upload it ended lets the next begin.
+    fn upload_answered(&self, req: RequestId, ok: bool) -> bool {
+        let mut state = self.state.lock();
+        match state.uploads.answered(req, ok) {
+            Answered::Pump { message, piece: true } => {
+                self.send_piece(req, message);
+                true
+            }
+            Answered::Pump { message, piece: false } => {
+                self.send(message);
+                true
+            }
+            Answered::Done { next } => {
+                if let Some(begin) = next {
+                    self.send(begin);
+                }
+                false
+            }
+            Answered::NotAnUpload => false,
+        }
     }
 
     /// Queues `outgoing` for the writer. One the writer can't take any more
@@ -1870,6 +1942,10 @@ impl Connection {
                 }
             }
             ToClient::Error(error) => {
+                // A refused begin or end ends its upload; the next begins.
+                if let Some(req) = error.req {
+                    self.upload_answered(req, false);
+                }
                 let pending = error.req.and_then(|req| {
                     let mut state = self.state.lock();
                     state.fallbacks.remove(&req);
@@ -1900,6 +1976,11 @@ impl Connection {
                 }
             }
             ToClient::Ok(ok) => {
+                // An upload's begin taken: its pieces go, and its end's
+                // answer is the request's.
+                if self.upload_answered(ok.req, true) {
+                    return;
+                }
                 let (pending, fallback) = {
                     let mut state = self.state.lock();
                     (state.requests.remove(&ok.req), state.fallbacks.remove(&ok.req))
@@ -2060,8 +2141,8 @@ impl Connection {
                 };
                 self.deliver(session, &sink, |sink| sink.conversations(req, listed));
             }
-            ToClient::Attachment(kept) => {
-                let (req, session) = (kept.req, kept.session);
+            ToClient::Attachment(piece) => {
+                let (req, session) = (piece.req, piece.session);
                 let waiting = {
                     let mut state = self.state.lock();
                     match state.requests.get(&req).map(|pending| &pending.waiting) {
@@ -2082,7 +2163,7 @@ impl Connection {
                     log::debug!("terminal server: an attachment for session {session} answering no read, dropped");
                     return;
                 };
-                self.deliver(session, &sink, |sink| sink.attachment(req, kept));
+                self.deliver(session, &sink, |sink| sink.attachment(req, piece));
             }
             ToClient::AgentPage(client::AgentPage { req, session, events, last }) => {
                 let waiting = {
@@ -2487,6 +2568,9 @@ impl Connection {
             // Written, skipped, or never to be written: its input no longer
             // waits.
             outgoing.handled();
+            if let Some(req) = outgoing.upload {
+                self.upload_written(req);
+            }
             self.slot.lock().handled += 1;
             self.slot_ready.notify_all();
             if !open {
@@ -2535,7 +2619,8 @@ impl Connection {
             | ToCore::AgentList(client::AgentList { req, .. })
             | ToCore::AgentChoose(client::AgentChoose { req, .. })
             | ToCore::AgentSetOption(client::AgentSetOption { req, .. })
-            | ToCore::AgentAttach(client::AgentAttach { req, .. })
+            | ToCore::AgentUploadBegin(client::AgentUploadBegin { req, .. })
+            | ToCore::AgentUploadEnd(client::AgentUploadEnd { req, .. })
             | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
@@ -2549,7 +2634,9 @@ impl Connection {
             | ToCore::StepDown(_)
             | ToCore::Reparent(_)
             | ToCore::SetLayout(_)
-            | ToCore::AgentCancel(_) => None,
+            | ToCore::AgentCancel(_)
+            // A piece is answered by its upload's end.
+            | ToCore::AgentUploadChunk(_) => None,
         };
         loop {
             let current = {
@@ -2881,7 +2968,9 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentList(_)
         | ToCore::AgentChoose(_)
         | ToCore::AgentSetOption(_)
-        | ToCore::AgentAttach(_)
+        | ToCore::AgentUploadBegin(_)
+        | ToCore::AgentUploadChunk(_)
+        | ToCore::AgentUploadEnd(_)
         | ToCore::AgentReadAttachment(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
@@ -3063,7 +3152,7 @@ impl Running {
     fn queue_input(&self, bytes: &[u8]) {
         for chunk in bytes.chunks(INPUT_CHUNK) {
             let message = ToCore::Data(Data { session: self.id, bytes: chunk.to_vec() });
-            self.conn.queue(Outgoing { message, backlog: Some((self.budget.clone(), chunk.len())) });
+            self.conn.queue(Outgoing { message, backlog: Some((self.budget.clone(), chunk.len())), upload: None });
         }
     }
 
@@ -3156,23 +3245,48 @@ impl Running {
         self.agent_request(|req| ToCore::AgentPrompt(AgentPrompt { attachments, ..AgentPrompt::text(req, session, text) }))
     }
 
-    /// Keeps `text`, named `name`, for the session's next prompt
-    /// (`AGENT_ATTACH`, OpenSpec change `agents-prompt-context`): its upload
-    /// number is the request's id, which is the connection's alone, as an
-    /// upload's must be. `OK` or `ERROR` comes back as any agent request's.
-    pub fn attach_text(&self, name: &str, text: &str) -> Result<RequestId, NotSent> {
-        let session = self.id;
-        self.agent_request(|req| {
-            ToCore::AgentAttach(client::AgentAttach { req, session, upload: req, name: name.into(), text: text.into() })
-        })
+    /// Keeps `bytes` of `kind`, named `name`, for the session's next prompt
+    /// (OpenSpec change `agents-prompt-images`, decision 6): its begin, its
+    /// pieces as the writer takes each ([`SessionSink::upload_progress`]
+    /// says how far), then its end, one upload at a time on the connection
+    /// ([`upload`]). Its number is the request's id, the connection's
+    /// alone, as an upload's must be; the end's `OK` or `ERROR` (or the
+    /// begin's `ERROR`) comes back as any agent request's. It never crosses
+    /// a link: one that goes down fails it.
+    pub fn upload(&self, kind: client::UploadKind, name: &str, bytes: Arc<[u8]>) -> Result<RequestId, NotSent> {
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        let req = self.conn.req();
+        let waiting = Waiting::Agent { req, session: self.id, sink, carry: Carry::Never };
+        state.requests.insert(req, Pending::queued(waiting));
+        let request = UploadRequest { req, session: self.id, kind, name: name.into(), bytes };
+        if let Some(begin) = state.uploads.begin(request) {
+            self.conn.send(begin);
+        }
+        Ok(req)
     }
 
-    /// Asks for the kept text `id` a user entry or the queue slot names
-    /// (`AGENT_READ_ATTACHMENT`): its `ATTACHMENT` reaches the sink
-    /// ([`SessionSink::attachment`]) in place of a reply, an `ERROR` as one.
-    pub fn read_attachment(&self, id: u64) -> Result<RequestId, NotSent> {
+    /// Stops upload `req` (escape during a send): its end goes now, which
+    /// the core answers as incomplete, keeping nothing; one still waiting
+    /// its turn is dropped with its request.
+    pub fn stop_upload(&self, req: RequestId) {
+        let mut state = self.conn.state.lock();
+        match state.uploads.stop(req) {
+            Stopped::End(end) => self.conn.send(end),
+            Stopped::Dropped => {
+                state.requests.remove(&req);
+            }
+            Stopped::Nothing => {}
+        }
+    }
+
+    /// Asks for a piece of the kept attachment `id` a user entry or the
+    /// queue slot names, from `offset` (`AGENT_READ_ATTACHMENT`): its
+    /// `ATTACHMENT` reaches the sink ([`SessionSink::attachment`]) in place
+    /// of a reply, an `ERROR` as one.
+    pub fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id }))
+        self.agent_request(|req| ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id, offset }))
     }
 
     /// Sends the held prompt again (`AGENT_RESEND`).
