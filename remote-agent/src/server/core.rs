@@ -57,6 +57,7 @@
 mod agents;
 mod attachments;
 mod clients;
+mod commands;
 mod kept;
 mod holders;
 mod manage;
@@ -288,6 +289,10 @@ pub(super) struct Core<L: EventLoop> {
     /// Spawns waiting for a holder of this build to be ready.
     waiting: Vec<WaitingSpawn>,
     sessions: BTreeMap<SessionId, Session>,
+    /// The commands the core runs for its agents (OpenSpec change
+    /// `agents-client-terminals`): holder sessions under ids shared with
+    /// `sessions`, never listed, attached or checkpointed.
+    commands: BTreeMap<SessionId, commands::CommandSession>,
     next_session: SessionId,
     /// When the core next looks at the sessions' foreground programs.
     next_look: Instant,
@@ -341,6 +346,7 @@ impl<L: EventLoop> Core<L> {
             starters: Vec::new(),
             waiting: Vec::new(),
             sessions: BTreeMap::new(),
+            commands: BTreeMap::new(),
             next_session: 1,
             next_look: Instant::now() + process::PROCESS_LOOK,
             stopping: None,

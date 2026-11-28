@@ -93,7 +93,7 @@ An agent session SHALL hold at most 8 terminals, running or exited and not relea
 - **THEN** it receives a new terminal id
 
 ### Requirement: An agent's commands end with its process
-A command SHALL end when the agent that started it exits, is lost with its holder, is hung up to start again, or when its session ends or its ACP handling fails. Its pending terminal requests are then left unanswered, since no agent is left to read the answer. Closing or detaching a client SHALL NOT end the session's commands.
+A command SHALL end when the agent that started it exits, is lost with its holder, is hung up to start again, or when its session ends or its ACP handling fails. Its pending terminal requests are then left unanswered, since no agent is left to read the answer, except after a failure of the session's ACP handling, which leaves the agent running: each is then answered once with an error. Closing or detaching a client SHALL NOT end the session's commands.
 
 #### Scenario: The agent exits
 - **WHEN** an agent runs `sleep 600` through `terminal/create` and then exits

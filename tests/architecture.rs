@@ -1317,6 +1317,7 @@ const PURE_MODULES: [&str; 99] = [
     "remote-agent/src/acp/reduce/text.rs",
     "remote-agent/src/acp/reduce/options.rs",
     "remote-agent/src/acp/reduce/starting.rs",
+    "remote-agent/src/acp/reduce/terminals.rs",
     "remote-agent/src/acp/checkpoint/mod.rs",
     "remote-agent/src/acp/checkpoint/format.rs",
     "remote-agent/src/acp/checkpoint/state.rs",

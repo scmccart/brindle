@@ -1418,6 +1418,7 @@ impl TestClient {
             command: command.into(),
             args: args.iter().map(|arg| arg.to_string()).collect(),
             env,
+            terminals: false,
         }));
         self.agent_reply(req)
     }
@@ -1818,6 +1819,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         attachments_dir: None,
         attachments_keep_days: None,
         options: Vec::new(),
+        terminals: false,
     }
 }
 

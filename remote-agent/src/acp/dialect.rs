@@ -11,7 +11,7 @@ use brindle_remote_protocol::serde_json::Value;
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
     Continued, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
-    PermissionRequest, Request, RequestKind, SessionUpdate,
+    PermissionRequest, Request, RequestKind, SessionUpdate, TerminalMethod, TerminalRequest,
 };
 use super::v1;
 use brindle_transcript::StopReason;
@@ -159,6 +159,18 @@ impl Dialect {
     pub fn permission_request(self, params: Value) -> Result<PermissionRequest, BadParams> {
         match self {
             Self::V1 => v1::decode::permission_request(params),
+        }
+    }
+
+    /// A terminal request's params (OpenSpec change
+    /// `agents-client-terminals`).
+    pub fn terminal_request(
+        self,
+        method: TerminalMethod,
+        params: Value,
+    ) -> Result<TerminalRequest, BadParams> {
+        match self {
+            Self::V1 => v1::decode::terminal_request(method, params),
         }
     }
 
