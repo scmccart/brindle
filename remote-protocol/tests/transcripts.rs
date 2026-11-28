@@ -54,11 +54,13 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Hello, Spawn, Data, Resize, Close, Attach, Detach, List, Kill, Status, Stop, StepDown,
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
-    AgentAttach, AgentReadAttachment);
+    AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
     Choice, Toggle);
 forms!(prompt_attachment_form, PROMPT_ATTACHMENT_FORMS, client::PromptAttachment,
-    "client::PromptAttachment::": Link, Text);
+    "client::PromptAttachment::": Link, Upload);
+forms!(upload_kind_form, UPLOAD_KIND_FORMS, client::UploadKind, "client::UploadKind::":
+    Text, Png, Jpeg, Gif, Webp);
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
     Process, Transcript, AgentPage, AgentConversations, Attachment);
@@ -158,6 +160,7 @@ fn expected_forms() -> Vec<&'static str> {
         PAGE_END_FORMS,
         OPTION_VALUE_FORMS,
         PROMPT_ATTACHMENT_FORMS,
+        UPLOAD_KIND_FORMS,
     ]
     .concat()
 }
@@ -228,6 +231,9 @@ impl Step {
                 }
                 if let client::ToCore::AgentPrompt(prompt) = message {
                     forms.extend(prompt.attachments.iter().map(prompt_attachment_form));
+                }
+                if let client::ToCore::AgentUploadBegin(begin) = message {
+                    forms.push(upload_kind_form(&begin.kind));
                 }
                 forms
             }
@@ -1552,13 +1558,54 @@ fn transcripts() -> Vec<Transcript> {
     .collect()
 }
 
-fn attach(req: u64, session: u32, upload: u64, name: &str, text: &str) -> Step {
-    c(client::ToCore::AgentAttach(client::AgentAttach {
+fn begin(req: u64, session: u32, kind: client::UploadKind, name: &str, bytes: usize) -> Step {
+    c(client::ToCore::AgentUploadBegin(client::AgentUploadBegin {
         req,
         session,
-        upload,
+        upload: req,
+        kind,
         name: name.into(),
-        text: text.into(),
+        bytes: bytes as u64,
+    }))
+}
+
+fn chunk(session: u32, upload: u64, data: &[u8]) -> Step {
+    c(client::ToCore::AgentUploadChunk(client::AgentUploadChunk {
+        session,
+        upload,
+        data: data.to_vec(),
+    }))
+}
+
+fn end(req: u64, session: u32, upload: u64) -> Step {
+    c(client::ToCore::AgentUploadEnd(client::AgentUploadEnd { req, session, upload }))
+}
+
+/// A text uploaded whole in one piece (`agents-prompt-images`): its begin
+/// as request `req` (and upload `req`), its piece and its end as `req + 1`,
+/// each answered `OK`.
+fn attach(req: u64, session: u32, name: &str, text: &str) -> Vec<Step> {
+    vec![
+        begin(req, session, client::UploadKind::Text, name, text.len()),
+        ok(req),
+        chunk(session, req, text.as_bytes()),
+        end(req + 1, session, req),
+        ok(req + 1),
+    ]
+}
+
+fn read(req: u64, session: u32, id: u64, offset: u64) -> Step {
+    c(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id, offset }))
+}
+
+fn piece(req: u64, session: u32, id: u64, offset: u64, total: usize, data: &[u8]) -> Step {
+    s(client::ToClient::Attachment(client::AttachmentPiece {
+        req,
+        session,
+        id,
+        offset,
+        total: total as u64,
+        data: data.to_vec(),
     }))
 }
 
@@ -1577,7 +1624,7 @@ fn link(path: &str, name: &str) -> client::PromptAttachment {
 }
 
 fn upload(upload: u64) -> client::PromptAttachment {
-    client::PromptAttachment::Text { upload }
+    client::PromptAttachment::Upload { upload }
 }
 
 /// Transcripts added by `agents-prompt-context`, within protocol 4 before
@@ -1606,10 +1653,12 @@ fn attachment_transcripts() -> Vec<Transcript> {
                 })),
                 spawned(1, 1, 5000),
                 transcript(1, vec![conversation("resume_and_load"), ready()]),
-                attach(2, 1, 1, "cargo test", output),
-                ok(2),
-                prompt_with(3, 1, "why does this fail?", vec![upload(1), link("src/main.rs", "main.rs")]),
-                ok(3),
+            ]
+            .into_iter()
+            .chain(attach(2, 1, "cargo test", output))
+            .chain([
+                prompt_with(4, 1, "why does this fail?", vec![upload(2), link("src/main.rs", "main.rs")]),
+                ok(4),
                 transcript(
                     1,
                     vec![
@@ -1623,21 +1672,13 @@ fn attachment_transcripts() -> Vec<Transcript> {
                         turn(json!({"turn": "working"})),
                     ],
                 ),
-                c(client::ToCore::AgentReadAttachment(client::AgentReadAttachment {
-                    req: 4,
-                    session: 1,
-                    id: 1,
-                })),
-                s(client::ToClient::Attachment(client::AttachmentText {
-                    req: 4,
-                    session: 1,
-                    id: 1,
-                    text: output.into(),
-                })),
-                attach(5, 1, 2, "output from zsh", "warning: unused\n"),
-                ok(5),
-                prompt_with(6, 1, "and this?", vec![upload(2)]),
-                ok(6),
+                read(5, 1, 1, 0),
+                piece(5, 1, 1, 0, output.len(), output.as_bytes()),
+            ])
+            .chain(attach(6, 1, "output from zsh", "warning: unused\n"))
+            .chain([
+                prompt_with(8, 1, "and this?", vec![upload(6)]),
+                ok(8),
                 transcript(
                     1,
                     vec![queue(json!({"slot": "waiting", "text": "and this?", "attachments": [
@@ -1659,7 +1700,8 @@ fn attachment_transcripts() -> Vec<Transcript> {
                         turn(json!({"turn": "working"})),
                     ],
                 ),
-            ],
+            ])
+            .collect(),
         },
         Transcript {
             name: "client-agent-attachments-refused",
@@ -1671,27 +1713,146 @@ fn attachment_transcripts() -> Vec<Transcript> {
                 spawn_choosing(1),
                 spawned(1, 1, 5000),
                 transcript(1, vec![choosing(None)]),
-                attach(2, 1, 1, "cargo test", "ok\n"),
-                ok(2),
-                attach(3, 1, 1, "cargo test", "ok\n"),
-                error(Some(3), Some(1), "session 1: upload 1 is already on this connection"),
-                prompt_with(4, 1, "hi", vec![upload(7)]),
-                error(Some(4), Some(1), "session 1: this connection holds no upload 7"),
-                prompt_with(5, 1, "hi", vec![link("a", "a"); 9]),
-                error(Some(5), Some(1), "session 1: a prompt takes at most 8 attachments, not 9"),
-                prompt_with(6, 1, "hi", vec![upload(1)]),
-                error(Some(6), Some(1), "session 1: the agent isn't ready"),
-                prompt_with(7, 1, "hi", vec![upload(1)]),
-                error(Some(7), Some(1), "session 1: this connection holds no upload 1"),
-                c(client::ToCore::AgentReadAttachment(client::AgentReadAttachment {
-                    req: 8,
+            ]
+            .into_iter()
+            .chain(attach(2, 1, "cargo test", "ok\n"))
+            .chain([
+                c(client::ToCore::AgentUploadBegin(client::AgentUploadBegin {
+                    req: 4,
                     session: 1,
-                    id: 3,
+                    upload: 2,
+                    kind: client::UploadKind::Text,
+                    name: "cargo test".into(),
+                    bytes: 3,
                 })),
-                error(Some(8), Some(1), "session 1: the session keeps no attachment 3"),
-            ],
+                error(Some(4), Some(1), "session 1: upload 2 is already on this connection"),
+                prompt_with(5, 1, "hi", vec![upload(7)]),
+                error(Some(5), Some(1), "session 1: this connection holds no upload 7"),
+                prompt_with(6, 1, "hi", vec![link("a", "a"); 9]),
+                error(Some(6), Some(1), "session 1: a prompt takes at most 8 attachments, not 9"),
+                prompt_with(7, 1, "hi", vec![upload(2)]),
+                error(Some(7), Some(1), "session 1: the agent isn't ready"),
+                prompt_with(8, 1, "hi", vec![upload(2)]),
+                error(Some(8), Some(1), "session 1: this connection holds no upload 2"),
+                read(9, 1, 3, 0),
+                error(Some(9), Some(1), "session 1: the session keeps no attachment 3"),
+            ])
+            .collect(),
         },
+        upload_transcript(),
     ]
+}
+
+/// A PNG's signature, then bytes counted from 8, so each piece is told
+/// apart.
+fn png_bytes(len: usize) -> Vec<u8> {
+    let mut bytes: Vec<u8> = (0..len).map(|at| at as u8).collect();
+    bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes
+}
+
+/// Added by `agents-prompt-images` (design decision 3), within protocol 4
+/// before it shipped: an image in three pieces, its type checked against
+/// its bytes, the bounds and each way an upload fails, and a kept image
+/// read back in pieces.
+fn upload_transcript() -> Transcript {
+    // Pieces of 16 bytes keep the fixture readable; a piece of the
+    // largest size is pinned by `client.rs`'s unit tests.
+    const PIECE: usize = 16;
+    let image = png_bytes(PIECE * 2 + 5);
+    let (first, rest) = image.split_at(PIECE);
+    let (second, third) = rest.split_at(PIECE);
+    let image_begin = |req, kind, bytes| {
+        c(client::ToCore::AgentUploadBegin(client::AgentUploadBegin {
+            req,
+            session: 1,
+            upload: req,
+            kind,
+            name: "shot.png".into(),
+            bytes,
+        }))
+    };
+    Transcript {
+        name: "client-agent-uploads",
+        protocol: Protocol::Client4,
+        about: "Protocol 4 with uploads in pieces: an image sent as a start, three pieces and an end and named by a prompt, the bounds checked at the start, a second upload while one is in progress, a short upload, one past its length, bytes that aren't its type or aren't text, an end of an upload that already ended, and the image read back a piece at a time.",
+        steps: vec![
+            hello_4(TOKEN),
+            welcome_4(),
+            c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                req: 1,
+                command: "fake-acp-agent".into(),
+                cwd: Some("~/src".into()),
+                policy: Policy::Detach,
+                profile: Some("Agent".into()),
+                ..Default::default()
+            })),
+            spawned(1, 1, 5000),
+            transcript(1, vec![conversation("resume_and_load"), ready()]),
+            image_begin(2, client::UploadKind::Png, image.len() as u64),
+            ok(2),
+            chunk(1, 2, first),
+            chunk(1, 2, second),
+            chunk(1, 2, third),
+            end(3, 1, 2),
+            ok(3),
+            prompt_with(4, 1, "what is wrong here?", vec![upload(2)]),
+            ok(4),
+            transcript(
+                1,
+                vec![
+                    added(
+                        1,
+                        json!({"type": "user", "text": "what is wrong here?", "attachments": [
+                            {"kind": "image", "id": 1, "name": "shot.png", "type": "png", "bytes": image.len()},
+                        ]}),
+                    ),
+                    turn(json!({"turn": "working"})),
+                ],
+            ),
+            // The core answers a read with up to MAX_PIECE bytes, so this
+            // image comes back whole; a read from its end gets none.
+            read(5, 1, 1, 0),
+            piece(5, 1, 1, 0, image.len(), &image),
+            read(6, 1, 1, PIECE as u64),
+            piece(6, 1, 1, PIECE as u64, image.len(), &image[PIECE..]),
+            read(7, 1, 1, image.len() as u64),
+            piece(7, 1, 1, image.len() as u64, image.len(), b""),
+            image_begin(8, client::UploadKind::Text, 6 * 1024 * 1024),
+            error(Some(8), Some(1), "session 1: the attached text is 6291456 bytes, over the limit of 5242880 (5 MiB)"),
+            image_begin(9, client::UploadKind::Jpeg, 5 * 1024 * 1024 + 1),
+            error(Some(9), Some(1), "session 1: the attached image is 5242881 bytes, over the limit of 5242880 (5 MiB)"),
+            image_begin(10, client::UploadKind::Gif, 2 * 1024 * 1024),
+            ok(10),
+            image_begin(11, client::UploadKind::Webp, 12),
+            error(Some(11), Some(1), "session 1: upload 10 is still being sent on this connection; one upload goes at a time"),
+            chunk(1, 10, b"GIF89a"),
+            end(12, 1, 10),
+            error(Some(12), Some(1), "session 1: upload 10 is incomplete: 6 of its 2097152 bytes arrived"),
+            image_begin(13, client::UploadKind::Png, 8),
+            ok(13),
+            chunk(1, 13, b"\x89PNG\r\n\x1a\n!"),
+            end(14, 1, 13),
+            error(Some(14), Some(1), "session 1: upload 13 got more than its 8 bytes"),
+            image_begin(15, client::UploadKind::Png, 4),
+            ok(15),
+            chunk(1, 15, b"\xff\xd8\xff\xe0"),
+            end(16, 1, 15),
+            error(Some(16), Some(1), "session 1: upload 15's bytes are a JPEG image, not a PNG"),
+            begin(17, 1, client::UploadKind::Text, "a.bin", 2),
+            ok(17),
+            chunk(1, 17, b"\xff\xfe"),
+            end(18, 1, 17),
+            error(Some(18), Some(1), "session 1: upload 17 isn't text: its bytes aren't UTF-8"),
+            begin(19, 1, client::UploadKind::Text, "notes", 3),
+            ok(19),
+            chunk(1, 19, b"ok\n"),
+            end(20, 1, 19),
+            ok(20),
+            end(21, 1, 19),
+            error(Some(21), Some(1), "session 1: upload 19 has already ended, so it is dropped"),
+        ],
+    }
 }
 
 fn set_option(req: u64, session: u32, option: &str, value: client::OptionValue) -> Step {
