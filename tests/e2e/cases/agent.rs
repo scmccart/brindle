@@ -2319,6 +2319,110 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// A `send` step of a `usage_update`: `used` of `size` tokens.
+fn usage(used: u64, size: u64) -> String {
+    update(&format!(r#"{{"sessionUpdate":"usage_update","used":{used},"size":{size}}}"#))
+}
+
+/// The dump's `--- usage` line, without its `--- `.
+fn usage_line(out: &crate::brindle::Output) -> Option<&str> {
+    out.dump.agent.iter().find(|line| line.starts_with("usage ")).map(String::as_str)
+}
+
+/// How full the agent's context is (OpenSpec change `agents-session-info`,
+/// decision 5), with an agent that reports usage once ready:
+/// - 29,754 of 400,000 reads `Context 7% · 29.8k/400k`, at `level=normal`;
+/// - behind a gate, 340,000 of 400,000 turns it `level=high`;
+/// - a relaunch that attaches the detached session shows the last usage,
+///   the agent not started again.
+pub fn usage_note(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("received.jsonl");
+    let fuller = gate(ctx, "fuller");
+    let profile = Script::ready(&received)
+        .step(usage(29_754, 400_000))
+        .step(format!("wait-file {}", fuller.display()))
+        .step(usage(340_000, 400_000))
+        .profile(ctx, "usage")?;
+    let low = "usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"";
+    let high = "usage used=340000 size=400000 percent=85 level=high label=\"Context 85% · 340k/400k\"";
+
+    let run = Run::new(ctx, "usage").config(&profile).agent("Fake").keep_detached().wait_for(READY).wait_for(low);
+    let out = touch_from_shell(run, &fuller, true).wait_for("level=high").dump_at(6.0).run()?;
+    waited(&out)?;
+    ensure!(usage_line(&out) == Some(high), "the usage line: {:?}", out.dump.agent);
+
+    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for("level=high").dump_at(4.0).run()?;
+    waited(&out)?;
+    ensure!(usage_line(&out) == Some(high), "restored: {:?}", out.dump.agent);
+    ensure!(recorded_count(&received, "initialize") == 1, "the agent was started again");
+    Ok(Outcome::Pass)
+}
+
+/// Renaming an agent's tab renames its conversation (OpenSpec change
+/// `agents-session-info`, decision 8):
+/// - an agent that offers `sessionCapabilities.title` gets
+///   `session/set_title` with `Build` after a rename through the rename
+///   prompt, and once Brindle quits, the sessions palette lists the
+///   detached session as `agent · done · Build`;
+/// - an agent that doesn't offer it is sent nothing, and its tab still
+///   reads `Build`.
+pub fn session_rename(ctx: &Ctx) -> Result<Outcome> {
+    let tab = |out: &crate::brindle::Output| out.dump.tabs.first().map(|(title, _)| title.clone()).unwrap_or_default();
+    let rename = |run: Run<'_>| -> Result<crate::brindle::Output> {
+        run.agent("Fake")
+            .first_prompt("hi")
+            .wait_for(&answered())
+            .wait_for("status=done")
+            .action("rename_tab")
+            .send("Build")
+            .action("picker_confirm")
+            .dump_at(8.0)
+            .run()
+    };
+
+    let received = ctx.dir.join("offered.jsonl");
+    let profile = Script::offering(&received, r#"{"sessionCapabilities":{"title":{}}}"#)
+        .step("expect session/prompt")
+        .step(says(HELLO))
+        .step(stop("end_turn"))
+        .step("expect session/set_title")
+        .step("respond {}")
+        .profile(ctx, "offered")?;
+    let out = rename(Run::new(ctx, "offered").config(&profile).keep_detached())?;
+    waited(&out)?;
+    ensure!(tab(&out) == "Build", "the manual title: {:?}", out.dump.tabs);
+    ctx.scale().eventually(10.0, "session/set_title", || recorded(&received, "session/set_title"))?;
+    let text = std::fs::read_to_string(&received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    let sent: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|value| value["method"] == "session/set_title")
+        .collect();
+    ensure!(
+        sent.len() == 1 && sent[0]["params"] == serde_json::json!({"sessionId": "s1", "title": "Build"}),
+        "set_title sent: {sent:?}"
+    );
+    let out = Run::new(ctx, "list").config(&profile).keep_detached().action("attach_session").dump_at(4.0).run()?;
+    ensure!(
+        out.dump.palette.iter().skip(1).any(|row| row.starts_with("agent · done · Build  ")),
+        "no titled agent row: {:?}",
+        out.dump.palette
+    );
+    crate::brindle::hang_up_detached(ctx)?;
+
+    let received = ctx.dir.join("plain.jsonl");
+    let profile = Script::ready(&received)
+        .step("expect session/prompt")
+        .step(says(HELLO))
+        .step(stop("end_turn"))
+        .profile(ctx, "plain")?;
+    let out = rename(Run::new(ctx, "plain").config(&profile))?;
+    waited(&out)?;
+    ensure!(tab(&out) == "Build", "the manual title: {:?}", out.dump.tabs);
+    ensure!(!recorded(&received, "session/set_title"), "a rename sent to an agent that doesn't take one");
+    Ok(Outcome::Pass)
+}
+
 /// An agent profile's table as a user writes it, after the test config's
 /// profiles; the agent never runs.
 const AGENT_TABLE: &str = r#"# my agent, kept as written

@@ -872,7 +872,7 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 19] = [
+const AGENT_LINES: [&str; 20] = [
     "agent ",
     "attached ",
     "draft ",
@@ -880,6 +880,7 @@ const AGENT_LINES: [&str; 19] = [
     "note ",
     "commands ",
     "option ",
+    "usage ",
     "completion",
     "entry ",
     "block ",
@@ -1459,11 +1460,13 @@ pub fn self_test_dump() -> Result {
     let lists = Dump::parse(
         "--- agent zone=1 state=ready\n--- commands count=2\n\
          --- option id=\"mode\" category=mode kind=select current=\"auto\" name=\"Mode\" choices=2\n\
+         --- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"\n\
          --- prompt status=ready\n--- completion query=\"co\" highlighted=0\n/compact  <how>  Free up context\n\
          /context    Show usage\n--- focus agent stop=prompt modality=keyboard\n",
     );
-    ensure!(lists.agent.len() == 5, "agent lines {:?}", lists.agent);
-    ensure!(lists.agent[4] == "completion query=\"co\" highlighted=0", "the completion line {:?}", lists.agent);
+    ensure!(lists.agent.len() == 6, "agent lines {:?}", lists.agent);
+    ensure!(lists.agent[3].starts_with("usage used=29754 "), "the usage line {:?}", lists.agent);
+    ensure!(lists.agent[5] == "completion query=\"co\" highlighted=0", "the completion line {:?}", lists.agent);
     ensure!(
         lists.completion_rows == ["/compact  <how>  Free up context", "/context    Show usage"],
         "rows {:?}",
