@@ -1856,7 +1856,73 @@ fn options_transcripts() -> Vec<Transcript> {
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
             ],
         },
+        // `agents-option-defaults`, within protocol 4 before it shipped
+        // (its design decisions 4 and 11).
+        Transcript {
+            name: "client-agent-starting-options",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with starting options: a spawn naming the model by its choice's name, the mode by category and an option the agent lacks; the model set first and the mode next before the agent is ready, a prompt meanwhile refused, the missing option a notice, then ready and a prompt taken.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/options.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    options: vec![
+                        starting("mode", "plan"),
+                        starting("model", "Sonnet"),
+                        starting("speed", "fast"),
+                    ],
+                    ..Default::default()
+                })),
+                s(client::ToClient::Spawned(client::Spawned {
+                    req: 1,
+                    session: 1,
+                    pid: 5000,
+                    key: KEY.into(),
+                })),
+                transcript(
+                    1,
+                    vec![conversation("resume_and_load"), fake_options("default", "opus", false)],
+                ),
+                prompt(2, 1, "hi"),
+                error(Some(2), Some(1), "session 1: the agent isn't ready"),
+                transcript(1, vec![fake_options("default", "sonnet", false)]),
+                transcript(
+                    1,
+                    vec![
+                        fake_options("plan", "sonnet", false),
+                        added(1, notice("Mode: Plan")),
+                    ],
+                ),
+                transcript(
+                    1,
+                    vec![
+                        added(
+                            2,
+                            json!({"type": "notice", "level": "warning", "text": "the profile's starting option \"speed\" isn't one the agent offers"}),
+                        ),
+                        ready(),
+                    ],
+                ),
+                prompt(3, 1, "hi"),
+                ok(3),
+            ],
+        },
     ]
+}
+
+/// A starting value of option `option`, the text `text`.
+fn starting(option: &str, text: &str) -> client::StartingOption {
+    client::StartingOption {
+        option: option.into(),
+        value: client::StartingValue::Text { text: text.into() },
+    }
 }
 
 /// A `SPAWN_AGENT` of the fake agent in `~/src` that chooses before it

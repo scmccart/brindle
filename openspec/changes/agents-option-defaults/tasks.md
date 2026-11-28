@@ -2,8 +2,10 @@
 
 ## 1. Shared contract: the wire field
 
-- [ ] 1.1 Add `StartingOption`, `StartingValue` (`{"kind":"text","text":…}`, `{"kind":"flag","on":…}`), `MAX_STARTING_OPTIONS` (32) and `MAX_STARTING_TEXT` (1 KiB) to `remote-protocol/src/client.rs`, and `SpawnAgent::options` (`#[serde(default, skip_serializing_if = "Vec::is_empty")]`); a spawn without the field decodes with none, and one with it round-trips (`client.rs` tests); `fuzz.rs` builds spawns with options. Verify with `cargo test -p brindle-remote-protocol`.
-- [ ] 1.2 Add the transcript `client-agent-starting-options` to `remote-protocol/tests/transcripts.rs` (a spawn with three values, the start's conversation and options, a prompt refused while applying, ready) and generate its fixture with `BRINDLE_REGEN_FIXTURES=1`, no other fixture changed (`git status`). Verify with `cargo test -p brindle-remote-protocol --test transcripts`.
+- [x] 1.1 Add `StartingOption`, `StartingValue` (`{"kind":"text","text":…}`, `{"kind":"flag","on":…}`), `MAX_STARTING_OPTIONS` (32) and `MAX_STARTING_TEXT` (1 KiB) to `remote-protocol/src/client.rs`, and `SpawnAgent::options` (`#[serde(default, skip_serializing_if = "Vec::is_empty")]`); a spawn without the field decodes with none, and one with it round-trips (`client.rs` tests); `fuzz.rs` builds spawns with options. Verify with `cargo test -p brindle-remote-protocol`.
+  Done: the types, the field, its encoding and refusals in `client.rs`'s tests, a sample with options, three fuzz cases.
+- [x] 1.2 Add the transcript `client-agent-starting-options` to `remote-protocol/tests/transcripts.rs` (a spawn with three values, the start's conversation and options, a prompt refused while applying, ready) and generate its fixture with `BRINDLE_REGEN_FIXTURES=1`, no other fixture changed (`git status`). Verify with `cargo test -p brindle-remote-protocol --test transcripts`.
+  Done: `client-agent-starting-options.hex` is the only new fixture, none changed.
 
 ## 2. The server's pure code
 

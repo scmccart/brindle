@@ -1555,6 +1555,7 @@ impl Connection {
                 start,
                 attachments_dir: keeping.dir,
                 attachments_keep_days: keeping.keep_days,
+                options: Vec::new(),
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
