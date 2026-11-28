@@ -1568,6 +1568,7 @@ mod tests {
             conversation: None,
             start: None,
             keeping: Default::default(),
+            terminals: true,
         }
     }
 
@@ -1768,6 +1769,7 @@ mod tests {
             env: BTreeMap::from([("AGENT_KEY".to_string(), "1".to_string())]),
             policy: client::Policy::Detach,
             profile: Some("Claude".into()),
+            terminals: true,
             ..client::SpawnAgent::default()
         };
         assert_eq!(spawn, expected);
@@ -1898,6 +1900,7 @@ mod tests {
             command: "fake-agent".into(),
             args: vec!["--second".into()],
             env: BTreeMap::from([("AGENT_KEY".to_string(), "2".to_string())]),
+            terminals: true,
         };
         let req = agent.session.restart(request.clone()).unwrap();
         let sent = client::AgentRestart {
@@ -1906,6 +1909,7 @@ mod tests {
             command: "fake-agent".into(),
             args: vec!["--second".into()],
             env: BTreeMap::from([("AGENT_KEY".to_string(), "2".to_string())]),
+            terminals: true,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;
@@ -2211,6 +2215,7 @@ mod tests {
             conversation: None,
             start: None,
             keeping: Default::default(),
+            terminals: true,
         };
         let (sink, mut feed) = AgentSink::with_fault(Some(b"BRINDLE-FAULT-REAL".to_vec()));
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
