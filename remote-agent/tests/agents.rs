@@ -5342,6 +5342,8 @@ fn a_set_out_at_a_core_kill_is_answered_to_the_new_core_and_the_rest_are_set() {
         methods(&record),
         ["initialize", "session/new", "session/set_config_option", "session/set_mode"]
     );
+}
+
 // --- the agent's commands (OpenSpec change `agents-client-terminals`) ----
 
 /// A `send` step of the agent's terminal request `id`.
