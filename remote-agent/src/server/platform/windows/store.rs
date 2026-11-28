@@ -286,7 +286,7 @@ mod tests {
         make_private(&dir).unwrap();
         let file = dir.join("1");
         create(&file).unwrap();
-        assert!(private(&file));
+        assert!(inherits_private(&file));
         assert_eq!(create(&file).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         append(&file, b"01234").unwrap();
         append(&file, b"56789").unwrap();
