@@ -138,6 +138,14 @@ impl Transcript {
         let Some(window) = self.window else {
             return Err(FoldError::NoWindow);
         };
+        if let Some(trim) = self.trimmed
+            && first <= trim.through
+        {
+            return Err(FoldError::PageTrimmed {
+                first,
+                through: trim.through,
+            });
+        }
         let mut page = Self {
             next: first,
             ..Self::default()
@@ -986,6 +994,32 @@ mod tests {
         assert!(!rest.more);
         copy.prepend(&rest.events, rest.more).unwrap();
         assert_eq!(copy, server);
+    }
+
+    /// A paged copy told of a trim below its window refuses a page that
+    /// reaches into the trimmed entries, which no log still has: folded,
+    /// its replay would add them after the trim (found by the fuzz run).
+    #[test]
+    fn a_page_reaching_into_trimmed_entries_is_refused_and_changes_nothing() {
+        let server = long(8, 10);
+        let whole = server.fetch(EntryId(5), PAGE_BYTES);
+        let mut copy = paged();
+        copy.apply(&Event::Trimmed {
+            through: EntryId(2),
+            dropped: 2,
+        })
+        .unwrap();
+        let before = copy.clone();
+        let error = FoldError::PageTrimmed {
+            first: EntryId(1),
+            through: EntryId(2),
+        };
+        assert_eq!(copy.prepend(&whole.events, false), Err(error.clone()));
+        assert_eq!(copy, before);
+        assert_eq!(
+            error.to_string(),
+            "a fetched page starts at entry 1, but the entries through 2 were trimmed"
+        );
     }
 
     #[test]
