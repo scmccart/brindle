@@ -34,8 +34,10 @@
 
 ## 5. End to end
 
-- [ ] 5.1 Add `agent-option-defaults` and `agent-option-defaults-refused` to `tests/e2e/cases/agent_options.rs` and the case list (the `agent-zones` delta's scenarios: the sets in order before the `-p` prompt, the values and notices in the dump, the prompt answered after a miss and a refusal). Verify with `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent-option`.
-- [ ] 5.2 Update `docs/code-map.md`'s agent and server entries (the apply step, `Phase::Applying`, the config key) and CLAUDE.md where it lists agent profile keys; no dump line changes. Verify by reading the entries against the code.
+- [x] 5.1 Add `agent-option-defaults` and `agent-option-defaults-refused` to `tests/e2e/cases/agent_options.rs` and the case list (the `agent-zones` delta's scenarios: the sets in order before the `-p` prompt, the values and notices in the dump, the prompt answered after a miss and a refusal). Verify with `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent-option`.
+  Done: both pass with the other six `agent-option-*` cases; the first also holds a set's answer to show the zone starting with `-p`'s prompt unsent.
+- [x] 5.2 Update `docs/code-map.md`'s agent and server entries (the apply step, `Phase::Applying`, the config key) and CLAUDE.md where it lists agent profile keys; no dump line changes. Verify by reading the entries against the code.
+  Done: the protocols, ACP client (a "Starting values" paragraph, the phase and purpose lists, `starting.rs`) and commands-and-options entries; CLAUDE.md lists no agent profile keys, so it is unchanged.
 
 ## 6. Checks
 

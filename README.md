@@ -785,7 +785,8 @@ prompt, so a `-p` first prompt runs with them. A key names an option by its
 category (`mode`, `model`, `model_config`, `thought_level`), else by its id,
 else by its name, ignoring case; a value names a choice by its value or its
 name, and `true` or `false` turns an on/off option on or off. The model is
-set first, since changing it can change the other options. One the agent
+set first, since changing it can change the other options, then the rest in
+the keys' alphabetical order. One the agent
 doesn't offer, or refuses, is a notice in the conversation, and the rest are
 still set. A continued conversation keeps the values it had. On a terminal
 profile `options` is ignored, and the config line says so.
