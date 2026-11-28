@@ -12,7 +12,9 @@
 
 use std::collections::BTreeMap;
 
-use brindle_transcript::{Attachment, AttachmentId, MAX_ATTACHMENT_NAME, MAX_PATH, clean};
+use brindle_transcript::{
+    Attachment, AttachmentId, ImageType, MAX_ATTACHMENT_NAME, MAX_PATH, PROMPT_IMAGES, clean,
+};
 
 use super::super::forms::{PromptPart, PromptSupport};
 use super::super::uri;
@@ -107,6 +109,9 @@ pub enum Part {
     Text(String),
     Link { uri: String, name: String },
     Embedded { uri: String, name: String, text: String },
+    /// An image given whole, its bytes as base64 (`agents-prompt-images`,
+    /// decision 5).
+    Image { kind: ImageType, data: String },
 }
 
 impl Part {
@@ -115,18 +120,30 @@ impl Part {
             Self::Text(text) => PromptPart::Text(text),
             Self::Link { uri, name } => PromptPart::Link { uri, name },
             Self::Embedded { uri, name, text } => PromptPart::Embedded { uri, name, text },
+            Self::Image { kind, data } => PromptPart::Image { kind: *kind, data },
         }
     }
 }
 
-/// A prompt's parts (decision 6) and the names of the kept texts left out,
-/// which were missing: the text first, then each attachment in order; a
-/// link by its resolved path's URI; a kept text embedded when the agent
-/// takes it and it is at most [`EMBED_LIMIT`], else a link to its file.
+/// What the core's shell read of the kept attachments a prompt names: the
+/// texts as sent, the images as base64.
+#[derive(Debug, Clone, Copy)]
+pub struct Read<'a> {
+    pub texts: &'a BTreeMap<AttachmentId, String>,
+    pub images: &'a BTreeMap<AttachmentId, String>,
+}
+
+/// A prompt's parts (decision 6) and the kept attachments left out, which
+/// were missing (`the attached text "NAME"`): the text first, then each attachment in
+/// order; a link by its resolved path's URI; a kept text embedded, cleaned
+/// (`agents-prompt-images`, decision 3), when the agent takes it and it is
+/// at most [`EMBED_LIMIT`], else a link to its file; a kept image given
+/// whole to an agent that takes images, else a link to its file
+/// (`agents-prompt-images`, decision 5).
 pub fn parts(
     text: &str,
     attachments: &[Attachment],
-    texts: &BTreeMap<AttachmentId, String>,
+    read: Read<'_>,
     store: &Store,
     cwd: &str,
     support: PromptSupport,
@@ -143,8 +160,8 @@ pub fn parts(
                 });
             }
             Attachment::Text { id, name, bytes } => {
-                let (Some(file), Some(kept)) = (store.file(*id), texts.get(id)) else {
-                    missing.push(name.clone());
+                let (Some(file), Some(kept)) = (store.file(*id), read.texts.get(id)) else {
+                    missing.push(format!("the attached text {name:?}"));
                     continue;
                 };
                 let uri = uri::file(&file, store.windows);
@@ -152,16 +169,48 @@ pub fn parts(
                     Part::Embedded {
                         uri,
                         name: name.clone(),
-                        text: kept.clone(),
+                        text: clean(kept),
                     }
                 } else {
                     Part::Link { uri, name: name.clone() }
                 };
                 parts.push(part);
             }
+            Attachment::Image { id, name, kind, .. } => {
+                let (Some(file), Some(data)) = (store.file(*id), read.images.get(id)) else {
+                    missing.push(format!("the attached image {name:?}"));
+                    continue;
+                };
+                parts.push(if support.images {
+                    Part::Image {
+                        kind: *kind,
+                        data: data.clone(),
+                    }
+                } else {
+                    Part::Link {
+                        uri: uri::file(&file, store.windows),
+                        name: name.clone(),
+                    }
+                });
+            }
         }
     }
     (parts, missing)
+}
+
+/// The bytes of the images `attachments` name, together: at most
+/// [`PROMPT_IMAGES`] a prompt (`agents-prompt-images`, decision 4).
+pub fn image_bytes(attachments: &[Attachment]) -> u64 {
+    attachments.iter().map(Attachment::image_bytes).sum()
+}
+
+/// Whether `attachments` are within a prompt's image bound.
+pub fn within_image_bound(attachments: &[Attachment]) -> Result<(), Refused> {
+    let bytes = image_bytes(attachments);
+    if bytes > PROMPT_IMAGES as u64 {
+        return Err(Refused::TooManyImageBytes { bytes });
+    }
+    Ok(())
 }
 
 /// A prompt's attachments cleaned as its text is (decision 2): each name
@@ -181,6 +230,12 @@ pub fn cleaned(attachments: Vec<Attachment>) -> Result<Vec<Attachment>, Refused>
             Attachment::Text { id, name, bytes } => Ok(Attachment::Text {
                 id,
                 name: name_of(&name),
+                bytes,
+            }),
+            Attachment::Image { id, name, kind, bytes } => Ok(Attachment::Image {
+                id,
+                name: name_of(&name),
+                kind,
                 bytes,
             }),
         })
@@ -241,6 +296,113 @@ mod tests {
         images: false,
     };
 
+    const BOTH: PromptSupport = PromptSupport {
+        embedded: true,
+        images: true,
+    };
+
+    static NONE: BTreeMap<AttachmentId, String> = BTreeMap::new();
+
+    /// The kept texts `texts`, no images.
+    fn read(texts: &BTreeMap<AttachmentId, String>) -> Read<'_> {
+        Read { texts, images: &NONE }
+    }
+
+    fn image(id: u64, kind: ImageType, bytes: u64) -> Attachment {
+        Attachment::Image {
+            id: AttachmentId(id),
+            name: format!("shot{id}"),
+            kind,
+            bytes,
+        }
+    }
+
+    /// Task 2.4: an image is given whole to an agent that takes images and
+    /// is a link to its file for one that doesn't, in the attachments'
+    /// order; a missing one is left out by name.
+    #[test]
+    fn an_image_is_image_content_or_a_link_by_what_the_agent_takes() {
+        let texts = BTreeMap::from([(AttachmentId(2), "ok".to_owned())]);
+        let images = BTreeMap::from([(AttachmentId(1), "iVBORw0K".to_owned()), (AttachmentId(3), "R0lG".to_owned())]);
+        let read = Read { texts: &texts, images: &images };
+        let attachments = [image(1, ImageType::Png, 6), text(2, "log", 2), link("a"), image(3, ImageType::Gif, 3)];
+        let dir = "file:///home/u/.cache/brindle/attachments/20261128-ab12";
+        let (parts, missing) = parts("look", &attachments, read, &store(), "/w", BOTH);
+        assert_eq!(
+            parts,
+            [
+                Part::Text("look".into()),
+                Part::Image {
+                    kind: ImageType::Png,
+                    data: "iVBORw0K".into()
+                },
+                Part::Embedded {
+                    uri: format!("{dir}/2"),
+                    name: "log".into(),
+                    text: "ok".into()
+                },
+                Part::Link {
+                    uri: "file:///w/a".into(),
+                    name: "n".into()
+                },
+                Part::Image {
+                    kind: ImageType::Gif,
+                    data: "R0lG".into()
+                },
+            ]
+        );
+        assert!(missing.is_empty());
+        let (parts, _) = super::parts("look", &attachments, read, &store(), "/w", EMBEDS);
+        assert_eq!(
+            parts[1],
+            Part::Link {
+                uri: format!("{dir}/1"),
+                name: "shot1".into()
+            }
+        );
+        assert_eq!(
+            parts[4],
+            Part::Link {
+                uri: format!("{dir}/3"),
+                name: "shot3".into()
+            }
+        );
+        let (parts, missing) = super::parts("look", &[image(4, ImageType::Png, 1)], read, &store(), "/w", BOTH);
+        assert_eq!((parts.len(), missing.as_slice()), (1, &["the attached image \"shot4\"".to_owned()][..]));
+    }
+
+    /// Task 2.4 (design decision 3): a kept text is kept as sent and
+    /// cleaned when it is embedded; linked, its file is the agent's to read.
+    #[test]
+    fn a_kept_text_is_cleaned_when_it_is_embedded() {
+        let texts = BTreeMap::from([(AttachmentId(1), "a\u{1b}[31mb\u{7}\n".to_owned())]);
+        let (parts, _) = parts("t", &[text(1, "log", 9)], read(&texts), &store(), "/w", EMBEDS);
+        let Part::Embedded { text, .. } = &parts[1] else {
+            panic!("not embedded: {parts:?}");
+        };
+        assert_eq!(*text, clean("a\u{1b}[31mb\u{7}\n"));
+        assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "{text:?}");
+    }
+
+    /// Task 2.4: a prompt's images together up to `PROMPT_IMAGES`, and one
+    /// byte more refused.
+    #[test]
+    fn a_prompts_images_are_bounded_together() {
+        let half = PROMPT_IMAGES as u64 / 2;
+        let at = [image(1, ImageType::Png, half), text(3, "t", 99), image(2, ImageType::Jpeg, half)];
+        assert_eq!(image_bytes(&at), PROMPT_IMAGES as u64);
+        assert_eq!(within_image_bound(&at), Ok(()));
+        let over = [image(1, ImageType::Png, half), image(2, ImageType::Jpeg, half + 1)];
+        let refused = Refused::TooManyImageBytes {
+            bytes: PROMPT_IMAGES as u64 + 1,
+        };
+        assert_eq!(within_image_bound(&over), Err(refused.clone()));
+        assert_eq!(
+            refused.to_string(),
+            "the prompt's images are 8388609 bytes together, over the limit of 8388608 (8 MiB)"
+        );
+    }
+
     #[test]
     fn a_links_path_is_resolved_with_home_and_the_sessions_directory() {
         let home = Some("/home/u");
@@ -290,7 +452,7 @@ mod tests {
     fn a_prompts_parts_are_its_text_then_each_attachment_in_order() {
         let texts = BTreeMap::from([(AttachmentId(1), "ok\n".to_owned()), (AttachmentId(2), "x".repeat(70_000))]);
         let attachments = [text(1, "cargo test", 3), link("src/a b.rs"), text(2, "big", 70_000)];
-        let (parts, missing) = parts("why?", &attachments, &texts, &store(), "/w", EMBEDS);
+        let (parts, missing) = parts("why?", &attachments, read(&texts), &store(), "/w", EMBEDS);
         let dir = "file:///home/u/.cache/brindle/attachments/20261128-ab12";
         assert_eq!(
             parts,
@@ -320,7 +482,7 @@ mod tests {
         let over = "a".repeat(EMBED_LIMIT as usize + 1);
         let texts = BTreeMap::from([(AttachmentId(1), at), (AttachmentId(2), over)]);
         let attachments = [text(1, "at", EMBED_LIMIT), text(2, "over", EMBED_LIMIT + 1)];
-        let (parts, _) = parts("t", &attachments, &texts, &store(), "/w", EMBEDS);
+        let (parts, _) = parts("t", &attachments, read(&texts), &store(), "/w", EMBEDS);
         assert!(matches!(parts[1], Part::Embedded { .. }));
         assert!(matches!(parts[2], Part::Link { .. }));
     }
@@ -328,7 +490,7 @@ mod tests {
     #[test]
     fn an_agent_without_embedded_context_gets_a_link_to_each_kept_text() {
         let texts = BTreeMap::from([(AttachmentId(1), "ok".to_owned())]);
-        let (parts, _) = parts("t", &[text(1, "small", 2)], &texts, &store(), "/w", PromptSupport::default());
+        let (parts, _) = parts("t", &[text(1, "small", 2)], read(&texts), &store(), "/w", PromptSupport::default());
         assert_eq!(
             parts[1],
             Part::Link {
@@ -341,13 +503,13 @@ mod tests {
     #[test]
     fn a_missing_text_is_left_out_by_name() {
         let attachments = [text(1, "gone", 2), link("a")];
-        let (parts, missing) = parts("t", &attachments, &BTreeMap::new(), &store(), "/w", EMBEDS);
+        let (parts, missing) = parts("t", &attachments, read(&NONE), &store(), "/w", EMBEDS);
         assert_eq!(parts.len(), 2);
-        assert_eq!(missing, ["gone"]);
+        assert_eq!(missing, ["the attached text \"gone\""]);
         // And with no store at all.
         let texts = BTreeMap::from([(AttachmentId(1), "ok".to_owned())]);
-        let (parts, missing) = super::parts("t", &attachments, &texts, &Store::default(), "/w", EMBEDS);
-        assert_eq!((parts.len(), missing.as_slice()), (2, &["gone".to_owned()][..]));
+        let (parts, missing) = super::parts("t", &attachments, read(&texts), &Store::default(), "/w", EMBEDS);
+        assert_eq!((parts.len(), missing.as_slice()), (2, &["the attached text \"gone\"".to_owned()][..]));
     }
 
     // --- through the reducer -------------------------------------------
@@ -356,6 +518,7 @@ mod tests {
     use brindle_transcript::{Entry, HoldReason, NoticeLevel, Slot, StopReason};
 
     use super::super::harness::{Agent, result};
+    use crate::acp::limits::MAX_PROMPT;
     use super::super::{Command, Input, Refused};
 
     /// Ready in `s1` with `capabilities`, its store set at the spawn as the
@@ -409,6 +572,93 @@ mod tests {
                 attachments: vec![small, link("~/a.rs")]
             }]
         );
+    }
+
+    fn sees() -> Agent {
+        ready_with(json!({"promptCapabilities": {"embeddedContext": true, "image": true}}))
+    }
+
+    fn kept_image(agent: &mut Agent, id: u64, kind: ImageType, bytes: u64) -> Attachment {
+        let data = "A".repeat(crate::acp::base64::encoded_len(bytes as usize));
+        agent.s.images.insert(AttachmentId(id), data);
+        image(id, kind, bytes)
+    }
+
+    /// Task 2.4: an image goes as `image` content to an agent that takes
+    /// images and as a link to one that doesn't; the log keeps the
+    /// reference alone.
+    #[test]
+    fn a_prompts_image_goes_as_an_image_or_a_link() {
+        let mut agent = sees();
+        let shot = kept_image(&mut agent, 1, ImageType::Png, 3);
+        assert_eq!(say(&mut agent, "what is this?", vec![shot.clone()]), Some(Ok(())));
+        assert_eq!(
+            agent.last("session/prompt")["params"]["prompt"][1],
+            json!({"type": "image", "data": "AAAA", "mimeType": "image/png"})
+        );
+        assert_eq!(
+            agent.entries(),
+            [Entry::User {
+                text: "what is this?".into(),
+                attachments: vec![shot.clone()]
+            }]
+        );
+        let mut agent = embeds();
+        let shot = kept_image(&mut agent, 1, ImageType::Png, 3);
+        say(&mut agent, "t", vec![shot]);
+        assert_eq!(
+            agent.last("session/prompt")["params"]["prompt"][1],
+            json!({"type": "resource_link", "uri": "file:///home/u/.cache/brindle/attachments/20261128-ab12/1", "name": "shot1"})
+        );
+    }
+
+    /// Task 2.4: a prompt past the image bound is refused before anything
+    /// is logged or queued, while a turn runs too.
+    #[test]
+    fn a_prompt_past_the_image_bound_is_refused_before_it_is_logged_or_queued() {
+        let half = PROMPT_IMAGES as u64 / 2;
+        let mut agent = sees();
+        let one = kept_image(&mut agent, 1, ImageType::Png, half);
+        let two = kept_image(&mut agent, 2, ImageType::Webp, half + 1);
+        let refused = Refused::TooManyImageBytes {
+            bytes: PROMPT_IMAGES as u64 + 1,
+        };
+        assert_eq!(say(&mut agent, "t", vec![one.clone(), two.clone()]), Some(Err(refused.clone())));
+        assert!(agent.entries().is_empty());
+        agent.turn("one");
+        let before = agent.entries();
+        assert_eq!(say(&mut agent, "two", vec![one, two]), Some(Err(refused)));
+        assert_eq!((*agent.slot() == Slot::Empty, agent.entries()), (true, before));
+        // Refused before readiness: an agent that isn't ready says the bound.
+        let mut idle = Agent::new();
+        let big = image(1, ImageType::Png, PROMPT_IMAGES as u64 + 1);
+        assert!(matches!(say(&mut idle, "t", vec![big]), Some(Err(Refused::TooManyImageBytes { .. }))));
+    }
+
+    /// Task 2.4 (design decision 4): a prompt at every bound (its text the
+    /// most there may be, of characters JSON escapes; 8 MiB of images; six
+    /// embedded texts of controls, which cleaning makes three times as
+    /// long) is one line under 13 MiB.
+    #[test]
+    fn a_prompt_at_every_bound_is_a_line_under_13_mib() {
+        let mut agent = sees();
+        let half = PROMPT_IMAGES as u64 / 2;
+        let mut attachments = vec![
+            kept_image(&mut agent, 1, ImageType::Png, half),
+            kept_image(&mut agent, 2, ImageType::Jpeg, half),
+        ];
+        let controls = "\u{1}".repeat(EMBED_LIMIT as usize);
+        for id in 3..=8 {
+            attachments.push(kept(&mut agent, id, &controls));
+        }
+        let text = "\"".repeat(MAX_PROMPT);
+        let out = agent.cmd(Command::Prompt { text, attachments });
+        assert_eq!(out.reply, Some(Ok(())));
+        let line = out.stdin.len();
+        assert!(line > 12 * 1024 * 1024 && line < 13 * 1024 * 1024, "{line}");
+        let prompt = &agent.last("session/prompt")["params"]["prompt"];
+        assert_eq!(prompt.as_array().map(Vec::len), Some(9));
+        assert_eq!(prompt[8]["type"], "resource");
     }
 
     #[test]
@@ -576,7 +826,7 @@ mod tests {
             ..store()
         };
         let texts = BTreeMap::from([(AttachmentId(1), "ok".to_owned())]);
-        let (parts, _) = parts("t", &[text(1, "o", 2), link("~\\a.rs")], &texts, &store, "C:\\w", EMBEDS);
+        let (parts, _) = parts("t", &[text(1, "o", 2), link("~\\a.rs")], read(&texts), &store, "C:\\w", EMBEDS);
         assert_eq!(
             parts[1..],
             [

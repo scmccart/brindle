@@ -203,8 +203,14 @@ pub struct AgentSession {
     pub(super) directories: bool,
     /// The kept texts the session's prompts name, read by the core's shell
     /// before each step that may send one (decision 6); never
-    /// checkpointed. One missing here is missing from the store.
+    /// checkpointed. One missing here is missing from the store. Kept as
+    /// sent, and cleaned when embedded (`agents-prompt-images`, decision
+    /// 3).
     pub texts: BTreeMap<AttachmentId, String>,
+    /// The kept images the session's prompts name, as base64, read and
+    /// encoded by the core's shell beside [`Self::texts`]
+    /// (`agents-prompt-images`, decision 5); never checkpointed.
+    pub images: BTreeMap<AttachmentId, String>,
 }
 
 impl AgentSession {
@@ -249,6 +255,7 @@ impl AgentSession {
             prompts: PromptSupport::default(),
             directories: false,
             texts: BTreeMap::new(),
+            images: BTreeMap::new(),
         }
     }
 
@@ -267,10 +274,16 @@ impl AgentSession {
         &mut self.store
     }
 
-    /// The kept texts the queue slot's prompt names: what the core's shell
-    /// keeps read in [`AgentSession::texts`] beside a prompt's own.
+    /// The kept texts and images the queue slot's prompt names: what the
+    /// core's shell keeps read in [`AgentSession::texts`] and
+    /// [`AgentSession::images`] beside a prompt's own.
     pub fn slot_texts(&self) -> Vec<AttachmentId> {
         attach::kept_ids(self.transcript.slot().attachments()).collect()
+    }
+
+    /// The queue slot's prompt's attachments.
+    pub fn slot_attachments(&self) -> &[brindle_transcript::Attachment] {
+        self.transcript.slot().attachments()
     }
 
     /// Every kept text the log's entries and the queue slot name: what the
@@ -510,6 +523,9 @@ pub enum Refused {
     TooManyAttachments { count: usize },
     /// A prompt linking a path past `MAX_PATH` bytes, which can't be cut.
     PathTooLong { len: usize },
+    /// A prompt whose images together pass `PROMPT_IMAGES` (OpenSpec
+    /// change `agents-prompt-images`, decision 4).
+    TooManyImageBytes { bytes: u64 },
 }
 
 impl fmt::Display for Refused {
@@ -573,6 +589,12 @@ impl fmt::Display for Refused {
                 f,
                 "an attached path is {len} bytes, over the limit of {}",
                 brindle_transcript::MAX_PATH
+            ),
+            Self::TooManyImageBytes { bytes } => write!(
+                f,
+                "the prompt's images are {bytes} bytes together, over the limit of {} ({} MiB)",
+                brindle_transcript::PROMPT_IMAGES,
+                brindle_transcript::PROMPT_IMAGES / (1024 * 1024)
             ),
         }
     }

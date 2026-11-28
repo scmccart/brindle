@@ -25,8 +25,10 @@
 //!   decision 9), so an agent's last output reaches the core before its
 //!   exit. With no core, it reads a session until its tail is full, so
 //!   the program blocks instead of losing output. Input past `INPUT_QUEUE_LIMIT` (4 MiB) waiting for
-//!   one session is dropped with an `ERROR`: lossy by design, since
-//!   Brindle's own budget in front of it is the same size.
+//!   one terminal session, or past `PIPE_INPUT_QUEUE_LIMIT` (16 MiB) for a
+//!   pipe session, is dropped with an `ERROR`: lossy by design, since
+//!   Brindle's own budget in front of a terminal is the same size, and an
+//!   agent's prompt line is at most 13 MiB.
 //! - **Faults:** each message from the core is handled under
 //!   `catch_unwind` (`Holder::guarded`). A failure is answered for its unit
 //!   (`unit_of`): `SPAWN_FAILED` for a `SPAWN`, else an `ERROR` for the
@@ -100,8 +102,14 @@ pub const CORE_BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// A holder that never had a session exits this long after starting, unless
 /// a core is connected.
 pub const UNUSED_LIMIT: Duration = Duration::from_secs(10);
-/// Input queued for one session past this is refused with an `ERROR`.
+/// Input queued for one terminal session past this is refused with an
+/// `ERROR`.
 const INPUT_QUEUE_LIMIT: usize = 4 * 1024 * 1024;
+/// Input queued for one pipe session (an agent's) past this is refused:
+/// larger, so a prompt line with its images (at most 13 MiB, OpenSpec
+/// change `agents-prompt-images`, decision 4) is never cut. A number, not
+/// a feature: the holder still parses nothing.
+pub const PIPE_INPUT_QUEUE_LIMIT: usize = 16 * 1024 * 1024;
 /// When a write to its core fails, the holder still reads what that core
 /// had sent, up to this much, before it drops the core.
 pub const DEAD_CORE_READ_LIMIT: usize = 16 * 1024 * 1024;
@@ -363,6 +371,16 @@ impl Io {
         match self {
             Self::Pty(pty) => pty.write(bytes),
             Self::Pipes(pipes) => pipes.piped.write_input(bytes),
+        }
+    }
+
+    /// The most input queued for the program before more is refused: a
+    /// terminal's [`INPUT_QUEUE_LIMIT`], a pipe session's
+    /// [`PIPE_INPUT_QUEUE_LIMIT`].
+    fn input_limit(&self) -> usize {
+        match self {
+            Self::Pty(_) => INPUT_QUEUE_LIMIT,
+            Self::Pipes(_) => PIPE_INPUT_QUEUE_LIMIT,
         }
     }
 
@@ -1282,12 +1300,12 @@ impl<L: EventLoop> Holder<L> {
         let Some(session) = self.sessions.get_mut(&data.session) else {
             return self.send_error(Some(data.session), no_session(data.session));
         };
-        if !session.io.as_ref().is_some_and(Io::takes_input) {
+        let Some(limit) = session.io.as_ref().filter(|io| io.takes_input()).map(Io::input_limit) else {
             // Hung up (or its stdin closed): the program is going, so its
             // input is moot.
             return;
-        }
-        if session.input.len() + data.bytes.len() > INPUT_QUEUE_LIMIT {
+        };
+        if session.input.len() + data.bytes.len() > limit {
             return self.send_error(
                 Some(data.session),
                 "the program isn't reading its input; dropped some",
@@ -2102,6 +2120,14 @@ mod tests {
         assert_eq!(read_limit(Dest::Tail { room: 0 }, false, FOLLOWING, chunk), 0);
         // A pause is the core's, so it means nothing without one.
         assert_eq!(read_limit(Dest::Tail { room: 100 }, true, FOLLOWING, chunk), 100);
+    }
+
+    /// OpenSpec change `agents-prompt-images`, task 2.5: a pipe session's
+    /// input bound holds the longest prompt line, and a terminal's stays.
+    #[test]
+    fn a_pipe_sessions_input_bound_holds_the_longest_prompt_line() {
+        const _: () = assert!(crate::acp::limits::LARGEST_PROMPT_LINE <= PIPE_INPUT_QUEUE_LIMIT);
+        assert_eq!((INPUT_QUEUE_LIMIT, PIPE_INPUT_QUEUE_LIMIT), (4 << 20, 16 << 20));
     }
 
     // OpenSpec change `agents-process-lifecycle`, task 5.1 (decision 9).

@@ -1,14 +1,15 @@
 //! The attachment store's file work on Windows (OpenSpec change
 //! `agents-prompt-context`, task 1.6a): directories private to the user
 //! and SYSTEM (created with the server directory's protected DACL, or an
-//! existing one protected again; a link or junction refused), texts
-//! written once and read-only, and the reads, removals and listings the
-//! core's store plan asks for (`server/core/attachments.rs` decides; this
+//! existing one protected again; a link or junction refused), uploads
+//! appended to piece by piece and then sealed read-only
+//! (`agents-prompt-images`), and the reads, ranged reads, removals and
+//! listings the core's store plan asks for (`server/core/attachments.rs` decides; this
 //! only does).
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -68,16 +69,62 @@ pub fn make_private(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes `text` to `file`, which must not exist yet, then makes it
-/// read-only. It takes the store directory's private DACL.
-pub fn write_once(file: &Path, text: &[u8]) -> io::Result<()> {
-    let mut out = OpenOptions::new().write(true).create_new(true).open(file)?;
-    out.write_all(text)?;
+/// Starts an upload's `file` (OpenSpec change `agents-prompt-images`,
+/// task 1.4), which must not exist yet: empty, with the store
+/// directory's private DACL.
+pub fn create(file: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).create_new(true).open(file).map(drop)
+}
+
+/// Appends `bytes` to an upload's `file`, refusing a link or a file that
+/// isn't there.
+pub fn append(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut out = OpenOptions::new()
+        .append(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(file)?;
+    if out.metadata()?.file_type().is_symlink() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "it is a link"));
+    }
+    out.write_all(bytes)
+}
+
+/// Seals a complete upload's `file`: written to disk and made read-only,
+/// so it is kept as it was sent.
+pub fn seal(file: &Path) -> io::Result<()> {
+    let out = OpenOptions::new()
+        .write(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(file)?;
+    let metadata = out.metadata()?;
+    if metadata.file_type().is_symlink() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "it is a link"));
+    }
     out.sync_data()?;
     drop(out);
-    let mut permissions = fs::metadata(file)?.permissions();
+    let mut permissions = metadata.permissions();
     permissions.set_readonly(true);
     fs::set_permissions(file, permissions)
+}
+
+/// At most `limit` bytes of `file` from byte `offset` (none past its end),
+/// and its whole length, refusing a link.
+pub fn read_range(file: &Path, offset: u64, limit: u64) -> io::Result<(Vec<u8>, u64)> {
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(file)?;
+    let metadata = input.metadata()?;
+    if metadata.file_type().is_symlink() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "it is a link"));
+    }
+    let total = metadata.len();
+    let mut bytes = Vec::new();
+    if offset < total {
+        input.seek(SeekFrom::Start(offset))?;
+        input.take(limit).read_to_end(&mut bytes)?;
+    }
+    Ok((bytes, total))
 }
 
 /// Writes a store's marker, replacing one there.
@@ -164,6 +211,13 @@ mod tests {
     use super::*;
     use crate::server::dir::tests::TempDir;
 
+    /// Writes `text` as an upload does: started, appended, sealed.
+    fn write_once(file: &Path, text: &[u8]) -> io::Result<()> {
+        create(file)?;
+        append(file, text)?;
+        seal(file)
+    }
+
     fn private(path: &Path) -> bool {
         let dacl = Dacl::of_path(path).unwrap();
         dacl.allows_only(&[&own_sid().unwrap(), SYSTEM_SID])
@@ -206,5 +260,30 @@ mod tests {
         remove_dir(&dir).unwrap();
         remove_dir(&dir).unwrap();
         assert!(list(&dir).unwrap().is_empty());
+    }
+
+    /// Task 1.4: an upload's file grows by its pieces, private while it
+    /// does, and once sealed is read-only; a range is read at the start,
+    /// the middle and past the end, each with the whole length.
+    #[test]
+    fn an_upload_is_appended_to_sealed_and_read_in_ranges() {
+        let temp = TempDir::new("store-upload");
+        let dir = temp.0.join("s");
+        make_private(&dir).unwrap();
+        let file = dir.join("1");
+        create(&file).unwrap();
+        assert!(private(&file));
+        assert_eq!(create(&file).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        append(&file, b"01234").unwrap();
+        append(&file, b"56789").unwrap();
+        seal(&file).unwrap();
+        assert!(fs::metadata(&file).unwrap().permissions().readonly());
+        assert!(OpenOptions::new().write(true).open(&file).is_err(), "a sealed file refuses writes");
+        assert_eq!(read_range(&file, 0, 4).unwrap(), (b"0123".to_vec(), 10));
+        assert_eq!(read_range(&file, 4, 4).unwrap(), (b"4567".to_vec(), 10));
+        assert_eq!(read_range(&file, 8, 4).unwrap(), (b"89".to_vec(), 10));
+        assert_eq!(read_range(&file, 10, 4).unwrap(), (Vec::new(), 10));
+        assert!(append(&dir.join("missing"), b"x").is_err());
+        remove_dir(&dir).unwrap();
     }
 }

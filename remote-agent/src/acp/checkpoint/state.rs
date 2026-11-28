@@ -737,6 +737,7 @@ pub(super) fn restore(
         prompts,
         directories,
         texts: BTreeMap::new(),
+        images: BTreeMap::new(),
     })
 }
 
