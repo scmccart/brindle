@@ -13,8 +13,10 @@
   Done: `starting.rs` joins `PURE_MODULES` and `fcis`'s table; 7 tests over the Claude, Codex and Copilot captures.
 - [x] 2.2 Add `AgentSession::starting` (`AgentSession::new` and `::choosing` take the values), `Phase::Applying { session, greeting, option, value }`, `Purpose::Starting` and `rpc.starting`, and the apply step (decision 12): `ready` applies values for a new conversation and spends them for a continue; each answer is read as a client set's, then the next is tried; misses and refusals are notices; output lost while applying; `Applying` in every phase match (not ready, reading, modes compared with the held options, stops as `Ready`). Unit tests in `reduce/` for each scenario of the `agent-sessions` delta but the restart. Verify with `cargo test -p brindle-remote-agent acp::reduce`.
   Done: the values go on with `AgentSession::with_starting` rather than new constructor arguments; `ready` takes `Opened::{New, Continued}`; 9 harness tests in `starting.rs`'s `applying` module.
-- [ ] 2.3 Checkpoint `starting` (whole, left out when empty), the `applying` phase and `Purpose::Starting` (`acp/checkpoint/state.rs`), with round-trip tests, a state without them reading as none, and an adoption mid-apply whose answer is read afterwards (`checkpoint/` tests). Verify with `cargo test -p brindle-remote-agent acp::checkpoint`.
-- [ ] 2.4 Extend `policy::agent_spawn_refusal` with the bounds of decision 11 (count, empty option, length, control characters), with unit tests. Verify with `cargo test -p brindle-remote-agent server::core::policy`.
+- [x] 2.3 Checkpoint `starting` (whole, left out when empty), the `applying` phase and `Purpose::Starting` (`acp/checkpoint/state.rs`), with round-trip tests, a state without them reading as none, and an adoption mid-apply whose answer is read afterwards (`checkpoint/` tests). Verify with `cargo test -p brindle-remote-agent acp::checkpoint`.
+  Done: the writing and reading landed with 2.2 (the phase match needed them); 3 tests here, including a truncated adoption's lost answer and an applying phase with no set out refused.
+- [x] 2.4 Extend `policy::agent_spawn_refusal` with the bounds of decision 11 (count, empty option, length, control characters), with unit tests. Verify with `cargo test -p brindle-remote-agent server::core::policy`.
+  Done: it takes the spawn's options; one test over each bound and the command's precedence.
 
 ## 3. The server's shell
 
