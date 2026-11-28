@@ -1541,7 +1541,7 @@ impl Connection {
         abandon: Option<&Abandon>,
     ) -> Result<Running> {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
-        let AgentSpawnRequest { command, args, cwd, env, profile, conversation, start, keeping, options } = request;
+        let AgentSpawnRequest { command, args, cwd, env, profile, conversation, start, keeping, options, terminals } = request;
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
                 req,
@@ -1556,6 +1556,7 @@ impl Connection {
                 attachments_dir: keeping.dir,
                 attachments_keep_days: keeping.keep_days,
                 options,
+                terminals,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;
@@ -3193,8 +3194,8 @@ impl Running {
     /// as transcript events.
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
         let session = self.id;
-        let AgentRestartRequest { command, args, env } = request;
-        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env }))
+        let AgentRestartRequest { command, args, env, terminals } = request;
+        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals }))
     }
 
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`):
@@ -3860,7 +3861,7 @@ mod tests {
             ..SpawnAgent::default()
         });
         let restart =
-            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone() });
+            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true });
         assert_eq!(env_of(frame(&restart, None)), own);
         let started = env_of(frame(&agent, Some(&endpoint)));
         assert_eq!((started["PATH"].as_str(), started["MODEL"].as_str()), ("/home/u/.local/bin:/usr/bin", "small"));
