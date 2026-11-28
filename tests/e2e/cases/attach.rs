@@ -339,6 +339,13 @@ fn zeros(lines: usize) -> String {
 /// What [`zeros`] prints last.
 const ZEROS_DONE: &str = "gen-done";
 
+/// When a notice is read, unscaled, after the last step: within the
+/// window's notice lifetime (`workspace::notices::NOTICE_LIFETIME`, 10 s),
+/// and late enough that the agent's start holding the steps back (the run's
+/// `--wait-for` of [`READY`]) still leaves the last step before the dump
+/// (`Run::dump_after_last_step`).
+const NOTICE_SHOWN: f64 = 6.0;
+
 /// The spec's bounds: a ninth attachment is refused on the notice line;
 /// an output over 256 KiB is refused with its size and the limit, the
 /// terminal keeping focus; one between 64 KiB and 256 KiB is sent whole as
@@ -348,7 +355,10 @@ pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
     let config = profile(ctx, "Fake", "ninth", ready(&ctx.dir.join("ninth.jsonl"), "Fake Agent"))?;
     let run = Run::new(ctx, "ninth").config(&config).agent("Fake").step_interval(0.5).wait_for(READY);
     let run = (1..=9).fold(run, |run, n| attach_file(run, &format!("f{n}.rs")));
-    let out = run.dump_at(24.0).run()?;
+    // The refusal is a notice, gone `workspace::notices::NOTICE_LIFETIME`
+    // (10 s, Brindle's clock, not stretched by `BRINDLE_E2E_SLOW`) after the
+    // ninth attach: dump a fixed `NOTICE_SHOWN` after it, not at a scaled time.
+    let out = run.dump_after_last_step(NOTICE_SHOWN).run()?;
     waited(&out)?;
     ensure!(out.dump.agent_draft().len() == 8, "ninth: draft {:?}", out.dump.agent);
     ensure!(
