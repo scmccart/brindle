@@ -78,6 +78,7 @@ mod list;
 mod login;
 mod options;
 mod permission;
+mod terminals;
 mod text;
 mod tools;
 mod turn;
@@ -89,6 +90,8 @@ pub use lifecycle::{Greeting, Log, Phase, Replay, Start};
 pub use list::ListAnswer;
 pub use login::{AfterLogin, Login};
 pub use text::session_title;
+pub use terminals::{COMMAND_COLS, COMMAND_ROWS, CommandEvent, TerminalOp};
+pub(in crate::acp) use terminals::{Offer, Terminal, Terminals, env_len};
 pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
 pub(super) use tools::{ToolBook, tool_index};
 
@@ -205,6 +208,9 @@ pub struct AgentSession {
     /// before each step that may send one (decision 6); never
     /// checkpointed. One missing here is missing from the store.
     pub texts: BTreeMap<AttachmentId, String>,
+    /// The terminals the agent is offered and created (OpenSpec change
+    /// `agents-client-terminals`).
+    pub(super) terminals: Terminals,
 }
 
 impl AgentSession {
@@ -249,6 +255,7 @@ impl AgentSession {
             prompts: PromptSupport::default(),
             directories: false,
             texts: BTreeMap::new(),
+            terminals: Terminals::default(),
         }
     }
 
@@ -384,6 +391,16 @@ pub enum Input<'a> {
     /// Handling this session failed in the core (a panic caught around
     /// `step`, decision 13): its ACP handling stops, with this reason.
     Fault { reason: String },
+    /// What the command the server runs for terminal `terminal` did
+    /// (OpenSpec change `agents-client-terminals`).
+    Terminal {
+        terminal: &'a str,
+        event: CommandEvent<'a>,
+    },
+    /// The session was adopted by a new core, which ended the commands the
+    /// last one ran for it (decision 5): their waiting requests are
+    /// answered.
+    TerminalsLost,
     /// Time passed (at the [`Output::wake`] asked for).
     Tick,
 }
@@ -637,6 +654,9 @@ pub struct Output {
     /// The answer to a client's list (`agents-session-list`), when the
     /// agent answered it or it can no longer be.
     pub listed: Option<ListAnswer>,
+    /// What to do with the agent's commands, in order, after its stdin
+    /// (OpenSpec change `agents-client-terminals`).
+    pub terminals: Vec<TerminalOp>,
 }
 
 impl Output {
@@ -653,10 +673,12 @@ impl Output {
             hang_up,
             wake,
             listed,
+            terminals,
         } = later;
         let mut both = self;
         both.events.extend(events);
         both.stdin.extend(stdin);
+        both.terminals.extend(terminals);
         Output {
             reply: reply.or(both.reply),
             checkpoint: Moment::wins(both.checkpoint, checkpoint),
@@ -711,6 +733,8 @@ fn run(session: &mut AgentSession, input: Input<'_>, now: Instant, event_limit: 
             step.flush_bad();
             step.fail(&reason);
         }
+        Input::Terminal { terminal, event } => step.command_event(terminal, event),
+        Input::TerminalsLost => step.terminals_lost(),
         Input::Tick => step.tick(),
     }
     step.finish()
@@ -1140,6 +1164,7 @@ impl Step<'_> {
                 self.flush_bad();
                 match self.s.rpc.dialect().request_kind(&method) {
                     RequestKind::Permission => self.permission(id, params),
+                    RequestKind::Terminal(method) => self.terminal_request(id, method, params),
                     RequestKind::Unoffered => {
                         self.out
                             .stdin
@@ -3130,6 +3155,9 @@ mod tests {
                 req: 4,
                 result: Err("gone".into()),
             }),
+            terminals: vec![TerminalOp::End {
+                terminal: "brindle-1".into(),
+            }],
         };
         let later = Output {
             events: vec![Event::Turn {
@@ -3141,9 +3169,13 @@ mod tests {
             hang_up: false,
             wake: None,
             listed: None,
+            terminals: vec![TerminalOp::End {
+                terminal: "brindle-2".into(),
+            }],
         };
         let both = earlier.clone().then(later);
         assert_eq!(both.events.len(), 2);
+        assert_eq!(both.terminals.len(), 2, "both outputs' terminal ops, in order");
         assert_eq!(both.stdin, b"one\ntwo\n");
         assert_eq!(both.reply, Some(Ok(())));
         assert_eq!(both.checkpoint, Some(Moment::BeforeRequest));

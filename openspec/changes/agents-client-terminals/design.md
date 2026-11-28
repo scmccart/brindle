@@ -171,7 +171,7 @@ The read-back text, the terminals' states and their commands aren't written (dec
 ## Risks / Trade-offs
 
 - [The command bypasses the agent's sandbox] → the user decided it runs as the agent's user on its host; the profile key turns it off, and the README says what it means.
-- [A command that waits for input (a pager, a prompt) never ends] → the agent can `kill` or `release` it, and ending the agent ends it. The terminal server adds no `PAGER` to the agent's environment: the environment is the agent's (decision 3). A follow-up can add one if real agents hit it.
+- [A command that waits for input (a pager, a prompt) never ends] → the agent can `kill` or `release` it, and ending the agent ends it. As built, a command's environment starts from `TERM=dumb`, `PAGER=cat` and `GIT_PAGER=cat`, under the agent's and the request's (see "As built"), so `git log` and `man` don't stop at a pager.
 - [An upgrade ends a running command] → decision 5; the agent is answered and the log says so.
 - [ConPTY re-renders output as a screen on Windows] → the plain filter removes its sequences; the wide size (decision 4) avoids its line breaks for most output. The read-back may differ from the program's bytes on Windows; the real-process tests run on Linux, and the Windows check is manual.
 - [No agent may use it] → decision 2; the offer costs an agent that ignores it nothing.
@@ -181,6 +181,18 @@ The read-back text, the terminals' states and their commands aren't written (dec
 ## Migration Plan
 
 Additive. A Brindle and its helper of this build offer terminals for agent profiles by default; `terminals = false` keeps today's behaviour. A core upgraded from a pre-release build adopts agent checkpoints with neither field as not offered (the agent was never told otherwise). Rollback: an older core ignores the new fields and lists an agent's command as a session (decision 11).
+
+## As built (2026-11-28)
+
+Where the code differs from the decisions above, and why. Only the fault's answers change a requirement: "An agent's commands end with its process" in this change's `agent-sessions` delta, amended to match.
+
+- **The reducer's types** (decision 8) are `Terminal { command, cwd, state: TerminalState, text: Readback, waits }` with `TerminalState::{Starting { create }, Running, Exited(CommandExit)}`, the transcript's own exit type, rather than separate `Run` and `Ended` enums: the row already shows a `CommandExit`, and a holder's loss reads as an exit with no code. The shell's ops are `Output::terminals: Vec<TerminalOp>`, the holder's events `Input::Terminal { terminal, event: CommandEvent }`, and the adoption's step `Input::TerminalsLost`.
+- **Refusals** (decision 8): there is no `NotOffered` variant. A terminal method from an agent that wasn't offered terminals goes down the path every unknown method takes, `-32601`, so the answer is byte for byte what a core before this change sent. The restart's refusal is `Restarted` (decision 8's `Lost`).
+- **A fault answers what waits** (decision 5): when the session's ACP handling fails but the agent's process runs on (`Closing::LeftRunning`), its commands are ended and each waiting terminal request is answered `-32603` "the terminal server's ACP handling failed", rather than left unanswered. The process may still read its stdin, and an unanswered `wait_for_exit` would hang its tool call for good; the answer is one line per waiting request, at most `MAX_TERMINAL_REQUESTS`. The agent's exit, its loss and a restart's hang-up answer nothing, as decided.
+- **The command's environment** (decision 3): `TERM=dumb`, `PAGER=cat` and `GIT_PAGER=cat` first, then the agent's environment, then the request's `env`. Either of the last two overrides them. A command on a PTY with the agent's `TERM` and no pager setting stops at `less` for `git log`, waiting for a key no one can press; the read-back filter has no use for a `TERM` that asks for colour.
+- **The core's command table** (decision 9): `CommandSession { holder, owner: Option<(agent, terminal)>, hung_up }`. A command is spawned directly on its agent's own holder, the one already running the agent, so it needs no placement and no `Waiting` state: the agent's host is that holder's (decision 3). An adopted command is one whose `owner` is `None`, hung up at once and forgotten at its `EXITED`; a running command whose agent is gone is hung up the same way. A failed send of the `SPAWN` steps `CommandEvent::Failed` at once.
+- **The notice** (decision 10): "the terminal server restarted and ended a command it ran for the agent", or "… ended N commands it ran for the agent".
+- **`TERMINALS_STATE`** counts 64 bytes of JSON per terminal, not 8, for its quoting and separators. That is still well within the spare.
 
 ## Open Questions
 

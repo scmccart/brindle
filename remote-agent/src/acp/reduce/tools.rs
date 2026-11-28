@@ -567,6 +567,26 @@ impl Step<'_> {
                         .get(&terminal)
                         .filter(|open| open.entry == entry)
                         .and_then(|open| old.get(open.item as usize));
+                    let ours = match open {
+                        Some(ToolItem::Output(_)) => None,
+                        Some(ToolItem::Text { .. } | ToolItem::Diff(_)) | None => {
+                            self.command_item(&terminal)
+                        }
+                    };
+                    // A command the server runs for the agent: its row
+                    // shows what it kept, and appends while it runs
+                    // (`agents-client-terminals` decision 4).
+                    if let Some((output, running)) = ours {
+                        if running {
+                            terminals.push((terminal, at));
+                        }
+                        if budget.take(&output) {
+                            kept.push(output);
+                        } else if running {
+                            terminals.pop();
+                        }
+                        continue;
+                    }
                     let output = match open {
                         Some(item @ ToolItem::Output(_)) => item.clone(),
                         Some(ToolItem::Text { .. } | ToolItem::Diff(_)) | None => {

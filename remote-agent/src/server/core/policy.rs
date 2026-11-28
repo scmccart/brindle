@@ -1431,6 +1431,7 @@ mod tests {
                     command: "agent".into(),
                     args: Vec::new(),
                     env: BTreeMap::new(),
+                    terminals: false,
                 },
                 cwd: "/w".into(),
             },

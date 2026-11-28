@@ -16,7 +16,8 @@ use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::Value;
 
 use crate::acp::envelope::Id;
-use crate::acp::forms::{Continued, OptionKey, PromptPart, Request};
+use crate::acp::forms::{CommandExit, Continued, OptionKey, PromptPart, Request, TerminalRefusal};
+use crate::acp::limits::{MAX_TERMINAL_REQUESTS, MAX_TERMINALS};
 
 /// The ACP version this module speaks.
 pub const VERSION: u16 = 1;
@@ -24,14 +25,23 @@ pub const VERSION: u16 = 1;
 /// The line that writes `request`.
 pub fn encode(request: Request<'_>) -> Vec<u8> {
     match request {
-        Request::Initialize { id, version } => call(
+        Request::Initialize {
             id,
-            "initialize",
-            &format!(
-                r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},"session":{{"configOptions":{{"boolean":{{}}}}}}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
-                quote(version)
-            ),
-        ),
+            version,
+            terminals,
+        } => {
+            // `terminal` only when offered (`agents-client-terminals`
+            // decision 1), so the line is otherwise as before.
+            let terminal = if terminals { r#","terminal":true"# } else { "" };
+            call(
+                id,
+                "initialize",
+                &format!(
+                    r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},"session":{{"configOptions":{{"boolean":{{}}}}}}{terminal}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
+                    quote(version)
+                ),
+            )
+        }
         Request::Authenticate { id, method } => call(
             id,
             "authenticate",
@@ -150,7 +160,77 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
                 quote(refusal.message())
             ))
         }
+        Request::TerminalCreated { id, terminal } => {
+            result(id, &format!(r#"{{"terminalId":{}}}"#, quote(terminal)))
+        }
+        Request::TerminalOutput {
+            id,
+            output,
+            truncated,
+            exit,
+        } => {
+            let exit = exit.map_or_else(String::new, |exit| {
+                format!(r#","exitStatus":{}"#, exit_status(exit))
+            });
+            result(
+                id,
+                &format!(r#"{{"output":{},"truncated":{truncated}{exit}}}"#, quote(output)),
+            )
+        }
+        Request::TerminalExit { id, exit } => result(id, &exit_status(exit)),
+        Request::TerminalDone { id } => result(id, "{}"),
+        Request::TerminalRefused { id, refusal } => {
+            let (code, message) = terminal_refusal(refusal);
+            line(format!(
+                r#"{{"jsonrpc":"2.0","id":{},"error":{{"code":{code},"message":{}}}}}"#,
+                id.encode(),
+                quote(&message)
+            ))
+        }
     }
+}
+
+/// A terminal request's refusal as its JSON-RPC code and message: `-32602`
+/// for what the request got wrong, `-32603` for what the server can't do.
+fn terminal_refusal(refusal: TerminalRefusal<'_>) -> (i64, String) {
+    match refusal {
+        TerminalRefusal::BadParams(why) => (-32602, format!("Invalid params: {why}")),
+        TerminalRefusal::Unknown => (-32602, "Invalid params: unknown terminal".to_owned()),
+        TerminalRefusal::TooMany => (
+            -32603,
+            format!("an agent holds at most {MAX_TERMINALS} terminals; release one first"),
+        ),
+        TerminalRefusal::Busy => (
+            -32603,
+            format!("at most {MAX_TERMINAL_REQUESTS} terminal requests may wait at once"),
+        ),
+        TerminalRefusal::StartFailed(why) => (-32603, why.to_owned()),
+        TerminalRefusal::Released => (-32603, "the terminal was released".to_owned()),
+        TerminalRefusal::Restarted => (
+            -32603,
+            "the terminal server restarted and ended the command".to_owned(),
+        ),
+    }
+}
+
+/// An exit as v1's `TerminalExitStatus`: the code (a Windows code as its
+/// unsigned value), or no code and no signal when none is known.
+fn exit_status(exit: CommandExit) -> String {
+    match exit.code {
+        Some(code) => format!(
+            r#"{{"exitCode":{},"signal":null}}"#,
+            u32::from_ne_bytes(code.to_ne_bytes())
+        ),
+        None => r#"{"exitCode":null,"signal":null}"#.to_owned(),
+    }
+}
+
+/// A result answering the agent's request `id`.
+fn result(id: &Id, result: &str) -> Vec<u8> {
+    line(format!(
+        r#"{{"jsonrpc":"2.0","id":{},"result":{result}}}"#,
+        id.encode()
+    ))
 }
 
 /// The method that continues a conversation as `how` says.
@@ -226,6 +306,77 @@ mod tests {
 
     fn text(bytes: Vec<u8>) -> String {
         String::from_utf8(bytes).unwrap_or_default()
+    }
+
+    /// `agents-client-terminals` decision 8: each answer to a terminal
+    /// request, in the schema's field names.
+    #[test]
+    fn terminal_answers_are_their_results_and_errors() {
+        let id = Id::number(7);
+        assert_eq!(
+            text(encode(Request::TerminalCreated { id: &id, terminal: "brindle-1" })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"terminalId\":\"brindle-1\"}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::TerminalOutput {
+                id: &id,
+                output: "one\n\"two\"\n",
+                truncated: false,
+                exit: None,
+            })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"output\":\"one\\n\\\"two\\\"\\n\",\"truncated\":false}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::TerminalOutput {
+                id: &id,
+                output: "",
+                truncated: true,
+                exit: Some(CommandExit { code: Some(3) }),
+            })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"output\":\"\",\"truncated\":true,\
+             \"exitStatus\":{\"exitCode\":3,\"signal\":null}}}\n"
+        );
+        assert_eq!(
+            text(encode(Request::TerminalExit { id: &id, exit: CommandExit { code: None } })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"exitCode\":null,\"signal\":null}}\n"
+        );
+        // A Windows status as its unsigned value.
+        assert_eq!(
+            text(encode(Request::TerminalExit {
+                id: &id,
+                exit: CommandExit { code: Some(-1_073_741_819) },
+            })),
+            "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"exitCode\":3221225477,\"signal\":null}}\n"
+        );
+        let string = Id::parse(&serde_json::Value::from("t\"1")).unwrap_or_else(|| Id::number(0));
+        assert_eq!(
+            text(encode(Request::TerminalDone { id: &string })),
+            "{\"jsonrpc\":\"2.0\",\"id\":\"t\\\"1\",\"result\":{}}\n"
+        );
+        for (refusal, code, message) in [
+            (TerminalRefusal::BadParams("no command"), -32602, "Invalid params: no command"),
+            (TerminalRefusal::Unknown, -32602, "Invalid params: unknown terminal"),
+            (
+                TerminalRefusal::TooMany,
+                -32603,
+                "an agent holds at most 8 terminals; release one first",
+            ),
+            (TerminalRefusal::Busy, -32603, "at most 16 terminal requests may wait at once"),
+            (TerminalRefusal::StartFailed("cannot run x: not found"), -32603, "cannot run x: not found"),
+            (TerminalRefusal::Released, -32603, "the terminal was released"),
+            (
+                TerminalRefusal::Restarted,
+                -32603,
+                "the terminal server restarted and ended the command",
+            ),
+        ] {
+            let line = text(encode(Request::TerminalRefused { id: &id, refusal }));
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+            assert_eq!(value["id"], 7, "{line}");
+            assert_eq!(value["error"]["code"], code, "{line}");
+            assert_eq!(value["error"]["message"], message, "{line}");
+            assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line}");
+        }
     }
 
     /// A prompt's parts in order (OpenSpec change `agents-prompt-context`,

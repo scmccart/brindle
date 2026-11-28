@@ -101,6 +101,10 @@ pub fn adopt(
                     ..Output::default()
                 }
             };
+            // The commands the last core ran for it were hung up with it
+            // (`agents-client-terminals` decision 5): the requests waiting
+            // on them are answered.
+            output = output.then(reduce::step(&mut session, Input::TerminalsLost, now));
             // Stored with a continue's spawn, before its `SPAWNED`: the
             // agent was sent nothing, so it starts now, continuing.
             if let Phase::Spawning { .. } = session.phase {

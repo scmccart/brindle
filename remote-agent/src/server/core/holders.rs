@@ -18,6 +18,7 @@ use super::clients::error;
 use super::policy::{self, Adoption, HolderView, Placement, Stage};
 use super::sessions::{Life, RestartStage, Session, SpawnRequest};
 use super::{ADOPT_LIMIT, Core, Source, log};
+use crate::acp::reduce::CommandEvent;
 use crate::server::conn::Conn;
 use crate::server::daemon::{self, ReadyPipe};
 use crate::server::event_loop::{EventLoop, Interest, Token};
@@ -409,6 +410,25 @@ impl<L: EventLoop> Core<L> {
     fn handle_holder(&mut self, token: Token, message: ToCore) {
         match message {
             ToCore::Welcome(welcome) => self.adopt(token, welcome),
+            // A command the core runs for an agent is its agent's
+            // (`agents-client-terminals` decision 9).
+            ToCore::Output(data) if self.is_command(token, data.session) => {
+                let event = CommandEvent::Output { bytes: &data.bytes };
+                self.command_event(token, data.session, event);
+            }
+            ToCore::Spawned(spawned) if self.is_command(token, spawned.session) => {
+                self.command_event(token, spawned.session, CommandEvent::Started);
+            }
+            ToCore::SpawnFailed(failed) if self.is_command(token, failed.session) => {
+                let event = CommandEvent::Failed {
+                    message: &failed.message,
+                };
+                self.command_event(token, failed.session, event);
+            }
+            ToCore::Exited(exited) if self.is_command(token, exited.session) => {
+                let event = CommandEvent::Exited { code: exited.code };
+                self.command_event(token, exited.session, event);
+            }
             ToCore::Output(data) => self.session_output(token, data.session, data.bytes),
             ToCore::Spawned(spawned) => self.session_spawned(token, spawned.session, spawned.pid),
             ToCore::SpawnFailed(failed) => {
@@ -523,6 +543,9 @@ impl<L: EventLoop> Core<L> {
                 continue;
             }
             self.next_session = self.next_session.max(id.saturating_add(1));
+            if self.commands.contains_key(&id) || self.adopt_command(token, &held) {
+                continue;
+            }
             let (session, repaired) = match Session::adopted(token, held, now) {
                 Ok(adopted) => adopted,
                 Err(line) => {
@@ -617,6 +640,9 @@ impl<L: EventLoop> Core<L> {
                 lost.len()
             );
         }
+        // Its commands first: their agents are told before they are lost
+        // too, when they ran there.
+        self.holder_commands_lost(token);
         for id in lost {
             self.session_lost(token, id);
         }

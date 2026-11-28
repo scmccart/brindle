@@ -141,10 +141,22 @@ impl Rpc {
     }
 
     /// `initialize`, asking for the newest version Brindle speaks as
-    /// Brindle at `version` ([`Request::Initialize`]).
+    /// Brindle at `version` ([`Request::Initialize`]), offering no
+    /// terminals.
+    #[cfg(test)]
     pub fn initialize(&mut self, version: &str) -> Vec<u8> {
+        self.initialize_offering(version, false)
+    }
+
+    /// The same, offering the terminal methods when `terminals` is set
+    /// (OpenSpec change `agents-client-terminals`).
+    pub fn initialize_offering(&mut self, version: &str, terminals: bool) -> Vec<u8> {
         let id = self.request(Purpose::Initialize);
-        Dialect::newest().encode(Request::Initialize { id, version })
+        Dialect::newest().encode(Request::Initialize {
+            id,
+            version,
+            terminals,
+        })
     }
 
     /// `authenticate` with the login method `method` (`agents-login`); the
@@ -407,6 +419,31 @@ mod tests {
     /// task 1.1), whose `initialize` is Brindle's.
     const CLAUDE_AUTH: &str =
         include_str!("../../tests/fixtures/acp/claude-code-acp-0.16.2-auth-terminal.log");
+
+    /// `agents-client-terminals` decision 1: offered, `terminal` follows
+    /// `session` and the line is otherwise as before; the captures made
+    /// offering it had it beside `auth` alone.
+    #[test]
+    fn initialize_offers_terminals_only_when_asked() {
+        const CODEX_TERMINAL: &str =
+            include_str!("../../tests/fixtures/acp/codex-acp-2.12.0-edit-run-terminal.log");
+        let captured = captured(CODEX_TERMINAL, r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#);
+        assert!(captured.contains(r#""clientCapabilities":{"auth":{"terminal":true},"terminal":true}"#));
+        let offered = text(&Rpc::new().initialize_offering("0.3.0", true)).to_owned();
+        let plain = text(&Rpc::new().initialize_offering("0.3.0", false)).to_owned();
+        assert_eq!(
+            offered,
+            plain.replace(
+                r#""session":{"configOptions":{"boolean":{}}}}"#,
+                r#""session":{"configOptions":{"boolean":{}}},"terminal":true}"#
+            )
+        );
+        assert_ne!(offered, plain);
+        assert_eq!(plain, text(&Rpc::new().initialize("0.3.0")));
+        let value: Value = serde_json::from_str(&offered).unwrap_or_default();
+        assert_eq!(value["params"]["clientCapabilities"]["terminal"], json!(true));
+        assert_eq!(value["params"]["clientCapabilities"].get("fs"), None);
+    }
 
     #[test]
     fn initialize_asks_for_version_1_advertising_auth_terminal_and_boolean_options() {

@@ -634,6 +634,7 @@ impl Session {
         let (meta, content, cols, rows) = match &spawn {
             SpawnRequest::Terminal(spawn) => (
                 SessionMeta {
+                    agent: None,
                     command: command_line(spawn.command.as_deref(), &spawn.args),
                     cwd: spawn.cwd.clone(),
                     key: session_key(),
@@ -651,6 +652,7 @@ impl Session {
             // Its listed directory is the absolute one its agent works in.
             SpawnRequest::Agent { spawn, cwd } => (
                 SessionMeta {
+                    agent: None,
                     command: command_line(Some(&spawn.command), &spawn.args),
                     cwd: Some(cwd.clone()),
                     key: session_key(),
@@ -668,7 +670,8 @@ impl Session {
                         (None, Some(SpawnStart::Choose)) => Agent::choosing(cwd.clone()),
                         (Some(conversation), _) => Agent::continuing(conversation),
                     }
-                    .keeping(super::kept::spawn_store(spawn)),
+                    .keeping(super::kept::spawn_store(spawn))
+                    .offering(spawn.terminals.then_some(&spawn.env)),
                 )),
                 0,
                 0,
@@ -749,7 +752,7 @@ fn kept_layout(
 /// A new session's key: 128 random bits as hex, from `/dev/urandom`. If
 /// that can't be read, the time, pid and a counter stand in: unique enough
 /// for telling one host's sessions apart.
-fn session_key() -> String {
+pub(super) fn session_key() -> String {
     use std::io::Read as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     let mut bytes = [0u8; 16];
@@ -767,7 +770,7 @@ fn session_key() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn unix_now() -> u64 {
+pub(super) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
@@ -829,9 +832,13 @@ impl<L: EventLoop> Core<L> {
         self.place_waiting();
     }
 
-    fn allocate_id(&mut self) -> SessionId {
+    /// A session id no session, waiting spawn or command has: commands
+    /// share the holders' ids (`agents-client-terminals` decision 9).
+    pub(super) fn allocate_id(&mut self) -> SessionId {
         let (id, next) = free_id(self.next_session, |id| {
-            self.sessions.contains_key(&id) || self.waiting.iter().any(|waiting| waiting.id == id)
+            self.sessions.contains_key(&id)
+                || self.commands.contains_key(&id)
+                || self.waiting.iter().any(|waiting| waiting.id == id)
         });
         self.next_session = next;
         id
@@ -1523,6 +1530,9 @@ impl<L: EventLoop> Core<L> {
         for id in all {
             self.end_session(id);
         }
+        // Their agents' exits would end them; a hang-up now ends them as
+        // soon (`agents-client-terminals` decision 9).
+        self.hang_up_commands();
     }
 
     /// Hangs a session up, or forgets one that already exited.
@@ -1602,15 +1612,20 @@ impl<L: EventLoop> Core<L> {
         }
         session.paused = paused;
         let holder = session.holder;
-        let target = h1::SessionRef { session: id };
-        self.send_holder(
-            holder,
-            if paused {
-                ToHolder::Pause(target)
-            } else {
-                ToHolder::Resume(target)
-            },
-        );
+        // Its commands' output reaches its client as its log's events
+        // (`agents-client-terminals` decision 9), so they pause with it.
+        let targets = std::iter::once(id).chain(self.commands_of(id));
+        for session in targets.collect::<Vec<_>>() {
+            let target = h1::SessionRef { session };
+            self.send_holder(
+                holder,
+                if paused {
+                    ToHolder::Pause(target)
+                } else {
+                    ToHolder::Resume(target)
+                },
+            );
+        }
     }
 
     /// Pauses (or resumes) every session whose output goes to `client`.
@@ -2270,6 +2285,7 @@ mod tests {
                     command: "agent".into(),
                     args: Vec::new(),
                     env: Default::default(),
+                    terminals: false,
                 },
                 cwd: "/w".into(),
             },
