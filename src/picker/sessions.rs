@@ -688,7 +688,7 @@ mod tests {
         let agent = SessionInfo {
             command: "claude-code-acp".into(),
             cwd: Some("/src".into()),
-            agent: Some(AgentInfo { activity: AgentActivity::Blocked, name: Some("Claude".into()) }),
+            agent: Some(AgentInfo { activity: AgentActivity::Blocked, name: Some("Claude".into()), title: None }),
             ..info(5, "ignored", 140)
         };
         let listed = [(Host::Local, Listing::Sessions(vec![info(4, "shell", 100), agent]))];

@@ -460,7 +460,11 @@ mod tests {
             command: "agent --acp".into(),
             cwd: Some("/home/u/src".into()),
             started: 1000,
-            agent: Some(AgentInfo { activity: AgentActivity::Blocked, name: Some("fake".into()) }),
+            agent: Some(AgentInfo {
+                activity: AgentActivity::Blocked,
+                name: Some("fake".into()),
+                title: None,
+            }),
             ..Default::default()
         };
         assert_eq!(
@@ -474,7 +478,11 @@ mod tests {
             AgentActivity::Done,
             AgentActivity::Error,
         ] {
-            session.agent = Some(AgentInfo { activity, name: None });
+            session.agent = Some(AgentInfo {
+                activity,
+                name: None,
+                title: None,
+            });
             session.title = "ignored".into();
             let line = list_line(&session, 1005);
             let title = line.split('\t').nth(7).unwrap();

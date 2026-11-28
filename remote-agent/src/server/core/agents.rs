@@ -329,14 +329,16 @@ impl Agent {
         }
     }
 
-    /// What `LIST` says of it: its activity, and the name its agent gave
-    /// in `initialize` while it is ready. One still being adopted is
+    /// What `LIST` says of it: its activity, the name its agent gave in
+    /// `initialize` while it is ready, and its conversation's title in any
+    /// state (`agents-session-info` decision 7). One still being adopted is
     /// `working`, as a starting agent is.
     pub(super) fn info(&self) -> AgentInfo {
         match &self.acp {
             Acp::Adopting { .. } => AgentInfo {
                 activity: AgentActivity::Working,
                 name: None,
+                title: None,
             },
             Acp::Running(acp) => {
                 let transcript = acp.transcript();
@@ -353,6 +355,9 @@ impl Agent {
                 AgentInfo {
                     activity: activity(transcript.activity()),
                     name,
+                    title: transcript
+                        .conversation()
+                        .and_then(|conversation| conversation.title.clone()),
                 }
             }
         }
@@ -601,6 +606,15 @@ impl AgentCommand {
                 option: set.option,
                 value: set.value,
             },
+        }
+    }
+
+    /// `AGENT_SET_TITLE` (OpenSpec change `agents-session-info`).
+    pub(super) fn set_title(set: client::AgentSetTitle) -> Self {
+        Self {
+            req: Some(set.req),
+            session: set.session,
+            command: Command::SetTitle { title: set.title },
         }
     }
 }
@@ -1432,7 +1446,8 @@ mod tests {
             agent.info(),
             AgentInfo {
                 activity: AgentActivity::Working,
-                name: None
+                name: None,
+                title: None,
             }
         );
         let events: Vec<Event> = agent
@@ -1449,6 +1464,39 @@ mod tests {
         let adopting = Agent::adopting();
         assert_eq!(adopting.info().activity, AgentActivity::Working);
         assert!(adopting.replay(brindle_transcript::PAGE_BYTES).unwrap().is_empty());
+    }
+
+    /// `agents-session-info` decision 7: the conversation's title is
+    /// listed, whatever the agent's state.
+    #[test]
+    fn a_listed_agent_carries_its_conversations_title_after_it_stops() {
+        let mut acp = AgentSession::new("/home/u".into(), "test".into());
+        let now = Instant::now();
+        let lines = [
+            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"session_info_update","title":"Hello.txt file creation"}}}"#,
+        ];
+        reduce::step(&mut acp, Input::Spawned, now);
+        for line in lines {
+            reduce::step(&mut acp, Input::Stdout(format!("{line}\n").as_bytes()), now);
+        }
+        let mut agent = Agent::with(Acp::Running(Box::new(acp)));
+        let title = Some("Hello.txt file creation".to_owned());
+        assert_eq!(
+            agent.info(),
+            AgentInfo {
+                activity: AgentActivity::Idle,
+                name: Some("fake".into()),
+                title: title.clone(),
+            }
+        );
+        let Acp::Running(acp) = &mut agent.acp else {
+            panic!("running");
+        };
+        reduce::step(acp, Input::Exited { code: Some(0), stderr: b"" }, now);
+        let info = agent.info();
+        assert_eq!((info.name, info.title), (None, title));
     }
 
     #[test]

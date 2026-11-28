@@ -2672,7 +2672,8 @@ impl Connection {
             | ToCore::AgentUploadBegin(client::AgentUploadBegin { req, .. })
             | ToCore::AgentUploadEnd(client::AgentUploadEnd { req, .. })
             | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. })
-            | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. }) => Some(*req),
+            | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. })
+            | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3024,6 +3025,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentUploadEnd(_)
         | ToCore::AgentReadAttachment(_)
         | ToCore::AgentFindFiles(_)
+        | ToCore::AgentSetTitle(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3446,7 +3448,6 @@ impl Running {
         let option = option.to_string();
         self.agent_request(|req| ToCore::AgentSetOption(client::AgentSetOption { req, session, option, value }))
     }
-
     /// Cancels the running turn (`AGENT_CANCEL`, which has no answer; a
     /// refused one comes back as the session's note); [`NotSent::Gone`]
     /// once the connection no longer shows the session.

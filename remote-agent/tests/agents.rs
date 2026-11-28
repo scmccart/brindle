@@ -381,7 +381,10 @@ fn an_agent_session_runs_a_turn_through_the_core() {
     // directory the agent was given.
     let info = listed(&mut client, id).expect("the agent session is listed");
     assert_eq!((info.cols, info.rows, info.pid), (0, 0, pid));
-    assert_eq!(info.agent, Some(AgentInfo { activity: AgentActivity::Done, name: Some("fake".into()) }));
+    assert_eq!(
+        info.agent,
+        Some(AgentInfo { activity: AgentActivity::Done, name: Some("fake".into()), title: None })
+    );
     assert!(info.command.contains("brindle-fake-acp-agent"), "{}", info.command);
     let cwd = info.cwd.expect("a listed directory");
     assert!(Path::new(&cwd).is_absolute(), "{cwd}");

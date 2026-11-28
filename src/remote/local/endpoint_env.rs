@@ -67,7 +67,8 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentUploadChunk(_)
         | ToCore::AgentUploadEnd(_)
         | ToCore::AgentReadAttachment(_)
-        | ToCore::AgentFindFiles(_) => None,
+        | ToCore::AgentFindFiles(_)
+        | ToCore::AgentSetTitle(_) => None,
     }
 }
 
@@ -195,7 +196,8 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentUploadChunk(_)
         | ToCore::AgentUploadEnd(_)
         | ToCore::AgentReadAttachment(_)
-        | ToCore::AgentFindFiles(_) => return None,
+        | ToCore::AgentFindFiles(_)
+        | ToCore::AgentSetTitle(_) => return None,
     };
     Some((message, fallback))
 }

@@ -388,6 +388,7 @@ mod tests {
         let agent = crate::remote::protocol::client::AgentInfo {
             activity: crate::remote::protocol::client::AgentActivity::Idle,
             name: None,
+            title: None,
         };
         SessionInfo { agent: Some(agent), ..info(session, key, started) }
     }
@@ -532,7 +533,10 @@ mod tests {
 
     fn agent_session(profile: Option<&str>) -> SessionInfo {
         use crate::remote::protocol::client::{AgentActivity, AgentInfo};
-        SessionInfo { agent: Some(AgentInfo { activity: AgentActivity::Idle, name: None }), ..started_with(profile) }
+        SessionInfo {
+            agent: Some(AgentInfo { activity: AgentActivity::Idle, name: None, title: None }),
+            ..started_with(profile)
+        }
     }
 
     /// `profiles()` with agent profiles: `Fake` here, `Agent on A8` and

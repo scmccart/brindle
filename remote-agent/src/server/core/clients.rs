@@ -376,6 +376,9 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentUploadEnd(end) => self.client_agent_upload_end(client, end),
             ToCore::AgentReadAttachment(read) => self.client_agent_read_attachment(client, read),
             ToCore::AgentFindFiles(find) => self.client_find_files(client, find),
+            ToCore::AgentSetTitle(set) => {
+                self.client_agent_command(client, AgentCommand::set_title(set))
+            }
         }
     }
 

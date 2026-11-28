@@ -498,7 +498,7 @@ mod tests {
 
     fn agent(info: SessionInfo) -> SessionInfo {
         use crate::remote::protocol::client::{AgentActivity, AgentInfo};
-        SessionInfo { agent: Some(AgentInfo { activity: AgentActivity::Done, name: None }), ..info }
+        SessionInfo { agent: Some(AgentInfo { activity: AgentActivity::Done, name: None, title: None }), ..info }
     }
 
     /// A layout of `a | (b / c)`, `active` the active key.

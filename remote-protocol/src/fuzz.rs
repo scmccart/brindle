@@ -522,6 +522,11 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_WELCOME,
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"find_files":{value}}}"#),
         ));
+        // Titles (`agents-session-info`).
+        cases.push((
+            client::MSG_AGENT_SET_TITLE,
+            format!(r#"{{"req":{value},"session":{value},"title":{value}}}"#),
+        ));
     }
     let decoders = decoders();
     for (msg_type, payload) in cases {

@@ -6,7 +6,8 @@ Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target
 
 - [x] 1.1 Add `ContextUsage { used, size }` and `Conversation.usage` and `Conversation.retitle` (each defaulted and left out when unset) in `transcript/src/event.rs`; extend the replay property test and `src/fuzz.rs` with them; add `tests/fixtures/v4/conversation-usage.json` and `conversation-retitle.json` with `BRINDLE_REGEN_FIXTURES=1`, and check that `git status` shows only the new files; verify with `cargo test -p brindle-transcript`.
   Done: both fields and fixtures, the fuzz's conversations draw them, and `acp/limits.rs`'s row covers them. The new draws exposed a fold bug (a page reaching into trimmed entries), fixed in its own commit with `FoldError::PageTrimmed`.
-- [ ] 1.2 Add `AgentInfo.title` (left out when `None`) and `AGENT_SET_TITLE` (`MSG_AGENT_SET_TITLE` = 25, `ToCore::AgentSetTitle(AgentSetTitle { req, session, title })`) in `remote-protocol/src/client.rs` with its round trip and fuzzing; add the `client-agent-set-title` and `client-agent-list-titled` transcripts to `remote-protocol/tests/transcripts.rs`, the older fixtures byte for byte; verify with `cargo test -p brindle-remote-protocol`.
+- [x] 1.2 Add `AgentInfo.title` (left out when `None`) and `AGENT_SET_TITLE` (`MSG_AGENT_SET_TITLE` = 25, `ToCore::AgentSetTitle(AgentSetTitle { req, session, title })`) in `remote-protocol/src/client.rs` with its round trip and fuzzing; add the `client-agent-set-title` and `client-agent-list-titled` transcripts to `remote-protocol/tests/transcripts.rs`, the older fixtures byte for byte; verify with `cargo test -p brindle-remote-protocol`.
+  Done: with `client-agent-set-title-refused` and `-old-client` as well; four fixtures added, none changed. Committed with 3.1, since the core's exhaustive matches need the message, after group 2.
 
 ## 2. The server's ACP client (decisions 2, 3, 8)
 
@@ -23,7 +24,8 @@ Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target
 
 ## 3. The server's shell (decisions 7, 8)
 
-- [ ] 3.1 Handle `AGENT_SET_TITLE` in `server/core/clients.rs` and `agents.rs` as an `AgentCommand` carrying `Command::SetTitle`, refused by name below protocol 4 (`policy::AgentRequest::SetTitle`); set `AgentInfo.title` from the conversation in `Agent::info`; unit tests in `agents.rs` and `policy.rs`.
+- [x] 3.1 Handle `AGENT_SET_TITLE` in `server/core/clients.rs` and `agents.rs` as an `AgentCommand` carrying `Command::SetTitle`, refused by name below protocol 4 (`policy::AgentRequest::SetTitle`); set `AgentInfo.title` from the conversation in `Agent::info`; unit tests in `agents.rs` and `policy.rs`.
+  Done: the app's exhaustive `ToCore` matches name the message too (`connection.rs`, `endpoint_env.rs`); the client's request comes in 5.3.
 - [ ] 3.2 Show the title in `list_line` (`agent: done · TITLE`) in `server/cli.rs`, with unit tests for a titled and an untitled agent session.
 - [ ] 3.3 Add the real-role tests in `remote-agent/tests/agents.rs`: usage reaches the client and survives a SIGKILLed core; a rename reaches the fake agent as `session/set_title`, its answer titles the conversation, `LIST` carries the title, and a second rename before the answer is refused; and in `manage.rs`, `brindle-remote list` and `list --json` show a titled agent session's title. Add the fake agent helpers to `support/fake_agent.rs`; verify with `cargo test -p brindle-remote-agent --test agents --test manage`.
 

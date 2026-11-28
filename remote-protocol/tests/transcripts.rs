@@ -54,7 +54,8 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Hello, Spawn, Data, Resize, Close, Attach, Detach, List, Kill, Status, Stop, StepDown,
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
-    AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles);
+    AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
+    AgentSetTitle);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
     Choice, Toggle);
 forms!(prompt_attachment_form, PROMPT_ATTACHMENT_FORMS, client::PromptAttachment,
@@ -1586,6 +1587,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(attachment_transcripts())
     .chain(client_terminal_transcripts())
     .chain(file_search_transcripts())
+    .chain(title_transcripts())
     .collect()
 }
 
@@ -2125,6 +2127,141 @@ fn file_search_transcripts() -> Vec<Transcript> {
                 })),
                 find(2, 2, "ma"),
                 error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
+            ],
+        },
+    ]
+}
+
+fn set_title(req: u64, session: u32, title: &str) -> Step {
+    c(client::ToCore::AgentSetTitle(client::AgentSetTitle {
+        req,
+        session,
+        title: title.into(),
+    }))
+}
+
+/// The conversation of an agent that takes a title (`agents-session-info`),
+/// titled `title` when given.
+fn retitle_conversation(title: Option<&str>) -> serde_json::Value {
+    let mut conversation = json!({"id": CONVERSATION, "cwd": "/home/u/src", "continuation": "resume", "retitle": true});
+    if let Some(title) = title {
+        conversation["title"] = json!(title);
+    }
+    json!({"event": "conversation", "conversation": conversation})
+}
+
+/// A `SPAWN_AGENT` of the fake agent in `~/src`, script `script`.
+fn spawn_scripted(req: u64, script: &str) -> Step {
+    c(client::ToCore::SpawnAgent(client::SpawnAgent {
+        req,
+        command: "fake-acp-agent".into(),
+        args: vec!["--script".into(), script.into()],
+        cwd: Some("~/src".into()),
+        env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+        policy: Policy::Detach,
+        profile: Some("Agent".into()),
+        ..Default::default()
+    }))
+}
+
+/// Added by `agents-session-info`, within protocol 4 before it shipped
+/// (its design decisions 7 and 8).
+fn title_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-agent-set-title",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with titles: an agent that takes a title is renamed, its answer titling the conversation, and a rename to the current title is answered with nothing sent; then renames refused for a blank title and while one is unanswered, and the agent refusing one, which leaves a notice.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                spawn_scripted(1, "/home/u/title.script"),
+                spawned(1, 1, 5000),
+                transcript(1, vec![retitle_conversation(None), ready()]),
+                set_title(2, 1, "Build"),
+                ok(2),
+                transcript(1, vec![retitle_conversation(Some("Build"))]),
+                set_title(3, 1, "  Build "),
+                ok(3),
+                set_title(4, 1, " \t "),
+                error(Some(4), Some(1), "session 1: the title is blank"),
+                set_title(5, 1, "Release"),
+                ok(5),
+                set_title(6, 1, "Deploy"),
+                error(
+                    Some(6),
+                    Some(1),
+                    "session 1: an earlier rename of the conversation hasn't been answered yet",
+                ),
+                transcript(
+                    1,
+                    vec![added(
+                        1,
+                        json!({"type": "notice", "level": "warning", "text": "the agent didn't rename the conversation to Release: title too long"}),
+                    )],
+                ),
+            ],
+        },
+        Transcript {
+            name: "client-agent-set-title-refused",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with titles: a rename refused for an agent that doesn't take a title.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                spawn_scripted(1, "/home/u/turn.script"),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume"), ready()]),
+                set_title(2, 1, "Build"),
+                error(Some(2), Some(1), "session 1: the agent can't take a title"),
+            ],
+        },
+        Transcript {
+            name: "client-agent-set-title-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_SET_TITLE is refused.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                })),
+                set_title(2, 2, "Build"),
+                error(Some(2), Some(2), "AGENT_SET_TITLE needs client protocol 4"),
+            ],
+        },
+        Transcript {
+            name: "client-agent-list-titled",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with titles: the session list gives a titled agent session's title, and none for an untitled one.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::List(client::Request { req: 1 })),
+                s(client::ToClient::Sessions(client::Sessions {
+                    req: 1,
+                    sessions: vec![
+                        client::SessionInfo {
+                            agent: Some(client::AgentInfo {
+                                activity: client::AgentActivity::Done,
+                                name: Some("fake-acp-agent".into()),
+                                title: Some("Hello.txt file creation".into()),
+                            }),
+                            ..agent_info(2, client::AgentActivity::Done)
+                        },
+                        agent_info(3, client::AgentActivity::Idle),
+                    ],
+                })),
             ],
         },
     ]
@@ -2704,6 +2841,7 @@ fn agent_info(session: u32, activity: client::AgentActivity) -> client::SessionI
         agent: Some(client::AgentInfo {
             activity,
             name: Some("fake-acp-agent".into()),
+            title: None,
         }),
         ..Default::default()
     }
