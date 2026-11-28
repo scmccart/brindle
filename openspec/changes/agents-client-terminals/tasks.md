@@ -31,10 +31,14 @@
   Done: the key and `Profile::terminals()`, which is `true` by default, plus the error naming the profile and a unit test covering all three. The settings dialog writes no agent profile, so it needs no change.
 - [x] 4.2 **Sending it** (`src/agent/spawn.rs`, `src/remote/local/{connection,session}.rs`, `endpoint_env.rs` where it copies a restart): `AgentSpawnRequest.terminals` into `SpawnAgent.terminals`, and the restart's from the profile. Unit tests where the request is built.
   Done: `AgentSpawnRequest` and `AgentRestartRequest` carry the profile's value onto the wire, and `spawn.rs` and `session.rs` test it.
-- [ ] 4.3 **README**: the `terminals` key, what it allows, and that the command runs outside the agent's own sandbox.
+- [x] 4.3 **README**: the `terminals` key, what it allows, and that the command runs outside the agent's own sandbox.
+  Done: Agent tabs says where a command runs, as whom, what ends it, and that it is outside the agent's sandbox, with a `terminals = false` example.
 
 ## 5. End to end and documents
 
-- [ ] 5.1 **e2e** (`tests/e2e/cases/agent.rs`): `agent-client-terminal` (the fake agent creates a terminal, names it in a tool call, waits, reads and releases it; the dump's tool item is the output block with the command line, text and exit status, and the recorded answers hold the same text) and `agent-client-terminal-off` (`terminals = false`: no offer in the recorded `initialize`, and `-32601`).
-- [ ] 5.2 **Docs**: `docs/code-map.md` (the ACP client's and the core's entries), `docs/architecture/process-architecture.md` R19's list of what the core answers, CLAUDE.md where it describes the agent's requests, and the two follow-up proposal-only changes `agents-terminal-zones` and `agents-client-fs`.
-- [ ] 5.3 **Manual checks** listed in the report: a real agent that calls `terminal/create`, once a capture finds one, on Linux and on Windows (ConPTY's output read back).
+- [x] 5.1 **e2e** (`tests/e2e/cases/agent.rs`): `agent-client-terminal` (the fake agent creates a terminal, names it in a tool call, waits, reads and releases it; the dump's tool item is the output block with the command line, text and exit status, and the recorded answers hold the same text) and `agent-client-terminal-off` (`terminals = false`: no offer in the recorded `initialize`, and `-32601`).
+  Done: both cases, in `cases/agent.rs`, pass under `scripts/with-xvfb`. The dump needed no new lines, since a command's row is the existing output item.
+- [x] 5.2 **Docs**: `docs/code-map.md` (the ACP client's and the core's entries), `docs/architecture/process-architecture.md` R19's list of what the core answers, CLAUDE.md where it describes the agent's requests, and the two follow-up proposal-only changes `agents-terminal-zones` and `agents-client-fs`.
+  Done: code-map's core and ACP client entries, R19, and the two proposals. CLAUDE.md describes neither the agent's requests nor a new dump line, so it is unchanged.
+- [x] 5.3 **Manual checks** listed in the report: a real agent that calls `terminal/create`, once a capture finds one, on Linux and on Windows (ConPTY's output read back).
+  Done: listed in the implementation report, with the capture request.
