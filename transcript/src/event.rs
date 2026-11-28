@@ -66,10 +66,100 @@ impl fmt::Display for EntryId {
 /// `agents-prompt-context`, design decision 2).
 pub const MAX_ATTACHMENTS: usize = 8;
 
-/// The most text one text attachment holds, in bytes: what one client
-/// message carries even if JSON escaping doubles it. Longer text is
-/// refused, never shortened (decision 2).
-pub const ATTACHMENT_TEXT: usize = 256 * 1024;
+/// The most one text attachment holds, in bytes (OpenSpec change
+/// `agents-prompt-images`, design decision 4): it is sent in pieces, so
+/// this is no frame's bound. Longer text is refused, never shortened.
+pub const UPLOAD_LIMIT: usize = 5 * 1024 * 1024;
+
+/// The most one image attachment holds, in bytes: a hard maximum of its own
+/// (decision 4), checked when it is attached, when its upload starts and as
+/// its pieces arrive. Nothing shrinks an image to fit.
+pub const IMAGE_LIMIT: usize = 5 * 1024 * 1024;
+
+/// The most a prompt's images hold together, in bytes (decision 4), so the
+/// prompt's line to the agent stays under 13 MiB.
+pub const PROMPT_IMAGES: usize = 8 * 1024 * 1024;
+
+/// How many first bytes [`image_type`] looks at: WebP's `RIFF`, its
+/// length and `WEBP`.
+pub const IMAGE_HEAD: usize = 12;
+
+/// The type of an image attachment (decision 1): closed, so a type outside
+/// it can't be attached and nothing downstream handles "some other image".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageType {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+impl ImageType {
+    /// Every type, in the order they are named to a person.
+    pub const ALL: [Self; 4] = [Self::Png, Self::Jpeg, Self::Gif, Self::Webp];
+
+    /// Its name on the wire and in the dump: `png`, `jpeg`, `gif`, `webp`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+            Self::Gif => "gif",
+            Self::Webp => "webp",
+        }
+    }
+
+    /// Its name for a person: `PNG`, `JPEG`, `GIF`, `WebP`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Gif => "GIF",
+            Self::Webp => "WebP",
+        }
+    }
+
+    /// Its MIME type, as ACP's image content names it.
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+
+    /// The type named `name` ([`ImageType::name`]), if any.
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+impl fmt::Display for ImageType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// The image type `head`, a file's first bytes (at least [`IMAGE_HEAD`]
+/// of them when it has that many), says it is (decision 2): PNG's
+/// eight-byte signature, JPEG's `FF D8 FF`, `GIF87a` or `GIF89a`, or
+/// `RIFF`, four bytes and `WEBP`. Anything else, a truncated signature
+/// included, is no type: a name or an extension never decides.
+pub fn image_type(head: &[u8]) -> Option<ImageType> {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if head.starts_with(PNG) {
+        Some(ImageType::Png)
+    } else if head.starts_with(b"\xff\xd8\xff") {
+        Some(ImageType::Jpeg)
+    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        Some(ImageType::Gif)
+    } else if head.len() >= IMAGE_HEAD && head.starts_with(b"RIFF") && &head[8..12] == b"WEBP" {
+        Some(ImageType::Webp)
+    } else {
+        None
+    }
+}
 
 /// The most an attachment's name keeps, in bytes, cut at a character
 /// boundary by the producer, as a title is.
@@ -103,21 +193,40 @@ pub enum Attachment {
         name: String,
         bytes: u64,
     },
+    /// An image the server keeps (OpenSpec change `agents-prompt-images`,
+    /// decision 1), by its id, its name, its type and its size in bytes;
+    /// never its bytes, and no dimensions (knowing them would mean
+    /// decoding).
+    Image {
+        id: AttachmentId,
+        name: String,
+        #[serde(rename = "type")]
+        kind: ImageType,
+        bytes: u64,
+    },
 }
 
 impl Attachment {
     /// Its name.
     pub fn name(&self) -> &str {
         match self {
-            Self::Link { name, .. } | Self::Text { name, .. } => name,
+            Self::Link { name, .. } | Self::Text { name, .. } | Self::Image { name, .. } => name,
         }
     }
 
-    /// The kept text's id, for a text attachment.
+    /// The kept file's id, for a text or an image attachment.
     pub fn kept(&self) -> Option<AttachmentId> {
         match self {
-            Self::Text { id, .. } => Some(*id),
+            Self::Text { id, .. } | Self::Image { id, .. } => Some(*id),
             Self::Link { .. } => None,
+        }
+    }
+
+    /// An image's size in bytes; 0 for any other kind.
+    pub fn image_bytes(&self) -> u64 {
+        match self {
+            Self::Image { bytes, .. } => *bytes,
+            Self::Link { .. } | Self::Text { .. } => 0,
         }
     }
 }
@@ -1383,6 +1492,99 @@ mod tests {
     use crate::harness::*;
     use crate::*;
 
+    /// OpenSpec change `agents-prompt-images`, task 1.1: each type's
+    /// signature is recognised, with more bytes after it or none.
+    #[test]
+    fn each_image_types_signature_is_recognised() {
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+        let jpeg = b"\xff\xd8\xff\xe0\0\x10JFIF\0";
+        let webp = b"RIFF\x24\0\0\0WEBPVP8 ";
+        assert_eq!(image_type(png), Some(ImageType::Png));
+        assert_eq!(image_type(&png[..8]), Some(ImageType::Png));
+        assert_eq!(image_type(jpeg), Some(ImageType::Jpeg));
+        assert_eq!(image_type(&jpeg[..3]), Some(ImageType::Jpeg));
+        assert_eq!(image_type(b"GIF87a\x01\0\x01\0"), Some(ImageType::Gif));
+        assert_eq!(image_type(b"GIF89a"), Some(ImageType::Gif));
+        assert_eq!(image_type(webp), Some(ImageType::Webp));
+        assert_eq!(image_type(&webp[..IMAGE_HEAD]), Some(ImageType::Webp));
+    }
+
+    /// Task 1.1: a truncated head and the lookalikes are no type.
+    #[test]
+    fn truncated_heads_and_lookalikes_are_no_image_type() {
+        let refused: [&[u8]; 14] = [
+            b"",
+            b"\x89PNG\r\n\x1a",
+            b"\xff\xd8",
+            b"GIF8",
+            b"GIF88a",
+            b"RIFF\x24\0\0\0WEB",
+            b"RIFF\x24\0\0\0WAVEfmt ",
+            b"RIFF\x24\0\0\0AVI LIST",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+            b"<?xml version=\"1.0\"?><svg/>",
+            b"BM\x36\0\0\0\0\0\0\0\x36\0",
+            b"II*\0\x08\0\0\0",
+            b"MM\0*\0\0\0\x08",
+            b"#!/bin/sh\necho hi\n",
+        ];
+        for head in refused {
+            assert_eq!(image_type(head), None, "{head:?}");
+        }
+    }
+
+    /// Task 1.1: an image attachment round-trips by its type's name, which
+    /// is a closed set; it is kept, by id, and counts its bytes as an
+    /// image's.
+    #[test]
+    fn an_image_attachment_round_trips_and_names_its_type() {
+        for kind in ImageType::ALL {
+            let image = Attachment::Image {
+                id: AttachmentId(7),
+                name: "shot.png".into(),
+                kind,
+                bytes: 204_800,
+            };
+            let event = Event::Added {
+                id: EntryId(1),
+                entry: Entry::User {
+                    text: "what is wrong here?".into(),
+                    attachments: vec![image.clone()],
+                },
+            };
+            let value = event.to_value();
+            assert_eq!(
+                value["entry"]["attachments"][0],
+                serde_json::json!({"kind": "image", "id": 7, "name": "shot.png", "type": kind.name(), "bytes": 204_800})
+            );
+            assert_eq!(Event::from_value(&value), Ok(event.clone()));
+            assert_eq!(event.encoded_len(), serde_json::to_vec(&event).map_or(0, |bytes| bytes.len()));
+            assert_eq!(ImageType::named(kind.name()), Some(kind));
+            assert_eq!((image.kept(), image.image_bytes(), image.name()), (Some(AttachmentId(7)), 204_800, "shot.png"));
+        }
+        assert_eq!(ImageType::named("tiff"), None);
+        assert_eq!(
+            ImageType::ALL.map(|kind| (kind.label(), kind.mime())),
+            [("PNG", "image/png"), ("JPEG", "image/jpeg"), ("GIF", "image/gif"), ("WebP", "image/webp")]
+        );
+        let mut unknown = Event::Added {
+            id: EntryId(1),
+            entry: Entry::User {
+                text: "t".into(),
+                attachments: vec![Attachment::Image {
+                    id: AttachmentId(1),
+                    name: "a".into(),
+                    kind: ImageType::Png,
+                    bytes: 1,
+                }],
+            },
+        }
+        .to_value();
+        unknown["entry"]["attachments"][0]["type"] = "tiff".into();
+        assert!(Event::from_value(&unknown).is_err());
+        assert_eq!(Attachment::Link { path: "a".into(), name: "a".into() }.image_bytes(), 0);
+    }
+
     #[test]
     fn clean_replaces_control_characters_but_line_ends_and_tabs() {
         assert_eq!(clean("a\u{1b}b\u{7}c"), "a\u{fffd}b\u{fffd}c");
@@ -1500,7 +1702,7 @@ mod tests {
         }
         // An unknown kind of attachment is refused, as any unknown value.
         let mut unknown = events[0].to_value();
-        unknown["entry"]["attachments"][0]["kind"] = "image".into();
+        unknown["entry"]["attachments"][0]["kind"] = "audio".into();
         assert!(Event::from_value(&unknown).is_err());
         assert_eq!(events[0].clone().to_value()["entry"]["type"], "user");
         let Event::Added { entry, .. } = &events[0] else { unreachable!() };

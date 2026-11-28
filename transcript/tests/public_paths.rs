@@ -4,7 +4,8 @@
 
 #[allow(unused_imports)]
 use brindle_transcript::{
-    ATTACHMENT_TEXT, Activity, AgentState, Attachment, AttachmentId, CALL_LIMIT,
+    Activity, AgentState, Attachment, AttachmentId, CALL_LIMIT, IMAGE_HEAD, IMAGE_LIMIT, ImageType,
+    PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
     MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, ContentBudget, Continuation, Conversation, DecodeError,
     DiffLine, ENTRY_FRAMING, Entry, EntryId, Event, Exit, Fetched, FileChange, FileOp, FoldError,
     HUNK_FRAMING, HoldReason, Hunk, ITEM_LIMIT, LINE_FRAMING, Location, LoginKind, LoginMethod,

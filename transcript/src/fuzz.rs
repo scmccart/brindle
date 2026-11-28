@@ -266,17 +266,22 @@ fn attachments(rng: &mut XorShift) -> Vec<Attachment> {
     }
     (0..rng.below(MAX_ATTACHMENTS + 1))
         .map(|_| {
-            if rng.chance(2) {
-                Attachment::Link {
+            match rng.below(3) {
+                0 => Attachment::Link {
                     path: text(rng),
                     name: text(rng),
-                }
-            } else {
-                Attachment::Text {
+                },
+                1 => Attachment::Text {
                     id: AttachmentId(rng.next()),
                     name: text(rng),
                     bytes: rng.next(),
-                }
+                },
+                _ => Attachment::Image {
+                    id: AttachmentId(rng.next()),
+                    name: text(rng),
+                    kind: ImageType::ALL[rng.below(ImageType::ALL.len())],
+                    bytes: rng.next(),
+                },
             }
         })
         .collect()
