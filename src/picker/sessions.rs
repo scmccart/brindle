@@ -395,8 +395,14 @@ fn session_row(s: &SessionInfo, now: u64) -> PaletteRow {
     let (label, command) = match &s.agent {
         None => (crate::reattach::label(s), None),
         Some(agent) => {
+            // The conversation's title after the status, when the agent
+            // gave one (OpenSpec change `agents-session-info`, decision 7).
             let status = crate::agent::transcript::listed_status(agent.activity).name();
-            (format!("agent · {status}"), Some(s.command.as_str()).filter(|command| !command.is_empty()))
+            let label = match &agent.title {
+                Some(title) => format!("agent · {status} · {title}"),
+                None => format!("agent · {status}"),
+            };
+            (label, Some(s.command.as_str()).filter(|command| !command.is_empty()))
         }
     };
     let detail: Vec<String> =
@@ -698,6 +704,28 @@ mod tests {
         assert_eq!(detail.as_deref(), Some("claude-code-acp · /src · 1m ago"));
         let targets: Vec<Option<u32>> = palette.rows.iter().map(|row| row.target().map(|t| t.session)).collect();
         assert_eq!(targets, [Some(5), Some(4)]);
+    }
+
+    /// `agents-session-info` decision 7: a titled agent's row reads its
+    /// conversation's title after its status, an untitled one's doesn't,
+    /// and the filter matches the title.
+    #[test]
+    fn an_agent_row_reads_its_conversations_title() {
+        use crate::remote::protocol::client::{AgentActivity, AgentInfo};
+        let agent = |session, title: Option<&str>| SessionInfo {
+            command: "claude-code-acp".into(),
+            agent: Some(AgentInfo { activity: AgentActivity::Done, name: None, title: title.map(Into::into) }),
+            ..info(session, "ignored", 140)
+        };
+        let listed =
+            [(Host::Local, Listing::Sessions(vec![agent(5, Some("Hello.txt file creation")), agent(4, None), info(3, "shell", 100)]))];
+        let palette = session_palette(&listed, &[], &[], &config(), 200);
+        assert_eq!(labels(&palette), [(None, vec!["agent · done · Hello.txt file creation", "agent · done", "shell"])]);
+        let rows = CommandRows::build(&command_groups(&palette.groups), "hello", None);
+        let highlighted = rows.highlighted_item().and_then(|at| palette.rows[at].target()).map(|t| t.session);
+        assert_eq!(highlighted, Some(5), "the title is matched");
+        let rows = CommandRows::build(&command_groups(&palette.groups), "agent", None);
+        assert_eq!(rows.highlighted_item(), Some(0), "every agent row still matches `agent`");
     }
 
     /// A session's row names the session its kill ends, key decoded; the

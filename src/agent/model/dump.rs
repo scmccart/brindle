@@ -411,6 +411,19 @@ impl ChatModel {
                 option.id, option.name
             ));
         }
+        // How full the context is (OpenSpec change `agents-session-info`,
+        // decision 9), after the options as the note follows them.
+        if let Some(usage) = self.conversation.as_ref().and_then(|conversation| conversation.usage) {
+            let note = super::usage::usage_note(usage);
+            let percent = note.percent.map_or_else(|| "none".to_string(), |percent| percent.to_string());
+            out.push_str(&format!(
+                "--- usage used={} size={} percent={percent} level={} label={:?}\n",
+                usage.used,
+                usage.size,
+                note.level.name(),
+                note.label
+            ));
+        }
         out
     }
 
@@ -774,5 +787,40 @@ mod tests {
         let sending = zone.model.describe(1, true, &found(&zone.model), &linux);
         assert!(sending.ends_with("--- prompt status=sending sent=1024 total=2150\n"), "{sending}");
         assert!(line(&zone).contains("--- prompt status=sending sent=1024 total=2150\n"));
+    }
+
+    /// `agents-session-info` decision 9: the usage line after the option
+    /// lines and before the entries, in `--wait-for`'s text too; none
+    /// without usage, `percent=none` with a size of 0.
+    #[test]
+    fn the_dump_shows_the_contexts_usage_after_the_options() {
+        let mut zone = with_lists();
+        zone.feed(&[added(1, user("hi")), session_info(None, None, false)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        assert!(!dump.contains("--- usage"), "no usage, no line: {dump}");
+
+        zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let lines: Vec<&str> = dump.lines().collect();
+        let at = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {dump}"));
+        let line = "--- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"";
+        assert_eq!(lines[at("--- usage")], line);
+        assert_eq!(at("--- usage"), at("--- option") + 3, "right after the options: {dump}");
+        assert!(at("--- usage") < at("--- entry"), "{dump}");
+        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(wait.contains(&format!("{line}\n")), "{wait}");
+
+        zone.feed(&[session_info(None, Some((340_000, 400_000)), false)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(wait.contains("percent=85 level=high label=\"Context 85% · 340k/400k\"\n"), "{wait}");
+        zone.feed(&[session_info(None, Some((950, 0)), false)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(wait.contains("--- usage used=950 size=0 percent=none level=normal label=\"Context 950\"\n"), "{wait}");
+
+        // An agent with no options has the line alone.
+        let mut plain = Zone::ready();
+        plain.feed(&[session_info(None, Some((1, 1_048_576)), false)]);
+        let dump = plain.model.describe(1, true, &found(&plain.model), &linux);
+        assert!(dump.contains("--- usage used=1 size=1048576 percent=0 level=normal label=\"Context 0% · 1/1M\"\n"), "{dump}");
     }
 }

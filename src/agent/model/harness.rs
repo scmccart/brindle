@@ -252,6 +252,18 @@ pub(super) fn titled(title: Option<&str>) -> Event {
     Event::Conversation { conversation }
 }
 
+/// The conversation `sess-1` titled `title`, with `used` of `size` tokens
+/// used and `retitle` as given (OpenSpec change `agents-session-info`).
+pub(super) fn session_info(title: Option<&str>, usage: Option<(u64, u64)>, retitle: bool) -> Event {
+    let conversation = Conversation {
+        title: title.map(str::to_owned),
+        usage: usage.map(|(used, size)| crate::agent::transcript::ContextUsage { used, size }),
+        retitle,
+        ..conversation(crate::agent::transcript::Continuation::Resume)
+    };
+    Event::Conversation { conversation }
+}
+
 pub(super) fn conversation_event(continuation: crate::agent::transcript::Continuation) -> Event {
     Event::Conversation { conversation: conversation(continuation) }
 }

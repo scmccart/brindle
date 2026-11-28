@@ -1513,6 +1513,16 @@ impl ZoneTreeView {
         Some(self.zones.get(&id)?.content.agent_view()?.read(cx).agent().clone())
     }
 
+    /// The tab was renamed to `title` by hand (OpenSpec change
+    /// `agents-session-info`, decision 8): the active zone, the one whose
+    /// title the tab showed, renames its agent's conversation when it is
+    /// an agent zone; a terminal zone ignores it.
+    pub fn retitle_active(&mut self, title: &str, cx: &mut Context<Self>) {
+        if let Some(agent) = self.agent_of(self.active, cx) {
+            agent.update(cx, |agent, cx| agent.retitle(title, cx));
+        }
+    }
+
     /// What the conversations plans know of each zone of the tab `tab`
     /// (OpenSpec change `agents-session-list`): its profile, host,
     /// directory, what runs in it and its agent's conversation, and how
@@ -2443,6 +2453,43 @@ mod tests {
         zone.feed(&[ready()]);
         settle(tab.cx);
         assert_eq!(zone.take_calls(), Vec::new(), "sent once");
+    }
+
+    /// `agents-session-info` decision 8: a tab renamed by hand renames its
+    /// active agent zone's conversation when the agent takes a title, and
+    /// nothing is sent to one that doesn't, nor before it is ready.
+    #[test]
+    fn a_renamed_tab_renames_its_active_agents_conversation() {
+        use crate::agent::test_support::{Call, Zone, app, ready, settle};
+        use crate::agent::transcript::{Continuation, Conversation, Event};
+        let conversation = |retitle| Event::Conversation {
+            conversation: Conversation {
+                id: "sess-1".into(),
+                cwd: "/home/u/src".into(),
+                continuation: Continuation::Resume,
+                title: Some("Old".into()),
+                usage: None,
+                retitle,
+            },
+        };
+        let mut app = app();
+        let mut zone = Zone::new(None, &mut app);
+        let agent = zone.agent.clone();
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
+        zone.feed(&[conversation(true)]);
+        settle(tab.cx);
+        tab.view.update(tab.cx, |view, cx| view.retitle_active("Build", cx));
+        assert_eq!(zone.take_calls(), Vec::new(), "not before the agent is ready");
+        zone.feed(&[ready()]);
+        settle(tab.cx);
+        tab.view.update(tab.cx, |view, cx| view.retitle_active("Build", cx));
+        assert_eq!(zone.take_calls(), vec![Call::SetTitle("Build".into())]);
+        tab.view.update(tab.cx, |view, cx| view.retitle_active("Old", cx));
+        assert_eq!(zone.take_calls(), Vec::new(), "the conversation's title already");
+        zone.feed(&[conversation(false)]);
+        settle(tab.cx);
+        tab.view.update(tab.cx, |view, cx| view.retitle_active("Build", cx));
+        assert_eq!(zone.take_calls(), Vec::new(), "an agent that doesn't take a title");
     }
 
     /// Close Zone (its key and the header menu's item, both the

@@ -1512,3 +1512,28 @@ fn a_streaming_message_doesnt_rebuild_permission_handles() {
     assert_eq!(rebuilds(&mut f), before + 1, "answered: the set changed");
     assert!(f.view.read_with(f.cx, |view, _| view.permission_handle(EntryId(2), "reject-once").is_none()));
 }
+
+/// OpenSpec change `agents-session-info` decision 5: the conversation's
+/// usage is the prompt input's footer note, warning from 80%, and none
+/// without usage.
+#[test]
+fn the_contexts_usage_is_the_footer_note() {
+    let mut f = Fixture::new();
+    let usage = |used, size| Event::Conversation {
+        conversation: Conversation {
+            id: "sess-1".into(),
+            cwd: "/home/u/src".into(),
+            continuation: Continuation::Resume,
+            title: None,
+            usage: Some(crate::agent::transcript::ContextUsage { used, size }),
+            retitle: false,
+        },
+    };
+    let note = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_note().cloned());
+    f.feed(&[ready()]);
+    assert_eq!(note(&mut f), None);
+    f.feed(&[usage(29_754, 400_000)]);
+    assert_eq!(note(&mut f), Some(FooterNote { label: "Context 7% · 29.8k/400k".into(), tone: FooterTone::Muted }));
+    f.feed(&[usage(340_000, 400_000)]);
+    assert_eq!(note(&mut f), Some(FooterNote { label: "Context 85% · 340k/400k".into(), tone: FooterTone::Warning }));
+}

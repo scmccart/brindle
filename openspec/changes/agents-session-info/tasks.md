@@ -38,11 +38,16 @@ Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target
 
 ## 5. Brindle (decisions 5, 7, 8, 9)
 
-- [ ] 5.1 Add `src/agent/model/usage.rs` (pure): `usage_note(ContextUsage) -> UsageNote { label, level, percent }`, `UsageLevel::{Normal, High}` and `HIGH_USAGE_PERCENT`, with unit tests for the labels and levels in design decision 12; and `ChatModel::usage_note()` from the conversation the zone last saw.
-- [ ] 5.2 Push the note into `PromptInput::set_footer_note` in `src/agent/view.rs`, and add the `--- usage` dump line after the option lines (and to `wait_text`) in `model/dump.rs`, with unit tests for the line and its absence.
-- [ ] 5.3 Add `ChatModel::retitle(title) -> bool` (pure: ready, `retitle`, a different title), `Requests::set_title` with `Sent::SetTitle` and `Replied::TitleRefused`, and the client request through `src/remote/mod.rs` and `src/remote/local/{session, connection, endpoint_env}.rs`; unit tests for the decision and the refusal's notice.
-- [ ] 5.4 Pass a rename prompt's manual title to the tab's active zone (`Workspace::rename_tab_at` → `ZoneTreeView::retitle_active` → `Agent::retitle`), with no call for a cleared or restored title; unit tests where the zone tree's tests reach it.
-- [ ] 5.5 Add the conversation's title to an agent row's label in `src/picker/sessions.rs`'s `session_row` (`agent · done · TITLE`), with unit tests for a titled and an untitled row and the filter matching the title.
+- [x] 5.1 Add `src/agent/model/usage.rs` (pure): `usage_note(ContextUsage) -> UsageNote { label, level, percent }`, `UsageLevel::{Normal, High}` and `HIGH_USAGE_PERCENT`, with unit tests for the labels and levels in design decision 12; and `ChatModel::usage_note()` from the conversation the zone last saw.
+  Done: a whole pure module, added to `fcis`'s first table and `PURE_MODULES` (with `acp/reduce/rename.rs`, missed in 2.4); a share past `u64` saturates.
+- [x] 5.2 Push the note into `PromptInput::set_footer_note` in `src/agent/view.rs`, and add the `--- usage` dump line after the option lines (and to `wait_text`) in `model/dump.rs`, with unit tests for the line and its absence.
+  Done: `footer_note_of` maps `High` to `FooterTone::Warning`; tests in `model/dump.rs` and `agent/view/tests.rs`.
+- [x] 5.3 Add `ChatModel::retitle(title) -> bool` (pure: ready, `retitle`, a different title), `Requests::set_title` with `Sent::SetTitle` and `Replied::TitleRefused`, and the client request through `src/remote/mod.rs` and `src/remote/local/{session, connection, endpoint_env}.rs`; unit tests for the decision and the refusal's notice.
+  Done: the refusal reads "the conversation wasn't renamed: WHY" and goes to the notice line through `OptionRefused`'s event; an unsent rename shows nothing. `endpoint_env.rs`'s arms came with 3.1.
+- [x] 5.4 Pass a rename prompt's manual title to the tab's active zone (`Workspace::rename_tab_at` → `ZoneTreeView::retitle_active` → `Agent::retitle`), with no call for a cleared or restored title; unit tests where the zone tree's tests reach it.
+  Done: `zone_view.rs`'s `a_renamed_tab_renames_its_active_agents_conversation`; a restore never reaches `rename_tab_at`.
+- [x] 5.5 Add the conversation's title to an agent row's label in `src/picker/sessions.rs`'s `session_row` (`agent · done · TITLE`), with unit tests for a titled and an untitled row and the filter matching the title.
+  Done: `an_agent_row_reads_its_conversations_title`.
 
 ## 6. End to end and docs
 

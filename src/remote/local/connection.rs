@@ -3448,6 +3448,16 @@ impl Running {
         let option = option.to_string();
         self.agent_request(|req| ToCore::AgentSetOption(client::AgentSetOption { req, session, option, value }))
     }
+
+    /// Gives the session's conversation the title `title`
+    /// (`AGENT_SET_TITLE`, OpenSpec change `agents-session-info`): `OK`
+    /// once the agent was asked; the title comes as a `Conversation` event
+    /// once the agent answers.
+    pub fn set_title(&self, title: &str) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let title = title.to_string();
+        self.agent_request(|req| ToCore::AgentSetTitle(client::AgentSetTitle { req, session, title }))
+    }
     /// Cancels the running turn (`AGENT_CANCEL`, which has no answer; a
     /// refused one comes back as the session's note); [`NotSent::Gone`]
     /// once the connection no longer shows the session.

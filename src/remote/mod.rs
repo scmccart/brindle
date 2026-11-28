@@ -170,6 +170,13 @@ impl AgentLink {
         self.0.set_option(option, value)
     }
 
+    /// Gives the conversation the title `title` (`AGENT_SET_TITLE`,
+    /// OpenSpec change `agents-session-info`), as [`AgentLink::prompt`]:
+    /// the title comes as a `Conversation` event once the agent answers.
+    pub fn set_title(&self, title: &str) -> Result<protocol::RequestId, NotSent> {
+        self.0.set_title(title)
+    }
+
     /// Cancels the running turn, or the agent's login, or says why it
     /// wasn't sent.
     pub fn cancel(&self) -> Result<(), NotSent> {
@@ -262,6 +269,10 @@ impl AgentLink {
     }
 
     pub fn set_option(&self, _option: &str, _value: protocol::client::OptionValue) -> Result<protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn set_title(&self, _title: &str) -> Result<protocol::RequestId, NotSent> {
         match *self {}
     }
 
