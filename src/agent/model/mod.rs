@@ -426,6 +426,9 @@ impl ChatModel {
     /// (`AgentEvent::SessionRunning`, decision 2): requests can go, and a
     /// first prompt or a launch's list waiting for it goes now.
     pub fn session_running(&mut self) -> Absorbed {
+        // A search sent before is an earlier session's, whose answer may
+        // never come (OpenSpec change `agents-file-mentions`).
+        self.mentions.new_session();
         self.life_event(|model| model.handle = SessionHandle::Running)
     }
 

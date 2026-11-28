@@ -57,6 +57,12 @@ pub(super) struct Mentions {
 }
 
 impl Mentions {
+    /// The zone's session is a new one: no search is in flight, and the
+    /// next mention asks again (its directory may differ).
+    pub(super) fn new_session(&mut self) {
+        *self = Self { dismissed: self.dismissed, ..Self::default() };
+    }
+
     /// The mention under the cursor is now `mention` (`None`: none, or the
     /// slash list shows): a changed query is asked, or waits behind the one
     /// in flight; a dismissal ends with its word.
@@ -328,6 +334,21 @@ mod tests {
         typing(&mut zone, "@mai ");
         typing(&mut zone, "@mai");
         assert_eq!(zone.model.take_search().as_deref(), Some("mai"), "asked again once the link may be back");
+    }
+
+    /// A new session (a restart, a respawn) forgets a search still in
+    /// flight, whose answer may never come, and asks again.
+    #[test]
+    fn a_new_session_forgets_the_search_in_flight() {
+        let mut zone = with_lists();
+        typing(&mut zone, "@ma");
+        zone.model.take_search();
+        zone.model.searched("ma".into(), Ok(4));
+        zone.model.session_running();
+        assert!(!zone.model.is_search(4));
+        typing(&mut zone, "@ma ");
+        typing(&mut zone, "@ma");
+        assert_eq!(zone.model.take_search().as_deref(), Some("ma"));
     }
 
     /// Decision 7: the slash list comes first, and an address is no
