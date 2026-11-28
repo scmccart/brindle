@@ -1,9 +1,9 @@
 # Proposal
 
 **Depends on:** `agents-commands` (the session options the server keeps, and the request that sets one), implemented and archived.
-**Next:** nothing depends on it.
+**Next:** the proposal-only changes `agents-option-memory`, `agents-option-flags` and `settings-agent-profiles` take up what this one leaves out.
 
-**Status: proposal stage.** This change has no design, specs or tasks yet. The user left it out of `agents-commands` on 2026-11-25, to be taken further once that change is archived.
+The user left this out of `agents-commands` on 2026-11-25. Its nine open questions are answered in design.md (decisions 1 to 9, each decided by the implementer and flagged for review).
 
 ## Why
 
@@ -11,39 +11,26 @@ With `agents-commands` a user can see and change an agent's mode, model and othe
 
 ## What Changes
 
-- An agent profile can name starting values for its agent's options, which the terminal server sets once, when the session is ready and before the first prompt is sent.
-
-Open questions, to answer before a design:
-1. **The key's shape:** a table on the profile such as `options = { mode = "plan", model = "opus" }`, and whether it names an option by the agent's id, by its name, or by category (`mode`, `model`), given that the same setting has different ids and names with different agents.
-2. **What a value matches:** a choice's value, its name, or either, and with or without regard to case.
-3. **A value the agent doesn't offer,** or an option it doesn't have: where that is said (the zone's conversation, the config line), and whether the first prompt still goes.
-4. **Order with the first prompt:** a `-p` prompt must wait for the options to be set, or for the agent to refuse them; how long, and what a slow agent does to the launch.
-5. **Who applies them:** the server (a field on the message that starts an agent session, so they apply with no Brindle attached) or Brindle (after the session is ready, so nothing new is on the wire).
-6. **What they apply to:** new conversations only, or also a conversation continued by `agents-session-recovery`, whose agent may have restored its own values.
-7. **Remembering the last choice** per profile, instead of or beside fixed values, and where that would be stored.
-8. **The command line:** whether `brindle agent` takes starting values too (`--mode plan`).
-9. **The settings dialog,** which doesn't edit agent profiles today.
-
-## What the full changes already say
-
-- `agents-commands`, Non-Goals: starting values in a profile and remembering a choice across sessions are left to this change. Its design decision 4 gives the set request, its checks (`UnknownOption`, `NotOffered`, `Busy`) and "one change at a time", which several starting values would have to queue behind.
-- `agents-commands`, design decision 6: a first prompt from `brindle agent -p` is always sent as text, so `-p "/mode plan"` is not a way to start in a mode.
-- `agents-profiles`: an agent profile's keys are `command`, `args`, `cwd`, `env`, `theme`, `font_size` and `remote`; the settings dialog lists agent profiles and doesn't edit them.
-- `agents-sessions`: `SpawnAgent` carries the command, arguments, directory and environment (question 5).
+- **An agent profile names starting values** for its agent's options: `options = { mode = "plan", model = "sonnet" }`. A key names an option by category (`mode`, `model`, `thought_level`, `model_config`), else by the agent's id, else by its name; a value matches a choice by its value, else by its name, ignoring case, and `true`/`false` an on/off option.
+- **The terminal server sets them**, carried by `SPAWN_AGENT` (an additive field of client protocol 4, amended), once the agent answers `session/new` and before the agent is ready: one at a time, the model first. So a `-p` first prompt, which waits for the agent to be ready, runs with them, and a launch with no Brindle attached gets them too.
+- **New conversations only:** a conversation continued by resume or load keeps whatever it had.
+- **A value the agent doesn't offer**, and one it refuses, is a warning notice in the conversation, and the start goes on.
+- Not in this change: remembering the last choice, `brindle agent` flags for them, and editing them in the settings dialog.
 
 ## Capabilities
 
 ### New Capabilities
-- None expected.
+- None.
 
 ### Modified Capabilities
-- `profiles`: the new key on an agent profile.
-- `agent-sessions` (added by `agents-sessions`): applying starting values, if the server does it.
-- `agent-zones` (added by `agents-profiles`): "A launch's first prompt", for the order with the first prompt, and what a value the agent doesn't offer shows.
-- `command-line`: only if `brindle agent` takes starting values.
+- `profiles`: the `options` key on an agent profile.
+- `agent-sessions`: starting values, how they match, what can't be set, new conversations only, bounds, and restarts.
+- `agent-zones`: the zone and the first prompt while starting values are set.
 
 ## Impact
 
-- `src/config.rs` and `assets/default-config.toml`: the profile key.
-- `remote-protocol/` and `remote-agent/src/acp/`: an additive field on `SpawnAgent` and the reducer's start sequence, if the server applies them.
-- `src/agent/`: sending the values and holding the first prompt, if Brindle applies them.
+- **`brindle-remote-protocol`**: `StartingOption`, `StartingValue`, `SpawnAgent::options`, a new transcript fixture.
+- **`brindle-remote-agent`**: `acp/reduce/starting.rs` (new, pure), `Phase::Applying` and `Purpose::Starting` in the reducer, the checkpoint's `starting` field and phase (format 2, amended), the spawn's bounds in `server/core/policy.rs`, and the core passing the values to the session.
+- **`brindle`**: `src/config.rs` (the key, its checks, a config finding), `src/agent/spawn.rs` and `src/remote/local/connection.rs`.
+- **Tests:** unit, transcript, real-role and the e2e cases `agent-option-defaults` and `agent-option-defaults-refused`.
+- **Docs:** README.md's Agent tabs, `docs/code-map.md`.
