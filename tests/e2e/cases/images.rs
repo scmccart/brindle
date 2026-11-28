@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::agent::{READY, Script, from_shell, gate, says, stop, waited};
-use super::attach::{EMBEDS, send_output};
+use super::attach::{EMBEDS, NOTICE_SHOWN, send_output};
 use crate::brindle::Run;
 use crate::{Ctx, Outcome, Result, ensure};
 
@@ -183,7 +183,7 @@ pub fn attach(ctx: &Ctx) -> Result<Outcome> {
 pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
     let big = file(ctx, "big.png", &png(5 * MIB + 1, 1))?;
     let config = profile(ctx, "big", ready(&ctx.dir.join("big.jsonl"), IMAGES))?;
-    let out = Run::new(ctx, "big").config(&config).agent("Fake").wait_for(READY).attach_file(&big).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "big").config(&config).agent("Fake").wait_for(READY).attach_file(&big).dump_after_last_step(NOTICE_SHOWN).run()?;
     waited(&out)?;
     ensure!(out.dump.agent_draft().is_empty(), "big: draft {:?}", out.dump.agent);
     ensure!(
@@ -206,7 +206,7 @@ pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
         .attach_file(&c)
         .attach_file(&tiff)
         .wait_for(r#"draft index=2 kind=link"#)
-        .dump_at(12.0)
+        .dump_after_last_step(NOTICE_SHOWN)
         .run()?;
     waited(&out)?;
     let draft = out.dump.agent_draft();
