@@ -3,7 +3,7 @@
 **Depends on:** `agents-commands` (the options shown under the prompt input, which usage would sit beside, and through it `agents-tool-content`'s `Dialect` seam) and `agents-session-title` (the conversation's title, which this change lists), implemented and archived.
 **Next:** nothing depends on it.
 
-**Status: proposal stage.** This change has no design, specs or tasks yet. It is taken further once `agents-commands` is designed, since both add to the same row under the prompt input.
+**Status: designed (2026-11-28).** design.md answers the four open questions below, each as a decision the implementer made and flagged (its decision 13).
 
 **Narrowed on 2026-11-25** by `agents-session-title`, which took the conversation's title in the zone, its tab and its notifications: the server reads `session_info_update`'s `title` and keeps it as an optional `title` of the transcript's `Conversation`, and the zone is titled with it, else with the profile's name. What is left here is the title outside an attached zone, naming a conversation from Brindle, and the context window's usage.
 
@@ -16,9 +16,9 @@ Most ACP agents we captured also send `usage_update`, which gives how full the c
 - The terminal server keeps the latest usage as session state, in the replay and the checkpoint.
 - An agent zone shows how full the context window is.
 - The session list carries the conversation's title, so the sessions palette and `brindle-remote list` show it for detached sessions.
-- Possibly: renaming an agent tab tells the agent (`session/set_title`).
+- Renaming an agent tab tells the agent (`session/set_title`), when the agent advertises it.
 
-Open questions, to answer before a design:
+Open questions, answered in design.md (usage: decision 5; cost: decision 4; naming: decision 8; the list: decision 7):
 1. **Usage:** where it shows (beside the options under the prompt input, or in the zone header), as what (tokens, a percentage, a bar), and whether it warns near the limit and at what share.
 2. **Cost:** whether the session's cost is shown at all, given its unit may be money or credits.
 3. **Naming a conversation from Brindle.** ACP has `session/set_title`, gated by a capability the Claude and Codex adapters advertise. Whether renaming a tab should tell the agent, and whether the agent's later title then still loses to the manual one (it does in `agents-session-title`).
@@ -40,13 +40,16 @@ Answered by `agents-session-title` (the former questions 1, 2 and 7): the conver
 - None expected.
 
 ### Modified Capabilities
-- `agent-sessions` (added by `agents-sessions`): new requirements for usage.
-- `agent-zones` (added by `agents-profiles`): a new requirement for usage.
+- `agent-sessions` (added by `agents-sessions`): new requirements for usage and for naming a conversation; the session list's title.
+- `agent-zones` (added by `agents-profiles`): new requirements for usage and for a rename reaching the agent.
 - `terminal-server`: the session list's title.
 - `command-palette`: the sessions palette's title.
+- `ui-components`: the prompt input's footer note.
+- `command-line`: the dump's usage line.
 
 ## Impact
 
-- `transcript/` and `remote-agent/src/acp/`: a usage event and its decoding in each version's module.
-- `remote-protocol/`: an additive `SessionInfo` field for the title.
-- `src/agent/`, the sessions palette: the usage display and the listed title.
+- `transcript/` and `remote-agent/src/acp/`: usage as a field of the conversation, the agent's title capability, and their decoding in the v1 module.
+- `remote-protocol/`: an additive `AgentInfo` field for the title, and `AGENT_SET_TITLE` in protocol 4 (amended, unreleased).
+- `ui/`: a footer note on the prompt input.
+- `src/agent/`, `src/workspace.rs`, the sessions palette: the usage display, the rename, and the listed title.

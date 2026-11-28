@@ -1,0 +1,46 @@
+# Tasks
+
+Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target-si` and `TMPDIR=/var/tmp/bp`. Run `cargo test --workspace` and `cargo clippy --locked --workspace --all-targets -- -D warnings` at the end of each group. E2E runs go under `systemd-run --user --scope --quiet scripts/with-xvfb env …`.
+
+## 1. The shared contracts (design decisions 1, 7, 8)
+
+- [ ] 1.1 Add `ContextUsage { used, size }` and `Conversation.usage` and `Conversation.retitle` (each defaulted and left out when unset) in `transcript/src/event.rs`; extend the replay property test and `src/fuzz.rs` with them; add `tests/fixtures/v4/conversation-usage.json` and `conversation-retitle.json` with `BRINDLE_REGEN_FIXTURES=1`, and check that `git status` shows only the new files; verify with `cargo test -p brindle-transcript`.
+- [ ] 1.2 Add `AgentInfo.title` (left out when `None`) and `AGENT_SET_TITLE` (`MSG_AGENT_SET_TITLE` = 25, `ToCore::AgentSetTitle(AgentSetTitle { req, session, title })`) in `remote-protocol/src/client.rs` with its round trip and fuzzing; add the `client-agent-set-title` and `client-agent-list-titled` transcripts to `remote-protocol/tests/transcripts.rs`, the older fixtures byte for byte; verify with `cargo test -p brindle-remote-protocol`.
+
+## 2. The server's ACP client (decisions 2, 3, 8)
+
+- [ ] 2.1 Decode `usage_update` into `Update::Usage(ContextUsage)` in `acp/v1/decode.rs` (and the form in `acp/forms.rs`), with unit tests for whole numbers, a missing, negative, fractional and string `used` or `size`, and `cost` ignored, plus the capture tests decoding every captured `usage_update`; verify with `cargo test -p brindle-remote-agent acp::v1`.
+- [ ] 2.2 Read `sessionCapabilities.title` into `Initialized::retitle` (an object offers it), encode `Request::SetTitle` as `session/set_title`, and add `Dialect::set_title_result` reading the answer's `title`; unit tests from the Claude, Codex, Copilot and Antigravity `initialize` answers, the encoded line, and answers with a title, without one and not an object.
+- [ ] 2.3 Apply usage in the reducer (`acp/reduce/`): own session only, only when it differs, nothing before a conversation, applied and not counted during a muted load, kept by `ready` for the same ACP session, dropped for a new one; carry `Greeting::retitle` into each `Conversation`; unit tests for each, and the capture replays asserting each agent's last usage.
+- [ ] 2.4 Add `Command::SetTitle { title }`, its refusals (`NotReady`, `TitleNotOffered`, `NoTitle`, `TitleBusy`; an equal title `OK` with nothing sent), `Purpose::SetTitle` in `acp/rpc.rs` and the answer (the stored title, else the sent one, cleaned; an error or unreadable answer a warning notice); unit tests for each, and for a stop with a rename in flight.
+- [ ] 2.5 Write the greeting's `retitle` in `acp/checkpoint/state.rs` (left out when false); round-trip a checkpoint with usage, `retitle` and a rename in flight, and decode the pinned base from before this change with `retitle` false; verify with `cargo test -p brindle-remote-agent acp::checkpoint`.
+
+## 3. The server's shell (decisions 7, 8)
+
+- [ ] 3.1 Handle `AGENT_SET_TITLE` in `server/core/clients.rs` and `agents.rs` as an `AgentCommand` carrying `Command::SetTitle`, refused by name below protocol 4 (`policy::AgentRequest::SetTitle`); set `AgentInfo.title` from the conversation in `Agent::info`; unit tests in `agents.rs` and `policy.rs`.
+- [ ] 3.2 Show the title in `list_line` (`agent: done · TITLE`) in `server/cli.rs`, with unit tests for a titled and an untitled agent session.
+- [ ] 3.3 Add the real-role tests in `remote-agent/tests/agents.rs`: usage reaches the client and survives a SIGKILLed core; a rename reaches the fake agent as `session/set_title`, its answer titles the conversation, `LIST` carries the title, and a second rename before the answer is refused; and in `manage.rs`, `brindle-remote list` and `list --json` show a titled agent session's title. Add the fake agent helpers to `support/fake_agent.rs`; verify with `cargo test -p brindle-remote-agent --test agents --test manage`.
+
+## 4. brindle-ui (decision 6)
+
+- [ ] 4.1 Add `FooterNote { label, tone }`, `FooterTone::{Muted, Warning}` and `PromptInput::set_footer_note` in `ui/src/components/prompt_input.rs`, drawn at the footer row's end and neither pressable nor a stop; unit tests for a note beside items, a note alone, a press asking nothing, and no new stops; show both in `ui/examples/gallery.rs`; verify with `cargo test -p brindle-ui prompt_input`.
+
+## 5. Brindle (decisions 5, 7, 8, 9)
+
+- [ ] 5.1 Add `src/agent/model/usage.rs` (pure): `usage_note(ContextUsage) -> UsageNote { label, level, percent }`, `UsageLevel::{Normal, High}` and `HIGH_USAGE_PERCENT`, with unit tests for the labels and levels in design decision 12; and `ChatModel::usage_note()` from the conversation the zone last saw.
+- [ ] 5.2 Push the note into `PromptInput::set_footer_note` in `src/agent/view.rs`, and add the `--- usage` dump line after the option lines (and to `wait_text`) in `model/dump.rs`, with unit tests for the line and its absence.
+- [ ] 5.3 Add `ChatModel::retitle(title) -> bool` (pure: ready, `retitle`, a different title), `Requests::set_title` with `Sent::SetTitle` and `Replied::TitleRefused`, and the client request through `src/remote/mod.rs` and `src/remote/local/{session, connection, endpoint_env}.rs`; unit tests for the decision and the refusal's notice.
+- [ ] 5.4 Pass a rename prompt's manual title to the tab's active zone (`Workspace::rename_tab_at` → `ZoneTreeView::retitle_active` → `Agent::retitle`), with no call for a cleared or restored title; unit tests where the zone tree's tests reach it.
+- [ ] 5.5 Add the conversation's title to an agent row's label in `src/picker/sessions.rs`'s `session_row` (`agent · done · TITLE`), with unit tests for a titled and an untitled row and the filter matching the title.
+
+## 6. End to end and docs
+
+- [ ] 6.1 Add e2e case `agent-usage`: a fake agent reports 29754 of 400000 (`--- usage … percent=7 level=normal label="Context 7% · 29.8k/400k"`), then, behind a gate, 340000 of 400000 (`level=high`), and a relaunch that reattaches the detached session shows the last usage; verify with `cargo test --test e2e -- agent-usage`.
+- [ ] 6.2 Add e2e case `agent-session-rename`: a fake agent that advertises `sessionCapabilities.title` gets `session/set_title` with `Build` after a rename through the rename prompt, and after a quit the sessions palette's row reads `agent · done · Build`; an agent that doesn't advertise it receives no `session/set_title`; verify with `cargo test --test e2e -- agent-session-rename`.
+- [ ] 6.3 Run every agent e2e case (`cargo test --test e2e -- agent`) and the sessions palette cases, and check they pass.
+- [ ] 6.4 Update CLAUDE.md's dump paragraph (the `--- usage` line) and manual checks (the note's look, a real rename), and `docs/code-map.md`'s `brindle-transcript`, protocols, ACP client, management, `agent/` and sessions palette entries.
+
+## Workflow follow-up
+
+- Send the design's capture requests; revisit decision 8 if an adapter refuses `session/set_title` or replaces the title afterwards, and decision 4 with a cumulative cost.
+- Archive the change in the implementation PR once its checks pass.
