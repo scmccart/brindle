@@ -285,6 +285,8 @@ fn unix() -> Vec<Case> {
         display("agent-working", agent::working).needs_fake_agent(),
         display("agent-tool-diff", agent::tool_diff).needs_fake_agent(),
         display("agent-tool-output", agent::tool_output).needs_fake_agent(),
+        display("agent-client-terminal", agent::client_terminal).needs_fake_agent(),
+        display("agent-client-terminal-off", agent::client_terminal_off).needs_fake_agent(),
         display("agent-tool-raw", agent::tool_raw).needs_fake_agent(),
         display("agent-tool-settings", agent::tool_settings).needs_fake_agent(),
         display("agent-tool-bounds", agent::tool_bounds).needs_fake_agent(),
