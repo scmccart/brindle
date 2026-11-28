@@ -555,7 +555,7 @@ fn private_file() -> std::fs::OpenOptions {
 /// A resolved zone node after applying working-directory fallbacks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RestoredZoneNode {
-    Leaf { zone: ResolvedZone, active: bool },
+    Leaf { zone: Box<ResolvedZone>, active: bool },
     Split {
         axis: SplitAxis,
         first: Box<RestoredZoneNode>,
@@ -607,7 +607,7 @@ impl RestoredZoneNode {
                 if active && active_id.is_none() {
                     *active_id = Some(id);
                 }
-                leaves.push((id, zone));
+                leaves.push((id, *zone));
                 ZoneTree::Leaf(id)
             }
             RestoredZoneNode::Split { axis, first, second } => ZoneTree::Split {
@@ -729,7 +729,7 @@ fn resolve_zone_node(node: &ZoneNodeState, tab: &TabDefaults<'_>, config: &Confi
             second: Box::new(resolve_zone_node(second, tab, config)),
         }
     } else {
-        RestoredZoneNode::Leaf { zone: resolve_zone(node, tab, config), active: node.active }
+        RestoredZoneNode::Leaf { zone: Box::new(resolve_zone(node, tab, config)), active: node.active }
     }
 }
 
