@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use crate::agent::conversations::Page;
 use crate::agent::model::{ReplyError, StartFailure};
-use crate::remote::protocol::client::{AgentConversations, AttachmentText};
+use crate::remote::protocol::client::{AgentConversations, AttachmentPiece};
 use crate::agent::shared::AgentShared;
 use crate::remote::protocol::RequestId;
 use crate::terminal::events::{Admit, EventGate, Kind, Merge, Recovered};
@@ -64,9 +64,14 @@ pub enum AgentEvent {
     /// (`AGENT_CONVERSATIONS`, OpenSpec change `agents-session-list`), in
     /// place of its reply.
     Conversations { request: RequestId, page: Page },
-    /// The kept text `id` answering the read `request` (`ATTACHMENT`,
-    /// OpenSpec change `agents-prompt-context`), in place of its reply.
-    Attachment { request: RequestId, id: u64, text: String },
+    /// A piece of a kept attachment answering the read `request`
+    /// (`ATTACHMENT`, OpenSpec changes `agents-prompt-context` and
+    /// `agents-prompt-images`), in place of its reply: `data` from
+    /// `offset`, of `total` bytes.
+    Attachment { request: RequestId, offset: u64, total: u64, data: Vec<u8> },
+    /// The connection took `sent` bytes of upload `request`'s pieces
+    /// (`agents-prompt-images`, decision 6).
+    UploadProgress { request: RequestId, sent: u64 },
     /// The core's word about the session that answers no request (a
     /// refused cancel, a holder's fault report).
     Note(String),
@@ -90,6 +95,7 @@ pub fn kind_of(event: &AgentEvent) -> Kind {
         | AgentEvent::Reply { .. }
         | AgentEvent::Conversations { .. }
         | AgentEvent::Attachment { .. }
+        | AgentEvent::UploadProgress { .. }
         | AgentEvent::Note(_)
         | AgentEvent::EndpointNote(_) => Kind::Life,
     }
@@ -270,10 +276,16 @@ impl Sink {
         self.send(AgentEvent::Conversations { request, page: Page::of(listed) });
     }
 
-    /// `ATTACHMENT` answering the read `request`: the text goes to the zone
-    /// in place of the request's reply.
-    pub fn attachment(&mut self, request: RequestId, kept: AttachmentText) {
-        self.send(AgentEvent::Attachment { request, id: kept.id, text: kept.text });
+    /// `ATTACHMENT` answering the read `request`: the piece goes to the
+    /// zone in place of the request's reply.
+    pub fn attachment(&mut self, request: RequestId, piece: AttachmentPiece) {
+        let AttachmentPiece { offset, total, data, .. } = piece;
+        self.send(AgentEvent::Attachment { request, offset, total, data });
+    }
+
+    /// The connection took `sent` bytes of upload `request`'s pieces.
+    pub fn upload_progress(&mut self, request: RequestId, sent: u64) {
+        self.send(AgentEvent::UploadProgress { request, sent });
     }
 
     pub fn link_down(&mut self) {
@@ -465,13 +477,21 @@ mod tests {
         assert_eq!(taken(&mut feed), [AgentEvent::Conversations { request: 4, page }]);
     }
 
-    /// `agents-prompt-context` 4.1: a read's answer reaches the zone as the
-    /// kept text, under its request.
+    /// `agents-prompt-images` 4.1: a read's answer reaches the zone as its
+    /// piece, under its request, and an upload's progress as how much went.
     #[test]
-    fn a_reads_answer_reaches_the_zone_as_its_text() {
+    fn a_reads_piece_and_an_uploads_progress_reach_the_zone() {
         let (mut sink, mut feed) = Sink::with_fault(None);
-        sink.attachment(5, AttachmentText { req: 5, session: 7, id: 3, text: "ok\n".into() });
-        assert_eq!(taken(&mut feed), [AgentEvent::Attachment { request: 5, id: 3, text: "ok\n".into() }]);
+        let piece = AttachmentPiece { req: 5, session: 7, id: 3, offset: 4, total: 7, data: b"ok\n".to_vec() };
+        sink.attachment(5, piece);
+        sink.upload_progress(6, 1024);
+        assert_eq!(
+            taken(&mut feed),
+            [
+                AgentEvent::Attachment { request: 5, offset: 4, total: 7, data: b"ok\n".to_vec() },
+                AgentEvent::UploadProgress { request: 6, sent: 1024 },
+            ]
+        );
     }
 
     /// An event that doesn't decode is refused with why; the ones before it

@@ -33,11 +33,12 @@
 //! status or the row takes away takes its focus with it: the owner moves
 //! focus back to the text area then.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, KeyContext, ParentElement, Render, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder, rems,
+    InteractiveElement, IntoElement, KeyContext, ParentElement, Render, SharedString, Styled, StyledImage, Subscription, Window, div, prelude::FluentBuilder, rems,
 };
 
 use crate::actions::{
@@ -153,14 +154,21 @@ pub enum SuggestionKey {
 /// An attachment the owner's next prompt takes, shown in a row above the
 /// text area: its icon, its name (cut with an ellipsis), an optional detail
 /// such as `2.1 KiB`, and the owner's key for it, which a press on its
-/// remove mark reports ([`PromptInputEvent::RemoveAttachment`]).
+/// remove mark reports ([`PromptInputEvent::RemoveAttachment`]). An image
+/// can bring its picture, drawn in the icon's place; the icon shows while
+/// there is none, or while it can't be drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachmentItem {
     pub key: SharedString,
     pub icon: Icon,
     pub name: SharedString,
     pub detail: Option<SharedString>,
+    pub picture: Option<Arc<gpui::Image>>,
 }
+
+/// The side of an attachment's picture, in rems: the row's height, a
+/// little more than its icon.
+const PICTURE: f32 = 1.25;
 
 /// An item under the text area: the owner's key for it, and its label.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -779,7 +787,7 @@ impl PromptInput {
                 .rounded(radius)
                 .border_1()
                 .border_color(border)
-                .child(IconElement::new(item.icon).size(rems(0.875)).color(muted))
+                .child(attachment_mark(item, muted))
                 .child(trigger_label(item.name.clone()).min_w(rems(2.)))
                 .when_some(item.detail.clone(), |chip, detail| {
                     chip.child(div().flex_none().whitespace_nowrap().text_color(muted).child(detail))
@@ -795,6 +803,30 @@ impl PromptInput {
             .min_w_0()
             .text_size(rems(0.75))
             .children(items)
+    }
+}
+
+/// An attachment item's picture, or its icon while it has none or the
+/// picture can't be drawn (GPUI's `img` decodes it, off this thread, and
+/// shows the icon until then).
+fn attachment_mark(item: &AttachmentItem, muted: gpui::Hsla) -> gpui::AnyElement {
+    let icon = item.icon;
+    match item.picture.clone() {
+        Some(picture) => div()
+            .debug_selector(|| "prompt-attachment-picture".into())
+            .flex_none()
+            .size(rems(PICTURE))
+            .rounded_sm()
+            .overflow_hidden()
+            .child(
+                gpui::img(picture)
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+                    .with_fallback(move || IconElement::new(icon).size(rems(0.875)).color(muted).into_any_element())
+                    .with_loading(move || IconElement::new(icon).size(rems(0.875)).color(muted).into_any_element()),
+            )
+            .into_any_element(),
+        None => IconElement::new(icon).size(rems(0.875)).color(muted).into_any_element(),
     }
 }
 
@@ -1116,6 +1148,7 @@ mod tests {
             icon: Icon::FileText,
             name: name.to_string().into(),
             detail: detail.map(|detail| detail.to_string().into()),
+            picture: None,
         }
     }
 
@@ -1149,6 +1182,26 @@ mod tests {
             input.set_attachments(Vec::new(), cx);
         });
         assert_eq!(bounds("prompt-area", cx).map(|b| b.top()), Some(px(10.)), "no row");
+    }
+
+    /// `agents-prompt-images` 5.1: an item with a picture draws it in its
+    /// icon's place, its bytes undecodable or not (GPUI's `img` shows the
+    /// icon for one it can't draw); one without draws no picture; and a
+    /// picture adds no focus stop.
+    #[test]
+    fn an_attachment_with_a_picture_draws_it_in_the_icons_place() {
+        let (_, input, _, cx) = host();
+        let stops = input.read_with(cx, |input, _| input.row_stops()).len();
+        update(&input, cx, |input, cx| input.set_attachments(vec![item("a", "main.rs", None)], cx));
+        assert!(bounds("prompt-attachment-picture", cx).is_none(), "no picture without one");
+        let picture = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, b"not a png".to_vec()));
+        let with = AttachmentItem { picture: Some(picture), icon: Icon::Image, ..item("b", "pasted image", Some("PNG · 9 B")) };
+        update(&input, cx, |input, cx| input.set_attachments(vec![with], cx));
+        let drawn = bounds("prompt-attachment-picture", cx).expect("the picture's place is drawn");
+        let row = bounds("prompt-attachment-0", cx).expect("drawn");
+        assert!(drawn.left() >= row.left() && drawn.right() <= row.right(), "{drawn:?} in {row:?}");
+        assert!(drawn.size.width > px(0.) && drawn.size.width == drawn.size.height, "a square: {drawn:?}");
+        assert_eq!(input.read_with(cx, |input, _| input.row_stops()).len(), stops, "no stop added");
     }
 
     /// The spec's "Held row": send again and discard each ask the owner,

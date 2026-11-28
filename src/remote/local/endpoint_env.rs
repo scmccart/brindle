@@ -63,7 +63,9 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentList(_)
         | ToCore::AgentChoose(_)
         | ToCore::AgentSetOption(_)
-        | ToCore::AgentAttach(_)
+        | ToCore::AgentUploadBegin(_)
+        | ToCore::AgentUploadChunk(_)
+        | ToCore::AgentUploadEnd(_)
         | ToCore::AgentReadAttachment(_) => None,
     }
 }
@@ -188,7 +190,9 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentList(_)
         | ToCore::AgentChoose(_)
         | ToCore::AgentSetOption(_)
-        | ToCore::AgentAttach(_)
+        | ToCore::AgentUploadBegin(_)
+        | ToCore::AgentUploadChunk(_)
+        | ToCore::AgentUploadEnd(_)
         | ToCore::AgentReadAttachment(_) => return None,
     };
     Some((message, fallback))
@@ -284,16 +288,22 @@ mod tests {
             (ToCore::SpawnAgent(spawn_agent(BTreeMap::new())), Some(Start::Program)),
             (ToCore::AgentPrompt(AgentPrompt::text(1, 1, "hi")), None),
             (
-                ToCore::AgentAttach(client::AgentAttach {
+                ToCore::AgentUploadBegin(client::AgentUploadBegin {
                     req: 1,
                     session: 1,
                     upload: 1,
+                    kind: client::UploadKind::Text,
                     name: "n".into(),
-                    text: "t".into(),
+                    bytes: 1,
                 }),
                 None,
             ),
-            (ToCore::AgentReadAttachment(client::AgentReadAttachment { req: 1, session: 1, id: 1 }), None),
+            (ToCore::AgentUploadChunk(client::AgentUploadChunk { session: 1, upload: 1, data: b"t".to_vec() }), None),
+            (ToCore::AgentUploadEnd(client::AgentUploadEnd { req: 1, session: 1, upload: 1 }), None),
+            (
+                ToCore::AgentReadAttachment(client::AgentReadAttachment { req: 1, session: 1, id: 1, offset: 0 }),
+                None,
+            ),
             (ToCore::AgentCancel(session()), None),
             (ToCore::AgentPermission(AgentPermission { req: 1, session: 1, entry: 1, option: None }), None),
             (ToCore::AgentUnqueue(AgentRequest { req: 1, session: 1 }), None),

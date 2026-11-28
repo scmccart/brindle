@@ -368,6 +368,46 @@ fn backspace_at_the_start_takes_the_last_attachment_and_not_the_text() {
     assert!(names(&mut f).is_empty());
 }
 
+/// `agents-prompt-images` 6.1: a paste with text puts the text in the
+/// input, as before; a paste of an image alone attaches it, the input
+/// unchanged; Paste Image attaches it too, and says on the notice line
+/// when there is none. (GPUI makes no item of text and an image, so that
+/// case is `paste_plan`'s tests'.)
+#[test]
+fn a_pasted_image_is_attached_and_pasted_text_is_typed() {
+    use crate::agent::AttachRefused;
+    use gpui::{ClipboardItem, ImageFormat};
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let mut refused = f.cx.events::<AttachRefused, _>(&f.zone.agent);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(64, 1);
+    let names = |f: &mut Fixture| -> Vec<String> {
+        f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).attachments().iter().map(|i| i.name.to_string()).collect())
+    };
+    // GPUI's name for the format isn't what decides: the bytes are a PNG.
+    let image = || ClipboardItem::new_image(&gpui::Image::from_bytes(ImageFormat::Gif, png.clone()));
+    f.cx.write_to_clipboard(ClipboardItem::new_string("typed".into()));
+    f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    f.settle();
+    assert_eq!((f.draft(), names(&mut f)), ("typed".to_string(), Vec::<String>::new()));
+    f.cx.write_to_clipboard(image());
+    f.cx.dispatch_action(brindle_ui::TextInputPaste);
+    f.settle();
+    assert_eq!((f.draft(), names(&mut f)), ("typed".to_string(), vec!["pasted image".to_string()]));
+    let detail = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).attachments()[0].detail.clone());
+    assert_eq!(detail.as_ref().map(SharedString::as_ref), Some("PNG · 64 bytes"));
+    f.cx.dispatch_action(crate::actions::AgentPasteImage);
+    f.settle();
+    assert_eq!((f.draft(), names(&mut f).len()), ("typed".to_string(), 2), "Paste Image takes the image");
+    f.cx.write_to_clipboard(ClipboardItem::new_string("no image".into()));
+    f.cx.dispatch_action(crate::actions::AgentPasteImage);
+    f.settle();
+    let said: Vec<AttachRefused> = std::iter::from_fn(|| refused.try_next().ok().flatten()).collect();
+    assert_eq!(said, [AttachRefused("the clipboard holds no image".into())]);
+    assert_eq!(names(&mut f).len(), 2);
+}
+
 /// With no turn running, a held prompt doesn't block a new one: enter
 /// sends it and the held one stays.
 #[test]
@@ -599,17 +639,30 @@ fn the_prompt_state_follows_the_model() {
     let counted = queued_of(&QueueRow::Waiting { text: "next".into(), attachments: 2 });
     assert_eq!(counted, Some(Queued::Waiting { text: "next · 2 attachments".into() }));
     // The draft's items, keyed by their draft keys (agents-prompt-context
-    // 6.1): a text with its size, a link with its path.
+    // 6.1): a text with its size, a link with its path, an image with its
+    // type and size and its picture once it is built (agents-prompt-images).
     let mut model = ChatModel::new("Fake", None);
     model.attach(Draft::text("cargo test", &"x".repeat(2150))).unwrap();
     model.attach(Draft::link("src/main.rs")).unwrap();
-    let items = attachment_items(model.attachments());
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(2150, 0);
+    model.attach(Draft::image("shot.png", png.clone()).unwrap()).unwrap();
+    let picture = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png));
+    let items = attachment_items(model.attachments(), |_| None);
     let shown: Vec<(&str, Icon, &str, Option<&str>)> =
         items.iter().map(|i| (i.key.as_ref(), i.icon, i.name.as_ref(), i.detail.as_ref().map(|d| d.as_ref()))).collect();
     assert_eq!(
         shown,
-        [("1", Icon::Terminal, "cargo test", Some("2.1 KiB")), ("2", Icon::FileText, "main.rs", Some("src/main.rs"))]
+        [
+            ("1", Icon::Terminal, "cargo test", Some("2.1 KiB")),
+            ("2", Icon::FileText, "main.rs", Some("src/main.rs")),
+            ("3", Icon::Image, "shot.png", Some("PNG · 2.1 KiB")),
+        ]
     );
+    assert!(items.iter().all(|item| item.picture.is_none()), "none built yet");
+    let items = attachment_items(model.attachments(), |_| Some(picture.clone()));
+    let pictured: Vec<bool> = items.iter().map(|item| item.picture.is_some()).collect();
+    assert_eq!(pictured, [false, false, true], "only an image has one");
     assert_eq!(draft_key_of("2"), Some(DraftKey(2)));
     assert_eq!(draft_key_of("x"), None);
     assert_eq!(tool_status(ToolStatus::InProgress), UiToolStatus::Running);

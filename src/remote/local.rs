@@ -44,6 +44,7 @@ mod sys;
 #[path = "local/windows.rs"]
 mod sys;
 mod upgrade;
+mod upload;
 
 pub use connection::{
     AttachRequest, Attaching, Connection, Foreground, ListingHook, Report, SessionSink, SpawnRequest,

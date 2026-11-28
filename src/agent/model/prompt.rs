@@ -172,7 +172,7 @@ impl ChatModel {
         } else {
             match self.prompt_status() {
                 PromptStatus::Disabled(why) => Some(Why::NotReady(why)),
-                PromptStatus::Submitted => Some(Why::InFlight),
+                PromptStatus::Submitted | PromptStatus::Sending { .. } => Some(Why::InFlight),
                 PromptStatus::Streaming => match &self.slot {
                     Slot::Empty => None,
                     Slot::Waiting { .. } | Slot::Held { .. } => Some(Why::AlreadyQueued),
