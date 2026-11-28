@@ -580,6 +580,38 @@ pub struct SpawnAgent {
     /// 14. The server clamps it to 3650.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments_keep_days: Option<u32>,
+    /// Starting values for the agent's session options, which the server
+    /// sets once the agent answers `session/new` and before it is ready
+    /// (OpenSpec change `agents-option-defaults`): at most
+    /// [`MAX_STARTING_OPTIONS`]. A conversation continued by resume or load
+    /// gets none of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<StartingOption>,
+}
+
+/// The most starting values one `SPAWN_AGENT` may carry (as many as a
+/// session keeps options).
+pub const MAX_STARTING_OPTIONS: usize = 32;
+
+/// The longest starting option name or text, in bytes (as an option id).
+pub const MAX_STARTING_TEXT: usize = 1024;
+
+/// One of `SPAWN_AGENT`'s starting values: the option it names (by
+/// category, id or name, which the server matches against what the agent
+/// offers) and its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartingOption {
+    pub option: String,
+    pub value: StartingValue,
+}
+
+/// A starting value as the profile wrote it: a text, matched against a
+/// choice's value or name, or an on/off value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StartingValue {
+    Text { text: String },
+    Flag { on: bool },
 }
 
 /// `SPAWN_AGENT`'s `start`.
@@ -1487,6 +1519,16 @@ pub(crate) mod samples {
                 start: None,
                 attachments_dir: None,
                 attachments_keep_days: None,
+                options: vec![
+                    StartingOption {
+                        option: "mode".into(),
+                        value: StartingValue::Text { text: "plan".into() },
+                    },
+                    StartingOption {
+                        option: "fast".into(),
+                        value: StartingValue::Flag { on: true },
+                    },
+                ],
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -1503,6 +1545,7 @@ pub(crate) mod samples {
                 start: None,
                 attachments_dir: Some("~/brindle-attachments".into()),
                 attachments_keep_days: Some(0),
+                options: Vec::new(),
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
             ToCore::AgentAttach(AgentAttach {
@@ -2085,6 +2128,43 @@ mod tests {
         };
         assert_eq!(spawn.command, "");
         assert_eq!(spawn.conversation, None);
+        assert!(spawn.options.is_empty(), "no starting values");
+        // Starting values (OpenSpec change `agents-option-defaults`): an
+        // additive field, left out when there are none (above).
+        let frame = ToCore::SpawnAgent(SpawnAgent {
+            req: 1,
+            command: "agent".into(),
+            options: vec![
+                StartingOption {
+                    option: "mode".into(),
+                    value: StartingValue::Text { text: "plan".into() },
+                },
+                StartingOption {
+                    option: "fast".into(),
+                    value: StartingValue::Flag { on: true },
+                },
+            ],
+            ..Default::default()
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(
+            frame.payload,
+            br#"{"req":1,"command":"agent","args":[],"cwd":null,"env":{},"policy":"kill","options":[{"option":"mode","value":{"kind":"text","text":"plan"}},{"option":"fast","value":{"kind":"flag","on":true}}]}"#
+        );
+        let ToCore::SpawnAgent(spawn) = ToCore::decode(&frame).unwrap() else {
+            panic!("not SPAWN_AGENT");
+        };
+        assert_eq!(spawn.options.len(), 2);
+        for payload in [
+            &br#"{"req":1,"command":"a","options":[{"option":"mode"}]}"#[..],
+            br#"{"req":1,"command":"a","options":[{"option":"mode","value":{"kind":"slider"}}]}"#,
+            br#"{"req":1,"command":"a","options":[{"option":"mode","value":{"kind":"flag","on":"yes"}}]}"#,
+            br#"{"req":1,"command":"a","options":{"mode":"plan"}}"#,
+        ] {
+            let frame = Frame::new(MSG_SPAWN_AGENT, payload.to_vec()).unwrap();
+            assert!(ToCore::decode(&frame).is_err(), "{}", String::from_utf8_lossy(payload));
+        }
         let frame = ToCore::SpawnAgent(SpawnAgent {
             req: 1,
             command: "agent".into(),

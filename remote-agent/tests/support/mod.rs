@@ -1758,6 +1758,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         start: None,
         attachments_dir: None,
         attachments_keep_days: None,
+        options: Vec::new(),
     }
 }
 

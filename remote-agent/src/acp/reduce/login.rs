@@ -147,6 +147,7 @@ impl Step<'_> {
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
+            | Phase::Applying { .. }
             | Phase::Ready { .. }
             | Phase::Choosing { .. }
             | Phase::Restarting { .. }

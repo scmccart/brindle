@@ -41,6 +41,10 @@ pub enum Purpose {
     /// `agents-commands`, flag 3): an answer's notice names them, and an
     /// empty answer sets the value. Never checkpointed, as a list isn't.
     SetOption { id: String, value: OptionValue },
+    /// A set of a starting value (OpenSpec change `agents-option-defaults`,
+    /// decision 12): the option and value are the applying phase's, which
+    /// waits on it, so it is checkpointed.
+    Starting,
 }
 
 /// The cap of [`MAX_PENDING_PERMISSIONS`] is reached: answer this request
@@ -213,7 +217,8 @@ impl Rpc {
             | Purpose::Resume
             | Purpose::Load
             | Purpose::Authenticate
-            | Purpose::SetOption { .. } => None,
+            | Purpose::SetOption { .. }
+            | Purpose::Starting => None,
         })
     }
 
@@ -230,6 +235,25 @@ impl Rpc {
             id: option.to_owned(),
             value: value.clone(),
         });
+        self.dialect.encode(Request::SetOption {
+            id,
+            session,
+            key,
+            value,
+        })
+    }
+
+    /// Sets the option `key` names, which Brindle calls `option`, to a
+    /// starting value `value` in conversation `session` (OpenSpec change
+    /// `agents-option-defaults`): a set as [`Rpc::set_option`]'s, awaited
+    /// as [`Purpose::Starting`], whose option the applying phase holds.
+    pub fn starting(
+        &mut self,
+        session: &str,
+        key: &OptionKey,
+        value: &OptionValue,
+    ) -> Vec<u8> {
+        let id = self.request(Purpose::Starting);
         self.dialect.encode(Request::SetOption {
             id,
             session,

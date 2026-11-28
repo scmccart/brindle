@@ -181,15 +181,20 @@ pub(super) struct LoginRestart {
 }
 
 impl Agent {
-    /// A new agent session working in `cwd` (absolute).
-    pub(super) fn new(cwd: String) -> Self {
-        Self::with(Acp::Running(Box::new(AgentSession::new(cwd, VERSION.to_owned()))))
+    /// A new agent session working in `cwd` (absolute), its new
+    /// conversation started with the `starting` values
+    /// (`agents-option-defaults`).
+    pub(super) fn new(cwd: String, starting: Vec<client::StartingOption>) -> Self {
+        let session = AgentSession::new(cwd, VERSION.to_owned()).with_starting(starting);
+        Self::with(Acp::Running(Box::new(session)))
     }
 
     /// A new agent session in `cwd` whose agent waits for a client to
-    /// choose a conversation (`agents-session-list` decision 1).
-    pub(super) fn choosing(cwd: String) -> Self {
-        Self::with(Acp::Running(Box::new(AgentSession::choosing(cwd, VERSION.to_owned()))))
+    /// choose a conversation (`agents-session-list` decision 1); a new
+    /// one chosen starts with the `starting` values.
+    pub(super) fn choosing(cwd: String, starting: Vec<client::StartingOption>) -> Self {
+        let session = AgentSession::choosing(cwd, VERSION.to_owned()).with_starting(starting);
+        Self::with(Acp::Running(Box::new(session)))
     }
 
     /// A new agent session continuing `conversation` (a `SPAWN_AGENT` that
@@ -576,12 +581,12 @@ impl AgentCommand {
 
 impl<L: EventLoop> Core<L> {
     /// `SPAWN_AGENT` (which `handle_client` refuses below protocol 4):
-    /// refused with no command; else
+    /// refused with no command or starting values past their bounds; else
     /// queued for a holder that runs pipe sessions, in the absolute
     /// directory its agent will work in. One that continues a conversation
     /// works in the conversation's directory, which ACP ties it to.
     pub(super) fn client_spawn_agent(&mut self, client: Token, spawn: client::SpawnAgent) {
-        let refusal = policy::agent_spawn_refusal(&spawn.command)
+        let refusal = policy::agent_spawn_refusal(&spawn.command, &spawn.options)
             .map(str::to_owned)
             .or_else(|| {
                 (spawn.conversation.is_some() && spawn.start.is_some())
@@ -1389,7 +1394,7 @@ mod tests {
 
     #[test]
     fn a_new_agent_is_listed_working_and_replays_its_starting_state() {
-        let agent = Agent::new("/home/u".into());
+        let agent = Agent::new("/home/u".into(), Vec::new());
         assert_eq!(
             agent.info(),
             AgentInfo {
@@ -1435,7 +1440,7 @@ mod tests {
         // What a faulted step does to the core's agent (decision 6): what
         // its holder stores is forgotten, so the checkpoint after the fault
         // is whole, never a segment on a base the log no longer matches.
-        let mut agent = Agent::new("/home/u".into());
+        let mut agent = Agent::new("/home/u".into(), Vec::new());
         agent.stored = Stored::whole(100, checkpoint::Written::default());
         agent.unsaved.push(Event::Agent { state: AgentState::Starting });
         let at = AgentCheckpoint::Stepped(Some(reduce::Moment::Stopped));

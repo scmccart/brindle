@@ -364,6 +364,18 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             format!(r#"{{"req":1,"command":"a","conversation":{{"id":{value},"cwd":{value}}}}}"#),
         ));
         cases.push((
+            client::MSG_SPAWN_AGENT,
+            format!(r#"{{"req":1,"command":"a","options":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_SPAWN_AGENT,
+            format!(r#"{{"req":1,"command":"a","options":[{{"option":{value},"value":{value}}}]}}"#),
+        ));
+        cases.push((
+            client::MSG_SPAWN_AGENT,
+            format!(r#"{{"req":1,"command":"a","options":[{{"option":"m","value":{{"kind":"text","text":{value}}}}}]}}"#),
+        ));
+        cases.push((
             client::MSG_AGENT_RESTART,
             format!(r#"{{"req":{value},"session":{value},"command":{value},"args":{value},"env":{value}}}"#),
         ));

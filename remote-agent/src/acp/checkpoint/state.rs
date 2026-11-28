@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::time::Instant;
 
+use brindle_remote_protocol::client::StartingOption;
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 use brindle_transcript::{
     Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
@@ -222,6 +223,12 @@ pub(super) fn write_state(
             }),
         )?;
     }
+    // The starting values not yet set (`agents-option-defaults` decision
+    // 13): small and bounded, so whole, and left out when empty, as they
+    // are from a conversation's first ready on.
+    if !session.starting.is_empty() {
+        state.value("starting", &json!(session.starting))?;
+    }
     match body {
         Body::Log(log) => serde_json::to_writer(state.key("log")?, &log),
         Body::Events(events) => serde_json::to_writer(state.key("events")?, events),
@@ -268,6 +275,18 @@ fn phase_value(phase: &Phase) -> Value {
             value
         }
         Phase::Ready { session } => json!({ "phase": "ready", "session": session }),
+        Phase::Applying {
+            session,
+            greeting,
+            option,
+            value,
+        } => {
+            let mut phase = greeting_value("applying", greeting);
+            phase["session"] = json!(session);
+            phase["option"] = json!(option);
+            phase["value"] = json!(value);
+            phase
+        }
         Phase::Choosing { greeting } => greeting_value("choosing", greeting),
         Phase::LoginRequired(login) => login_value("login_required", login),
         Phase::LoggingIn { login, method } => {
@@ -356,6 +375,9 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         Purpose::Resume => "resume",
         Purpose::Load => "load",
         Purpose::Authenticate => "authenticate",
+        // The applying phase waits on it (`agents-option-defaults`
+        // decision 13).
+        Purpose::Starting => "starting",
         Purpose::List { .. } | Purpose::SetOption { .. } => return None,
     })
 }
@@ -638,6 +660,18 @@ pub(super) fn restore(
     if named.into_iter().any(|id| id.0 == 0 || id.0 >= store.next) {
         return Err(Unreadable::Field { name: "store" });
     }
+    let starting: Vec<StartingOption> = match state.get("starting") {
+        None => Vec::new(),
+        Some(starting) => serde_json::from_value(starting.clone())
+            .map_err(|_| Unreadable::Field { name: "starting" })?,
+    };
+    // An applying phase awaits its set (`agents-option-defaults` decision
+    // 12), or it would never be ready.
+    if matches!(phase, Phase::Applying { .. })
+        && !rpc.outgoing().values().any(|purpose| *purpose == Purpose::Starting)
+    {
+        return Err(Unreadable::Field { name: "phase" });
+    }
     // Each key is a held option's.
     if keys.len() != transcript.options().len()
         || transcript
@@ -737,6 +771,7 @@ pub(super) fn restore(
         prompts,
         directories,
         texts: BTreeMap::new(),
+        starting,
     })
 }
 
@@ -861,6 +896,13 @@ fn restore_phase(phase: &Map<String, Value>) -> Result<Phase, Unreadable> {
         "ready" => Phase::Ready {
             session: text(phase, "session")?.to_owned(),
         },
+        "applying" => Phase::Applying {
+            session: text(phase, "session")?.to_owned(),
+            greeting: restore_greeting(phase)?,
+            option: text(phase, "option")?.to_owned(),
+            value: serde_json::from_value(field(phase, "value")?.clone())
+                .map_err(|_| Unreadable::Field { name: "value" })?,
+        },
         "choosing" => Phase::Choosing {
             greeting: restore_greeting(phase)?,
         },
@@ -977,6 +1019,7 @@ fn restore_rpc(parts: &Map<String, Value>) -> Result<Rpc, Unreadable> {
             Some("resume") => Purpose::Resume,
             Some("load") => Purpose::Load,
             Some("authenticate") => Purpose::Authenticate,
+            Some("starting") => Purpose::Starting,
             Some(_) | None => return Err(Unreadable::Field { name }),
         };
         outgoing.insert(id, purpose);
@@ -2046,6 +2089,108 @@ mod tests {
         assert_eq!(
             decode(&rebuild(&state, &partial), agent.now),
             Err(Unreadable::Field { name: "modes" })
+        );
+    }
+
+    // --- starting values (agents-option-defaults) -----------------------
+
+    fn starting(option: &str, text: &str) -> StartingOption {
+        StartingOption {
+            option: option.into(),
+            value: brindle_remote_protocol::client::StartingValue::Text { text: text.into() },
+        }
+    }
+
+    /// `session/new` answered with a model select and v1's modes, the
+    /// model's set (id 3) out and the mode's value left to set.
+    fn applying() -> Agent {
+        let mut agent = creating();
+        agent.s.starting = vec![starting("mode", "plan"), starting("model", "sonnet")];
+        let out = agent.feed(&result(2, json!({"sessionId": "s1",
+            "modes": {"currentModeId": "default", "availableModes": [
+                {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
+            "configOptions": [{"id": "model", "name": "Model", "category": "model",
+                "type": "select", "currentValue": "opus",
+                "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]}]})));
+        assert_eq!(sent(&out.stdin)[0]["method"], "session/set_config_option");
+        assert!(matches!(agent.s.phase, Phase::Applying { .. }));
+        agent
+    }
+
+    #[test]
+    fn an_applying_session_round_trips_with_its_values_left_and_its_set_out() {
+        let agent = applying();
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let (state, _) = state_of(&bytes);
+        assert_eq!(state["phase"]["phase"], "applying");
+        assert_eq!(state["phase"]["option"], "model");
+        assert_eq!(state["phase"]["value"], json!({"kind": "choice", "value": "sonnet"}));
+        assert_eq!(state["starting"], json!([{"option": "mode", "value": {"kind": "text", "text": "plan"}}]));
+        assert!(state["rpc"]["outgoing"].to_string().contains("\"starting\""), "{state}");
+        let restored = agent.round_trip();
+        assert_eq!(restored, agent.s);
+        // Once ready, nothing is left to write.
+        let mut agent = agent;
+        agent.feed(&result(3, json!({})));
+        agent.feed(&result(4, json!({})));
+        assert!(matches!(agent.s.phase, Phase::Ready { .. }));
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(state.get("starting").is_none());
+        assert_eq!(agent.round_trip(), agent.s);
+    }
+
+    #[test]
+    fn an_adoption_mid_apply_reads_the_answer_afterwards_and_sets_the_next() {
+        let agent = applying();
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        let mut again = Agent {
+            s: adopted.session,
+            now: agent.now,
+        };
+        let out = again.feed(&result(3, json!({"configOptions": [{"id": "model", "name": "Model",
+            "category": "model", "type": "select", "currentValue": "sonnet",
+            "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]}]})));
+        assert_eq!(sent(&out.stdin)[0]["method"], "session/set_mode");
+        again.feed(&result(4, json!({})));
+        assert!(matches!(again.s.phase, Phase::Ready { .. }));
+        assert!(matches!(again.s.transcript.agent(), AgentState::Ready { .. }));
+        // After a truncated tail the set's answer is lost: said, and the
+        // mode set.
+        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        assert_eq!(sent(&adopted.output.stdin)[0]["method"], "session/set_mode");
+        assert!(entries(&adopted.session).iter().any(|entry| matches!(entry,
+            Entry::Notice { text, .. } if text.ends_with("its answer was lost while the terminal server restarted"))));
+    }
+
+    #[test]
+    fn a_state_without_starting_values_reads_with_none_and_bad_ones_dont_read() {
+        let agent = Agent::busy();
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(state.get("starting").is_none());
+        assert!(agent.round_trip().starting.is_empty());
+        let agent = applying();
+        let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let good = state.clone();
+        state["starting"] = json!([{"option": "mode", "value": {"kind": "number", "n": 1}}]);
+        assert_eq!(
+            decode(&rebuild(&state, &partial), agent.now),
+            Err(Unreadable::Field { name: "starting" })
+        );
+        // An applying phase with no set out would never be ready.
+        let mut state = good.clone();
+        state["rpc"]["outgoing"] = json!([]);
+        assert_eq!(
+            decode(&rebuild(&state, &partial), agent.now),
+            Err(Unreadable::Field { name: "phase" })
+        );
+        let mut state = good;
+        state["phase"]["value"] = json!("sonnet");
+        assert_eq!(
+            decode(&rebuild(&state, &partial), agent.now),
+            Err(Unreadable::Field { name: "value" })
         );
     }
 }

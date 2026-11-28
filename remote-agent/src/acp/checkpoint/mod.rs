@@ -1420,6 +1420,7 @@ mod tests {
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
+            | Phase::Applying { .. }
             | Phase::Ready { .. }
             | Phase::Choosing { .. }
             | Phase::LoginRequired(_)
