@@ -34,7 +34,8 @@
 
 ## 5. End to end and docs
 
-- [ ] 5.1 E2E case `agent-file-mention` (design decision 14) with the fake ACP agent, and `windows-agent-file-mention` in `cases/win.rs`. Verify: `scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent-file-mention` passes; the Windows case is written for CI's `windows-e2e`.
+- [x] 5.1 E2E case `agent-file-mention` (design decision 14) with the fake ACP agent, and `windows-agent-file-mention` in `cases/win.rs`. Verify: `scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent-file-mention` passes; the Windows case is written for CI's `windows-e2e`.
+  Done: `attach::mention`, registered under both names (the same function; its link check reads only the URI's end); passes under `scripts/with-xvfb`.
 - [ ] 5.2 CLAUDE.md's dump paragraph (`--- completion files …`) and its manual checks (a press on a file row; the list over SSH and in a container with a real agent), `docs/code-map.md`'s server, client and agent entries, README.md's agent zone section. Verify: each names what was built.
 - [ ] 5.3 The proposal-only follow-up `agents-file-mentions-ignore-files` (design decision 4). Verify: `openspec validate agents-file-mentions-ignore-files` passes.
 - [ ] 5.4 The whole workspace: `cargo test --workspace --locked`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, the agent e2e cases under `scripts/with-xvfb`, and `openspec validate agents-file-mentions --strict`. Verify: all pass, with the known flakes rerun once.
