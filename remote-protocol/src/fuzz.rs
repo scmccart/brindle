@@ -492,6 +492,15 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","attachments_dir":{value},"attachments_keep_days":{value}}}"#),
         ));
+        // Terminals (`agents-client-terminals`).
+        cases.push((
+            client::MSG_SPAWN_AGENT,
+            format!(r#"{{"req":1,"command":"a","terminals":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_RESTART,
+            format!(r#"{{"req":1,"session":1,"command":"a","terminals":{value}}}"#),
+        ));
     }
     let decoders = decoders();
     for (msg_type, payload) in cases {
