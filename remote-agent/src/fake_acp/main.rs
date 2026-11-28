@@ -172,6 +172,7 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
     let mut output = io::stdout().lock();
     let mut record: Option<File> = None;
     let mut all: Option<File> = None;
+    let mut prompts: Option<File> = None;
     let mut last: Option<Last> = None;
     let mut line = Vec::new();
     let mut pacing = Pacing::Off;
@@ -179,11 +180,13 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
         match step {
             Step::Record { path } => record = Some(appending(path)?),
             Step::RecordAll { path } => all = Some(appending(path)?),
+            Step::RecordPrompts { path } => prompts = Some(appending(path)?),
             Step::Expect { method } => {
                 let wanted = |received: &Received| received.method.as_deref() == Some(method);
                 let records = Records {
                     matched: record.as_mut(),
                     all: all.as_mut(),
+                    prompts: prompts.as_mut(),
                 };
                 let id = expect(&mut input, &mut line, method, wanted, records)?;
                 // A notification leaves the request a response answers.
@@ -200,6 +203,7 @@ fn play(steps: &[Step]) -> Result<End, Fault> {
                 let records = Records {
                     matched: record.as_mut(),
                     all: all.as_mut(),
+                    prompts: None,
                 };
                 expect(&mut input, &mut line, &what, wanted, records)?;
             }
@@ -278,7 +282,11 @@ fn expect(
     wanted: impl Fn(&Received) -> bool,
     records: Records<'_>,
 ) -> Result<Option<Value>, Fault> {
-    let Records { matched, mut all } = records;
+    let Records {
+        matched,
+        mut all,
+        prompts,
+    } = records;
     loop {
         line.clear();
         let read = input
@@ -307,15 +315,21 @@ fn expect(
             file.write_all(line)
                 .map_err(Fault::io("writing the record"))?;
         }
+        if let (Some(file), Some(summary)) = (prompts, script::prompt_summary(line)) {
+            file.write_all(summary.as_bytes())
+                .map_err(Fault::io("writing the record of prompts"))?;
+        }
         return Ok(received.id);
     }
 }
 
 /// The files an `expect` appends to: the message it matched (`record`'s),
-/// and every message it read (`record-all`'s).
+/// every message it read (`record-all`'s), and the prompt it matched summed
+/// up (`record-prompts`').
 struct Records<'a> {
     matched: Option<&'a mut File>,
     all: Option<&'a mut File>,
+    prompts: Option<&'a mut File>,
 }
 
 /// `path` opened for appending, created if it isn't there.

@@ -23,6 +23,12 @@
 //!   appended to this file, the ones an `expect` skips included, so a test
 //!   counts what the agent was sent however the steps after it matched
 //!   (OpenSpec change `agents-process-lifecycle`: an answer written twice).
+//! - `record-prompts <path>`: each `session/prompt` a later `expect`
+//!   matches is summed up in this file, one JSON line a prompt: each
+//!   content block's type and size, an image's MIME type and the hash of
+//!   its decoded bytes, a resource's hash, a link's URI
+//!   ([`prompt_summary`], OpenSpec change `agents-prompt-images`), so a
+//!   test checks a large prompt without the agent recording all of it.
 //! - `expect <method>`: read lines from stdin until a message with that
 //!   method comes (lines before it are skipped).
 //! - `expect-response <id>`: read lines from stdin until the response to
@@ -87,6 +93,11 @@ pub enum Step {
     },
     /// Every message read from then on goes to `path`.
     RecordAll {
+        path: String,
+    },
+    /// Each `session/prompt` a later `expect` matches is summed up in
+    /// `path` ([`prompt_summary`]).
+    RecordPrompts {
         path: String,
     },
     Expect {
@@ -278,6 +289,7 @@ pub fn parse(text: &str) -> Result<Script, BadScript> {
             }
             Step::Record { .. }
             | Step::RecordAll { .. }
+            | Step::RecordPrompts { .. }
             | Step::ExpectResponse { .. }
             | Step::Send { .. }
             | Step::SendRaw { .. }
@@ -314,6 +326,9 @@ fn step(word: &str, rest: &str) -> Result<Step, Problem> {
         },
         "record-all" => Step::RecordAll {
             path: needed("record-all", "a file")?,
+        },
+        "record-prompts" => Step::RecordPrompts {
+            path: needed("record-prompts", "a file")?,
         },
         "expect" => Step::Expect {
             method: needed("expect", "a method")?,
@@ -528,6 +543,92 @@ impl Received {
     }
 }
 
+/// FNV-1a's 64-bit hash of `bytes`, as 16 hex digits: what a prompt's
+/// summary names an image or a resource by.
+pub fn hash(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+/// Standard base64 (padded) decoded, or `None` for text that isn't.
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let value = |symbol: u8| -> Option<u32> {
+        Some(match symbol {
+            b'A'..=b'Z' => symbol - b'A',
+            b'a'..=b'z' => symbol - b'a' + 26,
+            b'0'..=b'9' => symbol - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for quad in bytes.chunks(4) {
+        let pad = quad.iter().rev().take_while(|symbol| **symbol == b'=').count();
+        if pad > 2 {
+            return None;
+        }
+        let mut n = 0;
+        for symbol in &quad[..4 - pad] {
+            n = n << 6 | value(*symbol)?;
+        }
+        n <<= 6 * pad as u32;
+        out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8][..3 - pad]);
+    }
+    Some(out)
+}
+
+/// A `session/prompt` line summed up (`record-prompts`): `{"parts": […]}`,
+/// each content block as its type and size: a text's bytes, an image's
+/// MIME type, decoded bytes and hash, a resource's URI, bytes and hash, a
+/// link's URI and name. `None` for a line that isn't a prompt.
+pub fn prompt_summary(line: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(line).ok()?;
+    if value["method"] != "session/prompt" {
+        return None;
+    }
+    let parts: Vec<Value> = value["params"]["prompt"]
+        .as_array()?
+        .iter()
+        .map(|block| {
+            let text = |key: &str| block[key].as_str().unwrap_or_default();
+            match text("type") {
+                "text" => json!({"type": "text", "bytes": text("text").len()}),
+                "image" => {
+                    let decoded = base64_decode(text("data"));
+                    json!({
+                        "type": "image",
+                        "mimeType": text("mimeType"),
+                        "bytes": decoded.as_ref().map(Vec::len),
+                        "hash": decoded.as_deref().map(hash),
+                    })
+                }
+                "resource" => {
+                    let resource = &block["resource"];
+                    let body = resource["text"].as_str().unwrap_or_default();
+                    json!({
+                        "type": "resource",
+                        "uri": resource["uri"],
+                        "bytes": body.len(),
+                        "hash": hash(body.as_bytes()),
+                    })
+                }
+                "resource_link" => json!({"type": "resource_link", "uri": block["uri"], "name": block["name"]}),
+                other => json!({"type": other}),
+            }
+        })
+        .collect();
+    let mut line = json!({ "parts": parts }).to_string();
+    line.push('\n');
+    Some(line)
+}
+
 /// The line answering request `id` with `result`, ending in `\n`.
 pub fn result_line(id: &Value, result: &Value) -> String {
     let mut line = json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
@@ -600,6 +701,66 @@ mod tests {
                 what: "a file"
             }
         );
+    }
+
+    /// OpenSpec change `agents-prompt-images`, task 3.1.
+    #[test]
+    fn record_prompts_names_the_file_prompts_are_summed_up_in() {
+        assert_eq!(
+            one("record-prompts /tmp/case/prompts.jsonl"),
+            Step::RecordPrompts {
+                path: "/tmp/case/prompts.jsonl".into()
+            }
+        );
+        assert_eq!(
+            problem("record-prompts").problem,
+            Problem::Missing {
+                step: "record-prompts",
+                what: "a file"
+            }
+        );
+    }
+
+    /// FNV-1a's published values, and base64 both ways with its padding.
+    #[test]
+    fn the_hash_and_base64_are_the_standard_ones() {
+        assert_eq!(hash(b""), "cbf29ce484222325");
+        assert_eq!(hash(b"a"), "af63dc4c8601ec8c");
+        assert_eq!(hash(b"foobar"), "85944171f73967e8");
+        for (text, bytes) in [("", ""), ("Zg==", "f"), ("Zm8=", "fo"), ("Zm9v", "foo"), ("Zm9vYmFy", "foobar")] {
+            assert_eq!(base64_decode(text).as_deref(), Some(bytes.as_bytes()), "{text}");
+        }
+        assert_eq!(base64_decode("iVBORw0KGgo=").as_deref(), Some(&b"\x89PNG\r\n\x1a\n"[..]));
+        assert_eq!(base64_decode("+/+/").as_deref(), Some(&[0xfb, 0xff, 0xbf][..]));
+        for bad in ["Zg=", "Z===", "Zm9*", "Zg==Zg"] {
+            assert_eq!(base64_decode(bad), None, "{bad}");
+        }
+    }
+
+    /// A prompt is summed up part by part; any other line isn't.
+    #[test]
+    fn a_prompt_is_summed_up_by_its_parts_kinds_sizes_and_hashes() {
+        let line = json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "s1", "prompt": [
+            {"type": "text", "text": "look"},
+            {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
+            {"type": "resource", "resource": {"uri": "file:///s/2", "mimeType": "text/plain", "text": "foobar"}},
+            {"type": "resource_link", "uri": "file:///s/3", "name": "big"},
+            {"type": "audio"},
+        ]}})
+        .to_string();
+        let summary: Value = serde_json::from_str(&prompt_summary(line.as_bytes()).unwrap()).unwrap();
+        assert_eq!(
+            summary,
+            json!({"parts": [
+                {"type": "text", "bytes": 4},
+                {"type": "image", "mimeType": "image/png", "bytes": 8, "hash": hash(b"\x89PNG\r\n\x1a\n")},
+                {"type": "resource", "uri": "file:///s/2", "bytes": 6, "hash": "85944171f73967e8"},
+                {"type": "resource_link", "uri": "file:///s/3", "name": "big"},
+                {"type": "audio"},
+            ]})
+        );
+        assert_eq!(prompt_summary(br#"{"jsonrpc":"2.0","id":1,"method":"session/new"}"#), None);
+        assert_eq!(prompt_summary(b"not json"), None);
     }
 
     #[test]

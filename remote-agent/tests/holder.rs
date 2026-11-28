@@ -1848,6 +1848,18 @@ mod pipe_programs {
         )
     }
 
+    /// Reads nothing until `go` exists, then reads `bytes` bytes of its
+    /// stdin, prints how many it read and exits with 0.
+    pub fn counts_its_input_when_released(session: SessionId, go: &Path, bytes: usize) -> SpawnPipes {
+        sh(
+            session,
+            &format!(
+                "while [ ! -e '{}' ]; do sleep 0.02; done; head -c {bytes} | wc -c | tr -d ' '",
+                go.display()
+            ),
+        )
+    }
+
     /// Waits until `go` exists (a release before the program starts isn't
     /// lost, and it writes nothing first), writes `lines` whole and exits
     /// with 0.
@@ -1974,6 +1986,22 @@ mod pipe_programs {
         )
     }
 
+    /// Reads nothing until `go` exists, then reads `bytes` bytes of its
+    /// stdin, prints how many it read (and a line end) and exits with 0.
+    pub fn counts_its_input_when_released(session: SessionId, go: &Path, bytes: usize) -> SpawnPipes {
+        powershell(
+            session,
+            &format!(
+                "while (-not (Test-Path '{}')) {{ Start-Sleep -Milliseconds 20 }}; \
+                 $i = [Console]::OpenStandardInput(); $b = New-Object byte[] 65536; $n = 0; \
+                 while ($n -lt {bytes}) {{ $r = $i.Read($b, 0, [Math]::Min(65536, {bytes} - $n)); \
+                 if ($r -le 0) {{ break }}; $n += $r }}; \
+                 [Console]::Out.Write(\"$n`n\"); [Console]::Out.Flush(); exit 0",
+                go.display()
+            ),
+        )
+    }
+
     /// Waits until `go` exists, writing nothing first, then writes `lines`
     /// whole and exits with 0.
     pub fn writes_when_released(session: SessionId, go: &Path, lines: &Path) -> SpawnPipes {
@@ -2061,6 +2089,70 @@ fn a_pipe_programs_bytes_pass_unchanged_both_ways() {
     output.extend(rest);
     assert_eq!(output, RAW);
     assert_eq!((stderr, code), (Vec::new(), Some(0)));
+}
+
+/// What one `INPUT` carries in the input-bound tests: a frame's worth.
+const PIECE: usize = 1_000_000;
+
+/// OpenSpec change `agents-prompt-images`, task 2.5: a pipe session
+/// queues 14 MB (more than a 13 MiB prompt line) for a program that
+/// doesn't read yet, and the program then reads it whole.
+#[test]
+fn a_pipe_session_queues_a_large_prompt_for_a_program_that_reads_late() {
+    const PIECES: usize = 14;
+    let (dir, mut core, _) = holder("pipes-large-input");
+    let go = dir.path.join("go");
+    core.spawn_pipes(pipe_programs::counts_its_input_when_released(1, &go, PIECES * PIECE));
+    let piece = vec![b'x'; PIECE];
+    for _ in 0..PIECES {
+        core.input(1, &piece);
+    }
+    // The holder handles its messages in order: once a pipe session's
+    // resize is refused, every piece before it was queued or refused.
+    core.send(ToHolder::Resize(h1::Resize {
+        session: 1,
+        cols: 80,
+        rows: 24,
+        cell_w: 9,
+        cell_h: 18,
+    }));
+    // Nothing comes before it: a refused piece would be an error first.
+    match core.recv() {
+        ToCore::Error(error) if error.message.contains("has no size") => {}
+        other => panic!("{other:?}"),
+    }
+    std::fs::write(&go, b"").unwrap();
+    let (output, _, code) = core.pipes_end(1);
+    assert_eq!(String::from_utf8_lossy(&output).trim(), (PIECES * PIECE).to_string());
+    assert_eq!(code, Some(0));
+}
+
+/// Task 2.5: a terminal session still refuses input past 4 MiB queued.
+#[cfg(unix)]
+#[test]
+fn a_terminal_session_still_refuses_input_past_4_mib() {
+    let (dir, mut core, _) = holder("pty-input-bound");
+    let go = dir.path.join("go");
+    programs::make_fifo(&go);
+    // Reads only `go`, never its terminal, so its input stays queued.
+    core.spawn(support::shell(1, &format!("exec 3<>'{}'; read y <&3", go.display())));
+    let piece = vec![b'x'; PIECE];
+    for _ in 0..5 {
+        core.input(1, &piece);
+    }
+    let refused = loop {
+        match core.recv() {
+            ToCore::Error(error) => break error,
+            ToCore::Output(_) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        (refused.session, refused.message.as_str()),
+        (Some(1), "the program isn't reading its input; dropped some")
+    );
+    programs::release(&go);
+    core.hang_up(1);
 }
 
 #[cfg(unix)]

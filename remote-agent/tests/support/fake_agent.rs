@@ -49,6 +49,14 @@ impl AgentScript {
         path
     }
 
+    /// Adds a `record-prompts` step and gives its file, which
+    /// [`prompt_summaries`] reads (OpenSpec change `agents-prompt-images`).
+    pub fn record_prompts(&mut self) -> PathBuf {
+        let path = self.dir.join(format!("{}.prompts.jsonl", self.name));
+        self.lines.push(format!("record-prompts {}", path.display()));
+        path
+    }
+
     /// Adds steps that create a new file when the agent gets to them, and
     /// gives its path: everything the agent wrote before them is written
     /// (each step flushes), so a test waits for the file to know it. It is
@@ -106,6 +114,43 @@ pub fn recorded(path: &Path) -> Vec<Value> {
         .filter(|line| line.ends_with('\n'))
         .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("recorded {line:?}: {error}")))
         .collect()
+}
+
+/// Each prompt's parts as the agent summed them up so far (`record-prompts`:
+/// each part's type and size, an image's MIME type and hash, a
+/// resource's hash, a link's URI).
+pub fn prompt_summaries(path: &Path) -> Vec<Vec<Value>> {
+    recorded(path)
+        .into_iter()
+        .map(|value| value["parts"].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+/// The hash the fake agent names bytes by: FNV-1a's 64 bits, as 16 hex
+/// digits (`src/fake_acp/script.rs`'s `hash`).
+pub fn hash(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+/// `len` bytes that start as a PNG and then don't repeat soon, so a piece
+/// lost, doubled or out of order changes the hash.
+pub fn png_bytes(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    let mut bytes: Vec<u8> = (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect();
+    let signature = b"\x89PNG\r\n\x1a\n";
+    let head = signature.len().min(len);
+    bytes[..head].copy_from_slice(&signature[..head]);
+    bytes
 }
 
 /// The methods of the requests and notifications recorded so far.
