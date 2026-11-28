@@ -27,13 +27,17 @@ pub const ACP_PANIC: &str = "BRINDLE_TEST_ACP_PANIC";
 /// applied the step's events, when its input held the marker. The log then
 /// has events no client and no checkpoint has.
 pub const ACP_PANIC_LATE: &str = "BRINDLE_TEST_ACP_PANIC_LATE";
+/// The holder's switch to end before it listens: `run` in `holder.rs`
+/// returns an error, once its log is open and before it binds, when it is
+/// set: a test's way to start a holder that exits before listening.
+pub const HOLDER_EXIT: &str = "BRINDLE_TEST_HOLDER_EXIT";
 
 /// The switches this build honours, as `--list-fault-switches` prints
 /// them: all in a debug build, none in a release build, which never reads
 /// them (`process R20`).
 pub fn honoured() -> &'static [&'static str] {
     if cfg!(debug_assertions) {
-        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE]
+        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE, HOLDER_EXIT]
     } else {
         &[]
     }
@@ -60,6 +64,18 @@ pub fn marker(var: &str, cell: &'static OnceLock<Option<Vec<u8>>>) -> Option<&'s
     .as_deref()
 }
 
+/// Whether the fault switch `var` is set to something, in a debug build.
+#[cfg(debug_assertions)]
+pub fn is_set(var: &str) -> bool {
+    std::env::var_os(var).is_some_and(|value| !value.is_empty())
+}
+
+/// A release build has no fault switches.
+#[cfg(not(debug_assertions))]
+pub fn is_set(_var: &str) -> bool {
+    false
+}
+
 /// A release build has no fault switches.
 #[cfg(not(debug_assertions))]
 pub fn marker(_var: &str, _cell: &'static OnceLock<Option<Vec<u8>>>) -> Option<&'static [u8]> {
@@ -84,7 +100,8 @@ mod tests {
                     "BRINDLE_TEST_HOLDER_PANIC",
                     "BRINDLE_TEST_FEED_PANIC",
                     "BRINDLE_TEST_ACP_PANIC",
-                    "BRINDLE_TEST_ACP_PANIC_LATE"
+                    "BRINDLE_TEST_ACP_PANIC_LATE",
+                    "BRINDLE_TEST_HOLDER_EXIT"
                 ]
             );
         } else {
