@@ -9,21 +9,42 @@
 //! references, calls [`plan`] or [`sweep`], and runs the [`Step`]s through
 //! `server/platform/`'s store items.
 //!
+//! Uploads arrive in pieces (`agents-prompt-images`, decision 3):
+//! [`Uploads`] holds the one each connection is sending and decides what
+//! each piece and its end do ([`Uploads::piece`], [`Uploads::end`]), and a
+//! connection that goes abandons it ([`Uploads::drop_client`]).
+//!
 //! A session's store is `<attachments directory>/<store name>`, its texts
-//! the files `1`, `2`, … in it and its keep time the [`MARKER`] file written
+//! and images the files `1`, `2`, … in it and its keep time the [`MARKER`] file written
 //! when the session ends. What a session holds of it (the directory, the
 //! name, the next id) is its [`Store`], checkpointed with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use brindle_transcript::{ATTACHMENT_TEXT, AttachmentId};
+use brindle_remote_protocol::client::UploadKind;
+use brindle_transcript::{
+    Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, UPLOAD_LIMIT, image_type,
+};
 
 use crate::acp::reduce::Store;
 use crate::acp::reduce::attach::{absolute, join};
 pub use crate::server::platform::Listed;
 
-/// The most kept text one session's store holds.
-pub const STORE_LIMIT: u64 = 16 * 1024 * 1024;
+/// The most one session's store keeps, texts and images together, uploads
+/// being sent counted at their declared length (`agents-prompt-images`,
+/// decision 4).
+pub const STORE_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// `bytes` with its size in MiB when it is a whole number of them, for a
+/// refusal's limit.
+fn limit_text(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if bytes.is_multiple_of(MIB) {
+        format!("{bytes} ({} MiB)", bytes / MIB)
+    } else {
+        bytes.to_string()
+    }
+}
 /// How many days a store stays after its session ends, by default.
 pub const DEFAULT_KEEP_DAYS: u32 = 14;
 /// The longest keep time a spawn may ask for.
@@ -127,35 +148,112 @@ pub fn parse_marker(text: &str) -> Option<u64> {
     text.trim().parse().ok()
 }
 
+/// What an upload is (`agents-prompt-images`, decision 1): a text, or an
+/// image of one of the types that can be attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Image(ImageType),
+}
+
+impl Kind {
+    /// The kind `AGENT_UPLOAD_BEGIN` declared.
+    pub fn of(kind: UploadKind) -> Self {
+        match kind {
+            UploadKind::Text => Self::Text,
+            UploadKind::Png => Self::Image(ImageType::Png),
+            UploadKind::Jpeg => Self::Image(ImageType::Jpeg),
+            UploadKind::Gif => Self::Image(ImageType::Gif),
+            UploadKind::Webp => Self::Image(ImageType::Webp),
+        }
+    }
+
+    /// The most an upload of this kind may be (decision 4).
+    pub fn limit(self) -> u64 {
+        match self {
+            Self::Text => UPLOAD_LIMIT as u64,
+            Self::Image(_) => IMAGE_LIMIT as u64,
+        }
+    }
+
+    /// The kept attachment a prompt names it as.
+    pub fn attachment(self, id: AttachmentId, name: String, bytes: u64) -> Attachment {
+        match self {
+            Self::Text => Attachment::Text { id, name, bytes },
+            Self::Image(kind) => Attachment::Image { id, name, kind, bytes },
+        }
+    }
+}
+
 /// An upload a connection holds until a prompt takes it (decision 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upload {
     pub session: u32,
     pub id: AttachmentId,
     pub name: String,
+    pub kind: Kind,
     pub bytes: u64,
 }
 
+/// The upload a connection is sending (`agents-prompt-images`, decision
+/// 3): what has arrived of it and what is known of its bytes so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Sending {
+    number: u64,
+    upload: Upload,
+    got: u64,
+    /// Its first bytes, up to [`IMAGE_HEAD`], for the type check.
+    head: Vec<u8>,
+    /// A text's last bytes that may begin a character the next piece ends.
+    carry: Vec<u8>,
+    /// Why it failed, once it has: its file is removed and later pieces
+    /// are dropped, and its end is answered with this.
+    failed: Option<UploadRefusal>,
+}
+
 /// Every connection's untaken uploads, by connection `C` and the number the
-/// client gave each.
+/// client gave each, and the one upload each connection is sending.
 #[derive(Debug)]
 pub struct Uploads<C> {
     held: BTreeMap<(C, u64), Upload>,
+    sending: BTreeMap<C, Sending>,
 }
 
 impl<C> Default for Uploads<C> {
     fn default() -> Self {
-        Self { held: BTreeMap::new() }
+        Self {
+            held: BTreeMap::new(),
+            sending: BTreeMap::new(),
+        }
     }
 }
 
 /// Why an upload or a prompt's uploads are refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadRefusal {
-    /// The number is already one of the connection's untaken uploads.
+    /// The number is already one of the connection's uploads.
     Taken { upload: u64 },
     /// The connection holds no such upload (for this session).
     Missing { upload: u64 },
+    /// The connection is sending another upload: one goes at a time.
+    InProgress { upload: u64 },
+    /// It ended with fewer bytes than it declared.
+    Incomplete { upload: u64, got: u64, bytes: u64 },
+    /// A piece passed the length it declared.
+    PastLength { upload: u64, bytes: u64 },
+    /// Its bytes aren't the image type it declared (`found` what they
+    /// are, when they are one).
+    WrongType {
+        upload: u64,
+        declared: ImageType,
+        found: Option<ImageType>,
+    },
+    /// A text whose bytes aren't UTF-8.
+    NotText { upload: u64 },
+    /// An end for an upload that already ended: it is dropped.
+    Ended { upload: u64 },
+    /// Its file couldn't be written.
+    Unwritable { upload: u64, why: String },
 }
 
 impl std::fmt::Display for UploadRefusal {
@@ -163,20 +261,209 @@ impl std::fmt::Display for UploadRefusal {
         match self {
             Self::Taken { upload } => write!(f, "upload {upload} is already on this connection"),
             Self::Missing { upload } => write!(f, "this connection holds no upload {upload}"),
+            Self::InProgress { upload } => write!(
+                f,
+                "upload {upload} is still being sent on this connection; one upload goes at a time"
+            ),
+            Self::Incomplete { upload, got, bytes } => {
+                write!(f, "upload {upload} is incomplete: {got} of its {bytes} bytes arrived")
+            }
+            Self::PastLength { upload, bytes } => write!(f, "upload {upload} got more than its {bytes} bytes"),
+            Self::WrongType {
+                upload,
+                declared,
+                found: Some(found),
+            } => write!(f, "upload {upload}'s bytes are a {found} image, not a {declared}"),
+            Self::WrongType {
+                upload,
+                declared,
+                found: None,
+            } => write!(f, "upload {upload}'s bytes aren't a {declared} image"),
+            Self::NotText { upload } => write!(f, "upload {upload} isn't text: its bytes aren't UTF-8"),
+            Self::Ended { upload } => write!(f, "upload {upload} has already ended, so it is dropped"),
+            Self::Unwritable { upload, why } => write!(f, "upload {upload} can't be kept: {why}"),
         }
     }
 }
 
+/// What a piece does ([`Uploads::piece`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Piece {
+    /// Append it to upload `id`'s file.
+    Append { id: AttachmentId },
+    /// The upload failed with this piece: remove its file.
+    Failed { id: AttachmentId },
+    /// It belongs to no upload being sent, or to one that already failed:
+    /// dropped (and logged, when no upload).
+    Dropped { known: bool },
+}
+
+/// The bytes left over after `carry` then `data` are checked as UTF-8: the
+/// start of a character the next piece ends, or `Err` for bytes that
+/// can't be UTF-8 whatever follows.
+fn utf8_carry(carry: &[u8], data: &[u8]) -> Result<Vec<u8>, ()> {
+    let joined;
+    let bytes = if carry.is_empty() {
+        data
+    } else {
+        joined = [carry, data].concat();
+        &joined
+    };
+    match std::str::from_utf8(bytes) {
+        Ok(_) => Ok(Vec::new()),
+        Err(error) if error.error_len().is_some() => Err(()),
+        Err(error) => Ok(bytes[error.valid_up_to()..].to_vec()),
+    }
+}
+
 impl<C: Ord + Copy> Uploads<C> {
-    /// Whether `client` holds upload number `upload`.
+    /// Why `client` can't begin upload number `upload`: it is already one
+    /// of its uploads, or another is being sent.
     pub fn refusal(&self, client: C, upload: u64) -> Option<UploadRefusal> {
+        if let Some(sending) = self.sending.get(&client) {
+            return Some(if sending.number == upload {
+                UploadRefusal::Taken { upload }
+            } else {
+                UploadRefusal::InProgress { upload: sending.number }
+            });
+        }
         self.held
             .contains_key(&(client, upload))
             .then_some(UploadRefusal::Taken { upload })
     }
 
-    pub fn add(&mut self, client: C, upload: u64, held: Upload) {
-        self.held.insert((client, upload), held);
+    /// `client` begins upload number `number`, its file made
+    /// ([`StoreEvent::Begin`]'s steps run).
+    pub fn begin(&mut self, client: C, number: u64, upload: Upload) {
+        self.sending.insert(
+            client,
+            Sending {
+                number,
+                upload,
+                got: 0,
+                head: Vec::new(),
+                carry: Vec::new(),
+                failed: None,
+            },
+        );
+    }
+
+    /// A piece of `client`'s upload `number` (of `session`): appended,
+    /// failing the upload (past its length, not its type, not text), or
+    /// dropped.
+    pub fn piece(&mut self, client: C, session: u32, number: u64, data: &[u8]) -> Piece {
+        let Some(sending) = self
+            .sending
+            .get_mut(&client)
+            .filter(|sending| sending.number == number && sending.upload.session == session)
+        else {
+            return Piece::Dropped { known: false };
+        };
+        if sending.failed.is_some() {
+            return Piece::Dropped { known: true };
+        }
+        let id = sending.upload.id;
+        let bytes = sending.upload.bytes;
+        if sending.got + data.len() as u64 > bytes {
+            sending.failed = Some(UploadRefusal::PastLength { upload: number, bytes });
+            return Piece::Failed { id };
+        }
+        sending.got += data.len() as u64;
+        let room = IMAGE_HEAD.saturating_sub(sending.head.len()).min(data.len());
+        sending.head.extend_from_slice(&data[..room]);
+        let failed = match sending.upload.kind {
+            Kind::Image(declared) => {
+                let enough = sending.head.len() as u64 >= (IMAGE_HEAD as u64).min(bytes);
+                let found = image_type(&sending.head);
+                (enough && found != Some(declared)).then_some(UploadRefusal::WrongType {
+                    upload: number,
+                    declared,
+                    found,
+                })
+            }
+            Kind::Text => match utf8_carry(&sending.carry, data) {
+                Ok(carry) => {
+                    sending.carry = carry;
+                    None
+                }
+                Err(()) => Some(UploadRefusal::NotText { upload: number }),
+            },
+        };
+        match failed {
+            Some(refusal) => {
+                sending.failed = Some(refusal);
+                Piece::Failed { id }
+            }
+            None => Piece::Append { id },
+        }
+    }
+
+    /// `client`'s upload couldn't be written: it fails, and its file goes.
+    pub fn fail(&mut self, client: C, why: String) -> Option<AttachmentId> {
+        let sending = self.sending.get_mut(&client)?;
+        sending.failed.get_or_insert(UploadRefusal::Unwritable {
+            upload: sending.number,
+            why,
+        });
+        Some(sending.upload.id)
+    }
+
+    /// `AGENT_UPLOAD_END` of `client`'s upload `number` (of `session`): the
+    /// complete upload is held until a prompt takes it (its file then
+    /// sealed), with its id; or the refusal, with the id of the file to
+    /// remove when there is one.
+    pub fn end(
+        &mut self,
+        client: C,
+        session: u32,
+        number: u64,
+    ) -> Result<AttachmentId, (Option<AttachmentId>, UploadRefusal)> {
+        let current = self
+            .sending
+            .get(&client)
+            .is_some_and(|sending| sending.number == number && sending.upload.session == session);
+        if !current {
+            let ended = self
+                .held
+                .get(&(client, number))
+                .filter(|held| held.session == session)
+                .map(|held| held.id);
+            return match ended {
+                Some(id) => {
+                    self.held.remove(&(client, number));
+                    Err((Some(id), UploadRefusal::Ended { upload: number }))
+                }
+                None => Err((None, UploadRefusal::Missing { upload: number })),
+            };
+        }
+        let Some(sending) = self.sending.remove(&client) else {
+            return Err((None, UploadRefusal::Missing { upload: number }));
+        };
+        let id = sending.upload.id;
+        let refusal = match (sending.failed, sending.upload.kind) {
+            (Some(refusal), _) => Some(refusal),
+            _ if sending.got < sending.upload.bytes => Some(UploadRefusal::Incomplete {
+                upload: number,
+                got: sending.got,
+                bytes: sending.upload.bytes,
+            }),
+            (None, Kind::Image(declared)) => {
+                let found = image_type(&sending.head);
+                (found != Some(declared)).then_some(UploadRefusal::WrongType {
+                    upload: number,
+                    declared,
+                    found,
+                })
+            }
+            (None, Kind::Text) => (!sending.carry.is_empty()).then_some(UploadRefusal::NotText { upload: number }),
+        };
+        match refusal {
+            Some(refusal) => Err((Some(id), refusal)),
+            None => {
+                self.held.insert((client, number), sending.upload);
+                Ok(id)
+            }
+        }
     }
 
     /// The uploads a prompt of `session` names, in its order, taken from
@@ -200,29 +487,43 @@ impl<C: Ord + Copy> Uploads<C> {
             .collect())
     }
 
-    /// What `client` held (of `session` alone, when given), now that it
-    /// closed or detached.
+    /// What `client` held and was sending (of `session` alone, when
+    /// given), now that it closed or detached: abandoned, complete or not.
     pub fn drop_client(&mut self, client: C, session: Option<u32>) -> Vec<Upload> {
-        let (gone, kept) = std::mem::take(&mut self.held)
+        let of = |held: &Upload| session.is_none_or(|session| held.session == session);
+        let (gone, kept): (BTreeMap<_, _>, _) = std::mem::take(&mut self.held)
             .into_iter()
-            .partition(|((holder, _), held)| *holder == client && session.is_none_or(|session| held.session == session));
+            .partition(|((holder, _), held)| *holder == client && of(held));
         self.held = kept;
-        gone.into_values().collect()
+        let mut gone: Vec<Upload> = gone.into_values().collect();
+        if self.sending.get(&client).is_some_and(|sending| of(&sending.upload)) {
+            gone.extend(self.sending.remove(&client).map(|sending| sending.upload));
+        }
+        gone
     }
 
-    /// What was uploaded for `session`, now that it ended.
+    /// What was uploaded and was being sent for `session`, now that it
+    /// ended.
     pub fn drop_session(&mut self, session: u32) -> Vec<Upload> {
-        let (gone, kept) = std::mem::take(&mut self.held)
+        let (gone, kept): (BTreeMap<_, _>, _) = std::mem::take(&mut self.held)
             .into_iter()
             .partition(|(_, held)| held.session == session);
         self.held = kept;
-        gone.into_values().collect()
+        let (sent, sending): (BTreeMap<_, _>, _) = std::mem::take(&mut self.sending)
+            .into_iter()
+            .partition(|(_, sending)| sending.upload.session == session);
+        self.sending = sending;
+        gone.into_values()
+            .chain(sent.into_values().map(|sending| sending.upload))
+            .collect()
     }
 
-    /// The ids of `session`'s untaken uploads: still referenced.
+    /// The ids of `session`'s untaken uploads and of the ones being sent:
+    /// still referenced.
     pub fn of_session(&self, session: u32) -> impl Iterator<Item = AttachmentId> + '_ {
         self.held
             .values()
+            .chain(self.sending.values().map(|sending| &sending.upload))
             .filter(move |held| held.session == session)
             .map(|held| held.id)
     }
@@ -246,8 +547,10 @@ pub struct StoreState<'a> {
 /// What happened to a session's store.
 #[derive(Debug, Clone, Copy)]
 pub enum StoreEvent<'a> {
-    /// `AGENT_ATTACH`, given the id the store's [`Store::take_id`] gave.
-    Attach { id: AttachmentId, bytes: u64 },
+    /// `AGENT_UPLOAD_BEGIN` (`agents-prompt-images`, decision 3), given
+    /// the id the store's [`Store::take_id`] gave, checked before any byte
+    /// arrives.
+    Begin { id: AttachmentId, kind: Kind, bytes: u64 },
     /// What the session references changed: a prompt took uploads or was
     /// refused, a queued or held prompt was discarded or sent, log entries
     /// were trimmed, a connection closed. Unreferenced texts go.
@@ -267,8 +570,9 @@ pub enum StoreEvent<'a> {
 pub enum Step {
     /// Make the attachments directory and the store's, private.
     MakeDirs { root: String, dir: String },
-    /// Write the upload's text, once, read-only.
-    Write { id: AttachmentId, file: String },
+    /// Make the upload's file, empty, for its pieces to be appended to and
+    /// then sealed read-only.
+    Create { id: AttachmentId, file: String },
     /// A kept text, with its size, known again after an adoption.
     Know { id: AttachmentId, bytes: u64 },
     Remove { id: AttachmentId, file: String },
@@ -280,7 +584,7 @@ pub enum Step {
 /// Why an attach is refused (decision 11), as the client is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    TooLong { bytes: u64 },
+    TooLong { kind: Kind, bytes: u64 },
     StoreFull { held: u64 },
     /// The session has no store directory, or it isn't absolute.
     NoStore { why: String },
@@ -290,15 +594,21 @@ pub enum Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TooLong { bytes } => write!(
+            Self::TooLong { kind, bytes } => write!(
                 f,
-                "the attached text is {bytes} bytes, over the limit of {ATTACHMENT_TEXT}"
+                "the attached {} is {bytes} bytes, over the limit of {}",
+                match kind {
+                    Kind::Text => "text",
+                    Kind::Image(_) => "image",
+                },
+                limit_text(kind.limit())
             ),
             Self::StoreFull { held } => write!(
                 f,
-                "the conversation's attachments hold {held} bytes, and the limit is {STORE_LIMIT}"
+                "the conversation's attachments hold {held} bytes, and the limit is {}",
+                limit_text(STORE_LIMIT)
             ),
-            Self::NoStore { why } => write!(f, "attached text can't be kept: {why}"),
+            Self::NoStore { why } => write!(f, "attachments can't be kept: {why}"),
             Self::DirectoryNotPrivate { path, why } => {
                 write!(f, "the attachments directory {path} isn't private: {why}")
             }
@@ -311,9 +621,9 @@ impl std::fmt::Display for Refusal {
 pub fn plan(state: StoreState<'_>, event: StoreEvent<'_>, now: u64) -> Result<Vec<Step>, Refusal> {
     let store = state.store;
     match event {
-        StoreEvent::Attach { id, bytes } => {
-            if bytes > ATTACHMENT_TEXT as u64 {
-                return Err(Refusal::TooLong { bytes });
+        StoreEvent::Begin { id, kind, bytes } => {
+            if bytes > kind.limit() {
+                return Err(Refusal::TooLong { kind, bytes });
             }
             let held: u64 = state.kept.values().sum();
             if held + bytes > STORE_LIMIT {
@@ -345,7 +655,7 @@ pub fn plan(state: StoreState<'_>, event: StoreEvent<'_>, now: u64) -> Result<Ve
                     root: store.root.clone(),
                     dir,
                 },
-                Step::Write { id, file },
+                Step::Create { id, file },
             ])
         }
         StoreEvent::Changed => Ok(unreferenced(store, state.kept.keys().copied(), state.referenced)),
@@ -566,8 +876,206 @@ mod tests {
             session,
             id: AttachmentId(id),
             name: format!("u{id}"),
+            kind: Kind::Text,
             bytes: 3,
         }
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
+    fn image(session: u32, id: u64, bytes: u64) -> Upload {
+        Upload {
+            kind: Kind::Image(ImageType::Png),
+            bytes,
+            ..upload(session, id)
+        }
+    }
+
+    /// Adds a complete upload of `ok\n`, as a begin, one piece and an end.
+    trait Add {
+        fn add(&mut self, client: u32, number: u64, upload: Upload);
+    }
+
+    impl Add for Uploads<u32> {
+        fn add(&mut self, client: u32, number: u64, upload: Upload) {
+            let (session, id) = (upload.session, upload.id);
+            self.begin(client, number, upload);
+            assert_eq!(self.piece(client, session, number, b"ok\n"), Piece::Append { id });
+            assert_eq!(self.end(client, session, number), Ok(id));
+        }
+    }
+
+    /// Task 2.1: an image in pieces, its type checked once its head has
+    /// arrived, held once it ends, then taken by a prompt.
+    #[test]
+    fn an_upload_in_pieces_is_held_once_it_ends_whole() {
+        let mut uploads = Uploads::default();
+        let id = AttachmentId(1);
+        uploads.begin(1, 7, image(5, 1, 20));
+        assert_eq!(uploads.of_session(5).collect::<Vec<_>>(), [id], "an upload being sent is referenced");
+        assert_eq!(uploads.piece(1, 5, 7, &PNG[..5]), Piece::Append { id });
+        assert_eq!(uploads.piece(1, 5, 7, &PNG[5..]), Piece::Append { id });
+        assert_eq!(uploads.piece(1, 5, 7, &[0; 4]), Piece::Append { id });
+        assert_eq!(uploads.end(1, 5, 7), Ok(id));
+        assert_eq!(uploads.refusal(1, 8), None, "the next upload may begin");
+        let taken = uploads.take(1, 5, &[7]).unwrap();
+        assert_eq!(taken, [image(5, 1, 20)]);
+        assert_eq!(
+            taken[0].kind.attachment(taken[0].id, taken[0].name.clone(), taken[0].bytes),
+            Attachment::Image {
+                id,
+                name: "u1".into(),
+                kind: ImageType::Png,
+                bytes: 20
+            }
+        );
+    }
+
+    /// Task 2.1: one upload at a time on a connection; another
+    /// connection's goes beside it.
+    #[test]
+    fn a_second_upload_on_a_connection_waits_for_the_first() {
+        let mut uploads = Uploads::default();
+        uploads.begin(1, 7, image(5, 1, 20));
+        assert_eq!(uploads.refusal(1, 8), Some(UploadRefusal::InProgress { upload: 7 }));
+        assert_eq!(uploads.refusal(1, 7), Some(UploadRefusal::Taken { upload: 7 }));
+        assert_eq!(uploads.refusal(2, 7), None);
+        assert_eq!(
+            UploadRefusal::InProgress { upload: 7 }.to_string(),
+            "upload 7 is still being sent on this connection; one upload goes at a time"
+        );
+    }
+
+    /// Task 2.1: a piece passing the declared length fails the upload at
+    /// once, later pieces are dropped, and its end says why.
+    #[test]
+    fn a_piece_past_the_declared_length_fails_the_upload() {
+        let mut uploads = Uploads::default();
+        let id = AttachmentId(1);
+        uploads.begin(1, 7, image(5, 1, 8));
+        assert_eq!(uploads.piece(1, 5, 7, &PNG[..8]), Piece::Append { id });
+        assert_eq!(uploads.piece(1, 5, 7, b"!"), Piece::Failed { id });
+        assert_eq!(uploads.piece(1, 5, 7, b"!"), Piece::Dropped { known: true });
+        let refusal = UploadRefusal::PastLength { upload: 7, bytes: 8 };
+        assert_eq!(uploads.end(1, 5, 7), Err((Some(id), refusal.clone())));
+        assert_eq!(refusal.to_string(), "upload 7 got more than its 8 bytes");
+        assert_eq!(uploads.of_session(5).count(), 0, "nothing of it is referenced");
+    }
+
+    /// Task 2.1: an end with too few bytes is incomplete, and its file goes.
+    #[test]
+    fn an_end_with_too_few_bytes_is_incomplete() {
+        let mut uploads = Uploads::default();
+        uploads.begin(1, 7, image(5, 1, 2_097_152));
+        assert_eq!(uploads.piece(1, 5, 7, b"\x89PNG\r\n"), Piece::Append { id: AttachmentId(1) });
+        let refusal = UploadRefusal::Incomplete {
+            upload: 7,
+            got: 6,
+            bytes: 2_097_152,
+        };
+        assert_eq!(uploads.end(1, 5, 7), Err((Some(AttachmentId(1)), refusal.clone())));
+        assert_eq!(refusal.to_string(), "upload 7 is incomplete: 6 of its 2097152 bytes arrived");
+        assert_eq!(uploads.of_session(5).count(), 0);
+    }
+
+    /// Task 2.1: bytes that aren't the declared type fail when the head has
+    /// arrived; a short image is checked at its end; a name decides nothing.
+    #[test]
+    fn bytes_of_another_type_or_no_type_are_the_wrong_type() {
+        let mut uploads = Uploads::default();
+        let id = AttachmentId(1);
+        uploads.begin(1, 7, image(5, 1, 4));
+        assert_eq!(uploads.piece(1, 5, 7, b"\xff\xd8\xff\xe0"), Piece::Failed { id });
+        let jpeg = UploadRefusal::WrongType {
+            upload: 7,
+            declared: ImageType::Png,
+            found: Some(ImageType::Jpeg),
+        };
+        assert_eq!(uploads.end(1, 5, 7), Err((Some(id), jpeg.clone())));
+        assert_eq!(jpeg.to_string(), "upload 7's bytes are a JPEG image, not a PNG");
+
+        // Twelve bytes that are no image: refused with its twelfth byte.
+        let id = AttachmentId(2);
+        uploads.begin(1, 8, Upload { kind: Kind::Image(ImageType::Webp), ..image(5, 2, 40) });
+        assert_eq!(uploads.piece(1, 5, 8, b"RIFF\0\0\0\0WAV"), Piece::Append { id });
+        assert_eq!(uploads.piece(1, 5, 8, b"E"), Piece::Failed { id });
+        let none = UploadRefusal::WrongType {
+            upload: 8,
+            declared: ImageType::Webp,
+            found: None,
+        };
+        assert_eq!(uploads.end(1, 5, 8), Err((Some(id), none.clone())));
+        assert_eq!(none.to_string(), "upload 8's bytes aren't a WebP image");
+
+        // An empty image ends as no image.
+        uploads.begin(1, 9, image(5, 3, 0));
+        assert!(matches!(uploads.end(1, 5, 9), Err((Some(_), UploadRefusal::WrongType { found: None, .. }))));
+    }
+
+    /// Task 2.1: a text's bytes are checked as UTF-8 across piece
+    /// boundaries: a character split between two pieces is text, a
+    /// character left open at the end, or bytes no character starts, aren't.
+    #[test]
+    fn utf8_is_checked_across_a_piece_boundary() {
+        let mut uploads = Uploads::default();
+        let text = |id, bytes| Upload {
+            bytes,
+            ..upload(5, id)
+        };
+        let euro = "€".as_bytes();
+        uploads.begin(1, 1, text(1, 7));
+        assert_eq!(uploads.piece(1, 5, 1, &[b'a', euro[0]]), Piece::Append { id: AttachmentId(1) });
+        assert_eq!(uploads.piece(1, 5, 1, &euro[1..2]), Piece::Append { id: AttachmentId(1) });
+        assert_eq!(uploads.piece(1, 5, 1, &[euro[2], b'b', b'c', b'\n']), Piece::Append { id: AttachmentId(1) });
+        assert_eq!(uploads.end(1, 5, 1), Ok(AttachmentId(1)));
+
+        uploads.begin(1, 2, text(2, 2));
+        assert_eq!(uploads.piece(1, 5, 2, &[b'a', euro[0]]), Piece::Append { id: AttachmentId(2) });
+        let open = UploadRefusal::NotText { upload: 2 };
+        assert_eq!(uploads.end(1, 5, 2), Err((Some(AttachmentId(2)), open.clone())));
+        assert_eq!(open.to_string(), "upload 2 isn't text: its bytes aren't UTF-8");
+
+        uploads.begin(1, 3, text(3, 4));
+        assert_eq!(uploads.piece(1, 5, 3, &[euro[0]]), Piece::Append { id: AttachmentId(3) });
+        assert_eq!(uploads.piece(1, 5, 3, b"abc"), Piece::Failed { id: AttachmentId(3) });
+
+        assert_eq!(utf8_carry(b"", b"\xff"), Err(()));
+        assert_eq!(utf8_carry(&euro[..1], &euro[1..2]), Ok(euro[..2].to_vec()));
+        assert_eq!(utf8_carry(&euro[..2], &euro[2..]), Ok(Vec::new()));
+    }
+
+    /// Task 2.1 (design decision 3): a piece for no upload, or another
+    /// session's, is dropped; an end of an upload that already ended drops
+    /// it, and an end of one there never was says so.
+    #[test]
+    fn pieces_and_ends_of_unknown_uploads_are_refused() {
+        let mut uploads = Uploads::default();
+        assert_eq!(uploads.piece(1, 5, 7, b"x"), Piece::Dropped { known: false });
+        uploads.begin(1, 7, upload(5, 1));
+        assert_eq!(uploads.piece(1, 6, 7, b"x"), Piece::Dropped { known: false });
+        assert_eq!(uploads.piece(1, 5, 8, b"x"), Piece::Dropped { known: false });
+        assert_eq!(uploads.piece(2, 5, 7, b"x"), Piece::Dropped { known: false });
+        assert_eq!(uploads.end(1, 5, 8), Err((None, UploadRefusal::Missing { upload: 8 })));
+        assert_eq!(uploads.piece(1, 5, 7, b"ok\n"), Piece::Append { id: AttachmentId(1) });
+        assert_eq!(uploads.end(1, 5, 7), Ok(AttachmentId(1)));
+        assert_eq!(uploads.end(1, 5, 7), Err((Some(AttachmentId(1)), UploadRefusal::Ended { upload: 7 })));
+        assert_eq!(uploads.of_session(5).count(), 0, "an upload ended twice is dropped");
+        assert_eq!(
+            UploadRefusal::Ended { upload: 7 }.to_string(),
+            "upload 7 has already ended, so it is dropped"
+        );
+    }
+
+    /// Task 2.1: a write failure fails the upload, and its end says so.
+    #[test]
+    fn a_write_failure_fails_the_upload() {
+        let mut uploads = Uploads::default();
+        assert_eq!(uploads.fail(1, "disk full".into()), None);
+        uploads.begin(1, 7, upload(5, 1));
+        assert_eq!(uploads.fail(1, "disk full".into()), Some(AttachmentId(1)));
+        assert_eq!(uploads.piece(1, 5, 7, b"ok\n"), Piece::Dropped { known: true });
+        let (_, refusal) = uploads.end(1, 5, 7).unwrap_err();
+        assert_eq!(refusal.to_string(), "upload 7 can't be kept: disk full");
     }
 
     #[test]
@@ -610,6 +1118,16 @@ mod tests {
         assert_eq!(uploads.drop_client(2, None), []);
         assert_eq!(uploads.drop_session(5), [upload(5, 1)]);
         assert_eq!(uploads.of_session(5).count(), 0);
+
+        // Task 2.1: a connection closing mid-upload abandons it, as does
+        // its session ending; another session's detach leaves it.
+        uploads.begin(3, 9, image(5, 6, 20));
+        assert_eq!(uploads.drop_client(3, Some(6)), []);
+        assert_eq!(uploads.drop_client(3, Some(5)), [image(5, 6, 20)]);
+        assert_eq!(uploads.refusal(3, 10), None);
+        uploads.begin(3, 10, image(5, 7, 20));
+        assert_eq!(uploads.drop_session(5), [image(5, 7, 20)]);
+        assert_eq!(uploads.piece(3, 5, 10, PNG), Piece::Dropped { known: false });
     }
 
     // --- plan ------------------------------------------------------------
@@ -618,13 +1136,21 @@ mod tests {
     fn an_attach_makes_the_directories_and_writes_its_file() {
         let (store, kept, referenced) = (store(), kept(&[]), ids(&[]));
         assert_eq!(
-            plan(state(&store, &kept, &referenced), StoreEvent::Attach { id: AttachmentId(1), bytes: 3 }, 0),
+            plan(
+                state(&store, &kept, &referenced),
+                StoreEvent::Begin {
+                    id: AttachmentId(1),
+                    kind: Kind::Text,
+                    bytes: 3
+                },
+                0
+            ),
             Ok(vec![
                 Step::MakeDirs {
                     root: "/c/attachments".into(),
                     dir: DIR.into()
                 },
-                Step::Write {
+                Step::Create {
                     id: AttachmentId(1),
                     file: file(1)
                 },
@@ -632,31 +1158,54 @@ mod tests {
         );
     }
 
+    /// Task 2.1 (design decision 4): a text up to `UPLOAD_LIMIT`, an image
+    /// up to `IMAGE_LIMIT`, and a store up to `STORE_LIMIT`, each at its
+    /// edge.
     #[test]
-    fn an_attach_over_the_limit_or_past_a_full_store_is_refused() {
+    fn a_begin_over_its_limit_or_past_a_full_store_is_refused() {
         let (store, referenced) = (store(), ids(&[]));
         let none = kept(&[]);
-        let limit = ATTACHMENT_TEXT as u64;
-        let attach = |bytes| StoreEvent::Attach { id: AttachmentId(1), bytes };
-        assert!(plan(state(&store, &none, &referenced), attach(limit), 0).is_ok());
-        let refused = plan(state(&store, &none, &referenced), attach(limit + 1), 0);
-        assert_eq!(refused, Err(Refusal::TooLong { bytes: limit + 1 }));
+        let begin = |kind, bytes| StoreEvent::Begin {
+            id: AttachmentId(1),
+            kind,
+            bytes,
+        };
+        let png = Kind::Image(ImageType::Png);
+        for (kind, limit) in [(Kind::Text, UPLOAD_LIMIT as u64), (png, IMAGE_LIMIT as u64)] {
+            assert_eq!(kind.limit(), limit);
+            assert!(plan(state(&store, &none, &referenced), begin(kind, limit), 0).is_ok());
+            let refused = plan(state(&store, &none, &referenced), begin(kind, limit + 1), 0);
+            assert_eq!(refused, Err(Refusal::TooLong { kind, bytes: limit + 1 }));
+        }
         assert_eq!(
-            Refusal::TooLong { bytes: 300_000 }.to_string(),
-            "the attached text is 300000 bytes, over the limit of 262144"
+            Refusal::TooLong { kind: Kind::Text, bytes: 6_291_456 }.to_string(),
+            "the attached text is 6291456 bytes, over the limit of 5242880 (5 MiB)"
         );
-        let full = kept(&[(1, STORE_LIMIT - 10)]);
-        assert!(plan(state(&store, &full, &referenced), attach(10), 0).is_ok());
         assert_eq!(
-            plan(state(&store, &full, &referenced), attach(11), 0),
+            Refusal::TooLong { kind: png, bytes: 5_242_881 }.to_string(),
+            "the attached image is 5242881 bytes, over the limit of 5242880 (5 MiB)"
+        );
+        assert_eq!(STORE_LIMIT, 64 * 1024 * 1024);
+        let full = kept(&[(1, STORE_LIMIT - 10)]);
+        assert!(plan(state(&store, &full, &referenced), begin(png, 10), 0).is_ok());
+        assert_eq!(
+            plan(state(&store, &full, &referenced), begin(png, 11), 0),
             Err(Refusal::StoreFull { held: STORE_LIMIT - 10 })
+        );
+        assert_eq!(
+            Refusal::StoreFull { held: 3 }.to_string(),
+            "the conversation's attachments hold 3 bytes, and the limit is 67108864 (64 MiB)"
         );
     }
 
     #[test]
     fn a_relative_missing_or_unprivate_directory_refuses_attaches() {
         let (kept, referenced) = (kept(&[]), ids(&[]));
-        let attach = StoreEvent::Attach { id: AttachmentId(1), bytes: 1 };
+        let attach = StoreEvent::Begin {
+            id: AttachmentId(1),
+            kind: Kind::Text,
+            bytes: 1,
+        };
         let relative = Store { root: "att".into(), ..store() };
         assert!(matches!(
             plan(state(&relative, &kept, &referenced), attach, 0),
@@ -705,12 +1254,22 @@ mod tests {
             bytes: 5,
             modified: Some(1),
         };
-        let listing = [listed("1", false), listed("2", false), listed("expires", false), listed("02", false), listed("3", true)];
+        // 4 is an upload that was being sent when the old core went
+        // (task 2.1): a partial file nothing references, removed.
+        let listing = [
+            listed("1", false),
+            listed("2", false),
+            listed("expires", false),
+            listed("02", false),
+            listed("3", true),
+            listed("4", false),
+        ];
         assert_eq!(
             plan(state(&store, &none, &referenced), StoreEvent::Adopted { listing: &listing }, 0),
             Ok(vec![
                 Step::Know { id: AttachmentId(2), bytes: 5 },
                 Step::Remove { id: AttachmentId(1), file: file(1) },
+                Step::Remove { id: AttachmentId(4), file: file(4) },
             ])
         );
     }

@@ -162,8 +162,9 @@ pub fn continue_method(how: Continued) -> &'static str {
 }
 
 /// A prompt part as its v1 content block (`agents-prompt-context`,
-/// decision 6): `text`, a `resource_link`, or a `resource` holding the text
-/// as `text/plain`.
+/// decision 6): `text`, a `resource_link`, a `resource` holding the text
+/// as `text/plain`, or an `image` with its base64 data and MIME type
+/// (`agents-prompt-images`, decision 5).
 fn block(part: PromptPart<'_>) -> String {
     match part {
         PromptPart::Text(text) => format!(r#"{{"type":"text","text":{}}}"#, quote(text)),
@@ -176,6 +177,11 @@ fn block(part: PromptPart<'_>) -> String {
             r#"{{"type":"resource","resource":{{"uri":{},"mimeType":"text/plain","text":{}}}}}"#,
             quote(uri),
             quote(text)
+        ),
+        PromptPart::Image { kind, data } => format!(
+            r#"{{"type":"image","data":{},"mimeType":{}}}"#,
+            quote(data),
+            quote(kind.mime())
         ),
     }
 }
@@ -280,6 +286,43 @@ mod tests {
         let request: agent_client_protocol_schema::v1::PromptRequest =
             serde_json::from_value(value["params"].clone()).unwrap();
         assert_eq!(request.prompt.len(), 3);
+    }
+
+    /// OpenSpec change `agents-prompt-images`, task 2.3: an image is v1's
+    /// `image` content with its base64 data and its type's MIME type,
+    /// pinned for each type, and reads back as the schema's image block.
+    #[test]
+    fn an_image_is_image_content_of_its_type() {
+        use brindle_transcript::ImageType;
+        for (kind, mime) in [
+            (ImageType::Png, "image/png"),
+            (ImageType::Jpeg, "image/jpeg"),
+            (ImageType::Gif, "image/gif"),
+            (ImageType::Webp, "image/webp"),
+        ] {
+            let line = text(encode(Request::Prompt {
+                id: 4,
+                session: "s1",
+                parts: &[PromptPart::Text("what is wrong here?"), PromptPart::Image { kind, data: "iVBORw0K" }],
+            }));
+            assert_eq!(
+                line,
+                format!(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":\
+                     {{\"sessionId\":\"s1\",\"prompt\":[{{\"type\":\"text\",\"text\":\"what is wrong here?\"}},\
+                     {{\"type\":\"image\",\"data\":\"iVBORw0K\",\"mimeType\":\"{mime}\"}}]}}}}\n"
+                )
+            );
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let request: agent_client_protocol_schema::v1::PromptRequest =
+                serde_json::from_value(value["params"].clone()).unwrap();
+            match &request.prompt[1] {
+                agent_client_protocol_schema::v1::ContentBlock::Image(image) => {
+                    assert_eq!((image.data.as_str(), image.mime_type.as_str()), ("iVBORw0K", mime));
+                }
+                other => panic!("not an image block: {other:?}"),
+            }
+        }
     }
 
     /// `additionalDirectories` is written only when there are some, so a
