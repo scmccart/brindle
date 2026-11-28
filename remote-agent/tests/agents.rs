@@ -25,9 +25,9 @@ use brindle_transcript::{
 };
 
 use support::fake_agent::{
-    AgentScript, Gate, LISTS, LOAD_ONLY, NEITHER, RESUME_AND_LOAD, RESUME_ONLY, TERMINAL_LOGIN, TWO_LOGINS,
-    ask, continuable, initialized, methods, offering_logins, prompts, recorded, responses, said,
-    started, stop, title, update, user_said,
+    AgentScript, Gate, LISTS, LOAD_ONLY, NEITHER, RESUME_AND_LOAD, RESUME_ONLY, TERMINAL_LOGIN, TITLES,
+    TWO_LOGINS, ask, continuable, initialized, methods, offering_logins, prompts, recorded, responses,
+    said, started, stop, title, update, usage, user_said,
 };
 use support::*;
 
@@ -568,6 +568,91 @@ fn a_conversations_title_survives_a_core_kill() {
     let after = client.transcript(id);
     assert_eq!(title_of(&after), Some("Hello.txt file creation"));
     assert_eq!(after, before);
+}
+
+/// The context's usage, when the agent said it.
+fn usage_of(log: &Transcript) -> Option<(u64, u64)> {
+    log.conversation().and_then(|conversation| conversation.usage).map(|usage| (usage.used, usage.size))
+}
+
+/// OpenSpec change `agents-session-info`, task 3.3: the agent says its
+/// usage twice mid-turn, the core is killed, and a client of the next core
+/// gets the last usage in the replay.
+#[test]
+fn a_conversations_usage_reaches_the_client_and_survives_a_core_kill() {
+    let token = "token-agent-usage";
+    let (mut dir, mut client) = agent_core("agent-usage", &[]);
+    let (mut script, _) = started(&dir.path, "usage");
+    script
+        .step("expect session/prompt")
+        .step(usage(29754, 400000))
+        .step(said("counted"))
+        .step(usage(31000, 400000))
+        .step(stop("end_turn"));
+    let (id, pid) = spawned(&mut client, &mut dir, detached(&script.write()));
+    let log = client.transcript_until(id, "is ready", ready);
+    assert_eq!(usage_of(&log), None, "none until the agent says");
+    client.prompt(id, "go").unwrap();
+    let before = client.transcript_until(id, "has the turn's end and its last usage", |log| {
+        usage_of(log) == Some((31000, 400000)) && ended(1)(log)
+    });
+    listed(&mut client, id);
+
+    let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
+    let (start, _) = client.reconnect_replay();
+    assert_eq!((start.session, start.pid), (id, pid));
+    let after = client.transcript(id);
+    assert_eq!(usage_of(&after), Some((31000, 400000)));
+    assert_eq!(after, before);
+}
+
+/// OpenSpec change `agents-session-info`, task 3.3: a rename reaches an
+/// agent that takes a title as `session/set_title`, a second waits for the
+/// first's answer, the answer's title names the conversation, and `LIST`
+/// carries it; an agent that takes none is refused with nothing sent.
+#[test]
+fn a_rename_reaches_the_agent_and_its_answer_titles_the_conversation() {
+    let (mut dir, mut client) = agent_core("agent-rename", &[]);
+    let (mut script, record) = initialized(&dir.path, "rename", TITLES);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/set_title");
+    let held = script.gate();
+    script.step(r#"respond {"title":"Build (1)"}"#);
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    let log = client.transcript_until(id, "is ready", ready);
+    assert!(log.conversation().is_some_and(|conversation| conversation.retitle));
+    assert_eq!(
+        client.set_title(id, " \n ").unwrap_err().message,
+        format!("session {id}: the title is blank")
+    );
+    client.set_title(id, "  Build ").unwrap();
+    let busy = client.set_title(id, "Other").unwrap_err();
+    assert_eq!(
+        busy.message,
+        format!("session {id}: an earlier rename of the conversation hasn't been answered yet")
+    );
+    held.open();
+    client.transcript_until(id, "is named by the answer", |log| title_of(log) == Some("Build (1)"));
+    let renames: Vec<Value> = recorded(&record)
+        .into_iter()
+        .filter(|value| value["method"] == "session/set_title")
+        .map(|value| value["params"].clone())
+        .collect();
+    assert_eq!(renames, [json!({"sessionId": "s1", "title": "Build"})]);
+    let info = listed(&mut client, id).expect("listed");
+    assert_eq!(info.agent.and_then(|agent| agent.title).as_deref(), Some("Build (1)"));
+
+    let (plain, plain_record) = started(&dir.path, "no-titles");
+    let (plain_id, _) = spawned(&mut client, &mut dir, detached(&plain.write()));
+    let log = client.transcript_until(plain_id, "is ready", ready);
+    assert!(log.conversation().is_some_and(|conversation| !conversation.retitle));
+    assert_eq!(
+        client.set_title(plain_id, "Build").unwrap_err().message,
+        format!("session {plain_id}: the agent can't take a title")
+    );
+    assert!(!methods(&plain_record).iter().any(|method| method == "session/set_title"));
 }
 
 #[test]

@@ -14,7 +14,7 @@ use brindle_remote_protocol::client::{self, SessionInfo, ToClient};
 use brindle_remote_protocol::serde_json::{self, Value, json};
 use brindle_transcript::TurnState;
 
-use support::fake_agent::{ask, started};
+use support::fake_agent::{ask, started, title};
 use support::programs::{self, hung_up, say};
 use support::*;
 
@@ -496,6 +496,38 @@ fn list_shows_an_agent_sessions_activity_in_its_titles_place() {
     // The same entries the core lists to a client.
     let decoded: Vec<SessionInfo> = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(decoded, listed);
+}
+
+/// OpenSpec change `agents-session-info`, task 3.3: a titled agent
+/// session's line gives its conversation's title after its activity, and
+/// `--json` gives it in `agent`.
+#[test]
+fn list_shows_an_agent_sessions_conversation_title() {
+    let (mut dir, mut client) = core("cli-agent-titled");
+    let (mut script, _) = started(&dir.path, "titled");
+    script.step(title(Some("Hello.txt file creation")));
+    let (agent, _) = agent_session(&mut client, &mut dir, client_agent(&script.write()));
+    client.transcript_until(agent, "is titled", |log| {
+        log.conversation().is_some_and(|conversation| conversation.title.is_some())
+    });
+
+    let output = succeeded(cli(&dir.path, &["list"]));
+    let line: Vec<String> = stdout(&output)
+        .lines()
+        .find(|line| line.starts_with(&format!("{agent}\t")))
+        .expect("the agent's line")
+        .split('\t')
+        .map(String::from)
+        .collect();
+    assert_eq!(line[7], "agent: idle · Hello.txt file creation", "{line:?}");
+
+    let output = succeeded(cli(&dir.path, &["list", "--json"]));
+    let sessions: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let entry = sessions.iter().find(|entry| entry["session"] == agent).expect("listed");
+    assert_eq!(
+        entry["agent"],
+        json!({"activity": "idle", "name": "fake", "title": "Hello.txt file creation"})
+    );
 }
 
 #[test]

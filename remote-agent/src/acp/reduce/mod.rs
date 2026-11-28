@@ -2452,14 +2452,14 @@ mod tests {
             let sent = std::str::from_utf8(log)
                 .expect("text")
                 .lines()
+                .rev()
                 .filter_map(|line| line.strip_prefix("a>c\t"))
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .filter(|line| line["params"]["update"]["sessionUpdate"] == "usage_update")
+                .find(|line| line["params"]["update"]["sessionUpdate"] == "usage_update")
                 .map(|line| ContextUsage {
                     used: line["params"]["update"]["used"].as_u64().expect("used"),
                     size: line["params"]["update"]["size"].as_u64().expect("size"),
-                })
-                .last();
+                });
             let agent = replay(log, |_| {});
             let conversation = agent.s.transcript.conversation().expect("a conversation");
             assert_eq!(conversation.usage, sent, "{name}");

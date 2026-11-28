@@ -1587,6 +1587,18 @@ impl TestClient {
         self.agent_reply(req)
     }
 
+    /// `AGENT_SET_TITLE` (OpenSpec change `agents-session-info`): name the
+    /// session's conversation `title`.
+    pub fn set_title(&mut self, session: SessionId, title: &str) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentSetTitle(client::AgentSetTitle {
+            req,
+            session,
+            title: title.into(),
+        }));
+        self.agent_reply(req)
+    }
+
     /// `AGENT_CANCEL`, which has no reply (an `ERROR` without a `req` if
     /// it is refused).
     pub fn cancel(&mut self, session: SessionId) {

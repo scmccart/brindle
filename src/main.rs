@@ -2817,6 +2817,10 @@ mod tests {
 
     /// A [`Launch`] as a value to compare.
     #[derive(Debug, PartialEq)]
+    #[allow(
+        clippy::large_enum_variant,
+        reason = "a test's value to compare, built once per case: `Attach` holds a whole `SessionInfo`"
+    )]
     enum Opens {
         Tab(usize, Option<(String, Vec<String>)>, Option<PathBuf>),
         /// An agent tab: its profile, the directory the launch ran in, its
