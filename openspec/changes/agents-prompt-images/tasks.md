@@ -29,32 +29,32 @@ Before starting, check that `agents-prompt-context` is implemented and archived 
 
 ## 4. Brindle's model
 
-- [ ] 4.1 Extend the client and `src/agent/shared.rs` for the new messages and the image reference; verify with unit tests for each message's encoding and a replay holding an image.
-- [ ] 4.2 Add `paste_plan`, `drop_plan`'s image arm (by `image_type`, for every host) and `attach`'s `TooManyImageBytes`; verify with unit tests for a clipboard with text, an image, both and neither, each clipboard format, a file whose name and bytes disagree, and the image bound at its edge.
-- [ ] 4.3 Rework `send_plan` into begin, pieces and end per kept attachment, with `Sending { sent, total }`, the next piece fed as the last is taken, and stop; verify with unit tests for the sequence, progress, a refusal at each step, a stop mid-piece, and text and draft kept after each.
-- [ ] 4.4 Add the image row with `ImageState::{Closed, Loading, Shown, Gone, Undrawable}` and the ranged fetch, and the first-256-KiB view of a long text with its line; verify with unit tests for each transition, a row closed while loading, an answer for a closed row, and the text view of a 3 MiB attachment.
-- [ ] 4.5 Extend the dump with image lines and `status=sending`; verify with unit tests for each form.
+- [x] 4.1 Extend the client and `src/agent/shared.rs` for the new messages and the image reference; verify with unit tests for each message's encoding and a replay holding an image. Done: 857f2f5a, e108db38; the upload pump is the pure `remote/local/upload.rs` (As built 16).
+- [x] 4.2 Add `paste_plan`, `drop_plan`'s image arm (by `image_type`, for every host) and `attach`'s `TooManyImageBytes`; verify with unit tests for a clipboard with text, an image, both and neither, each clipboard format, a file whose name and bytes disagree, and the image bound at its edge. Done: 857f2f5a; a clipboard with both can't be built in GPUI (As built 23), so `paste_plan`'s tests alone cover it.
+- [x] 4.3 Rework `send_plan` into begin, pieces and end per kept attachment, with `Sending { sent, total }`, the next piece fed as the last is taken, and stop; verify with unit tests for the sequence, progress, a refusal at each step, a stop mid-piece, and text and draft kept after each. Done: 857f2f5a, e108db38.
+- [x] 4.4 Add the image row with `ImageState::{Closed, Loading, Shown, Gone, Undrawable}` and the ranged fetch, and the first-256-KiB view of a long text with its line; verify with unit tests for each transition, a row closed while loading, an answer for a closed row, and the text view of a 3 MiB attachment. Done: e108db38, bounded in 0ad6cd7a (As built 15); `AttachedState` is the `ImageState` (As built 18).
+- [x] 4.5 Extend the dump with image lines and `status=sending`; verify with unit tests for each form. Done: e108db38.
 
 ## 5. brindle-ui
 
-- [ ] 5.1 Give `AttachmentItem` an optional picture drawn with GPUI's `img` in the icon's place, falling back to the icon; verify with component tests for both, and that the item is still no keyboard stop; add it to the gallery.
+- [x] 5.1 Give `AttachmentItem` an optional picture drawn with GPUI's `img` in the icon's place, falling back to the icon; verify with component tests for both, and that the item is still no keyboard stop; add it to the gallery. Done: e108db38; `Icon::Image` added.
 
 ## 6. The zone
 
-- [ ] 6.1 Wire paste in `src/agent/view.rs` through `paste_plan`, and add `agent_paste_image` ("Paste Image") to `ACTIONS`, handled only by `AgentView`; verify with a unit test for the palette's listing.
-- [ ] 6.2 Read dropped and pasted images on a background task (at most `UPLOAD_LIMIT` + 1 bytes for a file), attach or refuse by the plans, and show the preview. Nothing is read or decoded on the UI thread beyond GPUI's own image element (`process R13`, `R14`).
-- [ ] 6.3 Run the send on the reader thread with progress in the prompt input; escape and the stop button stop it. The progress is drawn when it changes and runs no motion clock, and a send shows no working row or tab spinner (design decision 11); verify in the e2e case for a send that the dump has `--- motion stopped` and no `--- working` line while `status=sending`.
-- [ ] 6.4 Draw the conversation's image rows and the long-text line.
-- [ ] 6.5 Add the hidden `--attach-file PATH` debug step (a usage error for an unreadable path; a note in the dump in a terminal zone); verify with unit tests for the parser and the usage error.
+- [x] 6.1 Wire paste in `src/agent/view.rs` through `paste_plan`, and add `agent_paste_image` ("Paste Image") to `ACTIONS`, handled only by `AgentView`; verify with a unit test for the palette's listing. Done: e108db38.
+- [x] 6.2 Read dropped and pasted images on a background task (at most `UPLOAD_LIMIT` + 1 bytes for a file), attach or refuse by the plans, and show the preview. Nothing is read or decoded on the UI thread beyond GPUI's own image element (`process R13`, `R14`). Done: e108db38; pictures built off the UI thread (As built 19).
+- [x] 6.3 Run the send on the reader thread with progress in the prompt input; escape and the stop button stop it. The progress is drawn when it changes and runs no motion clock, and a send shows no working row or tab spinner (design decision 11); verify in the e2e case for a send that the dump has `--- motion stopped` and no `--- working` line while `status=sending`. Done: e108db38, b8476f9f; a local send ends before any dump, so the check is a unit test plus `agent-image-attach`'s after the send (As built 17, 22).
+- [x] 6.4 Draw the conversation's image rows and the long-text line. Done: e108db38 (As built 20).
+- [x] 6.5 Add the hidden `--attach-file PATH` debug step (a usage error for an unreadable path; a note in the dump in a terminal zone); verify with unit tests for the parser and the usage error. Done: e108db38; in a terminal zone it says so on the notice line (As built 25).
 
 ## 7. End-to-end cases (fake ACP agent)
 
-- [ ] 7.1 `agent-image-attach`: `--attach-file` with a small PNG gives a draft image; sending it shows the user message's image reference, and the fake agent's record holds image content with the file's hash.
-- [ ] 7.2 `agent-image-bounds`: a file over 5 MiB, a third image passing 8 MiB, and a TIFF are each refused on the notice line; a text file named `.png` is attached as text for a remote agent (in `remote-agent-ssh`).
-- [ ] 7.3 `agent-image-queue`: an image sent during a turn waits with its prompt and arrives when the turn ends; a discarded one leaves no file.
-- [ ] 7.4 `agent-image-restore`: quit with a sent image and a waiting one; the relaunched zone shows both references and the files are still under the case's `BRINDLE_CACHE_DIR`.
-- [ ] 7.5 `agent-text-large`: a 1 MiB command output is attached whole and reaches the fake agent as a link to a file of that size.
-- [ ] 7.6 Run the cases on Windows (one `windows-agent-*` case attaching a PNG) and in the archive jobs.
+- [x] 7.1 `agent-image-attach`: `--attach-file` with a small PNG gives a draft image; sending it shows the user message's image reference, and the fake agent's record holds image content with the file's hash. Done: b8476f9f.
+- [x] 7.2 `agent-image-bounds`: a file over 5 MiB, a third image passing 8 MiB, and a TIFF are each refused on the notice line; a text file named `.png` is attached as text for a remote agent (in `remote-agent-ssh`). Done: b8476f9f; a dropped TIFF is a link, as the spec has it (As built 21); the `.png` text is in `remote-agent-attach`.
+- [x] 7.3 `agent-image-queue`: an image sent during a turn waits with its prompt and arrives when the turn ends; a discarded one leaves no file. Done: b8476f9f.
+- [x] 7.4 `agent-image-restore`: quit with a sent image and a waiting one; the relaunched zone shows both references and the files are still under the case's `BRINDLE_CACHE_DIR`. Done: b8476f9f.
+- [x] 7.5 `agent-text-large`: a 1 MiB command output is attached whole and reaches the fake agent as a link to a file of that size. Done: b8476f9f; `agent-attach-bounds` moved to the 5 MiB limit.
+- [ ] 7.6 Run the cases on Windows (one `windows-agent-*` case attaching a PNG) and in the archive jobs. Partly: `windows-agent-image-attach` is written (b8476f9f) but not run here; the archive jobs' filters (`agent-`, `windows-agent-`) take the new cases with no workflow change.
 
 ## 8. Docs and checks
 
