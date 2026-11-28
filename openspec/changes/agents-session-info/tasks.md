@@ -51,10 +51,13 @@ Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target
 
 ## 6. End to end and docs
 
-- [ ] 6.1 Add e2e case `agent-usage`: a fake agent reports 29754 of 400000 (`--- usage … percent=7 level=normal label="Context 7% · 29.8k/400k"`), then, behind a gate, 340000 of 400000 (`level=high`), and a relaunch that reattaches the detached session shows the last usage; verify with `cargo test --test e2e -- agent-usage`.
-- [ ] 6.2 Add e2e case `agent-session-rename`: a fake agent that advertises `sessionCapabilities.title` gets `session/set_title` with `Build` after a rename through the rename prompt, and after a quit the sessions palette's row reads `agent · done · Build`; an agent that doesn't advertise it receives no `session/set_title`; verify with `cargo test --test e2e -- agent-session-rename`.
+- [x] 6.1 Add e2e case `agent-usage`: a fake agent reports 29754 of 400000 (`--- usage … percent=7 level=normal label="Context 7% · 29.8k/400k"`), then, behind a gate, 340000 of 400000 (`level=high`), and a relaunch that reattaches the detached session shows the last usage; verify with `cargo test --test e2e -- agent-usage`.
+  Done: passes under `scripts/with-xvfb`; the harness reads `--- usage` as an agent line, with a self-test row.
+- [x] 6.2 Add e2e case `agent-session-rename`: a fake agent that advertises `sessionCapabilities.title` gets `session/set_title` with `Build` after a rename through the rename prompt, and after a quit the sessions palette's row reads `agent · done · Build`; an agent that doesn't advertise it receives no `session/set_title`; verify with `cargo test --test e2e -- agent-session-rename`.
+  Done: passes under `scripts/with-xvfb`; it checks the `session/set_title` params exactly (`{"sessionId":"s1","title":"Build"}`).
 - [ ] 6.3 Run every agent e2e case (`cargo test --test e2e -- agent`) and the sessions palette cases, and check they pass.
-- [ ] 6.4 Update CLAUDE.md's dump paragraph (the `--- usage` line) and manual checks (the note's look, a real rename), and `docs/code-map.md`'s `brindle-transcript`, protocols, ACP client, management, `agent/` and sessions palette entries.
+- [x] 6.4 Update CLAUDE.md's dump paragraph (the `--- usage` line) and manual checks (the note's look, a real rename), and `docs/code-map.md`'s `brindle-transcript`, protocols, ACP client, management, `agent/` and sessions palette entries.
+  Done: also the code map's `brindle-ui` prompt input passage and README.md's agent sessions paragraph.
 
 ## Workflow follow-up
 
