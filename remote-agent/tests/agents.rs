@@ -5160,6 +5160,15 @@ fn a_kept_text_is_the_users_alone_and_read_only() {
         let private = |path: &Path| Dacl::of_path(path).unwrap().allows_only(&[&own_sid().unwrap(), SYSTEM_SID]);
         assert!(private(&attachments_root(&dir)));
         assert!(private(&store));
-        assert!(private(&file));
+        // A file takes its DACL from its directory by inheritance, and an
+        // inherited DACL is never protected: it holds exactly the two
+        // entries it inherits, and no other kind.
+        let dacl = Dacl::of_path(&file).unwrap();
+        let mut found: Vec<&str> = dacl.allowed.iter().map(|ace| ace.sid.as_str()).collect();
+        found.sort_unstable();
+        let own = own_sid().unwrap();
+        let mut wanted = [own.as_str(), SYSTEM_SID];
+        wanted.sort_unstable();
+        assert!(dacl.others == 0 && found == wanted, "{dacl:?}");
     }
 }
