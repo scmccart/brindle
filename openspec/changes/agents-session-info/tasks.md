@@ -26,7 +26,8 @@ Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target
 
 - [x] 3.1 Handle `AGENT_SET_TITLE` in `server/core/clients.rs` and `agents.rs` as an `AgentCommand` carrying `Command::SetTitle`, refused by name below protocol 4 (`policy::AgentRequest::SetTitle`); set `AgentInfo.title` from the conversation in `Agent::info`; unit tests in `agents.rs` and `policy.rs`.
   Done: the app's exhaustive `ToCore` matches name the message too (`connection.rs`, `endpoint_env.rs`); the client's request comes in 5.3.
-- [ ] 3.2 Show the title in `list_line` (`agent: done · TITLE`) in `server/cli.rs`, with unit tests for a titled and an untitled agent session.
+- [x] 3.2 Show the title in `list_line` (`agent: done · TITLE`) in `server/cli.rs`, with unit tests for a titled and an untitled agent session.
+  Done: `--json` prints the field through serde, with no code of its own.
 - [ ] 3.3 Add the real-role tests in `remote-agent/tests/agents.rs`: usage reaches the client and survives a SIGKILLed core; a rename reaches the fake agent as `session/set_title`, its answer titles the conversation, `LIST` carries the title, and a second rename before the answer is refused; and in `manage.rs`, `brindle-remote list` and `list --json` show a titled agent session's title. Add the fake agent helpers to `support/fake_agent.rs`; verify with `cargo test -p brindle-remote-agent --test agents --test manage`.
 
 ## 4. brindle-ui (decision 6)

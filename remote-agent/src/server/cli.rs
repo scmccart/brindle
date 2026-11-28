@@ -124,7 +124,9 @@ fn list(json: bool) -> Result<(), String> {
 /// may come back for it) or `unowned`, and how long it has been detached
 /// (both `-` when attached); policy, age (`-` from a core that doesn't
 /// report it), title (`-` when none; `agent: <activity>` for an agent
-/// session, which has no title), command, directory.
+/// session, which has no terminal title, then ` · <title>` when its
+/// conversation has one, already one line with no tab), command,
+/// directory.
 fn list_line(session: &SessionInfo, now: u64) -> String {
     let (state, owner, detached) = if session.attached {
         ("attached", "-", "-".to_string())
@@ -146,7 +148,10 @@ fn list_line(session: &SessionInfo, now: u64) -> String {
         started => uptime(now.saturating_sub(started)),
     };
     let title = match &session.agent {
-        Some(agent) => format!("agent: {}", activity_name(agent.activity)),
+        Some(agent) => match &agent.title {
+            Some(title) => format!("agent: {} · {title}", activity_name(agent.activity)),
+            None => format!("agent: {}", activity_name(agent.activity)),
+        },
         None if session.title.is_empty() => "-".to_string(),
         None => session.title.clone(),
     };
@@ -489,6 +494,17 @@ mod tests {
             let json = serde_json::to_value(activity).unwrap();
             assert_eq!(title, format!("agent: {}", json.as_str().unwrap()), "{activity:?}");
         }
+        // A titled conversation follows its activity (`agents-session-info`
+        // decision 7).
+        session.agent = Some(AgentInfo {
+            activity: AgentActivity::Done,
+            name: Some("fake".into()),
+            title: Some("Hello.txt file creation".into()),
+        });
+        assert_eq!(
+            list_line(&session, 1005),
+            "7\t99\tattached\t-\t-\tkill\t5s\tagent: done · Hello.txt file creation\tagent --acp\t/home/u/src"
+        );
     }
 
     #[test]
