@@ -464,18 +464,22 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_AGENT_PROMPT,
             format!(r#"{{"req":1,"session":1,"text":"t","attachments":[{{"kind":{value},"path":{value},"name":{value},"upload":{value}}}]}}"#),
         ));
+        // Uploads in pieces (`agents-prompt-images`).
         cases.push((
-            client::MSG_AGENT_ATTACH,
-            format!(r#"{{"req":{value},"session":{value},"upload":{value},"name":{value},"text":{value}}}"#),
+            client::MSG_AGENT_UPLOAD_BEGIN,
+            format!(r#"{{"req":{value},"session":{value},"upload":{value},"kind":{value},"name":{value},"bytes":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_UPLOAD_END,
+            format!(r#"{{"req":{value},"session":{value},"upload":{value}}}"#),
         ));
         cases.push((
             client::MSG_AGENT_READ_ATTACHMENT,
-            format!(r#"{{"req":{value},"session":{value},"id":{value}}}"#),
+            format!(r#"{{"req":{value},"session":{value},"id":{value},"offset":{value}}}"#),
         ));
-        cases.push((
-            client::MSG_ATTACHMENT,
-            format!(r#"{{"req":{value},"session":{value},"id":{value},"text":{value}}}"#),
-        ));
+        // The binary messages read their numbers from any text.
+        cases.push((client::MSG_AGENT_UPLOAD_CHUNK, value.to_string()));
+        cases.push((client::MSG_ATTACHMENT, value.to_string()));
         cases.push((
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","attachments_dir":{value},"attachments_keep_days":{value}}}"#),
