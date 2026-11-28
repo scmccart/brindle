@@ -917,6 +917,9 @@ impl AttachmentPiece {
         if self.data.len() > MAX_PIECE {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("an attachment piece of {} bytes is over {MAX_PIECE}", self.data.len())));
         }
+        if !piece_fits(self.offset, self.data.len(), self.total) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "an attachment piece past its total"));
+        }
         let mut bytes = Vec::with_capacity(32 + self.data.len());
         for number in [self.req, self.id, self.offset, self.total] {
             bytes.extend_from_slice(&number.to_be_bytes());
@@ -928,8 +931,20 @@ impl AttachmentPiece {
     fn decode(frame: &Frame) -> io::Result<Self> {
         let (session, rest) = wire::split_session("ATTACHMENT", frame)?;
         let ([req, id, offset, total], data) = split_numbers::<4>("ATTACHMENT", rest)?;
+        if !piece_fits(offset, data.len(), total) {
+            return Err(wire::invalid(format!(
+                "ATTACHMENT carries {} bytes from {offset}, past its total of {total}",
+                data.len()
+            )));
+        }
         Ok(Self { req, session, id, offset, total, data: data.to_vec() })
     }
+}
+
+/// Whether a piece of `len` bytes from `offset` lies within a file of
+/// `total` bytes: an empty one always does (the end, or past it).
+fn piece_fits(offset: u64, len: usize, total: u64) -> bool {
+    len == 0 || offset.checked_add(len as u64).is_some_and(|end| end <= total)
 }
 
 /// `AGENT_PERMISSION` (protocol 4): the answer to the permission request in
@@ -2112,7 +2127,7 @@ mod tests {
             req: u64::MAX,
             session: u32::MAX,
             id: u64::MAX,
-            offset: u64::MAX,
+            offset: u64::MAX - MAX_PIECE as u64,
             total: u64::MAX,
             data,
         });
@@ -2168,6 +2183,30 @@ mod tests {
             ToClient::decode(&frame).unwrap(),
             ToClient::Attachment(AttachmentPiece { req: 0, session: 0, id: 0, offset: 0, total: 0, data: Vec::new() })
         );
+        let past = AttachmentPiece { req: 1, session: 1, id: 1, offset: 9, total: 3, data: Vec::new() };
+        let frame = ToClient::Attachment(past.clone()).encode().unwrap();
+        assert_eq!(ToClient::decode(&frame).unwrap(), ToClient::Attachment(past));
+    }
+
+    /// A security review of `agents-prompt-images`: a piece whose bytes
+    /// run past the total it claims, or whose end overflows, is refused by
+    /// the encoder and, from a faulty or hostile server, by the decoder.
+    #[test]
+    fn a_piece_past_its_total_is_refused() {
+        let piece = |offset: u64, total: u64| AttachmentPiece { req: 1, session: 2, id: 3, offset, total, data: b"abcd".to_vec() };
+        assert!(ToClient::Attachment(piece(0, 4)).encode().is_ok());
+        assert!(ToClient::Attachment(piece(6, 10)).encode().is_ok());
+        for (offset, total) in [(1, 4), (0, 3), (u64::MAX - 1, u64::MAX)] {
+            assert_eq!(ToClient::Attachment(piece(offset, total)).encode().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            let mut payload = 2u32.to_be_bytes().to_vec();
+            for number in [1u64, 3, offset, total] {
+                payload.extend_from_slice(&number.to_be_bytes());
+            }
+            payload.extend_from_slice(b"abcd");
+            let frame = Frame::new(MSG_ATTACHMENT, payload).unwrap();
+            let error = ToClient::decode(&frame).unwrap_err();
+            assert!(error.kind() == io::ErrorKind::InvalidData && error.to_string().contains("past its total"), "{error}");
+        }
     }
 
     #[test]

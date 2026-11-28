@@ -415,6 +415,11 @@ impl AttachedState {
 /// The words a row says once the server can't read its attachment.
 pub const NO_LONGER_KEPT: &str = "the attachment is no longer kept";
 
+/// The words a row says when the server's answer doesn't match the
+/// attachment it recorded: another size, a piece out of place or past the
+/// end, an end before it, or a recorded size over what can be attached.
+pub const UNREADABLE_ANSWER: &str = "the server's answer doesn't match the attachment";
+
 /// The longest start of `bytes` that is whole UTF-8, as text: a view cut
 /// at [`TEXT_VIEW`] may end inside a character, which is left out.
 fn text_start(bytes: &[u8]) -> String {
@@ -842,39 +847,51 @@ impl ChatModel {
         let Some(super::Sent::Read { entry, index }) = self.pending.remove(&request) else {
             return RowPress::Nothing;
         };
-        let Some((id, _)) = self.kept_id(entry, index) else {
+        let Some((id, kept)) = self.kept_id(entry, index) else {
             return RowPress::Nothing;
         };
         let image = match self.held(entry).and_then(|held| held.attachments().get(index)) {
             Some(Attachment::Image { kind, .. }) => Some(*kind),
             Some(Attachment::Text { .. } | Attachment::Link { .. }) | None => None,
         };
-        if !matches!(self.rows.get(&(entry, index)), Some(AttachedState::Loading { .. })) {
-            self.fetched.remove(&(entry, index));
+        let key = (entry, index);
+        if !matches!(self.rows.get(&key), Some(AttachedState::Loading { .. })) {
+            self.fetched.remove(&key);
             return RowPress::Nothing;
         }
-        let bytes = self.fetched.entry((entry, index)).or_default();
-        if offset != bytes.len() as u64 {
-            return RowPress::Nothing;
-        }
-        bytes.extend_from_slice(data);
-        let got = bytes.len() as u64;
-        let wanted = if image.is_some() { total } else { total.min(TEXT_VIEW) };
         self.undrawn.mark(entry, Mark::Changed);
-        if got < wanted && !data.is_empty() {
-            self.rows.insert((entry, index), AttachedState::Loading { got, total });
+        // What the row takes, bounded by the attachment's recorded size and
+        // the protocol's limit, never by what an answer claims: an image
+        // whole, a text's first [`TEXT_VIEW`].
+        let (cap, fits) = match image {
+            Some(_) => (kept, kept <= IMAGE_LIMIT as u64),
+            None => (kept.min(TEXT_VIEW), kept <= UPLOAD_LIMIT as u64),
+        };
+        let got = self.fetched.get(&key).map_or(0, |bytes| bytes.len() as u64);
+        let past_kept = got.saturating_add(data.len() as u64) > kept;
+        let short = data.is_empty() && got < cap;
+        if !fits || total != kept || offset != got || past_kept || short {
+            // Out of step with what is kept: the row says so, and asks no
+            // further.
+            self.fetched.remove(&key);
+            self.rows.insert(key, AttachedState::Gone(UNREADABLE_ANSWER.into()));
+            return RowPress::Nothing;
+        }
+        let take = data.len().min(cap.saturating_sub(got) as usize);
+        let bytes = self.fetched.entry(key).or_default();
+        bytes.extend_from_slice(&data[..take]);
+        let got = bytes.len() as u64;
+        if got < cap {
+            self.rows.insert(key, AttachedState::Loading { got, total: kept });
             return RowPress::Read { id, offset: got };
         }
-        let bytes = self.fetched.remove(&(entry, index)).unwrap_or_default();
+        let bytes = self.fetched.remove(&key).unwrap_or_default();
         let state = match image {
             Some(kind) if image_type(&bytes) == Some(kind) => AttachedState::Image(Bytes::new(bytes)),
             Some(_) => AttachedState::Undrawable,
-            None => {
-                let shown = bytes.len().min(TEXT_VIEW as usize);
-                AttachedState::Text { text: text_start(&bytes[..shown]), total }
-            }
+            None => AttachedState::Text { text: text_start(&bytes), total: kept },
         };
-        self.rows.insert((entry, index), state);
+        self.rows.insert(key, state);
         RowPress::Nothing
     }
 }
@@ -1469,8 +1486,9 @@ mod tests {
         assert!(text.starts_with('#') && text.ends_with('b'));
     }
 
-    /// Task 4.4: an answer out of place (another offset) or for no read is
-    /// dropped.
+    /// Task 4.4: an answer for no read is dropped; one out of place
+    /// (another offset) ends the read with the row saying so, never left
+    /// loading (`railway R6`).
     #[test]
     fn an_answer_out_of_place_is_dropped() {
         let mut zone = Zone::ready();
@@ -1478,8 +1496,77 @@ mod tests {
         let entry = EntryId(1);
         zone.model.press_row(entry, 0);
         zone.model.sent(1, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(1, 3, 6, b"abc"), RowPress::Nothing);
-        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 0, total: 6 });
         assert_eq!(zone.model.attachment_piece(99, 0, 6, b"abc"), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 0, total: 6 });
+        assert_eq!(zone.model.attachment_piece(1, 3, 6, b"abc"), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Gone(UNREADABLE_ANSWER.into()));
+    }
+
+    /// A security review: an answer claiming a total far above the
+    /// attachment's recorded size, whose pieces keep coming, is stopped at
+    /// once and buffers nothing; one whose pieces keep coming past the
+    /// recorded size (the total matching) is stopped at that size, the
+    /// row's buffer never larger than it; an empty piece before the end
+    /// stops the read too. Each leaves the row saying so.
+    #[test]
+    fn an_answer_past_the_recorded_size_stops_at_its_cap() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user_with("look", vec![kept_image(6, "shot.png", 10), kept(7, "log", 3 * MIB as u64)]))]);
+        let entry = EntryId(1);
+        let gone = AttachedState::Gone(UNREADABLE_ANSWER.into());
+        // A claimed total of 1 TiB: nothing is kept, nothing more asked.
+        zone.model.press_row(entry, 0);
+        zone.model.sent(1, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(1, 0, 1 << 40, &png(6)), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), gone);
+        assert!(zone.model.fetched.is_empty(), "nothing buffered");
+
+        // The right total, but pieces past it: the read stops before
+        // buffering past the recorded 10 bytes.
+        zone.model.press_row(entry, 0);
+        zone.model.sent(2, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(2, 0, 10, &png(8)), RowPress::Read { id: 6, offset: 8 });
+        zone.model.sent(3, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(3, 8, 10, &[0; 1024]), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), gone);
+        assert!(zone.model.fetched.is_empty(), "its buffer dropped");
+
+        // An empty piece before the end: not left loading.
+        zone.model.press_row(entry, 0);
+        zone.model.sent(4, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(4, 0, 10, &[]), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), gone);
+
+        // A text that keeps coming is taken only to its view: the buffer
+        // holds 256 KiB however much a piece carries.
+        zone.model.press_row(entry, 1);
+        zone.model.sent(5, Sent::Read { entry, index: 1 });
+        assert_eq!(zone.model.attachment_piece(5, 0, 3 * MIB as u64, &vec![b'x'; MIB]), RowPress::Nothing);
+        let AttachedState::Text { text, total } = zone.model.row_state(entry, 1) else { panic!("shown") };
+        assert_eq!((text.len() as u64, *total), (TEXT_VIEW, 3 * MIB as u64));
+    }
+
+    /// A security review: an answer whose total isn't the attachment's
+    /// recorded size, smaller or larger, is refused at its first piece;
+    /// an image whose recorded size passes what an image can be is
+    /// refused too, its bytes never asked for past the first answer.
+    #[test]
+    fn an_answer_with_another_total_is_refused() {
+        let mut zone = Zone::ready();
+        let huge = (IMAGE_LIMIT as u64) * 4;
+        zone.feed(&[added(1, user_with("look", vec![kept_image(6, "shot.png", 10), kept_image(8, "huge.png", huge)]))]);
+        let entry = EntryId(1);
+        let gone = AttachedState::Gone(UNREADABLE_ANSWER.into());
+        for (request, total) in [(1, 9), (2, 11)] {
+            zone.model.press_row(entry, 0);
+            zone.model.sent(request, Sent::Read { entry, index: 0 });
+            assert_eq!(zone.model.attachment_piece(request, 0, total, &png(4)), RowPress::Nothing, "total {total}");
+            assert_eq!(*zone.model.row_state(entry, 0), gone, "total {total}");
+        }
+        zone.model.press_row(entry, 1);
+        zone.model.sent(3, Sent::Read { entry, index: 1 });
+        assert_eq!(zone.model.attachment_piece(3, 0, huge, &png(1024)), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 1), gone);
+        assert!(zone.model.fetched.is_empty());
     }
 }
