@@ -719,7 +719,7 @@ fn an_upgrade_keeps_a_tool_calls_file_change_and_its_open_output() {
 #[test]
 fn a_held_prompt_keeps_its_attachment_across_an_upgrade() {
     let (mut dir, mut client) = agent_core("agent-upgrade-attach");
-    let (mut script, record) = initialized(&dir.path, "attach", r#"{"promptCapabilities":{"embeddedContext":true}}"#);
+    let (mut script, record) = initialized(&dir.path, "attach", r#"{"promptCapabilities":{"embeddedContext":true,"image":true}}"#);
     script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/prompt");
     let gate = script.gate();
     script
@@ -732,16 +732,29 @@ fn a_held_prompt_keeps_its_attachment_across_an_upgrade() {
     client.transcript_until(id, "is ready", agent_ready);
     client.prompt(id, "one").unwrap();
     client.attach_text(id, 1, "notes", "held across\n").unwrap();
-    client.prompt_with(id, "two", vec![client::PromptAttachment::Text { upload: 1 }]).unwrap();
+    // OpenSpec change `agents-prompt-images`, task 3.2: an image is held
+    // across the upgrade too.
+    let image = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    client.upload(id, 2, client::UploadKind::Png, "shot.png", image).unwrap();
+    let uploads = vec![client::PromptAttachment::Upload { upload: 1 }, client::PromptAttachment::Upload { upload: 2 }];
+    client.prompt_with(id, "two", uploads).unwrap();
     gate.open();
     let held = Slot::Held {
         text: "two".into(),
         reason: HoldReason::Stopped { stop: StopReason::MaxTokens },
-        attachments: vec![brindle_transcript::Attachment::Text {
-            id: brindle_transcript::AttachmentId(1),
-            name: "notes".into(),
-            bytes: 12,
-        }],
+        attachments: vec![
+            brindle_transcript::Attachment::Text {
+                id: brindle_transcript::AttachmentId(1),
+                name: "notes".into(),
+                bytes: 12,
+            },
+            brindle_transcript::Attachment::Image {
+                id: brindle_transcript::AttachmentId(2),
+                name: "shot.png".into(),
+                kind: brindle_transcript::ImageType::Png,
+                bytes: image.len() as u64,
+            },
+        ],
     };
     client.transcript_until(id, "has the prompt held", |log| *log.slot() == held);
 
@@ -753,6 +766,10 @@ fn a_held_prompt_keeps_its_attachment_across_an_upgrade() {
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1]["params"]["prompt"][0]["text"], "two");
     assert_eq!(sent[1]["params"]["prompt"][1]["resource"]["text"], "held across\n");
+    assert_eq!(
+        sent[1]["params"]["prompt"][2],
+        json!({"type": "image", "data": "iVBORw0KGgoAAAANSUhEUg==", "mimeType": "image/png"})
+    );
 }
 
 #[test]
