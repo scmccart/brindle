@@ -29,7 +29,8 @@
 
 - [x] 4.1 Add `Profile::options` (`OptionSetting`, its `Deserialize`), the config errors of decision 10 and `ConfigFinding::AgentOnly` for a terminal profile, with unit tests in `src/config.rs`; document the key in `assets/default-config.toml`'s commented agent profile example if it has one, and in README.md's Agent tabs section. Verify with `cargo test -p brindle config`.
   Done: 3 tests; the default config has no agent profile example, so only README.md documents the key. A value of the wrong type is toml's error at its line (it can't name the profile), so the `profiles` delta says that.
-- [ ] 4.2 Carry the profile's values in `AgentSpawnRequest::options` (`src/agent/spawn.rs`, sorted as the profile's table is), empty for a continue, and into `SpawnAgent` (`src/remote/local/connection.rs`), with unit tests in `spawn.rs` and the connection's spawn test. Verify with `cargo test -p brindle agent::spawn remote::local`.
+- [x] 4.2 Carry the profile's values in `AgentSpawnRequest::options` (`src/agent/spawn.rs`, sorted as the profile's table is), empty for a continue, and into `SpawnAgent` (`src/remote/local/connection.rs`), with unit tests in `spawn.rs` and the connection's spawn test. Verify with `cargo test -p brindle agent::spawn remote::local`.
+  Done: a choosing start keeps them, `continuing` and `continuing_listed` clear them; one test in `spawn.rs`, and `session.rs`'s scripted-core spawn checks carry a value and a continue's absence.
 
 ## 5. End to end
 

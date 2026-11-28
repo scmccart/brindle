@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::agent::transcript::Conversation;
 use crate::config::{AgentConfig, Config, Profile, ProfileKind};
 use crate::remote::Host;
-use crate::remote::protocol::client::{AgentConversation, SpawnStart};
+use crate::remote::protocol::client::{AgentConversation, SpawnStart, StartingOption};
 
 /// The variables that describe a terminal, which an agent (on plain pipes,
 /// with no grid) doesn't get from Brindle: those Brindle sets for its
@@ -59,6 +59,10 @@ pub struct AgentSpawnRequest {
     /// `attachments_keep_days`, OpenSpec change `agents-prompt-context`):
     /// [`Keeping::of`].
     pub keeping: Keeping,
+    /// The profile's starting option values (`SPAWN_AGENT`'s `options`,
+    /// OpenSpec change `agents-option-defaults`), in its table's order:
+    /// set by the server on a new conversation, none on a continue.
+    pub options: Vec<StartingOption>,
 }
 
 /// Where an agent session keeps attached text, and for how long.
@@ -98,30 +102,35 @@ impl AgentSpawnRequest {
     }
 
     /// This start choosing: initialized, it waits for `AGENT_CHOOSE`
-    /// instead of starting a conversation.
+    /// instead of starting a conversation. A new one chosen gets the
+    /// starting values.
     pub fn choosing(self) -> Self {
         Self { start: Some(SpawnStart::Choose), conversation: None, ..self }
     }
 
     /// This start continuing the listed conversation `id` of directory
     /// `cwd` (a choice from a list a running zone's agent gave), in that
-    /// directory, as [`Self::continuing`] does a zone's own.
+    /// directory, as [`Self::continuing`] does a zone's own, with no
+    /// starting values.
     pub fn continuing_listed(self, id: &str, cwd: &str) -> Self {
         Self {
             cwd: Some(cwd.to_string()),
             conversation: Some(AgentConversation { id: id.to_string(), cwd: cwd.to_string() }),
             start: None,
+            options: Vec::new(),
             ..self
         }
     }
 
     /// This start continuing `conversation` (an `Offer::Respawn`), in the
     /// conversation's directory, which ACP ties it to (the server runs it
-    /// there whatever `cwd` says).
+    /// there whatever `cwd` says). A continued conversation keeps the
+    /// values it has, so it sends no starting values.
     pub fn continuing(self, conversation: &Conversation) -> Self {
         Self {
             cwd: Some(conversation.cwd.clone()),
             conversation: Some(AgentConversation { id: conversation.id.clone(), cwd: conversation.cwd.clone() }),
+            options: Vec::new(),
             ..self
         }
     }
@@ -214,7 +223,18 @@ pub fn agent_spawn_request(
         conversation: None,
         start: None,
         keeping: Keeping::default(),
+        options: starting_options(profile),
     }
+}
+
+/// The profile's `options` as `SPAWN_AGENT` sends them: in its table's
+/// (sorted) order, the server setting the model's first.
+fn starting_options(profile: &Profile) -> Vec<StartingOption> {
+    profile
+        .options
+        .iter()
+        .map(|(option, value)| StartingOption { option: option.clone(), value: value.starting_value() })
+        .collect()
 }
 
 #[cfg(test)]
@@ -434,6 +454,28 @@ mod tests {
         assert_eq!(listed.start, None, "a continue never also chooses");
         assert_eq!(listed.cwd.as_deref(), Some("/home/u/api"));
         assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into() }));
+    }
+
+    /// agents-option-defaults 4.2: a new start carries the profile's
+    /// starting values in its table's order, a choosing one keeps them, and
+    /// a continue sends none.
+    #[test]
+    fn a_new_start_carries_the_starting_values_and_a_continue_none() {
+        use crate::remote::protocol::client::StartingValue;
+        let profile = agent("options = { mode = \"plan\", fast = true, model = \"Sonnet\" }\n");
+        let start = request(&profile, &Host::Local, None, &OpenedBy::Window);
+        let value = |option: &str, value: StartingValue| StartingOption { option: option.into(), value };
+        let text = |text: &str| StartingValue::Text { text: text.into() };
+        let expected = vec![
+            value("fast", StartingValue::Flag { on: true }),
+            value("mode", text("plan")),
+            value("model", text("Sonnet")),
+        ];
+        assert_eq!(start.options, expected);
+        assert_eq!(start.clone().choosing().options, expected);
+        assert!(start.clone().continuing(&conversation()).options.is_empty());
+        assert!(start.clone().choosing().continuing_listed("s7", "/home/u/api").options.is_empty());
+        assert!(request(&agent(""), &Host::Local, None, &OpenedBy::Window).options.is_empty());
     }
 
     /// The profile a continue runs is found by the session's profile name,
