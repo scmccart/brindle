@@ -20,8 +20,10 @@
 
 ## 3. The server's shell
 
-- [ ] 3.1 Pass `SpawnAgent::options` from `sessions.rs` into `Agent::new` and `Agent::choosing` (`agents.rs`), never into `Agent::continuing`. Verify with `cargo test -p brindle-remote-agent` (all).
-- [ ] 3.2 Real-role tests in `remote-agent/tests/agents.rs` with the fake ACP agent: a spawn with values sets them in order before the agent is ready while a prompt sent meanwhile is refused, and the prompt sent once ready reaches the agent after the sets; a spawn continuing a conversation sends no set. Verify with `cargo test -p brindle-remote-agent --test agents`.
+- [x] 3.1 Pass `SpawnAgent::options` from `sessions.rs` into `Agent::new` and `Agent::choosing` (`agents.rs`), never into `Agent::continuing`. Verify with `cargo test -p brindle-remote-agent` (all).
+  Done: committed with 2.4.
+- [x] 3.2 Real-role tests in `remote-agent/tests/agents.rs` with the fake ACP agent: a spawn with values sets them in order before the agent is ready while a prompt sent meanwhile is refused, and the prompt sent once ready reaches the agent after the sets; a spawn continuing a conversation sends no set. Verify with `cargo test -p brindle-remote-agent --test agents`.
+  Done: 4 tests, adding a continue after the values were set, the bounds refused with nothing listed, and a set out at a core kill answered to the new core.
 
 ## 4. Brindle
 
