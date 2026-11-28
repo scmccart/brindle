@@ -130,12 +130,14 @@ pub enum Replay {
 }
 
 /// What `initialize` said that the agent's ready state and conversation
-/// carry: its name and version, and what it offers for continuing.
+/// carry: its name and version, what it offers for continuing, and whether
+/// it takes a conversation's title (`agents-session-info`, decision 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Greeting {
     pub name: Option<String>,
     pub version: Option<String>,
     pub continuation: Continuation,
+    pub retitle: bool,
 }
 
 /// How a continue goes on once the new agent has answered `initialize`
@@ -537,6 +539,7 @@ impl Step<'_> {
                     name,
                     version,
                     continuation: initialized.continuation,
+                    retitle: initialized.retitle,
                 };
                 self.s.lists = initialized.lists;
                 self.s.prompts = initialized.prompts;
@@ -811,7 +814,7 @@ impl Step<'_> {
                 continuation: greeting.continuation,
                 title,
                 usage,
-                retitle: false,
+                retitle: greeting.retitle,
             },
         });
         // The start's options are the ones that stand, whole; a mode is
@@ -852,17 +855,18 @@ impl Step<'_> {
             | AgentState::Lost { .. }
             | AgentState::Choosing { .. } => (None, None),
         };
-        let continuation = self
+        let (continuation, retitle) = self
             .s
             .transcript
             .conversation()
-            .map_or(Continuation::Neither, |conversation| {
-                conversation.continuation
+            .map_or((Continuation::Neither, false), |conversation| {
+                (conversation.continuation, conversation.retitle)
             });
         Greeting {
             name,
             version,
             continuation,
+            retitle,
         }
     }
 }

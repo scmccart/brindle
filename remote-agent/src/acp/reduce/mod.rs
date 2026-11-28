@@ -56,7 +56,7 @@ use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Conversation, Entry, EntryId, Event, LoginMethod,
     NoticeLevel, Slot, Transcript, TurnState, chunks, clean,
 };
-use brindle_transcript::{HoldReason, MAX_EVENT};
+use brindle_transcript::{ContextUsage, HoldReason, MAX_EVENT};
 
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
@@ -78,6 +78,7 @@ mod list;
 mod login;
 mod options;
 mod permission;
+mod rename;
 mod starting;
 mod terminals;
 mod text;
@@ -468,6 +469,9 @@ pub enum Command {
     /// `AGENT_SET_OPTION`: set the session option `option` to `value`
     /// (OpenSpec change `agents-commands`, decision 4).
     SetOption { option: String, value: OptionValue },
+    /// `AGENT_SET_TITLE`: name the conversation `title` (OpenSpec change
+    /// `agents-session-info`, decision 8).
+    SetTitle { title: String },
 }
 
 impl Command {
@@ -545,6 +549,12 @@ pub enum Refused {
     ChoiceNotOffered { id: String, value: String },
     /// An `AGENT_SET_OPTION` while an earlier set awaits its answer.
     OptionBusy,
+    /// An `AGENT_SET_TITLE` for an agent that takes no title.
+    TitleNotOffered,
+    /// An `AGENT_SET_TITLE` whose title cleans to nothing.
+    NoTitle,
+    /// An `AGENT_SET_TITLE` while an earlier rename awaits its answer.
+    TitleBusy,
     /// The agent is started again after its login: what was out to the
     /// one hung up is closed (OpenSpec change `agents-process-lifecycle`,
     /// decision 1).
@@ -609,6 +619,11 @@ impl fmt::Display for Refused {
             }
             Self::OptionBusy => {
                 f.write_str("an earlier change of an option hasn't been answered yet")
+            }
+            Self::TitleNotOffered => f.write_str("the agent can't take a title"),
+            Self::NoTitle => f.write_str("the title is blank"),
+            Self::TitleBusy => {
+                f.write_str("an earlier rename of the conversation hasn't been answered yet")
             }
             Self::Restarted => f.write_str("the agent is started again after its login"),
             Self::TooManyAttachments { count } => write!(
@@ -1329,6 +1344,10 @@ impl Step<'_> {
         if let Update::SessionInfo { title } = update.update {
             return self.retitle(&update.session_id, title);
         }
+        // So is the context's usage (`agents-session-info`, decision 3).
+        if let Update::Usage(usage) = update.update {
+            return self.usage(&update.session_id, usage);
+        }
         // So are the commands and options (`agents-commands`, decision
         // 12): applied, muted or shown, and never counted.
         let update = match update.update {
@@ -1347,6 +1366,7 @@ impl Step<'_> {
             | Update::ToolCall(_)
             | Update::ToolChanged(_)
             | Update::SessionInfo { .. }
+            | Update::Usage(_)
             | Update::Ignored { .. }) => update,
         };
         if self.mute() {
@@ -1363,8 +1383,26 @@ impl Step<'_> {
             | Update::Commands { .. }
             | Update::Options(_)
             | Update::Current { .. }
+            | Update::Usage(_)
             | Update::Ignored { .. } => {}
         }
+    }
+
+    /// A `usage_update` for ACP session `session`: the conversation again
+    /// with the new usage when it differs, else nothing; nothing before the
+    /// log has that session's conversation, as for a title.
+    fn usage(&mut self, session: &str, usage: ContextUsage) {
+        let Some(current) = self.s.transcript.conversation() else {
+            return;
+        };
+        if current.id != session || current.usage == Some(usage) {
+            return;
+        }
+        let conversation = Conversation {
+            usage: Some(usage),
+            ..current.clone()
+        };
+        self.emit(Event::Conversation { conversation });
     }
 
     /// A `session_info_update`'s title for ACP session `session`: the
@@ -1415,6 +1453,7 @@ impl Step<'_> {
             Purpose::List { req } => self.listed(req, result),
             Purpose::SetOption { id, value } => self.option_set(&id, &value, result),
             Purpose::Starting => self.starting_answered(result),
+            Purpose::SetTitle { title } => self.title_set(&title, result),
         }
     }
 
@@ -1434,6 +1473,7 @@ impl Step<'_> {
             Command::List { req, cursor } => self.list(req, cursor),
             Command::Choose { conversation } => self.choose_conversation(conversation),
             Command::SetOption { option, value } => self.set_option(option, value),
+            Command::SetTitle { title } => self.set_title(&title),
         };
         self.out.reply = Some(reply);
     }
@@ -2400,6 +2440,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each captured session's conversation holds the last usage its agent
+    /// sent, and takes a title only from Claude 0.112 and Codex 2.12
+    /// (`agents-session-info`, decisions 3 and 8).
+    #[test]
+    fn every_captured_session_keeps_its_last_usage_and_title_capability() {
+        let mut with_usage = 0;
+        for (name, log) in CAPTURES {
+            let sent = std::str::from_utf8(log)
+                .expect("text")
+                .lines()
+                .filter_map(|line| line.strip_prefix("a>c\t"))
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|line| line["params"]["update"]["sessionUpdate"] == "usage_update")
+                .map(|line| ContextUsage {
+                    used: line["params"]["update"]["used"].as_u64().expect("used"),
+                    size: line["params"]["update"]["size"].as_u64().expect("size"),
+                })
+                .last();
+            let agent = replay(log, |_| {});
+            let conversation = agent.s.transcript.conversation().expect("a conversation");
+            assert_eq!(conversation.usage, sent, "{name}");
+            with_usage += usize::from(sent.is_some());
+            let retitle = name.starts_with("claude-agent-acp-0.112.0") || name.starts_with("codex-acp-2.12.0");
+            assert_eq!(conversation.retitle, retitle, "{name}");
+        }
+        assert!(with_usage >= 10, "{with_usage}");
     }
 
     #[test]

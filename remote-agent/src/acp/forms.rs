@@ -7,7 +7,8 @@
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_transcript::{
-    Continuation, Exit, ImageType, Location, LoginMethod, PermissionKind, SessionOption,
+    ContextUsage, Continuation, Exit, ImageType, Location, LoginMethod, PermissionKind,
+    SessionOption,
     SlashCommand, ToolKind, ToolStatus,
 };
 
@@ -140,6 +141,11 @@ pub struct Initialized {
     /// Whether the agent takes more directories than its working one into
     /// a session's scope (`sessionCapabilities.additionalDirectories`).
     pub directories: bool,
+    /// Whether the agent takes a title for a conversation
+    /// (`agentCapabilities.sessionCapabilities.title`; OpenSpec change
+    /// `agents-session-info`, decision 8). Anything but an object reads as
+    /// not offered.
+    pub retitle: bool,
 }
 
 /// A page of the agent's conversations, as its answer to a list gave them,
@@ -317,7 +323,10 @@ pub enum Update {
     /// `current_mode_update`, keyed [`OptionKey::Modes`]); the reducer
     /// applies it to the held option whose key equals it.
     Current { key: OptionKey, value: String },
-    /// Any other kind, known (`plan`, `usage_update`, …) or not.
+    /// `usage_update`: how full the context window is (OpenSpec change
+    /// `agents-session-info`, decision 2). Its `cost` isn't read.
+    Usage(ContextUsage),
+    /// Any other kind, known (`plan`, …) or not.
     Ignored { kind: String },
 }
 
@@ -634,6 +643,13 @@ pub enum Request<'a> {
         session: &'a str,
         key: &'a OptionKey,
         value: &'a OptionValue,
+    },
+    /// Gives conversation `session` the title `title` (OpenSpec change
+    /// `agents-session-info`, decision 8).
+    SetTitle {
+        id: u64,
+        session: &'a str,
+        title: &'a str,
     },
     /// Cancels `session`'s turn, a notification.
     Cancel { session: &'a str },

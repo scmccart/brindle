@@ -502,7 +502,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::Login { .. }
             | Command::List { .. }
             | Command::Choose { .. }
-            | Command::SetOption { .. },
+            | Command::SetOption { .. }
+            | Command::SetTitle { .. },
         )
         | Input::Fault { .. }
         | Input::Terminal { .. }

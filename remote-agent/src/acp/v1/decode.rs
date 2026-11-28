@@ -13,8 +13,8 @@
 //!   more than a megabyte (decision 5, check 2). Only chunks, tool calls,
 //!   tool call updates, `session_info_update`'s title and (OpenSpec change
 //!   `agents-commands`) `available_commands_update`, `config_option_update`
-//!   and `current_mode_update` are decoded; every other kind is
-//!   [`Update::Ignored`].
+//!   and `current_mode_update`, and (`agents-session-info`)
+//!   `usage_update` are decoded; every other kind is [`Update::Ignored`].
 //! - **Session options** are read by hand from the raw JSON, item by item
 //!   ([`start_options`]): config options, then one option made from v1's
 //!   `modes` and one from the unstable `models` list when no config option
@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 use agent_client_protocol_schema::v1 as acp;
 use brindle_remote_protocol::serde_json::{self, Map, Value};
 use brindle_transcript::{
-    Exit, Location, LoginKind, LoginMethod, OptionCategory, OptionChoice, OptionControl,
+    ContextUsage, Exit, Location, LoginKind, LoginMethod, OptionCategory, OptionChoice, OptionControl,
     PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind, ToolStatus,
 };
 
@@ -132,6 +132,11 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
     if let Some(object) = result.as_object_mut() {
         object.remove("authMethods");
     }
+    // Read by hand: the crate defines it only behind a feature Brindle
+    // doesn't enable (`agents-session-info`, decision 8).
+    let retitle = result
+        .pointer("/agentCapabilities/sessionCapabilities/title")
+        .is_some_and(Value::is_object);
     let response: acp::InitializeResponse =
         serde_json::from_value(result).map_err(|e| BadParams::from_serde(&e))?;
     let capabilities = &response.agent_capabilities;
@@ -147,6 +152,7 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
             images: capabilities.prompt_capabilities.image,
         },
         directories: capabilities.session_capabilities.additional_directories.is_some(),
+        retitle,
         agent: response.agent_info.map(|info| AgentInfo {
             name: info.name,
             title: info.title,
@@ -424,6 +430,7 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         "available_commands_update" => commands(&update)?,
         "config_option_update" => options_update(&update)?,
         "current_mode_update" => current_mode(&update)?,
+        "usage_update" => Update::Usage(usage(&update)?),
         _ => Update::Ignored { kind },
     };
     Ok(SessionUpdate { session_id, update })
@@ -861,6 +868,21 @@ pub fn set_option_result(key: &OptionKey, result: &Value) -> Result<Option<Offer
     }
 }
 
+/// The answer to `session/set_title` (OpenSpec change
+/// `agents-session-info`, decision 8), read by hand since the crate
+/// defines it only behind a feature: the title the agent stored when its
+/// `title` is a string, else `None` (the sent one stands). An object or
+/// `null`, as the resume and load answers are; anything else is malformed.
+pub fn set_title_result(result: &Value) -> Result<Option<String>, BadParams> {
+    match result {
+        Value::Object(answer) => Ok(answer.get("title").and_then(Value::as_str).map(str::to_owned)),
+        Value::Null => Ok(None),
+        Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Err(BadParams::missing("an answer object"))
+        }
+    }
+}
+
 /// The options after a whole list of config options (`config_option_update`
 /// or a set's answer) replaces the ones `held` had: the options made from
 /// `modes` and `models` stay, unless the new list now has an option of
@@ -1105,6 +1127,23 @@ fn current_mode(update: &Value) -> Result<Update, BadParams> {
     Ok(Update::Current {
         key: OptionKey::Modes,
         value: value.to_owned(),
+    })
+}
+
+/// A `usage_update`'s `used` and `size`, read by hand (OpenSpec change
+/// `agents-session-info`, decision 2): each a JSON integer that fits a
+/// `u64`, else the update is malformed. `cost` and `_meta` aren't read
+/// (decision 4).
+fn usage(update: &Value) -> Result<ContextUsage, BadParams> {
+    let tokens = |key: &str| {
+        update
+            .get(key)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| BadParams::missing(&format!("whole-number {key}")))
+    };
+    Ok(ContextUsage {
+        used: tokens("used")?,
+        size: tokens("size")?,
     })
 }
 
@@ -2646,6 +2685,7 @@ mod tests {
                         Update::Commands { .. } => "commands",
                         Update::Options(_) => "options",
                         Update::Current { .. } => "current",
+                        Update::Usage(_) => "usage",
                         Update::Ignored { .. } => "ignored",
                     });
                 }
@@ -2658,9 +2698,133 @@ mod tests {
             "tool changed",
             "session info",
             "commands",
-            "ignored",
+            // `usage_update` was the only kind of theirs ignored, until
+            // `agents-session-info`.
+            "usage",
         ] {
             assert!(seen.contains(&kind), "{kind}");
+        }
+    }
+
+    /// Every captured `usage_update` (OpenSpec change `agents-session-info`,
+    /// decision 2) reads as the `used` and `size` it sent, and each agent's
+    /// first in its reject capture exactly.
+    #[test]
+    fn every_captured_usage_update_reads_as_sent() {
+        let mut firsts = Vec::new();
+        let mut read = 0;
+        for (name, log) in CAPTURES.iter().chain(LIST_CAPTURES.iter()) {
+            let text = std::str::from_utf8(log).unwrap();
+            let mut first = None;
+            for line in text.lines() {
+                let (dir, json) = line.split_once('\t').unwrap();
+                // Gemini's login prompt on stdout isn't JSON.
+                let Ok(value) = serde_json::from_str::<Value>(json) else {
+                    continue;
+                };
+                let update = &value["params"]["update"];
+                if dir != "a>c" || update["sessionUpdate"] != "usage_update" {
+                    continue;
+                }
+                let sent = ContextUsage {
+                    used: update["used"].as_u64().unwrap(),
+                    size: update["size"].as_u64().unwrap(),
+                };
+                let decoded = session_update(value["params"].clone()).map(|u| u.update);
+                assert_eq!(decoded, Ok(Update::Usage(sent)), "{name}: {json}");
+                first.get_or_insert(sent);
+                read += 1;
+            }
+            if let Some(first) = first {
+                firsts.push((*name, first));
+            }
+        }
+        let first = |name: &str| firsts.iter().find(|(n, _)| *n == name).map(|(_, u)| *u);
+        let usage = |used, size| Some(ContextUsage { used, size });
+        assert_eq!(first("claude-agent-acp-0.112.0-reject"), usage(24839, 400000));
+        assert_eq!(first("codex-acp-2.12.0-reject"), usage(14201, 258400));
+        assert_eq!(first("copilot-1.0.115-reject"), usage(17298, 922000));
+        assert_eq!(first("antigravity-1.5.16-reject"), usage(0, 1048576));
+        assert_eq!(first("claude-code-acp-0.16.2-reject"), None);
+        assert!(read >= 60, "{read}");
+    }
+
+    /// Claude 0.112 and Codex 2.12 advertise `sessionCapabilities.title`;
+    /// Copilot, Antigravity, claude-code-acp 0.16 and Gemini don't
+    /// (`agents-session-info`, decision 8).
+    #[test]
+    fn the_captured_initialize_answers_say_which_agents_take_a_title() {
+        for (name, log) in CAPTURES.iter().chain(LIST_CAPTURES.iter()) {
+            let text = std::str::from_utf8(log).unwrap();
+            let answer = text.lines().find_map(|line| {
+                let (dir, json) = line.split_once('\t').unwrap();
+                let value: Value = serde_json::from_str(json).ok()?;
+                (dir == "a>c" && value["id"] == json!(1) && value.get("result").is_some())
+                    .then(|| value["result"].clone())
+            });
+            let Some(answer) = answer else { continue };
+            let Ok(initialized) = initialize_result(answer) else {
+                continue;
+            };
+            let offered = name.starts_with("claude-agent-acp-0.112.0") || name.starts_with("codex-acp-2.12.0");
+            assert_eq!(initialized.retitle, offered, "{name}");
+        }
+        let retitle = |caps: Value| {
+            initialize_result(json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": caps}}))
+                .unwrap()
+                .retitle
+        };
+        assert!(retitle(json!({"title": {}})));
+        assert!(retitle(json!({"title": {"_meta": {}}})));
+        for caps in [json!({}), json!({"title": null}), json!({"title": true}), json!({"title": []})] {
+            assert!(!retitle(caps.clone()), "{caps}");
+        }
+    }
+
+    #[test]
+    fn a_rename_answer_gives_the_stored_title_when_it_has_one() {
+        assert_eq!(set_title_result(&json!({"title": "Stored"})), Ok(Some("Stored".into())));
+        assert_eq!(set_title_result(&json!({})), Ok(None));
+        assert_eq!(set_title_result(&json!({"title": 7})), Ok(None));
+        assert_eq!(set_title_result(&json!({"title": null})), Ok(None));
+        assert_eq!(set_title_result(&Value::Null), Ok(None));
+        for bad in [json!("Stored"), json!([]), json!(1), json!(true)] {
+            assert!(set_title_result(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_usage_update_needs_whole_numbers_and_ignores_its_cost() {
+        let read = |update: Value| {
+            let mut update = update;
+            update["sessionUpdate"] = json!("usage_update");
+            session_update(json!({"sessionId": "s", "update": update})).map(|u| u.update)
+        };
+        assert_eq!(
+            read(json!({"used": 53000, "size": 200000, "cost": {"amount": 0.0052, "currency": "USD"}})),
+            Ok(Update::Usage(ContextUsage {
+                used: 53000,
+                size: 200000
+            }))
+        );
+        assert_eq!(
+            read(json!({"used": u64::MAX, "size": 0, "_meta": {"x": 1}})),
+            Ok(Update::Usage(ContextUsage {
+                used: u64::MAX,
+                size: 0
+            }))
+        );
+        for bad in [
+            json!({"size": 200000}),
+            json!({"used": 1}),
+            json!({"used": -1, "size": 200000}),
+            json!({"used": 1.5, "size": 200000}),
+            json!({"used": 1, "size": 2.0}),
+            json!({"used": "1", "size": 200000}),
+            json!({"used": 1, "size": null}),
+            json!({"used": 1, "size": -200000}),
+        ] {
+            assert!(read(bad.clone()).is_err(), "{bad}");
         }
     }
 
