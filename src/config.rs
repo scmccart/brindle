@@ -35,6 +35,9 @@ pub enum ConfigFinding {
     UnknownAction { keys: String, action: String },
     /// A keybinding whose keys can't be parsed: ignored.
     InvalidKeys { keys: String, error: String },
+    /// A key only an agent profile takes, set on a terminal profile
+    /// `profile`: ignored (OpenSpec change `agents-option-defaults`).
+    AgentOnly { key: &'static str, profile: String },
 }
 
 impl fmt::Display for ConfigFinding {
@@ -65,6 +68,9 @@ impl fmt::Display for ConfigFinding {
                 write!(f, "keybinding {keys:?} names an unknown action {action:?}, ignored")
             }
             Self::InvalidKeys { keys, error } => write!(f, "keybinding {keys:?} is invalid ({error}), ignored"),
+            Self::AgentOnly { key, profile } => {
+                write!(f, "profile {profile:?}: {key} is ignored: only an agent profile takes it")
+            }
         }
     }
 }
@@ -544,6 +550,12 @@ pub struct Profile {
     pub theme: Option<String>,
     /// Font size override.
     pub font_size: Option<f32>,
+    /// An agent profile's starting option values (OpenSpec change
+    /// `agents-option-defaults`): each key names one of the agent's
+    /// session options by category, id or name, and each new conversation
+    /// starts with its value. Sent in the table's (sorted) order; a
+    /// terminal profile's are ignored ([`ConfigFinding::AgentOnly`]).
+    pub options: BTreeMap<String, OptionSetting>,
     /// The removed `tmux`, `tmux_session` and `tmux_args` keys, still
     /// accepted (whatever their values) so old configs load. Parsing reports
     /// that each is ignored.
@@ -553,6 +565,73 @@ pub struct Profile {
     pub(crate) removed_tmux_session: Option<toml::Value>,
     #[serde(rename = "tmux_args")]
     pub(crate) removed_tmux_args: Option<toml::Value>,
+}
+
+/// A value of an agent profile's `options` table: text (a choice's value
+/// or name) or `true`/`false` (an on/off option).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OptionSetting {
+    Text(String),
+    Flag(bool),
+}
+
+impl<'de> Deserialize<'de> for OptionSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Setting;
+        impl serde::de::Visitor<'_> for Setting {
+            type Value = OptionSetting;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or true/false")
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> std::result::Result<OptionSetting, E> {
+                Ok(OptionSetting::Text(text.to_owned()))
+            }
+            fn visit_bool<E: serde::de::Error>(self, on: bool) -> std::result::Result<OptionSetting, E> {
+                Ok(OptionSetting::Flag(on))
+            }
+        }
+        deserializer.deserialize_any(Setting)
+    }
+}
+
+impl OptionSetting {
+    /// The wire's form of the value.
+    pub fn starting_value(&self) -> brindle_remote_protocol::client::StartingValue {
+        use brindle_remote_protocol::client::StartingValue;
+        match self {
+            Self::Text(text) => StartingValue::Text { text: text.clone() },
+            Self::Flag(on) => StartingValue::Flag { on: *on },
+        }
+    }
+}
+
+/// Why profile `profile`'s `options` can't be sent (decision 10): the
+/// protocol's bounds, which the server enforces too. `None` when they
+/// can.
+fn options_error(profile: &Profile) -> Option<String> {
+    use brindle_remote_protocol::client::{MAX_STARTING_OPTIONS, MAX_STARTING_TEXT};
+    let options = &profile.options;
+    let texts = || {
+        options.iter().flat_map(|(key, value)| {
+            let text = match value {
+                OptionSetting::Text(text) => Some(text.as_str()),
+                OptionSetting::Flag(_) => None,
+            };
+            std::iter::once(key.as_str()).chain(text)
+        })
+    };
+    let why = if options.len() > MAX_STARTING_OPTIONS {
+        format!("options has {} entries; at most {MAX_STARTING_OPTIONS} are allowed", options.len())
+    } else if options.keys().any(String::is_empty) {
+        "options has an empty key".to_owned()
+    } else if texts().any(|text| text.len() > MAX_STARTING_TEXT) {
+        "options has a key or value over 1 KiB".to_owned()
+    } else if texts().any(|text| text.chars().any(char::is_control)) {
+        "options has a key or value holding a control character".to_owned()
+    } else {
+        return None;
+    };
+    Some(format!("profile {:?}: {why}", profile.name))
 }
 
 /// What kind of tab a profile opens: its `type` key.
@@ -689,7 +768,17 @@ impl Config {
         if let Some(profile) = config.profiles.iter().find(|profile| !profile.runnable()) {
             bail!("profile {:?}: an agent profile needs a command", profile.name);
         }
+        if let Some(error) = config.profiles.iter().find_map(options_error) {
+            bail!(error);
+        }
         findings.extend(clamped);
+        // A terminal profile's starting values are ignored (decision 10).
+        findings.extend(config.profiles.iter().filter_map(|profile| match profile.kind {
+            ProfileKind::Terminal if !profile.options.is_empty() => {
+                Some(ConfigFinding::AgentOnly { key: "options", profile: profile.name.clone() })
+            }
+            ProfileKind::Terminal | ProfileKind::Agent => None,
+        }));
         Ok(Loaded { config, findings })
     }
 
@@ -1289,6 +1378,62 @@ mod tests {
             assert_eq!(format!("{error:#}"), "profile \"Agent\": an agent profile needs a command", "{text}");
         }
         assert!(parsed("[[profiles]]\nname = \"Shell\"\ntype = \"terminal\"").is_ok());
+    }
+
+    const AGENT: &str = "[[profiles]]\nname = \"Agent\"\ntype = \"agent\"\ncommand = \"agent\"\n";
+
+    /// agents-option-defaults 4.1: an agent profile's starting values, in
+    /// the table's sorted order.
+    #[test]
+    fn an_agent_profile_takes_starting_option_values() {
+        let loaded = Config::parse(&format!("{AGENT}options = {{ mode = \"plan\", model = \"Sonnet\", fast = true }}"))
+            .expect("it loads");
+        assert!(loaded.findings.is_empty(), "{:?}", loaded.findings);
+        let options: Vec<(&str, &OptionSetting)> =
+            loaded.config.profiles[0].options.iter().map(|(key, value)| (key.as_str(), value)).collect();
+        assert_eq!(
+            options,
+            [
+                ("fast", &OptionSetting::Flag(true)),
+                ("mode", &OptionSetting::Text("plan".into())),
+                ("model", &OptionSetting::Text("Sonnet".into())),
+            ]
+        );
+        // A profile without the key has none.
+        assert!(parsed(AGENT).expect("it loads").profiles[0].options.is_empty());
+    }
+
+    #[test]
+    fn a_starting_value_of_another_type_or_past_the_bounds_is_an_error_naming_the_profile() {
+        for value in ["3", "1.5", "[\"plan\"]", "{ a = 1 }"] {
+            let error = parsed(&format!("{AGENT}options = {{ model = {value} }}")).unwrap_err();
+            let text = format!("{error:#}");
+            assert!(text.contains("a string or true/false"), "{value}: {text}");
+            assert!(text.contains("options"), "{value}: {text}");
+        }
+        let many: Vec<String> = (0..=32).map(|n| format!("o{n} = true")).collect();
+        let cases = [
+            (format!("options = {{ {} }}", many.join(", ")), "options has 33 entries; at most 32 are allowed"),
+            ("options = { \"\" = \"plan\" }".to_owned(), "options has an empty key"),
+            (format!("options = {{ mode = \"{}\" }}", "p".repeat(1025)), "options has a key or value over 1 KiB"),
+            (format!("options = {{ {} = true }}", "m".repeat(1025)), "options has a key or value over 1 KiB"),
+            ("options = { mode = \"pl\\u001ban\" }".to_owned(), "options has a key or value holding a control character"),
+            ("options = { \"mo\\nde\" = true }".to_owned(), "options has a key or value holding a control character"),
+        ];
+        for (line, why) in cases {
+            let error = parsed(&format!("{AGENT}{line}")).unwrap_err();
+            assert_eq!(format!("{error:#}"), format!("profile \"Agent\": {why}"), "{line}");
+        }
+        // At the bounds it loads.
+        let line = format!("options = {{ {} = \"{}\" }}", "m".repeat(1024), "é".repeat(512));
+        assert!(parsed(&format!("{AGENT}{line}")).is_ok());
+    }
+
+    #[test]
+    fn a_terminal_profiles_starting_values_are_ignored_and_said() {
+        let loaded = Config::parse("[[profiles]]\nname = \"work\"\noptions = { mode = \"plan\" }").expect("it loads");
+        let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
+        assert_eq!(lines, ["profile \"work\": options is ignored: only an agent profile takes it"]);
     }
 
     /// 1.1: the profile's `type` and its remote target's live apart: the

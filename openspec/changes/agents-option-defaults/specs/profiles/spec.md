@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Starting options of an agent profile
-An agent profile SHALL be able to set `options`, a table whose keys name the agent's session options (by category, id or name, see `agent-sessions`) and whose values are strings or `true`/`false`; each new conversation of the profile starts with them. A value of another type, more than 32 entries, or an empty key, or a key or string over 1 KiB, SHALL be a config error naming the profile. On a terminal profile `options` SHALL be ignored, and the config line SHALL say so.
+An agent profile SHALL be able to set `options`, a table naming the agent's session options (see `agent-sessions`) with string or `true`/`false` values, which each new conversation of the profile starts with. Another type SHALL be a config error at its line; over 32 entries, an empty key, or a key or string over 1 KiB or holding a control character, a config error naming the profile. On a terminal profile `options` SHALL be ignored, and the config line SHALL say so.
 
 #### Scenario: Starting options
 - **WHEN** an agent profile sets `options = { mode = "plan", model = "sonnet" }` and the user opens it
@@ -9,7 +9,7 @@ An agent profile SHALL be able to set `options`, a table whose keys name the age
 
 #### Scenario: A value of the wrong type
 - **WHEN** an agent profile named `Agent` sets `options = { model = 3 }`
-- **THEN** the config line reports an error for the profile `Agent`'s `options`, saying a value is a string or true/false, and Brindle starts with the default settings
+- **THEN** the config line reports an error at that `options` line, saying a value is a string or true/false, and Brindle starts with the default settings
 
 #### Scenario: On a terminal profile
 - **WHEN** a terminal profile named `work` sets `options = { mode = "plan" }`

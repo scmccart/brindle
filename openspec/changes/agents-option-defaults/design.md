@@ -110,7 +110,7 @@ The dialog lists agent profiles and doesn't edit them (`agents-profiles`); editi
 
 ### 10. The config key's checks (`types R6`, `railway R10`)
 
-- `Profile::options: BTreeMap<String, OptionSetting>`, `OptionSetting::{ Text(String), Flag(bool) }`, read by a hand-written `Deserialize` whose error reads "a string or true/false".
+- `Profile::options: BTreeMap<String, OptionSetting>`, `OptionSetting::{ Text(String), Flag(bool) }`, read by a hand-written `Deserialize` whose error reads "a string or true/false" (toml's error, which names the line and key rather than the profile).
 - **Errors** (the config falls back to the defaults, as an agent profile without a command does): more than 32 entries, a key that is empty, or a key or text over 1 KiB or holding a control character; each names the profile.
 - **A terminal profile with `options`** loads, and the config line says `profile "NAME": options is ignored: only an agent profile takes it` (a new `ConfigFinding::AgentOnly { key, profile }`), as a removed key's finding does.
 - The bounds are the protocol's `MAX_STARTING_OPTIONS` (32, `MAX_OPTIONS`) and `MAX_STARTING_TEXT` (1 KiB, `MAX_OPTION_ID`), so whatever the config takes, the server takes.
