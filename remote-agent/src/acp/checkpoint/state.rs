@@ -1036,9 +1036,12 @@ fn restore_start(phase: &Map<String, Value>) -> Result<Start, Unreadable> {
             id: text(conversation, "id")?.to_owned(),
             cwd: text(conversation, "cwd")?.to_owned(),
             continuation: restore_continuation(Some(field(conversation, "continuation")?))?,
-            // A start names the session to take up; its title is the
-            // log's (`agents-session-title` decision 3).
+            // A start names the session to take up; its title and usage
+            // are the log's (`agents-session-title` decision 3), and
+            // whether it takes a title is the next greeting's.
             title: None,
+            usage: None,
+            retitle: false,
         },
         log: restore_log_kind(text(start, "log")?)?,
     })
@@ -1228,6 +1231,8 @@ mod tests {
                 cwd: "/home/u/src".into(),
                 continuation: Continuation::Load,
                 title: None,
+                usage: None,
+                retitle: false,
             },
             log,
         }

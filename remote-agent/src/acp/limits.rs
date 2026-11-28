@@ -34,7 +34,7 @@
 //! | `Added` of a prompt's user entry | one `chunks` piece, [`MAX_ATTACHMENTS`] attachments of a [`MAX_PATH`] path and a [`MAX_ATTACHMENT_NAME`] name ([`ATTACHMENTS_LEN`]) | [`PROMPT_ADDED_EVENT`] |
 //! | `Turn` | a failure message or stop name | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
-//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title | 2 × (1 KiB + 96 KiB + 1 KiB) + F |
+//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle` (`agents-session-info`) | 2 × (1 KiB + 96 KiB + 1 KiB) + 64 + F |
 //! | `Commands`, `Options` | the whole list, kept within T encoded | T + F |
 //! | `Trimmed`, `Window` | two integers | F |
 //!
@@ -262,8 +262,9 @@ mod tests {
     use brindle_remote_protocol::client::pack_transcript;
     use brindle_remote_protocol::serde_json::{Value, json};
     use brindle_transcript::{
-        AgentState, Attachment, CALL_LIMIT, Continuation, Conversation, Entry, EntryId, Event, Exit,
-        HoldReason, Location, LoginKind, LoginMethod, NoticeLevel, Output, PAGE_BYTES,
+        AgentState, Attachment, CALL_LIMIT, ContextUsage, Continuation, Conversation, Entry,
+        EntryId, Event, Exit, HoldReason, Location, LoginKind, LoginMethod, NoticeLevel, Output,
+        PAGE_BYTES,
         PermissionKind, PermissionOption, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
         ToolStatus, Transcript, TurnState,
     };
@@ -401,6 +402,8 @@ mod tests {
                     cwd: quotes(96 * 1024),
                     continuation: Continuation::ResumeAndLoad,
                     title: Some("\u{10ffff}".repeat(256)),
+                    usage: Some(ContextUsage { used: u64::MAX, size: u64::MAX }),
+                    retitle: true,
                 },
             }),
             ("trimmed", Event::Trimmed { through: id, dropped: u64::MAX }),

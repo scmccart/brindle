@@ -227,7 +227,14 @@ fn a_failed_start_refuses_a_prompt_as_today() {
 // `agents-session-recovery` 4.3: continuing a conversation.
 
 fn conversation(continuation: Continuation) -> Event {
-    let conversation = Conversation { id: "sess-1".into(), cwd: "/home/u/src".into(), continuation, title: None };
+    let conversation = Conversation {
+        id: "sess-1".into(),
+        cwd: "/home/u/src".into(),
+        continuation,
+        title: None,
+        usage: None,
+        retitle: false,
+    };
     Event::Conversation { conversation }
 }
 

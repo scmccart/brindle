@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use brindle_transcript::{
-    AgentState, Attachment, AttachmentId, ImageType, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
+    AgentState, Attachment, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, OptionCategory,
     OptionChoice, OptionControl, Output, PermissionKind, PermissionOption, PermissionOutcome,
     SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
@@ -758,6 +758,31 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 "Hello.txt file creation",
             ),
         ),
+        // Added by `agents-session-info`, within protocol 4 before it
+        // shipped (its design decision 1): a conversation's usage, and an
+        // agent that takes a title.
+        (
+            "conversation-usage",
+            Event::Conversation {
+                conversation: Conversation {
+                    usage: Some(ContextUsage {
+                        used: 29754,
+                        size: 400000,
+                    }),
+                    ..conversation_of("sess-6", Continuation::Resume)
+                },
+            },
+        ),
+        (
+            "conversation-retitle",
+            Event::Conversation {
+                conversation: Conversation {
+                    title: Some("Build".into()),
+                    retitle: true,
+                    ..conversation_of("sess-7", Continuation::ResumeAndLoad)
+                },
+            },
+        ),
         // Added by `agents-log-paging`, within protocol 4 before it shipped
         // (its design decision 2): a page's window.
         (
@@ -1017,24 +1042,28 @@ fn select_option(
     }
 }
 
+fn conversation_of(id: &str, continuation: Continuation) -> Conversation {
+    Conversation {
+        id: id.into(),
+        cwd: "/home/u/src".into(),
+        continuation,
+        title: None,
+        usage: None,
+        retitle: false,
+    }
+}
+
 fn conversation(id: &str, continuation: Continuation) -> Event {
     Event::Conversation {
-        conversation: Conversation {
-            id: id.into(),
-            cwd: "/home/u/src".into(),
-            continuation,
-            title: None,
-        },
+        conversation: conversation_of(id, continuation),
     }
 }
 
 fn titled(id: &str, continuation: Continuation, title: &str) -> Event {
     Event::Conversation {
         conversation: Conversation {
-            id: id.into(),
-            cwd: "/home/u/src".into(),
-            continuation,
             title: Some(title.into()),
+            ..conversation_of(id, continuation)
         },
     }
 }

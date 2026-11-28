@@ -2091,6 +2091,8 @@ mod tests {
             cwd: "/home/u/src".into(),
             continuation: crate::agent::transcript::Continuation::Load,
             title: None,
+            usage: None,
+            retitle: false,
         };
         let request = agent_request().continuing(&conversation);
         let (sink, _feed) = AgentSink::with_fault(None);

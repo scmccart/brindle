@@ -77,6 +77,8 @@ pub(crate) fn conversation(id: &str, continuation: Continuation) -> Conversation
         cwd: "/home/u/src".into(),
         continuation,
         title: None,
+        usage: None,
+        retitle: false,
     }
 }
 

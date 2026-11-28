@@ -234,7 +234,14 @@ pub(super) fn every_phase() -> Vec<AgentPhase> {
 // `agents-session-recovery` section 4: continuing a conversation.
 
 pub(super) fn conversation(continuation: crate::agent::transcript::Continuation) -> Conversation {
-    Conversation { id: "sess-1".into(), cwd: "/home/u/src".into(), continuation, title: None }
+    Conversation {
+        id: "sess-1".into(),
+        cwd: "/home/u/src".into(),
+        continuation,
+        title: None,
+        usage: None,
+        retitle: false,
+    }
 }
 
 /// The conversation `sess-1` as the core sends it when the agent

@@ -207,8 +207,11 @@ impl Agent {
             // What the new agent offers decides; the reducer reads that.
             continuation: Continuation::Neither,
             // A new server session starts untitled (`agents-session-title`
-            // decision 3); the agent names it again.
+            // decision 3); the agent names it again, and says its usage
+            // again (`agents-session-info` decision 3).
             title: None,
+            usage: None,
+            retitle: false,
         };
         Self::with(Acp::Running(Box::new(AgentSession::continuing(
             conversation,

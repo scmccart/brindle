@@ -55,7 +55,7 @@ mod harness;
 pub use event::{
     AgentState, Attachment, AttachmentId, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENT_NAME,
     MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
-    CALL_LIMIT, ContentBudget, Continuation, Conversation, DecodeError, DiffLine,
+    CALL_LIMIT, ContentBudget, ContextUsage, Continuation, Conversation, DecodeError, DiffLine,
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,
     ITEM_LIMIT, LINE_FRAMING, Location, LoginKind, LoginMethod, MAX_CHOICES, MAX_COMMANDS,
     MAX_EVENT, MAX_ITEMS, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, NoticeLevel, OptionCategory,

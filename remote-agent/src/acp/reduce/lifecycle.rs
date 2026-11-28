@@ -379,8 +379,10 @@ impl Step<'_> {
                         id: session,
                         cwd: self.s.cwd.clone(),
                         continuation: login.greeting.continuation,
-                        // `ready` takes the title from the log.
+                        // `ready` takes the title and usage from the log.
                         title: None,
+                        usage: None,
+                        retitle: false,
                     },
                     log: Log::Kept,
                 }
@@ -641,6 +643,8 @@ impl Step<'_> {
                         cwd: self.s.cwd.clone(),
                         continuation: greeting.continuation,
                         title: None,
+                        usage: None,
+                        retitle: false,
                     },
                     log: Log::Fresh,
                 }
@@ -747,8 +751,10 @@ impl Step<'_> {
                         id: conversation,
                         cwd: self.s.cwd.clone(),
                         continuation: greeting.continuation,
-                        // `ready` takes the title from the log.
+                        // `ready` takes the title and usage from the log.
                         title: None,
+                        usage: None,
+                        retitle: false,
                     },
                     log,
                 };
@@ -789,20 +795,23 @@ impl Step<'_> {
         offered: Offered,
         opened: Opened,
     ) {
-        // The same ACP session keeps its title (a login's restart, a
-        // continue by resume or load); a new one has none yet.
-        let title = self
+        // The same ACP session keeps its title and usage (a login's
+        // restart, a continue by resume or load); a new one has neither
+        // yet (`agents-session-info` decision 3).
+        let (title, usage) = self
             .s
             .transcript
             .conversation()
             .filter(|conversation| conversation.id == session)
-            .and_then(|conversation| conversation.title.clone());
+            .map_or((None, None), |conversation| (conversation.title.clone(), conversation.usage));
         self.emit(Event::Conversation {
             conversation: Conversation {
                 id: session.clone(),
                 cwd: self.s.cwd.clone(),
                 continuation: greeting.continuation,
                 title,
+                usage,
+                retitle: false,
             },
         });
         // The start's options are the ones that stand, whole; a mode is

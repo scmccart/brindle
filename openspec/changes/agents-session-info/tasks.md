@@ -4,7 +4,8 @@ Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target
 
 ## 1. The shared contracts (design decisions 1, 7, 8)
 
-- [ ] 1.1 Add `ContextUsage { used, size }` and `Conversation.usage` and `Conversation.retitle` (each defaulted and left out when unset) in `transcript/src/event.rs`; extend the replay property test and `src/fuzz.rs` with them; add `tests/fixtures/v4/conversation-usage.json` and `conversation-retitle.json` with `BRINDLE_REGEN_FIXTURES=1`, and check that `git status` shows only the new files; verify with `cargo test -p brindle-transcript`.
+- [x] 1.1 Add `ContextUsage { used, size }` and `Conversation.usage` and `Conversation.retitle` (each defaulted and left out when unset) in `transcript/src/event.rs`; extend the replay property test and `src/fuzz.rs` with them; add `tests/fixtures/v4/conversation-usage.json` and `conversation-retitle.json` with `BRINDLE_REGEN_FIXTURES=1`, and check that `git status` shows only the new files; verify with `cargo test -p brindle-transcript`.
+  Done: both fields and fixtures, the fuzz's conversations draw them, and `acp/limits.rs`'s row covers them. The new draws exposed a fold bug (a page reaching into trimmed entries), fixed in its own commit with `FoldError::PageTrimmed`.
 - [ ] 1.2 Add `AgentInfo.title` (left out when `None`) and `AGENT_SET_TITLE` (`MSG_AGENT_SET_TITLE` = 25, `ToCore::AgentSetTitle(AgentSetTitle { req, session, title })`) in `remote-protocol/src/client.rs` with its round trip and fuzzing; add the `client-agent-set-title` and `client-agent-list-titled` transcripts to `remote-protocol/tests/transcripts.rs`, the older fixtures byte for byte; verify with `cargo test -p brindle-remote-protocol`.
 
 ## 2. The server's ACP client (decisions 2, 3, 8)

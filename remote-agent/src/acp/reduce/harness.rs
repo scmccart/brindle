@@ -402,6 +402,8 @@ pub(super) fn conversation_s1(continuation: Continuation) -> Conversation {
         cwd: "/home/u/src".into(),
         continuation,
         title: None,
+        usage: None,
+        retitle: false,
     }
 }
 

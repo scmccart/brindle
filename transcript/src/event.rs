@@ -1156,6 +1156,25 @@ pub struct Conversation {
     /// amended in place while unreleased).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// How full its context window is, as the agent last said (ACP's
+    /// `usage_update`; OpenSpec change `agents-session-info`, decision 1).
+    /// `None` until the agent says; left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ContextUsage>,
+    /// Whether the agent takes a title from Brindle (`initialize`'s
+    /// `sessionCapabilities.title`, ACP's `session/set_title`; decision
+    /// 8). Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retitle: bool,
+}
+
+/// How full a conversation's context window is, in tokens: `used` of
+/// `size`. A `size` of 0 is the agent's, kept as sent (the zone then shows
+/// no share).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used: u64,
+    pub size: u64,
 }
 
 /// Which of ACP's `session/resume` and `session/load` the agent offered in

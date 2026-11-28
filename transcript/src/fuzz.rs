@@ -354,6 +354,11 @@ fn conversation(rng: &mut XorShift) -> Conversation {
         cwd: text(rng),
         continuation: CONTINUATIONS[rng.below(CONTINUATIONS.len())],
         title: rng.chance(2).then(|| text(rng)),
+        usage: rng.chance(2).then(|| ContextUsage {
+            used: rng.below(1 << 20) as u64,
+            size: if rng.chance(8) { 0 } else { rng.below(1 << 21) as u64 },
+        }),
+        retitle: rng.chance(2),
     }
 }
 
