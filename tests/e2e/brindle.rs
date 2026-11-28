@@ -596,6 +596,13 @@ impl<'a> Run<'a> {
         self
     }
 
+    /// The active agent zone takes `path` as if it were dropped on it
+    /// (`--attach-file`, OpenSpec change `agents-prompt-images`).
+    pub fn attach_file(mut self, path: &std::path::Path) -> Self {
+        self.steps.extend(["--attach-file".to_string(), path.display().to_string()]);
+        self
+    }
+
     /// Switches the config to another theme `secs` after Brindle starts.
     pub fn theme_at(mut self, secs: f64, theme: &'static str) -> Self {
         self.timeline.push((secs, Event::Theme(theme)));

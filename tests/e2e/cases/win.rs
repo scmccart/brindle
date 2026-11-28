@@ -89,6 +89,9 @@ pub fn all() -> Vec<Case> {
         // A drive-letter link and a PowerShell command's output, kept
         // (`agents-prompt-context`).
         display("windows-agent-attach", agent_attach).needs_fake_agent(),
+        // A PNG attached as if dropped, uploaded through the pipe and sent
+        // as image content (`agents-prompt-images`).
+        display("windows-agent-image-attach", super::images::attach).needs_fake_agent(),
         // A diff and its permission detail through the holder on Windows.
         display("windows-agent-tool-diff", super::agent::permission_detail).needs_fake_agent(),
         display("windows-agent-continue", agent_continue).needs_fake_agent(),

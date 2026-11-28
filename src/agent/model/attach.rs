@@ -901,7 +901,7 @@ mod tests {
     use crate::agent::transcript::AttachmentId;
 
     use super::super::harness::*;
-    use super::super::{BlockBody, Due, Replied, ReplyError, Sent};
+    use super::super::{BlockBody, Due, Replied, ReplyError, Sent, TurnState};
     use super::*;
 
     const MIB: usize = 1024 * 1024;
@@ -1120,6 +1120,11 @@ mod tests {
         zone.model.uploading(7);
         zone.model.upload_progress(7, 3);
         assert_eq!(zone.model.sending(), Some((3, 100)));
+        // Task 6.3: a send is no turn: no working row, so no motion clock
+        // for it (the view wants one only for that row and the Earlier
+        // row's loading).
+        assert_eq!(zone.model.working_row(), None);
+        assert_eq!(*zone.model.turn(), TurnState::Idle);
         let SendStep::Upload(second) = zone.model.uploaded().unwrap() else { panic!("the image next") };
         assert_eq!(second.kind, UploadKind::Png);
         zone.model.uploading(8);
