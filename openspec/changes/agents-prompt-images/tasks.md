@@ -58,7 +58,7 @@ Before starting, check that `agents-prompt-context` is implemented and archived 
 
 ## 8. Docs and checks
 
-- [ ] 8.1 Update `docs/code-map.md`, `README.md` (pasting and dropping images, the limits, where they are kept), and `CLAUDE.md`'s debug steps, dump description and manual checks.
-- [ ] 8.2 Tell `agents-acp-v2` what it inherits: its v2 module writes the same `image` part.
-- [ ] 8.3 Run `cargo test --workspace`, the clippy command from `CLAUDE.md`, both harness self-tests and the e2e suite under `scripts/with-xvfb`; `openspec validate agents-prompt-images --strict`.
+- [x] 8.1 Update `docs/code-map.md`, `README.md` (pasting and dropping images, the limits, where they are kept), and `CLAUDE.md`'s debug steps, dump description and manual checks. Done: 604cadda.
+- [x] 8.2 Tell `agents-acp-v2` what it inherits: its v2 module writes the same `image` part. Done: 6babf4a3, in its proposal.
+- [x] 8.3 Run `cargo test --workspace`, the clippy command from `CLAUDE.md`, both harness self-tests and the e2e suite under `scripts/with-xvfb`; `openspec validate agents-prompt-images --strict`. Done: all green (e2e 294 passed, 9 skipped for missing xclip, zsh, fish); Windows clippy for the server crates only, the app's C dependencies not cross-building here.
 - [ ] 8.4 Manual checks for the user, with `scripts/run-throwaway.sh` and real agent profiles: pasting a screenshot from the clipboard, and a clipboard holding text and an image; dropping PNG, JPEG, GIF and WebP files on a local and a remote agent's zone, on Linux and on Windows; the preview; a pointer press opening and closing an image row; stopping a large send over SSH; a real agent describing a pasted screenshot.
