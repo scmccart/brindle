@@ -174,3 +174,22 @@ A hidden `--attach-file` debug step lets e2e cases attach an image (decision 8).
 ## Migration Plan
 
 Nothing to migrate: the messages this replaces are unreleased. `agents-prompt-context`'s e2e cases that attach text keep passing through the new sequence.
+
+## As built
+
+Flags raised while building it (2026-11-28), each decided and built as said:
+
+1. **The base** is `feat/agents-prompt-context` at 28f98395, the head of PR #160 before it merged, on main ecd51ab9. If #160 changes before it merges, this branch is rebased on it by the user.
+2. **A prompt names its uploads**: `PromptAttachment::Text` became `PromptAttachment::Upload { upload }`, the number from `AGENT_UPLOAD_BEGIN`, whatever the kind. The unshipped fixtures `client-agent-attachments.hex` and `client-agent-attachments-refused.hex` were regenerated, and `client-agent-uploads.hex` added (with 16-byte pieces, so the fixture stays small; a piece of `MAX_PIECE` fitting one frame is pinned in `client.rs`'s unit tests).
+3. **`ATTACHMENT` and `AGENT_UPLOAD_CHUNK` are binary** (a fixed header, then raw bytes), and `MAX_PIECE` is 1 MiB − 36, what a frame holds after their headers.
+4. **A bad piece fails its upload at once**: the file is removed and later pieces are dropped, and its `AGENT_UPLOAD_END` is answered with the `ERROR` saying why. Decision 3 has the piece itself end the upload with an `ERROR`, but a chunk has no request id to answer, so the error waits for the end. A piece for an upload the core doesn't know is logged and dropped.
+5. **An `AGENT_UPLOAD_END` for an upload that already ended** is an `ERROR` ("has already ended, so it is dropped") and drops it.
+6. **One upload at a time on a connection is the client's to keep**: a second `AGENT_UPLOAD_BEGIN` while one is in flight is refused (`UploadInProgress`) rather than made to wait in the core. Brindle's connection serialises its uploads, so two zones on one host take turns (Risks).
+7. **What the session holds of an image is its base64 text** (`AgentSession.images`), read and encoded by the shell just before the reducer builds the prompt's parts. Texts are kept raw, exactly as sent, and cleaned only when embedded; Brindle no longer cleans a text attachment before uploading it.
+8. **The server's sequence fuzz** (pieces out of order, past the declared length, for unknown uploads) is in `server/core/attachments.rs`'s unit tests, beside the plan; the protocol fuzz covers the messages' decoding.
+9. **Piece, end and abandon are `Uploads` methods** (per-connection state in the core), not `store::plan` steps; `store::plan` keeps the begin, which reserves the declared bytes against the session's 64 MiB.
+10. **A missing attachment's notice** names its kind: "the attached text "NAME" is no longer kept, so the prompt went without it", or "the attached image …".
+11. **`LARGEST_PROMPT_LINE`** (`acp/limits.rs`, about 12.99 MB, asserted under 13 MiB) assumes a store directory path no longer than `MAX_PATH` for the links' URIs.
+12. **The PTY half of task 2.5's holder test** (a terminal session still refuses past 4 MiB) is Unix-only: its program waits on a fifo and never reads its terminal, and the Windows tests have no such program that holds without a sleep. The pipe half runs on both.
+13. **An agent's input goes to the holder in pieces.** Neither the design nor the tasks noted that one holder `INPUT` frame holds at most 1 MiB, so a prompt line with images (up to about 13 MiB) couldn't be encoded. `h1::input_messages` cuts a program's input into `INPUT` messages of at most `CHUNK_LEN` (64 KiB), the checkpoint chunks' size, so one session's long line doesn't hold up the others; the holder queues them back to back. It is no wire change: `INPUT` is as it was, and a holder never relied on a line arriving in one frame.
+14. **The fake agent's prompt record** (`record-prompts`) hashes with FNV-1a's 64 bits and decodes base64 itself, in `fake_acp/script.rs`, so it adds no dependency; the tests' support has the same hash.
