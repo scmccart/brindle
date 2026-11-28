@@ -1,0 +1,172 @@
+//! The core's shell for file searches (OpenSpec change
+//! `agents-file-mentions`, design decisions 2 and 5): `AGENT_FIND_FILES`
+//! from the client that has an agent session attached starts a worker
+//! thread that walks the session's working directory with
+//! [`files::search`] and `server/platform/`'s directory reads, within
+//! [`files::SEARCH_TIME`]; its outcome comes back on a channel, with the
+//! loop's [`Waker`] woken, and each turn sends what finished to the client
+//! that asked, if it is still connected.
+//!
+//! The workers are `process R8`'s stated exception: at most
+//! [`files::MAX_SEARCHES`] at once, each bounded in time and work, touching
+//! no source, taking values in and sending one value back. A worker runs
+//! the search under `catch_unwind`, so a panic answers `ERROR` and frees
+//! its place (`process R3`). Nothing of a search is kept: a core restart
+//! or an upgrade loses those in flight with their connections.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
+
+use brindle_remote_protocol::client::{self, AgentFiles, ToClient};
+use brindle_remote_protocol::{RequestId, SessionId};
+
+use super::clients::error;
+use super::files::{self, Query};
+use super::policy::SessionKind;
+use super::{Core, log};
+use crate::server::event_loop::{EventLoop, Token};
+use crate::server::platform;
+
+/// A search that ended: who asked, and what it found or why it failed.
+struct Done {
+    client: Token,
+    req: RequestId,
+    session: SessionId,
+    query: String,
+    outcome: Result<files::Outcome, String>,
+}
+
+/// The searches in flight and the channel their outcomes come back on.
+pub(super) struct Finder {
+    running: usize,
+    sender: Sender<Done>,
+    done: Receiver<Done>,
+}
+
+impl Default for Finder {
+    fn default() -> Self {
+        let (sender, done) = mpsc::channel();
+        Self {
+            running: 0,
+            sender,
+            done,
+        }
+    }
+}
+
+impl<L: EventLoop> Core<L> {
+    /// `AGENT_FIND_FILES` from `client`: a worker searches the attached
+    /// agent session's directory, or the `ERROR` says why not.
+    pub(super) fn client_find_files(&mut self, client: Token, find: client::AgentFindFiles) {
+        let client::AgentFindFiles { req, session: id, query } = find;
+        let Some(session) = self.attached_session(client, id, Some(req)) else {
+            return;
+        };
+        let refuse = |message: String| error(Some(req), Some(id), message);
+        let root = match session.kind() {
+            SessionKind::Agent => session.meta.cwd.clone(),
+            SessionKind::Terminal => {
+                return self.send_client(client, refuse(format!("session {id} is not an agent session")));
+            }
+        };
+        let Some(root) = root else {
+            let message = format!("session {id}: can't read the session's directory: it has none");
+            return self.send_client(client, refuse(message));
+        };
+        let query = match Query::parse(&query) {
+            Ok(query) => query,
+            Err(refusal) => return self.send_client(client, refuse(format!("session {id}: {}", refusal.text()))),
+        };
+        if self.finder.running >= files::MAX_SEARCHES {
+            let message = format!("session {id}: too many file searches are running");
+            return self.send_client(client, refuse(message));
+        }
+        let sender = self.finder.sender.clone();
+        let waker = self.ev.waker();
+        let worker = std::thread::Builder::new().name("file-search".into()).spawn(move || {
+            let shown = query.text().to_string();
+            let outcome = catch_unwind(AssertUnwindSafe(|| walk(&query, &root)))
+                .unwrap_or_else(|_| Err("the search failed".to_string()));
+            let done = Done {
+                client,
+                req,
+                session: id,
+                query: shown,
+                outcome: outcome.map_err(|why| format!("session {id}: {why}")),
+            };
+            // A core that went has nothing to answer.
+            if sender.send(done).is_ok() {
+                let _ = waker.wake();
+            }
+        });
+        match worker {
+            Ok(_) => self.finder.running += 1,
+            Err(failure) => {
+                log!("session {id}: can't start a file search: {failure}");
+                let message = format!("session {id}: can't start a file search: {failure}");
+                self.send_client(client, refuse(message));
+            }
+        }
+    }
+
+    /// Each turn: the searches that ended are answered, to clients still
+    /// connected.
+    pub(super) fn answer_searches(&mut self) {
+        while let Ok(done) = self.finder.done.try_recv() {
+            self.finder.running = self.finder.running.saturating_sub(1);
+            let Done {
+                client,
+                req,
+                session,
+                query,
+                outcome,
+            } = done;
+            let answer = match outcome {
+                Ok(files::Outcome { paths, partial }) => ToClient::AgentFiles(AgentFiles {
+                    req,
+                    session,
+                    query,
+                    paths,
+                    partial,
+                }),
+                Err(message) => {
+                    log!("{message}");
+                    error(Some(req), Some(session), message)
+                }
+            };
+            self.send_client(client, answer);
+        }
+    }
+}
+
+/// The search of `root`, on the worker: its directories read through the
+/// platform, within [`files::SEARCH_TIME`] from now.
+fn walk(query: &Query, root: &str) -> Result<files::Outcome, String> {
+    let root = PathBuf::from(root);
+    let deadline = Instant::now() + files::SEARCH_TIME;
+    files::search(
+        query,
+        |dir| platform::files::read_dir(&below(&root, dir)),
+        || Instant::now() >= deadline,
+    )
+    .map_err(|failure| format!("can't read the session's directory {}: {failure}", root.display()))
+}
+
+/// The directory `dir` (relative, `/` between names) below `root`.
+fn below(root: &Path, dir: &str) -> PathBuf {
+    dir.split('/').filter(|name| !name.is_empty()).fold(root.to_path_buf(), |path, name| path.join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_directory_is_joined_name_by_name() {
+        let root = Path::new("/w");
+        assert_eq!(below(root, ""), PathBuf::from("/w"));
+        assert_eq!(below(root, "src/agent"), Path::new("/w").join("src").join("agent"));
+    }
+}

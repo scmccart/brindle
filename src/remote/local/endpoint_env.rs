@@ -64,7 +64,8 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentChoose(_)
         | ToCore::AgentSetOption(_)
         | ToCore::AgentAttach(_)
-        | ToCore::AgentReadAttachment(_) => None,
+        | ToCore::AgentReadAttachment(_)
+        | ToCore::AgentFindFiles(_) => None,
     }
 }
 
@@ -189,7 +190,8 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentChoose(_)
         | ToCore::AgentSetOption(_)
         | ToCore::AgentAttach(_)
-        | ToCore::AgentReadAttachment(_) => return None,
+        | ToCore::AgentReadAttachment(_)
+        | ToCore::AgentFindFiles(_) => return None,
     };
     Some((message, fallback))
 }
@@ -294,6 +296,7 @@ mod tests {
                 None,
             ),
             (ToCore::AgentReadAttachment(client::AgentReadAttachment { req: 1, session: 1, id: 1 }), None),
+            (ToCore::AgentFindFiles(client::AgentFindFiles { req: 1, session: 1, query: "ma".into() }), None),
             (ToCore::AgentCancel(session()), None),
             (ToCore::AgentPermission(AgentPermission { req: 1, session: 1, entry: 1, option: None }), None),
             (ToCore::AgentUnqueue(AgentRequest { req: 1, session: 1 }), None),

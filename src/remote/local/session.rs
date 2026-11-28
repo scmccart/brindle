@@ -673,6 +673,7 @@ mod tests {
                 core_build: "test".into(),
                 pid: std::process::id(),
                 holder_protocols: vec![1],
+                find_files: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -723,6 +724,7 @@ mod tests {
                 core_build: "test".into(),
                 pid: std::process::id(),
                 holder_protocols: vec![2],
+                find_files: protocol >= 4,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -871,6 +873,7 @@ mod tests {
                     core_build: "test".into(),
                     pid: std::process::id(),
                     holder_protocols: vec![2],
+                    find_files: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };

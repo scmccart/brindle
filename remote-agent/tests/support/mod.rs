@@ -1063,6 +1063,7 @@ impl TestClient {
                 ToClient::Sessions(sessions) => sessions.req == req,
                 ToClient::ServerStatus(status) => status.req == req,
                 ToClient::Attachment(attachment) => attachment.req == req,
+                ToClient::AgentFiles(files) => files.req == req,
                 _ => false,
             };
             if matches {
@@ -1370,6 +1371,21 @@ impl TestClient {
             }
             ToClient::Error(error) => Err(error),
             other => panic!("expected ATTACHMENT or ERROR, got {other:?}"),
+        }
+    }
+
+    /// `AGENT_FIND_FILES`: the session's directory searched for `query`
+    /// (OpenSpec change `agents-file-mentions`).
+    pub fn find_files(&mut self, session: SessionId, query: &str) -> Result<client::AgentFiles, client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentFindFiles(client::AgentFindFiles { req, session, query: query.into() }));
+        match self.reply(req) {
+            ToClient::AgentFiles(answer) => {
+                assert_eq!(answer.session, session);
+                Ok(answer)
+            }
+            ToClient::Error(error) => Err(error),
+            other => panic!("expected AGENT_FILES or ERROR, got {other:?}"),
         }
     }
 

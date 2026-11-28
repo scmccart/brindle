@@ -1293,6 +1293,7 @@ const PURE_MODULES: [&str; 99] = [
     "remote-agent/src/pty/stat.rs",
     "remote-agent/src/server/core/policy.rs",
     "remote-agent/src/server/core/attachments.rs",
+    "remote-agent/src/server/core/files.rs",
     "remote-agent/src/server/holder/policy.rs",
     "remote-agent/src/server/login_env.rs",
     "remote-agent/src/acp/envelope.rs",

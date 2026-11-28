@@ -267,6 +267,13 @@ pub trait SessionSink: Send {
     fn attachment(&mut self, _request: RequestId, kept: client::AttachmentText) {
         log::debug!("terminal server: attachment {} for session {} dropped", kept.id, kept.session);
     }
+    /// `AGENT_FILES` answering the agent request `request` (an
+    /// `AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`): the
+    /// files in the session's directory that match a query, best first. A
+    /// terminal's sink never gets one.
+    fn files(&mut self, _request: RequestId, found: client::AgentFiles) {
+        log::debug!("terminal server: {} files found for session {} dropped", found.paths.len(), found.session);
+    }
     /// The link to the core went down; the session stays shown, and a
     /// reconnect's replay of it (or its loss) follows.
     fn link_down(&mut self) {}
@@ -2085,6 +2092,30 @@ impl Connection {
                 };
                 self.deliver(session, &sink, |sink| sink.attachment(req, kept));
             }
+            ToClient::AgentFiles(found) => {
+                let (req, session) = (found.req, found.session);
+                let waiting = {
+                    let mut state = self.state.lock();
+                    match state.requests.get(&req).map(|pending| &pending.waiting) {
+                        Some(Waiting::Agent { session: asked, .. }) if *asked == session => {
+                            state.requests.remove(&req).map(|pending| pending.waiting)
+                        }
+                        Some(
+                            Waiting::Agent { .. }
+                            | Waiting::Spawn { .. }
+                            | Waiting::Attach { .. }
+                            | Waiting::List(_)
+                            | Waiting::Done(_),
+                        )
+                        | None => None,
+                    }
+                };
+                let Some(Waiting::Agent { sink, .. }) = waiting else {
+                    log::debug!("terminal server: files for session {session} answering no search, dropped");
+                    return;
+                };
+                self.deliver(session, &sink, |sink| sink.files(req, found));
+            }
             ToClient::AgentPage(client::AgentPage { req, session, events, last }) => {
                 let waiting = {
                     let state = self.state.lock();
@@ -2537,7 +2568,8 @@ impl Connection {
             | ToCore::AgentChoose(client::AgentChoose { req, .. })
             | ToCore::AgentSetOption(client::AgentSetOption { req, .. })
             | ToCore::AgentAttach(client::AgentAttach { req, .. })
-            | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. }) => Some(*req),
+            | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. })
+            | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -2884,6 +2916,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentSetOption(_)
         | ToCore::AgentAttach(_)
         | ToCore::AgentReadAttachment(_)
+        | ToCore::AgentFindFiles(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3510,6 +3543,7 @@ pub(super) mod fake {
                         core_build: "core".into(),
                         pid: 4242,
                         holder_protocols: vec![2],
+                        find_files: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
