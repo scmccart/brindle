@@ -169,6 +169,20 @@ mod tests {
         dacl.allows_only(&[&own_sid().unwrap(), SYSTEM_SID])
     }
 
+    /// Whether a file made in a private directory holds exactly the two
+    /// entries it inherits from it. An inherited DACL is never protected
+    /// (`SE_DACL_PROTECTED` is set only on one given explicitly), so
+    /// [`private`], which asks for that, is for directories.
+    fn inherits_private(path: &Path) -> bool {
+        let dacl = Dacl::of_path(path).unwrap();
+        let mut found: Vec<&str> = dacl.allowed.iter().map(|ace| ace.sid.as_str()).collect();
+        found.sort_unstable();
+        let own = own_sid().unwrap();
+        let mut wanted = [own.as_str(), SYSTEM_SID];
+        wanted.sort_unstable();
+        dacl.others == 0 && found == wanted
+    }
+
     #[test]
     fn a_store_directory_is_private_and_a_file_is_refused() {
         let temp = TempDir::new("store-dir");
@@ -194,7 +208,7 @@ mod tests {
         let file = dir.join("1");
         write_once(&file, b"ok\r\n").unwrap();
         assert!(fs::metadata(&file).unwrap().permissions().readonly());
-        assert!(private(&file));
+        assert!(inherits_private(&file));
         assert_eq!(write_once(&file, b"again").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(read(&file, 100).unwrap(), b"ok\r\n");
         assert_eq!(read(&file, 2).unwrap(), b"ok");
