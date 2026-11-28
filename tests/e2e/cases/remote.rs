@@ -590,6 +590,41 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
             "{label}: the agent was sent {sent}"
         );
     }
+
+    // OpenSpec change `agents-prompt-images`, task 7.2: a file of this
+    // machine named `.png` that is text by its bytes is uploaded as text,
+    // though the agent takes images.
+    let (script, received) = ("/root/png.script", "/root/png.jsonl");
+    let local = Script::initialized(Path::new(received), r#"{"promptCapabilities":{"embeddedContext":true,"image":true}}"#)
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt")
+        .step(says("Hello!"))
+        .step(stop("end_turn"))
+        .write(ctx, "png")?;
+    ssh.container.copy_to(&local, script)?;
+    let notes = ctx.dir.join("notes.png");
+    std::fs::write(&notes, "not-a-picture\n").map_err(|e| format!("writing {}: {e}", notes.display()))?;
+    let config = ssh.agent_profile(AGENT_PROFILE, agent, script);
+    let out = needs
+        .run(ctx, "png", &config)
+        .agent(AGENT_PROFILE)
+        .wait_for(READY)
+        .attach_file(&notes)
+        .wait_for(r#"draft index=0 kind=text name="notes.png""#)
+        .send("look")
+        .key("enter")
+        .wait_for(&answered())
+        .dump_at(30.0)
+        .run()?;
+    super::agent::waited(&out)?;
+    let attached = out.dump.agent_attached(1);
+    ensure!(attached.len() == 1 && attached[0].contains(r#"kind=text "#), "png: attached {attached:?}");
+    let sent = ssh.container.exec(&["cat", received])?;
+    ensure!(
+        sent.contains("\"text\":\"not-a-picture\\n\"") && !sent.contains("\"type\":\"image\""),
+        "png: the agent was sent {sent}"
+    );
     Ok(Outcome::Pass)
 }
 

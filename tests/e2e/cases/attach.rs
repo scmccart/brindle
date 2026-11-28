@@ -347,8 +347,9 @@ const ZEROS_DONE: &str = "gen-done";
 const NOTICE_SHOWN: f64 = 6.0;
 
 /// The spec's bounds: a ninth attachment is refused on the notice line;
-/// an output over 256 KiB is refused with its size and the limit, the
-/// terminal keeping focus; one between 64 KiB and 256 KiB is sent whole as
+/// an output over 5 MiB (256 KiB before OpenSpec change
+/// `agents-prompt-images`) is refused with its size and the limit, the
+/// terminal keeping focus; one over 64 KiB is sent whole as
 /// a link to its kept file; enter with no text sends nothing, attachments
 /// or not.
 pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
@@ -368,12 +369,14 @@ pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
     );
 
     let config = profile(ctx, "Fake", "long", ready(&ctx.dir.join("long.jsonl"), "Fake Agent"))?;
-    let run = Run::new(ctx, "long").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, &zeros(5000), ZEROS_DONE).dump_at(10.0).run()?;
+    // 90,000 lines of 60 bytes, about 5.1 MiB, kept whole by the
+    // scrollback.
+    let run = Run::new(ctx, "long").top("scrollback_lines = 100000").config(&config).agent("Fake").wait_for(READY);
+    let out = send_output(ctx, run, true, 2, &zeros(90_000), ZEROS_DONE).dump_at(16.0).run()?;
     waited(&out)?;
     let line = out.dump.config.as_deref().unwrap_or_default();
     ensure!(
-        line.starts_with("the output is ") && line.ends_with(" KiB, and an attachment takes at most 256 KiB"),
+        line.starts_with("the output is ") && line.ends_with(" MiB, and an attachment takes at most 5 MiB"),
         "long: config line {:?}",
         out.dump.config
     );
