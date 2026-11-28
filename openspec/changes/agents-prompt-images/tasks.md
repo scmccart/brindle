@@ -54,7 +54,7 @@ Before starting, check that `agents-prompt-context` is implemented and archived 
 - [x] 7.3 `agent-image-queue`: an image sent during a turn waits with its prompt and arrives when the turn ends; a discarded one leaves no file. Done: b8476f9f.
 - [x] 7.4 `agent-image-restore`: quit with a sent image and a waiting one; the relaunched zone shows both references and the files are still under the case's `BRINDLE_CACHE_DIR`. Done: b8476f9f.
 - [x] 7.5 `agent-text-large`: a 1 MiB command output is attached whole and reaches the fake agent as a link to a file of that size. Done: b8476f9f; `agent-attach-bounds` moved to the 5 MiB limit.
-- [ ] 7.6 Run the cases on Windows (one `windows-agent-*` case attaching a PNG) and in the archive jobs. Partly: `windows-agent-image-attach` is written (b8476f9f) but not run here; the archive jobs' filters (`agent-`, `windows-agent-`) take the new cases with no workflow change.
+- [x] 7.6 Run the cases on Windows (one `windows-agent-*` case attaching a PNG) and in the archive jobs. Done: `windows-agent-image-attach` (b8476f9f) passed on a Windows 11 desktop after the rebase onto 3542577f (1 passed, 16.4 s); the archive jobs' filters (`agent-`, `windows-agent-`) take the new cases with no workflow change.
 
 ## 8. Docs and checks
 
