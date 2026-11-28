@@ -769,3 +769,50 @@ fn a_prompt_sends_its_attachments_first_and_names_them() {
     settle(&cx);
     assert_eq!(drained(&mut refused), [AttachRefused("a prompt takes at most 8 attachments".into())]);
 }
+
+/// `agents-file-mentions` 4.4: typing an `@` word sends a search, its
+/// answer becomes the list, the next query waits for it, and enter attaches
+/// the file and takes the word out; a search that can't go shows nothing.
+#[test]
+fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
+    use crate::agent::commands::CompletionKey;
+    use crate::agent::model::Draft;
+    use crate::remote::protocol::client::AgentFiles;
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.typed("fix @m", 6, false, cx));
+    assert_eq!(zone.take_calls(), [Call::FindFiles("m".into())]);
+    zone.agent.update(&mut cx, |agent, cx| agent.typed("fix @ma", 7, false, cx));
+    assert!(zone.take_calls().is_empty(), "one search at a time");
+    let found = |req, query: &str, paths: &[&str]| AgentFiles {
+        req,
+        session: 1,
+        query: query.into(),
+        paths: paths.iter().map(|path| path.to_string()).collect(),
+        partial: false,
+    };
+    zone.sink.files(1, found(1, "m", &["src/main.rs", "Cargo.toml"]));
+    settle(&cx);
+    assert_eq!(zone.take_calls(), [Call::FindFiles("ma".into())], "the query behind it");
+    zone.sink.files(2, found(2, "ma", &["src/main.rs", "docs/main.md"]));
+    settle(&cx);
+    zone.agent.read_with(&cx, |agent, _| {
+        let rows: Vec<&str> = agent.model().completion().unwrap().items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(rows, ["src/main.rs", "docs/main.md"]);
+    });
+    zone.agent.update(&mut cx, |agent, cx| agent.completion(Some(CompletionKey::Enter), None, cx));
+    settle(&cx);
+    assert_eq!(drained(&mut updates), [AgentUpdate::SetDraftAt("fix ".into(), 4)]);
+    zone.agent.read_with(&cx, |agent, _| assert_eq!(agent.model().drafts(), [Draft::link("src/main.rs")]));
+
+    zone.refuse.set(Some(NotSent::NotOffered));
+    zone.agent.update(&mut cx, |agent, cx| agent.typed("fix @x", 6, false, cx));
+    assert_eq!(zone.take_calls(), [Call::FindFiles("x".into())]);
+    zone.agent.read_with(&cx, |agent, _| {
+        assert!(agent.model().completion().is_none());
+        assert_eq!(agent.model().refusal(), None, "silent");
+    });
+}

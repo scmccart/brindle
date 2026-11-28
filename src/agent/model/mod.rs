@@ -46,6 +46,7 @@ mod dump;
 mod facts;
 mod ledger;
 mod login;
+mod mention;
 mod options;
 mod paging;
 mod phase;
@@ -245,6 +246,9 @@ pub struct ChatModel {
     /// Escape closed the list: it stays closed until the text stops being
     /// a command word.
     dismissed: bool,
+    /// The `@` word's file searches and their answer (OpenSpec change
+    /// `agents-file-mentions`).
+    mentions: mention::Mentions,
     /// The attachments the next prompt takes (OpenSpec change
     /// `agents-prompt-context`, decision 7).
     attached: Vec<Attached>,
@@ -312,6 +316,7 @@ impl ChatModel {
             draft: (String::new(), 0),
             completion: None,
             dismissed: false,
+            mentions: mention::Mentions::default(),
             attached: Vec::new(),
             next_draft: 0,
             attach_refused: false,

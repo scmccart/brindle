@@ -43,6 +43,10 @@ pub enum NotSent {
     /// The link is down, for a request that never waits for the next link
     /// (a fetch).
     LinkDown,
+    /// The link's core doesn't take the request: a file search on a core
+    /// whose `WELCOME` didn't offer it (OpenSpec change
+    /// `agents-file-mentions`, decision 8). Nothing was sent.
+    NotOffered,
 }
 
 /// How a request the zone sent failed (decision 5).
@@ -251,7 +255,9 @@ impl ChatModel {
     pub fn not_sent(&mut self, sent: Sent, why: NotSent) -> Replied {
         let text = match why {
             NotSent::Starting => return self.held_back(sent),
-            NotSent::Gone => UNSENT,
+            // Only a file search is ever not offered, and the mention
+            // model takes its outcome, never the ledger.
+            NotSent::Gone | NotSent::NotOffered => UNSENT,
             NotSent::LinkDown => LINK_DOWN,
         };
         match sent {
@@ -341,7 +347,7 @@ impl ChatModel {
     pub fn cancel_not_sent(&mut self, why: NotSent) {
         match why {
             NotSent::Starting => {}
-            NotSent::Gone => self.server_note(UNSENT),
+            NotSent::Gone | NotSent::NotOffered => self.server_note(UNSENT),
             NotSent::LinkDown => self.server_note(LINK_DOWN),
         }
     }

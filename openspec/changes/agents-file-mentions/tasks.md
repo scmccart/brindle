@@ -23,10 +23,14 @@
 
 ## 4. The client
 
-- [ ] 4.1 `src/remote/local/connection.rs`: `Negotiated` keeps `find_files`; `Running::find_files(query)` (`Carry::Never`, `NotSent::NotOffered` when the link doesn't offer it); `AGENT_FILES` routed to the session's sink (`SessionSink::files`); the request id kept; `endpoint_env.rs`, `session.rs` and `remote/mod.rs` follow. Verify: connection unit tests: not offered, offered and answered, the answer routed.
-- [ ] 4.2 `src/agent/mentions.rs` (whole pure module): `word(text, cursor)` and `remove(text, range)`. Verify: unit tests (design decision 14) and the architecture test.
-- [ ] 4.3 `src/agent/model/mention.rs` (whole pure module) and `commands.rs`/`model/options.rs`: `Asking`, `Stage::Files`, `Pick::File`, the rows filtered while waiting, the keys, a choice attaching `Draft::link` and removing the word, the ninth refused, `NotOffered` and refusals silent, the dump's `--- completion files` line. Verify: model unit tests, including the dump line.
-- [ ] 4.4 The shell: `src/agent/mod.rs` sends the searches the model asks for and applies a choice; `sink.rs` hands `AGENT_FILES` to the model (`AgentEvent::Files`); the view's rows come from the completion as the slash list's do. Verify: the sink's unit test; `cargo build`; `cargo clippy --locked --workspace --all-targets -- -D warnings`.
+- [x] 4.1 `src/remote/local/connection.rs`: `Negotiated` keeps `find_files`; `Running::find_files(query)` (`Carry::Never`, `NotSent::NotOffered` when the link doesn't offer it); `AGENT_FILES` routed to the session's sink (`SessionSink::files`); the request id kept; `endpoint_env.rs`, `session.rs` and `remote/mod.rs` follow. Verify: connection unit tests: not offered, offered and answered, the answer routed.
+  Done: `Negotiated { protocol, find_files }` from the `WELCOME`; a search while the link is down is `NotSent::LinkDown` (the design's "or the last one" reads as down, never sent); two connection tests.
+- [x] 4.2 `src/agent/mentions.rs` (whole pure module): `word(text, cursor)` and `remove(text, range)`. Verify: unit tests (design decision 14) and the architecture test.
+  Done: four unit tests; in `PURE_MODULES` and fcis's table.
+- [x] 4.3 `src/agent/model/mention.rs` (whole pure module) and `commands.rs`/`model/options.rs`: `Asking`, `Stage::Files`, `Pick::File`, the rows filtered while waiting, the keys, a choice attaching `Draft::link` and removing the word, the ninth refused, `NotOffered` and refusals silent, the dump's `--- completion files` line. Verify: model unit tests, including the dump line.
+  Done: `Mentions` (asking, due, asked, answer, dismissed) and `Stage::Files { partial }`; a refused file is `KeyOutcome::Refused`; an answer dropped while no mention shows lets its query be asked again; seven model tests.
+- [x] 4.4 The shell: `src/agent/mod.rs` sends the searches the model asks for and applies a choice; `sink.rs` hands `AGENT_FILES` to the model (`AgentEvent::Files`); the view's rows come from the completion as the slash list's do. Verify: the sink's unit test; `cargo build`; `cargo clippy --locked --workspace --all-targets -- -D warnings`.
+  Done: `Agent::search_due` after typing, keys and answers; a search's failed reply logged at debug and shown nowhere; the sink's test and a zone test over the real sink; clippy clean. The view needed no change.
 
 ## 5. End to end and docs
 

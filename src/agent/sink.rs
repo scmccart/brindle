@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use crate::agent::conversations::Page;
 use crate::agent::model::{ReplyError, StartFailure};
-use crate::remote::protocol::client::{AgentConversations, AttachmentText};
+use crate::remote::protocol::client::{AgentConversations, AgentFiles, AttachmentText};
 use crate::agent::shared::AgentShared;
 use crate::remote::protocol::RequestId;
 use crate::terminal::events::{Admit, EventGate, Kind, Merge, Recovered};
@@ -67,6 +67,11 @@ pub enum AgentEvent {
     /// The kept text `id` answering the read `request` (`ATTACHMENT`,
     /// OpenSpec change `agents-prompt-context`), in place of its reply.
     Attachment { request: RequestId, id: u64, text: String },
+    /// The files in the session's directory matching `query`, best first,
+    /// answering the search `request` (`AGENT_FILES`, OpenSpec change
+    /// `agents-file-mentions`), in place of its reply; `partial` when a
+    /// bound stopped the search.
+    Files { request: RequestId, query: String, paths: Vec<String>, partial: bool },
     /// The core's word about the session that answers no request (a
     /// refused cancel, a holder's fault report).
     Note(String),
@@ -90,6 +95,7 @@ pub fn kind_of(event: &AgentEvent) -> Kind {
         | AgentEvent::Reply { .. }
         | AgentEvent::Conversations { .. }
         | AgentEvent::Attachment { .. }
+        | AgentEvent::Files { .. }
         | AgentEvent::Note(_)
         | AgentEvent::EndpointNote(_) => Kind::Life,
     }
@@ -274,6 +280,13 @@ impl Sink {
     /// in place of the request's reply.
     pub fn attachment(&mut self, request: RequestId, kept: AttachmentText) {
         self.send(AgentEvent::Attachment { request, id: kept.id, text: kept.text });
+    }
+
+    /// `AGENT_FILES` answering the search `request`: the files go to the
+    /// zone in place of the request's reply.
+    pub fn files(&mut self, request: RequestId, found: AgentFiles) {
+        let AgentFiles { query, paths, partial, .. } = found;
+        self.send(AgentEvent::Files { request, query, paths, partial });
     }
 
     pub fn link_down(&mut self) {
@@ -472,6 +485,19 @@ mod tests {
         let (mut sink, mut feed) = Sink::with_fault(None);
         sink.attachment(5, AttachmentText { req: 5, session: 7, id: 3, text: "ok\n".into() });
         assert_eq!(taken(&mut feed), [AgentEvent::Attachment { request: 5, id: 3, text: "ok\n".into() }]);
+    }
+
+    /// `agents-file-mentions` 4.4: a search's answer reaches the zone as
+    /// its files, under its request.
+    #[test]
+    fn a_searchs_answer_reaches_the_zone_as_its_files() {
+        let (mut sink, mut feed) = Sink::with_fault(None);
+        let found = AgentFiles { req: 6, session: 7, query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true };
+        sink.files(6, found);
+        assert_eq!(
+            taken(&mut feed),
+            [AgentEvent::Files { request: 6, query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true }]
+        );
     }
 
     /// An event that doesn't decode is refused with why; the ones before it

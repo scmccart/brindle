@@ -371,6 +371,13 @@ impl Session {
         self.running(|running| running.read_attachment(id))
     }
 
+    /// Searches the session's directory for files matching `query`
+    /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`), as
+    /// [`Session::prompt`]; the files reach the sink in place of a reply.
+    pub fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
+        self.running(|running| running.find_files(query))
+    }
+
     /// Sends the held prompt again (`AGENT_RESEND`), as [`Session::prompt`].
     pub fn resend(&self) -> Result<RequestId, NotSent> {
         self.running(Running::resend)
