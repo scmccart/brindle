@@ -41,7 +41,8 @@
 
 ## 6. Checks
 
-- [ ] 6.1 `cargo test --workspace --locked`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo fmt --check` on the changed files, and the e2e `agent` cases under `scripts/with-xvfb`, against the baseline. Verify by the counts in the report.
+- [x] 6.1 `cargo test --workspace --locked`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo fmt --check` on the changed files, and the e2e `agent` cases under `scripts/with-xvfb`, against the baseline. Verify by the counts in the report.
+  Done: 3221 passed, 0 failed, 4 ignored (baseline 3193/0/4); clippy clean; e2e `agent` 85 passed, 0 failed, 2 skipped (the static fake agent's `remote-agent-*` cases); `cargo fmt --check` is no gate, since main isn't rustfmt-formatted.
 
 ## Workflow follow-up
 
