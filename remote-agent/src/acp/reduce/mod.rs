@@ -2643,6 +2643,81 @@ mod tests {
         );
     }
 
+    /// `agents-client-terminals` decision 2: each agent asked to run a shell
+    /// command with `clientCapabilities.terminal` offered (Windows hosts,
+    /// the second prompt `cmd /c echo 1 2 3 4` when `seq 1 4` found no
+    /// command). None called a `terminal/*` method.
+    const CLIENT_TERMINAL_CAPTURES: [(&str, &[u8]); 4] = [
+        (
+            "antigravity-1.5.17-client-terminal",
+            include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.17-client-terminal.log"),
+        ),
+        (
+            "claude-agent-acp-0.113.0-client-terminal",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-client-terminal.log"),
+        ),
+        (
+            "codex-acp-2.12.1-client-terminal",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-client-terminal.log"),
+        ),
+        (
+            "copilot-1.0.117-client-terminal",
+            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-client-terminal.log"),
+        ),
+    ];
+
+    /// An agent offered terminals that never calls them gets the session
+    /// it always had: none created, no request of its answered as a
+    /// terminal's. Codex puts its own `{"type":"terminal","terminalId":
+    /// "exec-<uuid>"}` in a tool call's content and its output in `_meta`
+    /// (`terminal_info`, `terminal_output_delta`): that id is its own, never
+    /// looked up among Brindle's terminals, and the row shows the output as
+    /// it did before terminals existed.
+    #[test]
+    fn an_agent_offered_terminals_that_never_calls_them_gets_the_session_it_always_had() {
+        let offered = || {
+            let mut agent = Agent::in_dir("/home/user/scratch");
+            let env = BTreeMap::from([("HOME".to_owned(), "/home/u".to_owned())]);
+            assert!(agent.s.offer_terminals(Some(&env)));
+            agent.step(Input::Spawned);
+            agent
+        };
+        for (name, log) in CLIENT_TERMINAL_CAPTURES {
+            assert!(
+                !String::from_utf8_lossy(log).contains(r#""method":"terminal/"#),
+                "{name}: an agent called a terminal method"
+            );
+            let agent = offered();
+            assert_eq!(agent.last("initialize")["params"]["clientCapabilities"]["terminal"], json!(true), "{name}");
+            let agent = replay_into(agent, log, |_| {});
+            assert!(agent.s.terminals.live.is_empty(), "{name}: a terminal was created");
+            assert!(
+                agent.sent.iter().all(|line| line["error"]["code"] != -32601),
+                "{name}: a request went unanswered as unknown"
+            );
+        }
+
+        let agent = replay_into(offered(), CLIENT_TERMINAL_CAPTURES[2].1, |_| {});
+        let all = tools(&agent);
+        let titled = |text: &str| {
+            all.iter()
+                .find(|entry| matches!(entry, Entry::Tool { title, .. } if title.contains(text)))
+                .unwrap_or_else(|| panic!("no tool titled {text}: {all:?}"))
+        };
+        let (first, second) = (titled("'seq 1 4'"), titled("echo 1 2 3 4"));
+        let shown = |entry: &Entry| -> String {
+            content_of(entry)
+                .iter()
+                .filter_map(|item| match item {
+                    ToolItem::Output(output) => Some(output.text.as_str().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(shown(first).contains("The term 'seq' is not recognized"), "{:?}", content_of(first));
+        assert_eq!(shown(second), "1 2 3 4\n", "{:?}", content_of(second));
+    }
+
     #[test]
     fn antigravitys_string_request_id_is_answered_verbatim_and_its_tool_status_goes_back() {
         // `replay` checks the answer's bytes against the captured `"id":"1"`.
