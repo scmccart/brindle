@@ -647,8 +647,7 @@ mod tests {
     /// replay holding plans carries them.
     #[test]
     fn plans_fold_and_replay() {
-        use crate::agent::transcript::{ItemStatus, Plan, PlanBody, Priority};
-        use brindle_transcript::PlanItem;
+        use crate::agent::transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
         let plan = Plan {
             id: String::new(),
             body: PlanBody::Items {

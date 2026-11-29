@@ -1583,7 +1583,7 @@ fn checklist_plan(id: &str, items: &[(&str, crate::agent::transcript::ItemStatus
     use crate::agent::transcript::{Plan, PlanBody, Priority};
     let items = items
         .iter()
-        .map(|(text, status)| brindle_transcript::PlanItem {
+        .map(|(text, status)| crate::agent::transcript::PlanItem {
             text: (*text).into(),
             status: status.clone(),
             priority: Priority::Medium,

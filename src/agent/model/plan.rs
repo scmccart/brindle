@@ -242,7 +242,7 @@ impl ChatModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brindle_transcript::PlanItem;
+    use crate::agent::transcript::PlanItem;
 
     /// The summary line of `plan`, as the zone builds it.
     fn plan_summary(plan: &Plan) -> Summary {

@@ -739,8 +739,8 @@ mod tests {
 
     // agents-plans 4.4: the `--- plan` and `--- plan-item` lines.
 
-    fn plan_item(text: &str, status: ItemStatus, priority: Priority) -> brindle_transcript::PlanItem {
-        brindle_transcript::PlanItem { text: text.into(), status, priority }
+    fn plan_item(text: &str, status: ItemStatus, priority: Priority) -> crate::agent::transcript::PlanItem {
+        crate::agent::transcript::PlanItem { text: text.into(), status, priority }
     }
 
     fn plan_event(id: &str, body: PlanBody) -> Event {
