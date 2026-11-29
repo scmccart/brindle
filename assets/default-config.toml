@@ -58,8 +58,9 @@ when = "unfocused"
 
 # Agent zones. A tool call row opens to show the call's diffs, command output
 # and other content: "open" or "closed" while the call runs (tool_details),
-# and once it has finished (tool_details_when_done). A row you open or close
-# by hand stays as you left it.
+# and once it has finished (tool_details_when_done). Both are closed unless
+# set; a click on a row's line opens it. A row you open or close by hand
+# stays as you left it.
 #
 # Text attached to a prompt (a command's output, a file dropped on a remote
 # agent's zone) is kept in a file beside the agent, so the agent can read it
@@ -70,7 +71,7 @@ when = "unfocused"
 # conversation's texts stay attachments_keep_days days after its zone is
 # closed (0 to 3650; 0 removes them at once).
 [agent]
-tool_details = "open"
+tool_details = "closed"
 tool_details_when_done = "closed"
 # attachments_dir = "~/.cache/brindle/attachments"
 attachments_keep_days = 14

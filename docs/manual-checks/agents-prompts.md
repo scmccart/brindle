@@ -9,8 +9,11 @@ These are the checks the e2e suite can't make for the agent changes since `agent
 | 3 | #160 | agents-prompt-context: attaching output, files and dropped files | yes |
 | 4 | #162 | agents-prompt-images: images and uploads in pieces | not yet |
 | 5 | #161 | agents-option-defaults: a profile's starting options | not yet |
+| 6 | this PR | agents-zone-review-fixes: round 2 fixes | not yet |
 
 The suite never sends real keys or pointer presses, never drops files and never runs a real agent. So these need a person, a real pointer and the free-tier agents.
+
+Size limits are not manual checks. Where a test covers one, the check below says "Covered by" and names the test and what it asserts. A box stays only for what no test can see, and it says why. The unit tests run in plain `cargo test`; the e2e cases run with a fake agent under `scripts/with-xvfb`.
 
 Tick each box as you go. Note anything odd under the check, with the platform and theme. Unless a check names one platform, do it on Windows and on Linux.
 
@@ -100,16 +103,22 @@ scripts/run-throwaway.ps1 -Config C:/Temp/agents-check.toml -Log
 
 ## 2. Event and entry bounds (#155)
 
-- [ ] **A reply over 1 MiB,** such as a very long code listing.
-  - It continues in a new bubble, cut at a line break.
-  - The joined text is the whole reply.
-  - After a quit and relaunch, the same bubbles show.
-- [ ] **An agent's edit of a file of tens of thousands of lines.**
-  - The diff row shows the first lines and says how many were omitted.
-  - The session stays usable.
-- [ ] **A tool call with a large raw input.**
-  - Its raw input ends with `…`.
-  - The zone stays responsive.
+- **A reply over 1 MiB.**
+  - Covered by `acp::reduce::tests::a_long_reply_continues_in_new_entries_cut_at_line_breaks`. A 2.5 MiB reply, streamed in 32 KiB and in 30,000-byte chunks, becomes three agent entries of at most 1 MiB each. Each is cut at a line break when one fits, and the texts joined are the reply.
+  - Covered by `a_1_mib_reply_stays_one_entry`: a reply of exactly 1 MiB stays one entry.
+  - Covered by `a_20_mib_thought_leaves_the_log_within_its_limit_after_every_step`: the log stays within its limit, and the checkpoint encodes.
+- [ ] **The same bubbles after a relaunch.** Make a reply over 1 MiB, quit, then relaunch. The same bubbles show.
+  - Why it is still a box: no case yet sends a reply this long and then relaunches. A fake-agent case could check it, so this is a gap in the suite, flagged in this change's report, not a check only a person can make.
+- **An agent's edit of a file of tens of thousands of lines.**
+  - Covered by `acp::diff::tests::a_300000_line_empty_diff_keeps_what_fits_and_allocates_no_more`. A 300,000-line diff keeps at most 16,384 lines, counts the rest as omitted, and fits in one item.
+  - Covered by `acp::reduce::tests::a_300000_line_empty_diff_makes_no_event_past_the_limit`: no event passes its limit.
+  - Covered by `agent::tool::tests::long_items_come_in_parts_with_their_marks`: the row ends with "N more lines not shown".
+- [ ] **The session stays usable** after a real agent edits such a file.
+  - Why it is still a box: this is responsiveness, a feel on a real machine, not a value the dump shows.
+- **A tool call with a large raw input.**
+  - Covered by `acp::v1::decode::tests::a_long_raw_string_is_cut_at_its_bound_at_a_character_boundary`.
+  - Covered by `acp::reduce::tests::raw_text_cuts_a_long_value_with_an_ellipsis_within_its_limit`: the raw value ends with `…` within 16 KiB.
+- [ ] **The zone stays responsive** with that raw input. Why it is still a box: a feel, as above.
 
 ## 3. Attaching output, files and dropped files (#160)
 
@@ -137,10 +146,22 @@ scripts/run-throwaway.ps1 -Config C:/Temp/agents-check.toml -Log
 - [ ] **An image row.** Send a prompt with an image, then press its row in the conversation.
   - It opens with its picture, sized before it decodes, so nothing jumps, and another press closes it.
   - Check it in brindle-light, brindle-dark and solarized-dark.
-- [ ] **A large output.** Attach a command output of a few MiB, send it, then open its row: it shows the first 256 KiB, with the line "the first 256 KiB of N MiB".
-- [ ] **A slow send.** Over SSH on a slow link, send about 8 MiB of images.
-  - The input shows "sending attachments: X of Y".
-  - Escape mid-send stops it, and the text and the attachments stay.
+- **A large output.**
+  - Covered by `agent-text-large`: a 1 MiB command output is attached whole, and it reaches the agent as a link to its kept file of that size.
+  - Covered by `agent::model::attach::tests::a_long_texts_row_shows_its_first_256_kib`: a 3 MiB text's row shows its first 256 KiB, cut at a whole character, and says how long the whole is.
+  - Covered by `progress_and_the_long_text_line_read_as_sizes`: the line reads "the first 256 KiB of 3 MiB".
+  - Covered by `agent-attach-bounds`: an output over 256 KiB is refused with its size, and one between 64 and 256 KiB goes whole as a link.
+- **A slow send's progress and stop.**
+  - Covered by `agent::model::attach::tests::a_send_goes_upload_by_upload_with_its_progress_then_prompts`: the progress counts the bytes taken of the total.
+  - Covered by `progress_and_the_long_text_line_read_as_sizes`: the text reads "sending attachments: 1 MiB of 5 MiB".
+  - Covered by `a_stop_mid_upload_ends_the_send_and_keeps_the_draft`: a stop mid-piece ends the send and keeps the draft.
+  - Covered by `remote::local::upload::tests::a_stop_ends_an_upload_at_any_point`.
+  - Covered by the helper's upload tests in `server/core/attachments.rs` and `remote-agent/tests/agents.rs`: pieces, ends, abandoned uploads and a core restart.
+  - Covered by `agent-image-bounds`: an image over 5 MiB, and a prompt over 8 MiB, are refused.
+- [ ] **A slow send over a real slow link.** Over SSH on a slow link, send about 8 MiB of images.
+  - The progress line shows and advances.
+  - Escape mid-send stops it, and the text and attachments stay.
+  - Why it is still a box: the suite has no slow link, so the line shows there only for a moment. What a person sees on a real link is the check.
 - [ ] **Real agents.**
   - An agent that takes images (Claude, Codex, Copilot, Antigravity) describes a pasted screenshot.
   - An agent without images gets a link to the kept file.
@@ -160,6 +181,34 @@ Switch to `main` after #161 merges, then rebuild.
 - [ ] **A continued conversation.** Continue a conversation that was set to a non-default mode and model.
   - Known gap: Codex comes back on its defaults, and Claude keeps its mode but not its model. The queued follow-up `agents-option-restore` fixes it.
   - Note what you see.
+
+## 6. Round 2 fixes (agents-zone-review-fixes)
+
+These check the fixes for the problems reported in round 2. Build the branch `fix/agents-zone-review`, then run the throwaway build as in Setup.
+
+- [ ] **Claude's current models.** Give a Claude profile `command = "npx"`, `args = ["-y", "@agentclientprotocol/claude-agent-acp"]`, the README's example. On Windows, use `cmd` with `/c npx …`.
+  - The footer's Model list shows the 5.x models.
+  - The old `claude-code-acp` command shows the older list, which is that adapter's own.
+- [ ] **Tool rows start closed.** With no `[agent]` table, run a turn with tool calls (Codex or Copilot).
+  - Each call's row shows its line alone, while it runs and once it's done.
+  - A press on a row's line opens it.
+  - A pending permission still shows its call's diff above its buttons. After the answer, the row is its line alone.
+  - With `tool_details = "open"`, a running call's row opens until it finishes, as before.
+- [ ] **A diff's wrapped lines meet.** Ask Copilot to write a short Markdown file with a few long lines (as in round 2's `apply_patch`), then open its row.
+  - No thin line crosses the diff between two lines, wrapped or not.
+  - Check in brindle-dark, brindle-light and solarized-dark.
+  - Check at 100 %, 125 % and 150 % display scaling on Windows, and at a fractional scale on Linux if you have one.
+- [ ] **A Codex command of several lines.** Ask Codex on Windows to write a file with a PowerShell here-string, as in round 2.
+  - The row's title is one line, cut with `…`, with no empty space under it.
+  - Opening the row shows the whole command first, in a block labelled `command`, line for line, single spaced, with a copy button that copies it.
+  - Its output follows.
+  - The doubled backslashes are Codex's own: its title holds `\\` in its bytes.
+- [ ] **Codex's Guardian review.** In the same turn, the review shows as a tool row with a shield, not the brain.
+  - Its line reads `in review` while it runs, then `approved · risk low` (or Codex's status and risk).
+  - Opening it shows its report in a block labelled `review`, one line per field.
+  - Press escape while a review runs: the row keeps its shield and reads `aborted`, with a failed badge.
+  - Check its look in brindle-dark, brindle-light and solarized-dark.
+- [ ] **Spacing around a user's message** (not changed). About 50 px above and below a user's bubble is its padding and the hover row with its copy button, as designed. Say whether it still looks too loose; a change would be its own.
 
 ## Not yet testable
 

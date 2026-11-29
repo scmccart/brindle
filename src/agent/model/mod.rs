@@ -591,7 +591,7 @@ mod tests {
     fn held_text_counts_the_copies() {
         use crate::agent::tool::RowState;
         use crate::agent::transcript::ToolItem;
-        let mut zone = Zone::ready();
+        let mut zone = Zone::ready().open_while_running();
         let tool = in_progress("c1", vec![ToolItem::Text { text: "abcdefgh".repeat(512), cut: false }]);
         zone.feed(&[
             added(1, user(&"u".repeat(2048))),

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use gpui::SharedString;
 
-use crate::agent::transcript::{DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolItem, ToolStatus};
+use crate::agent::transcript::{DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolItem, ToolKind, ToolStatus};
 use crate::config::AgentConfig;
 pub use crate::config::Shown;
 
@@ -28,8 +28,10 @@ pub struct ToolPolicy {
 }
 
 impl Default for ToolPolicy {
+    /// Closed, running or finished (OpenSpec change
+    /// `agents-zone-review-fixes` decision 1, the user's).
     fn default() -> Self {
-        Self { running: Shown::Open, done: Shown::Closed }
+        Self { running: Shown::Closed, done: Shown::Closed }
     }
 }
 
@@ -106,17 +108,28 @@ pub fn unfinished(status: ToolStatus) -> bool {
     }
 }
 
-/// Whether a tool entry has anything to open: content, a count of items
-/// left out, locations, or a raw value.
+/// Whether a tool entry has anything to open: a title of several lines,
+/// content, a count of items left out, locations, or a raw value.
 pub fn has_detail(entry: &Entry) -> bool {
     match entry {
-        Entry::Tool { content, more, locations, input, result, .. } => {
-            !content.is_empty() || *more > 0 || !locations.is_empty() || input.is_some() || result.is_some()
+        Entry::Tool { title, content, more, locations, input, result, .. } => {
+            several_lines(title)
+                || !content.is_empty()
+                || *more > 0
+                || !locations.is_empty()
+                || input.is_some()
+                || result.is_some()
         }
         Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
             false
         }
     }
+}
+
+/// Whether a title holds a line break: its line shows it on one line
+/// ([`brindle_ui::one_line`]), so its detail shows it whole.
+fn several_lines(title: &str) -> bool {
+    title.contains(['\n', '\r'])
 }
 
 /// A diff line's sign, and one line of a diff as drawn: its sign, its line
@@ -134,7 +147,9 @@ pub fn continues_into(part: &DetailPart, next: Option<&DetailPart>) -> bool {
         (DetailPart::Diff { item, .. }, Some(DetailPart::Diff { item: next, head: None, .. }))
         | (DetailPart::Output { item, .. }, Some(DetailPart::Output { item: next, head: None, .. })) => item == next,
         (
-            DetailPart::Text { .. }
+            DetailPart::Title { .. }
+            | DetailPart::Text { .. }
+            | DetailPart::Report { .. }
             | DetailPart::Diff { .. }
             | DetailPart::Output { .. }
             | DetailPart::Locations { .. }
@@ -197,9 +212,16 @@ impl Raw {
 /// its lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailPart {
+    /// The call's whole title, when it has several lines (OpenSpec change
+    /// `agents-zone-review-fixes`, decision 3), under `label`: `command`
+    /// for an execute call, `title` for any other.
+    Title { label: SharedString, text: SharedString },
     /// Text item `item`, its Markdown rendered by the model; its source
     /// stays in the entry (OpenSpec change `agents-absorb-cost`, decision 8).
     Text { item: usize },
+    /// A review's text item `item` (decision 5 of `agents-zone-review-fixes`):
+    /// plain text with its line breaks, not Markdown.
+    Report { item: usize, text: SharedString },
     /// Up to [`DETAIL_LINES`] lines of diff item `item`.
     Diff { item: usize, head: Option<DiffHead>, rows: Arc<[DiffRow]> },
     /// Up to [`DETAIL_LINES`] lines of output item `item`, whole lines with
@@ -237,18 +259,113 @@ fn plural(count: u64, one: &str, many: &str) -> String {
     if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
 }
 
-/// A tool call's detail, in order: its content items (a text item whole, a
-/// diff's or an output's lines [`DETAIL_LINES`] at a time, each with the
-/// marks for what it left out), the count of items left out, then its
-/// locations, then its raw input and result only when it has no content
-/// items. Empty for an entry with nothing to open.
+/// A review an agent made of another call before it ran (OpenSpec change
+/// `agents-zone-review-fixes`, decision 5), such as Codex's Guardian
+/// review: a `think` call whose raw value holds `review.status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    pub status: ReviewStatus,
+    /// `review.riskLevel`, when it names one.
+    pub risk: Option<String>,
+}
+
+/// Where a review is: the statuses a capture shows (Codex 2.12.1's
+/// `inProgress`, `approved`, and `aborted` after a cancel), else the
+/// agent's own name for it, such as a denial no capture shows yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewStatus {
+    InProgress,
+    Approved,
+    Aborted,
+    /// A status this build doesn't know, as the agent named it.
+    Other(String),
+}
+
+impl ReviewStatus {
+    fn read(name: &str) -> Self {
+        match name {
+            "inProgress" | "in_progress" => Self::InProgress,
+            "approved" => Self::Approved,
+            "aborted" => Self::Aborted,
+            other => Self::Other(other.to_string()),
+        }
+    }
+
+    /// The dump's word: `in_progress`, `approved`, `aborted` or
+    /// `other:NAME`.
+    pub fn word(&self) -> String {
+        match self {
+            Self::InProgress => "in_progress".into(),
+            Self::Approved => "approved".into(),
+            Self::Aborted => "aborted".into(),
+            Self::Other(name) => format!("other:{name}"),
+        }
+    }
+}
+
+/// The review a tool entry is: for a `think` call, the `review` its raw
+/// result holds, else its raw input's. A raw value that isn't JSON (a
+/// string, or one cut at its bound) or has no `review.status` string is no
+/// review.
+pub fn review(entry: &Entry) -> Option<Review> {
+    let Entry::Tool { kind: ToolKind::Think, input, result, .. } = entry else { return None };
+    let read = |raw: &Option<String>| {
+        let value: serde_json::Value = serde_json::from_str(raw.as_deref()?).ok()?;
+        let review = value.get("review")?;
+        let status = ReviewStatus::read(review.get("status")?.as_str()?);
+        let risk = review.get("riskLevel").and_then(serde_json::Value::as_str).map(str::to_string);
+        Some(Review { status, risk })
+    };
+    read(result).or_else(|| read(input))
+}
+
+/// A review's words on its row's line: `approved · risk low`, `in review`.
+pub fn review_words(review: &Review) -> SharedString {
+    let status = match &review.status {
+        ReviewStatus::InProgress => "in review",
+        ReviewStatus::Approved => "approved",
+        ReviewStatus::Aborted => "aborted",
+        ReviewStatus::Other(name) => name,
+    };
+    match &review.risk {
+        Some(risk) => format!("{status} \u{b7} risk {risk}").into(),
+        None => SharedString::from(status.to_string()),
+    }
+}
+
+/// A tool call's detail, in order: its title when it has several lines,
+/// its content items (a text item whole, a diff's or an output's lines
+/// [`DETAIL_LINES`] at a time, each with the marks for what it left out),
+/// the count of items left out, then its locations, then its raw input
+/// and result only when it has no content items. Empty for an entry with
+/// nothing to open.
 pub fn detail(entry: &Entry) -> Vec<DetailPart> {
-    let Entry::Tool { content, more, locations, input, result, .. } = entry else { return Vec::new() };
+    let Entry::Tool { title, kind, content, more, locations, input, result, .. } = entry else { return Vec::new() };
     let mut parts = Vec::new();
+    if several_lines(title) {
+        let label = match kind {
+            ToolKind::Execute => "command",
+            ToolKind::Read
+            | ToolKind::Edit
+            | ToolKind::Delete
+            | ToolKind::Move
+            | ToolKind::Search
+            | ToolKind::Think
+            | ToolKind::Fetch
+            | ToolKind::SwitchMode
+            | ToolKind::Other => "title",
+        };
+        parts.push(DetailPart::Title { label: label.into(), text: title.clone().into() });
+    }
+    let is_review = review(entry).is_some();
     for (item, content) in content.iter().enumerate() {
         match content {
-            ToolItem::Text { cut, .. } => {
-                parts.push(DetailPart::Text { item });
+            ToolItem::Text { text, cut } => {
+                parts.push(if is_review {
+                    DetailPart::Report { item, text: text.clone().into() }
+                } else {
+                    DetailPart::Text { item }
+                });
                 if *cut {
                     parts.push(DetailPart::Mark { text: "The rest of this text isn't kept".into() });
                 }
@@ -438,7 +555,7 @@ pub fn copy_text(item: &ToolItem) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::transcript::{Hunk, Location, ToolKind};
+    use crate::agent::transcript::{Hunk, Location};
 
     fn tool(content: Vec<ToolItem>) -> Entry {
         let Entry::Tool { call, title, kind, status, .. } =
@@ -510,9 +627,12 @@ mod tests {
                 }
             }
         }
-        // The defaults: open while running, closed once done.
-        assert_eq!(row_state(&full, None, true, false, ToolPolicy::default()), RowState::Open);
+        // The defaults (`agents-zone-review-fixes` decision 1, the user's):
+        // closed while running and once done; a pending permission still
+        // shows the detail.
+        assert_eq!(row_state(&full, None, true, false, ToolPolicy::default()), RowState::Closed);
         assert_eq!(row_state(&full, None, false, false, ToolPolicy::default()), RowState::Closed);
+        assert_eq!(row_state(&full, None, true, true, ToolPolicy::default()), RowState::WithPermission);
         assert_eq!(RowState::WithPermission.word(), "permission");
         assert_eq!(RowState::Nothing.open(), None);
         assert_eq!(RowState::Closed.open(), Some(false));
@@ -558,6 +678,179 @@ mod tests {
         assert_eq!(parts[2], DetailPart::Raw { which: Raw::Result, text: "done".into() });
         assert!(detail(&tool(Vec::new())).is_empty());
         assert!(detail(&Entry::Agent { text: "x".into() }).is_empty());
+    }
+
+    /// The first lines of Codex's command title in
+    /// `codex-acp-2.12.1-command-tool-call.log`, its backslashes its own.
+    const CODEX_COMMAND: &str = "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'\n# Cycles in a Workflow Interpreter\n\nCycles let a workflow interpreter repeat a step or group of steps when a condition calls for another pass.";
+
+    fn titled(kind: ToolKind, title: &str, content: Vec<ToolItem>) -> Entry {
+        with(tool(content), |e| {
+            if let Entry::Tool { kind: k, title: t, .. } = e {
+                (*k, *t) = (kind, title.into());
+            }
+        })
+    }
+
+    /// `agents-zone-review-fixes` decision 3: a title of several lines is
+    /// shown whole first in the detail, labelled `command` for an execute
+    /// call and `title` for any other, so a row with nothing else opens.
+    #[test]
+    fn a_title_of_several_lines_has_a_detail_and_opens_with_it_whole() {
+        let command = titled(ToolKind::Execute, CODEX_COMMAND, Vec::new());
+        assert!(has_detail(&command));
+        assert_eq!(
+            detail(&command),
+            [DetailPart::Title { label: "command".into(), text: CODEX_COMMAND.into() }]
+        );
+        assert_eq!(row_state(&command, None, true, false, ToolPolicy::default()), RowState::Closed, "not none");
+
+        let edit = titled(ToolKind::Edit, "Edit\nmain.rs", vec![main_rs()]);
+        let parts = detail(&edit);
+        assert_eq!(parts[0], DetailPart::Title { label: "title".into(), text: "Edit\nmain.rs".into() });
+        assert!(matches!(&parts[1], DetailPart::Diff { item: 0, head: Some(_), .. }), "{parts:?}");
+        assert!(!continues_into(&parts[0], parts.get(1)));
+        let carriage = titled(ToolKind::Execute, "a\rb", Vec::new());
+        assert!(has_detail(&carriage), "a carriage return breaks a line too");
+    }
+
+    #[test]
+    fn a_one_line_title_adds_no_part() {
+        let command = titled(ToolKind::Execute, "cargo test", Vec::new());
+        assert!(!has_detail(&command));
+        assert!(detail(&command).is_empty());
+        let edit = titled(ToolKind::Edit, "Edit main.rs", vec![main_rs()]);
+        assert!(matches!(&detail(&edit)[0], DetailPart::Diff { .. }));
+    }
+
+    /// Codex's Guardian review in `codex-acp-2.12.1-command-tool-call.log`:
+    /// its `rawInput` while it runs and its `rawOutput` once done (the
+    /// action's command shortened), pretty-printed as the helper keeps raw
+    /// values.
+    fn codex_review_raw(done: bool) -> String {
+        let review = if done {
+            serde_json::json!({"status": "approved", "riskLevel": "low", "userAuthorization": "high",
+                "rationale": "This writes the explicitly requested Markdown content to the narrowly scoped workspace file using the requested PowerShell here-string."})
+        } else {
+            serde_json::json!({"status": "inProgress", "riskLevel": null, "userAuthorization": null, "rationale": null})
+        };
+        let value = serde_json::json!({
+            "threadId": "01a224c6-f05e-74c1-a4cf-13c2c4b4e9c6",
+            "turnId": "01a224c6-f88c-7222-864c-16616d04efab",
+            "startedAtMs": 1795913356414u64,
+            "reviewId": "7f2fc3c2-ceae-4b98-ab95-85f7e7d0ec50",
+            "targetItemId": "exec-978f6606-cf42-4319-9529-1d580a003e5d",
+            "review": review,
+            "action": {"type": "command", "source": "unifiedExec", "command": "pwsh.exe -Command \"…\"", "cwd": "C:\\Temp"}
+        });
+        serde_json::to_string_pretty(&value).unwrap()
+    }
+
+    const CODEX_REPORT: &str = "Status: Approved\nAction: exec pwsh.exe -Command \"…\"\nRisk: low\nAuthorization: high\nRationale: This writes the explicitly requested Markdown content to the narrowly scoped workspace file using the requested PowerShell here-string.";
+
+    fn guardian(input: Option<String>, result: Option<String>) -> Entry {
+        let report = ToolItem::Text { text: CODEX_REPORT.into(), cut: false };
+        with(titled(ToolKind::Think, "Guardian Review", vec![report]), |e| {
+            if let Entry::Tool { input: i, result: r, .. } = e {
+                (*i, *r) = (input, result);
+            }
+        })
+    }
+
+    /// `agents-zone-review-fixes` decision 5: a think call whose raw value
+    /// holds `review.status` is a review; its result, once there, wins.
+    #[test]
+    fn a_think_calls_review_is_read_from_its_raw_result_else_its_raw_input() {
+        let running = guardian(Some(codex_review_raw(false)), None);
+        assert_eq!(review(&running), Some(Review { status: ReviewStatus::InProgress, risk: None }));
+        let done = guardian(Some(codex_review_raw(false)), Some(codex_review_raw(true)));
+        assert_eq!(review(&done), Some(Review { status: ReviewStatus::Approved, risk: Some("low".into()) }));
+        // A status no capture shows yet keeps its name.
+        let denied = guardian(None, Some(r#"{"review": {"status": "denied", "riskLevel": "high"}}"#.into()));
+        assert_eq!(
+            review(&denied),
+            Some(Review { status: ReviewStatus::Other("denied".into()), risk: Some("high".into()) })
+        );
+        let other = guardian(None, Some(r#"{"review": {"status": "timedOut"}}"#.into()));
+        assert_eq!(review(&other), Some(Review { status: ReviewStatus::Other("timedOut".into()), risk: None }));
+    }
+
+    /// Codex's review aborted by a cancel
+    /// (`codex-acp-2.12.1-guardian-aborted.log`, origin/capture/guardian-review
+    /// 80e8d15): the failing update sends no `rawInput`, so the entry keeps
+    /// the in-progress one, and its `rawOutput` names the review `aborted`
+    /// with no risk. The row reads `aborted`, its badge the call's failure.
+    #[test]
+    fn a_review_aborted_by_a_cancel_reads_aborted() {
+        let raw = |status: &str| {
+            let value = serde_json::json!({
+                "threadId": "01a22518-b8a7-7941-a3c2-5fcb3c724bb1",
+                "reviewId": "a00748b7-b926-4169-a88e-f94434a48c65",
+                "targetItemId": "exec-63760976-f40f-4067-85e7-657882c3a883",
+                "decisionSource": "agent",
+                "review": {"status": status, "riskLevel": null, "userAuthorization": null, "rationale": null},
+            });
+            serde_json::to_string_pretty(&value).unwrap()
+        };
+        let aborted = with(guardian(Some(raw("inProgress")), Some(raw("aborted"))), |e| {
+            if let Entry::Tool { status, .. } = e {
+                *status = ToolStatus::Failed;
+            }
+        });
+        let found = review(&aborted).expect("still a review");
+        assert_eq!(found, Review { status: ReviewStatus::Aborted, risk: None });
+        assert_eq!(review_words(&found), "aborted");
+        assert_eq!(found.status.word(), "aborted");
+    }
+
+    #[test]
+    fn a_non_think_call_a_value_that_isnt_json_and_a_review_with_no_status_are_no_review() {
+        let execute = with(guardian(Some(codex_review_raw(false)), None), |e| {
+            if let Entry::Tool { kind, .. } = e {
+                *kind = ToolKind::Execute;
+            }
+        });
+        assert_eq!(review(&execute), None, "only a think call");
+        assert_eq!(review(&guardian(None, None)), None);
+        assert_eq!(review(&guardian(Some("{\"review\": {\"status\": \"appr…".into()), None)), None, "a cut value");
+        assert_eq!(review(&guardian(Some("thinking".into()), None)), None);
+        assert_eq!(review(&guardian(Some(r#"{"review": {"riskLevel": "low"}}"#.into()), None)), None);
+        assert_eq!(review(&guardian(Some(r#"{"review": "approved"}"#.into()), None)), None);
+        assert_eq!(review(&guardian(Some(r#"{"review": {"status": 1}}"#.into()), None)), None);
+        // A cut result doesn't hide a review its input holds.
+        let cut = guardian(Some(codex_review_raw(false)), Some("{\"review\": …".into()));
+        assert_eq!(review(&cut), Some(Review { status: ReviewStatus::InProgress, risk: None }));
+    }
+
+    #[test]
+    fn a_reviews_words_read_approved_risk_low_and_in_review() {
+        let words = |status, risk: Option<&str>| review_words(&Review { status, risk: risk.map(Into::into) });
+        assert_eq!(words(ReviewStatus::Approved, Some("low")), "approved \u{b7} risk low");
+        assert_eq!(words(ReviewStatus::InProgress, None), "in review");
+        assert_eq!(words(ReviewStatus::Other("denied".into()), Some("high")), "denied \u{b7} risk high");
+        assert_eq!(words(ReviewStatus::Aborted, None), "aborted");
+        assert_eq!(words(ReviewStatus::Approved, None), "approved");
+        assert_eq!(words(ReviewStatus::Other("timedOut".into()), None), "timedOut");
+        let word = |status: ReviewStatus| status.word();
+        assert_eq!(word(ReviewStatus::InProgress), "in_progress");
+        assert_eq!(word(ReviewStatus::Approved), "approved");
+        assert_eq!(word(ReviewStatus::Aborted), "aborted");
+        assert_eq!(word(ReviewStatus::Other("denied".into())), "other:denied");
+        assert_eq!(word(ReviewStatus::Other("timedOut".into())), "other:timedOut");
+    }
+
+    /// A review's text items are its report: plain text, its line breaks
+    /// kept, not Markdown (which would join them into one paragraph).
+    #[test]
+    fn a_reviews_text_items_are_reports() {
+        let done = guardian(None, Some(codex_review_raw(true)));
+        assert_eq!(detail(&done), [DetailPart::Report { item: 0, text: CODEX_REPORT.into() }]);
+        let thought = with(done, |e| {
+            if let Entry::Tool { result, .. } = e {
+                *result = None;
+            }
+        });
+        assert_eq!(detail(&thought), [DetailPart::Text { item: 0 }], "a think call that isn't a review");
     }
 
     /// OpenSpec change `agents-absorb-cost` decision 6: one output's parts

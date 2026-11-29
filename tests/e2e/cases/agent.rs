@@ -3344,6 +3344,11 @@ fn tool_meta(call: &str, meta: &str, more: &str) -> String {
     update(&format!(r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{call}"{more},"_meta":{{{meta}}}}}"#))
 }
 
+/// `[agent] tool_details = "open"`, before a profile: rows open while their
+/// call runs (closed by default since OpenSpec change
+/// `agents-zone-review-fixes`), for the cases that check an open row.
+const TOOL_ROWS_OPEN: &str = "\n[agent]\ntool_details = \"open\"\n";
+
 /// The line of tool entry `entry` holds `want`.
 fn tool_line(out: &crate::brindle::Output, entry: u64, want: &str) -> Result {
     let line = out.dump.agent_entry(entry);
@@ -3351,11 +3356,10 @@ fn tool_line(out: &crate::brindle::Output, entry: u64, want: &str) -> Result {
     Ok(())
 }
 
-/// A diff in a running call's open row: its item and hunk lines, the
-/// row's summary, its added and removed lines in the zone set's diff
-/// colours; once the call
-/// completes the row closes, and Toggle Tool Details opens it again, where
-/// it stays.
+/// A diff in a running call's open row (`tool_details = "open"`): its item
+/// and hunk lines, the row's summary, its added and removed lines in the
+/// zone set's diff colours; once the call completes the row closes, and
+/// Toggle Tool Details opens it again, where it stays.
 pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
     let done = gate(ctx, "done");
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -3366,7 +3370,8 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
         .step(says("done"))
         .step(stop("end_turn"))
         .profile(ctx, "diff")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi");
+    let config = format!("{TOOL_ROWS_OPEN}{profile}");
+    let started = |label| Run::new(ctx, label).config(&config).agent("Fake").first_prompt("hi");
 
     let out = started("open").wait_for("open=yes items=1").capture_at(5.0).dump_at(5.5).run()?;
     waited(&out)?;
@@ -3411,7 +3416,105 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// Command output streamed in Codex's `_meta` pieces into an open row: the
+/// Codex's capture of a command and its Guardian review
+/// (`codex-acp-2.12.1-command-tool-call.log`, OpenSpec change
+/// `agents-zone-review-fixes`).
+const CODEX_REVIEW_LOG: &str =
+    include_str!("../../../remote-agent/tests/fixtures/acp/codex-acp-2.12.1-command-tool-call.log");
+
+/// Codex's capture of a Guardian review a `session/cancel` aborted
+/// (`codex-acp-2.12.1-guardian-aborted.log`, origin/capture/guardian-review
+/// 80e8d15): the failing update sends no `rawInput`.
+const CODEX_ABORTED_LOG: &str =
+    include_str!("../../../remote-agent/tests/fixtures/acp/codex-acp-2.12.1-guardian-aborted.log");
+
+/// The `update` objects of `log`'s `session/update`s about its Guardian
+/// review, in order, each on one line.
+fn codex_review_updates(log: &str) -> Result<Vec<String>> {
+    let updates: Vec<String> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("a>c\t"))
+        .filter(|line| line.contains("guardian_assessment"))
+        .map(|line| {
+            let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+            Ok(value["params"]["update"].to_string())
+        })
+        .collect::<Result<_>>()?;
+    ensure!(updates.len() == 2, "the review's tool_call and its update: {updates:?}");
+    Ok(updates)
+}
+
+/// A think call that is a review (Codex's Guardian review, replayed from
+/// its capture) reads `review=in_progress` while it runs and its words,
+/// status and risk once done; a command whose title has several lines
+/// and no content reads `open=no` (its title to open), not `none`. A
+/// review a stop aborts (its second capture) reads `aborted`, failed.
+pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
+    let done = gate(ctx, "done");
+    let [running, approved] =
+        <[String; 2]>::try_from(codex_review_updates(CODEX_REVIEW_LOG)?).map_err(|_| "two updates")?;
+    let command = update(
+        r#"{"sessionUpdate":"tool_call","toolCallId":"c9","title":"pwsh -Command \"@'\n# Cycles\n\nA cycle repeats a step.\n'@\"","kind":"execute","status":"in_progress","content":[]}"#,
+    );
+    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
+        .step("expect session/prompt")
+        .step(update(&running))
+        .step(command)
+        .step(format!("wait-file {}", done.display()))
+        .step(update(&approved))
+        .step(says("done"))
+        .step(stop("end_turn"))
+        .profile(ctx, "review")?;
+    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi");
+
+    let out = started("running").wait_for("call=\"c9\"").dump_at(5.0).run()?;
+    waited(&out)?;
+    tool_line(
+        &out,
+        2,
+        "kind=think status=in_progress open=no items=1 summary=\"in review\" review=in_progress \"Guardian Review\"",
+    )?;
+    tool_line(&out, 3, "kind=execute status=in_progress open=no items=0 \"pwsh -Command")?;
+
+    let out = touch_from_shell(started("done").wait_for("call=\"c9\""), &done, true)
+        .wait_for("turn=ended:end_turn")
+        .dump_at(8.0)
+        .run()?;
+    waited(&out)?;
+    tool_line(
+        &out,
+        2,
+        "status=completed open=no items=1 summary=\"approved \u{b7} risk low\" review=approved risk=low \"Guardian Review\"",
+    )?;
+
+    // Escape mid-review, as in the aborted capture: Codex fails the review's
+    // row with no `rawInput`, its `rawOutput`'s review `aborted`, then ends
+    // the turn cancelled.
+    let [reviewing, aborted] =
+        <[String; 2]>::try_from(codex_review_updates(CODEX_ABORTED_LOG)?).map_err(|_| "two updates")?;
+    let profile = Script::ready(&ctx.dir.join("aborted.jsonl"))
+        .step("expect session/prompt")
+        .step(update(&reviewing))
+        .step("expect session/cancel")
+        .step(update(&aborted))
+        .step(stop("cancelled"))
+        .profile(ctx, "aborted")?;
+    let out = Run::new(ctx, "aborted")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for("review=in_progress")
+        .key("escape")
+        .wait_for("turn=ended:cancelled")
+        .dump_at(6.0)
+        .run()?;
+    waited(&out)?;
+    tool_line(&out, 2, "kind=think status=failed open=no items=1 summary=\"aborted\" review=aborted \"Guardian Review\"")?;
+    Ok(Outcome::Pass)
+}
+
+/// Command output streamed in Codex's `_meta` pieces into an open row
+/// (`tool_details = "open"`): the
 /// text so far while it runs, the conversation kept at its end as it
 /// grows; then its whole text and exit once it ends.
 pub fn tool_output(ctx: &Ctx) -> Result<Outcome> {
@@ -3430,7 +3533,8 @@ pub fn tool_output(ctx: &Ctx) -> Result<Outcome> {
         .step(says("done"))
         .step(stop("end_turn"))
         .profile(ctx, "output")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for("line 200");
+    let config = format!("{TOOL_ROWS_OPEN}{profile}");
+    let started = |label| Run::new(ctx, label).config(&config).agent("Fake").first_prompt("hi").wait_for("line 200");
 
     let out = started("running").dump_at(5.0).run()?;
     waited(&out)?;
@@ -3608,8 +3712,9 @@ fn ask_with(id: &str, call: &str, content: &str) -> String {
 
 /// A pending permission shows its call's diff while the call's row reads
 /// `open=permission`, with either `tool_details`; allowed, the detail is
-/// back in the running call's row. Content sent only in the request shows
-/// too.
+/// back in the running call's row with `tool_details = "open"`, and the
+/// row is its line alone by default. Content sent only in the request
+/// shows too.
 pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
     let never = gate(ctx, "never");
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -3619,7 +3724,7 @@ pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
         .step(r#"expect-response "p1""#)
         .step(format!("wait-file {}", never.display()))
         .profile(ctx, "detail")?;
-    for (label, settings) in [("open", ""), ("closed", "\n[agent]\ntool_details = \"closed\"\n")] {
+    for (label, settings) in [("open", TOOL_ROWS_OPEN), ("closed", "")] {
         let out = Run::new(ctx, label)
             .config(&format!("{settings}{profile}"))
             .agent("Fake")
@@ -3633,20 +3738,22 @@ pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
         let items = out.dump.agent_items(2);
         ensure!(items == [NOTES_ITEM], "{label}: items {items:?}");
     }
-    let out = Run::new(ctx, "allowed")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for("outcome=pending")
-        .key("tab")
-        .key("tab")
-        .key("enter")
-        .wait_for("outcome=selected:allow-once")
-        .dump_at(7.0)
-        .run()?;
-    waited(&out)?;
-    tool_line(&out, 3, "outcome=selected:allow-once \"Write a file\"")?;
-    tool_line(&out, 2, "status=in_progress open=yes items=1")?;
+    for (label, settings, row) in [("allowed", TOOL_ROWS_OPEN, "open=yes"), ("allowed-default", "", "open=no")] {
+        let out = Run::new(ctx, label)
+            .config(&format!("{settings}{profile}"))
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for("outcome=pending")
+            .key("tab")
+            .key("tab")
+            .key("enter")
+            .wait_for("outcome=selected:allow-once")
+            .dump_at(7.0)
+            .run()?;
+        waited(&out)?;
+        tool_line(&out, 3, "outcome=selected:allow-once \"Write a file\"")?;
+        tool_line(&out, 2, &format!("status=in_progress {row} items=1"))?;
+    }
 
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
         .step("expect session/prompt")
@@ -3669,10 +3776,12 @@ pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// `[agent]`'s keys: `tool_details = "closed"` keeps a running call's row
-/// closed and `tool_details_when_done = "open"` a finished one open; the
-/// config rewritten while Brindle runs opens the finished row on its
-/// reload; a bad value shows on the config line.
+/// `[agent]`'s keys: with neither, a running and a finished call's rows
+/// are closed (`agents-zone-review-fixes` decision 1);
+/// `tool_details = "closed"` keeps a running call's row closed and
+/// `tool_details_when_done = "open"` a finished one open; the config
+/// rewritten while Brindle runs opens both rows on its reload; a bad value
+/// shows on the config line.
 pub fn tool_settings(ctx: &Ctx) -> Result<Outcome> {
     let never = gate(ctx, "never");
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -3688,13 +3797,19 @@ pub fn tool_settings(ctx: &Ctx) -> Result<Outcome> {
         Run::new(ctx, label).config(&format!("{extra}{profile}")).agent("Fake").first_prompt("hi").wait_for("call=\"c2\"")
     };
 
+    let out = started("defaults", "").dump_at(4.0).run()?;
+    waited(&out)?;
+    tool_line(&out, 2, "status=completed open=no")?;
+    tool_line(&out, 3, "status=in_progress open=no")?;
+
     let out = started("flipped", &both).dump_at(4.0).run()?;
     waited(&out)?;
     tool_line(&out, 2, "status=completed open=yes")?;
     tool_line(&out, 3, "status=in_progress open=no")?;
 
     let rewritten = ctx.dir.join("done-open.toml");
-    let text = format!("{}{}{profile}", crate::brindle::config("e2e"), agent("tool_details_when_done = \"open\""));
+    let open = agent("tool_details = \"open\"\ntool_details_when_done = \"open\"");
+    let text = format!("{}{open}{profile}", crate::brindle::config("e2e"));
     std::fs::write(&rewritten, text).map_err(|e| format!("writing {}: {e}", rewritten.display()))?;
     let copy = format!("cp '{}' '{}'", rewritten.display(), ctx.dir.join("config.toml").display());
     let out = from_shell(started("reloaded", "").wait_for("status=completed open=no"), &copy, true)
@@ -3877,7 +3992,7 @@ pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
         .profile(ctx, "theme")?;
     let out = Run::new(ctx, "run")
         .initial_theme("brindle-light")
-        .config(&format!("{profile}theme = \"e2e\"\n"))
+        .config(&format!("{TOOL_ROWS_OPEN}{profile}theme = \"e2e\"\n"))
         .agent("Fake")
         .first_prompt("hi")
         .wait_for("open=yes items=1")

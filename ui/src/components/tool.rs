@@ -1,7 +1,8 @@
 //! `Tool`: AI Elements' tool header, one row for a tool call.
 //!
 //! An icon the owner chooses (lucide `file-text` for a read, `terminal`
-//! for a command, `wrench` for anything else), the title cut with an
+//! for a command, `wrench` for anything else), the title on one line (its
+//! line breaks read as spaces, [`one_line`](crate::one_line)) cut with an
 //! ellipsis when the row is too narrow, an optional summary the owner gives
 //! (`+12 −3`, `exit 1`) and a status badge, both always shown whole: the
 //! badge reads pending, running, done, or failed in the destructive colour.
@@ -218,6 +219,36 @@ mod tests {
         assert!(chevron.right() <= px(260. - 12.), "{chevron:?}");
         assert!(title.size.width < wide_title.size.width, "{title:?} {wide_title:?}");
         assert!(title.right() <= summary.left() && summary.right() <= badge.left() && badge.right() <= chevron.left());
+    }
+
+    /// Codex's command title from `codex-acp-2.12.1-command-tool-call.log`
+    /// (OpenSpec change `agents-zone-review-fixes`): 11 lines joined by
+    /// line feeds, its backslashes Codex's own.
+    pub(crate) const CODEX_COMMAND: &str = "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'\n# Cycles in a Workflow Interpreter\n\nCycles let a workflow interpreter repeat a step or group of steps when a condition calls for another pass. The interpreter tracks the current state and checks the cycle condition so that each iteration can make progress.\n\nA well-designed cycle has a clear exit condition and predictable handling for errors or limits. Without those safeguards, a workflow can repeat indefinitely or leave its state difficult to understand.\n\n- Define an explicit exit condition.\n- Keep state changes visible between iterations.\n- Set a sensible iteration limit or failure path.\n'@ | Set-Content -LiteralPath 'cyc-notes.md' -Encoding utf8\"";
+
+    struct Titled(&'static str);
+
+    impl Render for Titled {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(1500.)).child(Tool::new(Icon::Terminal, self.0, ToolStatus::Done).open(Some(false)))
+        }
+    }
+
+    /// The spec's "A title of several lines": the captured 11-line command
+    /// leaves the row as tall as a one-line title's, its title one line.
+    #[test]
+    fn a_multi_line_title_keeps_the_row_one_line_high() {
+        let measure = |title: &'static str| {
+            let mut app = test_support::app();
+            let (_, cx) = app.add_window_view(move |_, _| Titled(title));
+            cx.run_until_parked();
+            (cx.debug_bounds("tool-title").expect("drawn"), cx.debug_bounds("tool-status").expect("drawn"))
+        };
+        assert_eq!(CODEX_COMMAND.matches('\n').count(), 10);
+        let (one, one_badge) = measure("cargo test");
+        let (many, many_badge) = measure(CODEX_COMMAND);
+        assert_eq!(many.size.height, one.size.height, "no dead space under the title");
+        assert_eq!(many_badge.top(), one_badge.top(), "the badge stays on the line");
     }
 
     struct Toggled {

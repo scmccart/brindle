@@ -729,7 +729,9 @@ impl ChatModel {
             let mark = first.checked_sub(1)?;
             match &parts[mark].part {
                 DetailPart::Mark { .. } => mark,
-                DetailPart::Text { .. }
+                DetailPart::Title { .. }
+                | DetailPart::Report { .. }
+                | DetailPart::Text { .. }
                 | DetailPart::Diff { .. }
                 | DetailPart::Output { .. }
                 | DetailPart::Locations { .. }
@@ -882,6 +884,7 @@ mod tests {
     /// A running tool call whose row is open, with a text item, an output
     /// and a diff.
     fn running_tool(zone: &mut Zone, output: &str) {
+        zone.model.set_policy(OPEN_WHILE_RUNNING);
         zone.feed(&[
             added(1, user("go")),
             turn(TurnState::Working),
