@@ -234,6 +234,7 @@ fn conversation(continuation: Continuation) -> Event {
         title: None,
         usage: None,
         retitle: false,
+        details: Default::default(),
     };
     Event::Conversation { conversation }
 }

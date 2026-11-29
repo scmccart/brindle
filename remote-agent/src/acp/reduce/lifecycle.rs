@@ -381,10 +381,12 @@ impl Step<'_> {
                         id: session,
                         cwd: self.s.cwd.clone(),
                         continuation: login.greeting.continuation,
-                        // `ready` takes the title and usage from the log.
+                        // `ready` takes the title, usage and details from
+                        // the log.
                         title: None,
                         usage: None,
                         retitle: false,
+                        details: Box::default(),
                     },
                     log: Log::Kept,
                 }
@@ -648,6 +650,7 @@ impl Step<'_> {
                         title: None,
                         usage: None,
                         retitle: false,
+                        details: Box::default(),
                     },
                     log: Log::Fresh,
                 }
@@ -754,10 +757,12 @@ impl Step<'_> {
                         id: conversation,
                         cwd: self.s.cwd.clone(),
                         continuation: greeting.continuation,
-                        // `ready` takes the title and usage from the log.
+                        // `ready` takes the title, usage and details from
+                        // the log.
                         title: None,
                         usage: None,
                         retitle: false,
+                        details: Box::default(),
                     },
                     log,
                 };
@@ -798,15 +803,17 @@ impl Step<'_> {
         offered: Offered,
         opened: Opened,
     ) {
-        // The same ACP session keeps its title and usage (a login's
-        // restart, a continue by resume or load); a new one has neither
-        // yet (`agents-session-info` decision 3).
-        let (title, usage) = self
+        // The same ACP session keeps its title, usage and details (a
+        // login's restart, a continue by resume or load); a new one has
+        // none yet (`agents-session-info` decisions 3 and 14).
+        let (title, usage, details) = self
             .s
             .transcript
             .conversation()
             .filter(|conversation| conversation.id == session)
-            .map_or((None, None), |conversation| (conversation.title.clone(), conversation.usage));
+            .map_or_else(Default::default, |conversation| {
+                (conversation.title.clone(), conversation.usage, conversation.details.clone())
+            });
         self.emit(Event::Conversation {
             conversation: Conversation {
                 id: session.clone(),
@@ -815,6 +822,7 @@ impl Step<'_> {
                 title,
                 usage,
                 retitle: greeting.retitle,
+                details,
             },
         });
         // The start's options are the ones that stand, whole; a mode is

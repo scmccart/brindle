@@ -212,6 +212,7 @@ impl Agent {
             title: None,
             usage: None,
             retitle: false,
+            details: Default::default(),
         };
         Self::with(Acp::Running(Box::new(AgentSession::continuing(
             conversation,
@@ -339,6 +340,7 @@ impl Agent {
                 activity: AgentActivity::Working,
                 name: None,
                 title: None,
+                updated_at: None,
             },
             Acp::Running(acp) => {
                 let transcript = acp.transcript();
@@ -352,12 +354,13 @@ impl Agent {
                     | AgentState::Lost { .. }
                     | AgentState::Choosing { .. } => None,
                 };
+                let conversation = transcript.conversation();
                 AgentInfo {
                     activity: activity(transcript.activity()),
                     name,
-                    title: transcript
-                        .conversation()
-                        .and_then(|conversation| conversation.title.clone()),
+                    title: conversation.and_then(|conversation| conversation.title.clone()),
+                    updated_at: conversation
+                        .and_then(|conversation| conversation.details.updated_at.clone()),
                 }
             }
         }
@@ -1448,6 +1451,7 @@ mod tests {
                 activity: AgentActivity::Working,
                 name: None,
                 title: None,
+                updated_at: None,
             }
         );
         let events: Vec<Event> = agent
@@ -1475,7 +1479,7 @@ mod tests {
         let lines = [
             r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"fake","version":"1"}}}"#,
             r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#,
-            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"session_info_update","title":"Hello.txt file creation"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"session_info_update","title":"Hello.txt file creation","updatedAt":"2026-11-28T19:05:19.463Z"}}}"#,
         ];
         reduce::step(&mut acp, Input::Spawned, now);
         for line in lines {
@@ -1489,6 +1493,7 @@ mod tests {
                 activity: AgentActivity::Idle,
                 name: Some("fake".into()),
                 title: title.clone(),
+                updated_at: Some("2026-11-28T19:05:19.463Z".into()),
             }
         );
         let Acp::Running(acp) = &mut agent.acp else {

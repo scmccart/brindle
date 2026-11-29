@@ -34,7 +34,7 @@
 //! | `Added` of a prompt's user entry | one `chunks` piece, [`MAX_ATTACHMENTS`] attachments of a [`MAX_PATH`] path and a [`MAX_ATTACHMENT_NAME`] name ([`ATTACHMENTS_LEN`]) | [`PROMPT_ADDED_EVENT`] |
 //! | `Turn` | a failure message or stop name | 2T + F |
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
-//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle` (`agents-session-info`) | 2 × (1 KiB + 96 KiB + 1 KiB) + 64 + F |
+//! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: two maps of at most [`DETAILS_LIMIT`] encoded, a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
 //! | `Commands`, `Options` | the whole list, kept within T encoded | T + F |
 //! | `Trimmed`, `Window` | two integers | F |
 //!
@@ -128,6 +128,35 @@ pub const MAX_TERMINAL_ID: usize = 1024;
 /// The longest ACP session id taken from `session/new`: every later
 /// request sends it back, so a longer one fails the start.
 pub const MAX_SESSION_ID: usize = 1024;
+
+/// The most a conversation's `session_info_update` and `usage_update` keys
+/// beyond the typed ones keep, each map in [`SessionDetails`] measured
+/// encoded (OpenSpec change `agents-session-info`, decision 14): a key
+/// that would take its map past it is left out, and counted. The largest
+/// real one, Claude's `_meta` with its rate limits, is under 1 KiB.
+///
+/// [`SessionDetails`]: brindle_transcript::SessionDetails
+pub const DETAILS_LIMIT: usize = 16 * 1024;
+
+/// The longest `updatedAt` kept typed, in bytes, as the conversations
+/// list's (`reduce::list::MAX_LISTED_TIME`); a longer one is kept raw.
+pub const MAX_UPDATED_AT: usize = 64;
+
+/// The longest cost currency kept typed, in bytes (ISO 4217's are 3); a
+/// longer one keeps the whole cost raw.
+pub const MAX_CURRENCY: usize = 16;
+
+/// The most a `Conversation` encodes to: its id, the directory the agent
+/// was started in (at most 96 KiB as UTF-8) and a 256-character title,
+/// each escaped; the usage's integers and `retitle`; its details' two maps
+/// at [`DETAILS_LIMIT`], `updatedAt` and the cost escaped, and the count.
+pub const CONVERSATION_EVENT: usize = 2 * (MAX_SESSION_ID + 96 * 1024 + 1024)
+    + 64
+    + 2 * DETAILS_LIMIT
+    + 2 * MAX_UPDATED_AT
+    + 2 * MAX_CURRENCY
+    + 128
+    + EVENT_FIELDS;
 
 /// The most terminals an agent session holds, created and not released,
 /// running or exited (OpenSpec change `agents-client-terminals`, design
@@ -243,6 +272,7 @@ const _: () = assert!(TOOL_ITEMS_EVENT <= MAX_EVENT);
 const _: () = assert!(PERMISSION_EVENT <= MAX_EVENT);
 const _: () = assert!(QUEUE_EVENT <= MAX_EVENT);
 const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
+const _: () = assert!(CONVERSATION_EVENT <= MAX_EVENT);
 // A prompt at every bound is one line under 13 MiB (`agents-prompt-images`,
 // decision 4).
 const _: () = assert!(LARGEST_PROMPT_LINE < 13 * 1024 * 1024);
@@ -264,7 +294,7 @@ mod tests {
     use brindle_transcript::{
         AgentState, Attachment, CALL_LIMIT, ContextUsage, Continuation, Conversation, Entry,
         EntryId, Event, Exit, HoldReason, Location, LoginKind, LoginMethod, NoticeLevel, Output,
-        PAGE_BYTES,
+        PAGE_BYTES, Cost, SessionDetails,
         PermissionKind, PermissionOption, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
         ToolStatus, Transcript, TurnState,
     };
@@ -287,6 +317,20 @@ mod tests {
     fn assert_fits(name: &str, event: &Event) {
         let len = event.encoded_len();
         assert!(len <= MAX_EVENT, "{name}: {len} bytes");
+        if let Event::Conversation { .. } = event {
+            assert!(len <= CONVERSATION_EVENT, "{name}: {len} bytes");
+        }
+    }
+
+    /// A details map at [`DETAILS_LIMIT`], encoded, as the reducer keeps at
+    /// most: one key whose value is a string of quotes, each escaped.
+    fn full_details() -> brindle_remote_protocol::serde_json::Map<String, Value> {
+        let mut map = brindle_remote_protocol::serde_json::Map::new();
+        // `{"k":"` and `"}` around the escaped quotes.
+        map.insert("k".into(), Value::from(quotes((DETAILS_LIMIT - 8) / 2)));
+        let len = brindle_remote_protocol::serde_json::to_vec(&map).map_or(0, |v| v.len());
+        assert!(len <= DETAILS_LIMIT && len + 2 > DETAILS_LIMIT, "{len}");
+        map
     }
 
     /// Design decision 8's derivation test: each row of decision 1's table
@@ -404,6 +448,17 @@ mod tests {
                     title: Some("\u{10ffff}".repeat(256)),
                     usage: Some(ContextUsage { used: u64::MAX, size: u64::MAX }),
                     retitle: true,
+                    details: Box::new(SessionDetails {
+                        updated_at: Some(quotes(MAX_UPDATED_AT)),
+                        cost: Some(Cost {
+                            amount: brindle_remote_protocol::serde_json::Number::from_f64(-1.234_567_890_123_456_7e-300)
+                                .expect("finite"),
+                            currency: quotes(MAX_CURRENCY),
+                        }),
+                        info: full_details(),
+                        usage: full_details(),
+                        omitted: u64::MAX,
+                    }),
                 },
             }),
             ("trimmed", Event::Trimmed { through: id, dropped: u64::MAX }),

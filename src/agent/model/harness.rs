@@ -241,6 +241,7 @@ pub(super) fn conversation(continuation: crate::agent::transcript::Continuation)
         title: None,
         usage: None,
         retitle: false,
+        details: Default::default(),
     }
 }
 

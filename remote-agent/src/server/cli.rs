@@ -469,6 +469,7 @@ mod tests {
                 activity: AgentActivity::Blocked,
                 name: Some("fake".into()),
                 title: None,
+                updated_at: None,
             }),
             ..Default::default()
         };
@@ -487,6 +488,7 @@ mod tests {
                 activity,
                 name: None,
                 title: None,
+                updated_at: None,
             });
             session.title = "ignored".into();
             let line = list_line(&session, 1005);
@@ -500,6 +502,7 @@ mod tests {
             activity: AgentActivity::Done,
             name: Some("fake".into()),
             title: Some("Hello.txt file creation".into()),
+            updated_at: Some("2026-11-28T19:05:19.463Z".into()),
         });
         assert_eq!(
             list_line(&session, 1005),

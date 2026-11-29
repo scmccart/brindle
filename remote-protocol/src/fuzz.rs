@@ -404,6 +404,10 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             format!(r#"{{"req":1,"sessions":[{{"session":1,"pid":2,"agent":{{"activity":{value},"name":{value}}}}}]}}"#),
         ));
         cases.push((
+            client::MSG_SESSIONS,
+            format!(r#"{{"req":1,"sessions":[{{"session":1,"pid":2,"agent":{{"activity":"done","title":{value},"updated_at":{value}}}}}]}}"#),
+        ));
+        cases.push((
             holder::MSG_SPAWN_PIPES,
             format!(r#"{{"session":1,"command":{value},"args":{value},"cwd":{value},"env":{value},"meta":{value}}}"#),
         ));

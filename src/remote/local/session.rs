@@ -2099,6 +2099,7 @@ mod tests {
             title: None,
             usage: None,
             retitle: false,
+            details: Default::default(),
         };
         let request = agent_request().continuing(&conversation);
         let (sink, _feed) = AgentSink::with_fault(None);

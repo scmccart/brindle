@@ -268,6 +268,7 @@ mod tests {
             title: None,
             usage: None,
             retitle: false,
+            details: Default::default(),
         };
         let fresh = AgentSession::continuing(conversation, "0.3.0".into());
         let bytes = encode(&fresh).expect("it fits").bytes;

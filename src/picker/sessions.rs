@@ -397,11 +397,19 @@ fn session_row(s: &SessionInfo, now: u64) -> PaletteRow {
         Some(agent) => {
             // The conversation's title after the status, when the agent
             // gave one (OpenSpec change `agents-session-info`, decision 7).
+            // Then when the agent last said the conversation changed
+            // (decision 14), as the conversations palette reads a time.
             let status = crate::agent::transcript::listed_status(agent.activity).name();
-            let label = match &agent.title {
-                Some(title) => format!("agent · {status} · {title}"),
-                None => format!("agent · {status}"),
-            };
+            let updated = agent
+                .updated_at
+                .as_deref()
+                .and_then(|time| crate::agent::conversations::ago(i64::try_from(now).unwrap_or(i64::MAX), time));
+            let label: Vec<String> = [Some("agent".to_owned()), Some(status.to_owned()), agent.title.clone()]
+                .into_iter()
+                .chain([updated.map(|ago| format!("updated {ago}"))])
+                .flatten()
+                .collect();
+            let label = label.join(" · ");
             (label, Some(s.command.as_str()).filter(|command| !command.is_empty()))
         }
     };
@@ -694,7 +702,7 @@ mod tests {
         let agent = SessionInfo {
             command: "claude-code-acp".into(),
             cwd: Some("/src".into()),
-            agent: Some(AgentInfo { activity: AgentActivity::Blocked, name: Some("Claude".into()), title: None }),
+            agent: Some(AgentInfo { activity: AgentActivity::Blocked, name: Some("Claude".into()), title: None, updated_at: None }),
             ..info(5, "ignored", 140)
         };
         let listed = [(Host::Local, Listing::Sessions(vec![info(4, "shell", 100), agent]))];
@@ -714,7 +722,7 @@ mod tests {
         use crate::remote::protocol::client::{AgentActivity, AgentInfo};
         let agent = |session, title: Option<&str>| SessionInfo {
             command: "claude-code-acp".into(),
-            agent: Some(AgentInfo { activity: AgentActivity::Done, name: None, title: title.map(Into::into) }),
+            agent: Some(AgentInfo { activity: AgentActivity::Done, name: None, title: title.map(Into::into), updated_at: None }),
             ..info(session, "ignored", 140)
         };
         let listed =
@@ -726,6 +734,47 @@ mod tests {
         assert_eq!(highlighted, Some(5), "the title is matched");
         let rows = CommandRows::build(&command_groups(&palette.groups), "agent", None);
         assert_eq!(rows.highlighted_item(), Some(0), "every agent row still matches `agent`");
+    }
+
+    /// `agents-session-info` decision 14: when the agent last said the
+    /// conversation changed follows the title, read as the conversations
+    /// palette reads a time; a time that doesn't parse shows nothing.
+    #[test]
+    fn an_agent_row_reads_when_its_conversation_was_updated() {
+        use crate::remote::protocol::client::{AgentActivity, AgentInfo};
+        let now = crate::agent::conversations::rfc3339("2026-11-28T19:10:00Z").unwrap() as u64;
+        let agent = |session, title: Option<&str>, updated: &str| SessionInfo {
+            command: "claude-agent-acp".into(),
+            agent: Some(AgentInfo {
+                activity: AgentActivity::Idle,
+                name: None,
+                title: title.map(Into::into),
+                updated_at: Some(updated.into()),
+            }),
+            ..info(session, "ignored", now - 600)
+        };
+        let listed = [(
+            Host::Local,
+            Listing::Sessions(vec![
+                agent(5, Some("Greeting in one sentence"), "2026-11-28T19:05:19.463Z"),
+                agent(4, None, "2026-11-28T19:09:50Z"),
+                agent(3, Some("Old"), "2026-11-27T08:00:00Z"),
+                agent(2, Some("Odd"), "soon"),
+            ]),
+        )];
+        let palette = session_palette(&listed, &[], &[], &config(), now);
+        assert_eq!(
+            labels(&palette),
+            [(
+                None,
+                vec![
+                    "agent · idle · Greeting in one sentence · updated 4 minutes ago",
+                    "agent · idle · updated just now",
+                    "agent · idle · Old · updated yesterday",
+                    "agent · idle · Odd",
+                ]
+            )]
+        );
     }
 
     /// A session's row names the session its kill ends, key decoded; the

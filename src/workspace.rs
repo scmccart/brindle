@@ -345,8 +345,9 @@ pub enum Launch {
     Request(LaunchRequest),
     /// A window recorded by session restore.
     Restore(WindowState),
-    /// `brindle --attach ID`: that detached session, or why it can't be.
-    Attach { session: u32, target: Result<SessionInfo, String> },
+    /// `brindle --attach ID`: that detached session, or why it can't be
+    /// (boxed, as a session's listing is far larger than the others).
+    Attach { session: u32, target: Box<Result<SessionInfo, String>> },
 }
 
 enum PaletteKind {
@@ -805,7 +806,7 @@ impl Workspace {
         match launch {
             Launch::Request(request) => self.launch(request, window, cx),
             Launch::Restore(state) => self.restore(state, window, cx),
-            Launch::Attach { session, target } => self.launch_attach(session, target, window, cx),
+            Launch::Attach { session, target } => self.launch_attach(session, *target, window, cx),
         }
     }
 

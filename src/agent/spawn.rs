@@ -414,6 +414,7 @@ mod tests {
             title: None,
             usage: None,
             retitle: false,
+            details: Default::default(),
         }
     }
 

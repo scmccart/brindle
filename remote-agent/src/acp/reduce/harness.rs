@@ -404,6 +404,7 @@ pub(super) fn conversation_s1(continuation: Continuation) -> Conversation {
         title: None,
         usage: None,
         retitle: false,
+        details: Default::default(),
     }
 }
 

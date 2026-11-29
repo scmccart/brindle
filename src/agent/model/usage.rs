@@ -1,10 +1,10 @@
-//! How full the agent's context window is (OpenSpec change
-//! `agents-session-info`, decision 5): the note at the end of the row under
-//! the prompt input, and whether it warns.
+//! How full the agent's context window is, and what the session has cost
+//! (OpenSpec change `agents-session-info`, decisions 5 and 15): the note at
+//! the end of the row under the prompt input, and whether it warns.
 //!
-//! Pure: integers in, a label out.
+//! Pure: numbers in, a label out.
 
-use crate::agent::transcript::ContextUsage;
+use crate::agent::transcript::{ContextUsage, Cost};
 
 use super::ChatModel;
 
@@ -84,12 +84,43 @@ fn tenths(tenths: u128, unit: &str) -> String {
     }
 }
 
+/// What the session has cost, short (`agents-session-info` decision 15):
+/// US dollars as `$0.20`, rounded to the cent, and an amount under half a
+/// cent but above nothing as `<$0.01`; any other currency as `0.20 EUR`.
+/// The amount is the session's to date, as the agent sent it.
+pub fn cost_label(cost: &Cost) -> String {
+    let Some(amount) = cost.amount.as_f64() else {
+        return format!("{} {}", cost.amount, cost.currency);
+    };
+    let (sign, size) = if amount < 0.0 { ("-", -amount) } else { ("", amount) };
+    if cost.currency == "USD" {
+        if size > 0.0 && size < 0.005 {
+            return format!("{sign}<$0.01");
+        }
+        return format!("{sign}${size:.2}");
+    }
+    format!("{sign}{size:.2} {}", cost.currency)
+}
+
+/// The note for a conversation's usage and cost (decisions 5 and 15): the
+/// usage's note with ` · ` and the cost after it, the cost alone when the
+/// agent gave no usage, none when it gave neither. The cost never warns.
+pub fn session_note(usage: Option<ContextUsage>, cost: Option<&Cost>) -> Option<UsageNote> {
+    match (usage.map(usage_note), cost) {
+        (None, None) => None,
+        (Some(note), None) => Some(note),
+        (None, Some(cost)) => Some(UsageNote { label: cost_label(cost), level: UsageLevel::Normal, percent: None }),
+        (Some(note), Some(cost)) => Some(UsageNote { label: format!("{} · {}", note.label, cost_label(cost)), ..note }),
+    }
+}
+
 impl ChatModel {
     /// The usage note for the conversation the zone last saw, so a
     /// reattach, a respawn and a stopped agent follow it; none while the
     /// agent hasn't said.
     pub fn usage_note(&self) -> Option<UsageNote> {
-        self.conversation.as_ref()?.usage.map(usage_note)
+        let conversation = self.conversation.as_ref()?;
+        session_note(conversation.usage, conversation.details.cost.as_ref())
     }
 }
 
@@ -156,5 +187,47 @@ mod tests {
     fn a_window_of_no_size_shows_the_count_alone() {
         assert_eq!(note(29_754, 0), UsageNote { label: "Context 29.8k".into(), level: UsageLevel::Normal, percent: None });
         assert_eq!(note(u64::MAX, 0).level, UsageLevel::Normal);
+    }
+
+    fn cost(amount: f64, currency: &str) -> Cost {
+        Cost { amount: serde_json::Number::from_f64(amount).unwrap(), currency: currency.into() }
+    }
+
+    /// Decision 15: the captures' cumulative costs, to the cent.
+    #[test]
+    fn a_cost_reads_in_dollars_to_the_cent_or_with_its_currency() {
+        for (amount, currency, text) in [
+            (0.1044066, "USD", "$0.10"),
+            (0.2040919, "USD", "$0.20"),
+            (0.258066, "USD", "$0.26"),
+            (0.0052, "USD", "$0.01"),
+            (0.004, "USD", "<$0.01"),
+            (0.0, "USD", "$0.00"),
+            (1234.5, "USD", "$1234.50"),
+            (-0.5, "USD", "-$0.50"),
+            (0.2, "EUR", "0.20 EUR"),
+            (-0.001, "USD", "-<$0.01"),
+        ] {
+            assert_eq!(cost_label(&cost(amount, currency)), text, "{amount} {currency}");
+        }
+        let whole = Cost { amount: 3.into(), currency: "USD".into() };
+        assert_eq!(cost_label(&whole), "$3.00");
+    }
+
+    #[test]
+    fn the_cost_follows_the_usage_or_stands_alone_and_never_warns() {
+        let used = ContextUsage { used: 340_000, size: 400_000 };
+        let usage = Some(used);
+        let usd = cost(0.2040919, "USD");
+        assert_eq!(session_note(None, None), None);
+        assert_eq!(session_note(usage, None), Some(usage_note(used)));
+        assert_eq!(
+            session_note(usage, Some(&usd)),
+            Some(UsageNote { label: "Context 85% · 340k/400k · $0.20".into(), level: UsageLevel::High, percent: Some(85) })
+        );
+        assert_eq!(
+            session_note(None, Some(&usd)),
+            Some(UsageNote { label: "$0.20".into(), level: UsageLevel::Normal, percent: None })
+        );
     }
 }

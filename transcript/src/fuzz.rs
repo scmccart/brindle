@@ -359,6 +359,35 @@ fn conversation(rng: &mut XorShift) -> Conversation {
             size: if rng.chance(8) { 0 } else { rng.below(1 << 21) as u64 },
         }),
         retitle: rng.chance(2),
+        details: Box::new(details(rng)),
+    }
+}
+
+/// A conversation's details, each part present or not, its raw maps with
+/// a key of any JSON type (`agents-session-info` decision 14).
+fn details(rng: &mut XorShift) -> SessionDetails {
+    let raw = |rng: &mut XorShift| {
+        let mut map = serde_json::Map::new();
+        if rng.chance(2) {
+            let value = match rng.below(4) {
+                0 => serde_json::Value::Null,
+                1 => serde_json::Value::from(text(rng)),
+                2 => serde_json::json!({"threadStatus": {"type": text(rng), "activeFlags": [text(rng)]}}),
+                _ => serde_json::json!(rng.below(1 << 20) as f64 / 7.0),
+            };
+            map.insert(text(rng), value);
+        }
+        map
+    };
+    SessionDetails {
+        updated_at: rng.chance(2).then(|| text(rng)),
+        cost: rng.chance(2).then(|| Cost {
+            amount: serde_json::Number::from_f64(rng.below(1 << 20) as f64 / 1000.0).unwrap_or_else(|| 0.into()),
+            currency: text(rng),
+        }),
+        info: raw(rng),
+        usage: raw(rng),
+        omitted: if rng.chance(4) { rng.below(8) as u64 } else { 0 },
     }
 }
 

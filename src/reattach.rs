@@ -389,6 +389,7 @@ mod tests {
             activity: crate::remote::protocol::client::AgentActivity::Idle,
             name: None,
             title: None,
+            updated_at: None,
         };
         SessionInfo { agent: Some(agent), ..info(session, key, started) }
     }
@@ -534,7 +535,7 @@ mod tests {
     fn agent_session(profile: Option<&str>) -> SessionInfo {
         use crate::remote::protocol::client::{AgentActivity, AgentInfo};
         SessionInfo {
-            agent: Some(AgentInfo { activity: AgentActivity::Idle, name: None, title: None }),
+            agent: Some(AgentInfo { activity: AgentActivity::Idle, name: None, title: None, updated_at: None }),
             ..started_with(profile)
         }
     }

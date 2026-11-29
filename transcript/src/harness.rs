@@ -79,6 +79,7 @@ pub(crate) fn conversation(id: &str, continuation: Continuation) -> Conversation
         title: None,
         usage: None,
         retitle: false,
+        details: Default::default(),
     }
 }
 

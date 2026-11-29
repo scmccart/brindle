@@ -2256,6 +2256,32 @@ fn title_transcripts() -> Vec<Transcript> {
                                 activity: client::AgentActivity::Done,
                                 name: Some("fake-acp-agent".into()),
                                 title: Some("Hello.txt file creation".into()),
+                                updated_at: None,
+                            }),
+                            ..agent_info(2, client::AgentActivity::Done)
+                        },
+                        agent_info(3, client::AgentActivity::Idle),
+                    ],
+                })),
+            ],
+        },
+        Transcript {
+            name: "client-agent-list-updated",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with session details: the session list gives the time the agent last said its conversation changed, after its title, and none when it said none.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::List(client::Request { req: 1 })),
+                s(client::ToClient::Sessions(client::Sessions {
+                    req: 1,
+                    sessions: vec![
+                        client::SessionInfo {
+                            agent: Some(client::AgentInfo {
+                                activity: client::AgentActivity::Done,
+                                name: Some("fake-acp-agent".into()),
+                                title: Some("Hello.txt file creation".into()),
+                                updated_at: Some("2026-11-28T19:05:19.463Z".into()),
                             }),
                             ..agent_info(2, client::AgentActivity::Done)
                         },
@@ -2842,6 +2868,7 @@ fn agent_info(session: u32, activity: client::AgentActivity) -> client::SessionI
             activity,
             name: Some("fake-acp-agent".into()),
             title: None,
+            updated_at: None,
         }),
         ..Default::default()
     }

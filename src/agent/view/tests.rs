@@ -679,6 +679,7 @@ fn conversation(continuation: Continuation) -> Event {
         title: None,
         usage: None,
         retitle: false,
+        details: Default::default(),
     };
     Event::Conversation { conversation }
 }
@@ -1527,6 +1528,7 @@ fn the_contexts_usage_is_the_footer_note() {
             title: None,
             usage: Some(crate::agent::transcript::ContextUsage { used, size }),
             retitle: false,
+            details: Default::default(),
         },
     };
     let note = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_note().cloned());

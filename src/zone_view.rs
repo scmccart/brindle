@@ -2470,6 +2470,7 @@ mod tests {
                 title: Some("Old".into()),
                 usage: None,
                 retitle,
+                details: Default::default(),
             },
         };
         let mut app = app();

@@ -5,7 +5,7 @@
 //! Plain data, with no ACP method or field name in it.
 
 use brindle_remote_protocol::client::OptionValue;
-use brindle_remote_protocol::serde_json::{Map, Value};
+use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
     ContextUsage, Continuation, Exit, ImageType, Location, LoginMethod, PermissionKind,
     SessionOption,
@@ -306,10 +306,10 @@ pub enum Update {
     ToolCall(ToolCall),
     /// `tool_call_update`: the fields that arrived, in no assumed order.
     ToolChanged(ToolChange),
-    /// `session_info_update`: what it says of the conversation's title
-    /// (OpenSpec change `agents-session-title`, decision 2). Its
-    /// `updatedAt` and `_meta` aren't read.
-    SessionInfo { title: Patch<String> },
+    /// `session_info_update`: what it says of the conversation (OpenSpec
+    /// changes `agents-session-title`, decision 2, and
+    /// `agents-session-info`, decision 14).
+    SessionInfo(InfoUpdate),
     /// `available_commands_update`: the whole list, as sent (not yet
     /// bounded or cleaned), and how many entries couldn't be read
     /// (OpenSpec change `agents-commands`).
@@ -323,11 +323,44 @@ pub enum Update {
     /// `current_mode_update`, keyed [`OptionKey::Modes`]); the reducer
     /// applies it to the held option whose key equals it.
     Current { key: OptionKey, value: String },
-    /// `usage_update`: how full the context window is (OpenSpec change
-    /// `agents-session-info`, decision 2). Its `cost` isn't read.
-    Usage(ContextUsage),
+    /// `usage_update`: how full the context window is, and what else it
+    /// says (OpenSpec change `agents-session-info`, decisions 2 and 14).
+    Usage(UsageUpdate),
     /// Any other kind, known (`plan`, …) or not.
     Ignored { kind: String },
+}
+
+/// What a `session_info_update` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InfoUpdate {
+    /// The conversation's title.
+    pub title: Patch<String>,
+    /// When the conversation was last active, as sent (ISO 8601), not yet
+    /// bounded.
+    pub updated_at: Patch<String>,
+    /// Every other key the update has, its `_meta` included, as sent; and
+    /// a typed key whose value isn't that type, so nothing the agent said
+    /// is lost (`agents-session-info` decision 14).
+    pub rest: Map<String, Value>,
+}
+
+/// What a `usage_update` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageUpdate {
+    /// How full the context window is: always sent.
+    pub usage: ContextUsage,
+    /// The session's cumulative cost: an amount and a currency, not yet
+    /// bounded. One of another shape is in `rest`.
+    pub cost: Patch<CostForm>,
+    /// Every other key, as [`InfoUpdate::rest`].
+    pub rest: Map<String, Value>,
+}
+
+/// A cost as sent: a JSON number and a currency code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CostForm {
+    pub amount: Number,
+    pub currency: String,
 }
 
 /// What an update says of one optional field, ACP's "undefined, null or a

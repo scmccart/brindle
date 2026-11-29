@@ -574,6 +574,11 @@ pub struct AgentInfo {
     /// state (OpenSpec change `agents-session-info`, decision 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// When the agent last said the conversation changed, as it sent it
+    /// (ACP's `updatedAt`, an ISO 8601 time), when it has (OpenSpec change
+    /// `agents-session-info`, decision 14). An older server sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 /// What an agent session is doing, in program status's names: `working`
@@ -2028,6 +2033,7 @@ pub(crate) mod samples {
                         activity: AgentActivity::Blocked,
                         name: Some("claude-agent-acp".into()),
                         title: Some("Hello.txt file creation".into()),
+                        updated_at: Some("2026-11-28T19:05:19.463Z".into()),
                     }),
                     ..Default::default()
                 }],
@@ -2887,6 +2893,7 @@ mod tests {
                 activity: AgentActivity::Done,
                 name: None,
                 title: None,
+                updated_at: None,
             }),
             ..info
         };
@@ -2899,14 +2906,32 @@ mod tests {
                 activity: AgentActivity::Done,
                 name: Some("Codex".into()),
                 title: Some("Build".into()),
+                updated_at: None,
             }),
-            ..info
+            ..info.clone()
         };
         let json = serde_json::to_string(&titled).unwrap();
         assert!(
             json.ends_with(r#""agent":{"activity":"done","name":"Codex","title":"Build"}}"#),
             "{json}"
         );
+        // And its time (decision 14) after the title.
+        let timed = SessionInfo {
+            agent: Some(AgentInfo {
+                activity: AgentActivity::Done,
+                name: None,
+                title: Some("Build".into()),
+                updated_at: Some("2026-11-28T19:05:19.463Z".into()),
+            }),
+            ..info
+        };
+        let json = serde_json::to_string(&timed).unwrap();
+        assert!(
+            json.ends_with(r#""agent":{"activity":"done","title":"Build","updated_at":"2026-11-28T19:05:19.463Z"}}"#),
+            "{json}"
+        );
+        let back = ToClient::decode(&Frame::new(MSG_SESSIONS, format!(r#"{{"req":1,"sessions":[{json}]}}"#).into_bytes()).unwrap()).unwrap();
+        assert!(matches!(&back, ToClient::Sessions(list) if list.sessions[0] == timed), "{back:?}");
         let frame = Frame::new(
             MSG_SESSIONS,
             br#"{"req":1,"sessions":[{"session":1,"pid":2,"agent":{"activity":"asleep"}}]}"#.to_vec(),

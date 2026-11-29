@@ -1052,6 +1052,7 @@ fn restore_start(phase: &Map<String, Value>) -> Result<Start, Unreadable> {
             title: None,
             usage: None,
             retitle: false,
+            details: Box::default(),
         },
         log: restore_log_kind(text(start, "log")?)?,
     })
@@ -1249,6 +1250,7 @@ mod tests {
                 title: None,
                 usage: None,
                 retitle: false,
+                details: Box::default(),
             },
             log,
         }
@@ -2211,6 +2213,22 @@ mod tests {
         )));
         stored.append(&agent.s);
         assert_eq!(stored.decode(agent.now), agent.s);
+        // Everything else the agent said of the session (decision 14), in
+        // both: the time, the cost and the untyped keys, `_meta` included.
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "session_info_update",
+            "updatedAt": "2026-11-28T19:05:19.463Z", "pinned": true,
+            "_meta": {"codex": {"threadStatus": {"type": "idle"}}}}))));
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "usage_update",
+            "used": 31000, "size": 400000, "cost": {"amount": 0.25, "currency": "USD"},
+            "_meta": {"_claude/model": "claude-sonnet-5-5"}}))));
+        stored.append(&agent.s);
+        assert_eq!(stored.decode(agent.now), agent.s);
+        assert_eq!(agent.round_trip(), agent.s);
+        let details = &agent.s.transcript.conversation().expect("a conversation").details;
+        assert_eq!(details.updated_at.as_deref(), Some("2026-11-28T19:05:19.463Z"));
+        assert_eq!(details.cost.as_ref().map(|c| c.currency.as_str()), Some("USD"));
+        assert_eq!(details.info.len(), 2);
+        assert_eq!(details.usage.len(), 1);
         // A rename out at an encode isn't kept; its id is, so its late
         // answer is an unknown id.
         let out = agent.step(Input::Command(Command::SetTitle {

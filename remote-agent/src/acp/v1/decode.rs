@@ -11,10 +11,13 @@
 //! - **`session/update`** is dispatched here on its `sessionUpdate` kind,
 //!   never through the crate's `SessionUpdate` enum, which costs the helper
 //!   more than a megabyte (decision 5, check 2). Only chunks, tool calls,
-//!   tool call updates, `session_info_update`'s title and (OpenSpec change
+//!   tool call updates, `session_info_update` and (OpenSpec change
 //!   `agents-commands`) `available_commands_update`, `config_option_update`
 //!   and `current_mode_update`, and (`agents-session-info`)
 //!   `usage_update` are decoded; every other kind is [`Update::Ignored`].
+//!   `session_info_update` and `usage_update` keep every key they carry,
+//!   the typed ones read and the rest as sent (`agents-session-info`
+//!   decision 14).
 //! - **Session options** are read by hand from the raw JSON, item by item
 //!   ([`start_options`]): config options, then one option made from v1's
 //!   `modes` and one from the unstable `models` list when no config option
@@ -47,7 +50,8 @@ use brindle_transcript::{
 
 use crate::acp::envelope::{BadParams, Id, RpcError};
 use crate::acp::forms::{
-    AgentInfo, Content, ContentKind, Continued, Initialized, Listed, Listing, MAX_LOGIN_ARG,
+    AgentInfo, Content, ContentKind, Continued, CostForm, InfoUpdate, Initialized, Listed,
+    Listing, MAX_LOGIN_ARG, UsageUpdate,
     MAX_LOGIN_ARGS,
     MAX_LOGIN_DESCRIPTION, MAX_LOGIN_ID, MAX_LOGIN_METHODS, MAX_LOGIN_METHODS_LEN, Methods,
     NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OptionKind, OutputForm, Patch, PermissionRequest, PromptSupport, RequestKind,
@@ -424,26 +428,52 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         "agent_thought_chunk" => Update::ThoughtChunk(chunk(update)?),
         "tool_call" => Update::ToolCall(tool_call(update)?),
         "tool_call_update" => Update::ToolChanged(tool_change(update)?),
-        "session_info_update" => Update::SessionInfo {
-            title: session_title(&update),
-        },
+        "session_info_update" => Update::SessionInfo(session_info(update)),
         "available_commands_update" => commands(&update)?,
         "config_option_update" => options_update(&update)?,
         "current_mode_update" => current_mode(&update)?,
-        "usage_update" => Update::Usage(usage(&update)?),
+        "usage_update" => Update::Usage(usage(update)?),
         _ => Update::Ignored { kind },
     };
     Ok(SessionUpdate { session_id, update })
 }
 
-/// A `session_info_update`'s `title`, read by hand: no `title` keeps the
-/// title, `null` clears it, a string sets it, and any other JSON type
-/// keeps it, so one odd field never costs the update (`railway R5`).
-fn session_title(update: &Value) -> Patch<String> {
-    match update.get("title") {
+/// A `session_info_update`, read by hand (`agents-session-info` decision
+/// 14): its `title` and `updatedAt` each kept by no key, cleared by `null`
+/// and set by a string, and every other key, `_meta` included, kept as sent
+/// in `rest`. A `title` or `updatedAt` of another JSON type is kept in
+/// `rest` too, so one odd field never costs the update (`railway R5`) and
+/// nothing the agent said is lost.
+fn session_info(update: Value) -> InfoUpdate {
+    let mut rest = match update {
+        Value::Object(map) => map,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Map::new()
+        }
+    };
+    rest.remove("sessionUpdate");
+    let title = text_patch(&mut rest, "title");
+    let updated_at = text_patch(&mut rest, "updatedAt");
+    InfoUpdate {
+        title,
+        updated_at,
+        rest,
+    }
+}
+
+/// ACP's "undefined, null or a string" field `key`, taken out of `rest`
+/// unless it is another JSON type, which stays there (and keeps the field).
+fn text_patch(rest: &mut Map<String, Value>, key: &str) -> Patch<String> {
+    match rest.get(key) {
         None => Patch::Keep,
-        Some(Value::Null) => Patch::Clear,
-        Some(Value::String(title)) => Patch::Set(title.clone()),
+        Some(Value::Null) => {
+            rest.remove(key);
+            Patch::Clear
+        }
+        Some(Value::String(_)) => match rest.remove(key) {
+            Some(Value::String(text)) => Patch::Set(text),
+            Some(_) | None => Patch::Keep,
+        },
         Some(Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_)) => Patch::Keep,
     }
 }
@@ -1130,20 +1160,59 @@ fn current_mode(update: &Value) -> Result<Update, BadParams> {
     })
 }
 
-/// A `usage_update`'s `used` and `size`, read by hand (OpenSpec change
-/// `agents-session-info`, decision 2): each a JSON integer that fits a
-/// `u64`, else the update is malformed. `cost` and `_meta` aren't read
-/// (decision 4).
-fn usage(update: &Value) -> Result<ContextUsage, BadParams> {
+/// A `usage_update`, read by hand (OpenSpec change `agents-session-info`,
+/// decisions 2 and 14): `used` and `size` each a JSON integer that fits a
+/// `u64`, else the update is malformed; `cost` kept by no key, cleared by
+/// `null` and set by `{amount, currency}` (a number and a string, and no
+/// other key); every other key, and a `cost` of another shape, kept as
+/// sent in `rest`.
+fn usage(update: Value) -> Result<UsageUpdate, BadParams> {
+    let mut rest = match update {
+        Value::Object(map) => map,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Map::new()
+        }
+    };
+    rest.remove("sessionUpdate");
     let tokens = |key: &str| {
-        update
-            .get(key)
+        rest.get(key)
             .and_then(Value::as_u64)
             .ok_or_else(|| BadParams::missing(&format!("whole-number {key}")))
     };
-    Ok(ContextUsage {
+    let usage = ContextUsage {
         used: tokens("used")?,
         size: tokens("size")?,
+    };
+    rest.remove("used");
+    rest.remove("size");
+    let cost = match rest.get("cost") {
+        None => Patch::Keep,
+        Some(Value::Null) => {
+            rest.remove("cost");
+            Patch::Clear
+        }
+        Some(cost) => match cost_form(cost) {
+            Some(cost) => {
+                rest.remove("cost");
+                Patch::Set(cost)
+            }
+            None => Patch::Keep,
+        },
+    };
+    Ok(UsageUpdate { usage, cost, rest })
+}
+
+/// ACP's `Cost`, `{amount, currency}` with nothing else, else `None`.
+fn cost_form(cost: &Value) -> Option<CostForm> {
+    let cost = cost.as_object()?;
+    let (Some(Value::Number(amount)), Some(Value::String(currency))) =
+        (cost.get("amount"), cost.get("currency"))
+    else {
+        return None;
+    };
+    (cost.len() == 2).then(|| CostForm {
+        amount: amount.clone(),
+        currency: currency.clone(),
     })
 }
 
@@ -1341,30 +1410,52 @@ mod tests {
         );
     }
 
+    fn object(value: Value) -> Map<String, Value> {
+        match value {
+            Value::Object(map) => map,
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+                panic!("not an object")
+            }
+        }
+    }
+
+    /// A `session_info_update`'s title and `updatedAt` are each kept,
+    /// cleared or set, and every other key, an odd-typed title or time
+    /// among them, is kept as sent (`agents-session-info` decision 14).
     #[test]
-    fn a_session_info_updates_title_is_kept_cleared_or_set() {
+    fn a_session_info_update_reads_its_title_and_time_and_keeps_every_other_key() {
+        let set = |text: &str| Patch::Set(text.to_owned());
         let rows = [
-            (json!({"_meta": {"codex": {}}}), Patch::Keep),
-            (json!({"title": null}), Patch::Clear),
+            (json!({"_meta": {"codex": {}}}), Patch::Keep, Patch::Keep, json!({"_meta": {"codex": {}}})),
+            (json!({"title": null, "updatedAt": null}), Patch::Clear, Patch::Clear, json!({})),
             (
                 json!({"title": "Hello.txt file creation", "updatedAt": "2026-11-25T02:15:11.854Z"}),
-                Patch::Set("Hello.txt file creation".to_owned()),
+                set("Hello.txt file creation"),
+                set("2026-11-25T02:15:11.854Z"),
+                json!({}),
             ),
-            (json!({"title": ""}), Patch::Set(String::new())),
-            // Any other type is no title: the update stays.
-            (json!({"title": 7}), Patch::Keep),
-            (json!({"title": ["a"]}), Patch::Keep),
-            (json!({"title": {"text": "a"}}), Patch::Keep),
-            (json!({"title": true}), Patch::Keep),
+            (json!({"title": ""}), set(""), Patch::Keep, json!({})),
+            // Any other type is no title or time, kept as sent: the update
+            // stays.
+            (json!({"title": 7}), Patch::Keep, Patch::Keep, json!({"title": 7})),
+            (json!({"title": ["a"]}), Patch::Keep, Patch::Keep, json!({"title": ["a"]})),
+            (json!({"title": {"text": "a"}}), Patch::Keep, Patch::Keep, json!({"title": {"text": "a"}})),
+            (json!({"title": true, "updatedAt": 17}), Patch::Keep, Patch::Keep, json!({"title": true, "updatedAt": 17})),
+            // A key ACP doesn't define yet.
+            (json!({"title": "T", "pinned": true}), set("T"), Patch::Keep, json!({"pinned": true})),
         ];
-        for (fields, title) in rows {
+        for (fields, title, updated_at, rest) in rows {
             let mut update = json!({"sessionUpdate": "session_info_update"});
             for (key, value) in fields.as_object().into_iter().flatten() {
                 update[key] = value.clone();
             }
             assert_eq!(
                 session_update(json!({"sessionId": "s", "update": update})).map(|u| u.update),
-                Ok(Update::SessionInfo { title }),
+                Ok(Update::SessionInfo(InfoUpdate {
+                    title,
+                    updated_at,
+                    rest: object(rest),
+                })),
                 "{fields}"
             );
         }
@@ -2706,6 +2797,137 @@ mod tests {
         }
     }
 
+    /// `agents-session-info`'s captures (its capture requests 1 and 2):
+    /// `session/set_title` on Claude 0.113 and Codex 2.12.1, and three
+    /// turns' usage, cost and session info on all four agents.
+    const INFO_CAPTURES: [(&str, &[u8]); 6] = [
+        (
+            "agy-1.5.17-usage-cost",
+            include_bytes!("../../../tests/fixtures/acp/agy-1.5.17-usage-cost.log"),
+        ),
+        (
+            "claude-agent-acp-0.113.0-set-title",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-set-title.log"),
+        ),
+        (
+            "claude-agent-acp-0.113.0-usage-cost",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-usage-cost.log"),
+        ),
+        (
+            "codex-acp-2.12.1-set-title",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-set-title.log"),
+        ),
+        (
+            "codex-acp-2.12.1-usage-cost",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-usage-cost.log"),
+        ),
+        (
+            "copilot-1.0.117-usage-cost",
+            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-usage-cost.log"),
+        ),
+    ];
+
+    /// What a decoded `session_info_update` or `usage_update` says, written
+    /// back as the update's keys; `None` for any other update.
+    fn said(update: &Update) -> Option<Map<String, Value>> {
+        fn put(map: &mut Map<String, Value>, key: &str, patch: Patch<Value>) {
+            match patch {
+                Patch::Keep => {}
+                Patch::Clear => {
+                    map.insert(key.into(), Value::Null);
+                }
+                Patch::Set(value) => {
+                    map.insert(key.into(), value);
+                }
+            }
+        }
+        match update {
+            Update::SessionInfo(info) => {
+                let mut map = info.rest.clone();
+                put(&mut map, "title", info.title.clone().map(Value::String));
+                put(&mut map, "updatedAt", info.updated_at.clone().map(Value::String));
+                Some(map)
+            }
+            Update::Usage(usage) => {
+                let mut map = usage.rest.clone();
+                map.insert("used".into(), json!(usage.usage.used));
+                map.insert("size".into(), json!(usage.usage.size));
+                let cost = usage
+                    .cost
+                    .clone()
+                    .map(|cost| json!({"amount": cost.amount, "currency": cost.currency}));
+                put(&mut map, "cost", cost);
+                Some(map)
+            }
+            Update::UserChunk(_)
+            | Update::AgentChunk(_)
+            | Update::ThoughtChunk(_)
+            | Update::ToolCall(_)
+            | Update::ToolChanged(_)
+            | Update::Commands { .. }
+            | Update::Options(_)
+            | Update::Current { .. }
+            | Update::Ignored { .. } => None,
+        }
+    }
+
+    /// Every captured `session_info_update` and `usage_update`, in every
+    /// capture these tests read, keeps every key it sent: written back
+    /// from what was decoded, it is the update as sent (`agents-session-info`
+    /// decision 14). The captures hold each key of the design's inventory.
+    #[test]
+    fn every_captured_session_info_and_usage_update_keeps_every_key() {
+        let mut keys = std::collections::BTreeSet::new();
+        let mut read = 0;
+        let logs = CAPTURES
+            .iter()
+            .chain(LIST_CAPTURES.iter())
+            .chain(AUTH_CAPTURES.iter())
+            .chain(ATTACH_CAPTURES.iter())
+            .chain(INFO_CAPTURES.iter());
+        for (name, log) in logs {
+            for line in std::str::from_utf8(log).unwrap().lines() {
+                let Some((dir, json)) = line.split_once('\t') else { continue };
+                let Ok(value) = serde_json::from_str::<Value>(json) else {
+                    continue;
+                };
+                let mut update = value["params"]["update"].clone();
+                let kind = update["sessionUpdate"].as_str().unwrap_or_default().to_owned();
+                if dir != "a>c" || !matches!(kind.as_str(), "session_info_update" | "usage_update") {
+                    continue;
+                }
+                let decoded = session_update(value["params"].clone()).map(|u| u.update);
+                let decoded = decoded.unwrap_or_else(|e| panic!("{name}: {e:?}: {json}"));
+                update.as_object_mut().unwrap().remove("sessionUpdate");
+                assert_eq!(said(&decoded).map(Value::Object), Some(update.clone()), "{name}: {json}");
+                let flat = |prefix: &str, map: &Map<String, Value>| {
+                    map.iter().map(|(key, _)| format!("{kind}:{prefix}{key}")).collect::<Vec<_>>()
+                };
+                keys.extend(flat("", update.as_object().unwrap()));
+                if let Some(meta) = update["_meta"].as_object() {
+                    keys.extend(flat("_meta.", meta));
+                }
+                read += 1;
+            }
+        }
+        for key in [
+            "session_info_update:title",
+            "session_info_update:updatedAt",
+            "session_info_update:_meta",
+            "session_info_update:_meta.codex",
+            "usage_update:used",
+            "usage_update:size",
+            "usage_update:cost",
+            "usage_update:_meta",
+            "usage_update:_meta._claude/model",
+            "usage_update:_meta._claude/rateLimit",
+            "usage_update:_meta._claude/origin",
+        ] {
+            assert!(keys.contains(key), "{key}: {keys:?}");
+        }
+        assert!(read >= 200, "{read}");
+    }
+
     /// Every captured `usage_update` (OpenSpec change `agents-session-info`,
     /// decision 2) reads as the `used` and `size` it sent, and each agent's
     /// first in its reject capture exactly.
@@ -2731,7 +2953,10 @@ mod tests {
                     size: update["size"].as_u64().unwrap(),
                 };
                 let decoded = session_update(value["params"].clone()).map(|u| u.update);
-                assert_eq!(decoded, Ok(Update::Usage(sent)), "{name}: {json}");
+                let Ok(Update::Usage(decoded)) = decoded else {
+                    panic!("{name}: {decoded:?}");
+                };
+                assert_eq!(decoded.usage, sent, "{name}: {json}");
                 first.get_or_insert(sent);
                 read += 1;
             }
@@ -2794,26 +3019,47 @@ mod tests {
     }
 
     #[test]
-    fn a_usage_update_needs_whole_numbers_and_ignores_its_cost() {
+    fn a_usage_update_needs_whole_numbers_and_keeps_its_cost_and_every_other_key() {
         let read = |update: Value| {
             let mut update = update;
             update["sessionUpdate"] = json!("usage_update");
             session_update(json!({"sessionId": "s", "update": update})).map(|u| u.update)
         };
+        let usage = |used, size, cost, rest| {
+            Ok(Update::Usage(UsageUpdate {
+                usage: ContextUsage { used, size },
+                cost,
+                rest: object(rest),
+            }))
+        };
+        let usd = |amount: f64| {
+            Patch::Set(CostForm {
+                amount: serde_json::Number::from_f64(amount).unwrap(),
+                currency: "USD".into(),
+            })
+        };
         assert_eq!(
             read(json!({"used": 53000, "size": 200000, "cost": {"amount": 0.0052, "currency": "USD"}})),
-            Ok(Update::Usage(ContextUsage {
-                used: 53000,
-                size: 200000
-            }))
+            usage(53000, 200000, usd(0.0052), json!({}))
         );
         assert_eq!(
             read(json!({"used": u64::MAX, "size": 0, "_meta": {"x": 1}})),
-            Ok(Update::Usage(ContextUsage {
-                used: u64::MAX,
-                size: 0
-            }))
+            usage(u64::MAX, 0, Patch::Keep, json!({"_meta": {"x": 1}}))
         );
+        assert_eq!(read(json!({"used": 1, "size": 2, "cost": null})), usage(1, 2, Patch::Clear, json!({})));
+        // A cost of another shape is kept as sent, and keeps the cost.
+        for odd in [
+            json!({"amount": "0.1", "currency": "USD"}),
+            json!({"amount": 0.1}),
+            json!({"amount": 0.1, "currency": "USD", "scope": "turn"}),
+            json!(0.1),
+        ] {
+            assert_eq!(
+                read(json!({"used": 1, "size": 2, "cost": odd})),
+                usage(1, 2, Patch::Keep, json!({"cost": odd})),
+                "{odd}"
+            );
+        }
         for bad in [
             json!({"size": 200000}),
             json!({"used": 1}),
@@ -2842,7 +3088,7 @@ mod tests {
                 .into_iter()
                 .flatten()
                 .filter_map(|line| match line {
-                    Decoded::Update(Update::SessionInfo { title }) => Some(title),
+                    Decoded::Update(Update::SessionInfo(InfoUpdate { title, .. })) => Some(title),
                     Decoded::Update(_)
                     | Decoded::Permission(_)
                     | Decoded::Initialized(_)

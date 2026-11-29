@@ -218,10 +218,71 @@ mod tests {
         assert!(!conversation.retitle, "the greeting's, not the old log's");
     }
 
+    /// A resume of the same ACP session keeps everything the agent said of
+    /// it (`agents-session-info` decision 14); a new session starts with
+    /// nothing.
+    #[test]
+    fn a_resume_of_the_same_session_keeps_its_details_and_a_new_session_has_none() {
+        let mut agent = Agent::ready_offering(both());
+        agent.feed(&usage_update("s1", 100, 1000));
+        agent.feed(&update(json!({"sessionUpdate": "session_info_update",
+            "updatedAt": "2026-11-28T19:05:19.463Z", "_meta": {"codex": {}}})));
+        let details = agent.s.transcript().conversation().expect("one").details.clone();
+        assert!(details.cost.is_some() && details.updated_at.is_some() && !details.info.is_empty());
+        agent.exit();
+        let id = agent.restart();
+        agent.feed(&initialized(id, both()));
+        let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
+        agent.feed(&result(resume, json!({})));
+        assert_eq!(agent.s.transcript().conversation().expect("one").details, details);
+
+        let mut fresh = Agent::new();
+        let old = Event::Conversation {
+            conversation: Conversation {
+                details: details.clone(),
+                ..conversation_s1(Continuation::ResumeAndLoad)
+            },
+        };
+        for transcript in [&mut fresh.s.transcript, &mut fresh.client] {
+            transcript.apply(&old).expect("it folds");
+        }
+        fresh.step(Input::Spawned);
+        fresh.feed(&initialized(1, both()));
+        fresh.feed(&result(2, json!({"sessionId": "s2"})));
+        let conversation = fresh.s.transcript().conversation().cloned().expect("one");
+        assert_eq!(conversation.id, "s2");
+        assert!(conversation.details.is_empty(), "{:?}", conversation.details);
+    }
+
+    /// A cost of `null` clears it, and so does an `updatedAt` of `null`;
+    /// a key left out keeps each.
+    #[test]
+    fn null_clears_a_cost_or_a_time_and_absence_keeps_it() {
+        let mut agent = Agent::ready();
+        agent.feed(&usage_update("s1", 1, 2));
+        agent.feed(&update(json!({"sessionUpdate": "session_info_update", "updatedAt": "t1"})));
+        let details = |agent: &Agent| agent.s.transcript().conversation().expect("one").details.clone();
+        agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": 3, "size": 4})));
+        agent.feed(&update(json!({"sessionUpdate": "session_info_update", "title": "T"})));
+        assert!(details(&agent).cost.is_some());
+        assert_eq!(details(&agent).updated_at.as_deref(), Some("t1"));
+        agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": 3, "size": 4, "cost": null})));
+        agent.feed(&update(json!({"sessionUpdate": "session_info_update", "updatedAt": null})));
+        assert_eq!(details(&agent).cost, None);
+        assert_eq!(details(&agent).updated_at, None);
+        // A time too long for the typed field is kept as sent.
+        let long = "9".repeat(65);
+        agent.feed(&update(json!({"sessionUpdate": "session_info_update", "updatedAt": long})));
+        assert_eq!(details(&agent).updated_at, None);
+        assert_eq!(details(&agent).info["updatedAt"], json!(long));
+    }
+
     #[test]
     fn usage_is_in_the_replay() {
         let mut agent = Agent::ready();
         agent.feed(&usage_update("s1", 29754, 400000));
+        agent.feed(&update(json!({"sessionUpdate": "session_info_update",
+            "updatedAt": "2026-11-28T19:05:19.463Z", "_meta": {"codex": {}}})));
         let mut fresh = Transcript::new();
         for event in &agent.s.transcript().replay() {
             fresh.apply(event).expect("a replay folds");
