@@ -1,0 +1,81 @@
+# Tasks
+
+Tests come first in each group, written as sentences (`testing R15`). No test sleeps (`testing R9`). Run cargo with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target-zr TMPDIR=/var/tmp/bp`, and GUI and e2e runs only as `systemd-run --user --scope --quiet scripts/with-xvfb env … cargo test …`.
+
+## 1. The captures
+
+- [ ] 1.1 Add `codex-acp-2.12.1-command-tool-call.log` and `copilot-1.0.117-apply-patch.log` from `origin/capture/zone-review` (69c92be) to `remote-agent/tests/fixtures/acp/`, the logs alone. In `acp::reduce`'s capture tests, replay each and assert what design.md's Context rests on:
+  - Codex's command call is `execute`, its title has 10 line feeds and no carriage return, and it holds `C:\\Program Files` with two backslashes as bytes.
+  - Its review call is `think` and its raw result holds `"status": "approved"` and `"riskLevel": "low"`.
+  - Copilot's call holds one diff of one hunk of 13 added lines.
+  - Verify: `cargo test -p brindle-remote-agent acp::reduce::tests::the_zone_review_captures`.
+
+## 2. brindle-ui
+
+- [ ] 2.1 (item 6) Tests first:
+  - `tabs.rs`: "one_line turns each run of line breaks into one space and keeps a text without one as it is".
+  - `tool.rs`: "a tool row whose title holds the captured 11-line command is as tall as one with a one-line title". Record that the row test fails.
+  - Then add `one_line` and use it in `trigger_label`.
+  - Verify: `cargo test -p brindle-ui`.
+- [ ] 2.2 (item 4) Tests first, in `diff.rs`:
+  - "the 13 lines of the captured diff meet with no gap or overlap under a spacer of 0.1 to 0.9 px": a test window, line lengths and text from the Copilot capture, one debug selector per line.
+  - "whole_pixel_line_height rounds to device pixels".
+  - Record that the first fails.
+  - Then add `whole_pixel_line_height` and set it on the lines' container.
+  - Verify: `cargo test -p brindle-ui`.
+- [ ] 2.3 (item 5) Add `Icon::ShieldCheck` (lucide `shield-check` in polylines) to `Icon` and `ALL`. Verify: `cargo test -p brindle-ui icon`.
+
+## 3. Pure code in Brindle
+
+- [ ] 3.1 (item 3) Tests first:
+  - `tool.rs`: "the default policy keeps a running and a finished row closed".
+  - `config.rs`: "tool_details defaults to closed".
+  - Then change `ToolPolicy::default()`, `AgentConfig::default()` and `assets/default-config.toml`, and fix the model tests that assumed open rows by naming the policy they need.
+  - Verify: `cargo test -p brindle --bin brindle agent:: config::`.
+- [ ] 3.2 (item 6) Tests first, in `tool.rs`:
+  - "a title of several lines has a detail and opens with it whole, labelled command for an execute call";
+  - "a one-line title adds no part".
+  - Then add `DetailPart::Title`, extend `has_detail` and `detail`, and match the new part in `blocks.rs` and `change.rs`.
+  - Verify: `cargo test -p brindle --bin brindle agent::`.
+- [ ] 3.3 (item 5) Tests first, in `tool.rs`, from the Codex capture's raw values pretty-printed as the helper keeps them:
+  - "a think call's review is read from its raw result, else its raw input";
+  - "a non-think call, a value that isn't JSON and a review with no status are no review";
+  - "a review's words read approved · risk low and in review";
+  - "a review's text items are reports".
+  - Then add `Review`, `ReviewStatus`, `review`, `review_words` and `DetailPart::Report`.
+  - Verify: `cargo test -p brindle --bin brindle agent::tool`.
+- [ ] 3.4 (items 5 and 6) Tests first, in the model:
+  - "a review row's summary is its review's words";
+  - "the dump's tool line ends with review=approved risk=low before its title".
+  - Then put the review on `BlockBody::Tool` (its words as the summary, a `review: bool` for the icon) and the fields in `dump.rs`.
+  - Verify: `cargo test -p brindle --bin brindle agent::model`.
+
+## 4. The view
+
+- [ ] 4.1 Draw `DetailPart::Title` as a `CodeBlock` labelled `command` or `title`, and `DetailPart::Report` as a `CodeBlock` labelled `review`, both with a copy button. Draw a review row with `Icon::ShieldCheck`. Add an `AgentView` test: "a review row shows the shield and its words".
+  - Verify: `cargo test -p brindle --bin brindle agent::view` and `cargo clippy --locked --workspace --all-targets -- -D warnings`.
+
+## 5. End to end
+
+- [ ] 5.1 Set `[agent] tool_details = "open"` where a case checks a running row open:
+  - `agent-tool-diff`;
+  - `agent-tool-output`;
+  - `agent-permission-detail` (the "allowed" run);
+  - `agent-tool-settings`' reload;
+  - the perf case `agent-tool-output`.
+
+  Add to `agent-tool-settings` a run with no `[agent]` table: a running call reads `open=no`, then a finished one `open=no`.
+- [ ] 5.2 Add `agent-tool-review`: the fake agent replays the Codex capture's review lines (the in-progress `tool_call`, then the completing update), and the case checks the dump:
+  - `review=in_progress` while it runs;
+  - then `summary="approved · risk low" review=approved risk=low`.
+
+  Add a call with a multi-line title, which reads `open=no` (not `none`).
+- [ ] 5.3 Run the agent cases: `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent`, and the perf self-test.
+
+## 6. Docs
+
+- [ ] 6.1 (item 1) README: the agent profile examples run `npx -y @agentclientprotocol/claude-agent-acp`, with a note on the old adapter. Also update the `[agent]` reference's default and the review rows.
+- [ ] 6.2 CLAUDE.md's dump documentation: the tool line's `review=` and `risk=`, and the default `open=no`. `docs/code-map.md`'s tool call detail entry.
+- [ ] 6.3 (item 7) In `docs/manual-checks/agents-prompts.md`, mark each size check in sections 2 and 4 covered by its case or test, keeping a box only for what none can check, and why. Add "Round 2 fixes": the checks of this change's fixes.
+- [ ] 6.4 Add the proposal-only change `agents-sticky-row-headers` (item 2).
+- [ ] 6.5 Run the whole workspace's tests, clippy and `openspec validate agents-zone-review-fixes --strict`.
