@@ -754,6 +754,35 @@ fn one_line_ellipsis<E: Styled>(element: E) -> E {
     element.whitespace_normal().line_clamp(1).text_ellipsis()
 }
 
+/// `text` as one line: each run of line breaks (`\r`, `\n`, or both) a
+/// single space. A text with none comes back as it is, without a copy.
+///
+/// gpui breaks a line at every `\n` even with `whitespace_nowrap`, and cuts
+/// a clamped text at its width times its line count over the whole string,
+/// line breaks ignored (OpenSpec change `agents-zone-review-fixes`): a
+/// label of several lines was as tall as all of them, and showed a row's
+/// width of characters spread over them.
+pub fn one_line(text: SharedString) -> SharedString {
+    let is_break = |c: char| c == '\n' || c == '\r';
+    if !text.contains(is_break) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut in_break = false;
+    for c in text.chars() {
+        if is_break(c) {
+            if !in_break {
+                out.push(' ');
+            }
+            in_break = true;
+        } else {
+            out.push(c);
+            in_break = false;
+        }
+    }
+    out.into()
+}
+
 /// A trigger's label: as wide as the whole text when there is room, and
 /// cut with an ellipsis when there isn't. An invisible unwrapped copy sizes
 /// it, so a long label holds its trigger at exactly the maximum width; the
@@ -765,6 +794,7 @@ fn one_line_ellipsis<E: Styled>(element: E) -> E {
 /// what is beside them (an app's pane header title, say): give the result
 /// the colour and size, and it takes the room left.
 pub fn trigger_label(text: SharedString) -> gpui::Div {
+    let text = one_line(text);
     div()
         .relative()
         .flex_1()
@@ -779,6 +809,17 @@ mod tests {
     use super::*;
 
     const ALL: fn(usize) -> bool = |_| true;
+
+    #[test]
+    fn one_line_turns_each_run_of_line_breaks_into_one_space_and_keeps_a_text_without_one() {
+        let read = |text: &'static str| one_line(SharedString::from(text)).to_string();
+        assert_eq!(read("a\nb"), "a b");
+        assert_eq!(read("a\r\nb\n\n\nc\rd"), "a b c d");
+        assert_eq!(read("\nlead and trail\n"), " lead and trail ");
+        let plain = SharedString::from(String::from("no breaks"));
+        let kept = one_line(plain.clone());
+        assert!(std::ptr::eq(kept.as_ref().as_ptr(), plain.as_ref().as_ptr()), "not copied");
+    }
 
     #[test]
     fn keys_map_as_radixs_roving_focus() {

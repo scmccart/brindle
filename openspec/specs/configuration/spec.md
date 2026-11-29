@@ -194,19 +194,23 @@ Besides config errors and findings, the window's config line SHALL show transien
 - **THEN** the first link's refusal shows once, and after the fourth different refusal only the three latest show
 
 ### Requirement: Agent tool detail settings
-The config SHALL control, in an `[agent]` table, how tool call rows in agent zones open on their own: `tool_details` (`"open"`, the default, or `"closed"`) for a tool call that is running, and `tool_details_when_done` (`"closed"`, the default, or `"open"`) for one that has finished. Another value SHALL be reported as an invalid config is. A reload SHALL apply both to open agent zones as well as new ones, leaving rows the user opened or closed by hand as they are.
+The config SHALL control, in an `[agent]` table, how tool call rows in agent zones open on their own: `tool_details` (`"closed"`, the default, or `"open"`) for a tool call that is running, and `tool_details_when_done` (`"closed"`, the default, or `"open"`) for one that has finished. Another value SHALL be reported as an invalid config is. A reload SHALL apply both to open agent zones as well as new ones, leaving rows the user opened or closed by hand as they are.
 
 #### Scenario: Defaults
 - **WHEN** the config has no `[agent]` table
-- **THEN** a running tool call's row is open, and it closes when the tool call finishes
+- **THEN** a running tool call's row shows its line alone, and so does a finished one's
 
 #### Scenario: Everything closed
 - **WHEN** the config sets `tool_details = "closed"` under `[agent]`
 - **THEN** a running tool call's row shows its line alone
 
+#### Scenario: Open while running
+- **WHEN** the config sets `tool_details = "open"` under `[agent]`
+- **THEN** a running tool call's row is open, and it closes when the tool call finishes
+
 #### Scenario: Kept open
 - **WHEN** the config sets `tool_details_when_done = "open"` under `[agent]`
-- **THEN** a tool call's row is still open after the tool call finishes
+- **THEN** a tool call's row is open once the tool call has finished
 
 #### Scenario: Reload
 - **WHEN** an agent zone shows three finished tool calls, closed, and the user sets `tool_details_when_done = "open"` and saves

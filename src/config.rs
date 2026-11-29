@@ -383,8 +383,10 @@ pub const MAX_ATTACHMENTS_KEEP_DAYS: i64 = 3650;
 
 impl Default for AgentConfig {
     fn default() -> Self {
+        // Rows start closed (OpenSpec change `agents-zone-review-fixes`
+        // decision 1, the user's).
         Self {
-            tool_details: Shown::Open,
+            tool_details: Shown::Closed,
             tool_details_when_done: Shown::Closed,
             attachments_dir: None,
             attachments_keep_days: ATTACHMENTS_KEEP_DAYS,
@@ -1250,8 +1252,9 @@ mod tests {
         .is_err());
     }
 
-    /// agents-profiles 6.10: the README's agent profile example loads as
-    /// the agent profile it describes.
+    /// agents-profiles 6.10: the README's agent profile examples load as
+    /// the agent profiles they describe, Claude's through its current
+    /// adapter (`agents-zone-review-fixes` decision 7).
     #[test]
     fn the_readme_agent_example_parses() {
         let readme = include_str!("../README.md");
@@ -1260,11 +1263,14 @@ mod tests {
         let block = &section[section.find("```toml\n").expect("its example") + 8..];
         let toml = &block[..block.find("```").expect("the example's end")];
         let config = parsed(toml).unwrap();
-        let [profile] = &config.profiles[..] else { panic!("one profile: {:?}", config.profiles) };
+        let [profile, claude] = &config.profiles[..] else { panic!("two profiles: {:?}", config.profiles) };
         assert_eq!(profile.kind(), ProfileKind::Agent);
         assert_eq!((profile.name.as_str(), profile.command.as_deref()), ("Agent", Some("my-acp-agent")));
         assert_eq!(profile.args, ["--acp"]);
         assert_eq!(profile.description(), "agent · my-acp-agent");
+        assert_eq!(claude.kind(), ProfileKind::Agent);
+        assert_eq!((claude.name.as_str(), claude.command.as_deref()), ("Claude", Some("npx")));
+        assert_eq!(claude.args, ["-y", "@agentclientprotocol/claude-agent-acp"]);
     }
 
     /// agents-profiles 7.2: the README's `[notifications]` example names
@@ -1713,10 +1719,12 @@ mod tests {
 
     // agents-tool-content 5.1: the `[agent]` table.
 
+    /// `agents-zone-review-fixes` decision 1 (the user's): rows start
+    /// closed, running or finished.
     #[test]
-    fn agent_tool_details_default_open_while_running_and_closed_when_done() {
+    fn agent_tool_details_default_closed_while_running_and_when_done() {
         let defaults = AgentConfig {
-            tool_details: Shown::Open,
+            tool_details: Shown::Closed,
             tool_details_when_done: Shown::Closed,
             attachments_dir: None,
             attachments_keep_days: 14,
@@ -1735,7 +1743,7 @@ mod tests {
             assert_eq!(config.agent.tool_details_when_done, Shown::Closed);
             let config = parsed(&format!("[agent]\ntool_details_when_done = {word:?}")).unwrap();
             assert_eq!(config.agent.tool_details_when_done, shown);
-            assert_eq!(config.agent.tool_details, Shown::Open);
+            assert_eq!(config.agent.tool_details, Shown::Closed);
         }
     }
 

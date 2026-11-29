@@ -777,7 +777,20 @@ cwd = "/home/me/src/project"
 env = { MY_AGENT_LOG = "warn" }
 font_size = 14
 options = { mode = "plan", model = "sonnet" }
+
+[[profiles]]
+name = "Claude"
+type = "agent"
+command = "npx"
+args = ["-y", "@agentclientprotocol/claude-agent-acp"]
 ```
+
+Claude runs through its ACP adapter, `@agentclientprotocol/claude-agent-acp`.
+The older `@zed-industries/claude-code-acp` (the `claude-code-acp` command)
+still runs but offers only the models of its time, since the model list
+under the prompt input is the adapter's. On Windows `npx` is a batch file:
+run it as `command = "cmd"` with `args = ["/c", "npx", "-y",
+"@agentclientprotocol/claude-agent-acp"]`.
 
 `options` sets the agent's session options (the selectors under the prompt
 input) at the start of each new conversation, before the agent takes a
@@ -840,10 +853,15 @@ request as buttons for its options, and the agent's thoughts as closed
 blocks that Toggle Agent Thoughts opens. A tool call's row opens to show
 what the agent sent with it: the diffs of the files it edits (added lines
 green, removed red), a command's output as it runs and how it ended, its
-text, and the files it works on. A running call's row is open and a
-finished one's closed; a click on the row, or Toggle Tool Details for every
-row, opens or closes it, and a row you opened or closed stays as you left
-it. A permission request shows its call's diff above its buttons. Each diff
+text, and the files it works on. A row's title is one line; a title of
+several lines (a long command) shows whole, with a copy button, at the top
+of the row's detail. Rows start closed, running or finished; a click on the
+row, or Toggle Tool Details for every row, opens or closes it, and a row you
+opened or closed stays as you left it. A permission request shows its
+call's diff above its buttons. An agent's review of a call before it runs
+(Codex's Guardian review: a `think` call whose raw value holds a `review`)
+shows as a row with a shield, its status and risk on its line (`approved ·
+risk low`, `in review`), and its report, line for line, in its detail. Each diff
 and output has a copy button (a diff copies as a unified diff). A long item
 is cut (a diff keeps its start, an output its end), and the row says what
 was left out. The zone's status dot follows the agent: working, blocked
@@ -993,7 +1011,8 @@ attachments_keep_days = 14                          # 0 to 3650
 [[profiles]]
 name = "Claude on A8"
 type = "agent"
-command = "claude-code-acp"
+command = "npx"
+args = ["-y", "@agentclientprotocol/claude-agent-acp"]
 # An agent on a remote keeps its attachments there: its user's cache directory,
 # or the remote's own attachments_dir.
 remote = { type = "ssh", host = "a8", attachments_dir = "~/att" }
@@ -1284,9 +1303,12 @@ Whether tool call rows open on their own is the `[agent]` table's:
 
 ```toml
 [agent]
-tool_details = "open"              # a running call's row: "open" or "closed"
+tool_details = "closed"            # a running call's row: "open" or "closed"
 tool_details_when_done = "closed"  # a finished call's row
 ```
+
+Both are closed by default; `tool_details = "open"` opens a running call's
+row until it finishes, as earlier releases did by default.
 
 A row opened or closed by hand stays as you left it, and a change applies
 to the open zones when the config is saved.

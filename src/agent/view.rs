@@ -389,6 +389,12 @@ pub fn bubble_part(part: usize, last: bool) -> BubblePart {
     }
 }
 
+/// The icon a tool call's row shows: a review's shield (OpenSpec change
+/// `agents-zone-review-fixes`), else its kind's.
+pub fn row_icon(kind: ToolKind, review: bool) -> Icon {
+    if review { Icon::ShieldCheck } else { tool_icon(kind) }
+}
+
 /// The icon a tool call's row shows for its kind.
 pub fn tool_icon(kind: ToolKind) -> Icon {
     match kind {
@@ -1314,6 +1320,17 @@ fn detail_element(
                 .on_copy(move |_, _, cx| copy_tool_item(&view, entry, item, cx))
                 .into_any_element()
         }
+        DetailPart::Title { label, text } => CodeBlock::new(id, Code { label: Some(label.clone()), text: text.clone() })
+            .font(code_font.clone())
+            .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
+            .into_any_element(),
+        DetailPart::Report { item, text } => {
+            let (view, item) = (view.clone(), *item);
+            CodeBlock::new(id, Code { label: Some("review".into()), text: text.clone() })
+                .font(code_font.clone())
+                .on_copy(move |_, _, cx| copy_tool_item(&view, entry, item, cx))
+                .into_any_element()
+        }
         DetailPart::Raw { which, text } => {
             CodeBlock::new(id, Code { label: Some(which.word().into()), text: text.clone() })
                 .font(code_font.clone())
@@ -1387,8 +1404,8 @@ fn block_element(
                 .child(content)
                 .into_any_element()
         }
-        BlockBody::Tool { kind, title, status, summary, state } => {
-            Tool::new(tool_icon(*kind), title.clone(), tool_status(*status))
+        BlockBody::Tool { kind, title, status, summary, review, state } => {
+            Tool::new(row_icon(*kind, *review), title.clone(), tool_status(*status))
                 .id(id("tool"))
                 .when_some(summary.clone(), |tool, summary| tool.summary(summary))
                 .open(state.open())

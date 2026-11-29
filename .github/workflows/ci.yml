@@ -257,12 +257,22 @@ jobs:
   # static fake ACP agent (the archive carries none: the agent cases run it,
   # named by BRINDLE_FAKE_ACP_AGENT, and remote-agent-ssh copies it into its
   # container from where README.md's static build puts it) come from
-  # e2e-build's bundle. Advisory, like e2e.
+  # e2e-build's bundle. Advisory, like e2e. The cases run in shards, as
+  # e2e's do, each shard installing the archive itself: in one job they
+  # took over 90 minutes (PR #162's run, about 93 at 152 cases).
   e2e-archive:
+    name: e2e-archive (${{ matrix.shard }}/3)
     needs: [release, e2e-build]
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # The selected cases run in 3 shards (every 3rd, after the filters),
+        # about 34 minutes at most each at today's size. The count is here,
+        # in the job name and in the suite's --shard.
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - name: Install packages
@@ -294,8 +304,11 @@ jobs:
             sh < "$release/install.sh"
           ls -l "$RUNNER_TEMP/prefix/bin"
       - name: Local-server, remote and agent cases from the installed archive
-        run: scripts/with-xvfb target/debug/brindle-e2e-suite local-server remote- agent- terminal-to-agent-
+        run: |
+          scripts/with-xvfb target/debug/brindle-e2e-suite local-server remote- agent- terminal-to-agent- \
+            --shard "$SHARD/3"
         env:
+          SHARD: ${{ matrix.shard }}
           BRINDLE_E2E: "1"
           BRINDLE_E2E_SLOW: "2"
           BRINDLE_E2E_BIN: ${{ runner.temp }}/prefix/bin/brindle
@@ -305,7 +318,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-archive
+          name: e2e-archive-shard-${{ matrix.shard }}
           path: target/tmp/e2e/
           retention-days: 14
 

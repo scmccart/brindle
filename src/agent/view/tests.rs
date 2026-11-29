@@ -669,6 +669,45 @@ fn the_prompt_state_follows_the_model() {
     assert_eq!(tool_icon(ToolKind::Execute), Icon::Terminal);
 }
 
+/// `agents-zone-review-fixes` decision 5: a review row shows the shield
+/// and its words, and opens to its report; a command of several lines
+/// opens to its whole text.
+#[test]
+fn a_review_row_shows_the_shield_and_its_words() {
+    use crate::agent::transcript::{ToolItem, ToolKind, ToolStatus};
+    assert_eq!(row_icon(ToolKind::Think, true), Icon::ShieldCheck);
+    assert_eq!(row_icon(ToolKind::Think, false), Icon::Brain);
+    let mut f = Fixture::new();
+    let mut review = Entry::tool("g1".into(), "Guardian Review".into(), ToolKind::Think, ToolStatus::Completed);
+    if let Entry::Tool { content, result, .. } = &mut review {
+        content.push(ToolItem::Text { text: "Status: Approved\nRisk: low".into(), cut: false });
+        *result = Some(r#"{"review": {"status": "approved", "riskLevel": "low"}}"#.into());
+    }
+    f.feed(&[ready(), added(1, user("go")), added(2, review)]);
+    let row = f.zone.agent.read_with(f.cx, |agent, _| {
+        agent.model().blocks().iter().find_map(|b| match &b.body {
+            BlockBody::Tool { summary, review, state, .. } => Some((summary.clone(), *review, *state)),
+            _ => None,
+        })
+    });
+    assert_eq!(row, Some((Some("approved \u{b7} risk low".into()), true, crate::agent::tool::RowState::Closed)));
+    assert!(f.cx.debug_bounds("tool-summary").is_some(), "its words drawn");
+    assert!(f.cx.debug_bounds("code-block-label").is_none(), "closed");
+    f.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
+    f.settle();
+    assert!(f.cx.debug_bounds("code-block-label").is_some(), "its report, in a code block");
+
+    let mut f = Fixture::new();
+    let command = Entry::tool("c1".into(), "pwsh -Command \"@'\n# Cycles\n'@\"".into(), ToolKind::Execute, ToolStatus::InProgress);
+    f.feed(&[ready(), added(1, user("go")), added(2, command)]);
+    let title = f.cx.debug_bounds("tool-title").expect("drawn");
+    let status = f.cx.debug_bounds("tool-status").expect("drawn");
+    assert!(title.size.height <= status.size.height * 2., "one line: {title:?} beside {status:?}");
+    f.cx.dispatch_action(crate::actions::ToggleAgentToolDetails);
+    f.settle();
+    assert!(f.cx.debug_bounds("code-block-label").is_some(), "the whole command");
+}
+
 // `agents-session-recovery` 5.1: the Continue conversation button.
 
 fn conversation(continuation: Continuation) -> Event {

@@ -291,7 +291,7 @@ rule, not a convenience.
   `Square`, `Copy`, `AppWindow`, `ArrowUp`, `ArrowDown`, `Columns2`, `Rows2`,
   `Lock`, `TriangleAlert`, `ClipboardPaste`, `Ban`, and for the AI elements
   `Send`, `Brain`, `FileText`, `Pencil`, `Trash`, `Move`, `Terminal`,
-  `Globe`, `Wrench`, `CircleAlert` and `LoaderCircle` (lucide's arcs and
+  `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle` and `ShieldCheck` (lucide's arcs and
   curves flattened into chords once, the path data quoted beside each).
   `IconElement::turn` (and `Button::icon_turn`) draws one turned about its
   centre, a spinner's frame under gpui's `with_animation`. Strokes have butt caps and miter joins, since
@@ -412,7 +412,8 @@ rule, not a convenience.
   - `Reasoning`: a trigger (lucide `brain`, the owner's label, a chevron
     turned over while open) over muted content; the owner holds `open` and
     flips it from `on_toggle`.
-  - `Tool`: one row, an icon, the title cut with an ellipsis, an optional
+  - `Tool`: one row, an icon, the title on one line (`one_line`: each run
+    of line breaks a space, as in every `trigger_label`) cut with an ellipsis, an optional
     `.summary` (muted) and a status badge (`ToolStatus`: pending, running,
     done, failed in the destructive colour, `tool_status_colors`), both
     kept whole. With `.open(Some(open))` it ends in a chevron turned over
@@ -425,7 +426,9 @@ rule, not a convenience.
     word, the path, `from → path` for a move or copy, and a pointer-only
     ghost copy button, tooltip "Copy diff", `COPY_DIFF`, asking the owner
     through `.on_copy`), then each line's two numbers, sign column (` `,
-    `+`, `−`) and text in the owner's family (`.font`), on `muted`,
+    `+`, `−`) and text in the owner's family (`.font`), each line a whole
+    number of device pixels tall (`whole_pixel_line_height`, so wrapped
+    lines meet with no gap however taffy rounds), on `muted`,
     `diff_added` or `diff_removed` (`diff_line_background`), a `border`
     line above a hunk's first line. `.joined(above, below)` drops the frame's
     edge where the owner continues it in another block. No focus, no

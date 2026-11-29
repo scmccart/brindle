@@ -2743,6 +2743,131 @@ mod tests {
         );
     }
 
+    /// `agents-zone-review-fixes` task 1.1: what the second round of
+    /// manual checks' captures hold, as design.md's Context reads them.
+    /// Codex's command title is 11 lines joined by line feeds alone, its
+    /// backslashes doubled in the agent's own bytes; its Guardian review is
+    /// a `think` call whose raw result carries the review; Copilot's
+    /// `apply_patch` is one hunk of 13 added lines, so no hunk border or
+    /// part boundary falls between its lines.
+    #[test]
+    fn the_zone_review_captures_hold_what_the_fixes_rest_on() {
+        // These captures ran on Windows in a directory of their own: the
+        // agent starts in the directory their `session/new` names.
+        let replay = |log: &[u8]| {
+            let cwd = log
+                .split(|b| *b == b'\n')
+                .filter_map(|line| line.strip_prefix(b"c>a\t"))
+                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+                .find(|line| line["method"] == "session/new")
+                .and_then(|line| line["params"]["cwd"].as_str().map(str::to_owned))
+                .expect("a session/new");
+            let mut agent = Agent::in_dir(&cwd);
+            agent.step(Input::Spawned);
+            replay_into(agent, log, |_| {})
+        };
+        let codex = replay(include_bytes!(
+            "../../../tests/fixtures/acp/codex-acp-2.12.1-command-tool-call.log"
+        ));
+        let entries = codex.entries();
+        let tools: Vec<&Entry> = entries
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Tool { .. }))
+            .collect();
+        let [command, review] = tools.as_slice() else {
+            panic!("{tools:?}")
+        };
+        let Entry::Tool { kind, title, .. } = command else {
+            unreachable!()
+        };
+        assert_eq!(*kind, ToolKind::Execute);
+        assert_eq!(title.matches('\n').count(), 10, "{title:?}");
+        assert!(!title.contains('\r'), "no carriage return: {title:?}");
+        assert!(
+            title.starts_with("\"C:\\\\Program Files\\\\PowerShell"),
+            "two backslashes as bytes: {title:?}"
+        );
+        let Entry::Tool {
+            kind,
+            title,
+            status,
+            result,
+            ..
+        } = review
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            (*kind, title.as_str(), *status),
+            (ToolKind::Think, "Guardian Review", ToolStatus::Completed)
+        );
+        let result = result.as_deref().expect("a raw result");
+        assert!(
+            result.contains("\"status\": \"approved\"") && result.contains("\"riskLevel\": \"low\""),
+            "{result}"
+        );
+
+        let copilot = replay(include_bytes!(
+            "../../../tests/fixtures/acp/copilot-1.0.117-apply-patch.log"
+        ));
+        let entries = copilot.entries();
+        let diffs: Vec<&FileChange> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Tool { content, .. } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|item| match item {
+                ToolItem::Diff(change) => Some(change),
+                ToolItem::Text { .. } | ToolItem::Output(_) => None,
+            })
+            .collect();
+        let [diff] = diffs.as_slice() else {
+            panic!("{diffs:?}")
+        };
+        let [hunk] = diff.hunks.as_slice() else {
+            panic!("{:?}", diff.hunks)
+        };
+        assert_eq!(hunk.lines.len(), 13);
+        assert!(hunk.lines.iter().all(|line| matches!(line, DiffLine::Added(_))));
+        let longest = hunk.lines.iter().map(|line| line.text().chars().count()).max();
+        assert_eq!(longest, Some(258), "the line that wraps");
+
+        // A review a cancel aborted (`codex-acp-2.12.1-guardian-aborted.log`,
+        // origin/capture/guardian-review 80e8d15): the failing update sends
+        // no `rawInput`, so the input's review is kept, and its `rawOutput`
+        // names the review `aborted`.
+        let aborted = replay(include_bytes!(
+            "../../../tests/fixtures/acp/codex-acp-2.12.1-guardian-aborted.log"
+        ));
+        let entries = aborted.entries();
+        let review = entries
+            .iter()
+            .find(|entry| matches!(entry, Entry::Tool { title, .. } if title == "Guardian Review"))
+            .expect("the review's row");
+        let Entry::Tool {
+            kind,
+            status,
+            input,
+            result,
+            content,
+            ..
+        } = review
+        else {
+            unreachable!()
+        };
+        assert_eq!((*kind, *status), (ToolKind::Think, ToolStatus::Failed));
+        let input = input.as_deref().expect("the input kept");
+        assert!(input.contains("\"status\": \"inProgress\""), "{input}");
+        let result = result.as_deref().expect("a raw result");
+        assert!(result.contains("\"status\": \"aborted\""), "{result}");
+        let [ToolItem::Text { text, .. }] = content.as_slice() else {
+            panic!("{content:?}")
+        };
+        assert!(text.starts_with("Status: Aborted\nAction: exec "), "{text:?}");
+    }
+
     /// What each captured agent's tool content becomes
     /// (`agents-tool-content` task 3.7): every entry bounded, nothing
     /// unreadable, and each agent's edit, new file, input and output.

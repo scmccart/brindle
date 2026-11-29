@@ -541,10 +541,24 @@ impl ChatModel {
                 // The items left out and the row's summary, each only when
                 // there is one (flags 31 and 33), after `items=` so the
                 // `open=… items=N` prefixes still match.
+                // A review's words are its summary, then its status and
+                // risk (`agents-zone-review-fixes`), before the title.
                 let more = if *more > 0 { format!(" more={more}") } else { String::new() };
-                let summary = tool::summary(entry).map(|s| format!(" summary={:?}", s.as_ref())).unwrap_or_default();
+                let review = tool::review(entry);
+                let summary = review
+                    .as_ref()
+                    .map(tool::review_words)
+                    .or_else(|| tool::summary(entry))
+                    .map(|s| format!(" summary={:?}", s.as_ref()))
+                    .unwrap_or_default();
+                let review = review
+                    .map(|review| {
+                        let risk = review.risk.as_ref().map(|risk| format!(" risk={risk}")).unwrap_or_default();
+                        format!(" review={}{risk}", review.status.word())
+                    })
+                    .unwrap_or_default();
                 format!(
-                    "tool call={call:?} kind={} status={} open={} items={}{more}{summary} {title:?}",
+                    "tool call={call:?} kind={} status={} open={} items={}{more}{summary}{review} {title:?}",
                     tool_kind_word(*kind),
                     tool_status_word(*status),
                     self.tool_state(id, entry).word(),
