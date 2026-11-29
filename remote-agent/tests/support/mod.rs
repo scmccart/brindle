@@ -20,6 +20,8 @@ pub mod fake_agent;
 pub mod programs;
 #[cfg(unix)]
 pub mod relay;
+mod report;
+pub use report::{Began, Recent, WaitFailure};
 mod wait;
 pub use wait::*;
 
@@ -232,6 +234,12 @@ pub struct TestCore {
     incoming: Receiver<io::Result<ToCore>>,
     backlog: VecDeque<ToCore>,
     closed: bool,
+    /// The last messages received, for a failed wait ([`WaitFailure`]).
+    recent: Recent,
+    /// The server directory, when it connected through
+    /// [`TestCore::connect_to`]: what a failed wait shows the files and
+    /// logs of.
+    dir: Option<PathBuf>,
 }
 
 impl TestCore {
@@ -259,6 +267,8 @@ impl TestCore {
             incoming,
             backlog: VecDeque::new(),
             closed: false,
+            recent: Recent::default(),
+            dir: None,
         }
     }
 
@@ -271,7 +281,29 @@ impl TestCore {
             "holder endpoints: {endpoints:?}; logs:\n{}",
             dir.logs()
         );
-        Self::connect(&endpoints[0])
+        let mut core = Self::connect(&endpoints[0]);
+        core.dir = Some(dir.path.clone());
+        core
+    }
+
+    /// A failed wait's report ([`WaitFailure`]): `what`, in a wait that
+    /// began at `began` with `limit`, with this core's last messages and
+    /// the server directory's files and logs when it knows them.
+    pub fn wait_failure(&self, what: &str, began: Began, limit: Option<Duration>) -> String {
+        WaitFailure {
+            what,
+            began: began.clock(),
+            waited: began.elapsed(),
+            limit,
+            recent: &self.recent,
+            state: format!(
+                "connection: {}, {} kept for later\n",
+                if self.closed { "closed" } else { "open" },
+                self.backlog.len()
+            ),
+            dir: self.dir.as_deref(),
+        }
+        .report()
     }
 
     pub fn send(&mut self, message: ToHolder) {
@@ -290,21 +322,32 @@ impl TestCore {
         if self.closed {
             return None;
         }
+        let began = Began::now();
         match self.incoming.recv_timeout(timeout) {
-            Ok(Ok(message)) => Some(message),
+            Ok(Ok(message)) => {
+                self.recent.push(&message);
+                Some(message)
+            }
             Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
                 self.closed = true;
                 None
             }
-            Err(RecvTimeoutError::Timeout) => {
-                panic!("no message from the holder within {timeout:?}")
-            }
+            Err(RecvTimeoutError::Timeout) => panic!(
+                "{}",
+                self.wait_failure("no message from the holder", began, Some(timeout))
+            ),
         }
     }
 
     pub fn recv(&mut self) -> ToCore {
-        self.try_recv(TIMEOUT)
-            .expect("the holder closed the connection")
+        let began = Began::now();
+        match self.try_recv(TIMEOUT) {
+            Some(message) => message,
+            None => panic!(
+                "{}",
+                self.wait_failure("the holder closed the connection", began, Some(TIMEOUT))
+            ),
+        }
     }
 
     /// Whether the holder sends nothing for `duration`. What it does send
@@ -315,6 +358,7 @@ impl TestCore {
         }
         match self.incoming.recv_timeout(duration) {
             Ok(Ok(message)) => {
+                self.recent.push(&message);
                 self.backlog.push_back(message);
                 false
             }
@@ -327,15 +371,21 @@ impl TestCore {
     }
 
     /// Whether the holder closes the connection within the timeout, skipping
-    /// any messages before that.
+    /// any messages before that. It does, or the wait panics with its
+    /// report ([`TestCore::wait_failure`]), so a caller's `assert!` never
+    /// fails without one.
     pub fn closes(&mut self) -> bool {
+        let began = Began::now();
         let deadline = Instant::now() + TIMEOUT;
         while Instant::now() < deadline {
             if self.try_recv(deadline - Instant::now()).is_none() {
                 return true;
             }
         }
-        false
+        panic!(
+            "{}",
+            self.wait_failure("the holder didn't close the connection", began, Some(TIMEOUT))
+        )
     }
 
     /// Sends `HELLO` and collects `WELCOME` with every checkpoint and tail.
@@ -480,6 +530,7 @@ impl TestCore {
     pub fn output_until(&mut self, session: SessionId, needle: &[u8]) -> Vec<u8> {
         let mut output = Vec::new();
         let mut kept = Vec::new();
+        let began = Began::now();
         let deadline = Instant::now() + TIMEOUT;
         // Where the search resumes, so a long stream isn't rescanned.
         let mut searched = 0;
@@ -488,21 +539,26 @@ impl TestCore {
                 break;
             }
             searched = output.len().saturating_sub(needle.len());
-            assert!(
-                Instant::now() < deadline,
-                "no {:?} in {:?}",
-                String::from_utf8_lossy(needle),
-                String::from_utf8_lossy(&output)
-            );
+            if Instant::now() >= deadline {
+                let what = format!(
+                    "no {:?} in {:?}",
+                    String::from_utf8_lossy(needle),
+                    String::from_utf8_lossy(&output)
+                );
+                panic!("{}", self.wait_failure(&what, began, Some(TIMEOUT)));
+            }
             match self.try_recv(TIMEOUT) {
                 Some(ToCore::Output(Data { session: s, bytes })) if s == session => {
                     output.extend(bytes)
                 }
                 Some(other) => kept.push(other),
-                None => panic!(
-                    "connection closed; output so far {:?}",
-                    String::from_utf8_lossy(&output)
-                ),
+                None => {
+                    let what = format!(
+                        "connection closed; output so far {:?}",
+                        String::from_utf8_lossy(&output)
+                    );
+                    panic!("{}", self.wait_failure(&what, began, Some(TIMEOUT)));
+                }
             }
         }
         self.backlog.extend(kept);
@@ -851,8 +907,11 @@ pub struct TestClient {
     /// last `REPLAY_START` (for checks of what came in which order).
     events: HashMap<SessionId, Vec<Event>>,
     /// The server directory it connected to, when it did through
-    /// [`TestClient::connect`]: what a failed wait prints the logs of.
+    /// [`TestClient::connect`]: what a failed wait prints the files and
+    /// logs of.
     dir: Option<PathBuf>,
+    /// The last messages read, for a failed wait ([`WaitFailure`]).
+    recent: Recent,
 }
 
 impl TestClient {
@@ -865,13 +924,53 @@ impl TestClient {
         client
     }
 
-    /// The server directory's logs for a failure message ([`server_logs`]),
-    /// or nothing when this client doesn't know its directory.
-    fn failure_logs(&self) -> String {
-        self.dir
-            .as_deref()
-            .map(|dir| format!("\nserver logs:\n{}", server_logs(dir)))
-            .unwrap_or_default()
+    /// A failed wait's report ([`WaitFailure`]): `what`, in a wait that
+    /// began at `began` with `limit`, with this client's last messages, its
+    /// agent sessions' logs as it has folded them, and the server
+    /// directory's files (a fake agent's records: how far its script got)
+    /// and logs when it knows them.
+    pub fn wait_failure(&self, what: &str, began: Began, limit: Option<Duration>) -> String {
+        WaitFailure {
+            what,
+            began: began.clock(),
+            waited: began.elapsed(),
+            limit,
+            recent: &self.recent,
+            state: self.state(),
+            dir: self.dir.as_deref(),
+        }
+        .report()
+    }
+
+    /// This client's view for a failed wait: its connection, and each agent
+    /// session's states and last events as its log has them.
+    fn state(&self) -> String {
+        /// How many of each session's last events a failure shows.
+        const EVENTS: usize = 8;
+        let mut text = format!(
+            "connection: {}, {} kept for later, {} bytes of a frame unread, {} heartbeats\n",
+            if self.closed { "closed" } else { "open" },
+            self.backlog.len(),
+            self.input.len(),
+            self.heartbeats
+        );
+        let mut sessions: Vec<_> = self.transcripts.keys().copied().collect();
+        sessions.sort();
+        for session in sessions {
+            let log = &self.transcripts[&session];
+            let events = self.events.get(&session).map(Vec::as_slice).unwrap_or_default();
+            text.push_str(&format!(
+                "session {session}: agent {:?}, turn {:?}, slot {:?}; {} events since its replay, the last:\n",
+                log.agent(),
+                log.turn(),
+                log.slot(),
+                events.len()
+            ));
+            for event in &events[events.len().saturating_sub(EVENTS)..] {
+                text.push_str(&format!("  {}\n", report::debug_cut(event, report::FAILURE_MESSAGE_CHARS)));
+            }
+        }
+        text
     }
 
     /// A client on `stream`, before its `HELLO`.
@@ -887,6 +986,7 @@ impl TestClient {
             transcripts: HashMap::new(),
             events: HashMap::new(),
             dir: None,
+            recent: Recent::default(),
         }
     }
 
@@ -962,6 +1062,7 @@ impl TestClient {
                     frame.msg_type
                 );
                 let message = ToClient::decode(&frame).unwrap();
+                self.recent.push(&message);
                 self.fold(&message);
                 return Recv::Message(message);
             }
@@ -1017,21 +1118,35 @@ impl TestClient {
     }
 
     pub fn recv(&mut self) -> ToClient {
+        let began = Began::now();
         match self.next(TIMEOUT) {
             Recv::Message(message) => message,
-            other => panic!("expected a message from the core, got {other:?}"),
+            other => panic!(
+                "{}",
+                self.wait_failure(
+                    &format!("expected a message from the core, got {other:?}"),
+                    began,
+                    Some(TIMEOUT)
+                )
+            ),
         }
     }
 
     /// Whether the core closes the connection within the timeout, skipping
-    /// any messages before that.
+    /// any messages before that. It does, or the wait panics with its
+    /// report ([`TestClient::wait_failure`]), so a caller's `assert!` never
+    /// fails without one.
     pub fn closes(&mut self) -> bool {
+        let began = Began::now();
         let deadline = Instant::now() + TIMEOUT;
         loop {
             match self.next(deadline.saturating_duration_since(Instant::now())) {
                 Recv::Message(_) => {}
                 Recv::Closed => return true,
-                Recv::TimedOut => return false,
+                Recv::TimedOut => panic!(
+                    "{}",
+                    self.wait_failure("the core didn't close the connection", began, Some(TIMEOUT))
+                ),
             }
         }
     }
@@ -1096,6 +1211,7 @@ impl TestClient {
     pub fn output_until(&mut self, session: SessionId, needle: &[u8]) -> Vec<u8> {
         let mut output = Vec::new();
         let mut kept = Vec::new();
+        let began = Began::now();
         let deadline = Instant::now() + TIMEOUT;
         let mut searched = 0;
         while !contains(&output[searched..], needle) {
@@ -1107,12 +1223,14 @@ impl TestClient {
                     output.extend(bytes)
                 }
                 Recv::Message(other) => kept.push(other),
-                other => panic!(
-                    "{other:?} before {:?}; output so far {:?}{}",
-                    String::from_utf8_lossy(needle),
-                    String::from_utf8_lossy(&output),
-                    self.failure_logs()
-                ),
+                other => {
+                    let what = format!(
+                        "{other:?} before {:?}; output so far {:?}",
+                        String::from_utf8_lossy(needle),
+                        String::from_utf8_lossy(&output),
+                    );
+                    panic!("{}", self.wait_failure(&what, began, Some(TIMEOUT)));
+                }
             }
         }
         kept.extend(self.backlog.drain(..));
@@ -1237,6 +1355,7 @@ impl TestClient {
         session: SessionId,
         timeout: Duration,
     ) -> Option<client::Process> {
+        let began = Began::now();
         let deadline = Instant::now() + timeout;
         let mut kept: Vec<ToClient> = self.backlog.drain(..).collect();
         // One already received comes first.
@@ -1255,7 +1374,10 @@ impl TestClient {
                     }
                     Recv::Message(other) => kept.push(other),
                     Recv::TimedOut => break None,
-                    Recv::Closed => panic!("the core closed the connection"),
+                    Recv::Closed => panic!(
+                        "{}",
+                        self.wait_failure("the core closed the connection", began, Some(timeout))
+                    ),
                 }
             },
         };
@@ -1749,6 +1871,7 @@ impl TestClient {
         what: &str,
         mut done: impl FnMut(&Transcript) -> bool,
     ) -> Transcript {
+        let began = Began::now();
         let deadline = Instant::now() + limit(TIMEOUT);
         let mut kept = Vec::new();
         // What is already kept was folded when it was read.
@@ -1761,11 +1884,13 @@ impl TestClient {
             match self.next(deadline.saturating_duration_since(Instant::now())) {
                 Recv::Message(ToClient::Transcript(_)) => {}
                 Recv::Message(other) => kept.push(other),
-                other => panic!(
-                    "{other:?} before session {session}'s log {what}; it is {:#?}{}",
-                    self.transcript(session),
-                    self.failure_logs()
-                ),
+                other => {
+                    let what = format!(
+                        "{other:?} before session {session}'s log {what}; it is {:#?}",
+                        self.transcript(session)
+                    );
+                    panic!("{}", self.wait_failure(&what, began, Some(limit(TIMEOUT))));
+                }
             }
         }
         kept.extend(self.backlog.drain(..));
@@ -1865,6 +1990,7 @@ impl TestClient {
     ) -> Vec<u8> {
         let mut output = self.output_until(session, needle);
         let mut kept = Vec::new();
+        let began = Began::now();
         loop {
             match self.next(quiet) {
                 Recv::Message(ToClient::Data(client::Data { session: s, bytes }))
@@ -1874,7 +2000,10 @@ impl TestClient {
                 }
                 Recv::Message(other) => kept.push(other),
                 Recv::TimedOut => break,
-                Recv::Closed => panic!("the core closed the connection"),
+                Recv::Closed => panic!(
+                    "{}",
+                    self.wait_failure("the core closed the connection", began, None)
+                ),
             }
         }
         kept.extend(self.backlog.drain(..));
