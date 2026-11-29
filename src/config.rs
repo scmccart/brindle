@@ -1233,8 +1233,9 @@ mod tests {
         .is_err());
     }
 
-    /// agents-profiles 6.10: the README's agent profile example loads as
-    /// the agent profile it describes.
+    /// agents-profiles 6.10: the README's agent profile examples load as
+    /// the agent profiles they describe, Claude's through its current
+    /// adapter (`agents-zone-review-fixes` decision 7).
     #[test]
     fn the_readme_agent_example_parses() {
         let readme = include_str!("../README.md");
@@ -1243,11 +1244,14 @@ mod tests {
         let block = &section[section.find("```toml\n").expect("its example") + 8..];
         let toml = &block[..block.find("```").expect("the example's end")];
         let config = parsed(toml).unwrap();
-        let [profile] = &config.profiles[..] else { panic!("one profile: {:?}", config.profiles) };
+        let [profile, claude] = &config.profiles[..] else { panic!("two profiles: {:?}", config.profiles) };
         assert_eq!(profile.kind(), ProfileKind::Agent);
         assert_eq!((profile.name.as_str(), profile.command.as_deref()), ("Agent", Some("my-acp-agent")));
         assert_eq!(profile.args, ["--acp"]);
         assert_eq!(profile.description(), "agent · my-acp-agent");
+        assert_eq!(claude.kind(), ProfileKind::Agent);
+        assert_eq!((claude.name.as_str(), claude.command.as_deref()), ("Claude", Some("npx")));
+        assert_eq!(claude.args, ["-y", "@agentclientprotocol/claude-agent-acp"]);
     }
 
     /// agents-profiles 7.2: the README's `[notifications]` example names
