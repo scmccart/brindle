@@ -11,6 +11,16 @@ See proposal.md for why. The code as it is at `ba18a14` (after `agents-commands`
 - **The dump.** `ChatModel::part_lines` (`model.rs:3177-3192`) prints one `--- block entry=N part=K` line per rendered part, `K` the part's index, its text `markdown::shown_text` (`markdown.rs:725`), then one `--- link` line per `markdown::block_links` (`:773`), which for a table reads the head's cells and then the rows'. `last_code_block` (`model.rs:2995`) returns `Option<&str>` through `markdown::last_code` (`:808`).
 - **Where a growing message's splice is computed.** Today `ChatModel::update_entry` (`model.rs:1829-1894`) renders a grown agent message again, keeps the cached parts equal to the fresh ones from the start, and splices the blocks from the first that differs. `agents-absorb-cost` (remediation change 7) moves that into `ChatModel::draw`, run once per drained update, with the same comparison (its decision 4). `agents-module-structure` (change 5) moves `blocks_of`, `render_entry` and `last_code_block` into `src/agent/model/blocks.rs` and `part_lines` into `src/agent/model/dump.rs` (its module table).
 
+**Refreshed at implementation, flagged (task 1.1, on `448a2d1a`, after #160–#172).** Changes 5 and 7 have landed, so the sites are where their modules put them; the lines above are `ba18a14`'s. On `448a2d1a`:
+
+- `src/agent/markdown.rs`: `Part` :47, `render` :55, `Walk` :171, `Tag::List`/`Frame::List` :387, `Tag::Item`/`Frame::Item` :394, `Tag::Table`/`Leaf::Table` :399-405, `TagEnd::TableRow` :475, `close_leaf` :604 (code built :613), `close_frame` :620, `emit` :636, `kind_word` :705, `shown_text` :741, `blocks_text` :776, `block_links` :789, `last_code` :824; the wide table's code :401.
+- `src/agent/model/blocks.rs`: `BlockBody::AgentPart` :35, `blocks_of` :212 (the part's block :246), `render_entry` :289 (which renders thoughts too), `last_code_block` :638, `the_last_code_block` :1103. `src/agent/model/dump.rs`: `part_lines` :260.
+- The splice: `ChatModel::draw` (`src/agent/model/change.rs:510`, change 7's), which renders a marked message once and splices from the first part that differs; `update_entry` is gone. The tool text items' render is `change.rs:643` (`markdown::render`).
+- `src/agent/tool.rs`: `DetailPart` :214. **#168 (`agents-zone-review-fixes`) added two more parts that build a `Code` in the view on every render:** `Title { label, text }` (a title of several lines) and `Report { item, text }` (a review's text), beside `Output { item, head, text }` :229 and `Raw { which, text }` :233. Decision 7 covers all four.
+- `src/agent/view.rs`: `item_padding` :120, `copy_last_code` (the `copy_last_code_block` handler) :1034, `detail_element` :1290 (the four `Code` literals :1316-1335), `block_element` :1355 (the `pt_3` gap :1384, the `AgentPart` arm :1392), and a fifth `Code` literal, an attached text's row (:1538, `Code { text: text.clone().into() }` from `AttachedState::Text { text: String }`), which copies the shown text into a new string on every render while the row is open. It is outside this change's scope and kept as it was, now through `Code::new`; flagged as a follow-up.
+- `ui/src/components/response.rs`: `Code` :111, `Table` :129, `Draw` :497 (its code arm :529), `Draw::list` :557, `Draw::table` :609. `ui/src/components/code_block.rs`: `shown_code` :41, `CodeBlock::render` :94.
+- `tests/perf/agent.rs`: `agent-latency-quiet` :878 (`latency_args` :835, `agent_latency` :850), registered in `tests/perf/main.rs:109`. Change 7 merged, so decision 8's fallback doesn't apply.
+
 ## Goals / Non-Goals
 
 **Goals:**
@@ -140,3 +150,22 @@ Nothing to migrate: no stored state changes. The change lands after `agents-abso
 
 1. **Should code fences split too?** A 1,500-line fence is one item, laid out whole each frame it shows (`agent-markdown-stream`'s fence is one). `CodeBlock::joined` already draws runs as one frame for tool output. *Recommendation:* if `agent-latency-table`'s numbers make the case for tables, add a fence of 1,500 lines to that case; if it costs as much, split fences into runs of `DETAIL_LINES` lines in a follow-up, the first run carrying the label and a copy button that copies the whole block (each part holding the block's one `SharedString` and its line range).
 2. **Tables inside thoughts and tool text items** stay one item. *Recommendation:* leave them until a thought can be split (a collapsible spanning list items), which `agents-chat-selection`'s cross-block work may bring.
+
+## As built
+
+### The "before" numbers (task 2.2)
+
+Taken on `53910e93` (the perf case alone on `448a2d1a`), a release build in `target-lb`, three runs of `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_PERF=1 cargo test --test perf -- agent-latency-quiet agent-latency-table`, 500 samples each, on a Ryzen 7 8745HS (16 threads, `performance` governor) under Xvfb at 1920×1080. Run directories: `target-lb/tmp/perf/20261129T193925Z`, `20261129T194432Z`, `20261129T194951Z`. Milliseconds from the key to the frame that shows its echo (`frame`) and to its paint (`paint`); p50 and p99 are the summary's, p90 is read from each run's `latency.jsonl` (nearest rank over its 510 records, the summary printing p95 instead).
+
+| run | case | frame p50 | frame p90 | frame p99 | paint p50 | paint p90 | paint p99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | quiet | 23.34 | 24.03 | 24.16 | 8.46 | 9.12 | 9.25 |
+| 2 | quiet | 22.98 | 24.01 | 24.12 | 8.06 | 9.09 | 9.21 |
+| 3 | quiet | 23.42 | 24.04 | 32.04 | 8.56 | 9.12 | 16.88 |
+| 1 | table | 174.86 | 190.74 | 326.96 | 142.40 | 155.62 | 272.46 |
+| 2 | table | 175.64 | 191.26 | 441.91 | 151.68 | 156.49 | 323.66 |
+| 3 | table | 176.89 | 191.25 | 206.81 | 150.92 | 157.62 | 171.29 |
+
+**Decision (decision 1's criterion): the fault is shown.** The quiet runs' spread is 0.44 ms at frame p50 (22.98–23.42) and 0.03 ms at p90 (24.01–24.04); the table case's frame p50 (at least 174.86) and p90 (at least 190.74) are above the quiet case's largest by about 151 ms and 167 ms, some 7.5 times the quiet case's. Decisions 2–6 are made.
+
+The perf case as built differs from task 2.1's text, flagged: the reply puts the 1,000-item list first and ends with the 1,000-row table, and `--wait-for` waits for the table's last cell (`End of the long table.`). A zone following its end lays out only the items in view, and at 1,000 rows each, one block fills the view: the reply's last block is the one measured, so the table, the heavier of the two (about 5,000 cells' divs against the list's 1,000 items), is last. The reply is sent in 32 KiB chunks.
