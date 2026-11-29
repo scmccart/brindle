@@ -475,7 +475,12 @@ rule, not a convenience.
     blocks are `CodeBlock`s; tables a grid of equal-width columns
     (`grid_cols(n)`) in a `border` frame, the header bold with a line
     under it, lines between rows, each column aligned from its
-    `ColumnAlign`, cells wrapping. Links: a press and release on the same
+    `ColumnAlign`, cells wrapping. A `Table` given a `Piece`
+    (`with_piece`: `First`, `Middle` or `Last`) draws one run of a longer
+    table its owner lays out as several blocks, one under another: the
+    head and the frame's top only in the first, the bottom only in the
+    last, and a line under every row but the table's last, so the pieces
+    read as one grid. Links: a press and release on the same
     link calls `.on_link(|link, modifiers, …|)` with the modifiers held at
     the release; the pointing hand shows over a link only while the
     owner's `.link_modifiers(Modifiers)` are held (`holds_modifiers`), and
@@ -1182,7 +1187,7 @@ in an agent's bubble with every block kind (headings, every inline style,
 links with and without tooltips, nested numbered and bulleted lists, task
 marks, a quote, a labelled and an unlabelled code block, a rule, a table
 with each alignment and a short row, an image's text) beside a code block
-on its own.
+on its own, and under it a table drawn in three pieces.
 
 `--check` drives the scenarios of the `ui-components` spec (the Verify
 clauses of the change's tasks 4.x and 5.1–5.7) and prints one `ok NAME`,
