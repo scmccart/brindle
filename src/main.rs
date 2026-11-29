@@ -178,6 +178,21 @@ enum Step {
     /// as after a pointer press on a control (`pointer`) or a key press
     /// (`keyboard`); it decides whether focus rings show.
     Modality(brindle_ui::Modality),
+    /// `--attach-file`, hidden: the active agent zone takes the file as if
+    /// it were dropped on it (OpenSpec change `agents-prompt-images`), since
+    /// the debug hooks can't paste or drop. Checked readable when the
+    /// arguments were parsed.
+    AttachFile(PathBuf),
+}
+
+/// Why `--attach-file`'s file can't be attached, or nothing: it must be a
+/// file this process can open.
+fn attach_file_refusal(path: &std::path::Path) -> Option<String> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => Some(format!("--attach-file: {} is a directory", path.display())),
+        Ok(_) => std::fs::File::open(path).err().map(|why| format!("--attach-file: {} can't be read: {why}", path.display())),
+        Err(why) => Some(format!("--attach-file: {} can't be read: {why}", path.display())),
+    }
 }
 
 /// How many step intervals a `--wait-for` step waits before giving up (30 s
@@ -782,6 +797,13 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 let key = value_of(it, &arg, "a keystroke (e.g. shift-tab)")?;
                 let keystroke = Keystroke::parse(&key).map_err(|why| format!("{arg}: {why}"))?;
                 args.steps.push(Step::Key(keystroke));
+            }
+            "--attach-file" => {
+                let path = config::expand_tilde(&value_of(it, &arg, "a file")?, home);
+                if let Some(why) = attach_file_refusal(&path) {
+                    return Err(why);
+                }
+                args.steps.push(Step::AttachFile(path));
             }
             "--modality" => match it.next().as_deref() {
                 Some("pointer") => args.steps.push(Step::Modality(brindle_ui::Modality::Pointer)),
@@ -1889,6 +1911,7 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
                     Step::Find(text) => ws.find_in_active(text, window, cx),
                     Step::Pointer(step) => ws.debug_pointer(step, window, cx),
                     Step::Modality(modality) => brindle_ui::set_modality(window, *modality, cx),
+                    Step::AttachFile(path) => ws.attach_file_to_active(path, cx),
                     Step::WaitFor(_) | Step::Key(_) | Step::Action(_) => {}
                 })
                 .ok();
@@ -2560,6 +2583,23 @@ mod tests {
             })
             .collect();
         assert_eq!(steps, ["Key(shift-tab)", "Modality(Pointer)", r#"Action("new_tab")"#, "Modality(Keyboard)"]);
+    }
+
+    /// `agents-prompt-images` 6.5: `--attach-file` takes a readable file as
+    /// a step, in order, and makes a debug run; a missing file, a directory
+    /// and a missing value are usage errors naming the option.
+    #[test]
+    fn attach_file_is_a_step_and_an_unreadable_file_a_usage_error() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let args = parse(&["--send", "x", "--attach-file", file]);
+        assert!(args.is_debug_run());
+        let steps: Vec<String> = args.steps.iter().map(|s| format!("{s:?}")).collect();
+        assert_eq!(steps, [r#"Send("x")"#.to_string(), format!("AttachFile({file:?})")]);
+        let missing = concat!(env!("CARGO_MANIFEST_DIR"), "/no-such-file.png");
+        assert!(refused(&["--attach-file", missing]).starts_with("--attach-file: "), "a missing file");
+        let dir = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(refused(&["--attach-file", dir]), format!("--attach-file: {dir} is a directory"));
+        assert!(refused(&["--attach-file"]).contains("--attach-file"), "no value");
     }
 
     #[test]

@@ -371,7 +371,9 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentSetOption(set) => {
                 self.client_agent_command(client, AgentCommand::set_option(set))
             }
-            ToCore::AgentAttach(attach) => self.client_agent_attach(client, attach),
+            ToCore::AgentUploadBegin(begin) => self.client_agent_upload_begin(client, begin),
+            ToCore::AgentUploadChunk(chunk) => self.client_agent_upload_chunk(client, chunk),
+            ToCore::AgentUploadEnd(end) => self.client_agent_upload_end(client, end),
             ToCore::AgentReadAttachment(read) => self.client_agent_read_attachment(client, read),
             ToCore::AgentFindFiles(find) => self.client_find_files(client, find),
         }

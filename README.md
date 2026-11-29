@@ -804,6 +804,28 @@ doesn't offer, or refuses, is a notice in the conversation, and the rest are
 still set. A continued conversation keeps the values it had. On a terminal
 profile `options` is ignored, and the config line says so.
 
+An agent may ask the terminal server to run a command for it (ACP's
+`terminal/create`). The command runs where the agent runs: this machine for
+a local profile, the remote host for an SSH profile, inside the container for
+a container profile. It runs as the agent's user, with the agent's
+environment, in the directory the agent names. Its output shows in the tool
+call's row as it runs, with how it ended, and the agent reads the same text
+back. The server ends the command when the agent releases it or exits, or
+when the terminal server restarts or is upgraded. **Such a command runs
+outside any sandbox the agent applies to the commands it runs itself**, such
+as Codex's `read-only` and `workspace-write` modes, so set `terminals =
+false` on a profile whose agent you rely on to confine its commands. The
+key is `true` by default, applies only to agent profiles, and is an error on
+a terminal profile:
+
+```toml
+[[profiles]]
+name = "Codex (sandboxed)"
+type = "agent"
+command = "codex-acp"
+terminals = false    # don't run commands for the agent
+```
+
 `brindle agent [PROFILE] [-d DIR] [-p PROMPT]` opens an agent tab of PROFILE
 (the config's `default_profile` when it is an agent profile, else the first
 agent profile), in DIR (else the profile's `cwd`, else the directory it was
@@ -915,8 +937,11 @@ another ACP version, leaves its conversation readable.
 #### Attachments
 
 A prompt can take up to 8 attachments, shown in a row above the input: a
-file, as a link the agent reads itself, or a text of at most 256 KiB, such
-as a command's output.
+file, as a link the agent reads itself, a text of at most 5 MiB, such as a
+command's output, or an image (PNG, JPEG, GIF or WebP) of at most 5 MiB,
+with up to 8 MiB of images in one prompt. An image shows as a small
+picture in its item. A larger attachment is refused on the notice line,
+never cut.
 
 - **Send Last Command Output to Agent** (`send_last_output_to_agent`, no
   default key), in a terminal with [shell integration](#shell-integration),
@@ -938,26 +963,41 @@ as a command's output.
   `node_modules`, `target` and the like are never listed; `.gitignore` isn't
   read. An address such as `me@example.com` lists nothing, and a prompt
   sent with an `@` word you didn't choose from the list is sent as typed.
-- **Dropping files** on an agent zone attaches them: as links for an agent on
-  this machine, and as their text for one over SSH or in a container (a
-  directory, or a file that isn't UTF-8 text, is refused).
+- **Dropping files** on an agent zone attaches them. A file that is an
+  image by its bytes (whatever its name) is attached as an image, wherever
+  the agent runs. Any other file is a link for an agent on this machine,
+  and its text for one over SSH or in a container (a directory, or a file
+  that isn't UTF-8 text, is refused).
+- **Pasting** (ctrl-v, ctrl-shift-v or shift-insert) into an agent's prompt attaches the clipboard's
+  image, such as a screenshot, when it holds one; otherwise it types the
+  clipboard's text, as before. **Paste Image** (`agent_paste_image`, no
+  default key) attaches only the image, and says so when the clipboard has
+  none Brindle can send (SVG, BMP and TIFF aren't sent).
 - **Backspace** at the very start of the input removes the last attachment,
   the `×` on an item removes that one, and **Clear Attachments**
   (`agent_clear_attachments`) removes them all.
 
-Enter with no text sends nothing, attachments or not. A queued prompt keeps
-its attachments, counted in its row, and so does one held and sent again.
-In the conversation, a sent text is a row under its message; a click opens
-it, read back from the server, and closes it again.
+Enter with no text sends nothing, attachments or not. On enter the
+attachments go to the server first, in pieces: while they do, the prompt
+input shows how much has gone ("sending attachments: 1 MiB of 5 MiB"), and
+escape or the stop button stops the send, keeping the text and the
+attachments. A queued prompt keeps its attachments, counted in its row, and
+so does one held and sent again. In the conversation, a sent text or image
+is a row under its message; a click opens it, read back from the server,
+and closes it again. A long text's row shows its first 256 KiB and says
+how long the whole is.
 
-The server keeps each attached text in a private directory of the session's
-on the agent's host, so the agent can read it again: under
+The server keeps each attached text and image in a private directory of the
+session's on the agent's host, so the agent can read it again: under
 `~/.cache/brindle/attachments` (on Windows `%LOCALAPPDATA%\brindle\cache\attachments`),
-or where `attachments_dir` says. A text of at most 64 KiB is sent inside the
-prompt to an agent that takes embedded context (every agent we know of);
-a longer one, or any for an agent that doesn't, is sent as a link to its
-file. The texts stay while the session lives, and for
-`attachments_keep_days` after it ends (0 removes them when it ends):
+or where `attachments_dir` says, at most 64 MiB a session. A text is kept
+exactly as sent. A text of at most 64 KiB is sent inside the prompt to an
+agent that takes embedded context (every agent we know of); a longer one,
+or any for an agent that doesn't, is sent as a link to its file. An image
+is sent inside the prompt to an agent that takes images, and as a link to
+its file to one that doesn't. The attachments stay while the session
+lives, and for `attachments_keep_days` after it ends (0 removes them when
+it ends):
 
 ```toml
 [agent]
@@ -969,7 +1009,7 @@ name = "Claude on A8"
 type = "agent"
 command = "npx"
 args = ["-y", "@agentclientprotocol/claude-agent-acp"]
-# An agent on a remote keeps its texts there: its user's cache directory,
+# An agent on a remote keeps its attachments there: its user's cache directory,
 # or the remote's own attachments_dir.
 remote = { type = "ssh", host = "a8", attachments_dir = "~/att" }
 ```

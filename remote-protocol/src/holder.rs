@@ -744,6 +744,31 @@ pub fn split(
     )
 }
 
+/// `bytes` for session `session`'s program as `INPUT` messages of at most
+/// [`CHUNK_LEN`] bytes each, in order, so input longer than a frame holds
+/// (an agent's prompt line with its images, OpenSpec change
+/// `agents-prompt-images`) reaches the holder's queue back to back, and
+/// one session's long line doesn't hold up the others. Input that fits one
+/// chunk is one message, its bytes not copied; none is none.
+pub fn input_messages(session: SessionId, bytes: Vec<u8>) -> Vec<ToHolder> {
+    if bytes.len() <= CHUNK_LEN {
+        return if bytes.is_empty() {
+            Vec::new()
+        } else {
+            vec![ToHolder::Input(Data { session, bytes })]
+        };
+    }
+    bytes
+        .chunks(CHUNK_LEN)
+        .map(|chunk| {
+            ToHolder::Input(Data {
+                session,
+                bytes: chunk.to_vec(),
+            })
+        })
+        .collect()
+}
+
 /// Rebuilds chunked blobs of one kind (checkpoints, or tails), per session.
 /// Every violation of the begin/chunk/end sequence is an `InvalidData`
 /// error, after which that session's partial blob is dropped. At most
@@ -865,6 +890,13 @@ impl Assembler {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionMeta {
+    /// For a command the core runs for an agent (ACP `terminal/create`,
+    /// OpenSpec change `agents-client-terminals`), the agent session's
+    /// key: such a session is the agent's, never one of its own, and the
+    /// next core hangs it up when it adopts the holder. Left out for every
+    /// other session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// The program and its arguments, for `list`; empty for the login shell.
     pub command: String,
     pub cwd: Option<String>,
@@ -910,6 +942,7 @@ impl SessionMeta {
         };
         let mut malformed = Vec::new();
         let read = Self {
+            agent: meta_field(object, "agent", &mut malformed),
             command: meta_field(object, "command", &mut malformed),
             cwd: meta_field(object, "cwd", &mut malformed),
             key: meta_field(object, "key", &mut malformed),
@@ -1246,6 +1279,7 @@ mod tests {
     #[test]
     fn the_cores_meta_has_sorted_keys_and_reads_back() {
         let meta = SessionMeta {
+            agent: None,
             command: "bash -l".into(),
             cwd: Some("/home/u".into()),
             key: "9f2c41d0".into(),
@@ -1273,6 +1307,22 @@ mod tests {
         assert_eq!(SessionMeta::from_value(&laid_out.to_value()), Ok(laid_out));
         let null = serde_json::json!({"layout": null, "owner": "o"});
         assert_eq!(SessionMeta::from_value(&null).unwrap().layout, None);
+        // An agent's command names its agent first, in sorted order
+        // (`agents-client-terminals` decision 9).
+        let command = SessionMeta {
+            agent: Some("71aa".into()),
+            ..meta.clone()
+        };
+        assert_eq!(
+            serde_json::to_string(&command.to_value()).unwrap(),
+            r#"{"agent":"71aa","command":"bash -l","cwd":"/home/u","key":"9f2c41d0","owner":"4f1c9a","policy":"detach","profile":"Shell","scrollback":10000,"started":1794000000}"#
+        );
+        assert_eq!(SessionMeta::from_value(&command.to_value()), Ok(command));
+        let wrong = serde_json::json!({"agent": 7, "owner": "o"});
+        assert_eq!(
+            SessionMeta::from_value(&wrong).map_err(|fault| fault.malformed),
+            Err(vec!["agent"])
+        );
         assert_eq!(SessionMeta::from_value(&samples::meta()).unwrap().owner, "4f1c9a");
     }
 
@@ -1464,6 +1514,28 @@ mod tests {
         ] {
             let frame = Frame::new(msg_type, vec![0, 0, 0, 1]).unwrap();
             assert!(ToCore::decode(&frame).is_err());
+        }
+    }
+
+    /// Input of any length is `INPUT` messages that each encode, whose
+    /// bytes joined are the input.
+    #[test]
+    fn input_goes_in_messages_that_each_fit_a_frame() {
+        assert!(input_messages(3, Vec::new()).is_empty());
+        for len in [1, CHUNK_LEN, CHUNK_LEN + 1, 3 * MAX_CHUNK_LEN + 7] {
+            let bytes: Vec<u8> = (0..len).map(|n| (n % 251) as u8).collect();
+            let messages = input_messages(3, bytes.clone());
+            assert_eq!(messages.len(), len.div_ceil(CHUNK_LEN), "{len}");
+            let mut joined = Vec::new();
+            for message in &messages {
+                assert!(message.encode().is_ok(), "{len}");
+                let ToHolder::Input(data) = message else {
+                    panic!("{message:?}");
+                };
+                assert_eq!(data.session, 3);
+                joined.extend_from_slice(&data.bytes);
+            }
+            assert_eq!(joined, bytes, "{len}");
         }
     }
 

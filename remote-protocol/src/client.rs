@@ -35,8 +35,11 @@
 //! |   22 | `AGENT_LOGIN`   | client → core | `req, session, method` (protocol 4)                            |
 //! |   23 | `AGENT_FETCH`   | client → core | `req, session, before, max_bytes` (protocol 4)                 |
 //! |   24 | `AGENT_SET_OPTION` | client → core | `req, session, option, value` (protocol 4)                  |
-//! |   25 | `AGENT_ATTACH`  | client → core | `req, session, upload, name, text` (protocol 4)                |
-//! |   26 | `AGENT_READ_ATTACHMENT` | client → core | `req, session, id` (protocol 4)                        |
+//! |   25 | (retired)       |               | was `AGENT_ATTACH`, never reused                               |
+//! |   26 | `AGENT_READ_ATTACHMENT` | client → core | `req, session, id, offset?` (protocol 4)               |
+//! |   27 | `AGENT_UPLOAD_BEGIN` | client → core | `req, session, upload, kind, name, bytes` (protocol 4)    |
+//! |   28 | `AGENT_UPLOAD_CHUNK` | client → core | session, upload, bytes (binary; protocol 4)               |
+//! |   29 | `AGENT_UPLOAD_END` | client → core | `req, session, upload` (protocol 4)                         |
 //! |   31 | `AGENT_LIST`    | client → core | `req, session, cursor?` (protocol 4)                           |
 //! |   64 | `AGENT_CHOOSE`  | client → core | `req, session, conversation?` (protocol 4)                     |
 //! |   65 | `AGENT_FIND_FILES` | client → core | `req, session, query` (protocol 4)                          |
@@ -52,7 +55,7 @@
 //! |   41 | `PROCESS`       | core → client | `session, name?, cwd?` (protocol 2 only)                       |
 //! |   42 | `TRANSCRIPT`    | core → client | `session, events: [object]` (protocol 4)                       |
 //! |   43 | `AGENT_PAGE`    | core → client | `req, session, events: [object], last?: {more}` (protocol 4)   |
-//! |   44 | `ATTACHMENT`    | core → client | `req, session, id, text` (protocol 4)                          |
+//! |   44 | `ATTACHMENT`    | core → client | session, req, id, offset, total, bytes (binary; protocol 4)    |
 //! |   45 | `AGENT_CONVERSATIONS` | core → client | `req, session, conversations: [{id, title?, updated?}], next?` (protocol 4) |
 //! |   46 | `AGENT_FILES`   | core → client | `req, session, query, paths, partial?` (protocol 4)            |
 //!
@@ -176,16 +179,22 @@
 //!   options list) to `value` ([`OptionValue`]): `OK` means asked (or
 //!   already so), and the agent's answer arrives as transcript events.
 //!   Any client attached to the session may send it, during a turn too.
-//! - Attachments (OpenSpec change `agents-prompt-context`, amending
-//!   protocol 4 before it shipped): `AGENT_ATTACH` → `OK` or `ERROR`
-//!   keeps a text of at most [`MAX_ATTACHMENT_TEXT`] for the session as
-//!   the connection's upload `upload`; `AGENT_PROMPT`'s `attachments`
-//!   ([`PromptAttachment`], in order) names links and uploads, and a prompt
-//!   naming an upload the connection doesn't hold is refused. An upload is
-//!   the connection's until a prompt takes it; the core removes a refused
-//!   prompt's uploads and a closed connection's untaken ones.
-//!   `AGENT_READ_ATTACHMENT` → `ATTACHMENT` or `ERROR` reads a kept text
-//!   back by the id a user entry or the queue slot names. `SPAWN_AGENT`'s
+//! - Attachments (OpenSpec changes `agents-prompt-context` and
+//!   `agents-prompt-images`, amending protocol 4 before it shipped): an
+//!   upload is `AGENT_UPLOAD_BEGIN` → `OK` or `ERROR` (its kind, name and
+//!   whole length, checked before any data), `AGENT_UPLOAD_CHUNK`s of at
+//!   most [`MAX_PIECE`] bytes (unanswered), and `AGENT_UPLOAD_END` → `OK`
+//!   or `ERROR`, keeping a text or an image for the session as the
+//!   connection's upload `upload`, one at a time on a connection; an end
+//!   of anything but a complete upload in progress removes it.
+//!   `AGENT_PROMPT`'s `attachments` ([`PromptAttachment`], in order) names
+//!   links and uploads, and a prompt naming an upload the connection
+//!   doesn't hold is refused. An upload is the connection's until a prompt
+//!   takes it; the core removes a refused prompt's uploads and a closed
+//!   connection's untaken ones. `AGENT_READ_ATTACHMENT` → `ATTACHMENT` or
+//!   `ERROR` reads a piece of a kept file back from an offset, by the id a
+//!   user entry or the queue slot names, each answer giving the whole
+//!   length; the client asks for the next as one arrives. `SPAWN_AGENT`'s
 //!   `attachments_dir` and `attachments_keep_days` say where the session
 //!   keeps them and for how long after it ends. Only the client that has
 //!   the session attached may send these.
@@ -254,12 +263,19 @@ pub const MSG_AGENT_LOGIN: u8 = 22;
 pub const MSG_AGENT_FETCH: u8 = 23;
 /// Protocol 4 (`agents-commands`).
 pub const MSG_AGENT_SET_OPTION: u8 = 24;
-/// Protocol 4 (`agents-prompt-context`).
-pub const MSG_AGENT_ATTACH: u8 = 25;
+// 25 was `AGENT_ATTACH` (`agents-prompt-context`), replaced by the upload
+// in pieces before it shipped (`agents-prompt-images`): retired, never
+// given to another message.
 /// Protocol 4 (`agents-prompt-context`).
 pub const MSG_AGENT_READ_ATTACHMENT: u8 = 26;
-/// Protocol 4 (`agents-session-list`; 27 to 30 are kept for the changes
-/// planned before it).
+/// Protocol 4 (`agents-prompt-images`).
+pub const MSG_AGENT_UPLOAD_BEGIN: u8 = 27;
+/// Protocol 4 (`agents-prompt-images`).
+pub const MSG_AGENT_UPLOAD_CHUNK: u8 = 28;
+/// Protocol 4 (`agents-prompt-images`).
+pub const MSG_AGENT_UPLOAD_END: u8 = 29;
+/// Protocol 4 (`agents-session-list`; 30 is kept for the changes planned
+/// before it).
 pub const MSG_AGENT_LIST: u8 = 31;
 /// Protocol 4 (`agents-session-list`): the first of the clients' second
 /// block, since 32 to 63 are the core's.
@@ -609,6 +625,11 @@ pub struct SpawnAgent {
     /// gets none of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<StartingOption>,
+    /// Whether the agent is offered ACP's terminal methods, so the server
+    /// runs commands for it on its host, as its user, with its environment
+    /// (OpenSpec change `agents-client-terminals`). Left out, it isn't.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminals: bool,
 }
 
 /// The most starting values one `SPAWN_AGENT` may carry (as many as a
@@ -717,6 +738,10 @@ pub struct AgentRestart {
     /// The agent's complete environment; the server adds nothing.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Whether the agent started again is offered the terminal methods,
+    /// as [`SpawnAgent::terminals`] says.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminals: bool,
 }
 
 /// `AGENT_LOGIN` (protocol 4): log the agent in with the login method whose
@@ -813,65 +838,176 @@ impl AgentPrompt {
 }
 
 /// One of an `AGENT_PROMPT`'s attachments: a file on the agent's host, by
-/// its path as the user gave it, or a text this connection uploaded with
-/// `AGENT_ATTACH`, by its `upload` number.
+/// its path as the user gave it, or a text or an image this connection
+/// uploaded (`AGENT_UPLOAD_BEGIN` to `AGENT_UPLOAD_END`), by its `upload`
+/// number; its kind is the one its begin stated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PromptAttachment {
     Link { path: String, name: String },
-    Text { upload: u64 },
+    Upload { upload: u64 },
 }
 
-/// The most text one `AGENT_ATTACH` carries, and one `ATTACHMENT`
-/// answers with, in bytes of UTF-8 once cleaned as a prompt is (no control
-/// character but `\n`, `\t` and `\r` before `\n`): what one frame holds
-/// even when JSON escaping doubles it (asserted below).
-/// `brindle-transcript`'s `ATTACHMENT_TEXT` is the same bound, and the
-/// server checks they agree.
-pub const MAX_ATTACHMENT_TEXT: usize = 256 * 1024;
+/// What an upload says it is (OpenSpec change `agents-prompt-images`,
+/// design decision 3): text, or one of the four image types. The core
+/// checks the bytes agree. `brindle-transcript`'s `ImageType` names the
+/// same four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UploadKind {
+    Text,
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
 
-/// The most an `AGENT_ATTACH` takes beside its text, escaped: its numbers,
-/// field names and a cleaned name of at most 256 bytes, escaped to twice
-/// its bytes.
-pub const ATTACH_ENVELOPE: usize = 2 * 1024;
-
-const _: () = assert!(2 * MAX_ATTACHMENT_TEXT + ATTACH_ENVELOPE <= crate::MAX_FRAME_PAYLOAD_SIZE);
-
-/// `AGENT_ATTACH` (protocol 4, OpenSpec change `agents-prompt-context`):
-/// keep `text` for the session as the upload `upload`, a number the
+/// `AGENT_UPLOAD_BEGIN` (protocol 4, OpenSpec change `agents-prompt-images`,
+/// amending it before it shipped): an upload of `bytes` bytes of `kind`,
+/// named `name`, starts as the connection's upload `upload`, a number the
 /// client picks, unique on its connection, which a later `AGENT_PROMPT`
-/// names. Answered `OK` or `ERROR`. The upload is the connection's until a
-/// prompt takes it: a refused prompt's uploads, and all those untaken when
-/// the connection closes, are removed.
+/// names. Checked before any data and answered `OK` or `ERROR`; one upload
+/// at a time on a connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentAttach {
+pub struct AgentUploadBegin {
     pub req: RequestId,
     pub session: SessionId,
     pub upload: u64,
+    pub kind: UploadKind,
     pub name: String,
-    pub text: String,
+    pub bytes: u64,
 }
 
-/// `AGENT_READ_ATTACHMENT` (protocol 4, `agents-prompt-context`): the text
-/// the session keeps as attachment `id` (an id from a user entry's or the
-/// queue slot's attachments), answered by `ATTACHMENT` or `ERROR`.
+/// The longest header of the binary attachment messages: `ATTACHMENT`'s
+/// session, request, id, offset and total.
+const PIECE_HEADER: usize = 4 + 4 * 8;
+
+/// The most data one `AGENT_UPLOAD_CHUNK` or `ATTACHMENT` carries: what a
+/// frame holds beside the longer header, so a piece of this size fits
+/// either.
+pub const MAX_PIECE: usize = crate::MAX_FRAME_PAYLOAD_SIZE - PIECE_HEADER;
+
+/// `AGENT_UPLOAD_CHUNK` (protocol 4, `agents-prompt-images`): the upload's
+/// next bytes, at most [`MAX_PIECE`], unanswered. Binary: the session
+/// (`u32` BE), the upload (`u64` BE), then the bytes. A piece that would
+/// pass the stated length ends the upload, which its end then reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentUploadChunk {
+    pub session: SessionId,
+    pub upload: u64,
+    pub data: Vec<u8>,
+}
+
+/// `AGENT_UPLOAD_END` (protocol 4, `agents-prompt-images`): `OK` when the
+/// upload in progress got exactly its stated bytes of its kind, then kept
+/// until a prompt takes it; any other end (short, past its length, of the
+/// wrong type, not text, or of an upload already ended and untaken) is an
+/// `ERROR`, and the upload's file is removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentUploadEnd {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub upload: u64,
+}
+
+/// `AGENT_READ_ATTACHMENT` (protocol 4, `agents-prompt-context`, given its
+/// offset by `agents-prompt-images`): a piece of what the session keeps as
+/// attachment `id` (an id from a user entry's or the queue slot's
+/// attachments), from byte `offset`, answered by `ATTACHMENT` or `ERROR`.
+/// The client asks for the next piece when one arrives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentReadAttachment {
     pub req: RequestId,
     pub session: SessionId,
     pub id: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset: u64,
 }
 
-/// `ATTACHMENT` (protocol 4, `agents-prompt-context`): the answer to an
-/// `AGENT_READ_ATTACHMENT`, the whole kept text (at most
-/// [`MAX_ATTACHMENT_TEXT`]), with the session as the other agent answers
-/// carry it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachmentText {
+/// `ATTACHMENT` (protocol 4): the answer to an `AGENT_READ_ATTACHMENT`, at
+/// most [`MAX_PIECE`] bytes of the kept file from `offset`, and how long
+/// the whole is. Binary: the session (`u32` BE), then the request, the id,
+/// the offset and the total (each `u64` BE), then the bytes. A piece past
+/// the end is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentPiece {
     pub req: RequestId,
     pub session: SessionId,
     pub id: u64,
-    pub text: String,
+    pub offset: u64,
+    pub total: u64,
+    pub data: Vec<u8>,
+}
+
+/// The `u64`s after a binary attachment message's session id, and the
+/// bytes after them: `N` of them, or why not.
+fn split_numbers<'a, const N: usize>(name: &str, rest: &'a [u8]) -> io::Result<([u64; N], &'a [u8])> {
+    let mut numbers = [0; N];
+    let mut rest = rest;
+    for number in &mut numbers {
+        let Some((head, tail)) = rest.split_first_chunk::<8>() else {
+            return Err(wire::invalid(format!("{name} is too short for its {N} numbers")));
+        };
+        *number = u64::from_be_bytes(*head);
+        rest = tail;
+    }
+    if rest.len() > MAX_PIECE {
+        return Err(wire::invalid(format!("{name} carries {} bytes, over {MAX_PIECE}", rest.len())));
+    }
+    Ok((numbers, rest))
+}
+
+impl AgentUploadChunk {
+    fn encode(&self) -> io::Result<Frame> {
+        if self.data.len() > MAX_PIECE {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("an upload piece of {} bytes is over {MAX_PIECE}", self.data.len())));
+        }
+        let mut bytes = Vec::with_capacity(8 + self.data.len());
+        bytes.extend_from_slice(&self.upload.to_be_bytes());
+        bytes.extend_from_slice(&self.data);
+        wire::session_bytes(MSG_AGENT_UPLOAD_CHUNK, self.session, &bytes)
+    }
+
+    fn decode(frame: &Frame) -> io::Result<Self> {
+        let (session, rest) = wire::split_session("AGENT_UPLOAD_CHUNK", frame)?;
+        let ([upload], data) = split_numbers::<1>("AGENT_UPLOAD_CHUNK", rest)?;
+        Ok(Self { session, upload, data: data.to_vec() })
+    }
+}
+
+impl AttachmentPiece {
+    fn encode(&self) -> io::Result<Frame> {
+        if self.data.len() > MAX_PIECE {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("an attachment piece of {} bytes is over {MAX_PIECE}", self.data.len())));
+        }
+        if !piece_fits(self.offset, self.data.len(), self.total) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "an attachment piece past its total"));
+        }
+        let mut bytes = Vec::with_capacity(32 + self.data.len());
+        for number in [self.req, self.id, self.offset, self.total] {
+            bytes.extend_from_slice(&number.to_be_bytes());
+        }
+        bytes.extend_from_slice(&self.data);
+        wire::session_bytes(MSG_ATTACHMENT, self.session, &bytes)
+    }
+
+    fn decode(frame: &Frame) -> io::Result<Self> {
+        let (session, rest) = wire::split_session("ATTACHMENT", frame)?;
+        let ([req, id, offset, total], data) = split_numbers::<4>("ATTACHMENT", rest)?;
+        if !piece_fits(offset, data.len(), total) {
+            return Err(wire::invalid(format!(
+                "ATTACHMENT carries {} bytes from {offset}, past its total of {total}",
+                data.len()
+            )));
+        }
+        Ok(Self { req, session, id, offset, total, data: data.to_vec() })
+    }
+}
+
+/// Whether a piece of `len` bytes from `offset` lies within a file of
+/// `total` bytes: an empty one always does (the end, or past it).
+fn piece_fits(offset: u64, len: usize, total: u64) -> bool {
+    len == 0 || offset.checked_add(len as u64).is_some_and(|end| end <= total)
 }
 
 /// The longest query an `AGENT_FIND_FILES` carries, in bytes of UTF-8; the
@@ -1292,8 +1428,13 @@ pub enum ToCore {
     AgentChoose(AgentChoose),
     /// Protocol 4: set one of the session's options.
     AgentSetOption(AgentSetOption),
-    /// Protocol 4: keep a text for a later prompt.
-    AgentAttach(AgentAttach),
+    /// Protocol 4: start an upload of a text or an image for a later
+    /// prompt.
+    AgentUploadBegin(AgentUploadBegin),
+    /// Protocol 4: the next bytes of the upload in progress.
+    AgentUploadChunk(AgentUploadChunk),
+    /// Protocol 4: the upload is complete, or abandoned.
+    AgentUploadEnd(AgentUploadEnd),
     /// Protocol 4: read a kept text back.
     AgentReadAttachment(AgentReadAttachment),
     /// Protocol 4, to a core that offers it: search the session's files.
@@ -1329,7 +1470,9 @@ impl ToCore {
             Self::AgentList(m) => wire::json(MSG_AGENT_LIST, m),
             Self::AgentChoose(m) => wire::json(MSG_AGENT_CHOOSE, m),
             Self::AgentSetOption(m) => wire::json(MSG_AGENT_SET_OPTION, m),
-            Self::AgentAttach(m) => wire::json(MSG_AGENT_ATTACH, m),
+            Self::AgentUploadBegin(m) => wire::json(MSG_AGENT_UPLOAD_BEGIN, m),
+            Self::AgentUploadChunk(m) => m.encode(),
+            Self::AgentUploadEnd(m) => wire::json(MSG_AGENT_UPLOAD_END, m),
             Self::AgentReadAttachment(m) => wire::json(MSG_AGENT_READ_ATTACHMENT, m),
             Self::AgentFindFiles(m) => wire::json(MSG_AGENT_FIND_FILES, m),
         }
@@ -1367,7 +1510,11 @@ impl ToCore {
             MSG_AGENT_SET_OPTION => {
                 Self::AgentSetOption(wire::from_json("AGENT_SET_OPTION", frame)?)
             }
-            MSG_AGENT_ATTACH => Self::AgentAttach(wire::from_json("AGENT_ATTACH", frame)?),
+            MSG_AGENT_UPLOAD_BEGIN => {
+                Self::AgentUploadBegin(wire::from_json("AGENT_UPLOAD_BEGIN", frame)?)
+            }
+            MSG_AGENT_UPLOAD_CHUNK => Self::AgentUploadChunk(AgentUploadChunk::decode(frame)?),
+            MSG_AGENT_UPLOAD_END => Self::AgentUploadEnd(wire::from_json("AGENT_UPLOAD_END", frame)?),
             MSG_AGENT_READ_ATTACHMENT => {
                 Self::AgentReadAttachment(wire::from_json("AGENT_READ_ATTACHMENT", frame)?)
             }
@@ -1401,7 +1548,7 @@ pub enum ToClient {
     /// Protocol 4: the answer to an `AGENT_LIST`.
     AgentConversations(AgentConversations),
     /// Protocol 4: the answer to an `AGENT_READ_ATTACHMENT`.
-    Attachment(AttachmentText),
+    Attachment(AttachmentPiece),
     /// Protocol 4: the answer to an `AGENT_FIND_FILES`.
     AgentFiles(AgentFiles),
 }
@@ -1431,7 +1578,7 @@ impl ToClient {
                 wire::json(MSG_AGENT_PAGE, m)
             }
             Self::AgentConversations(m) => wire::json(MSG_AGENT_CONVERSATIONS, m),
-            Self::Attachment(m) => wire::json(MSG_ATTACHMENT, m),
+            Self::Attachment(m) => m.encode(),
             Self::AgentFiles(m) => wire::json(MSG_AGENT_FILES, m),
         }
     }
@@ -1462,7 +1609,7 @@ impl ToClient {
             MSG_AGENT_CONVERSATIONS => {
                 Self::AgentConversations(wire::from_json("AGENT_CONVERSATIONS", frame)?)
             }
-            MSG_ATTACHMENT => Self::Attachment(wire::from_json("ATTACHMENT", frame)?),
+            MSG_ATTACHMENT => Self::Attachment(AttachmentPiece::decode(frame)?),
             MSG_AGENT_FILES => Self::AgentFiles(wire::from_json("AGENT_FILES", frame)?),
             other => return Err(wire::unknown_type("core-to-client", other)),
         })
@@ -1606,6 +1753,7 @@ pub(crate) mod samples {
                         value: StartingValue::Flag { on: true },
                     },
                 ],
+                terminals: false,
             }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 15,
@@ -1623,21 +1771,33 @@ pub(crate) mod samples {
                 attachments_dir: Some("~/brindle-attachments".into()),
                 attachments_keep_days: Some(0),
                 options: Vec::new(),
+                terminals: true,
             }),
             ToCore::AgentPrompt(AgentPrompt::text(10, 9, "Write notes.md\n")),
-            ToCore::AgentAttach(AgentAttach {
+            ToCore::AgentUploadBegin(AgentUploadBegin {
                 req: 25,
                 session: 9,
-                upload: 1,
-                name: "cargo test".into(),
-                text: "test result: FAILED\n".into(),
+                upload: 25,
+                kind: UploadKind::Png,
+                name: "shot.png".into(),
+                bytes: 12,
+            }),
+            ToCore::AgentUploadChunk(AgentUploadChunk {
+                session: 9,
+                upload: 25,
+                data: b"\x89PNG\r\n\x1a\n\0\0\0\r".to_vec(),
+            }),
+            ToCore::AgentUploadEnd(AgentUploadEnd {
+                req: 28,
+                session: 9,
+                upload: 25,
             }),
             ToCore::AgentPrompt(AgentPrompt {
                 req: 26,
                 session: 9,
                 text: "why does this fail?".into(),
                 attachments: vec![
-                    PromptAttachment::Text { upload: 1 },
+                    PromptAttachment::Upload { upload: 25 },
                     PromptAttachment::Link {
                         path: "src/main.rs".into(),
                         name: "main.rs".into(),
@@ -1648,6 +1808,13 @@ pub(crate) mod samples {
                 req: 27,
                 session: 9,
                 id: 5,
+                offset: 0,
+            }),
+            ToCore::AgentReadAttachment(AgentReadAttachment {
+                req: 29,
+                session: 9,
+                id: 5,
+                offset: 1_048_540,
             }),
             ToCore::AgentCancel(SessionRef { session: 9 }),
             ToCore::AgentPermission(AgentPermission {
@@ -1676,6 +1843,7 @@ pub(crate) mod samples {
                 command: "npx".into(),
                 args: vec!["@agentclientprotocol/claude-agent-acp".into()],
                 env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                terminals: true,
             }),
             ToCore::AgentLogin(AgentLogin {
                 req: 17,
@@ -1879,11 +2047,21 @@ pub(crate) mod samples {
                 conversations: Vec::new(),
                 next: None,
             }),
-            ToClient::Attachment(AttachmentText {
+            ToClient::Attachment(AttachmentPiece {
                 req: 27,
                 session: 9,
                 id: 5,
-                text: "test result: FAILED\n".into(),
+                offset: 0,
+                total: 20,
+                data: b"test result: FAILED\n".to_vec(),
+            }),
+            ToClient::Attachment(AttachmentPiece {
+                req: 29,
+                session: 9,
+                id: 5,
+                offset: 20,
+                total: 20,
+                data: Vec::new(),
             }),
             ToClient::AgentFiles(AgentFiles {
                 req: 25,
@@ -1952,11 +2130,11 @@ mod tests {
             types.push(frame.msg_type);
             assert_eq!(&ToCore::decode(&frame).unwrap(), message);
         }
-        for expected in (MSG_DATA..=MSG_AGENT_READ_ATTACHMENT).chain([
-            MSG_AGENT_LIST,
-            MSG_AGENT_CHOOSE,
-            MSG_AGENT_FIND_FILES,
-        ]) {
+        // 25 is retired (`agents-prompt-images`).
+        for expected in (MSG_DATA..=MSG_AGENT_UPLOAD_END)
+            .filter(|kind| *kind != 25)
+            .chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE, MSG_AGENT_FIND_FILES])
+        {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -2095,40 +2273,105 @@ mod tests {
         }
     }
 
-    /// A text at the bound that escapes to twice its bytes (line breaks,
-    /// quotes), under a name at its bound escaping so too, fits one
-    /// `AGENT_ATTACH` and one `ATTACHMENT` frame. Both sides send texts and
-    /// names cleaned as prompts are (`brindle-transcript`'s `clean`: no
-    /// control character but `\n`, `\t` and `\r` before `\n`), so nothing
-    /// escapes to more.
+    /// OpenSpec change `agents-prompt-images`, task 1.2: a piece of the
+    /// largest size fits one `AGENT_UPLOAD_CHUNK` and one `ATTACHMENT`
+    /// frame, with every number at its largest; one byte more is refused
+    /// by the encoder, and a frame carrying it by the decoder.
     #[test]
-    fn the_largest_attachment_fits_one_frame() {
-        let largest = |text: &str| {
-            let attach = ToCore::AgentAttach(AgentAttach {
-                req: u64::MAX,
-                session: u32::MAX,
-                upload: u64::MAX,
-                name: "\"".repeat(256),
-                text: text.into(),
-            });
-            let frame = attach.encode().expect("fits a frame");
-            assert_eq!(ToCore::decode(&frame).unwrap(), attach);
-            let read = ToClient::Attachment(AttachmentText {
-                req: u64::MAX,
-                session: u32::MAX,
-                id: u64::MAX,
-                text: text.into(),
-            });
-            let frame = read.encode().expect("fits a frame");
-            assert_eq!(ToClient::decode(&frame).unwrap(), read);
-        };
-        largest(&"\n".repeat(MAX_ATTACHMENT_TEXT));
-        largest(&"\"".repeat(MAX_ATTACHMENT_TEXT));
+    fn a_piece_of_the_largest_size_fits_one_frame() {
+        let data = vec![0xa5; MAX_PIECE];
+        let chunk = ToCore::AgentUploadChunk(AgentUploadChunk { session: u32::MAX, upload: u64::MAX, data: data.clone() });
+        let frame = chunk.encode().expect("fits a frame");
+        assert_eq!(ToCore::decode(&frame).unwrap(), chunk);
+        let piece = ToClient::Attachment(AttachmentPiece {
+            req: u64::MAX,
+            session: u32::MAX,
+            id: u64::MAX,
+            offset: u64::MAX - MAX_PIECE as u64,
+            total: u64::MAX,
+            data,
+        });
+        let frame = piece.encode().expect("fits a frame");
+        assert_eq!(frame.payload.len(), crate::MAX_FRAME_PAYLOAD_SIZE);
+        assert_eq!(ToClient::decode(&frame).unwrap(), piece);
+
+        let over = vec![0; MAX_PIECE + 1];
+        let chunk = ToCore::AgentUploadChunk(AgentUploadChunk { session: 1, upload: 1, data: over.clone() });
+        assert_eq!(chunk.encode().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let piece = AttachmentPiece { req: 1, session: 1, id: 1, offset: 0, total: 0, data: over.clone() };
+        assert_eq!(ToClient::Attachment(piece).encode().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        // A chunk's header is shorter, so a frame can carry more than a
+        // piece: the decoder refuses it.
+        let mut payload = vec![0, 0, 0, 1];
+        payload.extend_from_slice(&1u64.to_be_bytes());
+        payload.extend_from_slice(&over);
+        let frame = Frame::new(MSG_AGENT_UPLOAD_CHUNK, payload).unwrap();
+        assert_eq!(ToCore::decode(&frame).unwrap_err().kind(), io::ErrorKind::InvalidData);
+    }
+
+    /// Task 1.2: the binary messages are their numbers, big-endian, then
+    /// the bytes; a payload too short for its numbers is invalid data
+    /// naming the message.
+    #[test]
+    fn the_binary_attachment_messages_are_numbers_then_bytes() {
+        let frame = ToCore::AgentUploadChunk(AgentUploadChunk { session: 5, upload: 2, data: b"ab".to_vec() })
+            .encode()
+            .unwrap();
+        assert_eq!((frame.msg_type, &frame.payload[..]), (28, &b"\0\0\0\x05\0\0\0\0\0\0\0\x02ab"[..]));
+        let frame = ToClient::Attachment(AttachmentPiece { req: 4, session: 5, id: 3, offset: 1, total: 3, data: b"k".to_vec() })
+            .encode()
+            .unwrap();
+        let mut expected = vec![0, 0, 0, 5];
+        for number in [4u64, 3, 1, 3] {
+            expected.extend_from_slice(&number.to_be_bytes());
+        }
+        expected.push(b'k');
+        assert_eq!((frame.msg_type, &frame.payload[..]), (44, &expected[..]));
+        for len in [0, 3, 4, 11] {
+            let frame = Frame::new(MSG_AGENT_UPLOAD_CHUNK, vec![0; len]).unwrap();
+            let error = ToCore::decode(&frame).unwrap_err();
+            assert!(error.to_string().contains("AGENT_UPLOAD_CHUNK"), "{error}");
+        }
+        for len in [0, 4, 35] {
+            let frame = Frame::new(MSG_ATTACHMENT, vec![0; len]).unwrap();
+            let error = ToClient::decode(&frame).unwrap_err();
+            assert!(error.to_string().contains("ATTACHMENT"), "{error}");
+        }
+        // An empty piece: the end of the file, or one past it.
+        let frame = Frame::new(MSG_ATTACHMENT, vec![0; 36]).unwrap();
+        assert_eq!(
+            ToClient::decode(&frame).unwrap(),
+            ToClient::Attachment(AttachmentPiece { req: 0, session: 0, id: 0, offset: 0, total: 0, data: Vec::new() })
+        );
+        let past = AttachmentPiece { req: 1, session: 1, id: 1, offset: 9, total: 3, data: Vec::new() };
+        let frame = ToClient::Attachment(past.clone()).encode().unwrap();
+        assert_eq!(ToClient::decode(&frame).unwrap(), ToClient::Attachment(past));
+    }
+
+    /// A security review of `agents-prompt-images`: a piece whose bytes
+    /// run past the total it claims, or whose end overflows, is refused by
+    /// the encoder and, from a faulty or hostile server, by the decoder.
+    #[test]
+    fn a_piece_past_its_total_is_refused() {
+        let piece = |offset: u64, total: u64| AttachmentPiece { req: 1, session: 2, id: 3, offset, total, data: b"abcd".to_vec() };
+        assert!(ToClient::Attachment(piece(0, 4)).encode().is_ok());
+        assert!(ToClient::Attachment(piece(6, 10)).encode().is_ok());
+        for (offset, total) in [(1, 4), (0, 3), (u64::MAX - 1, u64::MAX)] {
+            assert_eq!(ToClient::Attachment(piece(offset, total)).encode().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            let mut payload = 2u32.to_be_bytes().to_vec();
+            for number in [1u64, 3, offset, total] {
+                payload.extend_from_slice(&number.to_be_bytes());
+            }
+            payload.extend_from_slice(b"abcd");
+            let frame = Frame::new(MSG_ATTACHMENT, payload).unwrap();
+            let error = ToClient::decode(&frame).unwrap_err();
+            assert!(error.kind() == io::ErrorKind::InvalidData && error.to_string().contains("past its total"), "{error}");
+        }
     }
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 27, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, 63, 66, 255] {
+        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, 63, 66, 255] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -2144,8 +2387,11 @@ mod tests {
             MSG_AGENT_LIST,
             MSG_AGENT_CHOOSE,
             MSG_AGENT_SET_OPTION,
-            MSG_AGENT_ATTACH,
+            25,
             MSG_AGENT_READ_ATTACHMENT,
+            MSG_AGENT_UPLOAD_BEGIN,
+            MSG_AGENT_UPLOAD_CHUNK,
+            MSG_AGENT_UPLOAD_END,
             MSG_AGENT_FIND_FILES,
             43,
             47,
@@ -2386,7 +2632,7 @@ mod tests {
                     path: "~/a.rs".into(),
                     name: "a.rs".into(),
                 },
-                PromptAttachment::Text { upload: 2 },
+                PromptAttachment::Upload { upload: 2 },
             ],
             ..AgentPrompt::text(4, 5, "hi")
         })
@@ -2394,61 +2640,65 @@ mod tests {
         .unwrap();
         assert_eq!(
             frame.payload,
-            br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"link","path":"~/a.rs","name":"a.rs"},{"kind":"text","upload":2}]}"#
+            br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"link","path":"~/a.rs","name":"a.rs"},{"kind":"upload","upload":2}]}"#
         );
-        // AGENT_ATTACH is 25, AGENT_READ_ATTACHMENT 26 and ATTACHMENT 44.
-        let frame = ToCore::AgentAttach(AgentAttach {
-            req: 4,
-            session: 5,
-            upload: 1,
-            name: "cargo test".into(),
-            text: "ok\n".into(),
-        })
-        .encode()
-        .unwrap();
-        assert_eq!(frame.msg_type, 25);
-        assert_eq!(
-            frame.payload,
-            br#"{"req":4,"session":5,"upload":1,"name":"cargo test","text":"ok\n"}"#
-        );
+        // AGENT_READ_ATTACHMENT is 26, AGENT_UPLOAD_BEGIN 27, CHUNK 28 and
+        // END 29 (`agents-prompt-images`); ATTACHMENT stays 44.
+        for (kind, name) in [
+            (UploadKind::Text, "text"),
+            (UploadKind::Png, "png"),
+            (UploadKind::Jpeg, "jpeg"),
+            (UploadKind::Gif, "gif"),
+            (UploadKind::Webp, "webp"),
+        ] {
+            let frame = ToCore::AgentUploadBegin(AgentUploadBegin {
+                req: 4,
+                session: 5,
+                upload: 4,
+                kind,
+                name: "cargo test".into(),
+                bytes: 3,
+            })
+            .encode()
+            .unwrap();
+            assert_eq!(frame.msg_type, 27);
+            assert_eq!(
+                String::from_utf8_lossy(&frame.payload),
+                format!(r#"{{"req":4,"session":5,"upload":4,"kind":"{name}","name":"cargo test","bytes":3}}"#)
+            );
+        }
+        let frame = ToCore::AgentUploadEnd(AgentUploadEnd { req: 6, session: 5, upload: 4 }).encode().unwrap();
+        assert_eq!((frame.msg_type, &frame.payload[..]), (29, &br#"{"req":6,"session":5,"upload":4}"#[..]));
+        // A read from the start leaves its offset out.
         let frame = ToCore::AgentReadAttachment(AgentReadAttachment {
             req: 4,
             session: 5,
             id: 3,
+            offset: 0,
         })
         .encode()
         .unwrap();
         assert_eq!((frame.msg_type, &frame.payload[..]), (26, &br#"{"req":4,"session":5,"id":3}"#[..]));
-        let frame = ToClient::Attachment(AttachmentText {
-            req: 4,
-            session: 5,
-            id: 3,
-            text: "ok".into(),
-        })
-        .encode()
-        .unwrap();
-        assert_eq!(
-            (frame.msg_type, &frame.payload[..]),
-            (44, &br#"{"req":4,"session":5,"id":3,"text":"ok"}"#[..])
-        );
+        let frame = ToCore::AgentReadAttachment(AgentReadAttachment { req: 4, session: 5, id: 3, offset: 9 }).encode().unwrap();
+        assert_eq!(&frame.payload[..], br#"{"req":4,"session":5,"id":3,"offset":9}"#);
         for (msg_type, payload) in [
-            (MSG_AGENT_PROMPT, &br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"text"}]}"#[..]),
+            (MSG_AGENT_PROMPT, &br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"upload"}]}"#[..]),
             (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"link","path":"a"}]}"#),
-            (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"image","upload":1}]}"#),
-            (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":{"kind":"text","upload":1}}"#),
-            (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"text","upload":-1}]}"#),
-            (MSG_AGENT_ATTACH, br#"{"req":4,"session":5,"name":"n","text":"t"}"#),
-            (MSG_AGENT_ATTACH, br#"{"req":4,"session":5,"upload":1,"text":"t"}"#),
-            (MSG_AGENT_ATTACH, br#"{"req":4,"session":5,"upload":1,"name":"n","text":7}"#),
+            (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"text","upload":1}]}"#),
+            (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":{"kind":"upload","upload":1}}"#),
+            (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"upload","upload":-1}]}"#),
+            (MSG_AGENT_UPLOAD_BEGIN, br#"{"req":4,"session":5,"upload":1,"kind":"png","name":"n"}"#),
+            (MSG_AGENT_UPLOAD_BEGIN, br#"{"req":4,"session":5,"upload":1,"kind":"tiff","name":"n","bytes":1}"#),
+            (MSG_AGENT_UPLOAD_BEGIN, br#"{"req":4,"session":5,"kind":"text","name":"n","bytes":1}"#),
+            (MSG_AGENT_UPLOAD_BEGIN, br#"{"req":4,"session":5,"upload":1,"kind":"text","bytes":-1,"name":"n"}"#),
+            (MSG_AGENT_UPLOAD_END, br#"{"req":4,"session":5}"#),
+            (MSG_AGENT_UPLOAD_END, br#"{"session":5,"upload":1}"#),
             (MSG_AGENT_READ_ATTACHMENT, br#"{"req":4,"session":5}"#),
             (MSG_AGENT_READ_ATTACHMENT, br#"{"req":4,"session":5,"id":"3"}"#),
+            (MSG_AGENT_READ_ATTACHMENT, br#"{"req":4,"session":5,"id":3,"offset":-1}"#),
         ] {
             let frame = Frame::new(msg_type, payload.to_vec()).unwrap();
             assert!(ToCore::decode(&frame).is_err(), "{payload:?}");
-        }
-        for payload in [&br#"{"req":4,"session":5,"id":3}"#[..], br#"{"req":4,"session":5,"text":"t"}"#] {
-            let frame = Frame::new(MSG_ATTACHMENT, payload.to_vec()).unwrap();
-            assert!(ToClient::decode(&frame).is_err(), "{payload:?}");
         }
         // SPAWN_AGENT's attachment settings are left out when unset.
         let frame = ToCore::SpawnAgent(SpawnAgent {

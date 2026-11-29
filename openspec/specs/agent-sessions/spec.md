@@ -33,11 +33,15 @@ A client on protocol 4 SHALL be able to start an agent session with a command, a
 - **THEN** the server refuses it with an error saying an agent session needs a command, and starts nothing
 
 ### Requirement: The server is the agent's ACP client
-On starting an agent session the server SHALL send `initialize` asking for ACP protocol version 1, with client capabilities that offer no file system and no terminal methods, and its name and version, then `session/new` with the session's working directory as an absolute path and no MCP servers. The session SHALL be ready for prompts once `session/new` succeeds.
+On starting an agent session the server SHALL send `initialize` asking for ACP protocol version 1, with client capabilities that offer no file system methods, that offer the terminal methods only when the session was started with terminals allowed, and its name and version, then `session/new` with the session's working directory as an absolute path and no MCP servers. The session SHALL be ready for prompts once `session/new` succeeds.
 
 #### Scenario: Initialize
-- **WHEN** a client starts an agent session running the fake ACP agent
+- **WHEN** a client starts an agent session running the fake ACP agent, without allowing terminals
 - **THEN** the agent receives `initialize` with `protocolVersion` 1, no `fs` and no `terminal` capability, and then `session/new` with the absolute working directory and an empty `mcpServers`
+
+#### Scenario: Initialize offering terminals
+- **WHEN** a client starts an agent session running the fake ACP agent with terminals allowed
+- **THEN** the agent receives `initialize` with `clientCapabilities.terminal` true and no `fs` capability
 
 #### Scenario: Home-relative directory
 - **WHEN** a client starts an agent session with working directory `~/src` and `HOME=/home/u` in its environment
@@ -55,11 +59,15 @@ When the agent rejects `initialize` (`-32022` or another error) or answers with 
 - **THEN** the client receives the agent's state as failed with a message saying the agent speaks ACP version 2 and the server speaks 1, the agent receives no `session/new`, and the session ends once the agent has exited
 
 ### Requirement: The server answers the agent's requests
-The server SHALL answer every request the agent sends. A request for a method the server did not offer (file system, terminal, elicitation, or any other) SHALL get JSON-RPC error `-32601`. A notification the server does not know SHALL be ignored. A permission request SHALL be answered only as "Permission requests wait for the client's choice" says. Each request SHALL be answered once, even when the core restarts or is upgraded between reading the request and the agent's next message.
+The server SHALL answer every request the agent sends. A request for a method the server did not offer (file system, terminal when not offered, elicitation, or any other) SHALL get JSON-RPC error `-32601`. A notification the server does not know SHALL be ignored. A permission request SHALL be answered only as "Permission requests wait for the client's choice" says, and a terminal request as the requirements on an agent's commands say. Each request SHALL be answered once, even when the core restarts or is upgraded between reading the request and the agent's next message.
 
 #### Scenario: File read refused
 - **WHEN** the agent sends `fs/read_text_file`
 - **THEN** it receives error `-32601` for that request id, and the session carries on
+
+#### Scenario: Terminal refused when not offered
+- **WHEN** the agent of a session started without terminals allowed sends `terminal/create`
+- **THEN** it receives error `-32601` for that request id, nothing is run, and the session carries on
 
 #### Scenario: Unknown notification
 - **WHEN** the agent sends a notification `_vendor/ping`
@@ -1253,7 +1261,7 @@ Every transcript event the server sends, live, replayed or fetched, SHALL fit in
 - **THEN** the turn ends with that stop reason's name cut as a title is, and an attached client receives it
 
 ### Requirement: Prompts carry attachments
-A client SHALL be able to send, with a prompt's text, a list of attachments of two kinds: a link to a file, by its path and name, and text with a name. The server SHALL send them to the agent after the prompt's text, in the client's order, and SHALL record them in the user message's log entry, where every attached client and every replay SHALL have them.
+A client SHALL be able to send, with a prompt's text, a list of attachments of three kinds: a link to a file, by its path and name, text with a name, and an image with a name. The server SHALL send them to the agent after the prompt's text, in the client's order, and SHALL record them in the user message's log entry, where every attached client and every replay SHALL have them.
 
 #### Scenario: A prompt with a link and a text
 - **WHEN** a client sends the prompt `why does this fail?` with a text attachment named `cargo test` and a link to `src/main.rs`
@@ -1266,6 +1274,10 @@ A client SHALL be able to send, with a prompt's text, a list of attachments of t
 #### Scenario: A prompt without attachments
 - **WHEN** a client sends a prompt with no attachments
 - **THEN** the agent receives the text alone, as before
+
+#### Scenario: A prompt with an image
+- **WHEN** a client sends the prompt `what is wrong here?` with a PNG image named `screenshot.png`
+- **THEN** the agent receives the prompt's text, then the image, and the log's user entry lists the image by its name, type and size, with none of its bytes
 
 ### Requirement: Attached text is kept beside the log
 The server SHALL keep a text attachment's text in a file of its own, in a directory private to the user on the agent's host, and SHALL NOT put the text in the log, the queue slot or a checkpoint: those SHALL hold its name, its size and the server's id for it. The file SHALL be named by that id alone, and SHALL NOT be writable once written.
@@ -1309,7 +1321,7 @@ The server SHALL make a missing attachments directory, accessible to the user al
 - **THEN** it gets an error naming the directory and saying others can write to it, and nothing is written
 
 ### Requirement: A client can read an attachment's text
-A client attached to an agent session SHALL be able to ask for a kept attachment's text by its id, and SHALL receive that text. A request for an id the session doesn't hold, or whose text is no longer kept, SHALL be refused with an error saying so.
+A client attached to an agent session SHALL be able to read a kept attachment, text or image, by its id, a piece at a time from a place in it that the client names, each answer saying how long the whole is. Read from its start to its end, the pieces SHALL be exactly the bytes that were sent. A request for an id the session doesn't hold, or whose file is no longer kept, SHALL be refused with an error saying so.
 
 #### Scenario: Read back
 - **WHEN** a client sent a text attachment holding `error: mismatched types`, and later asks for that attachment's text
@@ -1323,24 +1335,36 @@ A client attached to an agent session SHALL be able to ask for a kept attachment
 - **WHEN** a client asks for attachment 99 of a session that has kept three
 - **THEN** it gets an error saying there is no such attachment
 
+#### Scenario: An image in pieces
+- **WHEN** a client reads a kept 3 MiB image from its start, asking for the next piece each time one arrives
+- **THEN** the pieces together are the 3 MiB that were sent, and each answer said the whole is 3 MiB
+
 ### Requirement: Prompt attachments are bounded
-The server SHALL refuse, with an error saying why, a prompt with more than 8 attachments, a text attachment over 256 KiB, and a text attachment that would bring the session's kept text over 16 MiB; nothing of a refused prompt SHALL be added to the log, queued or kept. An attachment's text, name and path SHALL have their control characters replaced as prompt text has.
+The server SHALL refuse, with an error saying why, a prompt with more than 8 attachments or more than 8 MiB of images, an attachment over 5 MiB, and an attachment that would bring what the session keeps over 64 MiB; nothing of a refused prompt SHALL be added to the log, queued or kept. An attachment's name and a link's path SHALL have their control characters replaced as prompt text has; a kept text SHALL be kept exactly as it was sent.
 
 #### Scenario: Too many
 - **WHEN** a client sends a prompt with 9 attachments
 - **THEN** it gets an error naming the limit of 8, and the agent receives nothing
 
 #### Scenario: A text that is too long
-- **WHEN** a client attaches a text of 300 KiB
-- **THEN** it gets an error naming the 256 KiB limit
+- **WHEN** a client starts sending a text attachment of 6 MiB
+- **THEN** it gets an error naming the 5 MiB limit before any of the text is sent
 
 #### Scenario: The store is full
-- **WHEN** a session's kept text is at 16 MiB and a client attaches more
+- **WHEN** a session keeps 64 MiB of attachments and a client attaches more
 - **THEN** it gets an error saying how much the conversation's attachments hold
 
 #### Scenario: A refused prompt keeps nothing
 - **WHEN** a client attaches a text and its prompt is then refused because the agent isn't ready
 - **THEN** no file for that text remains
+
+#### Scenario: Too many image bytes
+- **WHEN** a client sends a prompt naming three images of 3 MiB each
+- **THEN** it gets an error naming the 8 MiB limit for a prompt's images, and the agent receives nothing
+
+#### Scenario: Kept as sent
+- **WHEN** a client attaches a text holding a tab, a carriage return and an escape character, and reads it back
+- **THEN** it receives those same bytes
 
 ### Requirement: A linked file is named by its place on the agent's host
 The server SHALL send a link to the agent as a file URI for the path resolved on the agent's host: a relative path against the session's working directory, and `~` as the session's home. The log SHALL keep the path as the client gave it. The server SHALL NOT read the file or check that it exists.
@@ -1519,6 +1543,70 @@ The starting values not yet set, and a set of one awaiting the agent's answer, S
 - **WHEN** the core restarts after asking the agent to set the model, and the agent answers once the new core has adopted the session
 - **THEN** the model is current, the mode value is then set, and the agent becomes ready
 
+### Requirement: Attachments are sent to the server in pieces
+A client SHALL send a text or image attachment as a start that names its kind and whole length, pieces of its bytes, and an end. The server SHALL refuse at the start what a bound rules out, SHALL accept one upload at a time on a connection, and SHALL keep the attachment only when exactly the stated length arrived. An upload that ends short, passes its stated length, or belongs to a connection that closes SHALL leave no file.
+
+#### Scenario: In three pieces
+- **WHEN** a client sends a 2.5 MiB attachment as a start, three pieces and an end
+- **THEN** the server keeps a file of exactly those 2.5 MiB, and a prompt can name it
+
+#### Scenario: Short
+- **WHEN** a client states 2 MiB, sends 1 MiB and then the end
+- **THEN** it gets an error saying the upload is incomplete, and no file remains
+
+#### Scenario: Too many bytes
+- **WHEN** a client states 1 MiB and sends pieces that pass it
+- **THEN** it gets an error, and no file remains
+
+#### Scenario: The connection closes
+- **WHEN** a client's connection closes after two of five pieces
+- **THEN** no file for that upload remains
+
+#### Scenario: A second upload
+- **WHEN** a client starts an upload while another on its connection hasn't ended
+- **THEN** the second is refused with an error saying an upload is in progress
+
+### Requirement: An image's type comes from its bytes
+The server SHALL accept PNG, JPEG, GIF and WebP images, and SHALL decide an image's type from the first bytes of what was sent, never from its name. An upload stated as an image whose bytes are another type, or no image type the server knows, SHALL be refused with an error and leave no file. A text attachment whose bytes aren't UTF-8 SHALL be refused the same way.
+
+#### Scenario: A PNG
+- **WHEN** a client sends an upload stated as PNG whose bytes begin with the PNG signature
+- **THEN** it is kept as a PNG image
+
+#### Scenario: A wrong statement
+- **WHEN** a client sends an upload stated as PNG whose bytes are a JPEG
+- **THEN** it gets an error saying the bytes aren't a PNG, and no file remains
+
+#### Scenario: Not an image
+- **WHEN** a client sends an upload stated as PNG, named `photo.png`, whose bytes are a shell script
+- **THEN** it is refused, and no file remains
+
+#### Scenario: Not text
+- **WHEN** a client sends an upload stated as text whose bytes aren't UTF-8
+- **THEN** it gets an error saying it isn't text, and no file remains
+
+### Requirement: An image reaches every agent
+The server SHALL send an image attachment to an agent that says it accepts images as the image itself, with its type, its bytes unchanged. To an agent that doesn't, it SHALL send a link to the file that keeps the image. Image bytes SHALL NOT be put in the log, the queue slot or a checkpoint.
+
+#### Scenario: An agent that accepts images
+- **WHEN** the agent accepts images and a client sends a prompt with a 1 MiB PNG
+- **THEN** the agent receives image content of type PNG whose bytes are the 1 MiB that were sent
+
+#### Scenario: An agent that doesn't
+- **WHEN** the agent doesn't accept images and a client sends a prompt with a PNG
+- **THEN** the agent receives a link to a file on its host that holds the PNG
+
+#### Scenario: Queued across a restart
+- **WHEN** a prompt with an image waits in the queue, the core restarts, and the turn it waited for ends with `end_turn`
+- **THEN** the agent receives the prompt with the image's bytes unchanged
+
+### Requirement: A prompt with its images always reaches the agent whole
+The server SHALL deliver a prompt and its images to the agent complete, however slowly the agent reads: what waits to be written to an agent session's input SHALL be allowed to hold the largest prompt the bounds permit.
+
+#### Scenario: A slow reader
+- **WHEN** a client sends a prompt with 8 MiB of images to an agent that reads its input slowly
+- **THEN** the agent receives the whole prompt, and nothing is dropped
+
 ### Requirement: A client can search an agent session's files
 A client attached to an agent session SHALL be able to ask for the files under the session's working directory whose paths match a query, and SHALL receive at most 50 paths, relative to that directory with `/` between names, best matches first, saying whether the search stopped at a bound before it saw the whole tree. The session's agent may be in any state.
 
@@ -1574,3 +1662,84 @@ A search of a working directory that can't be read SHALL be refused with an erro
 #### Scenario: The directory is gone
 - **WHEN** an agent session's working directory has been removed and a client searches it
 - **THEN** it gets an error saying the session's directory can't be read
+
+### Requirement: The server runs an agent's commands
+When terminals are offered, the server SHALL run a `terminal/create`'s command and arguments on a terminal on the agent's host, as the agent's user, with the agent's environment plus the request's variables, in the request's absolute directory or else the session's, outside any sandbox the agent applies itself. It SHALL answer with a new terminal id once the command has started, or with an error giving why it could not.
+
+#### Scenario: A command started
+- **WHEN** an agent offered terminals sends `terminal/create` for `sh -c 'echo $GREETING'` with `GREETING=hi` in its `env`
+- **THEN** it receives a terminal id, and the command runs in the session's directory and prints `hi`
+
+#### Scenario: A command that can't start
+- **WHEN** an agent offered terminals sends `terminal/create` for a program that doesn't exist
+- **THEN** it receives an error whose message names the program, and no terminal id
+
+#### Scenario: A relative directory
+- **WHEN** an agent offered terminals sends `terminal/create` with `cwd` `src`
+- **THEN** it receives error `-32602`, and nothing is run
+
+### Requirement: The agent reads its command's output
+The server SHALL answer `terminal/output` with the text the command has written so far, escape sequences removed and each line's carriage returns resolved, and with the exit status once the command has exited. It SHALL keep at most the request's output byte limit, and at most 1 MiB when the request names none or more; past it the oldest text is dropped at a character boundary and the answer says the output was truncated.
+
+#### Scenario: Output and exit
+- **WHEN** a command prints `one` and `two` on their own lines and exits with status 3, and the agent then sends `terminal/output`
+- **THEN** the answer's output is `one\ntwo\n`, it is not truncated, and its exit status has exit code 3
+
+#### Scenario: Output past the limit
+- **WHEN** an agent creates a terminal with an output byte limit of 8 for a command that prints `aaaaéééé`, and sends `terminal/output`
+- **THEN** the answer holds at most the last 8 bytes, starting at a character boundary, and says it was truncated
+
+#### Scenario: A running command
+- **WHEN** an agent sends `terminal/output` for a command still running
+- **THEN** the answer holds the output so far and no exit status
+
+### Requirement: The agent waits for, kills and releases its commands
+`terminal/wait_for_exit` SHALL be answered with the command's exit status once it has exited, at once if it already has. `terminal/kill` SHALL end the command and be answered at once, its terminal kept for reading. `terminal/release` SHALL end the command if it runs, be answered at once, and forget the terminal: a request naming a released or unknown terminal SHALL get error `-32602`, and a wait still pending on a released terminal an error.
+
+#### Scenario: Waiting for the exit
+- **WHEN** an agent sends `terminal/wait_for_exit` for a command that exits with status 0 two seconds later
+- **THEN** the answer comes once the command has exited, with exit code 0
+
+#### Scenario: Killing a command
+- **WHEN** an agent sends `terminal/kill` for `sleep 600`, then `terminal/wait_for_exit`
+- **THEN** the kill is answered at once, the command ends, and the wait is answered with its exit status
+
+#### Scenario: Releasing a command
+- **WHEN** an agent releases a running command's terminal, then sends `terminal/output` for it
+- **THEN** the command ends, and the output request gets error `-32602`
+
+### Requirement: An agent's commands are bounded
+An agent session SHALL hold at most 8 terminals, running or exited and not released; a `terminal/create` past them SHALL get an error naming the limit and run nothing. At most 16 of the agent's terminal requests SHALL wait for an answer at once; one past them SHALL get an error at once. While the session's attached client is too far behind, its commands SHALL be paused with it.
+
+#### Scenario: A ninth terminal
+- **WHEN** an agent holds 8 terminals and sends another `terminal/create`
+- **THEN** it receives an error naming the limit of 8, and nothing more is run
+
+#### Scenario: A released terminal frees its place
+- **WHEN** an agent holds 8 terminals, releases one and sends `terminal/create`
+- **THEN** it receives a new terminal id
+
+### Requirement: An agent's commands end with its process
+A command SHALL end when the agent that started it exits, is lost with its holder, is hung up to start again, or when its session ends or its ACP handling fails. Its pending terminal requests are then left unanswered, since no agent is left to read the answer, except after a failure of the session's ACP handling, which leaves the agent running: each is then answered once with an error. Closing or detaching a client SHALL NOT end the session's commands.
+
+#### Scenario: The agent exits
+- **WHEN** an agent runs `sleep 600` through `terminal/create` and then exits
+- **THEN** the `sleep` process ends
+
+#### Scenario: The client detaches
+- **WHEN** an agent runs a command and its client detaches the session
+- **THEN** the command keeps running, and its output reaches the agent's `terminal/output`
+
+### Requirement: A core restart ends an agent's commands
+When a new core adopts an agent session, after a crash or an upgrade, the commands the server ran for its agent SHALL be ended. Each of the agent's terminal requests still waiting SHALL be answered once with an error saying the terminal server restarted, those terminals SHALL be unknown from then on, and the log SHALL hold one warning notice saying how many commands were ended.
+
+#### Scenario: Waiting across a core restart
+- **WHEN** an agent waits on `terminal/wait_for_exit` for `sleep 600`, and the core is killed with SIGKILL
+- **THEN** after a new core adopts the session, the agent has received exactly one answer for the wait, an error saying the terminal server restarted, the `sleep` process has ended, and the log holds the notice
+
+### Requirement: An agent's commands are not sessions
+A command the server runs for an agent SHALL NOT be listed, attached, killed or reported as a session of its own, by `LIST`, the management commands or any client message.
+
+#### Scenario: Listing while a command runs
+- **WHEN** an agent runs `sleep 600` through `terminal/create` and `brindle-remote list` runs
+- **THEN** the list shows the agent session and no session for the command

@@ -63,6 +63,9 @@ pub struct AgentSpawnRequest {
     /// OpenSpec change `agents-option-defaults`), in its table's order:
     /// set by the server on a new conversation, none on a continue.
     pub options: Vec<StartingOption>,
+    /// Whether the agent is offered the terminal methods (the profile's
+    /// `terminals`, OpenSpec change `agents-client-terminals`).
+    pub terminals: bool,
 }
 
 /// Where an agent session keeps attached text, and for how long.
@@ -139,7 +142,7 @@ impl AgentSpawnRequest {
     /// command, its arguments and its environment. The session keeps its
     /// directory, the conversation's.
     pub fn restart(self) -> AgentRestartRequest {
-        AgentRestartRequest { command: self.command, args: self.args, env: self.env }
+        AgentRestartRequest { command: self.command, args: self.args, env: self.env, terminals: self.terminals }
     }
 }
 
@@ -151,6 +154,7 @@ pub struct AgentRestartRequest {
     pub command: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    pub terminals: bool,
 }
 
 /// The agent profile a continue runs: the one named `name` (the profile
@@ -224,6 +228,7 @@ pub fn agent_spawn_request(
         start: None,
         keeping: Keeping::default(),
         options: starting_options(profile),
+        terminals: profile.terminals(),
     }
 }
 
@@ -420,10 +425,19 @@ mod tests {
         for host in [Host::Local, ssh()] {
             let start = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, own.clone(), None, false);
             let restart = start.clone().restart();
-            assert_eq!(restart, AgentRestartRequest { command: start.command, args: start.args, env: start.env.clone() });
+            assert_eq!(
+                restart,
+                AgentRestartRequest { command: start.command, args: start.args, env: start.env.clone(), terminals: true }
+            );
             assert_eq!(restart.env.get("TERM"), None, "{host:?}");
             assert_eq!(restart.env.get("MODEL").map(String::as_str), Some("small"), "{host:?}");
         }
+        // `agents-client-terminals` decision 1: the profile's `terminals`,
+        // the same for the restart.
+        let off = agent("terminals = false\n");
+        let start = agent_spawn_request(&off, &Host::Local, None, &OpenedBy::Window, own.clone(), None, false);
+        assert!(!start.terminals);
+        assert!(!start.restart().terminals);
     }
 
     /// A continue in a new session names the conversation and runs in its

@@ -1,25 +1,52 @@
-//! A prompt's attachments in the zone (OpenSpec change
-//! `agents-prompt-context`, decisions 7, 8 and 9): the draft the next prompt
-//! takes, what sending it sends, files dropped on the zone, and the
-//! conversation's rows of a user message's kept texts.
+//! A prompt's attachments in the zone (OpenSpec changes
+//! `agents-prompt-context`, decisions 7, 8 and 9, and `agents-prompt-images`,
+//! decisions 6 and 7): the draft the next prompt takes, a paste, files
+//! dropped on the zone, what sending it sends and how far it got, and the
+//! conversation's rows of a user message's kept texts and images.
 //!
 //! The draft is the zone's alone: nothing of it reaches the server until
 //! the prompt is sent, and it isn't in the session state file.
 
+use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use crate::agent::transcript::{ATTACHMENT_TEXT, Attachment, EntryId, MAX_ATTACHMENTS, clean};
-use crate::remote::protocol::client::PromptAttachment;
+use crate::agent::transcript::{
+    Attachment, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, clean, image_type,
+};
+use crate::remote::protocol::client::{PromptAttachment, UploadKind};
 
 use super::change::Mark;
 use super::{ChatModel, RequestId};
 
+/// An attachment's bytes, shared between the draft, the send and an open
+/// row without copying; its `Debug` says only how many there are.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Bytes(pub Arc<[u8]>);
+
+impl Bytes {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes.into())
+    }
+
+    pub fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+}
+
+impl fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
+
 /// One attachment waiting in the draft: a link to a file on the agent's
-/// host, or a text Brindle holds until the prompt goes.
+/// host, or a text or an image Brindle holds until the prompt goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Draft {
     Link { path: String, name: String },
     Text { name: String, text: String },
+    Image { name: String, kind: ImageType, bytes: Bytes },
 }
 
 impl Draft {
@@ -29,30 +56,50 @@ impl Draft {
         Self::Link { name: file_name(&path).to_string(), path }
     }
 
-    /// `text`, named `name`, both cleaned as a prompt is (flag 6), so its
-    /// size is what the server is sent.
+    /// `text`, named `name`. The name is cleaned as a prompt is; the text
+    /// is kept exactly as given, since the server keeps it so and cleans
+    /// it only where it is shown or embedded (`agents-prompt-images`,
+    /// decision 3).
     pub fn text(name: &str, text: &str) -> Self {
-        Self::Text { name: clean(name), text: clean(text) }
+        Self::Text { name: clean(name), text: text.to_string() }
+    }
+
+    /// `bytes`, named `name`, as the image its first bytes say it is; none
+    /// for bytes of no type that can be attached (decision 2: a name never
+    /// decides).
+    pub fn image(name: &str, bytes: Vec<u8>) -> Option<Self> {
+        let kind = image_type(&bytes)?;
+        Some(Self::Image { name: clean(name), kind, bytes: Bytes::new(bytes) })
     }
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Link { name, .. } | Self::Text { name, .. } => name,
+            Self::Link { name, .. } | Self::Text { name, .. } | Self::Image { name, .. } => name,
         }
     }
 
     /// What the prompt input's row says beside the name: a link's path, a
-    /// text's size.
+    /// text's size, an image's type and size.
     pub fn detail(&self) -> String {
         match self {
             Self::Link { path, .. } => path.clone(),
             Self::Text { text, .. } => size(text.len() as u64),
+            Self::Image { kind, bytes, .. } => format!("{kind} · {}", size(bytes.len())),
+        }
+    }
+
+    /// An image's bytes; 0 for any other kind.
+    pub fn image_bytes(&self) -> u64 {
+        match self {
+            Self::Image { bytes, .. } => bytes.len(),
+            Self::Link { .. } | Self::Text { .. } => 0,
         }
     }
 
     /// Whether `attachment`, from the server's log or slot, is this one
     /// (decision 13's `taken`): a link by its path and name, a kept text by
-    /// its name and size, since its id is the server's.
+    /// its name and size, a kept image by its name, type and size, since
+    /// its id is the server's.
     pub fn same(&self, attachment: &Attachment) -> bool {
         match (self, attachment) {
             (Self::Link { path, name }, Attachment::Link { path: kept, name: kept_name }) => {
@@ -61,7 +108,12 @@ impl Draft {
             (Self::Text { name, text }, Attachment::Text { name: kept, bytes, .. }) => {
                 name == kept && text.len() as u64 == *bytes
             }
-            (Self::Link { .. }, Attachment::Text { .. }) | (Self::Text { .. }, Attachment::Link { .. }) => false,
+            (Self::Image { name, kind, bytes }, Attachment::Image { name: kept, kind: kept_kind, bytes: kept_bytes, .. }) => {
+                name == kept && kind == kept_kind && bytes.len() == *kept_bytes
+            }
+            (Self::Link { .. }, Attachment::Text { .. } | Attachment::Image { .. })
+            | (Self::Text { .. }, Attachment::Link { .. } | Attachment::Image { .. })
+            | (Self::Image { .. }, Attachment::Link { .. } | Attachment::Text { .. }) => false,
         }
     }
 }
@@ -82,6 +134,12 @@ fn file_name(path: &str) -> &str {
 }
 
 /// `bytes` for a person: `412 bytes`, `2.1 KiB`, `1 MiB`.
+/// The prompt input's line while a send is on its way (decision 11): how
+/// much went of the whole, drawn when a piece is taken, on no clock.
+pub fn sending_text(sent: u64, total: u64) -> String {
+    format!("sending attachments: {} of {}", size(sent), size(total))
+}
+
 pub fn size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = 1024 * 1024;
@@ -98,37 +156,78 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// The types an image can be, for a person: `PNG, JPEG, GIF and WebP`.
+fn image_types() -> String {
+    let labels: Vec<&str> = ImageType::ALL.iter().map(|kind| kind.label()).collect();
+    match labels.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.to_string(),
+        None => String::new(),
+    }
+}
+
 /// Why an attachment wasn't added to the draft: said on the window's
 /// notice line, the draft unchanged.
 #[derive(Debug, Clone, PartialEq, Eq)]
+// The names are the spec's tasks' (`agents-prompt-images` 4.2).
+#[allow(clippy::enum_variant_names)]
 pub enum AttachRefusal {
     /// The draft holds [`MAX_ATTACHMENTS`] already.
     TooMany,
-    /// A text over [`ATTACHMENT_TEXT`], never shortened.
+    /// A text over [`UPLOAD_LIMIT`] or an image over [`IMAGE_LIMIT`],
+    /// never shortened or shrunk.
     TooLong { bytes: u64, limit: u64 },
+    /// The draft's images with this one would pass [`PROMPT_IMAGES`]:
+    /// `bytes` is what they would be together.
+    TooManyImageBytes { bytes: u64, limit: u64 },
 }
 
 impl AttachRefusal {
-    /// The notice line's words, `what` naming the text (`the output`, a
-    /// file's name).
+    /// The notice line's words, `what` naming the attachment (`the
+    /// output`, a file's name).
     pub fn text(&self, what: &str) -> String {
         match self {
             Self::TooMany => format!("a prompt takes at most {MAX_ATTACHMENTS} attachments"),
             Self::TooLong { bytes, limit } => {
                 format!("{what} is {}, and an attachment takes at most {}", size(*bytes), size(*limit))
             }
+            Self::TooManyImageBytes { bytes, limit } => format!(
+                "{what} would bring the prompt's images to {}, and a prompt takes at most {} of images",
+                size(*bytes),
+                size(*limit)
+            ),
         }
     }
 }
 
-/// What sending a prompt with its draft sends, in order (decision 7): an
-/// `AGENT_ATTACH` per text, then the `AGENT_PROMPT` naming them.
+/// One upload of a send (decision 6): what `AGENT_UPLOAD_BEGIN` says, and
+/// the bytes its pieces carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub kind: UploadKind,
+    pub name: String,
+    pub bytes: Bytes,
+}
+
+/// The upload kind of an image type.
+pub fn upload_kind(kind: ImageType) -> UploadKind {
+    match kind {
+        ImageType::Png => UploadKind::Png,
+        ImageType::Jpeg => UploadKind::Jpeg,
+        ImageType::Gif => UploadKind::Gif,
+        ImageType::Webp => UploadKind::Webp,
+    }
+}
+
+/// What sending a prompt with its draft sends, in order (decision 6): an
+/// upload per text and image, one at a time, then the `AGENT_PROMPT`
+/// naming them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendPlan {
     pub text: String,
-    /// Each text to attach, as its name and text, in the draft's order.
-    pub uploads: Vec<(String, String)>,
-    /// The prompt's attachments, a text by its place in `uploads`.
+    /// Each text and image to upload, in the draft's order.
+    pub uploads: Vec<Upload>,
+    /// The prompt's attachments, an upload by its place in `uploads`.
     pub parts: Vec<PlanPart>,
 }
 
@@ -141,13 +240,19 @@ pub enum PlanPart {
 /// The plan for prompt `text` with `draft`.
 pub fn send_plan(text: &str, draft: &[Draft]) -> SendPlan {
     let mut uploads = Vec::new();
+    let mut upload = |upload: Upload| {
+        uploads.push(upload);
+        PlanPart::Upload(uploads.len() - 1)
+    };
     let parts = draft
         .iter()
         .map(|item| match item {
             Draft::Link { path, name } => PlanPart::Link { path: path.clone(), name: name.clone() },
             Draft::Text { name, text } => {
-                uploads.push((name.clone(), text.clone()));
-                PlanPart::Upload(uploads.len() - 1)
+                upload(Upload { kind: UploadKind::Text, name: name.clone(), bytes: Bytes::new(text.as_bytes().to_vec()) })
+            }
+            Draft::Image { name, kind, bytes } => {
+                upload(Upload { kind: upload_kind(*kind), name: name.clone(), bytes: bytes.clone() })
             }
         })
         .collect();
@@ -155,43 +260,174 @@ pub fn send_plan(text: &str, draft: &[Draft]) -> SendPlan {
 }
 
 impl SendPlan {
-    /// The prompt's attachments, once each text went as the upload of the
-    /// same place in `numbers` (its `AGENT_ATTACH`'s request id).
+    /// The prompt's attachments, once each upload went as the number of
+    /// the same place in `numbers` (its `AGENT_UPLOAD_BEGIN`'s request id).
     pub fn attachments(&self, numbers: &[RequestId]) -> Vec<PromptAttachment> {
         self.parts
             .iter()
             .filter_map(|part| match part {
                 PlanPart::Link { path, name } => Some(PromptAttachment::Link { path: path.clone(), name: name.clone() }),
-                PlanPart::Upload(index) => numbers.get(*index).map(|upload| PromptAttachment::Text { upload: *upload }),
+                PlanPart::Upload(index) => numbers.get(*index).map(|upload| PromptAttachment::Upload { upload: *upload }),
             })
             .collect()
     }
+
+    /// The bytes of every upload together.
+    pub fn total(&self) -> u64 {
+        self.uploads.iter().map(|upload| upload.bytes.len()).sum()
+    }
 }
 
-/// A kept text's row in a user message (decision 9): closed, its text on
-/// its way, shown, or gone from the server, saying why.
+/// What the shell sends next in a send.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TextState {
-    Closed,
-    Loading,
-    Shown(String),
-    Gone(String),
+pub enum SendStep {
+    /// The upload: its begin, pieces and end, answered once as one request
+    /// whose id is its number.
+    Upload(Upload),
+    /// Every upload is kept: the prompt naming them.
+    Prompt { text: String, attachments: Vec<PromptAttachment> },
 }
 
-impl TextState {
-    /// The dump's name for it.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Closed => "closed",
-            Self::Loading => "loading",
-            Self::Shown(_) => "shown",
-            Self::Gone(_) => "gone",
+/// A send in progress (decision 6): the uploads done, by number, the one
+/// on its way, and the bytes sent of the total.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Sending {
+    plan: SendPlan,
+    numbers: Vec<RequestId>,
+    current: Option<RequestId>,
+    /// The bytes of the uploads done.
+    done: u64,
+    sent: u64,
+    total: u64,
+}
+
+impl Sending {
+    /// The step after the uploads in `numbers`: the next upload, or the
+    /// prompt.
+    fn next(&self) -> SendStep {
+        match self.plan.uploads.get(self.numbers.len()) {
+            Some(upload) => SendStep::Upload(upload.clone()),
+            None => SendStep::Prompt { text: self.plan.text.clone(), attachments: self.plan.attachments(&self.numbers) },
         }
     }
 }
 
-/// The words a row says once the server can't read its text.
-pub const NO_LONGER_KEPT: &str = "the text is no longer kept";
+/// How much of a long text a row fetches and shows (decision 7).
+pub const TEXT_VIEW: u64 = 256 * 1024;
+
+/// The line under a text shown in part: how long the whole is. None for a
+/// text shown whole.
+pub fn long_text_line(shown: u64, total: u64) -> Option<String> {
+    (total > shown).then(|| format!("the first {} of {}", size(shown), size(total)))
+}
+
+/// The line an image row shows while its pieces arrive: how much came.
+pub fn loading_text(got: u64, total: u64) -> String {
+    format!("Loading… {} of {}", size(got), size(total))
+}
+
+/// The words of a row whose image's bytes can't be drawn.
+pub const UNDRAWABLE: &str = "the image can't be drawn";
+
+/// An image's width and height in pixels, from its header, so its row is
+/// laid out before GPUI decodes it: a PNG's `IHDR`, a GIF's screen, a
+/// WebP's `VP8 `, `VP8L` or `VP8X` chunk, a JPEG's first frame. None when
+/// the header doesn't say.
+pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |at: usize| Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]) as u32);
+    let le16 = |at: usize| Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]) as u32);
+    let le24 = |at: usize| Some(u32::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?, *bytes.get(at + 2)?, 0]));
+    let byte = |at: usize| bytes.get(at).map(|b| *b as u32);
+    let found = match image_type(bytes)? {
+        ImageType::Png => {
+            let word = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+            (bytes.get(12..16)? == b"IHDR").then_some(())?;
+            (word(16)?, word(20)?)
+        }
+        ImageType::Gif => (le16(6)?, le16(8)?),
+        ImageType::Webp => match bytes.get(12..16)? {
+            b"VP8 " => (le16(26)? & 0x3fff, le16(28)? & 0x3fff),
+            b"VP8L" => {
+                // After the chunk's size and its signature byte, 0x2f.
+                let (b1, b2, b3, b4) = (byte(21)?, byte(22)?, byte(23)?, byte(24)?);
+                (1 + (b1 | ((b2 & 0x3f) << 8)), 1 + ((b2 >> 6) | (b3 << 2) | ((b4 & 0x0f) << 10)))
+            }
+            b"VP8X" => (1 + le24(24)?, 1 + le24(27)?),
+            _ => return None,
+        },
+        ImageType::Jpeg => {
+            let mut at = 2;
+            loop {
+                if byte(at)? != 0xff {
+                    return None;
+                }
+                let marker = byte(at + 1)?;
+                match marker {
+                    // A start of frame, but not a table or arithmetic
+                    // coding's conditioning.
+                    0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => break (be16(at + 7)?, be16(at + 5)?),
+                    // Fill bytes and markers without a length.
+                    0xff => at += 1,
+                    0x01 | 0xd0..=0xd7 => at += 2,
+                    _ => at += 2 + be16(at + 2)? as usize,
+                }
+            }
+        }
+    };
+    (found.0 > 0 && found.1 > 0).then_some(found)
+}
+
+/// A kept attachment's row in a user message (decisions 7 and 9): closed,
+/// its bytes on their way, a text shown (at most [`TEXT_VIEW`] of a
+/// `total`), an image shown, gone from the server saying why, or an image
+/// whose bytes aren't the type it was kept as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachedState {
+    Closed,
+    Loading { got: u64, total: u64 },
+    Text { text: String, total: u64 },
+    Image(Bytes),
+    Gone(String),
+    Undrawable,
+}
+
+impl AttachedState {
+    /// The dump's name for it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Closed => "closed",
+            Self::Loading { .. } => "loading",
+            Self::Text { .. } | Self::Image(_) => "shown",
+            Self::Gone(_) => "gone",
+            Self::Undrawable => "undrawable",
+        }
+    }
+
+    /// Whether the row is open: on its way or shown.
+    pub fn open(&self) -> bool {
+        match self {
+            Self::Loading { .. } | Self::Text { .. } | Self::Image(_) | Self::Undrawable => true,
+            Self::Closed | Self::Gone(_) => false,
+        }
+    }
+}
+
+/// The words a row says once the server can't read its attachment.
+pub const NO_LONGER_KEPT: &str = "the attachment is no longer kept";
+
+/// The words a row says when the server's answer doesn't match the
+/// attachment it recorded: another size, a piece out of place or past the
+/// end, an end before it, or a recorded size over what can be attached.
+pub const UNREADABLE_ANSWER: &str = "the server's answer doesn't match the attachment";
+
+/// The longest start of `bytes` that is whole UTF-8, as text: a view cut
+/// at [`TEXT_VIEW`] may end inside a character, which is left out.
+fn text_start(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(error) => String::from_utf8_lossy(&bytes[..error.valid_up_to()]).into_owned(),
+    }
+}
 
 /// A path dropped on the zone, and whether it is a directory (which the
 /// shell looked up).
@@ -204,10 +440,8 @@ pub struct Dropped {
 /// What to do with one dropped path ([`drop_plan`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropStep {
-    /// Attach this at once.
-    Attach(Draft),
-    /// Read the file on a background task, at most [`ATTACHMENT_TEXT`] + 1
-    /// bytes, and pass it to [`dropped_text`].
+    /// Read the file's first [`crate::agent::transcript::IMAGE_HEAD`]
+    /// bytes on a background task and pass them to [`drop_read`].
     Read { path: PathBuf, name: String },
     /// Refused: the file's name and why.
     Refuse { name: String, why: DropRefusal },
@@ -217,8 +451,8 @@ pub enum DropStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DropRefusal {
     Directory,
-    /// Not UTF-8 text, for an agent on another host.
-    NotText,
+    /// Neither text nor an image, for an agent on another host.
+    Neither,
     TooLong { bytes: u64, limit: u64 },
     Unreadable(String),
 }
@@ -228,18 +462,17 @@ impl DropRefusal {
     pub fn text(&self, name: &str) -> String {
         match self {
             Self::Directory => format!("{name} is a directory, which can't be attached"),
-            Self::NotText => format!("{name} isn't text and can't be sent to an agent on that host"),
+            Self::Neither => format!("{name} is neither text nor an image that can be attached"),
             Self::TooLong { bytes, limit } => AttachRefusal::TooLong { bytes: *bytes, limit: *limit }.text(name),
             Self::Unreadable(why) => format!("{name} can't be read: {why}"),
         }
     }
 }
 
-/// What dropping `paths` does (decision 8): for an agent on this machine
-/// (`local`) each file is a link to its path; for one on another host or
-/// in a container each file is read and sent as text. A directory is
-/// refused either way.
-pub fn drop_plan(paths: &[Dropped], local: bool) -> Vec<DropStep> {
+/// What dropping `paths` does (decision 8, and `agents-prompt-images`'
+/// decision 6): every file's first bytes are read, since an image is one
+/// wherever the agent runs; a directory is refused.
+pub fn drop_plan(paths: &[Dropped]) -> Vec<DropStep> {
     paths
         .iter()
         .map(|dropped| {
@@ -247,8 +480,6 @@ pub fn drop_plan(paths: &[Dropped], local: bool) -> Vec<DropStep> {
             let name = file_name(&shown).to_string();
             if dropped.dir {
                 DropStep::Refuse { name, why: DropRefusal::Directory }
-            } else if local {
-                DropStep::Attach(Draft::link(&shown))
             } else {
                 DropStep::Read { path: dropped.path.clone(), name }
             }
@@ -256,25 +487,131 @@ pub fn drop_plan(paths: &[Dropped], local: bool) -> Vec<DropStep> {
         .collect()
 }
 
-/// The text attachment a dropped file's read makes: `read` its first bytes
-/// (at most [`ATTACHMENT_TEXT`] + 1) or why it couldn't be, `size` its
-/// length on disk. Refused when it is longer than an attachment takes or
-/// isn't UTF-8.
-pub fn dropped_text(name: &str, size: u64, read: Result<Vec<u8>, String>) -> Result<Draft, DropRefusal> {
+/// What a dropped file's first bytes make it ([`drop_read`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFor {
+    /// An image of this type: read it whole, at most [`IMAGE_LIMIT`] + 1
+    /// bytes.
+    Image(ImageType),
+    /// For an agent on another host: read it as text, at most
+    /// [`UPLOAD_LIMIT`] + 1 bytes.
+    Text,
+    /// For an agent on this machine: a link to its path, read no further.
+    Link,
+}
+
+impl ReadFor {
+    /// How many bytes the shell reads of the file: one past the limit, so
+    /// a longer file is told apart.
+    pub fn read_limit(self) -> u64 {
+        match self {
+            Self::Image(_) => IMAGE_LIMIT as u64 + 1,
+            Self::Text => UPLOAD_LIMIT as u64 + 1,
+            Self::Link => 0,
+        }
+    }
+}
+
+/// What a dropped file is, from its first bytes `head` and whether the
+/// agent runs on this machine (`local`): an image by its bytes, for every
+/// host; else a link for a local agent, text for a remote one.
+pub fn drop_read(head: &[u8], local: bool) -> ReadFor {
+    match image_type(head) {
+        Some(kind) => ReadFor::Image(kind),
+        None if local => ReadFor::Link,
+        None => ReadFor::Text,
+    }
+}
+
+/// The attachment a dropped file's read makes: `read` its bytes (at most
+/// [`ReadFor::read_limit`]) or why it couldn't be, `size` its length on
+/// disk, `path` its path as shown. Refused when it is longer than an
+/// attachment takes, or, read as text, isn't UTF-8.
+pub fn dropped_file(name: &str, path: &str, read_for: ReadFor, size: u64, read: Result<Vec<u8>, String>) -> Result<Draft, DropRefusal> {
+    let limit = match read_for {
+        ReadFor::Link => return Ok(Draft::link(path)),
+        ReadFor::Image(_) => IMAGE_LIMIT as u64,
+        ReadFor::Text => UPLOAD_LIMIT as u64,
+    };
     let bytes = read.map_err(DropRefusal::Unreadable)?;
-    let limit = ATTACHMENT_TEXT as u64;
     if size > limit || bytes.len() as u64 > limit {
         return Err(DropRefusal::TooLong { bytes: size.max(bytes.len() as u64), limit });
     }
-    let text = String::from_utf8(bytes).map_err(|_| DropRefusal::NotText)?;
-    Ok(Draft::text(name, &text))
+    match read_for {
+        ReadFor::Image(_) => Draft::image(name, bytes).ok_or(DropRefusal::Neither),
+        ReadFor::Text | ReadFor::Link => match String::from_utf8(bytes) {
+            Ok(text) => Ok(Draft::text(name, &text)),
+            Err(_) => Err(DropRefusal::Neither),
+        },
+    }
+}
+
+/// What the clipboard holds, as the shell read it: its text and its first
+/// image's bytes, each if any. GPUI's name for the image's format isn't
+/// kept: the bytes decide (decision 2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Clipboard {
+    pub text: Option<String>,
+    pub image: Option<Vec<u8>>,
+}
+
+/// What a paste does ([`paste_plan`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Paste {
+    /// Insert this text in the prompt input, as before.
+    Text(String),
+    /// Attach this image.
+    Image(Draft),
+    /// Nothing to paste.
+    Nothing,
+    /// Said on the notice line, nothing attached.
+    Refused(PasteRefusal),
+}
+
+/// Why Paste Image attached nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteRefusal {
+    NoImage,
+    /// An image of a type that can't be attached.
+    Unsupported,
+}
+
+impl PasteRefusal {
+    pub fn text(self) -> String {
+        match self {
+            Self::NoImage => "the clipboard holds no image".into(),
+            Self::Unsupported => format!("the clipboard's image can't be attached: {} images can", image_types()),
+        }
+    }
+}
+
+/// The name a pasted image is given.
+pub const PASTED_IMAGE: &str = "pasted image";
+
+/// What pasting `clipboard` does (decision 6): text pastes as text,
+/// whatever else is there; an image alone is attached. `image_only` is
+/// Paste Image, which attaches the image whatever else the clipboard holds
+/// and says when there is none. An image's type comes from its bytes.
+pub fn paste_plan(clipboard: Clipboard, image_only: bool) -> Paste {
+    let Clipboard { text, image } = clipboard;
+    if !image_only && let Some(text) = text.filter(|text| !text.is_empty()) {
+        return Paste::Text(text);
+    }
+    match image {
+        Some(bytes) => match Draft::image(PASTED_IMAGE, bytes) {
+            Some(draft) => Paste::Image(draft),
+            None => Paste::Refused(PasteRefusal::Unsupported),
+        },
+        None if image_only => Paste::Refused(PasteRefusal::NoImage),
+        None => Paste::Nothing,
+    }
 }
 
 /// What opening or closing a row asks of the shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowPress {
-    /// Read the kept text `id` (`AGENT_READ_ATTACHMENT`).
-    Read(u64),
+    /// Read the kept attachment `id` from `offset` (`AGENT_READ_ATTACHMENT`).
+    Read { id: u64, offset: u64 },
     Nothing,
 }
 
@@ -307,10 +644,17 @@ impl ChatModel {
         if self.attached.len() >= MAX_ATTACHMENTS {
             return Err(AttachRefusal::TooMany);
         }
-        if let Draft::Text { text, .. } = &draft
-            && text.len() > ATTACHMENT_TEXT
-        {
-            return Err(AttachRefusal::TooLong { bytes: text.len() as u64, limit: ATTACHMENT_TEXT as u64 });
+        let (bytes, limit) = match &draft {
+            Draft::Link { .. } => (0, u64::MAX),
+            Draft::Text { text, .. } => (text.len() as u64, UPLOAD_LIMIT as u64),
+            Draft::Image { bytes, .. } => (bytes.len(), IMAGE_LIMIT as u64),
+        };
+        if bytes > limit {
+            return Err(AttachRefusal::TooLong { bytes, limit });
+        }
+        let images: u64 = self.attached.iter().map(|attached| attached.draft.image_bytes()).sum::<u64>() + draft.image_bytes();
+        if draft.image_bytes() > 0 && images > PROMPT_IMAGES as u64 {
+            return Err(AttachRefusal::TooManyImageBytes { bytes: images, limit: PROMPT_IMAGES as u64 });
         }
         self.next_draft += 1;
         self.attached.push(Attached { key: DraftKey(self.next_draft), draft });
@@ -319,95 +663,236 @@ impl ChatModel {
 
     /// Backspace in the prompt input: with the cursor `at_start` and
     /// nothing `selected` it removes the last attachment (true), else the
-    /// input handles it.
+    /// input handles it. Not while the draft is being sent.
     pub fn backspace_at_start(&mut self, at_start: bool, selected: bool) -> bool {
-        at_start && !selected && self.attached.pop().is_some()
+        at_start && !selected && self.sending.is_none() && self.attached.pop().is_some()
     }
 
     /// The remove mark of the attachment keyed `key`; nothing once it is
-    /// gone.
+    /// gone, or while the draft is being sent.
     pub fn remove_attachment(&mut self, key: DraftKey) {
-        self.attached.retain(|attached| attached.key != key);
+        if self.sending.is_none() {
+            self.attached.retain(|attached| attached.key != key);
+        }
     }
 
-    /// Clear Attachments.
+    /// Clear Attachments; not while the draft is being sent.
     pub fn clear_attachments(&mut self) {
-        self.attached.clear();
+        if self.sending.is_none() {
+            self.attached.clear();
+        }
     }
 
-    /// The plan for sending prompt `text` with the draft (decision 7); a
-    /// new sequence, whose refusals are its own.
-    pub fn send_plan(&mut self, text: &str) -> SendPlan {
-        self.attach_refused = false;
-        send_plan(text, &self.drafts())
+    /// Starts sending prompt `text` with the draft (decision 6): its first
+    /// upload, or the prompt when there is nothing to upload. A new
+    /// sequence, whose refusals are its own.
+    pub fn start_send(&mut self, text: &str) -> SendStep {
+        let plan = send_plan(text, &self.drafts());
+        let total = plan.total();
+        let sending = Sending { plan, numbers: Vec::new(), current: None, done: 0, sent: 0, total };
+        let step = sending.next();
+        if matches!(step, SendStep::Upload(_)) {
+            self.sending = Some(sending);
+        }
+        step
+    }
+
+    /// Upload `request` of the send went to the connection.
+    pub fn uploading(&mut self, request: RequestId) {
+        if let Some(sending) = &mut self.sending {
+            sending.current = Some(request);
+        }
+        self.pending.insert(request, super::Sent::Upload);
+    }
+
+    /// The connection took `sent` bytes of upload `request`'s pieces.
+    pub fn upload_progress(&mut self, request: RequestId, sent: u64) {
+        if let Some(sending) = &mut self.sending
+            && sending.current == Some(request)
+        {
+            sending.sent = (sending.done + sent).min(sending.total);
+        }
+    }
+
+    /// The upload on its way was kept (its end's `OK`): the next step,
+    /// which ends the send when it is the prompt.
+    pub(super) fn uploaded(&mut self) -> Option<SendStep> {
+        let sending = self.sending.as_mut()?;
+        let number = sending.current.take()?;
+        let index = sending.numbers.len();
+        sending.done += sending.plan.uploads.get(index).map_or(0, |upload| upload.bytes.len());
+        sending.sent = sending.done;
+        sending.numbers.push(number);
+        let step = sending.next();
+        if matches!(step, SendStep::Prompt { .. }) {
+            self.sending = None;
+        }
+        Some(step)
+    }
+
+    /// The upload on its way was refused, or couldn't go: the send ends,
+    /// the text and the draft stay, and `why` shows beside the input.
+    pub(super) fn upload_failed(&mut self, why: String) {
+        self.sending = None;
+        self.refusal = Some(why);
+    }
+
+    /// Escape, or the stop button, during a send: it ends, the text and
+    /// the draft staying, and the upload on its way is given to stop
+    /// (which drops it on both sides).
+    pub fn stop_send(&mut self) -> Option<RequestId> {
+        let sending = self.sending.take()?;
+        if let Some(current) = sending.current {
+            self.pending.remove(&current);
+        }
+        sending.current
+    }
+
+    /// The bytes sent of the total while a send is in progress.
+    pub fn sending(&self) -> Option<(u64, u64)> {
+        self.sending.as_ref().map(|sending| (sending.sent, sending.total))
+    }
+
+    /// The images the zone draws: the draft's and the shown rows'.
+    pub fn drawn_images(&self) -> Vec<Bytes> {
+        let drafts = self.attached.iter().filter_map(|attached| match &attached.draft {
+            Draft::Image { bytes, .. } => Some(bytes.clone()),
+            Draft::Link { .. } | Draft::Text { .. } => None,
+        });
+        let rows = self.rows.values().filter_map(|state| match state {
+            AttachedState::Image(bytes) => Some(bytes.clone()),
+            AttachedState::Closed
+            | AttachedState::Loading { .. }
+            | AttachedState::Text { .. }
+            | AttachedState::Gone(_)
+            | AttachedState::Undrawable => None,
+        });
+        drafts.chain(rows).collect()
     }
 
     /// The row of user entry `entry`'s attachment `index`, as it is drawn.
-    pub fn row_state(&self, entry: EntryId, index: usize) -> &TextState {
-        self.rows.get(&(entry, index)).unwrap_or(&TextState::Closed)
+    pub fn row_state(&self, entry: EntryId, index: usize) -> &AttachedState {
+        self.rows.get(&(entry, index)).unwrap_or(&AttachedState::Closed)
     }
 
-    /// A press on the row of user entry `entry`'s kept text `index`: a
-    /// closed (or gone) row asks for its text and shows it loading; an
-    /// open or loading one closes, dropping its text.
+    /// A press on the row of user entry `entry`'s kept attachment `index`:
+    /// a closed (or gone) row asks for its first piece and shows it
+    /// loading; an open or loading one closes, dropping its bytes.
     pub fn press_row(&mut self, entry: EntryId, index: usize) -> RowPress {
-        let Some(id) = self.kept_id(entry, index) else {
+        let Some((id, total)) = self.kept_id(entry, index) else {
             return RowPress::Nothing;
         };
         self.undrawn.mark(entry, Mark::Changed);
-        match self.row_state(entry, index) {
-            TextState::Closed | TextState::Gone(_) => {
-                self.rows.insert((entry, index), TextState::Loading);
-                RowPress::Read(id)
-            }
-            TextState::Loading | TextState::Shown(_) => {
-                self.rows.remove(&(entry, index));
-                RowPress::Nothing
-            }
+        self.fetched.remove(&(entry, index));
+        if self.row_state(entry, index).open() {
+            self.rows.remove(&(entry, index));
+            RowPress::Nothing
+        } else {
+            self.rows.insert((entry, index), AttachedState::Loading { got: 0, total });
+            RowPress::Read { id, offset: 0 }
         }
     }
 
     /// A read that couldn't go: its row closes again.
     pub(super) fn row_closed(&mut self, entry: EntryId, index: usize) {
+        self.fetched.remove(&(entry, index));
         if self.rows.remove(&(entry, index)).is_some() {
             self.undrawn.mark(entry, Mark::Changed);
         }
     }
 
-    /// The kept text's id of user entry `entry`'s attachment `index`.
-    fn kept_id(&self, entry: EntryId, index: usize) -> Option<u64> {
+    /// The kept attachment's id and size of user entry `entry`'s attachment
+    /// `index`.
+    fn kept_id(&self, entry: EntryId, index: usize) -> Option<(u64, u64)> {
         match self.held(entry)?.attachments().get(index)? {
-            Attachment::Text { id, .. } => Some(id.0),
+            Attachment::Text { id, bytes, .. } | Attachment::Image { id, bytes, .. } => Some((id.0, *bytes)),
             Attachment::Link { .. } => None,
         }
     }
 
-    /// A read's answer for the row it was sent for: shown while the row
+    /// A read's refusal for the row it was sent for: gone while the row
     /// still waits for it; dropped when the row was closed meanwhile.
-    pub(super) fn row_answered(&mut self, entry: EntryId, index: usize, outcome: Result<String, String>) {
+    pub(super) fn row_refused(&mut self, entry: EntryId, index: usize) {
+        self.fetched.remove(&(entry, index));
         let Some(state) = self.rows.get_mut(&(entry, index)) else {
             return;
         };
-        if *state != TextState::Loading {
+        if !matches!(state, AttachedState::Loading { .. }) {
             return;
         }
-        *state = match outcome {
-            Ok(text) => TextState::Shown(text),
-            Err(_) => TextState::Gone(NO_LONGER_KEPT.into()),
-        };
+        *state = AttachedState::Gone(NO_LONGER_KEPT.into());
         self.undrawn.mark(entry, Mark::Changed);
     }
 
     /// Whether `request` is a read on its way.
     pub fn reads(&self, request: RequestId) -> bool {
-        matches!(self.pending.get(&request), Some(super::Sent::Read { .. }))
+        self.read_row(request).is_some()
     }
 
-    /// `ATTACHMENT` answering the read `request`.
-    pub fn attachment_read(&mut self, request: RequestId, text: String) {
-        if let Some(super::Sent::Read { entry, index }) = self.pending.remove(&request) {
-            self.row_answered(entry, index, Ok(text));
+    /// The row read `request` is on its way for: its user entry and
+    /// attachment index, which the next piece's read is recorded under.
+    pub fn read_row(&self, request: RequestId) -> Option<(EntryId, usize)> {
+        match self.pending.get(&request) {
+            Some(super::Sent::Read { entry, index }) => Some((*entry, *index)),
+            Some(_) | None => None,
         }
+    }
+
+    /// `ATTACHMENT` answering the read `request`: `data`, the piece of a
+    /// kept file of `total` bytes from `offset`. The row grows while it
+    /// waits for it, and is shown once whole (a text: once it has
+    /// [`TEXT_VIEW`]); the next piece is asked for until then. An answer
+    /// for a row closed meanwhile, or out of place, is dropped.
+    pub fn attachment_piece(&mut self, request: RequestId, offset: u64, total: u64, data: &[u8]) -> RowPress {
+        let Some(super::Sent::Read { entry, index }) = self.pending.remove(&request) else {
+            return RowPress::Nothing;
+        };
+        let Some((id, kept)) = self.kept_id(entry, index) else {
+            return RowPress::Nothing;
+        };
+        let image = match self.held(entry).and_then(|held| held.attachments().get(index)) {
+            Some(Attachment::Image { kind, .. }) => Some(*kind),
+            Some(Attachment::Text { .. } | Attachment::Link { .. }) | None => None,
+        };
+        let key = (entry, index);
+        if !matches!(self.rows.get(&key), Some(AttachedState::Loading { .. })) {
+            self.fetched.remove(&key);
+            return RowPress::Nothing;
+        }
+        self.undrawn.mark(entry, Mark::Changed);
+        // What the row takes, bounded by the attachment's recorded size and
+        // the protocol's limit, never by what an answer claims: an image
+        // whole, a text's first [`TEXT_VIEW`].
+        let (cap, fits) = match image {
+            Some(_) => (kept, kept <= IMAGE_LIMIT as u64),
+            None => (kept.min(TEXT_VIEW), kept <= UPLOAD_LIMIT as u64),
+        };
+        let got = self.fetched.get(&key).map_or(0, |bytes| bytes.len() as u64);
+        let past_kept = got.saturating_add(data.len() as u64) > kept;
+        let short = data.is_empty() && got < cap;
+        if !fits || total != kept || offset != got || past_kept || short {
+            // Out of step with what is kept: the row says so, and asks no
+            // further.
+            self.fetched.remove(&key);
+            self.rows.insert(key, AttachedState::Gone(UNREADABLE_ANSWER.into()));
+            return RowPress::Nothing;
+        }
+        let take = data.len().min(cap.saturating_sub(got) as usize);
+        let bytes = self.fetched.entry(key).or_default();
+        bytes.extend_from_slice(&data[..take]);
+        let got = bytes.len() as u64;
+        if got < cap {
+            self.rows.insert(key, AttachedState::Loading { got, total: kept });
+            return RowPress::Read { id, offset: got };
+        }
+        let bytes = self.fetched.remove(&key).unwrap_or_default();
+        let state = match image {
+            Some(kind) if image_type(&bytes) == Some(kind) => AttachedState::Image(Bytes::new(bytes)),
+            Some(_) => AttachedState::Undrawable,
+            None => AttachedState::Text { text: text_start(&bytes), total: kept },
+        };
+        self.rows.insert(key, state);
+        RowPress::Nothing
     }
 }
 
@@ -416,8 +901,21 @@ mod tests {
     use crate::agent::transcript::AttachmentId;
 
     use super::super::harness::*;
-    use super::super::{BlockBody, Due, Replied, ReplyError, Sent};
+    use super::super::{BlockBody, Due, Replied, ReplyError, Sent, TurnState};
     use super::*;
+
+    const MIB: usize = 1024 * 1024;
+
+    /// A PNG of `len` bytes: its signature, then zeros.
+    pub(crate) fn png(len: usize) -> Vec<u8> {
+        let mut bytes = vec![0; len.max(8)];
+        bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        bytes
+    }
+
+    fn image(name: &str, len: usize) -> Draft {
+        Draft::image(name, png(len)).expect("a PNG")
+    }
 
     #[test]
     fn sizes_read_as_bytes_kib_and_mib() {
@@ -428,19 +926,85 @@ mod tests {
         assert_eq!(size(1024 * 1024), "1 MiB");
     }
 
+    /// The words of a send, a loading image and a long text, each from its
+    /// numbers (decision 11: drawn when a piece goes or comes).
     #[test]
-    fn a_link_is_named_by_its_last_part_on_either_kind_of_host() {
+    fn progress_and_the_long_text_line_read_as_sizes() {
+        assert_eq!(sending_text(MIB as u64, 5 * MIB as u64), "sending attachments: 1 MiB of 5 MiB");
+        assert_eq!(loading_text(0, 2150), "Loading… 0 bytes of 2.1 KiB");
+        assert_eq!(long_text_line(TEXT_VIEW, 3 * MIB as u64).as_deref(), Some("the first 256 KiB of 3 MiB"));
+        assert_eq!(long_text_line(10, 10), None, "a text shown whole has none");
+    }
+
+    /// Each type's header gives its size before it is decoded; a header
+    /// cut short, or a size of zero, gives none.
+    #[test]
+    fn an_images_size_comes_from_its_header() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&640u32.to_be_bytes());
+        png.extend_from_slice(&480u32.to_be_bytes());
+        assert_eq!(image_size(&png), Some((640, 480)));
+        assert_eq!(image_size(&png[..20]), None, "cut short");
+        let gif = b"GIF89a\x20\x03\x58\x02".to_vec();
+        assert_eq!(image_size(&gif), Some((800, 600)));
+        let riff = |chunk: &[u8], data: &[u8]| {
+            let mut bytes = b"RIFF\0\0\0\0WEBP".to_vec();
+            bytes.extend_from_slice(chunk);
+            bytes.extend_from_slice(&[0; 4]);
+            bytes.extend_from_slice(data);
+            bytes
+        };
+        // Lossy: a frame tag, the start code, then 14-bit sizes.
+        assert_eq!(image_size(&riff(b"VP8 ", b"\0\0\0\x9d\x01\x2a\x80\x02\xe0\x01")), Some((640, 480)));
+        // Lossless: 0x2f, then width-1 and height-1 in 14 bits each:
+        // 639 = 0x27f, 479 = 0x1df.
+        let (w, h) = (639u32, 479u32);
+        let bits = w | (h << 14);
+        let lossless = [0x2f, bits as u8, (bits >> 8) as u8, (bits >> 16) as u8, (bits >> 24) as u8];
+        assert_eq!(image_size(&riff(b"VP8L", &lossless)), Some((640, 480)));
+        assert_eq!(image_size(&riff(b"VP8X", b"\0\0\0\0\x7f\x02\0\xdf\x01\0")), Some((640, 480)));
+        assert_eq!(image_size(&riff(b"ALPH", b"\0\0\0\0\0\0")), None);
+        // A JPEG: an APP0 segment skipped, then the frame (SOF0).
+        let mut jpeg = b"\xff\xd8\xff\xe0\0\x04ab".to_vec();
+        jpeg.extend_from_slice(b"\xff\xc0\0\x11\x08\x01\xe0\x02\x80");
+        assert_eq!(image_size(&jpeg), Some((640, 480)));
+        let mut tables = b"\xff\xd8\xff\xc4\0\x02".to_vec();
+        tables.extend_from_slice(b"\xff\xc2\0\x11\x08\0\x10\0\x20");
+        assert_eq!(image_size(&tables), Some((32, 16)), "a table isn't a frame");
+        assert_eq!(image_size(b"\xff\xd8\xff\xe0\0\x10"), None, "no frame");
+        assert_eq!(image_size(&png[..8]), None);
+        let mut zero = png.clone();
+        zero[16..20].copy_from_slice(&0u32.to_be_bytes());
+        assert_eq!(image_size(&zero), None, "nothing to draw");
+    }
+
+    /// A text keeps its bytes as given, only its name cleaned
+    /// (`agents-prompt-images`, decision 3).
+    #[test]
+    fn a_link_is_named_by_its_last_part_and_a_text_is_kept_as_given() {
         assert_eq!(Draft::link("src/main.rs"), Draft::Link { path: "src/main.rs".into(), name: "main.rs".into() });
         assert_eq!(Draft::link("C:\\w\\a.rs").name(), "a.rs");
         assert_eq!(Draft::link("docs/").name(), "docs");
         assert_eq!(Draft::link("/").name(), "/");
-        assert_eq!(Draft::text("out\u{1b}", "a\u{7}b\n"), Draft::Text { name: "out\u{fffd}".into(), text: "a\u{fffd}b\n".into() });
+        assert_eq!(Draft::text("out\u{1b}", "a\u{7}b\n"), Draft::Text { name: "out\u{fffd}".into(), text: "a\u{7}b\n".into() });
     }
 
-    /// Task 4.2: the count at its edge, the length at its edge (never
-    /// shortened, both numbers said), and a refusal leaving the draft.
+    /// Task 4.2: an image is one by its bytes, named and sized for its row.
     #[test]
-    fn attaching_refuses_a_ninth_and_a_text_over_the_limit() {
+    fn an_image_is_one_by_its_bytes() {
+        let draft = image("shot.png", 2150);
+        assert_eq!(draft.name(), "shot.png");
+        assert_eq!(draft.detail(), "PNG · 2.1 KiB");
+        assert_eq!(draft.image_bytes(), 2150);
+        assert_eq!(Draft::image("notes.png", b"just text, honestly".to_vec()), None, "a name never decides");
+        assert_eq!(format!("{:?}", Bytes::new(png(9))), "9 bytes");
+    }
+
+    /// Task 4.2: the count at its edge, the length at its edge for a text
+    /// and an image (never shortened, both numbers said), the images'
+    /// bound at its edge, and a refusal leaving the draft.
+    #[test]
+    fn attaching_refuses_a_ninth_one_too_long_and_too_many_image_bytes() {
         let mut zone = Zone::ready();
         for n in 0..MAX_ATTACHMENTS {
             assert_eq!(zone.model.attach(Draft::link(&format!("f{n}"))), Ok(()));
@@ -450,14 +1014,32 @@ mod tests {
         assert_eq!(zone.model.attachments().len(), 8);
 
         let mut zone = Zone::ready();
-        let whole = "x".repeat(ATTACHMENT_TEXT);
+        let whole = "x".repeat(UPLOAD_LIMIT);
         assert_eq!(zone.model.attach(Draft::text("whole", &whole)), Ok(()));
-        let over = "x".repeat(ATTACHMENT_TEXT + 1);
+        let over = "x".repeat(UPLOAD_LIMIT + 1);
         let refused = zone.model.attach(Draft::text("over", &over));
-        assert_eq!(refused, Err(AttachRefusal::TooLong { bytes: 262_145, limit: 262_144 }));
-        let words = AttachRefusal::TooLong { bytes: 1024 * 1024, limit: 262_144 }.text("the output");
-        assert_eq!(words, "the output is 1 MiB, and an attachment takes at most 256 KiB");
+        assert_eq!(refused, Err(AttachRefusal::TooLong { bytes: 5 * MIB as u64 + 1, limit: 5 * MIB as u64 }));
+        let words = AttachRefusal::TooLong { bytes: 6 * MIB as u64, limit: UPLOAD_LIMIT as u64 }.text("the output");
+        assert_eq!(words, "the output is 6 MiB, and an attachment takes at most 5 MiB");
         assert_eq!(zone.model.drafts(), [Draft::text("whole", &whole)]);
+
+        let refused = zone.model.attach(image("big.png", IMAGE_LIMIT + 1));
+        assert_eq!(refused, Err(AttachRefusal::TooLong { bytes: IMAGE_LIMIT as u64 + 1, limit: IMAGE_LIMIT as u64 }));
+
+        // Two 3 MiB images, then a third would pass 8 MiB; exactly 8 MiB
+        // is taken.
+        let mut zone = Zone::ready();
+        zone.model.attach(image("a.png", 3 * MIB)).unwrap();
+        zone.model.attach(image("b.png", 3 * MIB)).unwrap();
+        let refused = zone.model.attach(image("c.png", 3 * MIB));
+        assert_eq!(refused, Err(AttachRefusal::TooManyImageBytes { bytes: 9 * MIB as u64, limit: 8 * MIB as u64 }));
+        assert_eq!(
+            refused.unwrap_err().text("pasted image"),
+            "pasted image would bring the prompt's images to 9 MiB, and a prompt takes at most 8 MiB of images"
+        );
+        assert_eq!(zone.model.attach(Draft::text("notes", "n\n")), Ok(()), "a text isn't an image's bytes");
+        assert_eq!(zone.model.attach(image("d.png", 2 * MIB)), Ok(()), "8 MiB exactly");
+        assert_eq!(zone.model.attachments().len(), 4);
     }
 
     /// Task 4.2: backspace at the very start with nothing selected removes
@@ -499,64 +1081,143 @@ mod tests {
         assert!(zone.model.attachments().is_empty());
     }
 
-    /// Task 4.2: the plan attaches each text in the draft's order, then
-    /// prompts with every attachment in its place.
+    /// Task 4.3: the plan uploads each text and image in the draft's
+    /// order, then prompts with every attachment in its place.
     #[test]
-    fn the_send_plan_attaches_each_text_then_prompts_naming_them() {
-        let draft = [Draft::text("one", "1\n"), Draft::link("src/a.rs"), Draft::text("two", "2\n")];
+    fn the_send_plan_uploads_each_text_and_image_then_prompts_naming_them() {
+        let shot = image("shot.png", 100);
+        let draft = [Draft::text("one", "1\n"), Draft::link("src/a.rs"), shot.clone()];
         let plan = send_plan("why?", &draft);
-        assert_eq!(plan.uploads, [("one".to_string(), "1\n".to_string()), ("two".to_string(), "2\n".to_string())]);
+        let kinds: Vec<_> = plan.uploads.iter().map(|upload| (upload.kind, upload.name.as_str(), upload.bytes.len())).collect();
+        assert_eq!(kinds, [(UploadKind::Text, "one", 2), (UploadKind::Png, "shot.png", 100)]);
+        assert_eq!(plan.total(), 102);
         assert_eq!(
             plan.attachments(&[41, 42]),
             [
-                PromptAttachment::Text { upload: 41 },
+                PromptAttachment::Upload { upload: 41 },
                 PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() },
-                PromptAttachment::Text { upload: 42 },
+                PromptAttachment::Upload { upload: 42 },
             ]
         );
         assert_eq!(send_plan("hi", &[]).attachments(&[]), []);
+        assert_eq!(upload_kind(ImageType::Webp), UploadKind::Webp);
     }
 
-    /// Task 4.2: an accepted prompt clears its text and draft; a refusal
-    /// anywhere in the sequence keeps both, the attach's reason shown
-    /// rather than the prompt's that follows it.
+    /// Task 4.3: a send goes upload by upload, its progress the bytes taken
+    /// of the total, then prompts naming the uploads by number; nothing to
+    /// upload prompts at once.
     #[test]
-    fn a_refusal_in_the_sequence_keeps_the_text_and_the_draft() {
+    fn a_send_goes_upload_by_upload_with_its_progress_then_prompts() {
+        let mut zone = Zone::ready();
+        assert_eq!(zone.model.start_send("hi"), SendStep::Prompt { text: "hi".into(), attachments: Vec::new() });
+        assert_eq!(zone.model.sending(), None);
+
+        zone.model.attach(Draft::text("out", "ok\n")).unwrap();
+        zone.model.attach(image("shot.png", 97)).unwrap();
+        let SendStep::Upload(first) = zone.model.start_send("why?") else { panic!("an upload first") };
+        assert_eq!((first.kind, first.bytes.len()), (UploadKind::Text, 3));
+        assert_eq!(zone.model.sending(), Some((0, 100)));
+        zone.model.uploading(7);
+        zone.model.upload_progress(7, 3);
+        assert_eq!(zone.model.sending(), Some((3, 100)));
+        // Task 6.3: a send is no turn: no working row, so no motion clock
+        // for it (the view wants one only for that row and the Earlier
+        // row's loading).
+        assert_eq!(zone.model.working_row(), None);
+        assert_eq!(*zone.model.turn(), TurnState::Idle);
+        let SendStep::Upload(second) = zone.model.uploaded().unwrap() else { panic!("the image next") };
+        assert_eq!(second.kind, UploadKind::Png);
+        zone.model.uploading(8);
+        zone.model.upload_progress(6, 50);
+        assert_eq!(zone.model.sending(), Some((3, 100)), "another upload's progress is no one's");
+        zone.model.upload_progress(8, 50);
+        assert_eq!(zone.model.sending(), Some((53, 100)));
+        assert_eq!(
+            zone.model.uploaded(),
+            Some(SendStep::Prompt {
+                text: "why?".into(),
+                attachments: vec![PromptAttachment::Upload { upload: 7 }, PromptAttachment::Upload { upload: 8 }],
+            })
+        );
+        assert_eq!(zone.model.sending(), None, "the send ends with its prompt");
+        assert_eq!(zone.model.attachments().len(), 2, "the draft stays until the prompt is taken");
+    }
+
+    /// Task 4.3: a refusal at each step ends the send, the reason shown and
+    /// the draft kept; the prompt's refusal that follows an upload's is
+    /// never sent, since the send stopped.
+    #[test]
+    fn a_refusal_at_any_step_ends_the_send_and_keeps_the_draft() {
+        for refused_at in 0..2 {
+            let mut zone = Zone::ready();
+            zone.model.attach(Draft::text("one", "1\n")).unwrap();
+            zone.model.attach(image("shot.png", 50)).unwrap();
+            zone.model.start_send("why?");
+            zone.model.uploading(1);
+            if refused_at == 1 {
+                zone.model.replied(1, Ok(()));
+                zone.model.uploading(2);
+            }
+            let request = refused_at + 1;
+            let why = "session 4: upload 2's bytes are a JPEG image, not a PNG";
+            assert_eq!(zone.model.replied(request, Err(ReplyError::Failed(why.into()))), Replied::Nothing);
+            assert_eq!(zone.model.sending(), None, "{refused_at}");
+            assert_eq!(zone.model.refusal(), Some(why));
+            assert_eq!(zone.model.attachments().len(), 2);
+        }
+        // One that couldn't go.
+        let mut zone = Zone::ready();
+        zone.model.attach(Draft::text("one", "1\n")).unwrap();
+        zone.model.start_send("why?");
+        zone.model.not_sent(Sent::Upload, super::super::NotSent::Gone);
+        assert_eq!(zone.model.sending(), None);
+        assert_eq!(zone.model.attachments().len(), 1);
+    }
+
+    /// Task 4.3: a stop mid-piece ends the send, gives the upload on its
+    /// way to stop, keeps the draft, and drops that upload's late answer.
+    #[test]
+    fn a_stop_mid_upload_ends_the_send_and_keeps_the_draft() {
+        let mut zone = Zone::ready();
+        zone.model.attach(image("shot.png", 5 * MIB)).unwrap();
+        zone.model.start_send("look");
+        zone.model.uploading(3);
+        zone.model.upload_progress(3, MIB as u64);
+        assert!(!zone.model.backspace_at_start(true, false), "the draft holds still while it goes");
+        assert_eq!(zone.model.stop_send(), Some(3));
+        assert_eq!(zone.model.sending(), None);
+        assert_eq!(zone.model.attachments().len(), 1);
+        assert_eq!(zone.model.refusal(), None);
+        let late = zone.model.replied(3, Err(ReplyError::Failed("upload 3 is incomplete".into())));
+        assert_eq!(late, Replied::Nothing);
+        assert_eq!(zone.model.refusal(), None, "a stopped upload's answer is no one's");
+        assert_eq!(zone.model.stop_send(), None, "once");
+    }
+
+    /// Task 4.2: an accepted prompt clears its text and draft.
+    #[test]
+    fn an_accepted_prompt_clears_the_draft() {
         let mut zone = Zone::ready();
         zone.model.attach(Draft::text("out", "ok\n")).unwrap();
-        zone.model.sent(1, Sent::Attach);
-        zone.model.sent(2, zone.model.sent_prompt("why?", false));
-        assert_eq!(zone.model.replied(1, Err(ReplyError::Failed("the store is full".into()))), Replied::Nothing);
-        let replied = zone.model.replied(2, Err(ReplyError::Failed("this connection holds no upload 1".into())));
-        assert_eq!(replied, Replied::Nothing);
-        assert_eq!(zone.model.refusal(), Some("the store is full"));
-        assert_eq!(zone.model.attachments().len(), 1);
-
-        zone.model.sent(3, Sent::Attach);
+        zone.model.start_send("why?");
+        zone.model.uploading(3);
+        let Replied::Send(SendStep::Prompt { .. }) = zone.model.replied(3, Ok(())) else { panic!("the prompt") };
         zone.model.sent(4, zone.model.sent_prompt("why?", false));
-        assert_eq!(zone.model.replied(3, Ok(())), Replied::Nothing);
         assert_eq!(zone.model.replied(4, Ok(())), Replied::ClearDraft);
         assert_eq!(zone.model.refusal(), None);
         assert!(zone.model.attachments().is_empty());
     }
 
-    /// Task 4.3: a local agent's drops are links, a remote one's are read;
-    /// a directory is refused either way.
+    /// Task 4.2: every file is read for its first bytes; a directory is
+    /// refused.
     #[test]
-    fn a_drop_links_for_a_local_agent_and_reads_for_a_remote_one() {
+    fn a_drop_reads_each_file_and_refuses_a_directory() {
         let dropped = [
             Dropped { path: PathBuf::from("/home/u/a.rs"), dir: false },
             Dropped { path: PathBuf::from("/home/u/src"), dir: true },
         ];
         assert_eq!(
-            drop_plan(&dropped, true),
-            [
-                DropStep::Attach(Draft::Link { path: "/home/u/a.rs".into(), name: "a.rs".into() }),
-                DropStep::Refuse { name: "src".into(), why: DropRefusal::Directory },
-            ]
-        );
-        assert_eq!(
-            drop_plan(&dropped, false),
+            drop_plan(&dropped),
             [
                 DropStep::Read { path: PathBuf::from("/home/u/a.rs"), name: "a.rs".into() },
                 DropStep::Refuse { name: "src".into(), why: DropRefusal::Directory },
@@ -565,30 +1226,88 @@ mod tests {
         assert_eq!(DropRefusal::Directory.text("src"), "src is a directory, which can't be attached");
     }
 
-    /// Task 4.3: a read file is text when it is UTF-8 and within the limit;
-    /// an empty file is an empty text.
+    /// Task 4.2: an image is one by its first bytes for every host; else a
+    /// link for a local agent and text for a remote one.
     #[test]
-    fn a_dropped_file_is_text_when_it_is_utf8_within_the_limit() {
-        assert_eq!(dropped_text("notes.md", 3, Ok(b"hi\n".to_vec())), Ok(Draft::text("notes.md", "hi\n")));
-        assert_eq!(dropped_text("empty", 0, Ok(Vec::new())), Ok(Draft::text("empty", "")));
-        assert_eq!(dropped_text("logo.png", 4, Ok(vec![0x89, b'P', 0xff, 0xfe])), Err(DropRefusal::NotText));
+    fn a_dropped_files_first_bytes_decide_what_it_is() {
+        assert_eq!(drop_read(&png(12), true), ReadFor::Image(ImageType::Png));
+        assert_eq!(drop_read(&png(12), false), ReadFor::Image(ImageType::Png));
+        assert_eq!(drop_read(b"fn main() {}", true), ReadFor::Link);
+        assert_eq!(drop_read(b"fn main() {}", false), ReadFor::Text);
+        assert_eq!(drop_read(b"", false), ReadFor::Text);
+        assert_eq!(ReadFor::Link.read_limit(), 0);
+        assert_eq!(ReadFor::Text.read_limit(), UPLOAD_LIMIT as u64 + 1);
+    }
+
+    /// Task 4.2: a read file is text when it is UTF-8 and within the limit,
+    /// an image when its bytes are one; a name never decides; a file over
+    /// the limit is refused with both sizes.
+    #[test]
+    fn a_dropped_file_is_text_an_image_or_refused() {
+        let text = |name, bytes: &[u8]| dropped_file(name, name, ReadFor::Text, bytes.len() as u64, Ok(bytes.to_vec()));
+        assert_eq!(text("notes.md", b"hi\n"), Ok(Draft::text("notes.md", "hi\n")));
+        assert_eq!(text("notes.png", b"hi\n"), Ok(Draft::text("notes.png", "hi\n")), "a name that lies");
+        assert_eq!(text("empty", b""), Ok(Draft::text("empty", "")));
+        assert_eq!(text("archive.zip", b"PK\x03\x04\xff\xfe"), Err(DropRefusal::Neither));
         assert_eq!(
-            DropRefusal::NotText.text("logo.png"),
-            "logo.png isn't text and can't be sent to an agent on that host"
+            DropRefusal::Neither.text("archive.zip"),
+            "archive.zip is neither text nor an image that can be attached"
         );
-        let limit = ATTACHMENT_TEXT as u64;
-        let whole = vec![b'x'; ATTACHMENT_TEXT];
-        assert!(dropped_text("whole", limit, Ok(whole)).is_ok());
-        let over = vec![b'x'; ATTACHMENT_TEXT + 1];
-        let refused = dropped_text("big.log", 300 * 1024, Ok(over));
-        assert_eq!(refused, Err(DropRefusal::TooLong { bytes: 300 * 1024, limit }));
+        let shot = dropped_file("logo.png", "/home/u/logo.png", ReadFor::Image(ImageType::Png), 20, Ok(png(20)));
+        assert_eq!(shot, Ok(image("logo.png", 20)));
+        assert_eq!(dropped_file("a.rs", "/home/u/a.rs", ReadFor::Link, 3, Ok(Vec::new())), Ok(Draft::link("/home/u/a.rs")));
+
+        let limit = UPLOAD_LIMIT as u64;
+        let refused = dropped_file("big.log", "big.log", ReadFor::Text, 7 * MIB as u64, Ok(vec![b'x'; UPLOAD_LIMIT + 1]));
+        assert_eq!(refused, Err(DropRefusal::TooLong { bytes: 7 * MIB as u64, limit }));
         assert_eq!(
-            DropRefusal::TooLong { bytes: 300 * 1024, limit }.text("big.log"),
-            "big.log is 300 KiB, and an attachment takes at most 256 KiB"
+            DropRefusal::TooLong { bytes: 7 * MIB as u64, limit }.text("big.log"),
+            "big.log is 7 MiB, and an attachment takes at most 5 MiB"
         );
+        let refused = dropped_file("big.png", "big.png", ReadFor::Image(ImageType::Png), 6 * MIB as u64, Ok(png(IMAGE_LIMIT + 1)));
+        assert_eq!(refused, Err(DropRefusal::TooLong { bytes: 6 * MIB as u64, limit: IMAGE_LIMIT as u64 }));
         assert_eq!(
-            dropped_text("gone", 0, Err("permission denied".into())),
+            dropped_file("gone", "gone", ReadFor::Text, 0, Err("permission denied".into())),
             Err(DropRefusal::Unreadable("permission denied".into()))
+        );
+    }
+
+    /// Task 4.2: text pastes as text whatever else is there; an image alone
+    /// attaches; Paste Image attaches the image whatever else, and says
+    /// when there is none or it can't be attached; each format by its
+    /// bytes.
+    #[test]
+    fn a_paste_is_text_an_image_nothing_or_refused() {
+        let clip = |text: Option<&str>, image: Option<Vec<u8>>| Clipboard { text: text.map(str::to_string), image };
+        let shot = || Some(png(64));
+        assert_eq!(paste_plan(clip(Some("hi"), None), false), Paste::Text("hi".into()));
+        assert_eq!(paste_plan(clip(None, shot()), false), Paste::Image(image(PASTED_IMAGE, 64)));
+        assert_eq!(paste_plan(clip(Some("hi"), shot()), false), Paste::Text("hi".into()), "text wins a plain paste");
+        assert_eq!(paste_plan(clip(Some("hi"), shot()), true), Paste::Image(image(PASTED_IMAGE, 64)), "Paste Image");
+        assert_eq!(paste_plan(clip(None, None), false), Paste::Nothing);
+        assert_eq!(paste_plan(clip(Some("hi"), None), true), Paste::Refused(PasteRefusal::NoImage));
+        assert_eq!(PasteRefusal::NoImage.text(), "the clipboard holds no image");
+
+        // Each of GPUI's clipboard formats, by its bytes.
+        let heads: [(&str, &[u8], Option<ImageType>); 7] = [
+            ("png", b"\x89PNG\r\n\x1a\n0000", Some(ImageType::Png)),
+            ("jpeg", b"\xff\xd8\xff\xe00000", Some(ImageType::Jpeg)),
+            ("gif", b"GIF89a000000", Some(ImageType::Gif)),
+            ("webp", b"RIFF0000WEBP", Some(ImageType::Webp)),
+            ("svg", b"<svg xmlns=", None),
+            ("bmp", b"BM0000000000", None),
+            ("tiff", b"II*\x00000000000", None),
+        ];
+        for (format, head, kind) in heads {
+            let plan = paste_plan(clip(None, Some(head.to_vec())), true);
+            match kind {
+                Some(kind) => assert!(matches!(plan, Paste::Image(Draft::Image { kind: got, .. }) if got == kind), "{format:?}"),
+                None => assert_eq!(plan, Paste::Refused(PasteRefusal::Unsupported), "{format:?}"),
+            }
+        }
+        assert_eq!(
+            PasteRefusal::Unsupported.text(),
+            "the clipboard's image can't be attached: PNG, JPEG, GIF and WebP images can"
         );
     }
 
@@ -596,27 +1315,35 @@ mod tests {
         Attachment::Text { id: AttachmentId(id), name: name.into(), bytes }
     }
 
-    /// Task 4.2 (design decision 13): a prompt lost with the link is taken
-    /// only when its attachments match too, a link by path and name, a
-    /// kept text by name and size.
+    fn kept_image(id: u64, name: &str, bytes: u64) -> Attachment {
+        Attachment::Image { id: AttachmentId(id), name: name.into(), kind: ImageType::Png, bytes }
+    }
+
+    /// Task 4.2 (design decision 13, and `agents-prompt-images`' decision
+    /// 11): a prompt lost with the link is taken only when its attachments
+    /// match too, a link by path and name, a kept text by name and size, an
+    /// image by name, type and size.
     #[test]
     fn a_lost_prompt_is_taken_only_with_the_same_attachments() {
         use super::super::ledger::{PromptSent, Taken, taken};
         use crate::agent::transcript::Slot;
         let sent = PromptSent {
             text: "why?".into(),
-            attachments: vec![Draft::text("cargo test", "ok\n"), Draft::link("src/a.rs")],
+            attachments: vec![Draft::text("cargo test", "ok\n"), Draft::link("src/a.rs"), image("shot.png", 40)],
             after: None,
         };
         let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
         let logged = |attachments: Vec<Attachment>| vec![(EntryId(1), user_with("why?", attachments))];
-        let same = logged(vec![kept(1, "cargo test", 3), link.clone()]);
+        let same = logged(vec![kept(1, "cargo test", 3), link.clone(), kept_image(2, "shot.png", 40)]);
         assert_eq!(taken(&sent, &same, None, &Slot::Empty), Taken::Yes);
-        assert_eq!(taken(&sent, &logged(vec![kept(1, "cargo test", 3)]), None, &Slot::Empty), Taken::No, "one fewer");
-        let other = logged(vec![kept(1, "cargo test", 4), link.clone()]);
+        let fewer = logged(vec![kept(1, "cargo test", 3), link.clone()]);
+        assert_eq!(taken(&sent, &fewer, None, &Slot::Empty), Taken::No, "one fewer");
+        let other = logged(vec![kept(1, "cargo test", 3), link.clone(), kept_image(2, "shot.png", 41)]);
         assert_eq!(taken(&sent, &other, None, &Slot::Empty), Taken::No, "another size");
+        let text = logged(vec![kept(1, "cargo test", 3), link.clone(), kept(2, "shot.png", 40)]);
+        assert_eq!(taken(&sent, &text, None, &Slot::Empty), Taken::No, "a text, not an image");
         assert_eq!(taken(&sent, &logged(Vec::new()), None, &Slot::Empty), Taken::No, "the text alone");
-        let waiting = Slot::Waiting { text: "why?".into(), attachments: vec![kept(1, "cargo test", 3), link] };
+        let waiting = Slot::Waiting { text: "why?".into(), attachments: vec![kept(1, "cargo test", 3), link, kept_image(2, "shot.png", 40)] };
         assert_eq!(taken(&sent, &[], None, &waiting), Taken::Yes);
     }
 
@@ -647,60 +1374,204 @@ mod tests {
     fn a_user_message_draws_its_attachments_under_its_text() {
         let mut zone = Zone::ready();
         let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-        let message = user_with("why?", vec![kept(5, "cargo test", 12), link]);
+        let message = user_with("why?", vec![kept(5, "cargo test", 3), link, kept_image(6, "shot.png", 20)]);
         zone.feed(&[added(1, message.clone())]);
         let closed = [
             (0, false, "text why?".to_string()),
             (1, false, "attached 0 cargo test closed".to_string()),
-            (2, true, "attached 1 a.rs closed".to_string()),
+            (2, false, "attached 1 a.rs closed".to_string()),
+            (3, true, "attached 2 shot.png closed".to_string()),
         ];
         assert_eq!(drawn(&zone), closed);
 
-        zone.model.press_row(EntryId(1), 0);
+        assert_eq!(zone.model.press_row(EntryId(1), 0), RowPress::Read { id: 5, offset: 0 });
         zone.model.sent(3, Sent::Read { entry: EntryId(1), index: 0 });
         let splices = zone.model.draw(Due::All);
         assert!(!splices.is_empty(), "the row is drawn again");
         assert_eq!(drawn(&zone)[1].2, "attached 0 cargo test loading");
-        zone.model.attachment_read(3, "ok\n".into());
+        assert_eq!(zone.model.attachment_piece(3, 0, 3, b"ok\n"), RowPress::Nothing);
         zone.model.draw(Due::All);
         assert_eq!(drawn(&zone)[1].2, "attached 0 cargo test shown");
 
         zone.replay(&[ready(), added(1, message)]);
         assert_eq!(drawn(&zone)[1].2, "attached 0 cargo test shown", "the same conversation: the row stays open");
-        assert_eq!(drawn(&zone).len(), 3);
+        assert_eq!(drawn(&zone).len(), 4);
     }
 
-    /// Task 4.4: a row opens loading and asks for its text, shows it when
-    /// it comes, says when it is gone, and drops it on closing; an answer
-    /// after the row closed is dropped.
+    /// Task 4.4: a row opens loading and asks for its first piece, shows
+    /// its text when it comes, says when it is gone, and drops it on
+    /// closing; an answer after the row closed is dropped.
     #[test]
     fn a_rows_text_is_asked_for_shown_and_dropped_on_closing() {
         let mut zone = Zone::ready();
         let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-        zone.feed(&[added(1, user_with("why?", vec![kept(5, "cargo test", 12), link]))]);
+        zone.feed(&[added(1, user_with("why?", vec![kept(5, "cargo test", 3), link]))]);
         let entry = EntryId(1);
-        assert_eq!(*zone.model.row_state(entry, 0), TextState::Closed);
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
         assert_eq!(zone.model.press_row(entry, 1), RowPress::Nothing, "a link has no text to open");
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read(5));
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 });
         zone.model.sent(9, Sent::Read { entry, index: 0 });
-        assert_eq!(*zone.model.row_state(entry, 0), TextState::Loading);
-        zone.model.attachment_read(9, "ok\n".into());
-        assert_eq!(*zone.model.row_state(entry, 0), TextState::Shown("ok\n".into()));
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 0, total: 3 });
+        zone.model.attachment_piece(9, 0, 3, b"ok\n");
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Text { text: "ok\n".into(), total: 3 });
         assert_eq!(zone.model.press_row(entry, 0), RowPress::Nothing);
-        assert_eq!(*zone.model.row_state(entry, 0), TextState::Closed, "closed, its text dropped");
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed, "closed, its text dropped");
 
         // Closed before the answer: the answer is dropped.
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read(5));
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 });
         zone.model.sent(10, Sent::Read { entry, index: 0 });
         zone.model.press_row(entry, 0);
-        zone.model.attachment_read(10, "late\n".into());
-        assert_eq!(*zone.model.row_state(entry, 0), TextState::Closed);
+        assert_eq!(zone.model.attachment_piece(10, 0, 3, b"late\n"), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
 
         // Gone from the server.
         zone.model.press_row(entry, 0);
         zone.model.sent(11, Sent::Read { entry, index: 0 });
         zone.model.replied(11, Err(ReplyError::Failed("session 8: attachment 5 is no longer kept".into())));
-        assert_eq!(*zone.model.row_state(entry, 0), TextState::Gone(NO_LONGER_KEPT.into()));
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read(5), "a gone row asks again");
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Gone(NO_LONGER_KEPT.into()));
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 }, "a gone row asks again");
+    }
+
+    /// Task 4.4: an image row fetches piece by piece, loading with what
+    /// arrived, and is shown once whole; bytes that aren't its type are
+    /// undrawable; a row closed while loading drops the next piece.
+    #[test]
+    fn an_image_row_loads_piece_by_piece_and_shows_once_whole() {
+        let mut zone = Zone::ready();
+        let shot = png(10);
+        zone.feed(&[added(1, user_with("look", vec![kept_image(6, "shot.png", 10), kept_image(7, "lie.png", 4)]))]);
+        let entry = EntryId(1);
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 6, offset: 0 });
+        zone.model.sent(1, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(1, 0, 10, &shot[..6]), RowPress::Read { id: 6, offset: 6 });
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 6, total: 10 });
+        zone.model.sent(2, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(2, 6, 10, &shot[6..]), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Image(Bytes::new(shot.clone())));
+
+        assert_eq!(zone.model.press_row(entry, 1), RowPress::Read { id: 7, offset: 0 });
+        zone.model.sent(3, Sent::Read { entry, index: 1 });
+        zone.model.attachment_piece(3, 0, 4, b"oops");
+        assert_eq!(*zone.model.row_state(entry, 1), AttachedState::Undrawable);
+        assert_eq!(AttachedState::Undrawable.name(), "undrawable");
+
+        // Closed while loading: the next piece's answer is dropped.
+        zone.model.press_row(entry, 0);
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 6, offset: 0 });
+        zone.model.sent(4, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(4, 0, 10, &shot[..6]), RowPress::Read { id: 6, offset: 6 });
+        zone.model.sent(5, Sent::Read { entry, index: 0 });
+        zone.model.press_row(entry, 0);
+        assert_eq!(zone.model.attachment_piece(5, 6, 10, &shot[6..]), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
+    }
+
+    /// Task 4.4: a 3 MiB text shows its first 256 KiB, cut at a whole
+    /// character, and says how long the whole is.
+    #[test]
+    fn a_long_texts_row_shows_its_first_256_kib() {
+        let mut zone = Zone::ready();
+        let total = 3 * MIB as u64;
+        zone.feed(&[added(1, user_with("why?", vec![kept(5, "log", total)]))]);
+        let entry = EntryId(1);
+        zone.model.press_row(entry, 0);
+        // A piece of 200 KiB, then one that passes the view, ending in a
+        // character cut in two.
+        let mut first = vec![b'a'; 200 * 1024];
+        first[0] = b'#';
+        zone.model.sent(1, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(1, 0, total, &first), RowPress::Read { id: 5, offset: 200 * 1024 });
+        let mut second = vec![b'b'; 56 * 1024 - 1];
+        second.extend_from_slice("é".as_bytes());
+        zone.model.sent(2, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(2, 200 * 1024, total, &second), RowPress::Nothing);
+        let AttachedState::Text { text, total: whole } = zone.model.row_state(entry, 0) else { panic!("shown") };
+        assert_eq!(*whole, total);
+        assert_eq!(text.len(), 256 * 1024 - 1, "the cut character is left out");
+        assert!(text.starts_with('#') && text.ends_with('b'));
+    }
+
+    /// Task 4.4: an answer for no read is dropped; one out of place
+    /// (another offset) ends the read with the row saying so, never left
+    /// loading (`railway R6`).
+    #[test]
+    fn an_answer_out_of_place_is_dropped() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user_with("why?", vec![kept(5, "log", 6)]))]);
+        let entry = EntryId(1);
+        zone.model.press_row(entry, 0);
+        zone.model.sent(1, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(99, 0, 6, b"abc"), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 0, total: 6 });
+        assert_eq!(zone.model.attachment_piece(1, 3, 6, b"abc"), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Gone(UNREADABLE_ANSWER.into()));
+    }
+
+    /// A security review: an answer claiming a total far above the
+    /// attachment's recorded size, whose pieces keep coming, is stopped at
+    /// once and buffers nothing; one whose pieces keep coming past the
+    /// recorded size (the total matching) is stopped at that size, the
+    /// row's buffer never larger than it; an empty piece before the end
+    /// stops the read too. Each leaves the row saying so.
+    #[test]
+    fn an_answer_past_the_recorded_size_stops_at_its_cap() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user_with("look", vec![kept_image(6, "shot.png", 10), kept(7, "log", 3 * MIB as u64)]))]);
+        let entry = EntryId(1);
+        let gone = AttachedState::Gone(UNREADABLE_ANSWER.into());
+        // A claimed total of 1 TiB: nothing is kept, nothing more asked.
+        zone.model.press_row(entry, 0);
+        zone.model.sent(1, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(1, 0, 1 << 40, &png(6)), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), gone);
+        assert!(zone.model.fetched.is_empty(), "nothing buffered");
+
+        // The right total, but pieces past it: the read stops before
+        // buffering past the recorded 10 bytes.
+        zone.model.press_row(entry, 0);
+        zone.model.sent(2, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(2, 0, 10, &png(8)), RowPress::Read { id: 6, offset: 8 });
+        zone.model.sent(3, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(3, 8, 10, &[0; 1024]), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), gone);
+        assert!(zone.model.fetched.is_empty(), "its buffer dropped");
+
+        // An empty piece before the end: not left loading.
+        zone.model.press_row(entry, 0);
+        zone.model.sent(4, Sent::Read { entry, index: 0 });
+        assert_eq!(zone.model.attachment_piece(4, 0, 10, &[]), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 0), gone);
+
+        // A text that keeps coming is taken only to its view: the buffer
+        // holds 256 KiB however much a piece carries.
+        zone.model.press_row(entry, 1);
+        zone.model.sent(5, Sent::Read { entry, index: 1 });
+        assert_eq!(zone.model.attachment_piece(5, 0, 3 * MIB as u64, &vec![b'x'; MIB]), RowPress::Nothing);
+        let AttachedState::Text { text, total } = zone.model.row_state(entry, 1) else { panic!("shown") };
+        assert_eq!((text.len() as u64, *total), (TEXT_VIEW, 3 * MIB as u64));
+    }
+
+    /// A security review: an answer whose total isn't the attachment's
+    /// recorded size, smaller or larger, is refused at its first piece;
+    /// an image whose recorded size passes what an image can be is
+    /// refused too, its bytes never asked for past the first answer.
+    #[test]
+    fn an_answer_with_another_total_is_refused() {
+        let mut zone = Zone::ready();
+        let huge = (IMAGE_LIMIT as u64) * 4;
+        zone.feed(&[added(1, user_with("look", vec![kept_image(6, "shot.png", 10), kept_image(8, "huge.png", huge)]))]);
+        let entry = EntryId(1);
+        let gone = AttachedState::Gone(UNREADABLE_ANSWER.into());
+        for (request, total) in [(1, 9), (2, 11)] {
+            zone.model.press_row(entry, 0);
+            zone.model.sent(request, Sent::Read { entry, index: 0 });
+            assert_eq!(zone.model.attachment_piece(request, 0, total, &png(4)), RowPress::Nothing, "total {total}");
+            assert_eq!(*zone.model.row_state(entry, 0), gone, "total {total}");
+        }
+        zone.model.press_row(entry, 1);
+        zone.model.sent(3, Sent::Read { entry, index: 1 });
+        assert_eq!(zone.model.attachment_piece(3, 0, huge, &png(1024)), RowPress::Nothing);
+        assert_eq!(*zone.model.row_state(entry, 1), gone);
+        assert!(zone.model.fetched.is_empty());
     }
 }

@@ -42,7 +42,7 @@ Files dropped on an agent zone SHALL be attached. A file that is a PNG, JPEG, GI
 - **WHEN** the user drops `logo.png` on the zone of an agent that runs on this machine
 - **THEN** the prompt input shows an image attachment `logo.png`, not a link
 
-#### Scenario: Neither text nor an image, for a remote agent
+#### Scenario: Not text, for a remote agent
 - **WHEN** the user drops `archive.zip` on the zone of an agent on an SSH host
 - **THEN** it isn't attached, and the notice line says `archive.zip` is neither text nor an image that can be attached
 

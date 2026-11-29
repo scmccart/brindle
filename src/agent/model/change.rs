@@ -400,6 +400,7 @@ impl ChatModel {
         self.by_hand.retain(|id, _| *id > through);
         self.toggled.retain(|id, _| *id > through);
         self.rows.retain(|(id, _), _| *id > through);
+        self.fetched.retain(|(id, _), _| *id > through);
         self.undrawn.trim(through);
         let moved = self.facts.trimmed(through);
         self.undrawn.rows.extend(moved);

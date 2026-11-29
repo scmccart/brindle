@@ -231,7 +231,8 @@ impl Step<'_> {
             return;
         };
         let start = start.clone();
-        let line = self.s.rpc.initialize(&self.s.version);
+        let offered = self.s.offers_terminals();
+        let line = self.s.rpc.initialize_offering(&self.s.version, offered);
         self.s.phase = Phase::Initializing { start };
         self.out.stdin.extend(line);
         self.mark(Moment::BeforeRequest);
@@ -416,10 +417,16 @@ impl Step<'_> {
     /// `agents-process-lifecycle`, decision 1): a list out to it is
     /// answered `why`, every request awaited is forgotten, and each
     /// permission request waiting is recorded `cancelled`, and answered so
-    /// too when the process runs on. The ids keep counting. The turn is
-    /// each caller's to decide.
+    /// too when the process runs on. Its commands are ended, their waiting
+    /// requests answered only when it runs on. The ids keep counting. The
+    /// turn is each caller's to decide.
     fn close_process(&mut self, why: String, closing: Closing) {
         self.drop_list(why);
+        // Its commands end with it (`agents-client-terminals` decision 5).
+        self.end_terminals(match closing {
+            Closing::Gone => false,
+            Closing::LeftRunning => true,
+        });
         for (entry, answer) in self.s.rpc.close() {
             self.emit(Event::Answered {
                 id: entry,

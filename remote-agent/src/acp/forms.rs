@@ -7,8 +7,8 @@
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_transcript::{
-    Continuation, Exit, Location, LoginMethod, PermissionKind, SessionOption, SlashCommand,
-    ToolKind, ToolStatus,
+    Continuation, Exit, ImageType, Location, LoginMethod, PermissionKind, SessionOption,
+    SlashCommand, ToolKind, ToolStatus,
 };
 
 use super::envelope::Id;
@@ -31,9 +31,79 @@ pub enum Failure {
 pub enum RequestKind {
     /// `session/request_permission`.
     Permission,
-    /// Anything the core didn't offer (`fs/*`, `terminal/*`, elicitation,
-    /// extensions): answered `-32601`.
+    /// One of the terminal methods (OpenSpec change
+    /// `agents-client-terminals`): answered as the session's terminals say
+    /// when it offered them, `-32601` otherwise.
+    Terminal(TerminalMethod),
+    /// Anything the core didn't offer (`fs/*`, elicitation, extensions):
+    /// answered `-32601`.
     Unoffered,
+}
+
+/// A terminal method, by what it asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalMethod {
+    Create,
+    Output,
+    Wait,
+    Kill,
+    Release,
+}
+
+/// A terminal request's params, in Brindle's own form (design decision 8
+/// of `agents-client-terminals`). Ids and texts are as sent: the reducer
+/// bounds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalRequest {
+    Create(CreateTerminal),
+    Output { terminal: String },
+    Wait { terminal: String },
+    Kill { terminal: String },
+    Release { terminal: String },
+}
+
+/// What a `terminal/create` asks to run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CreateTerminal {
+    pub command: String,
+    pub args: Vec<String>,
+    /// The variables set over the agent's environment, in the request's
+    /// order (a later one of the same name wins).
+    pub env: Vec<(String, String)>,
+    /// The directory, as sent; the reducer refuses a relative one.
+    pub cwd: Option<String>,
+    /// The most output bytes the agent wants kept.
+    pub limit: Option<u64>,
+}
+
+/// How a command the server ran ended, as an answer says it: its exit
+/// code, or none when the holder reported none (a signal, or its holder
+/// lost), which the answer sends as no code and no signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandExit {
+    pub code: Option<i32>,
+}
+
+/// Why a terminal request is refused; the dialect gives each its code and
+/// message (`ports R14`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalRefusal<'a> {
+    /// Params that don't read, or a relative directory: what was wrong.
+    BadParams(&'a str),
+    /// A terminal id the session doesn't hold (never created, released,
+    /// or ended by a core restart).
+    Unknown,
+    /// The session holds `MAX_TERMINALS` already.
+    TooMany,
+    /// `MAX_TERMINAL_REQUESTS` of the agent's terminal requests wait
+    /// already.
+    Busy,
+    /// The command couldn't start: the holder's reason.
+    StartFailed(&'a str),
+    /// A wait on a terminal the agent released.
+    Released,
+    /// The terminal server restarted and ended the command.
+    Restarted,
 }
 
 /// A notification from the agent, by its method.
@@ -484,8 +554,10 @@ pub struct PromptSupport {
 }
 
 /// One part of a prompt (`agents-prompt-context`, decision 6): the user's
-/// text, a link to a file by its `file://` URI, or a text given whole with
-/// the URI of the file that keeps it.
+/// text, a link to a file by its `file://` URI, a text given whole with
+/// the URI of the file that keeps it, or an image given whole, its bytes
+/// as base64 (`agents-prompt-images`, decision 5), for an agent that takes
+/// images.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptPart<'a> {
     Text(&'a str),
@@ -498,6 +570,10 @@ pub enum PromptPart<'a> {
         name: &'a str,
         text: &'a str,
     },
+    Image {
+        kind: ImageType,
+        data: &'a str,
+    },
 }
 
 /// A line the reducer asks to be written to the agent, which the session's
@@ -505,10 +581,16 @@ pub enum PromptPart<'a> {
 /// notification, or an answer to one of the agent's requests.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Request<'a> {
-    /// Asks for the dialect's version as Brindle at `version`, with one
-    /// client capability: `auth.terminal`, since a client runs an agent's
-    /// terminal login methods (`agents-login`). No `fs` and no `terminal`.
-    Initialize { id: u64, version: &'a str },
+    /// Asks for the dialect's version as Brindle at `version`, with the
+    /// client capabilities `auth.terminal`, since a client runs an agent's
+    /// terminal login methods (`agents-login`), boolean options, and
+    /// `terminal` when `terminals` is set (`agents-client-terminals`).
+    /// Never `fs`.
+    Initialize {
+        id: u64,
+        version: &'a str,
+        terminals: bool,
+    },
     /// Logs in with the login method `method` (`agents-login`).
     Authenticate { id: u64, method: &'a str },
     /// A new conversation in `cwd` (already absolute), with no MCP servers,
@@ -567,5 +649,24 @@ pub enum Request<'a> {
     Error {
         id: Option<&'a Id>,
         refusal: Refusal,
+    },
+    /// Answers `terminal/create` `id` with the new terminal's id.
+    TerminalCreated { id: &'a Id, terminal: &'a str },
+    /// Answers `terminal/output` `id`: the text kept, whether the front of
+    /// it was dropped, and the exit once the command has exited.
+    TerminalOutput {
+        id: &'a Id,
+        output: &'a str,
+        truncated: bool,
+        exit: Option<CommandExit>,
+    },
+    /// Answers `terminal/wait_for_exit` `id` with the exit.
+    TerminalExit { id: &'a Id, exit: CommandExit },
+    /// Answers `terminal/kill` or `terminal/release` `id`: done.
+    TerminalDone { id: &'a Id },
+    /// Refuses terminal request `id`.
+    TerminalRefused {
+        id: &'a Id,
+        refusal: TerminalRefusal<'a>,
     },
 }

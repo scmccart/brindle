@@ -903,8 +903,12 @@ pub(super) enum AgentRequest {
     Choose,
     /// `AGENT_SET_OPTION` (OpenSpec change `agents-commands`).
     SetOption,
-    /// `AGENT_ATTACH` (OpenSpec change `agents-prompt-context`).
-    Attach,
+    /// `AGENT_UPLOAD_BEGIN` (OpenSpec change `agents-prompt-images`).
+    UploadBegin,
+    /// `AGENT_UPLOAD_CHUNK` (`agents-prompt-images`).
+    UploadChunk,
+    /// `AGENT_UPLOAD_END` (`agents-prompt-images`).
+    UploadEnd,
     /// `AGENT_READ_ATTACHMENT` (`agents-prompt-context`).
     ReadAttachment,
     /// `AGENT_FIND_FILES` (`agents-file-mentions`).
@@ -926,7 +930,9 @@ impl AgentRequest {
             Self::List => "AGENT_LIST",
             Self::Choose => "AGENT_CHOOSE",
             Self::SetOption => "AGENT_SET_OPTION",
-            Self::Attach => "AGENT_ATTACH",
+            Self::UploadBegin => "AGENT_UPLOAD_BEGIN",
+            Self::UploadChunk => "AGENT_UPLOAD_CHUNK",
+            Self::UploadEnd => "AGENT_UPLOAD_END",
             Self::ReadAttachment => "AGENT_READ_ATTACHMENT",
             Self::FindFiles => "AGENT_FIND_FILES",
         }
@@ -1018,9 +1024,11 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::AgentSetOption(set) => {
             gated(AgentRequest::SetOption, Some(set.req), Some(set.session))
         }
-        ToCore::AgentAttach(attach) => {
-            gated(AgentRequest::Attach, Some(attach.req), Some(attach.session))
+        ToCore::AgentUploadBegin(begin) => {
+            gated(AgentRequest::UploadBegin, Some(begin.req), Some(begin.session))
         }
+        ToCore::AgentUploadChunk(chunk) => gated(AgentRequest::UploadChunk, None, Some(chunk.session)),
+        ToCore::AgentUploadEnd(end) => gated(AgentRequest::UploadEnd, Some(end.req), Some(end.session)),
         ToCore::AgentReadAttachment(read) => {
             gated(AgentRequest::ReadAttachment, Some(read.req), Some(read.session))
         }
@@ -1470,6 +1478,7 @@ mod tests {
                     command: "agent".into(),
                     args: Vec::new(),
                     env: BTreeMap::new(),
+                    terminals: false,
                 },
                 cwd: "/w".into(),
             },
@@ -1883,6 +1892,10 @@ mod tests {
             (AgentRequest::List, "AGENT_LIST needs client protocol 4"),
             (AgentRequest::Choose, "AGENT_CHOOSE needs client protocol 4"),
             (AgentRequest::SetOption, "AGENT_SET_OPTION needs client protocol 4"),
+            (AgentRequest::UploadBegin, "AGENT_UPLOAD_BEGIN needs client protocol 4"),
+            (AgentRequest::UploadChunk, "AGENT_UPLOAD_CHUNK needs client protocol 4"),
+            (AgentRequest::UploadEnd, "AGENT_UPLOAD_END needs client protocol 4"),
+            (AgentRequest::ReadAttachment, "AGENT_READ_ATTACHMENT needs client protocol 4"),
             (AgentRequest::FindFiles, "AGENT_FIND_FILES needs client protocol 4"),
         ];
         for (request, text) in cases {
@@ -1920,19 +1933,45 @@ mod tests {
             ),
             (ToCore::AgentPrompt(AgentPrompt::text(5, 9, "hi")), AgentRequest::Prompt, Some(5), Some(9)),
             (
-                ToCore::AgentAttach(client::AgentAttach {
+                ToCore::AgentUploadBegin(client::AgentUploadBegin {
                     req: 5,
                     session: 9,
                     upload: 1,
+                    kind: client::UploadKind::Png,
                     name: "n".into(),
-                    text: "t".into(),
+                    bytes: 8,
                 }),
-                AgentRequest::Attach,
+                AgentRequest::UploadBegin,
                 Some(5),
                 Some(9),
             ),
             (
-                ToCore::AgentReadAttachment(client::AgentReadAttachment { req: 5, session: 9, id: 1 }),
+                ToCore::AgentUploadChunk(client::AgentUploadChunk {
+                    session: 9,
+                    upload: 1,
+                    data: b"t".to_vec(),
+                }),
+                AgentRequest::UploadChunk,
+                None,
+                Some(9),
+            ),
+            (
+                ToCore::AgentUploadEnd(client::AgentUploadEnd {
+                    req: 5,
+                    session: 9,
+                    upload: 1,
+                }),
+                AgentRequest::UploadEnd,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentReadAttachment(client::AgentReadAttachment {
+                    req: 5,
+                    session: 9,
+                    id: 1,
+                    offset: 0,
+                }),
                 AgentRequest::ReadAttachment,
                 Some(5),
                 Some(9),

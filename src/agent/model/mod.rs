@@ -57,7 +57,9 @@ mod recovery;
 mod harness;
 
 pub use attach::{
-    Attached, Draft, DraftKey, DropStep, Dropped, RowPress, TextState, drop_plan, dropped_text, size,
+    Attached, Bytes, Clipboard, Draft, DraftKey, DropRefusal, DropStep, Dropped, PASTED_IMAGE, Paste,
+    AttachedState, RowPress, SendStep, Upload, drop_plan, drop_read, dropped_file, paste_plan,
+    UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
 };
 pub use attention::WorkingRow;
 pub use blocks::{Block, BlockBody, ShownPart, Splice};
@@ -254,12 +256,14 @@ pub struct ChatModel {
     attached: Vec<Attached>,
     /// The last [`DraftKey`] given.
     next_draft: u64,
-    /// An `AGENT_ATTACH` of the prompt being sent was refused: its reason
-    /// stays over the prompt's refusal that follows.
-    attach_refused: bool,
-    /// The user entries' kept-text rows not closed, by entry and
-    /// attachment (decision 9): only an open row holds its text.
-    rows: BTreeMap<(EntryId, usize), TextState>,
+    /// The send in progress (OpenSpec change `agents-prompt-images`,
+    /// decision 6): its uploads go one at a time before the prompt.
+    sending: Option<attach::Sending>,
+    /// The user entries' kept-attachment rows not closed, by entry and
+    /// attachment (decision 9): only an open row holds its bytes.
+    rows: BTreeMap<(EntryId, usize), AttachedState>,
+    /// The bytes of each row still loading, as its pieces arrive.
+    fetched: BTreeMap<(EntryId, usize), Vec<u8>>,
 }
 
 fn running(turn: &TurnState) -> bool {
@@ -319,8 +323,9 @@ impl ChatModel {
             mentions: mention::Mentions::default(),
             attached: Vec::new(),
             next_draft: 0,
-            attach_refused: false,
+            sending: None,
             rows: BTreeMap::new(),
+            fetched: BTreeMap::new(),
         }
     }
 

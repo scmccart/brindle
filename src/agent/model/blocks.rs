@@ -14,7 +14,7 @@ use crate::agent::transcript::{
     Attachment, Entry, EntryId, NoticeLevel, PermissionKind, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
 };
 
-use super::attach::TextState;
+use super::attach::AttachedState;
 use super::facts::Rows;
 use super::{BLOCK_LIMIT, ChatModel, Due, running};
 
@@ -66,7 +66,7 @@ pub enum BlockBody {
     /// A user message's attachment `index`, in its bubble under its text
     /// (OpenSpec change `agents-prompt-context`, decision 9): a link by its
     /// path, a kept text as a row in `state`.
-    Attached { index: usize, attachment: Attachment, state: TextState },
+    Attached { index: usize, attachment: Attachment, state: AttachedState },
 }
 
 /// Rendered Markdown, shared between the cache and the blocks.
@@ -90,7 +90,7 @@ pub(super) struct ToolDraw {
     detail: Vec<ShownPart>,
     shows: Option<EntryId>,
     /// A user message's attachments' rows, in order.
-    rows: Vec<TextState>,
+    rows: Vec<AttachedState>,
 }
 
 /// One item of the conversation's list: an entry, or one part of a message
@@ -230,7 +230,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 body: BlockBody::Attached {
                     index,
                     attachment: attachment.clone(),
-                    state: draw.rows.get(index).cloned().unwrap_or(TextState::Closed),
+                    state: draw.rows.get(index).cloned().unwrap_or(AttachedState::Closed),
                 },
             }));
             blocks

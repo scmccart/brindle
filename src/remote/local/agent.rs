@@ -63,8 +63,12 @@ impl SessionSink for Sink {
         Sink::conversations(self, request, listed);
     }
 
-    fn attachment(&mut self, request: RequestId, kept: crate::remote::protocol::client::AttachmentText) {
-        Sink::attachment(self, request, kept);
+    fn attachment(&mut self, request: RequestId, piece: crate::remote::protocol::client::AttachmentPiece) {
+        Sink::attachment(self, request, piece);
+    }
+
+    fn upload_progress(&mut self, request: RequestId, sent: u64) {
+        Sink::upload_progress(self, request, sent);
     }
 
     fn files(&mut self, request: RequestId, found: crate::remote::protocol::client::AgentFiles) {

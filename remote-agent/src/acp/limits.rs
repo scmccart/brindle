@@ -77,13 +77,15 @@ use brindle_remote_protocol::MAX_FRAME_PAYLOAD_SIZE;
 use brindle_remote_protocol::client::{AGENT_PAGE_ENVELOPE, TRANSCRIPT_ENVELOPE};
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
 use brindle_transcript::{
-    ENTRY_FRAMING, ITEM_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT, MAX_ITEMS,
-    MAX_LOCATIONS, MAX_PATH, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
+    ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
+    MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
 };
 
+use super::envelope::MAX_ID_LEN;
 use super::forms::MAX_LOGIN_METHODS_LEN;
 use super::lines::MAX_LINE;
 use super::reduce::MAX_OPEN_OUTPUTS;
+use super::reduce::attach::EMBED_LIMIT;
 
 /// The most the log keeps, measured (`agents-sessions` decision 14, each
 /// entry with its `ENTRY_FRAMING`): past it the oldest entries are dropped
@@ -127,6 +129,36 @@ pub const MAX_TERMINAL_ID: usize = 1024;
 /// request sends it back, so a longer one fails the start.
 pub const MAX_SESSION_ID: usize = 1024;
 
+/// The most terminals an agent session holds, created and not released,
+/// running or exited (OpenSpec change `agents-client-terminals`, design
+/// decision 6): a `terminal/create` past them is refused.
+pub const MAX_TERMINALS: usize = 8;
+
+/// The most of a terminal's output kept for the agent to read back, and
+/// what is kept when its `terminal/create` names no limit: a larger
+/// `outputByteLimit` is clamped to it.
+pub const TERMINAL_OUTPUT_LIMIT: usize = 1024 * 1024;
+
+/// The most of the agent's terminal requests waiting for an answer at once
+/// (creates before their command starts, waits before its exit): one past
+/// them is refused at once.
+pub const MAX_TERMINAL_REQUESTS: usize = 16;
+
+/// The largest agent environment kept for its commands, as JSON: an agent
+/// whose environment encodes larger isn't offered terminals, so the
+/// checkpoint's `terminal_env` stays within it.
+pub const MAX_TERMINAL_ENV: usize = 256 * 1024;
+
+/// The longest terminal id the server gives (`brindle-` and a `u64`).
+pub const MAX_TERMINAL_ID_LEN: usize = 32;
+
+/// The most the checkpoint's `terminals` field encodes to: the next id,
+/// the live terminals' ids with their field names, and the waiting
+/// requests' ids (each at most `MAX_ID_LEN`, 1 KiB), with their
+/// punctuation.
+pub const TERMINALS_STATE: usize =
+    MAX_TERMINALS * (MAX_TERMINAL_ID_LEN + 64) + MAX_TERMINAL_REQUESTS * (MAX_ID_LEN + 8) + 64;
+
 /// What a whole checkpoint holds beside the log, the partial line, the
 /// login methods and the open outputs: the state events, the phase with its
 /// greeting, login and conversation, the pending permissions' ids, the run,
@@ -163,9 +195,22 @@ pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
 /// The most a prompt's attachments encode to (OpenSpec change
 /// `agents-prompt-context`): [`MAX_ATTACHMENTS`] links of a [`MAX_PATH`]
 /// path and a [`MAX_ATTACHMENT_NAME`] name, escaped, with their fields (a
-/// kept text's reference is smaller: a name, an id and a size).
+/// kept text's or image's reference is smaller: a name, an id, a type and
+/// a size).
 pub const ATTACHMENTS_LEN: usize =
     MAX_ATTACHMENTS * (2 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 64);
+
+/// The most one `session/prompt` line encodes to (OpenSpec change
+/// `agents-prompt-images`, decision 4): its text escaped, a prompt's images
+/// as base64, the rest of its attachments embedded texts of
+/// [`EMBED_LIMIT`] (each byte at most three once cleaned) and every
+/// attachment's URI and name, a store directory's path no longer than a
+/// link's. What the holder queues for a pipe session must hold it.
+pub const LARGEST_PROMPT_LINE: usize = 2 * MAX_PROMPT
+    + PROMPT_IMAGES.div_ceil(3) * 4
+    + (MAX_ATTACHMENTS - PROMPT_IMAGES.div_ceil(IMAGE_LIMIT)) * 3 * EMBED_LIMIT as usize
+    + MAX_ATTACHMENTS * (3 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 128)
+    + 1024;
 
 /// The most a `Queue` event encodes to: the largest of all.
 pub const QUEUE_EVENT: usize = 2 * MAX_PROMPT + 2 * FIELD_LIMIT + ATTACHMENTS_LEN + EVENT_FIELDS;
@@ -184,6 +229,8 @@ pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
     + 1
     + MAX_LOGIN_METHODS_LEN
     + MAX_OPEN_OUTPUTS * (MAX_TERMINAL_ID + 2 * ITEM_LIMIT + 128)
+    + MAX_TERMINAL_ENV
+    + TERMINALS_STATE
     + STATE_SLACK) as u64;
 
 // I1: one event fits either frame with its envelope, and the largest of
@@ -196,9 +243,9 @@ const _: () = assert!(TOOL_ITEMS_EVENT <= MAX_EVENT);
 const _: () = assert!(PERMISSION_EVENT <= MAX_EVENT);
 const _: () = assert!(QUEUE_EVENT <= MAX_EVENT);
 const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
-// The transcript's bound on a kept text is what one `AGENT_ATTACH` and one
-// `ATTACHMENT` frame carry.
-const _: () = assert!(brindle_transcript::ATTACHMENT_TEXT == brindle_remote_protocol::client::MAX_ATTACHMENT_TEXT);
+// A prompt at every bound is one line under 13 MiB (`agents-prompt-images`,
+// decision 4).
+const _: () = assert!(LARGEST_PROMPT_LINE < 13 * 1024 * 1024);
 const _: () = assert!(6 * FIELD_LIMIT + EVENT_FIELDS <= MAX_EVENT);
 const _: () = assert!(2 * FIELD_LIMIT + MAX_LOGIN_METHODS_LEN + EVENT_FIELDS <= MAX_EVENT);
 // I2: every trim makes progress and ends within its mark, and a whole
@@ -224,8 +271,12 @@ mod tests {
     use super::super::checkpoint;
     use super::super::lines::{Lines, Partial};
     use super::super::plain;
-    use super::super::reduce::{AgentSession, Command, Input, OpenOutput, step};
+    use super::super::envelope::Id;
+    use super::super::reduce::{
+        AgentSession, Command, CommandEvent, Input, OpenOutput, Terminal, step,
+    };
     use super::*;
+    use std::collections::BTreeMap;
 
     /// `len` bytes of `"`, which escapes to twice its bytes.
     fn quotes(len: usize) -> String {
@@ -417,6 +468,25 @@ mod tests {
             );
         }
         session.methods = methods;
+        // The largest terminals (`agents-client-terminals` decision 10): an
+        // agent environment at its bound, every terminal at the longest id,
+        // and every waiting request at the longest JSON-RPC id.
+        let env = BTreeMap::from([("E".to_owned(), "\"".repeat(MAX_TERMINAL_ENV / 2 - 8))]);
+        assert!(session.offer_terminals(Some(&env)));
+        session.terminals.next = u64::MAX;
+        let long_id = |n: usize| {
+            let text = format!("{n:x>width$}", width = MAX_ID_LEN - 2);
+            Id::parse(&Value::from(text)).expect("an id at the bound")
+        };
+        for n in 0..MAX_TERMINALS {
+            let waits = (0..MAX_TERMINAL_REQUESTS / MAX_TERMINALS - 1)
+                .map(|k| long_id(n * 100 + k))
+                .collect();
+            session.terminals.live.insert(
+                format!("brindle-{}", u64::MAX - n as u64),
+                Terminal::restored(Some(long_id(n * 100 + 99)), waits),
+            );
+        }
         session.process.lines = Lines::restore(Partial::Collecting(vec![b'"'; MAX_LINE + 1]), u64::MAX);
         let bytes = checkpoint::encode(&session).expect("the largest session fits").bytes;
         assert!(bytes.len() as u64 <= LARGEST_CHECKPOINT, "{}", bytes.len());
@@ -548,13 +618,45 @@ mod tests {
         Line(Vec<u8>),
         Prompt(String),
         Answer(Value),
+        /// What a command the server runs did (`agents-client-terminals`).
+        Command(String, CommandMove),
+    }
+
+    enum CommandMove {
+        Started,
+        Output(Vec<u8>),
+        Exited,
+    }
+
+    /// One of the session's terminal ids, or one it never gave.
+    fn ours(rng: &mut XorShift) -> String {
+        format!("brindle-{}", rng.below(12))
+    }
+
+    /// A terminal request with adversarial params.
+    fn terminal_request(rng: &mut XorShift, asked: &mut u64) -> Vec<u8> {
+        *asked += 1;
+        let id = format!("t{asked}");
+        let method = ["terminal/create", "terminal/output", "terminal/wait_for_exit", "terminal/kill",
+            "terminal/release"][rng.below(5)];
+        let params = if method == "terminal/create" {
+            let env: Vec<Value> = (0..rng.count(9))
+                .map(|_| json!({"name": rng.sized(64 * 1024), "value": rng.sized(64 * 1024)}))
+                .collect();
+            json!({"sessionId": "s1", "command": rng.sized(64 * 1024), "args": [rng.sized(64 * 1024)],
+                "env": env, "cwd": if rng.below(2) == 0 { "/w".to_owned() } else { rng.sized(1024) },
+                "outputByteLimit": rng.size(2 * 1024 * 1024)})
+        } else {
+            json!({"sessionId": "s1", "terminalId": ours(rng)})
+        };
+        line(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
     }
 
     fn terminal(rng: &mut XorShift) -> String {
-        if rng.below(10) == 0 {
-            "t".repeat(64 * 1024)
-        } else {
-            format!("t{}", rng.below(6))
+        match rng.below(10) {
+            0 => "t".repeat(64 * 1024),
+            1 | 2 => ours(rng),
+            _ => format!("t{}", rng.below(6)),
         }
     }
 
@@ -589,7 +691,7 @@ mod tests {
     fn adversarial(rng: &mut XorShift, prompt: Option<u64>, asked: &mut u64) -> Move {
         rng.1 = rng.below(8) == 0;
         let call = format!("c{}", rng.below(8));
-        match rng.below(12) {
+        match rng.below(14) {
             0..=2 => {
                 let kind = ["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"][rng.below(3)];
                 let text = rng.sized(2 * 1024 * 1024);
@@ -642,6 +744,16 @@ mod tests {
                 }
                 None => Move::Prompt(rng.upto(MAX_PROMPT / 2)),
             },
+            12 => Move::Line(terminal_request(rng, asked)),
+            13 => {
+                let terminal = ours(rng);
+                let what = match rng.below(4) {
+                    0 => CommandMove::Started,
+                    1 => CommandMove::Exited,
+                    _ => CommandMove::Output(rng.sized(256 * 1024).into_bytes()),
+                };
+                Move::Command(terminal, what)
+            }
             _ => Move::Prompt(rng.upto(MAX_PROMPT / 2)),
         }
     }
@@ -698,6 +810,7 @@ mod tests {
     fn every_event_fits_a_frame_over_adversarial_agent_output() {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into());
+        assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
         step(&mut s, Input::Spawned, now);
         step(
             &mut s,
@@ -740,7 +853,20 @@ mod tests {
                     };
                     step(&mut s, Input::Command(command), now)
                 }
+                Move::Command(terminal, what) => {
+                    let event = match &what {
+                        CommandMove::Started => CommandEvent::Started,
+                        CommandMove::Output(bytes) => CommandEvent::Output { bytes },
+                        CommandMove::Exited => CommandEvent::Exited { code: Some(1) },
+                    };
+                    step(&mut s, Input::Terminal { terminal: &terminal, event }, now)
+                }
             };
+            // The terminals stay within their bounds.
+            assert!(s.terminals.live.len() <= MAX_TERMINALS, "step {at}");
+            let waiting: usize = s.terminals.live.values().map(|t| t.waiting().len()).sum();
+            assert!(waiting <= MAX_TERMINAL_REQUESTS, "step {at}");
+            assert!(s.terminals.live.values().all(|t| t.text.text().len() <= TERMINAL_OUTPUT_LIMIT));
             for sent in out.stdin.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
                 let sent: Value = brindle_remote_protocol::serde_json::from_slice(sent).expect("a JSON line");
                 if sent["method"] == "session/prompt" {

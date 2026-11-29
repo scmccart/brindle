@@ -11,11 +11,28 @@ use crate::terminal::links::Plan;
 use crate::terminal::status::State;
 
 use super::ChatModel;
-use super::attach::{Draft, TextState};
+use super::attach::{AttachedState, Draft};
 use super::blocks::BlockBody;
 use super::login::LoginRow;
 use super::paging::Earlier;
-use super::phase::{AgentPhase, Link, SessionLife};
+use super::phase::{AgentPhase, Link, PromptStatus, SessionLife};
+
+/// What an `--- attached` line adds for its row's state: how much has
+/// arrived while it loads; a text shown, with its whole length when only
+/// its start shows; why it is gone. Never an image's bytes.
+fn attached_state(out: &mut String, state: &AttachedState) {
+    match state {
+        AttachedState::Loading { got, total } => out.push_str(&format!(" got={got} total={total}")),
+        AttachedState::Text { text, total } => {
+            if *total > text.len() as u64 {
+                out.push_str(&format!(" shown={} total={total}", text.len()));
+            }
+            out.push_str(&format!(" {text:?}"));
+        }
+        AttachedState::Gone(why) => out.push_str(&format!(" why={why:?}")),
+        AttachedState::Closed | AttachedState::Image(_) | AttachedState::Undrawable => {}
+    }
+}
 use super::queue::{QueueRow, Resend, hold_word, stop_word};
 use super::recovery::Offer;
 
@@ -284,7 +301,11 @@ impl ChatModel {
         }
         out.push('\n');
         out.push_str(&self.draft_lines());
-        out.push_str(&format!("--- prompt status={}", self.prompt_status().word()));
+        let status = self.prompt_status();
+        out.push_str(&format!("--- prompt status={}", status.word()));
+        if let PromptStatus::Sending { sent, total } = status {
+            out.push_str(&format!(" sent={sent} total={total}"));
+        }
         if let Some(first) = self.first_shown() {
             out.push_str(&format!(" first={first:?}"));
         }
@@ -318,11 +339,17 @@ impl ChatModel {
                 Attachment::Text { id: kept, name, bytes } => {
                     let state = self.row_state(id, index);
                     out.push_str(&format!("kind=text id={} name={name:?} bytes={bytes} state={}", kept.0, state.name()));
-                    match state {
-                        TextState::Shown(text) => out.push_str(&format!(" {text:?}")),
-                        TextState::Gone(why) => out.push_str(&format!(" why={why:?}")),
-                        TextState::Closed | TextState::Loading => {}
-                    }
+                    attached_state(&mut out, state);
+                }
+                Attachment::Image { id: kept, name, kind, bytes } => {
+                    let state = self.row_state(id, index);
+                    out.push_str(&format!(
+                        "kind=image id={} type={} name={name:?} bytes={bytes} state={}",
+                        kept.0,
+                        kind.name(),
+                        state.name()
+                    ));
+                    attached_state(&mut out, state);
                 }
                 Attachment::Link { path, name } => out.push_str(&format!("kind=link path={path:?} name={name:?}")),
             }
@@ -344,6 +371,13 @@ impl ChatModel {
                 Draft::Link { path, name } => {
                     out.push_str(&format!("--- draft index={index} kind=link path={path:?} name={name:?}\n"));
                 }
+                // Its type and size, never its bytes (`agents-prompt-images`,
+                // decision 8).
+                Draft::Image { name, kind, bytes } => out.push_str(&format!(
+                    "--- draft index={index} kind=image type={} name={name:?} bytes={}\n",
+                    kind.name(),
+                    bytes.len()
+                )),
             }
         }
         out
@@ -686,15 +720,73 @@ mod tests {
         let entry = EntryId(1);
         zone.model.press_row(entry, 0);
         zone.model.sent(7, Sent::Read { entry, index: 0 });
-        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("state=loading\n"));
-        zone.model.attachment_read(7, "ok\n".into());
-        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("state=shown \"ok\\n\"\n"));
+        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("state=loading got=0 total=262144\n"));
+        let first = vec![b'x'; 1024];
+        assert_eq!(zone.model.attachment_piece(7, 0, 262144, &first), RowPress::Read { id: 5, offset: 1024 });
+        zone.model.sent(9, Sent::Read { entry, index: 0 });
+        let loading = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(loading.contains("state=loading got=1024 total=262144\n"), "{loading}");
+        zone.model.attachment_piece(9, 1024, 262144, &vec![b'y'; 262144 - 1024]);
+        let shown = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(shown.contains("state=shown \"xxx"), "{shown}");
         zone.model.press_row(entry, 0);
         assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("state=closed\n"), "closed, its text dropped");
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read(5));
+        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 });
         zone.model.sent(8, Sent::Read { entry, index: 0 });
         zone.model.replied(8, Err(ReplyError::Failed("attachment 5 is no longer kept".into())));
         let gone = zone.model.wait_text(&found(&zone.model), &linux);
-        assert!(gone.contains("state=gone why=\"the text is no longer kept\"\n"), "{gone}");
+        assert!(gone.contains("state=gone why=\"the attachment is no longer kept\"\n"), "{gone}");
+    }
+
+    /// `agents-prompt-images` 4.5: an image's `--- attached` line in each
+    /// row state and its `--- draft` line give its type and size and never
+    /// its bytes; a long text shown in part says how much; the prompt line
+    /// says `sending` with the bytes sent and the total; `--wait-for` sees
+    /// them all.
+    #[test]
+    fn the_dump_shows_images_a_long_texts_view_and_a_send() {
+        use crate::agent::transcript::{Attachment, AttachmentId, ImageType};
+        let mut zone = Zone::ready();
+        let png = |len: usize| {
+            let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+            bytes.resize(len, 7);
+            bytes
+        };
+        let shot = Attachment::Image { id: AttachmentId(3), name: "shot.png".into(), kind: ImageType::Png, bytes: 10 };
+        let long = Attachment::Text { id: AttachmentId(4), name: "log".into(), bytes: 3 * 1024 * 1024 };
+        zone.feed(&[added(1, user_with("look", vec![shot, long]))]);
+        let entry = EntryId(1);
+        let line = |zone: &Zone| zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(line(&zone).contains(
+            "--- attached entry=1 index=0 kind=image id=3 type=png name=\"shot.png\" bytes=10 state=closed\n"
+        ));
+        zone.model.press_row(entry, 0);
+        zone.model.sent(7, Sent::Read { entry, index: 0 });
+        assert!(line(&zone).contains("type=png name=\"shot.png\" bytes=10 state=loading got=0 total=10\n"));
+        zone.model.attachment_piece(7, 0, 10, &png(10));
+        let shown = line(&zone);
+        assert!(shown.contains("bytes=10 state=shown\n"), "{shown}");
+        assert!(!shown.contains("PNG\\r"), "never its bytes: {shown}");
+        zone.model.press_row(entry, 0);
+        zone.model.press_row(entry, 0);
+        zone.model.sent(8, Sent::Read { entry, index: 0 });
+        zone.model.attachment_piece(8, 0, 10, b"GIF89a\0\0\0\0");
+        assert!(line(&zone).contains("bytes=10 state=undrawable\n"), "its bytes aren't its type");
+
+        zone.model.press_row(entry, 1);
+        zone.model.sent(9, Sent::Read { entry, index: 1 });
+        zone.model.attachment_piece(9, 0, 3 * 1024 * 1024, &[b'z'; 256 * 1024]);
+        let view = line(&zone);
+        assert!(view.contains("kind=text id=4 name=\"log\" bytes=3145728 state=shown shown=262144 total=3145728 \"zzz"), "{view}");
+
+        zone.model.attach(Draft::image("pasted image", png(2150)).unwrap()).unwrap();
+        let drafted = line(&zone);
+        assert!(drafted.contains("--- draft index=0 kind=image type=png name=\"pasted image\" bytes=2150\n"), "{drafted}");
+        let SendStep::Upload(_) = zone.model.start_send("what is it?") else { panic!("an upload first") };
+        zone.model.uploading(10);
+        zone.model.upload_progress(10, 1024);
+        let sending = zone.model.describe(1, true, &found(&zone.model), &linux);
+        assert!(sending.ends_with("--- prompt status=sending sent=1024 total=2150\n"), "{sending}");
+        assert!(line(&zone).contains("--- prompt status=sending sent=1024 total=2150\n"));
     }
 }

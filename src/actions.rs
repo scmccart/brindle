@@ -143,6 +143,9 @@ actions!(
         AgentAttachFile,
         /// Removes every attachment of the next prompt.
         AgentClearAttachments,
+        /// Attaches the clipboard's image to the next prompt, whatever
+        /// else it holds (OpenSpec change `agents-prompt-images`).
+        AgentPasteImage,
         /// Copies the queued prompt's text, waiting or held.
         CopyQueuedPrompt,
         /// Copies the agent's latest message.
@@ -249,6 +252,7 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("agent_next_mode", Some("Next Agent Mode"), || Box::new(AgentNextMode)),
     ("agent_attach_file", Some("Attach File…"), || Box::new(AgentAttachFile)),
     ("agent_clear_attachments", Some("Clear Attachments"), || Box::new(AgentClearAttachments)),
+    ("agent_paste_image", Some("Paste Image"), || Box::new(AgentPasteImage)),
     ("copy_queued_prompt", Some("Copy Queued Prompt"), || Box::new(CopyQueuedPrompt)),
     ("copy_last_agent_message", Some("Copy Last Agent Message"), || Box::new(CopyLastAgentMessage)),
     ("copy_last_code_block", Some("Copy Last Code Block"), || Box::new(CopyLastCodeBlock)),
@@ -752,18 +756,19 @@ mod tests {
                 .map(|(l, _)| l)
                 .collect()
         };
-        let agent_zone = [TypeId::of::<AgentAttachFile>(), TypeId::of::<AgentClearAttachments>()];
+        let agent_zone =
+            [TypeId::of::<AgentAttachFile>(), TypeId::of::<AgentClearAttachments>(), TypeId::of::<AgentPasteImage>()];
         let agent = PaletteFacts { agent_attachments: false, ..both_kinds(PaletteZone::Agent) };
-        assert_eq!(listed(agent, &agent_zone), ["Attach File…"]);
+        assert_eq!(listed(agent, &agent_zone), ["Attach File…", "Paste Image"]);
         let attached = PaletteFacts { agent_attachments: true, ..agent };
-        assert_eq!(listed(attached, &agent_zone), ["Attach File…", "Clear Attachments"]);
+        assert_eq!(listed(attached, &agent_zone), ["Attach File…", "Clear Attachments", "Paste Image"]);
         let terminal = [TypeId::of::<SendLastOutputToAgent>()];
         let marked = PaletteFacts { prompt_marks: true, ..both_kinds(PaletteZone::Terminal) };
         assert_eq!(listed(marked, &terminal), ["Send Last Command Output to Agent"]);
         assert!(listed(PaletteFacts { prompt_marks: false, ..marked }, &terminal).is_empty(), "no prompt mark");
         assert!(listed(both_kinds(PaletteZone::Agent), &terminal).is_empty(), "an agent zone's palette");
         let bindings = default_bindings();
-        for action in [&AgentAttachFile as &dyn Action, &AgentClearAttachments, &SendLastOutputToAgent] {
+        for action in [&AgentAttachFile as &dyn Action, &AgentClearAttachments, &AgentPasteImage, &SendLastOutputToAgent] {
             assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
         }
     }

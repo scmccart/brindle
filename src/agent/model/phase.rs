@@ -242,6 +242,10 @@ pub enum PromptStatus {
     Submitted,
     /// A turn runs: the button stops it.
     Streaming,
+    /// A prompt's attachments are on their way to the server (OpenSpec
+    /// change `agents-prompt-images`, decision 6): `sent` bytes of
+    /// `total`; the button stops the send. The turn is still idle.
+    Sending { sent: u64, total: u64 },
     Disabled(DisabledWhy),
 }
 
@@ -251,6 +255,7 @@ impl PromptStatus {
             Self::Ready => "ready",
             Self::Submitted => "submitted",
             Self::Streaming => "streaming",
+            Self::Sending { .. } => "sending",
             Self::Disabled(_) => "disabled",
         }
     }
@@ -335,6 +340,9 @@ impl ChatModel {
             model.toggled.clear();
             model.by_hand.clear();
             model.rows.clear();
+            model.fetched.clear();
+            // A send in progress went with the old session's connection.
+            model.sending = None;
             model.auto_open = None;
         }
         // The idle turn finishes the tool calls that ran, and the old
@@ -373,6 +381,9 @@ impl ChatModel {
                 // Ready, but the session isn't handed over yet (decision 2).
                 (SessionLife::Open, Link::Up) if self.handle == SessionHandle::Starting => {
                     disabled(DisabledWhy::Connecting)
+                }
+                (SessionLife::Open, Link::Up) if let Some((sent, total)) = self.sending() => {
+                    PromptStatus::Sending { sent, total }
                 }
                 (SessionLife::Open, Link::Up) if self.in_flight() => PromptStatus::Submitted,
                 (SessionLife::Open, Link::Up) if running(&self.turn) => PromptStatus::Streaming,

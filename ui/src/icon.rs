@@ -73,6 +73,7 @@ pub enum Icon {
     CircleAlert,
     LoaderCircle,
     ShieldCheck,
+    Image,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -371,6 +372,14 @@ const LOADER_CIRCLE: &[Stroke] = &[Stroke::Polyline(&[
     p(12.565, 3.017),
     p(14.781, 3.44),
 ])];
+// lucide `image`: rect width=18 height=18 x=3 y=3 rx=2 ry=2, circle cx=9
+// cy=9 r=2, m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21 (the arc through its
+// top, (16.5, 11.328))
+const IMAGE: &[Stroke] = &[
+    rect(3., 3., 18., 18., 2.),
+    Stroke::Circle { center: p(9., 9.), radius: 2. / GRID },
+    Stroke::Polyline(&[p(21., 15.), p(17.914, 11.914), p(16.5, 11.328), p(15.086, 11.914), p(6., 21.)]),
+];
 
 // lucide `shield-check`: M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01
 // C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1
@@ -382,7 +391,7 @@ const SHIELD_CHECK: &[Stroke] = &[
 ];
 
 impl Icon {
-    pub const ALL: [Icon; 30] = [
+    pub const ALL: [Icon; 31] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -413,6 +422,7 @@ impl Icon {
         Icon::CircleAlert,
         Icon::LoaderCircle,
         Icon::ShieldCheck,
+        Icon::Image,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -447,6 +457,7 @@ impl Icon {
             Icon::CircleAlert => CIRCLE_ALERT,
             Icon::LoaderCircle => LOADER_CIRCLE,
             Icon::ShieldCheck => SHIELD_CHECK,
+            Icon::Image => IMAGE,
         }
     }
 

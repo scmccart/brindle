@@ -31,6 +31,7 @@
 //!
 //! Each is a whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
+pub mod base64;
 pub mod checkpoint;
 pub mod dialect;
 pub mod diff;
