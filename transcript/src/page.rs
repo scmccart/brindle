@@ -162,9 +162,13 @@ impl Transcript {
         }
         let fetched = page.entries.len() as u64;
         let earlier = window.earlier.checked_sub(fetched);
+        // A page that leaves nothing earlier starts the log: at its first
+        // entry, or right after the trimmed ones. One that starts later
+        // leaves entries out that no window would name.
+        let start = self.trimmed.map_or(EntryId::FIRST, |trim| trim.through.next());
         let earlier = match (earlier, more) {
             (Some(earlier), true) if earlier > 0 => Some(earlier),
-            (Some(0), false) => None,
+            (Some(0), false) if first == start => None,
             (Some(_) | None, true | false) => {
                 return Err(FoldError::WindowMismatch {
                     earlier: window.earlier,
@@ -1090,6 +1094,39 @@ mod tests {
             copy.prepend(&[], false),
             Err(FoldError::WindowMismatch { fetched: 0, .. })
         ));
+        // A page that would leave nothing earlier but doesn't start the
+        // log (entries 2 to 4 for a window that says 3 come before entry 5)
+        // leaves entry 1 out: refused, so a replay of the copy still folds.
+        let short: Vec<Event> = whole
+            .events
+            .iter()
+            .filter(|event| !matches!(event, Event::Added { id: EntryId(1), .. }))
+            .cloned()
+            .collect();
+        assert_eq!(short.iter().filter(|e| matches!(e, Event::Added { .. })).count(), 3);
+        let mut copy = fold(&[window(5, 3)]).unwrap();
+        let before = copy.clone();
+        assert_eq!(
+            copy.prepend(&short, false),
+            Err(FoldError::WindowMismatch {
+                earlier: 3,
+                fetched: 3,
+                more: false,
+            })
+        );
+        assert_eq!(copy, before);
+        // After a trim, the page right after the trimmed entries starts it.
+        let mut trimmed = fold(&[
+            Event::Trimmed {
+                through: EntryId(1),
+                dropped: 1,
+            },
+            window(5, 3),
+        ])
+        .unwrap();
+        assert_eq!(trimmed.prepend(&short, false), Ok(()));
+        assert_eq!(trimmed.window(), None);
+        assert_eq!(fold(&trimmed.replay()).unwrap(), trimmed);
     }
 
     #[test]
