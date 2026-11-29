@@ -60,8 +60,9 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
 
 ## 4. The view
 
-- [ ] 4.1 Draw `DetailPart::Title` as a `CodeBlock` labelled `command` or `title`, and `DetailPart::Report` as a `CodeBlock` labelled `review`, both with a copy button. Draw a review row with `Icon::ShieldCheck`. Add an `AgentView` test: "a review row shows the shield and its words".
+- [x] 4.1 Draw `DetailPart::Title` as a `CodeBlock` labelled `command` or `title`, and `DetailPart::Report` as a `CodeBlock` labelled `review`, both with a copy button. Draw a review row with `Icon::ShieldCheck`. Add an `AgentView` test: "a review row shows the shield and its words".
   - Verify: `cargo test -p brindle --bin brindle agent::view` and `cargo clippy --locked --workspace --all-targets -- -D warnings`.
+  - Done: the parts' arms went in with 3.2 and 3.3. `row_icon(kind, review)` picks the shield. `a_review_row_shows_the_shield_and_its_words` checks four things: the review row's words and closed state, the report's code block once opened, a multi-line command's one-line title, and its whole-command block. `agent::view`: 42 pass. Clippy is clean, once `std::f32::consts::GOLDEN_RATIO` replaced the literal φ (`approx_constant`).
 
 ## 5. End to end
 

@@ -304,6 +304,12 @@ pub fn bubble_part(part: usize, last: bool) -> BubblePart {
     }
 }
 
+/// The icon a tool call's row shows: a review's shield (OpenSpec change
+/// `agents-zone-review-fixes`), else its kind's.
+pub fn row_icon(kind: ToolKind, review: bool) -> Icon {
+    if review { Icon::ShieldCheck } else { tool_icon(kind) }
+}
+
 /// The icon a tool call's row shows for its kind.
 pub fn tool_icon(kind: ToolKind) -> Icon {
     match kind {
@@ -1250,8 +1256,7 @@ fn block_element(
                 .into_any_element()
         }
         BlockBody::Tool { kind, title, status, summary, review, state } => {
-            let icon = if *review { Icon::ShieldCheck } else { tool_icon(*kind) };
-            Tool::new(icon, title.clone(), tool_status(*status))
+            Tool::new(row_icon(*kind, *review), title.clone(), tool_status(*status))
                 .id(id("tool"))
                 .when_some(summary.clone(), |tool, summary| tool.summary(summary))
                 .open(state.open())

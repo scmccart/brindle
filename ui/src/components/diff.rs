@@ -137,8 +137,7 @@ const LINE_TEXT: f32 = 0.875;
 /// height can meet a device pixel apart, showing the zone's background
 /// between two tinted lines; lines of whole device pixels always meet.
 pub fn whole_pixel_line_height(font_size: Pixels, scale: f32) -> Pixels {
-    let phi = 1.618_034_f32;
-    px((f32::from(font_size) * phi * scale).round() / scale)
+    px((f32::from(font_size) * std::f32::consts::GOLDEN_RATIO * scale).round() / scale)
 }
 
 /// The text of a line number cell: the number, or nothing.
