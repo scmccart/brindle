@@ -54,14 +54,14 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Hello, Spawn, Data, Resize, Close, Attach, Detach, List, Kill, Status, Stop, StepDown,
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
-    AgentAttach, AgentReadAttachment);
+    AgentAttach, AgentReadAttachment, AgentFindFiles);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
     Choice, Toggle);
 forms!(prompt_attachment_form, PROMPT_ATTACHMENT_FORMS, client::PromptAttachment,
     "client::PromptAttachment::": Link, Text);
 forms!(to_client_form, TO_CLIENT_FORMS, client::ToClient, "client::ToClient::":
     Welcome, Error, Spawned, Data, Exit, ReplayStart, ReplayEnd, Sessions, ServerStatus, Ok,
-    Process, Transcript, AgentPage, AgentConversations, Attachment);
+    Process, Transcript, AgentPage, AgentConversations, Attachment, AgentFiles);
 forms!(to_holder_form, TO_HOLDER_FORMS, holder::ToHolder, "holder::ToHolder::":
     Hello, Spawn, Input, Resize, Hangup, CheckpointBegin, CheckpointChunk, CheckpointEnd, Drain,
     Goodbye, Reparent, Pause, Resume, SetMeta, SpawnPipes, CheckpointAppend);
@@ -79,6 +79,24 @@ fn permission_option_form(answer: &client::AgentPermission) -> &'static str {
         None => "client::AgentPermission.option=None",
     }
 }
+/// Whether a `WELCOME` offers file searches (`agents-file-mentions`).
+fn find_files_form(welcome: &client::Welcome) -> &'static str {
+    match welcome.find_files {
+        true => "client::Welcome.find_files=true",
+        false => "client::Welcome.find_files=false",
+    }
+}
+const FIND_FILES_FORMS: &[&str] = &["client::Welcome.find_files=true", "client::Welcome.find_files=false"];
+
+/// Whether an `AGENT_FILES` says a bound stopped its walk.
+fn partial_form(files: &client::AgentFiles) -> &'static str {
+    match files.partial {
+        true => "client::AgentFiles.partial=true",
+        false => "client::AgentFiles.partial=false",
+    }
+}
+const PARTIAL_FORMS: &[&str] = &["client::AgentFiles.partial=true", "client::AgentFiles.partial=false"];
+
 const PERMISSION_OPTION_FORMS: &[&str] = &[
     "client::AgentPermission.option=Some",
     "client::AgentPermission.option=None",
@@ -158,6 +176,8 @@ fn expected_forms() -> Vec<&'static str> {
         PAGE_END_FORMS,
         OPTION_VALUE_FORMS,
         PROMPT_ATTACHMENT_FORMS,
+        FIND_FILES_FORMS,
+        PARTIAL_FORMS,
     ]
     .concat()
 }
@@ -235,6 +255,12 @@ impl Step {
                 let mut forms = vec![to_client_form(message)];
                 if let client::ToClient::Exit(exit) = message {
                     forms.push(lost_form(exit));
+                }
+                if let client::ToClient::Welcome(welcome) = message {
+                    forms.push(find_files_form(welcome));
+                }
+                if let client::ToClient::AgentFiles(files) = message {
+                    forms.push(partial_form(files));
                 }
                 if let client::ToClient::AgentPage(page) = message {
                     forms.push(page_end_form(page));
@@ -613,6 +639,7 @@ fn welcome_2() -> Step {
         core_build: "c2e1".into(),
         pid: 4242,
         holder_protocols: vec![1, 2],
+        find_files: false,
     }))
 }
 
@@ -634,6 +661,7 @@ fn welcome() -> Step {
         core_build: "b1d0".into(),
         pid: 4242,
         holder_protocols: vec![1],
+        find_files: false,
     }))
 }
 
@@ -916,6 +944,7 @@ fn transcripts() -> Vec<Transcript> {
                         core_build: "d3f2".into(),
                         pid: 4242,
                         holder_protocols: vec![2],
+                        find_files: false,
                     })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(0)) })),
                     c(client::ToCore::SetLayout(client::SetLayout { session: 1, layout: Some(layout(1)) })),
@@ -1549,6 +1578,7 @@ fn transcripts() -> Vec<Transcript> {
     .chain(session_list_transcripts())
     .chain(options_transcripts())
     .chain(attachment_transcripts())
+    .chain(file_search_transcripts())
     .collect()
 }
 
@@ -1689,6 +1719,128 @@ fn attachment_transcripts() -> Vec<Transcript> {
                     id: 3,
                 })),
                 error(Some(8), Some(1), "session 1: the session keeps no attachment 3"),
+            ],
+        },
+    ]
+}
+
+fn find(req: u64, session: u32, query: &str) -> Step {
+    c(client::ToCore::AgentFindFiles(client::AgentFindFiles {
+        req,
+        session,
+        query: query.into(),
+    }))
+}
+
+fn found(req: u64, session: u32, query: &str, paths: &[&str], partial: bool) -> Step {
+    s(client::ToClient::AgentFiles(client::AgentFiles {
+        req,
+        session,
+        query: query.into(),
+        paths: paths.iter().map(|path| path.to_string()).collect(),
+        partial,
+    }))
+}
+
+/// A protocol 4 `WELCOME` that offers file searches.
+fn welcome_4_files() -> Step {
+    s(client::ToClient::Welcome(client::Welcome {
+        protocol: 4,
+        core_version: "0.6.0".into(),
+        core_build: "e4a3".into(),
+        pid: 4242,
+        holder_protocols: vec![3],
+        find_files: true,
+    }))
+}
+
+/// Transcripts added by `agents-file-mentions`, within protocol 4 before
+/// it shipped (its design decision 10).
+fn file_search_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-agent-find-files",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 file searches: a core that offers them in its WELCOME, a search of an agent session's directory answered best first, an empty query, one that matches nothing, and one a bound stopped early.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_files(),
+                spawn_choosing(1),
+                spawned(1, 1, 5000),
+                transcript(1, vec![choosing(None)]),
+                find(2, 1, "ma"),
+                found(2, 1, "ma", &["src/main.rs", "docs/main.md", "src/agent/mail.rs"], false),
+                find(3, 1, ""),
+                found(3, 1, "", &["Cargo.toml", "README.md", "src/main.rs"], false),
+                find(4, 1, "zzz"),
+                found(4, 1, "zzz", &[], false),
+                find(5, 1, "lib"),
+                found(5, 1, "lib", &["src/lib.rs"], true),
+            ],
+        },
+        Transcript {
+            name: "client-agent-find-files-refused",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 file searches refused: a query past its bound, a session not attached to the client, a terminal session, too many searches at once, and a working directory that can't be read.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4_files(),
+                spawn_choosing(1),
+                spawned(1, 1, 5000),
+                transcript(1, vec![choosing(None)]),
+                find(2, 1, &"a".repeat(300)),
+                error(Some(2), Some(1), "session 1: a file search takes a query of at most 256 bytes, not 300"),
+                find(3, 9, "ma"),
+                error(Some(3), Some(9), "no session 9"),
+                c(client::ToCore::Spawn(client::Spawn {
+                    req: 4,
+                    command: Some("/bin/bash".into()),
+                    args: Vec::new(),
+                    cwd: Some("/home/u".into()),
+                    env: BTreeMap::new(),
+                    cols: 80,
+                    rows: 24,
+                    cell_w: 9,
+                    cell_h: 18,
+                    scrollback: 1000,
+                    policy: Policy::Kill,
+                    profile: None,
+                })),
+                spawned(4, 2, 5001),
+                find(5, 2, "ma"),
+                error(Some(5), Some(2), "session 2 is not an agent session"),
+                find(6, 1, "ma"),
+                error(Some(6), Some(1), "session 1: too many file searches are running"),
+                find(7, 1, "ma"),
+                error(
+                    Some(7),
+                    Some(1),
+                    "session 1: can't read the session's directory /home/u/src: No such file or directory (os error 2)",
+                ),
+            ],
+        },
+        Transcript {
+            name: "client-agent-find-files-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_FIND_FILES is refused, and a protocol 3 WELCOME offers no file searches.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                })),
+                find(2, 2, "ma"),
+                error(Some(2), Some(2), "AGENT_FIND_FILES needs client protocol 4"),
             ],
         },
     ]
@@ -1851,6 +2003,7 @@ fn options_transcripts() -> Vec<Transcript> {
                     core_build: "e4a3".into(),
                     pid: 4242,
                     holder_protocols: vec![3],
+                    find_files: false,
                 })),
                 set_option(2, 2, "mode", choice_value("plan")),
                 error(Some(2), Some(2), "AGENT_SET_OPTION needs client protocol 4"),
@@ -2101,6 +2254,7 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     core_build: "e4a3".into(),
                     pid: 4242,
                     holder_protocols: vec![3],
+                    find_files: false,
                 })),
                 list(2, 2, None),
                 error(Some(2), Some(2), "AGENT_LIST needs client protocol 4"),
@@ -2165,6 +2319,7 @@ fn welcome_4() -> Step {
         core_build: "e4a3".into(),
         pid: 4242,
         holder_protocols: vec![3],
+        find_files: false,
     }))
 }
 
@@ -2440,6 +2595,7 @@ fn paging_transcripts() -> Vec<Transcript> {
                     core_build: "e4a3".into(),
                     pid: 4242,
                     holder_protocols: vec![3],
+                    find_files: false,
                 })),
                 fetch(2, 2, 5, 262_144),
                 error(Some(2), Some(2), "AGENT_FETCH needs client protocol 4"),
@@ -2950,6 +3106,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                     core_build: "e4a3".into(),
                     pid: 4242,
                     holder_protocols: vec![3],
+                    find_files: false,
                 })),
                 c(client::ToCore::List(client::Request { req: 1 })),
                 s(client::ToClient::Sessions(client::Sessions {

@@ -39,7 +39,8 @@
 //! |   26 | `AGENT_READ_ATTACHMENT` | client → core | `req, session, id` (protocol 4)                        |
 //! |   31 | `AGENT_LIST`    | client → core | `req, session, cursor?` (protocol 4)                           |
 //! |   64 | `AGENT_CHOOSE`  | client → core | `req, session, conversation?` (protocol 4)                     |
-//! |   32 | `WELCOME`       | core → client | `protocol, core_version, core_build, pid, holder_protocols`    |
+//! |   65 | `AGENT_FIND_FILES` | client → core | `req, session, query` (protocol 4)                          |
+//! |   32 | `WELCOME`       | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
 //! |   35 | `EXIT`          | core → client | `session, code?`                                               |
@@ -53,6 +54,7 @@
 //! |   43 | `AGENT_PAGE`    | core → client | `req, session, events: [object], last?: {more}` (protocol 4)   |
 //! |   44 | `ATTACHMENT`    | core → client | `req, session, id, text` (protocol 4)                          |
 //! |   45 | `AGENT_CONVERSATIONS` | core → client | `req, session, conversations: [{id, title?, updated?}], next?` (protocol 4) |
+//! |   46 | `AGENT_FILES`   | core → client | `req, session, query, paths, partial?` (protocol 4)            |
 //!
 //! The two directions share one number space: clients' messages are below
 //! 32 and from 64, the core's from 32 to 63.
@@ -187,6 +189,17 @@
 //!   `attachments_dir` and `attachments_keep_days` say where the session
 //!   keeps them and for how long after it ends. Only the client that has
 //!   the session attached may send these.
+//! - File searches (OpenSpec change `agents-file-mentions`, amending
+//!   protocol 4 before it shipped): a core that takes them says so with
+//!   `WELCOME`'s `find_files`, set only on a connection that negotiated 4,
+//!   and a client sends `AGENT_FIND_FILES` only to such a core (one from
+//!   before it would refuse the unknown type). `AGENT_FIND_FILES` →
+//!   `AGENT_FILES` or `ERROR` asks for the files under an agent session's
+//!   working directory whose paths match `query` (at most
+//!   [`MAX_FIND_QUERY`] bytes): at most [`MAX_FOUND`] paths, relative to
+//!   that directory with `/` between names, best first, with `partial`
+//!   when a bound stopped the walk early. Only the client that has the
+//!   session attached may send it; the agent never can.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -251,6 +264,9 @@ pub const MSG_AGENT_LIST: u8 = 31;
 /// Protocol 4 (`agents-session-list`): the first of the clients' second
 /// block, since 32 to 63 are the core's.
 pub const MSG_AGENT_CHOOSE: u8 = 64;
+/// Protocol 4 (`agents-file-mentions`), sent only to a core whose
+/// `WELCOME` has `find_files`.
+pub const MSG_AGENT_FIND_FILES: u8 = 65;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_ERROR: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -270,6 +286,8 @@ pub const MSG_AGENT_PAGE: u8 = 43;
 pub const MSG_ATTACHMENT: u8 = 44;
 /// Protocol 4 (`agents-session-list`).
 pub const MSG_AGENT_CONVERSATIONS: u8 = 45;
+/// Protocol 4 (`agents-file-mentions`).
+pub const MSG_AGENT_FILES: u8 = 46;
 
 /// Bytes for one session: input from the client, output from the core.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,6 +332,10 @@ pub struct Welcome {
     /// The H1 versions of the holders the core is driving.
     #[serde(default)]
     pub holder_protocols: Vec<u32>,
+    /// The core takes `AGENT_FIND_FILES` (protocol 4, OpenSpec change
+    /// `agents-file-mentions`); set only on a connection that negotiated 4.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub find_files: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -852,6 +874,53 @@ pub struct AttachmentText {
     pub text: String,
 }
 
+/// The longest query an `AGENT_FIND_FILES` carries, in bytes of UTF-8; the
+/// core refuses a longer one.
+pub const MAX_FIND_QUERY: usize = 256;
+
+/// The most paths an `AGENT_FILES` holds.
+pub const MAX_FOUND: usize = 50;
+
+/// The longest path an `AGENT_FILES` holds, in bytes (`brindle-transcript`'s
+/// `MAX_PATH`); the core leaves out a longer one.
+pub const MAX_FOUND_PATH: usize = 4 * 1024;
+
+/// The most an `AGENT_FILES` takes beside its paths, escaped: its numbers,
+/// field names, its query escaped to at most six times its bytes, and each
+/// path's quotes and comma.
+const FILES_ENVELOPE: usize = 6 * MAX_FIND_QUERY + 4 * MAX_FOUND + 512;
+
+const _: () = assert!(2 * MAX_FOUND * MAX_FOUND_PATH + FILES_ENVELOPE <= crate::MAX_FRAME_PAYLOAD_SIZE);
+
+/// `AGENT_FIND_FILES` (protocol 4, OpenSpec change `agents-file-mentions`):
+/// the files under the agent session's working directory whose paths match
+/// `query`, answered by `AGENT_FILES` or `ERROR`. Sent only to a core whose
+/// `WELCOME` has `find_files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFindFiles {
+    pub req: RequestId,
+    pub session: SessionId,
+    #[serde(default)]
+    pub query: String,
+}
+
+/// `AGENT_FILES` (protocol 4, `agents-file-mentions`): the answer to an
+/// `AGENT_FIND_FILES`, its query as the core read it and at most
+/// [`MAX_FOUND`] paths, relative to the session's working directory with
+/// `/` between names, best first; `partial` when a bound stopped the walk
+/// before it saw the whole tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentFiles {
+    pub req: RequestId,
+    pub session: SessionId,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub partial: bool,
+}
+
 /// `AGENT_PERMISSION` (protocol 4): the answer to the permission request in
 /// entry `entry`, the option chosen, or none to answer it cancelled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1227,6 +1296,8 @@ pub enum ToCore {
     AgentAttach(AgentAttach),
     /// Protocol 4: read a kept text back.
     AgentReadAttachment(AgentReadAttachment),
+    /// Protocol 4, to a core that offers it: search the session's files.
+    AgentFindFiles(AgentFindFiles),
 }
 
 impl ToCore {
@@ -1260,6 +1331,7 @@ impl ToCore {
             Self::AgentSetOption(m) => wire::json(MSG_AGENT_SET_OPTION, m),
             Self::AgentAttach(m) => wire::json(MSG_AGENT_ATTACH, m),
             Self::AgentReadAttachment(m) => wire::json(MSG_AGENT_READ_ATTACHMENT, m),
+            Self::AgentFindFiles(m) => wire::json(MSG_AGENT_FIND_FILES, m),
         }
     }
 
@@ -1299,6 +1371,7 @@ impl ToCore {
             MSG_AGENT_READ_ATTACHMENT => {
                 Self::AgentReadAttachment(wire::from_json("AGENT_READ_ATTACHMENT", frame)?)
             }
+            MSG_AGENT_FIND_FILES => Self::AgentFindFiles(wire::from_json("AGENT_FIND_FILES", frame)?),
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
     }
@@ -1329,6 +1402,8 @@ pub enum ToClient {
     AgentConversations(AgentConversations),
     /// Protocol 4: the answer to an `AGENT_READ_ATTACHMENT`.
     Attachment(AttachmentText),
+    /// Protocol 4: the answer to an `AGENT_FIND_FILES`.
+    AgentFiles(AgentFiles),
 }
 
 impl ToClient {
@@ -1357,6 +1432,7 @@ impl ToClient {
             }
             Self::AgentConversations(m) => wire::json(MSG_AGENT_CONVERSATIONS, m),
             Self::Attachment(m) => wire::json(MSG_ATTACHMENT, m),
+            Self::AgentFiles(m) => wire::json(MSG_AGENT_FILES, m),
         }
     }
 
@@ -1387,6 +1463,7 @@ impl ToClient {
                 Self::AgentConversations(wire::from_json("AGENT_CONVERSATIONS", frame)?)
             }
             MSG_ATTACHMENT => Self::Attachment(wire::from_json("ATTACHMENT", frame)?),
+            MSG_AGENT_FILES => Self::AgentFiles(wire::from_json("AGENT_FILES", frame)?),
             other => return Err(wire::unknown_type("core-to-client", other)),
         })
     }
@@ -1651,6 +1728,11 @@ pub(crate) mod samples {
                 start: Some(SpawnStart::Choose),
                 ..Default::default()
             }),
+            ToCore::AgentFindFiles(AgentFindFiles {
+                req: 25,
+                session: 9,
+                query: "src/ma".into(),
+            }),
         ]
     }
 
@@ -1662,6 +1744,15 @@ pub(crate) mod samples {
                 core_build: "abc123".into(),
                 pid: 4242,
                 holder_protocols: vec![1],
+                find_files: false,
+            }),
+            ToClient::Welcome(Welcome {
+                protocol: 4,
+                core_version: "0.4.0".into(),
+                core_build: "abc124".into(),
+                pid: 4243,
+                holder_protocols: vec![3],
+                find_files: true,
             }),
             ToClient::Error(ErrorMessage {
                 req: Some(2),
@@ -1794,6 +1885,20 @@ pub(crate) mod samples {
                 id: 5,
                 text: "test result: FAILED\n".into(),
             }),
+            ToClient::AgentFiles(AgentFiles {
+                req: 25,
+                session: 9,
+                query: "src/ma".into(),
+                paths: vec!["src/main.rs".into(), "src/agent/mail.rs".into()],
+                partial: false,
+            }),
+            ToClient::AgentFiles(AgentFiles {
+                req: 26,
+                session: 9,
+                query: String::new(),
+                paths: Vec::new(),
+                partial: true,
+            }),
             ToClient::ServerStatus(ServerStatus {
                 req: 6,
                 core_version: "0.3.0".into(),
@@ -1847,8 +1952,11 @@ mod tests {
             types.push(frame.msg_type);
             assert_eq!(&ToCore::decode(&frame).unwrap(), message);
         }
-        for expected in (MSG_DATA..=MSG_AGENT_READ_ATTACHMENT).chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE])
-        {
+        for expected in (MSG_DATA..=MSG_AGENT_READ_ATTACHMENT).chain([
+            MSG_AGENT_LIST,
+            MSG_AGENT_CHOOSE,
+            MSG_AGENT_FIND_FILES,
+        ]) {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -1862,7 +1970,7 @@ mod tests {
             assert_eq!(&ToClient::decode(&frame).unwrap(), message);
         }
         assert!(types.contains(&MSG_DATA));
-        for expected in MSG_WELCOME..=MSG_AGENT_CONVERSATIONS {
+        for expected in MSG_WELCOME..=MSG_AGENT_FILES {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
     }
@@ -2020,7 +2128,7 @@ mod tests {
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 27, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 63, 65, 255] {
+        for msg_type in [0, 23, 27, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, 63, 66, 255] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -2038,8 +2146,9 @@ mod tests {
             MSG_AGENT_SET_OPTION,
             MSG_AGENT_ATTACH,
             MSG_AGENT_READ_ATTACHMENT,
+            MSG_AGENT_FIND_FILES,
             43,
-            46,
+            47,
             255,
         ] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
@@ -2374,6 +2483,90 @@ mod tests {
                 format!("\"{name}\"")
             );
         }
+    }
+
+    /// `agents-file-mentions` (design decision 10): the search's messages
+    /// and numbers, `WELCOME`'s offer left out when false so earlier
+    /// welcomes encode as before, the answer's `partial` likewise, and
+    /// what is refused.
+    #[test]
+    fn file_search_messages_use_the_documented_field_names() {
+        let frame = ToCore::AgentFindFiles(AgentFindFiles {
+            req: 4,
+            session: 5,
+            query: "ma".into(),
+        })
+        .encode()
+        .unwrap();
+        assert_eq!((frame.msg_type, &frame.payload[..]), (65, &br#"{"req":4,"session":5,"query":"ma"}"#[..]));
+        let frame = ToClient::AgentFiles(AgentFiles {
+            req: 4,
+            session: 5,
+            query: "ma".into(),
+            paths: vec!["src/main.rs".into()],
+            partial: false,
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(
+            (frame.msg_type, &frame.payload[..]),
+            (46, &br#"{"req":4,"session":5,"query":"ma","paths":["src/main.rs"]}"#[..])
+        );
+        let partial = ToClient::AgentFiles(AgentFiles {
+            req: 4,
+            session: 5,
+            partial: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            partial.encode().unwrap().payload,
+            br#"{"req":4,"session":5,"query":"","paths":[],"partial":true}"#
+        );
+        let welcome = |find_files| Welcome {
+            protocol: 4,
+            core_version: "0.4.0".into(),
+            core_build: "b".into(),
+            pid: 1,
+            holder_protocols: vec![3],
+            find_files,
+        };
+        assert_eq!(
+            ToClient::Welcome(welcome(false)).encode().unwrap().payload,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1,"holder_protocols":[3]}"#
+        );
+        let offered = ToClient::Welcome(welcome(true)).encode().unwrap();
+        assert!(offered.payload.ends_with(br#","find_files":true}"#));
+        let old = Frame::new(MSG_WELCOME, br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1}"#.to_vec()).unwrap();
+        assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { find_files: false, .. })));
+        // A query left out is empty; the ids are required.
+        let frame = Frame::new(MSG_AGENT_FIND_FILES, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
+        assert_eq!(
+            ToCore::decode(&frame).unwrap(),
+            ToCore::AgentFindFiles(AgentFindFiles { req: 4, session: 5, query: String::new() })
+        );
+        for payload in [&br#"{"session":5,"query":"a"}"#[..], br#"{"req":4,"query":"a"}"#, br#"{"req":4,"session":5,"query":1}"#] {
+            let frame = Frame::new(MSG_AGENT_FIND_FILES, payload.to_vec()).unwrap();
+            assert!(ToCore::decode(&frame).is_err(), "{payload:?}");
+        }
+        for payload in [&br#"{"session":5}"#[..], br#"{"req":4,"session":5,"paths":"a"}"#, br#"{"req":4,"session":5,"paths":[1]}"#] {
+            let frame = Frame::new(MSG_AGENT_FILES, payload.to_vec()).unwrap();
+            assert!(ToClient::decode(&frame).is_err(), "{payload:?}");
+        }
+    }
+
+    /// The largest answer: [`MAX_FOUND`] paths at their bound, each
+    /// escaping to twice its bytes, under the longest query, fits a frame.
+    #[test]
+    fn the_largest_file_search_answer_fits_one_frame() {
+        let files = ToClient::AgentFiles(AgentFiles {
+            req: u64::MAX,
+            session: u32::MAX,
+            query: "\"".repeat(MAX_FIND_QUERY),
+            paths: vec!["\"".repeat(MAX_FOUND_PATH); MAX_FOUND],
+            partial: true,
+        });
+        let frame = files.encode().expect("fits a frame");
+        assert_eq!(ToClient::decode(&frame).unwrap(), files);
     }
 
     #[test]
