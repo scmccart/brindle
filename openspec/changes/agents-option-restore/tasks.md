@@ -24,5 +24,6 @@
 
 ## 4. Docs and checks
 
-- [ ] 4.1 Update `docs/code-map.md`'s ACP client entry (the restore step, `Applied`, `kept`, `restore.rs`, the checkpoint fields); no dump line changes, so CLAUDE.md is unchanged. Verify by reading the entry against the code.
+- [x] 4.1 Update `docs/code-map.md`'s ACP client entry (the restore step, `Applied`, `kept`, `restore.rs`, the checkpoint fields); no dump line changes, so CLAUDE.md is unchanged. Verify by reading the entry against the code.
+  Done: a "Kept values" paragraph after the starting values', the phase's fields and the module list; README.md's agent options say what a continue does, and `fcis`'s table names `restore.rs` (with 2.1).
 - [ ] 4.2 Run `cargo test --locked --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and the agent e2e cases (`-- agent-`) at `BRINDLE_E2E_SLOW=2`, then `scripts/lint-commits`.

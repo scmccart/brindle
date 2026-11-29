@@ -36,4 +36,4 @@ So a user who continues a Claude or Codex conversation, by Continue conversation
 - **`brindle-remote-agent`**: a new pure `acp/reduce/restore.rs` (the kept values, their order and texts, and the restore step), `Phase::Applying`'s kind, the kept values updated in `acp/reduce/options.rs`, `ready` in `acp/reduce/lifecycle.rs`, and the checkpoint's `kept` and `restoring` fields and the applying phase's kind (`acp/checkpoint/state.rs`, format 2, amended).
 - **`brindle`**: nothing in `src/`.
 - **Tests:** the three captures as fixtures with a replay test each, reducer and checkpoint unit tests, real-role tests with the fake ACP agent (`remote-agent/tests/agents.rs`), the e2e case `agent-option-set-back`, and `agent-option-continue` changed (a mode set back rather than announced).
-- **Docs:** `docs/code-map.md`'s ACP client entry.
+- **Docs:** `docs/code-map.md`'s ACP client entry, README.md's agent options, and `fcis`'s whole pure modules table.
