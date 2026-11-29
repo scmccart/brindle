@@ -76,6 +76,7 @@ pub enum Call {
     Choose(Option<String>),
     SetOption(String, OptionValue),
     SetTitle(String),
+    DismissPlan(Option<String>),
 }
 
 pub type Calls = Rc<RefCell<Vec<Call>>>;
@@ -185,6 +186,10 @@ impl Requests for FakeRequests {
 
     fn set_title(&self, title: &str) -> Result<RequestId, NotSent> {
         self.record(Call::SetTitle(title.to_string()))
+    }
+
+    fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent> {
+        self.record(Call::DismissPlan(plan.map(str::to_string)))
     }
 }
 

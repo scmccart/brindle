@@ -647,7 +647,8 @@ mod tests {
     /// replay holding plans carries them.
     #[test]
     fn plans_fold_and_replay() {
-        use crate::agent::transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
+        use crate::agent::transcript::{ItemStatus, Plan, PlanBody, Priority};
+        use brindle_transcript::PlanItem;
         let plan = Plan {
             id: String::new(),
             body: PlanBody::Items {
@@ -658,7 +659,7 @@ mod tests {
         let mut shared = AgentShared::new();
         shared.apply(&values(&[Event::Plan { plan: plan.clone() }])).unwrap();
         assert_eq!(shared.take_changes(), Changes { plans_changed: true, ..Changes::default() });
-        assert_eq!(shared.transcript().plans(), [plan.clone()]);
+        assert_eq!(shared.transcript().plans(), std::slice::from_ref(&plan));
         shared.apply(&values(&[Event::PlanRemoved { id: String::new() }])).unwrap();
         assert_eq!(shared.take_changes(), Changes { plans_changed: true, ..Changes::default() });
         assert!(shared.transcript().plans().is_empty());

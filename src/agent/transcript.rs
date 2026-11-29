@@ -15,7 +15,7 @@ pub use brindle_transcript::{
 };
 pub use brindle_transcript::SessionDetails;
 /// The agent's plans (OpenSpec change `agents-plans`).
-pub use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
+pub use brindle_transcript::{ItemStatus, Plan, PlanBody, Priority};
 /// The tests' kept-text ids; the app reads them inside an [`Attachment`].
 #[cfg(test)]
 pub use brindle_transcript::AttachmentId;

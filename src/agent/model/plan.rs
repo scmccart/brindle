@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use brindle_ui::{Inline, RichBlock};
+use brindle_ui::{Inline, PlanStatus, RichBlock};
 
 use crate::agent::markdown::{self, Part};
 use crate::agent::tool::Shown;
@@ -23,14 +23,6 @@ pub enum Summary {
     Items { done: usize, total: usize, current: Option<String> },
     /// A Markdown plan's first heading, else its first line.
     Markdown { title: String },
-}
-
-/// The summary line of `plan`.
-pub fn plan_summary(plan: &Plan) -> Summary {
-    match &plan.body {
-        PlanBody::Items { .. } => items_summary(plan),
-        PlanBody::Markdown { text, .. } => Summary::Markdown { title: title_of(text, &rendered(text).0) },
-    }
 }
 
 fn items_summary(plan: &Plan) -> Summary {
@@ -70,6 +62,28 @@ fn rendered(text: &str) -> (Vec<Part>, bool) {
             let block = RichBlock::Paragraph(Inline::plain(text.to_string()));
             (vec![Part { range: 0..text.len(), block: Arc::new(block) }], true)
         }
+    }
+}
+
+/// The mark an item of `status` gets: a status Brindle doesn't know is
+/// drawn as a pending one, not done (its name is in the dump).
+pub fn plan_status(status: &ItemStatus) -> PlanStatus {
+    match status {
+        ItemStatus::Pending | ItemStatus::Other { .. } => PlanStatus::Pending,
+        ItemStatus::InProgress => PlanStatus::InProgress,
+        ItemStatus::Completed => PlanStatus::Completed,
+        ItemStatus::Cancelled => PlanStatus::Cancelled,
+    }
+}
+
+/// The line under an open plan's content for what its bounds left out:
+/// items past the count, or a text's cut end.
+pub fn left_out(parts: &PlanParts) -> Option<String> {
+    match parts {
+        PlanParts::Items { omitted: 0, .. } | PlanParts::Markdown { cut: false, .. } => None,
+        PlanParts::Items { omitted: 1, .. } => Some("1 more item not shown".into()),
+        PlanParts::Items { omitted, .. } => Some(format!("{omitted} more items not shown")),
+        PlanParts::Markdown { cut: true, .. } => Some("The rest of the plan wasn't kept".into()),
     }
 }
 
@@ -213,12 +227,6 @@ impl ChatModel {
         self.plans.set_policy(policy)
     }
 
-    /// The ids `agent_dismiss_plan` asks the server to put away: every
-    /// plan the zone shows.
-    pub fn plan_ids(&self) -> Vec<String> {
-        self.plans.shown.iter().map(|shown| shown.plan.id.clone()).collect()
-    }
-
     /// Takes the transcript's plans at absorb (decision 12): whether the
     /// block changed. A render panic is logged once, as a message's is.
     pub(super) fn take_plans(&mut self, plans: &[Plan]) -> bool {
@@ -234,7 +242,12 @@ impl ChatModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::transcript::PlanItem;
+    use brindle_transcript::PlanItem;
+
+    /// The summary line of `plan`, as the zone builds it.
+    fn plan_summary(plan: &Plan) -> Summary {
+        ShownPlan::build(plan).0.summary
+    }
 
     fn item(text: &str, status: ItemStatus) -> PlanItem {
         PlanItem { text: text.into(), status, priority: Priority::Medium }
@@ -246,6 +259,29 @@ mod tests {
 
     fn markdown_plan(id: &str, text: &str) -> Plan {
         Plan { id: id.into(), body: PlanBody::Markdown { text: text.into(), path: None, cut: false } }
+    }
+
+    /// Each status its own mark, an unknown one not done; the line for
+    /// what the bounds left out.
+    #[test]
+    fn each_status_gets_its_mark_and_what_was_left_out_is_said() {
+        let marks = [
+            ItemStatus::Pending,
+            ItemStatus::InProgress,
+            ItemStatus::Completed,
+            ItemStatus::Cancelled,
+            ItemStatus::Other { name: "blocked".into() },
+        ]
+        .map(|status| plan_status(&status));
+        use PlanStatus::{Cancelled, Completed, InProgress, Pending};
+        assert_eq!(marks, [Pending, InProgress, Completed, Cancelled, Pending]);
+        let items = |omitted| PlanParts::Items { items: Vec::new(), omitted };
+        let text = |cut| PlanParts::Markdown { parts: Vec::new(), path: None, cut };
+        assert_eq!(left_out(&items(0)), None);
+        assert_eq!(left_out(&items(1)).as_deref(), Some("1 more item not shown"));
+        assert_eq!(left_out(&items(12)).as_deref(), Some("12 more items not shown"));
+        assert_eq!(left_out(&text(false)), None);
+        assert_eq!(left_out(&text(true)).as_deref(), Some("The rest of the plan wasn't kept"));
     }
 
     fn summary(done: usize, total: usize, current: Option<&str>) -> Summary {

@@ -3460,6 +3460,15 @@ impl Running {
         let title = title.to_string();
         self.agent_request(|req| ToCore::AgentSetTitle(client::AgentSetTitle { req, session, title }))
     }
+
+    /// Puts away the session's plan `plan`, or every plan it holds with
+    /// `None` (`AGENT_DISMISS_PLAN`, OpenSpec change `agents-plans`): `OK`
+    /// once it is put away; the plan goes with the change that removes it.
+    pub fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let plan = plan.map(str::to_string);
+        self.agent_request(|req| ToCore::AgentDismissPlan(client::AgentDismissPlan { req, session, plan }))
+    }
     /// Cancels the running turn (`AGENT_CANCEL`, which has no answer; a
     /// refused one comes back as the session's note); [`NotSent::Gone`]
     /// once the connection no longer shows the session.

@@ -739,8 +739,8 @@ mod tests {
 
     // agents-plans 4.4: the `--- plan` and `--- plan-item` lines.
 
-    fn plan_item(text: &str, status: ItemStatus, priority: Priority) -> crate::agent::transcript::PlanItem {
-        crate::agent::transcript::PlanItem { text: text.into(), status, priority }
+    fn plan_item(text: &str, status: ItemStatus, priority: Priority) -> brindle_transcript::PlanItem {
+        brindle_transcript::PlanItem { text: text.into(), status, priority }
     }
 
     fn plan_event(id: &str, body: PlanBody) -> Event {
@@ -780,7 +780,8 @@ mod tests {
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
         assert!(dump.contains("--- plan id=\"\" kind=items done=1 total=2 open=yes"), "{dump}");
         assert!(dump.contains("--- plan id=\"design\" kind=markdown open=yes"), "{dump}");
-        assert_eq!(zone.model.plan_ids(), ["", "design"]);
+        let ids: Vec<&str> = zone.model.plans().plans().iter().map(|shown| shown.id()).collect();
+        assert_eq!(ids, ["", "design"]);
         // Removed, the lines go.
         zone.feed(&[Event::PlanRemoved { id: String::new() }, Event::PlanRemoved { id: "design".into() }]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux);

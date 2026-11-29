@@ -42,11 +42,13 @@ use brindle_ui::{Code, CodeBlock, Diff, IconElement};
 use crate::actions::{
     AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
     CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleAgentToolDetails,
+    AgentDismissPlan, ToggleAgentPlan,
 };
+use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
 use crate::agent::model::{
-    self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PromptStatus,
+    self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus, Summary,
     QueueRow, Resend, ShownPart, AttachedState, UsageLevel, UsageNote, WorkingRow, ZoneChoice,
 };
 use crate::agent::tool::{self, DetailPart};
@@ -1083,6 +1085,68 @@ impl AgentView {
     /// action per method in the agent's order with its description,
     /// withheld ones disabled, none focused; Cancel login while one runs.
     /// A note (a refused login, a login program's exit) under the title.
+    /// The agent's plans above the prompt input (OpenSpec change
+    /// `agents-plans`): one block per plan, in the order the agent first
+    /// sent them, open or closed together; a press on a line opens or
+    /// closes them, and its dismiss mark asks the server to put that plan
+    /// away. It reads the parts the model built at absorb.
+    fn plans(&self, view: WeakEntity<AgentView>, cx: &App) -> Option<impl IntoElement + use<>> {
+        let plans = self.agent.read(cx).model().plans();
+        if plans.is_empty() {
+            return None;
+        }
+        let open = plans.open();
+        let muted = cx.ui_theme().muted_foreground;
+        let code_font = Settings::get(cx).font().family;
+        let blocks = plans.plans().iter().map(|shown| {
+            let id = shown.id().to_string();
+            let element = |part: &str| ElementId::Name(format!("agent-plan-{part}:{id}").into());
+            let (agent, dismissed) = (self.agent.downgrade(), self.agent.downgrade());
+            let plan_id = id.clone();
+            let block = UiPlan::new(element("block"), open)
+                .on_toggle(move |_, _, cx| {
+                    agent.update(cx, |agent, cx| agent.toggle_plan(cx)).ok();
+                })
+                .on_dismiss(move |_, cx| {
+                    let plan = Some(plan_id.clone());
+                    dismissed.update(cx, |agent, cx| agent.dismiss_plan(plan, cx)).ok();
+                });
+            let block = match &shown.summary {
+                Summary::Items { done, total, current } => {
+                    block.progress(format!("{done} of {total}")).current(current.clone().map(Into::into))
+                }
+                Summary::Markdown { title } => block.current(Some(title.clone().into())),
+            };
+            if !open {
+                return block;
+            }
+            let view = view.clone();
+            let block = match &shown.parts {
+                PlanParts::Items { items, .. } => block.children(items.iter().enumerate().map(|(index, item)| {
+                    let text = response(
+                        view.clone(),
+                        element(&format!("item-{index}")),
+                        item.parts.iter().map(|part| part.block.clone()),
+                        code_font.clone(),
+                    );
+                    UiPlanItem::new(model::plan_status(&item.status))
+                        .high(item.priority == crate::agent::transcript::Priority::High)
+                        .child(text)
+                })),
+                PlanParts::Markdown { parts, path, .. } => block
+                    .child(response(view, element("text"), parts.iter().map(|part| part.block.clone()), code_font.clone()))
+                    .children(path.clone().map(|path| {
+                        div().text_size(gpui::rems(0.75)).text_color(muted).font_family(code_font.clone()).child(path)
+                    })),
+            };
+            block.children(
+                model::left_out(&shown.parts)
+                    .map(|line| div().text_size(gpui::rems(0.75)).text_color(muted).child(line)),
+            )
+        });
+        Some(div().debug_selector(|| "agent-plans".into()).flex().flex_col().gap_1().children(blocks))
+    }
+
     fn login_row(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let title = login_title(&self.login)?;
         let note = self.agent.read(cx).model().login_note().map(str::to_string);
@@ -1654,6 +1718,7 @@ impl Render for AgentView {
         let notes: Vec<String> = model.notes().map(str::to_string).collect();
         let alert = self.alert(cx);
         let login = self.login_row(cx);
+        let plans = self.plans(cx.weak_entity(), cx);
         let settings = Settings::get(cx);
         let (size, family) = (self.text_size(cx), settings.ui_font_family());
         // The scope's set (the zone's tokens), one source with the
@@ -1695,6 +1760,12 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::copy_last_code))
             .on_action(cx.listener(Self::toggle_thoughts))
             .on_action(cx.listener(Self::toggle_tool_details))
+            .on_action(cx.listener(|this, _: &ToggleAgentPlan, _, cx| {
+                this.agent.update(cx, |agent, cx| agent.toggle_plan(cx));
+            }))
+            .on_action(cx.listener(|this, _: &AgentDismissPlan, _, cx| {
+                this.agent.update(cx, |agent, cx| agent.dismiss_plan(None, cx));
+            }))
             // A link shows the pointing hand only while ctrl is held: a
             // modifiers change with the pointer still reaches only the
             // focused path (the prompt input, inside this), so the frame is
@@ -1760,6 +1831,8 @@ impl Render for AgentView {
                             .px_3()
                             .pt_1()
                             .pb_3()
+                            // Outside the scroller, so it stays in view.
+                            .children(plans)
                             .children(alert)
                             .children(login)
                             // Files hovering over the zone highlight the

@@ -452,6 +452,12 @@ impl Session {
         self.running(|running| running.set_title(title))
     }
 
+    /// Puts away the session's plan `plan`, or every plan with `None`
+    /// (`AGENT_DISMISS_PLAN`), as [`Session::prompt`].
+    pub fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent> {
+        self.running(|running| running.dismiss_plan(plan))
+    }
+
     /// Answers the permission request in entry `entry` with `option`, or
     /// cancelled with none (`AGENT_PERMISSION`), as [`Session::prompt`].
     pub fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {

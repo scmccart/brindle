@@ -74,7 +74,7 @@ pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, Me
 pub use options::KeyOutcome;
 pub use paging::{Earlier, Fetch};
 pub use phase::{AgentPhase, Link, PromptStatus, StartFailure, agent_start};
-pub use plan::{PlanParts, Plans, ShownItem, ShownPlan, Summary, plan_summary};
+pub use plan::{PlanParts, Plans, Summary, left_out, plan_status};
 pub use prompt::{First, Submit};
 #[cfg(test)]
 pub use phase::DisabledWhy;
@@ -598,6 +598,30 @@ mod tests {
             assert_eq!(zone.model.not_sent(Sent::SetTitle, why), Replied::Nothing, "{why:?}");
             assert_eq!(zone.model.refusal(), None, "{why:?}");
         }
+    }
+
+    /// `agents-plans` 6.2a: a dismissal's OK changes nothing (the plan goes
+    /// with the server's removal); a refusal, or one that couldn't go once
+    /// the session is gone or the link is down, is the notice line's text,
+    /// never beside the input; one held while the session starts says
+    /// nothing.
+    #[test]
+    fn a_dismissals_answer() {
+        let mut zone = Zone::ready();
+        zone.model.sent(3, Sent::DismissPlan);
+        assert_eq!(zone.model.replied(3, Ok(())), Replied::Nothing);
+        zone.model.sent(4, Sent::DismissPlan);
+        assert_eq!(
+            zone.model.replied(4, Err("session 2: the session has no plan \"design\"".into())),
+            Replied::PlanRefused("the plan wasn't dismissed: the session has no plan \"design\"".into())
+        );
+        assert_eq!(zone.model.refusal(), None, "not beside the input");
+        for (why, text) in [(NotSent::Gone, UNSENT), (NotSent::LinkDown, ledger::LINK_DOWN)] {
+            let refused = Replied::PlanRefused(format!("the plan wasn't dismissed: {text}"));
+            assert_eq!(zone.model.not_sent(Sent::DismissPlan, why), refused, "{why:?}");
+            assert_eq!(zone.model.refusal(), None, "{why:?}");
+        }
+        assert_eq!(zone.model.not_sent(Sent::DismissPlan, NotSent::Starting), Replied::Nothing);
     }
 
     /// `agents-session-info` decision 5: the zone's note follows the

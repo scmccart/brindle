@@ -1578,3 +1578,78 @@ fn the_contexts_usage_is_the_footer_note() {
     f.feed(&[usage(340_000, 400_000)]);
     assert_eq!(note(&mut f), Some(FooterNote { label: "Context 85% · 340k/400k".into(), tone: FooterTone::Warning }));
 }
+
+fn checklist_plan(id: &str, items: &[(&str, crate::agent::transcript::ItemStatus)]) -> Event {
+    use crate::agent::transcript::{Plan, PlanBody, Priority};
+    let items = items
+        .iter()
+        .map(|(text, status)| brindle_transcript::PlanItem {
+            text: (*text).into(),
+            status: status.clone(),
+            priority: Priority::Medium,
+        })
+        .collect();
+    Event::Plan { plan: Plan { id: id.into(), body: PlanBody::Items { items, omitted: 0 } } }
+}
+
+/// `agents-plans` 6.1: the block shows above the prompt input only while
+/// the session has a plan, outside the conversation's scroller; a press on
+/// its line opens it and keeps the keyboard in the prompt input, and adds
+/// no stop.
+#[test]
+fn the_plan_shows_above_the_prompt_and_a_press_opens_it() {
+    use crate::agent::transcript::ItemStatus;
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    assert!(f.cx.debug_bounds("agent-plans").is_none(), "no plan, no block");
+    let stops = f.tabs(3);
+    f.focus_prompt();
+    f.feed(&[checklist_plan("", &[("Read the test", ItemStatus::Completed), ("Fix it", ItemStatus::InProgress)])]);
+    let block = f.cx.debug_bounds("agent-plans").expect("the block");
+    let prompt = f.cx.debug_bounds("agent-prompt-drop").expect("the prompt input");
+    assert!(block.bottom() <= prompt.top(), "{block:?} above {prompt:?}");
+    assert!(f.cx.debug_bounds("plan-content").is_none(), "closed");
+    let current = f.cx.debug_bounds("plan-current").expect("the current step");
+    f.cx.simulate_click(current.center(), Modifiers::none());
+    f.settle();
+    assert!(f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().plans().open()));
+    let open = f.cx.debug_bounds("agent-plans").expect("the block");
+    assert!(open.size.height > current.size.height * 2., "open: {open:?}");
+    let prompt = f.prompt_handle();
+    assert_eq!(f.focused(), Some(prompt), "the keyboard stays in the prompt input");
+    f.cx.simulate_input("x");
+    assert_eq!(f.draft(), "x");
+    assert_eq!(f.tabs(3), stops, "the plan adds no stop");
+    // The action closes it again.
+    f.focus_prompt();
+    f.cx.dispatch_action(crate::actions::ToggleAgentPlan);
+    f.settle();
+    assert!(!f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().plans().open()), "the action closed it");
+    // (A selector that was drawn keeps its last bounds, so the block's
+    // height says whether the content shows.)
+    let block = f.cx.debug_bounds("agent-plans").expect("the block");
+    let trigger = f.cx.debug_bounds("plan-trigger").expect("its line");
+    assert_eq!(block.size.height, trigger.size.height, "closed again: the line alone");
+    f.feed(&[Event::PlanRemoved { id: String::new() }]);
+    // Removed, nothing is drawn for it: the view draws the block only from
+    // a plan the model holds (the e2e cases read the dump).
+    assert!(f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().plans().is_empty()));
+}
+
+/// `agents-plans` 6.2a: the dismiss mark asks for its plan and the action
+/// for every plan; the plan stays until the server removes it.
+#[test]
+fn the_dismiss_mark_and_the_action_ask_the_server() {
+    use crate::agent::transcript::ItemStatus;
+    let mut f = Fixture::new();
+    f.feed(&[ready(), checklist_plan("design", &[("Draw it", ItemStatus::Pending)])]);
+    let mark = f.cx.debug_bounds("plan-dismiss").expect("a dismiss mark");
+    f.cx.simulate_click(mark.center(), Modifiers::none());
+    f.settle();
+    f.cx.dispatch_action(crate::actions::AgentDismissPlan);
+    f.settle();
+    let dismissals: Vec<Call> = f.calls().into_iter().filter(|call| matches!(call, Call::DismissPlan(_))).collect();
+    assert_eq!(dismissals, [Call::DismissPlan(Some("design".into())), Call::DismissPlan(None)]);
+    assert!(!f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().plans().open()), "the mark didn't open it");
+    assert!(f.cx.debug_bounds("agent-plans").is_some(), "still shown until the server says");
+}

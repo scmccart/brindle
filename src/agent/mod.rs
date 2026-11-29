@@ -144,6 +144,10 @@ pub trait Requests {
     /// OpenSpec change `agents-session-info`): the title comes as a
     /// `Conversation` event once the agent answers.
     fn set_title(&self, title: &str) -> Result<RequestId, NotSent>;
+    /// Puts away the session's plan `plan`, or every plan with `None`
+    /// (`AGENT_DISMISS_PLAN`, OpenSpec change `agents-plans`): the plan
+    /// goes with the change that removes it.
+    fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent>;
 }
 
 /// Opens an agent zone's session on a host (`remote::agent_link`), or a
@@ -238,6 +242,10 @@ impl Requests for crate::remote::AgentLink {
 
     fn set_title(&self, title: &str) -> Result<RequestId, NotSent> {
         crate::remote::AgentLink::set_title(self, title)
+    }
+
+    fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent> {
+        crate::remote::AgentLink::dismiss_plan(self, plan)
     }
 }
 
@@ -1114,7 +1122,9 @@ impl Agent {
             Replied::SetDraft(text) => cx.emit(AgentUpdate::SetDraft(text)),
             Replied::Listed(done) => self.apply_listed(done, cx),
             // Both go to the window's notice line.
-            Replied::OptionRefused(text) | Replied::TitleRefused(text) => cx.emit(OptionRefused(text)),
+            Replied::OptionRefused(text) | Replied::TitleRefused(text) | Replied::PlanRefused(text) => {
+                cx.emit(OptionRefused(text))
+            }
             Replied::Send(step) => self.send_step(step, cx),
             Replied::Nothing => {}
         }
@@ -1469,6 +1479,25 @@ impl Agent {
     pub fn toggle_tool_details(&mut self, cx: &mut Context<Self>) {
         let splices = self.model.toggle_tool_details();
         self.splices(splices, cx);
+    }
+
+    /// `toggle_agent_plan`, or a press on a plan's line (OpenSpec change
+    /// `agents-plans`): open or close the zone's plans.
+    pub fn toggle_plan(&mut self, cx: &mut Context<Self>) {
+        if self.model.toggle_plan() {
+            cx.notify();
+        }
+    }
+
+    /// A press on plan `plan`'s dismiss mark, or `agent_dismiss_plan` with
+    /// `None` for every plan the zone shows: the server is asked to put it
+    /// away (`AGENT_DISMISS_PLAN`), and it goes with the change that
+    /// removes it; a refusal goes to the window's notice line.
+    pub fn dismiss_plan(&mut self, plan: Option<String>, cx: &mut Context<Self>) {
+        if self.model.plans().is_empty() {
+            return;
+        }
+        self.send(Sent::DismissPlan, |requests| requests.dismiss_plan(plan.as_deref()), cx);
     }
 
     fn splices(&mut self, splices: Vec<Splice>, cx: &mut Context<Self>) {

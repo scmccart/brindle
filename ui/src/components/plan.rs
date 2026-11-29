@@ -22,7 +22,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Rems, RenderOnce,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Rems, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
@@ -156,9 +156,10 @@ impl RenderOnce for Plan {
                 .text_color(muted)
                 .hover(move |s| s.bg(hover).text_color(foreground))
                 .child(IconElement::new(Icon::X).size(rems(0.875)))
-                // The press is the mark's alone: the trigger under it
-                // doesn't flip.
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // The click is the mark's alone: stopped here, it never
+                // reaches the trigger under it, which doesn't flip. The
+                // press itself goes on, so an owner's press rule still
+                // runs.
                 .on_click(move |event, window, cx| {
                     cx.stop_propagation();
                     if accepts_click(event) {

@@ -158,6 +158,11 @@ actions!(
         /// Opens every tool call row with a detail when one is closed, else
         /// closes them all.
         ToggleAgentToolDetails,
+        /// Opens the agent's plan, or closes it (OpenSpec change
+        /// `agents-plans`).
+        ToggleAgentPlan,
+        /// Asks the server to put away every plan the zone shows.
+        AgentDismissPlan,
         /// Scrolls the conversation to its end, which it then follows.
         AgentScrollToBottom,
     ]
@@ -258,6 +263,8 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("copy_last_code_block", Some("Copy Last Code Block"), || Box::new(CopyLastCodeBlock)),
     ("toggle_agent_thoughts", Some("Toggle Agent Thoughts"), || Box::new(ToggleAgentThoughts)),
     ("toggle_agent_tool_details", Some("Toggle Tool Details"), || Box::new(ToggleAgentToolDetails)),
+    ("toggle_agent_plan", Some("Toggle Agent Plan"), || Box::new(ToggleAgentPlan)),
+    ("agent_dismiss_plan", Some("Dismiss Agent Plan"), || Box::new(AgentDismissPlan)),
     ("agent_scroll_to_bottom", Some("Scroll Agent to Bottom"), || Box::new(AgentScrollToBottom)),
     // The tab strip as a keyboard stop: unlabelled, for `--action` and user
     // bindings (its keys are the tab list's own).
@@ -393,6 +400,10 @@ pub struct PaletteFacts {
     /// change `agents-prompt-context`): Clear Attachments is listed only
     /// then.
     pub agent_attachments: bool,
+    /// The active agent zone's session has a plan (OpenSpec change
+    /// `agents-plans`): Toggle Agent Plan and Dismiss Agent Plan are
+    /// listed only then.
+    pub agent_plans: bool,
 }
 
 /// The kind of profile a split command asks for, or `None` for any other
@@ -475,6 +486,7 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
         None if action.partial_eq(&AgentOptions) => facts.agent_options,
         None if action.partial_eq(&AgentNextMode) => facts.agent_modes,
         None if action.partial_eq(&AgentClearAttachments) => facts.agent_attachments,
+        None if action.partial_eq(&ToggleAgentPlan) || action.partial_eq(&AgentDismissPlan) => facts.agent_plans,
         None => true,
     };
     kind_listed
@@ -738,6 +750,35 @@ mod tests {
             agent_options: true,
             agent_modes: true,
             agent_attachments: true,
+            agent_plans: true,
+        }
+    }
+
+    /// `agents-plans` 6.2 and 6.2a: Toggle Agent Plan and Dismiss Agent
+    /// Plan only while the agent zone's session has a plan, never in a
+    /// terminal zone; no default keys.
+    #[test]
+    fn the_plan_commands_are_listed_only_with_a_plan() {
+        use std::any::TypeId;
+        let listed = |facts: PaletteFacts, available: &[TypeId]| -> Vec<&'static str> {
+            palette_commands()
+                .into_iter()
+                .filter(|(_, a)| palette_lists(&**a, facts))
+                .filter(|(_, a)| available.contains(&a.as_any().type_id()))
+                .map(|(l, _)| l)
+                .collect()
+        };
+        let agent_zone = [TypeId::of::<ToggleAgentPlan>(), TypeId::of::<AgentDismissPlan>()];
+        let planned = both_kinds(PaletteZone::Agent);
+        assert_eq!(listed(planned, &agent_zone), ["Toggle Agent Plan", "Dismiss Agent Plan"]);
+        assert!(listed(PaletteFacts { agent_plans: false, ..planned }, &agent_zone).is_empty(), "no plan");
+        // A terminal zone has no agent view to answer them, and its facts
+        // never say plans.
+        let terminal = PaletteFacts { zone: PaletteZone::Terminal, agent_plans: false, ..planned };
+        assert!(listed(terminal, &agent_zone).is_empty());
+        let bindings = default_bindings();
+        for action in [&ToggleAgentPlan as &dyn Action, &AgentDismissPlan] {
+            assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
         }
     }
 
