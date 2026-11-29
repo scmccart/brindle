@@ -57,9 +57,11 @@ pub use event::{
     MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
     CALL_LIMIT, ContentBudget, ContextUsage, Continuation, Conversation, Cost, DecodeError, DiffLine,
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,
-    ITEM_LIMIT, LINE_FRAMING, Location, LoginKind, LoginMethod, MAX_CHOICES, MAX_COMMANDS,
-    MAX_EVENT, MAX_ITEMS, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, NoticeLevel, OptionCategory,
-    OptionChoice, OptionControl, PermissionKind, PermissionOption, PermissionOutcome, RAW_LIMIT,
+    ITEM_LIMIT, ItemStatus, LINE_FRAMING, Location, LoginKind, LoginMethod, MAX_CHOICES,
+    MAX_COMMANDS, MAX_EVENT, MAX_ITEMS, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS,
+    NoticeLevel, OptionCategory, OptionChoice, OptionControl, PLAN_ITEM_TEXT, PLAN_TEXT,
+    PLANS_LIMIT, PermissionKind, PermissionOption, PermissionOutcome, Plan, PlanBody, PlanItem,
+    Priority, RAW_LIMIT,
     SIGNAL_RESERVE, SessionDetails, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ToolItem, ToolKind,
     ToolStatus, TurnState, clean, cleaned_len, item_pieces,
 };
@@ -112,6 +114,9 @@ pub struct Transcript {
     commands: Vec<SlashCommand>,
     /// Set by [`Event::Options`]: the agent's latest list.
     options: Vec<SessionOption>,
+    /// Set by [`Event::Plan`] and [`Event::PlanRemoved`]: the agent's
+    /// plans, in the order they were first set, ids unique.
+    plans: Vec<Plan>,
 }
 
 impl Default for Transcript {
@@ -128,6 +133,7 @@ impl Default for Transcript {
             window: None,
             commands: Vec::new(),
             options: Vec::new(),
+            plans: Vec::new(),
         }
     }
 }

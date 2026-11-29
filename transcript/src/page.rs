@@ -124,6 +124,8 @@ impl Transcript {
             | Event::Trimmed { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
+            | Event::Plan { .. }
+            | Event::PlanRemoved { .. }
             | Event::Window { .. } => None,
         }) else {
             return match self.window {
@@ -277,6 +279,9 @@ impl Transcript {
             emit(Event::Options {
                 options: self.options.clone(),
             })?;
+        }
+        for plan in &self.plans {
+            emit(Event::Plan { plan: plan.clone() })?;
         }
         Ok(())
     }
@@ -1311,6 +1316,41 @@ mod tests {
                 .iter()
                 .all(|event| matches!(event, Event::Added { .. } | Event::Appended { .. }))
         );
+    }
+
+    /// Plans follow the lists in a replay and in every page, outside the
+    /// page's budget, and a fetch carries none (OpenSpec change
+    /// `agents-plans`, decision 11).
+    #[test]
+    fn a_replay_and_a_page_carry_the_plans_after_the_lists_and_a_fetch_none() {
+        let mut server = long(10, 100);
+        let commands = Event::Commands {
+            commands: vec![compact()],
+        };
+        let first = Event::Plan {
+            plan: checklist("", &[("a", ItemStatus::InProgress)]),
+        };
+        let second = Event::Plan {
+            plan: markdown_plan("design", &"x".repeat(2000), Some("/p/PLAN.md")),
+        };
+        for event in [&first, &commands, &second] {
+            server.apply(event).unwrap();
+        }
+        let replay = server.replay();
+        let tail = &replay[replay.len() - 4..];
+        assert!(matches!(tail[0], Event::Agent { .. }));
+        assert_eq!(tail[1..], [commands, first.clone(), second.clone()]);
+        assert_eq!(fold(&replay), Ok(server.clone()));
+        let page = server.page(150);
+        assert_eq!(page[page.len() - 2..], [first, second]);
+        let copy = fold(&page).unwrap();
+        assert_eq!(copy, server.suffix(copy.window().unwrap().from));
+        assert_eq!(copy.plans(), server.plans());
+        let mut prepended = copy.clone();
+        let fetched = server.fetch(copy.window().unwrap().from, 1 << 20);
+        assert!(!fetched.events.iter().any(|event| matches!(event, Event::Plan { .. })));
+        prepended.prepend(&fetched.events, fetched.more).unwrap();
+        assert_eq!(prepended.plans(), server.plans());
     }
 
     /// A replay of a tool entry of 32 small items sends one `ToolItems`; a

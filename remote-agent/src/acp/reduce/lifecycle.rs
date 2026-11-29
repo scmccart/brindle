@@ -1059,6 +1059,8 @@ mod tests {
             | Event::Trimmed { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
+            | Event::Plan { .. }
+            | Event::PlanRemoved { .. }
             | Event::Window { .. } => None,
         });
         assert!(matches!(last_agent, Some(AgentState::Failed { .. })));

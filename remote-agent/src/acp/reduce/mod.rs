@@ -1469,6 +1469,8 @@ impl Step<'_> {
             | Event::Conversation { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
+            | Event::Plan { .. }
+            | Event::PlanRemoved { .. }
             | Event::Window { .. } => return,
         };
         self.out.events.push(event);
@@ -1528,7 +1530,9 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
         | Event::Trimmed { .. }
         | Event::Window { .. }
         | Event::Commands { .. }
-        | Event::Options { .. } => None,
+        | Event::Options { .. }
+        | Event::Plan { .. }
+        | Event::PlanRemoved { .. } => None,
     };
     let rest = format!("is {len} bytes; one transcript event may be at most {limit}");
     match entry {

@@ -70,6 +70,9 @@ pub struct Changes {
     /// `agents-commands`): read both lists whole with
     /// [`Transcript::commands`] and [`Transcript::options`].
     pub lists_changed: bool,
+    /// A `Plan` or `PlanRemoved` event came (OpenSpec change
+    /// `agents-plans`): read the plans whole with [`Transcript::plans`].
+    pub plans_changed: bool,
     /// A replay started: the transcript was rebuilt from nothing, and the
     /// zone starts over from it.
     pub reset: bool,
@@ -219,6 +222,8 @@ impl AgentShared {
             | Event::Trimmed { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
+            | Event::Plan { .. }
+            | Event::PlanRemoved { .. }
             | Event::Window { .. } => None,
         };
         self.transcript
@@ -248,6 +253,8 @@ impl AgentShared {
             Event::Turn { .. } | Event::Agent { .. } | Event::Conversation { .. } => changes.turn_or_agent = true,
             // The agent's commands and options (`agents-commands`).
             Event::Commands { .. } | Event::Options { .. } => changes.lists_changed = true,
+            // The agent's plans (`agents-plans`).
+            Event::Plan { .. } | Event::PlanRemoved { .. } => changes.plans_changed = true,
             Event::Trimmed { through, .. } => changes.trimmed(*through),
             // Only in a replay, after its reset: the zone reads the window
             // from the transcript on every absorb.
@@ -634,6 +641,39 @@ mod tests {
         assert!(changes.reset && changes.lists_changed);
         assert_eq!(shared.transcript(), &source);
         assert_eq!((shared.transcript().commands().len(), shared.transcript().options().len()), (1, 1));
+    }
+
+    /// `agents-plans` 4.2: a plan and its removal fold and say so; a
+    /// replay holding plans carries them.
+    #[test]
+    fn plans_fold_and_replay() {
+        use crate::agent::transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
+        let plan = Plan {
+            id: String::new(),
+            body: PlanBody::Items {
+                items: vec![PlanItem { text: "Fix it".into(), status: ItemStatus::InProgress, priority: Priority::Medium }],
+                omitted: 0,
+            },
+        };
+        let mut shared = AgentShared::new();
+        shared.apply(&values(&[Event::Plan { plan: plan.clone() }])).unwrap();
+        assert_eq!(shared.take_changes(), Changes { plans_changed: true, ..Changes::default() });
+        assert_eq!(shared.transcript().plans(), [plan.clone()]);
+        shared.apply(&values(&[Event::PlanRemoved { id: String::new() }])).unwrap();
+        assert_eq!(shared.take_changes(), Changes { plans_changed: true, ..Changes::default() });
+        assert!(shared.transcript().plans().is_empty());
+
+        let mut source = Transcript::new();
+        for event in [added(1, Entry::user("hi")), Event::Plan { plan }] {
+            source.apply(&event).unwrap();
+        }
+        let mut shared = AgentShared::new();
+        shared.replay_start();
+        shared.apply(&values(&source.replay())).unwrap();
+        shared.replay_end();
+        let changes = shared.take_changes();
+        assert!(changes.reset && changes.plans_changed);
+        assert_eq!(shared.transcript(), &source);
     }
 
     /// Tool content for an entry below the window changes nothing the zone

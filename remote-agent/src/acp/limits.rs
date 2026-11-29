@@ -832,7 +832,9 @@ mod tests {
             | Event::Trimmed { .. }
             | Event::Window { .. }
             | Event::Commands { .. }
-            | Event::Options { .. } => None,
+            | Event::Options { .. }
+            | Event::Plan { .. }
+            | Event::PlanRemoved { .. } => None,
         }
     }
 

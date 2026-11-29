@@ -792,6 +792,22 @@ fn shape(event: &Event) -> String {
             "options {}",
             options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>().join(" ")
         ),
+        Event::Plan { plan } => format!("plan {:?} {}", plan.id, plan_progress(plan)),
+        Event::PlanRemoved { id } => format!("plan removed {id:?}"),
+    }
+}
+
+/// A plan as `done/total` items completed, or `markdown` for a text.
+fn plan_progress(plan: &brindle_transcript::Plan) -> String {
+    match &plan.body {
+        brindle_transcript::PlanBody::Items { items, .. } => {
+            let done = items
+                .iter()
+                .filter(|item| item.status == brindle_transcript::ItemStatus::Completed)
+                .count();
+            format!("{done}/{}", items.len())
+        }
+        brindle_transcript::PlanBody::Markdown { .. } => "markdown".into(),
     }
 }
 
@@ -2098,6 +2114,8 @@ fn kind(event: &Event) -> &'static str {
         Event::Window { .. } => "window",
         Event::Commands { .. } => "commands",
         Event::Options { .. } => "options",
+        Event::Plan { .. } => "plan",
+        Event::PlanRemoved { .. } => "plan_removed",
     }
 }
 
