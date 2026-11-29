@@ -10,6 +10,7 @@
 - **Claude (`session/resume`):** the mode is kept; the model isn't: it comes back as `sonnet` after it was set to `default` (Opus). No update follows.
 - **Codex (`session/resume`):** neither the mode nor the model is kept; both come back as the agent's defaults. No update follows (Codex says in a message that the model differs, and suggests switching back).
 - **Copilot (`session/load`):** both are kept. A `config_option_update` and a `current_mode_update` follow during the load's replay, the first with a transient empty `currentValue` for the mode.
+- **Antigravity (`session/resume`)**, from the later captures on `origin/capture/option-restore`: neither is kept (`plan` → `default`, `gemini-3.8-flash` → `gemini-4-hydrogen`). Those captures also show that a model set back on a resumed Claude or Codex session takes effect (the next turn's `_meta.quota.model_usage` names it); see design.md's capture requests.
 
 So a user who continues a Claude or Codex conversation, by Continue conversation or a login's restart, silently gets another model, and with Codex another mode, from the one the conversation had. The footer shows the agent's values, but nothing says they changed, and the next prompt runs on them.
 

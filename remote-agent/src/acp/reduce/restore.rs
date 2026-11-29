@@ -871,4 +871,206 @@ mod restoring {
         );
         assert_eq!(mode_notices(&agent).len(), 1, "the first run's own: {:?}", agent.notices());
     }
+
+    // --- the set-back captures (`origin/capture/option-restore`) ---------
+    //
+    // Each conversation was set, its agent stopped and a new one resumed
+    // it, and the capture's client set the values back itself, then sent a
+    // turn: so the agents' answers to the very sets the core sends back
+    // are in the logs.
+
+    const CLAUDE_SET_BACK: &[u8] =
+        include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-option-restore.log");
+    const CODEX_SET_BACK: &[u8] = include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-option-restore.log");
+    const ANTIGRAVITY_SET_BACK: &[u8] =
+        include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.17-option-restore.log");
+    const COPILOT_WHILE_READY: &[u8] =
+        include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-option-restore.log");
+
+    /// A process's lines as exchanges: each client line with the agent's
+    /// lines up to the client's next.
+    fn exchanges(lines: &[(bool, Value)]) -> Vec<Vec<(bool, Value)>> {
+        let mut out: Vec<Vec<(bool, Value)>> = Vec::new();
+        for line in lines {
+            if line.0 {
+                out.push(Vec::new());
+            }
+            out.last_mut().expect("a client line first").push(line.clone());
+        }
+        out
+    }
+
+    /// The request's method and params, its session aside.
+    fn request_of(line: &Value) -> (Value, Value) {
+        let mut params = line["params"].clone();
+        if let Some(params) = params.as_object_mut() {
+            params.remove("sessionId");
+        }
+        (line["method"].clone(), params)
+    }
+
+    /// Feeds an exchange's agent lines, its answer renumbered to `own`.
+    fn feed_exchange(agent: &mut Agent, exchange: &[(bool, Value)], own: u64) {
+        let asked = exchange[0].1["id"].clone();
+        for (_, line) in &exchange[1..] {
+            let mut message = line.clone();
+            if message.get("method").is_none() && message["id"] == asked {
+                message["id"] = Value::from(own);
+            }
+            agent.feed(&message.to_string());
+        }
+    }
+
+    /// Plays a continue's process as the agent would answer the core: its
+    /// start requests answered as captured, each set the core sends
+    /// answered with the capture's exchange for the same set (its updates
+    /// included), and a turn once the agent is ready. The capture's sets
+    /// the core doesn't send are left out, answers and updates with them.
+    /// Gives the core's sets as `(method, params)`.
+    fn respond(agent: &mut Agent, lines: &[(bool, Value)]) -> Vec<(Value, Value)> {
+        let base = agent.sent.len();
+        let mut sets: Vec<Vec<(bool, Value)>> = Vec::new();
+        let mut answered: Vec<u64> = Vec::new();
+        let mut drain = |agent: &mut Agent, sets: &mut Vec<Vec<(bool, Value)>>| {
+            while let Some(set) = agent
+                .sent_since(base)
+                .iter()
+                .find(|line| {
+                    let method = line["method"].as_str().unwrap_or_default();
+                    method.starts_with("session/set_")
+                        && !answered.contains(&line["id"].as_u64().unwrap_or_default())
+                })
+                .cloned()
+            {
+                let own = set["id"].as_u64().expect("an id");
+                let at = sets
+                    .iter()
+                    .position(|exchange| request_of(&exchange[0].1) == request_of(&set))
+                    .unwrap_or_else(|| panic!("the core sent a set the capture has no answer for: {set}"));
+                let exchange = sets.remove(at);
+                answered.push(own);
+                feed_exchange(agent, &exchange, own);
+            }
+        };
+        for exchange in exchanges(lines) {
+            let method = exchange[0].1["method"].as_str().expect("a request").to_owned();
+            match method.as_str() {
+                "session/set_config_option" | "session/set_mode" => sets.push(exchange),
+                "session/prompt" => {
+                    drain(agent, &mut sets);
+                    assert!(ready(agent), "ready before the turn: {:?}", agent.s.phase());
+                    let text = exchange[0].1["params"]["prompt"][0]["text"].as_str().expect("text");
+                    assert_eq!(agent.prompt(text).reply, Some(Ok(())));
+                    let own = agent.prompt_id();
+                    feed_exchange(agent, &exchange, own);
+                }
+                // `initialize` and the continue the core chose, which must be
+                // the capture's.
+                _ => {
+                    let sent = agent.sent.last().expect("a line sent").clone();
+                    assert_eq!(sent["method"].as_str(), Some(method.as_str()), "the core's request");
+                    feed_exchange(agent, &exchange, sent["id"].as_u64().expect("an id"));
+                }
+            }
+        }
+        drain(agent, &mut sets);
+        agent
+            .sent_since(base)
+            .iter()
+            .filter(|line| line["method"].as_str().is_some_and(|method| method.starts_with("session/set_")))
+            .map(request_of)
+            .collect()
+    }
+
+    /// The first process played, its exit, `AGENT_RESTART` and the second
+    /// answered by `respond`; gives the agent, the core's sets and the
+    /// notices the continue added.
+    fn set_back(log: &[u8]) -> (Agent, Vec<(Value, Value)>, Vec<String>) {
+        let runs = processes(log);
+        assert_eq!(runs.len(), 2);
+        let mut agent = Agent::in_dir("/home/user/scratch");
+        agent.step(Input::Spawned);
+        play(&mut agent, &runs[0]);
+        assert!(ready(&agent));
+        agent.exit();
+        let notices = agent.notices().len();
+        assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
+        agent.step(Input::Spawned);
+        let sets = respond(&mut agent, &runs[1]);
+        let said = agent.notices()[notices..].to_vec();
+        (agent, sets, said)
+    }
+
+    fn config_set(id: &str, value: &str) -> (Value, Value) {
+        (json!("session/set_config_option"), json!({"configId": id, "value": value}))
+    }
+
+    fn kept(agent: &Agent, id: &str) -> Option<Value> {
+        agent.s.kept.iter().find(|kept| kept.id == id).map(|kept| kept.to_value()["value"]["value"].clone())
+    }
+
+    #[test]
+    fn claudes_resume_gets_haiku_set_back_and_takes_its_turn() {
+        let (agent, sets, said) = set_back(CLAUDE_SET_BACK);
+        assert_eq!(sets, [config_set("model", "haiku")]);
+        assert!(ready(&agent));
+        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("haiku".into(), "auto".into()));
+        assert!(said.iter().any(|text| text.starts_with("the agent didn't keep the conversation's Model;")), "{said:?}");
+        assert!(!said.iter().any(|text| text.starts_with("Mode") || text.contains("no longer offers")), "{said:?}");
+        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "Reply with just OK.");
+    }
+
+    #[test]
+    fn codexs_resume_gets_its_model_and_mode_set_back_as_config_options() {
+        let (agent, sets, said) = set_back(CODEX_SET_BACK);
+        // Its mode is a config option, so the mode goes back through
+        // `session/set_config_option` (answered with the options), never
+        // `session/set_mode` (answered `{}` and no update).
+        assert_eq!(sets, [config_set("model", "gpt-5.6-terra"), config_set("mode", "read-only")]);
+        assert!(ready(&agent), "nothing left waiting: {:?}", agent.s.phase());
+        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("gpt-5.6-terra".into(), "read-only".into()));
+        assert_eq!(said.iter().filter(|text| text.starts_with("the agent didn't keep the conversation's")).count(), 2);
+        assert!(!said.iter().any(|text| text.starts_with("Mode")), "{said:?}");
+        assert_eq!((kept(&agent, "model"), kept(&agent, "mode")), (Some(json!("gpt-5.6-terra")), Some(json!("read-only"))));
+    }
+
+    #[test]
+    fn antigravitys_resume_gets_its_model_set_back_and_its_answer_brings_the_mode() {
+        let (agent, sets, said) = set_back(ANTIGRAVITY_SET_BACK);
+        // The model first. The capture set the mode first, so its answer to
+        // the model's set already holds Plan, and the mode needs no set.
+        assert_eq!(sets, [config_set("model", "gemini-3.8-flash")]);
+        assert!(ready(&agent));
+        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("gemini-3.8-flash".into(), "plan".into()));
+        assert!(said.iter().any(|text| text.starts_with("the agent didn't keep the conversation's Model;")), "{said:?}");
+        assert!(!said.iter().any(|text| text.starts_with("Mode") || text.contains("no longer offers")), "{said:?}");
+        assert_eq!((kept(&agent, "model"), kept(&agent, "mode")), (Some(json!("gemini-3.8-flash")), Some(json!("plan"))));
+    }
+
+    #[test]
+    fn copilots_sets_while_ready_are_kept_as_they_take_and_its_start_empty_mode_isnt() {
+        const AGENT: &str = "https://agentclientprotocol.com/protocol/session-modes#agent";
+        const PLAN: &str = "https://agentclientprotocol.com/protocol/session-modes#plan";
+        let runs = processes(COPILOT_WHILE_READY);
+        assert_eq!(runs.len(), 1);
+        let mut agent = Agent::in_dir("/home/user/scratch");
+        agent.step(Input::Spawned);
+        let mut after = Vec::new();
+        for exchange in exchanges(&runs[0]) {
+            play(&mut agent, &exchange);
+            let method = exchange[0].1["method"].as_str().expect("a request").to_owned();
+            let shown = if agent.s.transcript.options().is_empty() { String::new() } else { current(&agent, "mode") };
+            after.push((method, kept(&agent, "mode"), kept(&agent, "allow_all"), shown));
+        }
+        let at = |n: usize| after[n].clone();
+        // `session/new`: the empty mode before its answer is never kept.
+        assert_eq!(at(1), ("session/new".into(), Some(json!(AGENT)), Some(json!("off")), AGENT.into()));
+        assert_eq!(at(2), ("session/set_config_option".into(), Some(json!(PLAN)), Some(json!("off")), PLAN.into()));
+        assert_eq!(at(4), ("session/set_config_option".into(), Some(json!(PLAN)), Some(json!("auto")), PLAN.into()));
+        assert_eq!(at(6), ("session/set_config_option".into(), Some(json!(AGENT)), Some(json!("auto")), AGENT.into()));
+        assert!(ready(&agent));
+        let notices = agent.notices();
+        assert_eq!(mode_notices(&agent), ["Mode: Plan", "Mode: Agent"], "{notices:?}");
+        assert!(!notices.iter().any(|text| text.contains("set back") || text.contains("no longer offers")), "{notices:?}");
+    }
 }

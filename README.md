@@ -1070,7 +1070,7 @@ new value shows once the agent takes it; a refusal says why on the
 window's config line, or in the conversation when the agent refused. An
 agent that stops takes its commands and options with it, and a continued
 one brings its own. Some agents forget a conversation's model or mode when
-they continue it (Claude its model, Codex both), so when Continue
+they continue it (Claude its model, Codex and Antigravity both), so when Continue
 conversation starts the agent again, the terminal server sets back each
 value the conversation had and the agent's answer lost, model first, before
 the zone shows the agent ready, with a notice for each. One the agent no

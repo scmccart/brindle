@@ -23,6 +23,9 @@
 - [x] 3.2 Add `agent-option-set-back` to `tests/e2e/cases/agent_options.rs` and the case list (the `agent-zones` delta's scenario), and change `agent-option-continue` (its mode set back, no `Mode:` notice). Verify with `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 BRINDLE_E2E_SLOW=2 cargo test --test e2e -- agent-option`.
   Done: the user sets Sonnet in the options palette and Plan with `agent_next_mode`; all nine `agent-option-*` cases pass at `BRINDLE_E2E_SLOW=2`. No dump line is new.
 
+- [x] 3.3 Take the set-back captures from `origin/capture/option-restore` (claude-agent-acp 0.113.0, codex-acp 2.12.1, antigravity 1.5.17 and copilot 1.0.117 `-option-restore.log`, with `scripts/capture-option-restore.py`) and replay each in `restore.rs`, the core's sets answered with the capture's exchange for the same set. Verify with `cargo test -p brindle-remote-agent acp::reduce::restore`.
+  Done: 4 replay tests; Codex's mode goes back through `session/set_config_option`, never the `set_mode` its capture answered `{}` with no update; design.md's capture requests now say what each answered.
+
 ## 4. Docs and checks
 
 - [x] 4.1 Update `docs/code-map.md`'s ACP client entry (the restore step, `Applied`, `kept`, `restore.rs`, the checkpoint fields); no dump line changes, so CLAUDE.md is unchanged. Verify by reading the entry against the code.
