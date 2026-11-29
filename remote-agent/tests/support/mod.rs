@@ -1347,31 +1347,99 @@ impl TestClient {
         self.agent_reply(req)
     }
 
-    /// `AGENT_ATTACH`: `text` kept for the session as upload `upload`.
-    pub fn attach_text(&mut self, session: SessionId, upload: u64, name: &str, text: &str) -> Result<(), client::ErrorMessage> {
+    /// `AGENT_UPLOAD_BEGIN`: an upload of `kind` and `bytes` declared, or
+    /// the refusal (OpenSpec change `agents-prompt-images`).
+    pub fn upload_begin(
+        &mut self,
+        session: SessionId,
+        upload: u64,
+        kind: client::UploadKind,
+        name: &str,
+        bytes: usize,
+    ) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
-        self.send(client::ToCore::AgentAttach(client::AgentAttach {
+        self.send(client::ToCore::AgentUploadBegin(client::AgentUploadBegin {
             req,
             session,
             upload,
+            kind,
             name: name.into(),
-            text: text.into(),
+            bytes: bytes as u64,
         }));
         self.agent_reply(req)
     }
 
-    /// `AGENT_READ_ATTACHMENT`: the kept text `id`, or the refusal.
-    pub fn read_attachment(&mut self, session: SessionId, id: u64) -> Result<String, client::ErrorMessage> {
+    /// `AGENT_UPLOAD_CHUNK`s of `data`, each at most a frame's.
+    pub fn upload_pieces(&mut self, session: SessionId, upload: u64, data: &[u8]) {
+        for piece in data.chunks(client::MAX_PIECE) {
+            self.send(client::ToCore::AgentUploadChunk(client::AgentUploadChunk {
+                session,
+                upload,
+                data: piece.to_vec(),
+            }));
+        }
+    }
+
+    /// `AGENT_UPLOAD_END`: the upload complete, or the refusal.
+    pub fn upload_end(&mut self, session: SessionId, upload: u64) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
-        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id }));
+        self.send(client::ToCore::AgentUploadEnd(client::AgentUploadEnd { req, session, upload }));
+        self.agent_reply(req)
+    }
+
+    /// `data` of `kind` kept for the session as upload `upload`: begin,
+    /// pieces and end, stopping at the first refusal.
+    pub fn upload(
+        &mut self,
+        session: SessionId,
+        upload: u64,
+        kind: client::UploadKind,
+        name: &str,
+        data: &[u8],
+    ) -> Result<(), client::ErrorMessage> {
+        self.upload_begin(session, upload, kind, name, data.len())?;
+        self.upload_pieces(session, upload, data);
+        self.upload_end(session, upload)
+    }
+
+    /// `text` kept for the session as upload `upload`.
+    pub fn attach_text(&mut self, session: SessionId, upload: u64, name: &str, text: &str) -> Result<(), client::ErrorMessage> {
+        self.upload(session, upload, client::UploadKind::Text, name, text.as_bytes())
+    }
+
+    /// One `AGENT_READ_ATTACHMENT` from `offset`: the piece and the whole
+    /// length, or the refusal.
+    pub fn read_piece(&mut self, session: SessionId, id: u64, offset: u64) -> Result<(Vec<u8>, u64), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id, offset }));
         match self.reply(req) {
             ToClient::Attachment(answer) => {
-                assert_eq!((answer.session, answer.id), (session, id));
-                Ok(answer.text)
+                assert_eq!((answer.session, answer.id, answer.offset), (session, id, offset));
+                Ok((answer.data, answer.total))
             }
             ToClient::Error(error) => Err(error),
             other => panic!("expected ATTACHMENT or ERROR, got {other:?}"),
         }
+    }
+
+    /// The kept attachment `id`'s bytes, read a piece at a time, or the
+    /// refusal.
+    pub fn read_bytes(&mut self, session: SessionId, id: u64) -> Result<Vec<u8>, client::ErrorMessage> {
+        let mut bytes = Vec::new();
+        loop {
+            let (piece, total) = self.read_piece(session, id, bytes.len() as u64)?;
+            let done = piece.is_empty();
+            bytes.extend(piece);
+            if done || bytes.len() as u64 >= total {
+                return Ok(bytes);
+            }
+        }
+    }
+
+    /// The kept text `id`, or the refusal.
+    pub fn read_attachment(&mut self, session: SessionId, id: u64) -> Result<String, client::ErrorMessage> {
+        self.read_bytes(session, id)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// `AGENT_FIND_FILES`: the session's directory searched for `query`

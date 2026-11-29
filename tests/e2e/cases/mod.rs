@@ -17,6 +17,7 @@ mod commands;
 mod conversations;
 mod dump;
 mod fonts;
+mod images;
 mod input;
 mod instance;
 mod launch;
@@ -375,6 +376,11 @@ fn unix() -> Vec<Case> {
         display("agent-attach-queue", attach::queue).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-attach-settings", attach::settings).needs_fake_agent(),
+        display("agent-image-attach", images::attach).needs_fake_agent(),
+        display("agent-image-bounds", images::bounds).needs_fake_agent(),
+        display("agent-image-queue", images::queue).needs_fake_agent(),
+        display("agent-image-restore", images::restore).needs_fake_agent(),
+        display("agent-text-large", images::text_large).needs_fake_agent(),
     ]
 }
 
@@ -393,6 +399,11 @@ pub fn self_test_agent_layout() -> Result {
 /// The attachment cases' dump lines (`--self-test`).
 pub fn self_test_attach() -> Result {
     attach::self_test()
+}
+
+/// The image cases' hash and generated files (`--self-test`).
+pub fn self_test_images() -> Result {
+    images::self_test()
 }
 
 /// The `agent-earlier-*` cases' long conversation script (`--self-test`).

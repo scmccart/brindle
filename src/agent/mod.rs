@@ -78,7 +78,7 @@ use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, co
 use crate::agent::transcript::{Conversation, EntryId};
 use crate::config::{Config, Profile};
 use crate::notify::osc::{Notice, Source};
-use crate::remote::protocol::client::{OptionValue, PromptAttachment};
+use crate::remote::protocol::client::{OptionValue, PromptAttachment, UploadKind};
 use crate::remote::protocol::{RequestId, SessionId};
 use crate::remote::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
@@ -92,14 +92,20 @@ use crate::terminal::status::State;
 /// sent ([`NotSent`], which the model decides on: [`ChatModel::not_sent`]).
 pub trait Requests {
     /// `AGENT_PROMPT` with its attachments, each a link or an upload
-    /// [`Requests::attach`] numbered.
+    /// [`Requests::upload`] numbered.
     fn prompt(&self, text: &str, attachments: Vec<PromptAttachment>) -> Result<RequestId, NotSent>;
-    /// Keeps a text for the next prompt (`AGENT_ATTACH`, OpenSpec change
-    /// `agents-prompt-context`): the request's id is its upload number.
-    fn attach(&self, name: &str, text: &str) -> Result<RequestId, NotSent>;
-    /// Reads a kept text (`AGENT_READ_ATTACHMENT`): it comes as
-    /// [`AgentEvent::Attachment`] in place of a reply.
-    fn read_attachment(&self, id: u64) -> Result<RequestId, NotSent>;
+    /// Keeps an attachment for the next prompt, uploaded in pieces off the
+    /// UI thread (OpenSpec change `agents-prompt-images`, decision 6): the
+    /// request's id is its upload number, its progress comes as
+    /// [`AgentEvent::UploadProgress`], and its one reply says whether it
+    /// was kept.
+    fn upload(&self, kind: UploadKind, name: &str, bytes: Arc<[u8]>) -> Result<RequestId, NotSent>;
+    /// Stops upload `request`: nothing of it is kept, and no reply comes.
+    fn stop_upload(&self, request: RequestId);
+    /// Reads a piece of a kept attachment from `offset`
+    /// (`AGENT_READ_ATTACHMENT`): it comes as [`AgentEvent::Attachment`]
+    /// in place of a reply.
+    fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent>;
     /// Searches the session's directory for files matching `query`
     /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`): they
     /// come as [`AgentEvent::Files`] in place of a reply. Never sent while
@@ -153,12 +159,17 @@ impl Requests for crate::remote::AgentLink {
         crate::remote::AgentLink::prompt(self, text, attachments)
     }
 
-    fn attach(&self, name: &str, text: &str) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::attach(self, name, text)
+    fn upload(&self, kind: UploadKind, name: &str, bytes: Arc<[u8]>) -> Result<RequestId, NotSent> {
+        crate::remote::AgentLink::upload(self, kind, name, bytes)
     }
 
-    fn read_attachment(&self, id: u64) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::read_attachment(self, id)
+    fn stop_upload(&self, request: RequestId) {
+        // A session that no longer runs has no upload to stop.
+        crate::remote::AgentLink::stop_upload(self, request).ok();
+    }
+
+    fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
+        crate::remote::AgentLink::read_attachment(self, id, offset)
     }
 
     fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
@@ -287,32 +298,41 @@ pub struct OptionRefused(pub String);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentListed(pub Result<conversations::Page, String>);
 
-/// What dropping `paths` attaches, read on a background task: each file's
-/// draft, or its refusal's words. A directory is looked up and a remote
-/// agent's file read here, at most an attachment's limit and a byte.
-fn read_dropped(paths: &[PathBuf], local: bool) -> Vec<Result<model::Draft, String>> {
-    use std::io::Read as _;
+/// What dropping `paths` attaches, read on a background task (`process
+/// R13`; OpenSpec change `agents-prompt-images`, decision 6): each file's
+/// draft, or its refusal's words. A directory is looked up here, and each
+/// file's first bytes read: an image is read whole, a remote agent's text
+/// too, each at most its limit and a byte; a local agent's text is a link.
+pub(crate) fn read_dropped(paths: &[PathBuf], local: bool) -> Vec<Result<model::Draft, String>> {
     let dropped: Vec<model::Dropped> = paths.iter().map(|path| model::Dropped { path: path.clone(), dir: path.is_dir() }).collect();
-    model::drop_plan(&dropped, local)
+    model::drop_plan(&dropped)
         .into_iter()
         .map(|step| match step {
-            model::DropStep::Attach(draft) => Ok(draft),
             model::DropStep::Refuse { name, why } => Err(why.text(&name)),
-            model::DropStep::Read { path, name } => {
-                let read = std::fs::File::open(&path).and_then(|file| {
-                    let size = file.metadata()?.len();
-                    let mut bytes = Vec::new();
-                    file.take(transcript::ATTACHMENT_TEXT as u64 + 1).read_to_end(&mut bytes)?;
-                    Ok((size, bytes))
-                });
-                let (size, read) = match read {
-                    Ok((size, bytes)) => (size, Ok(bytes)),
-                    Err(error) => (0, Err(error.to_string())),
-                };
-                model::dropped_text(&name, size, read).map_err(|why| why.text(&name))
-            }
+            model::DropStep::Read { path, name } => read_dropped_file(&path, &name, local).map_err(|why| why.text(&name)),
         })
         .collect()
+}
+
+/// One dropped file's draft: its head read, then as much of it as
+/// [`model::drop_read`] says, decided by [`model::dropped_file`].
+fn read_dropped_file(path: &std::path::Path, name: &str, local: bool) -> Result<model::Draft, model::DropRefusal> {
+    use std::io::Read as _;
+    let unreadable = |error: std::io::Error| model::DropRefusal::Unreadable(error.to_string());
+    let mut file = std::fs::File::open(path).map_err(unreadable)?;
+    let size = file.metadata().map_err(unreadable)?.len();
+    let mut head = Vec::new();
+    (&mut file).take(transcript::IMAGE_HEAD as u64).read_to_end(&mut head).map_err(unreadable)?;
+    let read_for = model::drop_read(&head, local);
+    let read = match read_for.read_limit() {
+        0 => Ok(Vec::new()),
+        limit => {
+            let mut bytes = head;
+            let rest = limit.saturating_sub(bytes.len() as u64);
+            file.take(rest).read_to_end(&mut bytes).map(|_| bytes).map_err(|error| error.to_string())
+        }
+    };
+    model::dropped_file(name, &path.to_string_lossy(), read_for, size, read)
 }
 
 /// `profile`'s command on `host`, which a terminal login runs again: its
@@ -899,9 +919,18 @@ impl Agent {
                 self.apply_listed(done, cx);
                 return;
             }
-            AgentEvent::Attachment { request, id: _, text } => {
-                self.model.attachment_read(request, text);
+            AgentEvent::Attachment { request, offset, total, data } => {
+                let row = self.model.read_row(request);
+                let next = self.model.attachment_piece(request, offset, total, &data);
+                if let (model::RowPress::Read { id, offset }, Some((entry, index))) = (next, row) {
+                    self.send(Sent::Read { entry, index }, |requests| requests.read_attachment(id, offset), cx);
+                }
                 self.emit_splices(Due::All, cx);
+                cx.notify();
+                return;
+            }
+            AgentEvent::UploadProgress { request, sent } => {
+                self.model.upload_progress(request, sent);
                 cx.notify();
                 return;
             }
@@ -1067,6 +1096,7 @@ impl Agent {
             Replied::SetDraft(text) => cx.emit(AgentUpdate::SetDraft(text)),
             Replied::Listed(done) => self.apply_listed(done, cx),
             Replied::OptionRefused(text) => cx.emit(OptionRefused(text)),
+            Replied::Send(step) => self.send_step(step, cx),
             Replied::Nothing => {}
         }
     }
@@ -1113,30 +1143,51 @@ impl Agent {
     }
 
     /// Sends prompt `text` with the draft's attachments (OpenSpec change
-    /// `agents-prompt-context`, decision 7): an `AGENT_ATTACH` per text, in
-    /// order, then the `AGENT_PROMPT` naming them by their requests' ids.
-    /// An attach that couldn't go stops the rest; the server's refusals
-    /// come back as replies, the first one shown.
+    /// `agents-prompt-images`, decision 6): each kept attachment uploaded
+    /// in turn, the next once the last was kept ([`Replied::Send`]), then
+    /// the `AGENT_PROMPT` naming them by their numbers. The pieces go on
+    /// the connection's writer, not this thread; a refusal or a stop ends
+    /// the send, the text and the draft staying.
     fn send_prompt(&mut self, text: String, cx: &mut Context<Self>) {
-        let plan = self.model.send_plan(&text);
-        let mut numbers = Vec::new();
-        for (name, kept) in &plan.uploads {
-            match self.through(|requests| requests.attach(name, kept)) {
-                Ok(request) => {
-                    self.model.sent(request, Sent::Attach);
-                    numbers.push(request);
+        let step = self.model.start_send(&text);
+        self.send_step(step, cx);
+    }
+
+    /// One step of a send: an upload, or the prompt.
+    fn send_step(&mut self, step: model::SendStep, cx: &mut Context<Self>) {
+        match step {
+            model::SendStep::Upload(upload) => {
+                let model::Upload { kind, name, bytes } = upload;
+                match self.through(|requests| requests.upload(kind, &name, bytes.0.clone())) {
+                    Ok(request) => self.model.uploading(request),
+                    Err(why) => {
+                        let replied = self.model.not_sent(Sent::Upload, why);
+                        self.apply_replied(replied, cx);
+                    }
                 }
-                Err(why) => {
-                    let replied = self.model.not_sent(Sent::Attach, why);
-                    self.apply_replied(replied, cx);
-                    cx.notify();
-                    return;
-                }
+                cx.notify();
+            }
+            model::SendStep::Prompt { text, attachments } => {
+                let sent = self.model.sent_prompt(text.clone(), false);
+                self.send(sent, |requests| requests.prompt(&text, attachments), cx);
             }
         }
-        let sent = self.model.sent_prompt(text.clone(), false);
-        let attachments = plan.attachments(&numbers);
-        self.send(sent, |requests| requests.prompt(&text, attachments), cx);
+    }
+
+    /// Escape or the stop button during a send: it ends, the text and the
+    /// draft staying, and the upload on its way is stopped. Whether a send
+    /// was stopped.
+    pub fn stop_send(&mut self, cx: &mut Context<Self>) -> bool {
+        let sending = self.model.sending().is_some();
+        if let Some(request) = self.model.stop_send()
+            && let Hold::Open(requests) = &self.hold
+        {
+            requests.stop_upload(request);
+        }
+        if sending {
+            cx.notify();
+        }
+        sending
     }
 
     /// Adds `draft` to the next prompt's attachments, whether it was; a
@@ -1212,8 +1263,8 @@ impl Agent {
     /// A press on user entry `entry`'s attachment row `index`: its text
     /// asked for when the row opens.
     pub fn press_row(&mut self, entry: EntryId, index: usize, cx: &mut Context<Self>) {
-        if let model::RowPress::Read(id) = self.model.press_row(entry, index) {
-            self.send(Sent::Read { entry, index }, |requests| requests.read_attachment(id), cx);
+        if let model::RowPress::Read { id, offset } = self.model.press_row(entry, index) {
+            self.send(Sent::Read { entry, index }, |requests| requests.read_attachment(id, offset), cx);
         }
         self.emit_splices(Due::All, cx);
         cx.notify();
@@ -1307,8 +1358,12 @@ impl Agent {
         }
     }
 
-    /// Stops the running turn (escape, the stop button, `agent_cancel`).
+    /// Stops the running turn (escape, the stop button, `agent_cancel`), or
+    /// first a send on its way (OpenSpec change `agents-prompt-images`).
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.stop_send(cx) {
+            return;
+        }
         if !self.model.cancel() {
             return;
         }

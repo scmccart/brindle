@@ -7,8 +7,8 @@
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::{Map, Value};
 use brindle_transcript::{
-    Continuation, Exit, Location, LoginMethod, PermissionKind, SessionOption, SlashCommand,
-    ToolKind, ToolStatus,
+    Continuation, Exit, ImageType, Location, LoginMethod, PermissionKind, SessionOption,
+    SlashCommand, ToolKind, ToolStatus,
 };
 
 use super::envelope::Id;
@@ -554,8 +554,10 @@ pub struct PromptSupport {
 }
 
 /// One part of a prompt (`agents-prompt-context`, decision 6): the user's
-/// text, a link to a file by its `file://` URI, or a text given whole with
-/// the URI of the file that keeps it.
+/// text, a link to a file by its `file://` URI, a text given whole with
+/// the URI of the file that keeps it, or an image given whole, its bytes
+/// as base64 (`agents-prompt-images`, decision 5), for an agent that takes
+/// images.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptPart<'a> {
     Text(&'a str),
@@ -567,6 +569,10 @@ pub enum PromptPart<'a> {
         uri: &'a str,
         name: &'a str,
         text: &'a str,
+    },
+    Image {
+        kind: ImageType,
+        data: &'a str,
     },
 }
 

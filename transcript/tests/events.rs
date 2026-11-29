@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use brindle_transcript::{
-    AgentState, Attachment, AttachmentId, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
+    AgentState, Attachment, AttachmentId, ImageType, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, OptionCategory,
     OptionChoice, OptionControl, Output, PermissionKind, PermissionOption, PermissionOutcome,
     SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
@@ -79,7 +79,17 @@ forms!(agent_form, AGENT_FORMS, AgentState, "AgentState::":
 forms!(continuation_form, CONTINUATION_FORMS, Continuation, "Continuation::":
     ResumeAndLoad, Resume, Load, Neither);
 forms!(login_kind_form, LOGIN_KIND_FORMS, LoginKind, "LoginKind::": Agent, Terminal);
-forms!(attachment_form, ATTACHMENT_FORMS, Attachment, "Attachment::": Link, Text);
+forms!(attachment_form, ATTACHMENT_FORMS, Attachment, "Attachment::": Link, Text, Image);
+forms!(image_type_form, IMAGE_TYPE_FORMS, ImageType, "ImageType::": Png, Jpeg, Gif, Webp);
+
+/// An attachment's form and, for an image, its type's.
+fn attachment_forms(attachment: &Attachment) -> Vec<&'static str> {
+    let mut forms = vec![attachment_form(attachment)];
+    if let Attachment::Image { kind, .. } = attachment {
+        forms.push(image_type_form(kind));
+    }
+    forms
+}
 
 fn expected_forms() -> Vec<&'static str> {
     [
@@ -104,6 +114,7 @@ fn expected_forms() -> Vec<&'static str> {
         CATEGORY_FORMS,
         CONTROL_FORMS,
         ATTACHMENT_FORMS,
+        IMAGE_TYPE_FORMS,
     ]
     .concat()
 }
@@ -156,7 +167,7 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             forms.extend(outcome.iter().map(outcome_form));
         }
         Entry::Notice { level, .. } => forms.push(notice_level_form(level)),
-        Entry::User { attachments, .. } => forms.extend(attachments.iter().map(attachment_form)),
+        Entry::User { attachments, .. } => forms.extend(attachments.iter().flat_map(attachment_forms)),
         Entry::Agent { .. } | Entry::Thought { .. } => {}
     }
 }
@@ -179,7 +190,7 @@ fn forms(event: &Event) -> Vec<&'static str> {
         Event::Answered { outcome, .. } => forms.push(outcome_form(outcome)),
         Event::Queue { slot } => {
             forms.push(slot_form(slot));
-            forms.extend(slot.attachments().iter().map(attachment_form));
+            forms.extend(slot.attachments().iter().flat_map(attachment_forms));
             if let Slot::Held { reason, .. } = slot {
                 forms.push(hold_form(reason));
                 if let HoldReason::Stopped { stop } = reason {
@@ -291,6 +302,26 @@ fn held(reason: HoldReason) -> Event {
     Event::Queue {
         slot: Slot::held("and then the tests", reason),
     }
+}
+
+/// An image of each type, then a kept text.
+fn images() -> Vec<Attachment> {
+    let mut images: Vec<Attachment> = ImageType::ALL
+        .into_iter()
+        .zip(1u64..)
+        .map(|(kind, id)| Attachment::Image {
+            id: AttachmentId(id),
+            name: format!("shot.{}", kind.name()),
+            kind,
+            bytes: 204_800 * id,
+        })
+        .collect();
+    images.push(Attachment::Text {
+        id: AttachmentId(5),
+        name: "build log".into(),
+        bytes: 3 * 1024 * 1024,
+    });
+    images
 }
 
 /// A kept text and a link, in that order.
@@ -528,6 +559,27 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                     text: "and then the tests".into(),
                     reason: HoldReason::Cancelled,
                     attachments: attachments(),
+                },
+            },
+        ),
+        // OpenSpec change `agents-prompt-images`: an image attachment of
+        // each type, in an entry and in a waiting slot.
+        (
+            "added-user-images",
+            added(
+                1,
+                Entry::User {
+                    text: "what is wrong here?".into(),
+                    attachments: images(),
+                },
+            ),
+        ),
+        (
+            "queue-waiting-images",
+            Event::Queue {
+                slot: Slot::Waiting {
+                    text: "and this one?".into(),
+                    attachments: images(),
                 },
             },
         ),

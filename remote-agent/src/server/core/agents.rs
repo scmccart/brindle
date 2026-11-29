@@ -976,15 +976,12 @@ impl<L: EventLoop> Core<L> {
         if policy::agent_checkpoint_due(at, since) {
             self.checkpoint_agent(id, at);
         }
-        // Nothing reaches an agent being hung up, or gone.
-        if !stdin.is_empty() && live {
-            self.send_holder(
-                holder,
-                ToHolder::Input(h1::Data {
-                    session: id,
-                    bytes: stdin,
-                }),
-            );
+        // Nothing reaches an agent being hung up, or gone. A line longer
+        // than a frame (a prompt with its images) goes in pieces.
+        if live {
+            for message in h1::input_messages(id, stdin) {
+                self.send_holder(holder, message);
+            }
         }
         if hang_up {
             self.hang_up(id);

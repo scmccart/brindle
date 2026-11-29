@@ -744,6 +744,31 @@ pub fn split(
     )
 }
 
+/// `bytes` for session `session`'s program as `INPUT` messages of at most
+/// [`CHUNK_LEN`] bytes each, in order, so input longer than a frame holds
+/// (an agent's prompt line with its images, OpenSpec change
+/// `agents-prompt-images`) reaches the holder's queue back to back, and
+/// one session's long line doesn't hold up the others. Input that fits one
+/// chunk is one message, its bytes not copied; none is none.
+pub fn input_messages(session: SessionId, bytes: Vec<u8>) -> Vec<ToHolder> {
+    if bytes.len() <= CHUNK_LEN {
+        return if bytes.is_empty() {
+            Vec::new()
+        } else {
+            vec![ToHolder::Input(Data { session, bytes })]
+        };
+    }
+    bytes
+        .chunks(CHUNK_LEN)
+        .map(|chunk| {
+            ToHolder::Input(Data {
+                session,
+                bytes: chunk.to_vec(),
+            })
+        })
+        .collect()
+}
+
 /// Rebuilds chunked blobs of one kind (checkpoints, or tails), per session.
 /// Every violation of the begin/chunk/end sequence is an `InvalidData`
 /// error, after which that session's partial blob is dropped. At most
@@ -1489,6 +1514,28 @@ mod tests {
         ] {
             let frame = Frame::new(msg_type, vec![0, 0, 0, 1]).unwrap();
             assert!(ToCore::decode(&frame).is_err());
+        }
+    }
+
+    /// Input of any length is `INPUT` messages that each encode, whose
+    /// bytes joined are the input.
+    #[test]
+    fn input_goes_in_messages_that_each_fit_a_frame() {
+        assert!(input_messages(3, Vec::new()).is_empty());
+        for len in [1, CHUNK_LEN, CHUNK_LEN + 1, 3 * MAX_CHUNK_LEN + 7] {
+            let bytes: Vec<u8> = (0..len).map(|n| (n % 251) as u8).collect();
+            let messages = input_messages(3, bytes.clone());
+            assert_eq!(messages.len(), len.div_ceil(CHUNK_LEN), "{len}");
+            let mut joined = Vec::new();
+            for message in &messages {
+                assert!(message.encode().is_ok(), "{len}");
+                let ToHolder::Input(data) = message else {
+                    panic!("{message:?}");
+                };
+                assert_eq!(data.session, 3);
+                joined.extend_from_slice(&data.bytes);
+            }
+            assert_eq!(joined, bytes, "{len}");
         }
     }
 

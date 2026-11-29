@@ -220,6 +220,18 @@ const LAYOUT_NARROW: f32 = 240.;
 /// The narrow prompt input's reason, an agent zone's while it connects.
 const LAYOUT_REASON: &str = "connecting to the terminal server";
 
+/// An 8×8 PNG, a red and green gradient on blue: the image attachment's
+/// picture in the prompt input's row.
+const GALLERY_PNG: [u8; 166] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0, 75, 109, 41,
+    220, 0, 0, 0, 109, 73, 68, 65, 84, 120, 218, 21, 206, 81, 17, 0, 81, 8, 66, 81, 163, 24, 133, 40, 68, 49, 202, 141,
+    66, 20, 162, 236, 91, 63, 57, 12, 227, 204, 176, 131, 6, 15, 55, 48, 100, 232, 48, 179, 236, 162, 197, 203, 45, 44,
+    89, 186, 15, 196, 10, 9, 139, 19, 136, 136, 234, 129, 89, 35, 99, 115, 6, 19, 83, 63, 56, 246, 208, 225, 227, 14,
+    142, 28, 189, 7, 255, 236, 27, 120, 213, 23, 254, 23, 232, 123, 98, 194, 6, 5, 135, 203, 31, 39, 52, 15, 202, 22,
+    21, 151, 235, 95, 78, 105, 249, 0, 222, 168, 96, 1, 180, 155, 180, 109, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+    130,
+];
+
 /// The window's size: fixed, so the edge cases know where the edges are.
 const WINDOW_SIZE: gpui::Size<Pixels> = size(px(1000.), px(700.));
 
@@ -820,17 +832,24 @@ impl Gallery {
             let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into() };
             prompt.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), item("effort", "Medium")], cx);
             // The next prompt's attachments (OpenSpec change
-            // `agents-prompt-context`): a command's output and a file.
+            // `agents-prompt-context`): a command's output and a file, and
+            // an image with its picture (`agents-prompt-images`).
             let attached = |key: &str, icon, name: &str, detail: Option<&str>| brindle_ui::AttachmentItem {
                 key: key.to_string().into(),
                 icon,
                 name: name.to_string().into(),
                 detail: detail.map(|detail| detail.to_string().into()),
+                picture: None,
             };
+            let picture = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, GALLERY_PNG.to_vec()));
             prompt.set_attachments(
                 vec![
                     attached("0", brindle_ui::Icon::Terminal, "cargo test --workspace --locked", Some("12 KiB")),
                     attached("1", brindle_ui::Icon::FileText, "main.rs", None),
+                    brindle_ui::AttachmentItem {
+                        picture: Some(picture),
+                        ..attached("2", brindle_ui::Icon::Image, "pasted image", Some("PNG · 166 B"))
+                    },
                 ],
                 cx,
             );

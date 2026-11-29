@@ -20,7 +20,7 @@ use crate::agent::{Agent, Connect, Requests};
 use crate::config::{Config, ConfigReport};
 use crate::remote::{AgentStart, Host};
 use crate::remote::SessionKey;
-use crate::remote::protocol::client::{OptionValue, PromptAttachment};
+use crate::remote::protocol::client::{OptionValue, PromptAttachment, UploadKind};
 use crate::remote::protocol::{RequestId, SessionId};
 use crate::settings::Settings;
 
@@ -53,9 +53,13 @@ pub enum Call {
     Prompt(String),
     /// A prompt with attachments (OpenSpec change `agents-prompt-context`).
     PromptWith(String, Vec<PromptAttachment>),
-    /// `AGENT_ATTACH`: a text's name and the text.
-    Attach(String, String),
-    ReadAttachment(u64),
+    /// An upload (OpenSpec change `agents-prompt-images`): its kind, name
+    /// and bytes.
+    Upload(UploadKind, String, Vec<u8>),
+    /// A stop of the upload with this request's id.
+    StopUpload(RequestId),
+    /// A read of a kept attachment, from an offset.
+    ReadAttachment(u64, u64),
     /// `AGENT_FIND_FILES` (OpenSpec change `agents-file-mentions`).
     FindFiles(String),
     Resend,
@@ -106,12 +110,16 @@ impl Requests for FakeRequests {
         }
     }
 
-    fn attach(&self, name: &str, text: &str) -> Result<RequestId, NotSent> {
-        self.record(Call::Attach(name.to_string(), text.to_string()))
+    fn upload(&self, kind: UploadKind, name: &str, bytes: Arc<[u8]>) -> Result<RequestId, NotSent> {
+        self.record(Call::Upload(kind, name.to_string(), bytes.to_vec()))
     }
 
-    fn read_attachment(&self, id: u64) -> Result<RequestId, NotSent> {
-        self.record(Call::ReadAttachment(id))
+    fn stop_upload(&self, request: RequestId) {
+        self.calls.borrow_mut().push(Call::StopUpload(request));
+    }
+
+    fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
+        self.record(Call::ReadAttachment(id, offset))
     }
 
     fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {

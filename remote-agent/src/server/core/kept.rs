@@ -5,12 +5,17 @@
 //! lists, calls the plan, and runs the steps through the platform's store
 //! items (`fcis R1`, `R9`).
 //!
-//! - **`AGENT_ATTACH`** cleans the text and its name, checks the store's
-//!   directories are private (making them), writes the text once and keeps
-//!   the upload on its connection until a prompt takes it.
+//! - **`AGENT_UPLOAD_BEGIN`, `_CHUNK` and `_END`** (OpenSpec change
+//!   `agents-prompt-images`, decision 3) clean the name, check the bounds
+//!   and that the store's directories are private (making them), make the
+//!   upload's file, append each piece as it arrives, seal the complete
+//!   file read-only (kept exactly as sent) and keep the upload on its
+//!   connection until a prompt takes it. A failed upload's file goes at
+//!   once.
 //! - **`AGENT_PROMPT`** with attachments takes its uploads (all or none),
-//!   reads the kept texts it names into the session's
-//!   [`AgentSession::texts`] and steps the prompt; whatever the step says,
+//!   reads the kept texts and images it names into the session's
+//!   [`AgentSession::texts`] and [`AgentSession::images`] (base64) and
+//!   steps the prompt; whatever the step says,
 //!   the store then drops what nothing references, so a refused prompt
 //!   leaves no file.
 //! - **A change** of what a session references (a step with a `Queue` or
@@ -29,13 +34,16 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use brindle_remote_protocol::SessionId;
-use brindle_remote_protocol::client::{self, AttachmentText, PromptAttachment, ToClient};
-use brindle_transcript::{ATTACHMENT_TEXT, Attachment, AttachmentId, MAX_ATTACHMENTS, clean};
+use brindle_remote_protocol::client::{self, AttachmentPiece, PromptAttachment, ToClient};
+use brindle_transcript::{Attachment, AttachmentId, IMAGE_LIMIT, MAX_ATTACHMENTS, UPLOAD_LIMIT};
 
 use super::agents::AgentCommand;
-use super::attachments::{self, Found, Refusal, Step, StoreEvent, StoreState, SweepAt, Upload};
+use super::attachments::{
+    self, Found, Kind, Piece, Refusal, Step, StoreEvent, StoreState, SweepAt, Upload,
+};
 use super::clients::error;
 use super::{Core, log};
+use crate::acp::base64;
 use crate::acp::reduce::attach::{absolute, join, name_of};
 use crate::acp::reduce::{AgentSession, Command, Refused, Store};
 use crate::server::event_loop::{EventLoop, Token};
@@ -117,16 +125,19 @@ impl<L: EventLoop> Core<L> {
         referenced
     }
 
-    /// `AGENT_ATTACH` from `client`: the text kept for the session, as its
-    /// upload `upload`, answered `OK`; or the `ERROR` saying why not.
-    pub(super) fn client_agent_attach(&mut self, client: Token, attach: client::AgentAttach) {
-        let client::AgentAttach {
+    /// `AGENT_UPLOAD_BEGIN` from `client` (`agents-prompt-images`, decision
+    /// 3): checked before any byte arrives, the upload's file made empty
+    /// and its declared length counted against the store, answered `OK`;
+    /// or the `ERROR` saying why not.
+    pub(super) fn client_agent_upload_begin(&mut self, client: Token, begin: client::AgentUploadBegin) {
+        let client::AgentUploadBegin {
             req,
             session: id,
             upload,
+            kind,
             name,
-            text,
-        } = attach;
+            bytes,
+        } = begin;
         if self.attached_session(client, id, Some(req)).is_none() {
             return;
         }
@@ -139,8 +150,7 @@ impl<L: EventLoop> Core<L> {
         if let Some(refusal) = self.uploads.refusal(client, upload) {
             return refuse(self, refusal.to_string());
         }
-        let (text, name) = (clean(&text), name_of(&name));
-        let bytes = text.len() as u64;
+        let (kind, name) = (Kind::of(kind), name_of(&name));
         let attached = AttachmentId(store.next.max(1));
         let private = private(&store);
         let none = BTreeMap::new();
@@ -151,7 +161,12 @@ impl<L: EventLoop> Core<L> {
             kept: files,
             referenced: &BTreeSet::new(),
         };
-        let steps = match attachments::plan(state, StoreEvent::Attach { id: attached, bytes }, now_secs()) {
+        let event = StoreEvent::Begin {
+            id: attached,
+            kind,
+            bytes,
+        };
+        let steps = match attachments::plan(state, event, now_secs()) {
             Ok(steps) => steps,
             Err(refusal) => return refuse(self, refusal.to_string()),
         };
@@ -160,8 +175,8 @@ impl<L: EventLoop> Core<L> {
                 Step::MakeDirs { root, dir } => store::make_private(Path::new(&root))
                     .and_then(|()| store::make_private(Path::new(&dir)))
                     .map_err(|error| Refusal::DirectoryNotPrivate { path: root, why: error.to_string() }.to_string()),
-                Step::Write { file, .. } => store::write_once(Path::new(&file), text.as_bytes())
-                    .map_err(|error| format!("can't keep the attached text: {error}")),
+                Step::Create { file, .. } => store::create(Path::new(&file))
+                    .map_err(|error| format!("can't keep the attachment: {error}")),
                 Step::Know { .. } | Step::Remove { .. } | Step::Mark { .. } | Step::RemoveDir { .. } => Ok(()),
             };
             if let Err(why) = done {
@@ -179,17 +194,99 @@ impl<L: EventLoop> Core<L> {
             })
             .files
             .insert(attached, bytes);
-        self.uploads.add(
+        self.uploads.begin(
             client,
             upload,
             Upload {
                 session: id,
                 id: attached,
                 name,
+                kind,
                 bytes,
             },
         );
         self.send_client(client, ToClient::Ok(client::Request { req }));
+    }
+
+    /// `AGENT_UPLOAD_CHUNK` from `client`: appended to its upload's file as
+    /// it arrives; one that fails the upload (past its length, not its
+    /// type, not text, or unwritable) removes the file at once, and its end
+    /// says why. A piece for no upload is dropped, with a line in the log.
+    pub(super) fn client_agent_upload_chunk(&mut self, client: Token, chunk: client::AgentUploadChunk) {
+        let client::AgentUploadChunk { session: id, upload, data } = chunk;
+        let failed = match self.uploads.piece(client, id, upload, &data) {
+            Piece::Append { id: attached } => {
+                let written = self
+                    .kept_file(id, attached)
+                    .ok_or_else(|| "the session keeps no store".to_owned())
+                    .and_then(|file| store::append(Path::new(&file), &data).map_err(|error| error.to_string()));
+                match written {
+                    Ok(()) => return,
+                    Err(why) => self.uploads.fail(client, why),
+                }
+            }
+            Piece::Failed { id: attached } => Some(attached),
+            Piece::Dropped { known: true } => return,
+            Piece::Dropped { known: false } => {
+                return log!("session {id}: dropped a piece of upload {upload}, which isn't being sent");
+            }
+        };
+        if let Some(attached) = failed {
+            self.remove_kept(id, attached);
+        }
+    }
+
+    /// `AGENT_UPLOAD_END` from `client`: the complete upload sealed
+    /// read-only and held until a prompt takes it, answered `OK`; or the
+    /// `ERROR` saying why not (incomplete, the wrong type, not text, or
+    /// already ended), with its file removed.
+    pub(super) fn client_agent_upload_end(&mut self, client: Token, end: client::AgentUploadEnd) {
+        let client::AgentUploadEnd { req, session: id, upload } = end;
+        if self.attached_session(client, id, Some(req)).is_none() {
+            return;
+        }
+        let refuse = |core: &mut Self, why: String| {
+            core.send_client(client, error(Some(req), Some(id), format!("session {id}: {why}")));
+        };
+        match self.uploads.end(client, id, upload) {
+            Ok(attached) => {
+                let sealed = self
+                    .kept_file(id, attached)
+                    .ok_or_else(|| "the session keeps no store".to_owned())
+                    .and_then(|file| store::seal(Path::new(&file)).map_err(|error| error.to_string()));
+                if let Err(why) = sealed {
+                    let _ = self.uploads.take(client, id, &[upload]);
+                    self.remove_kept(id, attached);
+                    return refuse(self, format!("upload {upload} can't be kept: {why}"));
+                }
+                self.send_client(client, ToClient::Ok(client::Request { req }));
+            }
+            Err((attached, refusal)) => {
+                if let Some(attached) = attached {
+                    self.remove_kept(id, attached);
+                }
+                refuse(self, refusal.to_string());
+            }
+        }
+    }
+
+    /// The file session `id`'s store keeps `attached` in.
+    fn kept_file(&self, id: SessionId, attached: AttachmentId) -> Option<String> {
+        self.kept.get(&id)?.store.file(attached)
+    }
+
+    /// Removes `attached` from session `id`'s store at once: an upload
+    /// that failed, which nothing will reference.
+    fn remove_kept(&mut self, id: SessionId, attached: AttachmentId) {
+        let Some(kept) = self.kept.get_mut(&id) else {
+            return;
+        };
+        if let Some(file) = kept.store.file(attached)
+            && let Err(error) = store::remove(Path::new(&file))
+        {
+            log!("session {id}: can't remove its attachment {}: {error}", attached.0);
+        }
+        kept.files.remove(&attached);
     }
 
     /// `AGENT_PROMPT` from `client`: its uploads taken (all or none) and
@@ -222,7 +319,7 @@ impl<L: EventLoop> Core<L> {
         let uploads: Vec<u64> = attachments
             .iter()
             .filter_map(|attachment| match attachment {
-                PromptAttachment::Text { upload } => Some(*upload),
+                PromptAttachment::Upload { upload } => Some(*upload),
                 PromptAttachment::Link { .. } => None,
             })
             .collect();
@@ -237,44 +334,52 @@ impl<L: EventLoop> Core<L> {
             .into_iter()
             .filter_map(|attachment| match attachment {
                 PromptAttachment::Link { path, name } => Some(Attachment::Link { path, name }),
-                PromptAttachment::Text { .. } => taken.next().map(|upload| Attachment::Text {
-                    id: upload.id,
-                    name: upload.name,
-                    bytes: upload.bytes,
-                }),
+                PromptAttachment::Upload { .. } => taken
+                    .next()
+                    .map(|upload| upload.kind.attachment(upload.id, upload.name, upload.bytes)),
             })
             .collect();
-        let ids: Vec<AttachmentId> = attachments.iter().filter_map(Attachment::kept).collect();
-        self.read_texts(id, &ids);
+        self.read_kept(id, &attachments);
         self.client_agent_command(client, command(attachments));
         self.store_changed(id);
     }
 
-    /// Reads the kept texts `ids` into session `id`'s
-    /// [`AgentSession::texts`]; one that can't be read stays out, and the
-    /// prompt goes without it, with a notice.
-    fn read_texts(&mut self, id: SessionId, ids: &[AttachmentId]) {
+    /// Reads the kept texts and images `attachments` name into session
+    /// `id`'s [`AgentSession::texts`] and [`AgentSession::images`] (the
+    /// images as base64, `agents-prompt-images` decision 5), just before
+    /// the reducer builds a prompt's parts; one that can't be read stays
+    /// out, and the prompt goes without it, with a notice.
+    fn read_kept(&mut self, id: SessionId, attachments: &[Attachment]) {
         let Some(acp) = self.acp(id) else {
             return;
         };
-        for attached in ids {
-            if acp.texts.contains_key(attached) {
+        for attachment in attachments {
+            let (attached, limit, image) = match attachment {
+                Attachment::Link { .. } => continue,
+                Attachment::Text { id, .. } => (*id, UPLOAD_LIMIT, false),
+                Attachment::Image { id, .. } => (*id, IMAGE_LIMIT, true),
+            };
+            if acp.texts.contains_key(&attached) || acp.images.contains_key(&attached) {
                 continue;
             }
-            let Some(file) = acp.store().file(*attached) else {
+            let Some(file) = acp.store().file(attached) else {
                 continue;
             };
-            match store::read(Path::new(&file), ATTACHMENT_TEXT as u64) {
-                Ok(bytes) => {
-                    acp.texts.insert(*attached, String::from_utf8_lossy(&bytes).into_owned());
+            match store::read(Path::new(&file), limit as u64) {
+                Ok(bytes) if image => {
+                    acp.images.insert(attached, base64::encode(&bytes));
                 }
-                Err(error) => log!("session {id}: can't read its attached text {}: {error}", attached.0),
+                Ok(bytes) => {
+                    acp.texts.insert(attached, String::from_utf8_lossy(&bytes).into_owned());
+                }
+                Err(error) => log!("session {id}: can't read its attachment {}: {error}", attached.0),
             }
         }
     }
 
-    /// What session `id` references changed: the texts nothing references
-    /// are removed, and the read texts kept are its slot's.
+    /// What session `id` references changed: the attachments nothing
+    /// references are removed, and the read texts and images kept are its
+    /// slot's.
     pub(super) fn store_changed(&mut self, id: SessionId) {
         let referenced = self.referenced(id);
         let Some(acp) = self.acp(id) else {
@@ -283,6 +388,7 @@ impl<L: EventLoop> Core<L> {
         let store = acp.store().clone();
         let slot: BTreeSet<AttachmentId> = acp.slot_texts().into_iter().collect();
         acp.texts.retain(|attached, _| slot.contains(attached));
+        acp.images.retain(|attached, _| slot.contains(attached));
         let Some(kept) = self.kept.get(&id) else {
             return;
         };
@@ -325,7 +431,7 @@ impl<L: EventLoop> Core<L> {
                         log!("session {id}: can't remove its attachments {dir}: {error}");
                     }
                 }
-                Step::MakeDirs { .. } | Step::Write { .. } => {}
+                Step::MakeDirs { .. } | Step::Create { .. } => {}
             }
         }
     }
@@ -340,10 +446,18 @@ impl<L: EventLoop> Core<L> {
         }
     }
 
-    /// `AGENT_READ_ATTACHMENT` from `client`: a text the session's log or
-    /// slot names, as `ATTACHMENT`; or the `ERROR` saying why not.
+    /// `AGENT_READ_ATTACHMENT` from `client`: one piece, from `offset`, of
+    /// an attachment the session's log or slot names, as `ATTACHMENT`
+    /// (`agents-prompt-images`, decision 3); or the `ERROR` saying why not.
+    /// The client asks for the next piece when one arrives, so nothing
+    /// queues here.
     pub(super) fn client_agent_read_attachment(&mut self, client: Token, read: client::AgentReadAttachment) {
-        let client::AgentReadAttachment { req, session: id, id: number } = read;
+        let client::AgentReadAttachment {
+            req,
+            session: id,
+            id: number,
+            offset,
+        } = read;
         if self.attached_session(client, id, Some(req)).is_none() {
             return;
         }
@@ -356,14 +470,20 @@ impl<L: EventLoop> Core<L> {
             let message = format!("session {id}: the session keeps no attachment {number}");
             return self.send_client(client, error(Some(req), Some(id), message));
         };
-        match store::read(Path::new(&file), ATTACHMENT_TEXT as u64) {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                let answer = AttachmentText { req, session: id, id: number, text };
+        match store::read_range(Path::new(&file), offset, client::MAX_PIECE as u64) {
+            Ok((data, total)) => {
+                let answer = AttachmentPiece {
+                    req,
+                    session: id,
+                    id: number,
+                    offset,
+                    total,
+                    data,
+                };
                 self.send_client(client, ToClient::Attachment(answer));
             }
             Err(failure) => {
-                log!("session {id}: can't read its attached text {number}: {failure}");
+                log!("session {id}: can't read its attachment {number}: {failure}");
                 let message = format!("session {id}: attachment {number} is no longer kept");
                 self.send_client(client, error(Some(req), Some(id), message));
             }
@@ -379,7 +499,7 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         let store = acp.store().clone();
-        let slot = acp.slot_texts();
+        let slot = acp.slot_attachments().to_vec();
         let listing = match store.dir() {
             Some(dir) => store::list(Path::new(&dir)).unwrap_or_else(|error| {
                 log!("session {id}: can't list its attachments {dir}: {error}");
@@ -403,7 +523,7 @@ impl<L: EventLoop> Core<L> {
         if let Ok(steps) = attachments::plan(state, StoreEvent::Adopted { listing: &listing }, now_secs()) {
             self.run_steps(id, steps);
         }
-        self.read_texts(id, &slot);
+        self.read_kept(id, &slot);
     }
 
     /// Each turn: an agent session the store doesn't know yet (a new

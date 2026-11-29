@@ -71,16 +71,19 @@ impl Step<'_> {
         let (parts, missing) = attach::parts(
             &text,
             &attachments,
-            &self.s.texts,
+            attach::Read {
+                texts: &self.s.texts,
+                images: &self.s.images,
+            },
             &self.s.store,
             &self.s.cwd,
             self.s.prompts,
         );
         self.add_prompt(&text, attachments);
-        for name in missing {
+        for what in missing {
             self.notice(
                 NoticeLevel::Warning,
-                format!("the attached text {name:?} is no longer kept, so the prompt went without it"),
+                format!("{what} is no longer kept, so the prompt went without it"),
             );
         }
         // A prompt is no run the agent's chunks extend.
@@ -98,6 +101,9 @@ impl Step<'_> {
                 count: attachments.len(),
             });
         }
+        // Before anything is logged or queued (`agents-prompt-images`,
+        // task 2.4).
+        attach::within_image_bound(&attachments)?;
         self.readiness()?;
         let text = clean(text);
         if text.len() > MAX_PROMPT {

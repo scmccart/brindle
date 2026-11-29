@@ -77,14 +77,15 @@ use brindle_remote_protocol::MAX_FRAME_PAYLOAD_SIZE;
 use brindle_remote_protocol::client::{AGENT_PAGE_ENVELOPE, TRANSCRIPT_ENVELOPE};
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
 use brindle_transcript::{
-    ENTRY_FRAMING, ITEM_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT, MAX_ITEMS,
-    MAX_LOCATIONS, MAX_PATH, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
+    ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
+    MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
 };
 
 use super::envelope::MAX_ID_LEN;
 use super::forms::MAX_LOGIN_METHODS_LEN;
 use super::lines::MAX_LINE;
 use super::reduce::MAX_OPEN_OUTPUTS;
+use super::reduce::attach::EMBED_LIMIT;
 
 /// The most the log keeps, measured (`agents-sessions` decision 14, each
 /// entry with its `ENTRY_FRAMING`): past it the oldest entries are dropped
@@ -194,9 +195,22 @@ pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
 /// The most a prompt's attachments encode to (OpenSpec change
 /// `agents-prompt-context`): [`MAX_ATTACHMENTS`] links of a [`MAX_PATH`]
 /// path and a [`MAX_ATTACHMENT_NAME`] name, escaped, with their fields (a
-/// kept text's reference is smaller: a name, an id and a size).
+/// kept text's or image's reference is smaller: a name, an id, a type and
+/// a size).
 pub const ATTACHMENTS_LEN: usize =
     MAX_ATTACHMENTS * (2 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 64);
+
+/// The most one `session/prompt` line encodes to (OpenSpec change
+/// `agents-prompt-images`, decision 4): its text escaped, a prompt's images
+/// as base64, the rest of its attachments embedded texts of
+/// [`EMBED_LIMIT`] (each byte at most three once cleaned) and every
+/// attachment's URI and name, a store directory's path no longer than a
+/// link's. What the holder queues for a pipe session must hold it.
+pub const LARGEST_PROMPT_LINE: usize = 2 * MAX_PROMPT
+    + PROMPT_IMAGES.div_ceil(3) * 4
+    + (MAX_ATTACHMENTS - PROMPT_IMAGES.div_ceil(IMAGE_LIMIT)) * 3 * EMBED_LIMIT as usize
+    + MAX_ATTACHMENTS * (3 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 128)
+    + 1024;
 
 /// The most a `Queue` event encodes to: the largest of all.
 pub const QUEUE_EVENT: usize = 2 * MAX_PROMPT + 2 * FIELD_LIMIT + ATTACHMENTS_LEN + EVENT_FIELDS;
@@ -229,9 +243,9 @@ const _: () = assert!(TOOL_ITEMS_EVENT <= MAX_EVENT);
 const _: () = assert!(PERMISSION_EVENT <= MAX_EVENT);
 const _: () = assert!(QUEUE_EVENT <= MAX_EVENT);
 const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
-// The transcript's bound on a kept text is what one `AGENT_ATTACH` and one
-// `ATTACHMENT` frame carry.
-const _: () = assert!(brindle_transcript::ATTACHMENT_TEXT == brindle_remote_protocol::client::MAX_ATTACHMENT_TEXT);
+// A prompt at every bound is one line under 13 MiB (`agents-prompt-images`,
+// decision 4).
+const _: () = assert!(LARGEST_PROMPT_LINE < 13 * 1024 * 1024);
 const _: () = assert!(6 * FIELD_LIMIT + EVENT_FIELDS <= MAX_EVENT);
 const _: () = assert!(2 * FIELD_LIMIT + MAX_LOGIN_METHODS_LEN + EVENT_FIELDS <= MAX_EVENT);
 // I2: every trim makes progress and ends within its mark, and a whole

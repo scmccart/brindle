@@ -232,7 +232,7 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
     prompt_focused(&out, "choose")?;
 
     let run = Run::new(ctx, "none").profile("Shell").send(&integrated(ctx));
-    let out = run.send("echo out-$((40+2))\r").wait_for("out-42").action("send_last_output_to_agent").dump_at(6.0).run()?;
+    let out = run.send("echo out-$((40+2))\r").wait_for("out-42").action("send_last_output_to_agent").dump_after_last_step(NOTICE_SHOWN).run()?;
     waited(&out)?;
     ensure!(out.dump.config.as_deref() == Some("no agent zone is open"), "none: config line {:?}", out.dump.config);
     ensure!(out.dump.focus.as_deref() == Some("terminal"), "none: focus {:?}", out.dump.focus);
@@ -256,7 +256,7 @@ const NO_PROMPT_MARKS: &str = "no command output to send: the shell sends no pro
 pub fn nothing(ctx: &Ctx) -> Result<Outcome> {
     let config = profile(ctx, "Fake", "scrolled", ready(&ctx.dir.join("scrolled.jsonl"), "Fake Agent"))?;
     let run = Run::new(ctx, "scrolled").top("scrollback_lines = 50").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, "printf '%s\\n' $(seq 1 200) seq-$((1+1))", "seq-2").dump_at(10.0).run()?;
+    let out = send_output(ctx, run, true, 2, "printf '%s\\n' $(seq 1 200) seq-$((1+1))", "seq-2").dump_after_last_step(NOTICE_SHOWN).run()?;
     waited(&out)?;
     ensure!(out.dump.config.as_deref() == Some(NOT_IN_SCROLLBACK), "scrolled: config line {:?}", out.dump.config);
     ensure!(
@@ -276,7 +276,7 @@ pub fn nothing(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("out-42")
         .action("send_last_output_to_agent")
         .action("activate_tab_1")
-        .dump_at(8.0)
+        .dump_after_last_step(NOTICE_SHOWN)
         .run()?;
     waited(&out)?;
     ensure!(out.dump.config.as_deref() == Some(NO_PROMPT_MARKS), "unmarked: config line {:?}", out.dump.config);
@@ -405,11 +405,12 @@ const ZEROS_DONE: &str = "gen-done";
 /// and late enough that the agent's start holding the steps back (the run's
 /// `--wait-for` of [`READY`]) still leaves the last step before the dump
 /// (`Run::dump_after_last_step`).
-const NOTICE_SHOWN: f64 = 6.0;
+pub const NOTICE_SHOWN: f64 = 6.0;
 
 /// The spec's bounds: a ninth attachment is refused on the notice line;
-/// an output over 256 KiB is refused with its size and the limit, the
-/// terminal keeping focus; one between 64 KiB and 256 KiB is sent whole as
+/// an output over 5 MiB (256 KiB before OpenSpec change
+/// `agents-prompt-images`) is refused with its size and the limit, the
+/// terminal keeping focus; one over 64 KiB is sent whole as
 /// a link to its kept file; enter with no text sends nothing, attachments
 /// or not.
 pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
@@ -429,12 +430,14 @@ pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
     );
 
     let config = profile(ctx, "Fake", "long", ready(&ctx.dir.join("long.jsonl"), "Fake Agent"))?;
-    let run = Run::new(ctx, "long").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, &zeros(5000), ZEROS_DONE).dump_at(10.0).run()?;
+    // 90,000 lines of 60 bytes, about 5.1 MiB, kept whole by the
+    // scrollback.
+    let run = Run::new(ctx, "long").top("scrollback_lines = 100000").config(&config).agent("Fake").wait_for(READY);
+    let out = send_output(ctx, run, true, 2, &zeros(90_000), ZEROS_DONE).dump_after_last_step(NOTICE_SHOWN).run()?;
     waited(&out)?;
     let line = out.dump.config.as_deref().unwrap_or_default();
     ensure!(
-        line.starts_with("the output is ") && line.ends_with(" KiB, and an attachment takes at most 256 KiB"),
+        line.starts_with("the output is ") && line.ends_with(" MiB, and an attachment takes at most 5 MiB"),
         "long: config line {:?}",
         out.dump.config
     );

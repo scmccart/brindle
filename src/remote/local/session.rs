@@ -359,16 +359,32 @@ impl Session {
         self.prompt_with(text, Vec::new())
     }
 
-    /// Keeps a text for the session's next prompt (`AGENT_ATTACH`), as
-    /// [`Session::prompt`]; the id is its upload number too.
-    pub fn attach_text(&self, name: &str, text: &str) -> Result<RequestId, NotSent> {
-        self.running(|running| running.attach_text(name, text))
+    /// Uploads an attachment for the session's next prompt, in pieces
+    /// ([`Running::upload`]), as [`Session::prompt`]; the id is its upload
+    /// number too.
+    pub fn upload(
+        &self,
+        kind: crate::remote::protocol::client::UploadKind,
+        name: &str,
+        bytes: std::sync::Arc<[u8]>,
+    ) -> Result<RequestId, NotSent> {
+        self.running(|running| running.upload(kind, name, bytes))
     }
 
-    /// Reads a kept text (`AGENT_READ_ATTACHMENT`), as [`Session::prompt`];
-    /// the text reaches the sink in place of a reply.
-    pub fn read_attachment(&self, id: u64) -> Result<RequestId, NotSent> {
-        self.running(|running| running.read_attachment(id))
+    /// Stops upload `req` ([`Running::stop_upload`]); nothing once the
+    /// session no longer runs.
+    pub fn stop_upload(&self, req: RequestId) -> Result<(), NotSent> {
+        self.running(|running| {
+            running.stop_upload(req);
+            Ok(())
+        })
+    }
+
+    /// Reads a piece of a kept attachment from `offset`
+    /// (`AGENT_READ_ATTACHMENT`), as [`Session::prompt`]; the piece reaches
+    /// the sink in place of a reply.
+    pub fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
+        self.running(|running| running.read_attachment(id, offset))
     }
 
     /// Searches the session's directory for files matching `query`
@@ -1820,13 +1836,14 @@ mod tests {
         assert_eq!(recv(&agent.core), ToCore::Close(client::SessionRef { session: AGENT }));
     }
 
-    /// `agents-prompt-context` 4.1: a text goes out as `AGENT_ATTACH`, its
-    /// upload numbered by its request; the prompt names it in
-    /// `AGENT_PROMPT`'s list beside a link; the user entry folds with its
-    /// references; and a read's `ATTACHMENT` reaches the zone as its text,
-    /// its `ERROR` as the read's refusal.
+    /// `agents-prompt-images` 4.1: a text goes out as an upload numbered by
+    /// its request (begin, its pieces after the begin's `OK`, end), its
+    /// progress reaching the zone and the end's `OK` as its reply; the
+    /// prompt names it in `AGENT_PROMPT`'s list beside a link; the user
+    /// entry folds with its references; and a read's `ATTACHMENT` reaches
+    /// the zone as its piece, its `ERROR` as the read's refusal.
     #[test]
-    fn an_attached_text_and_its_read_go_out_and_their_answers_come_back() {
+    fn an_uploaded_text_and_its_read_go_out_and_their_answers_come_back() {
         use crate::agent::transcript::{Attachment, AttachmentId};
         use client::PromptAttachment;
         let kept = Attachment::Text { id: AttachmentId(1), name: "cargo test".into(), bytes: 3 };
@@ -1834,7 +1851,9 @@ mod tests {
         let entry = Entry::User { text: "why?".into(), attachments: vec![kept.clone(), link.clone()] };
         let mut mini = MiniAgent::default();
         let mut agent = agent_session_with("agent-attach", None, move |message, stream| match message {
-            ToCore::AgentAttach(attach) => ok(stream, attach.req),
+            ToCore::AgentUploadBegin(begin) => ok(stream, begin.req),
+            ToCore::AgentUploadChunk(_) => {}
+            ToCore::AgentUploadEnd(end) => ok(stream, end.req),
             ToCore::AgentPrompt(prompt) if !prompt.attachments.is_empty() => {
                 ok(stream, prompt.req);
                 let added = mini.added(entry.clone());
@@ -1843,15 +1862,33 @@ mod tests {
             }
             ToCore::AgentReadAttachment(read) if read.id == 1 => send(
                 stream,
-                ToClient::Attachment(client::AttachmentText { req: read.req, session: read.session, id: 1, text: "ok\n".into() }),
+                ToClient::Attachment(client::AttachmentPiece {
+                    req: read.req,
+                    session: read.session,
+                    id: 1,
+                    offset: read.offset,
+                    total: 3,
+                    data: b"ok\n".to_vec(),
+                }),
             ),
             ToCore::AgentReadAttachment(read) => refuse(stream, read.req, "attachment 9 is no longer kept"),
             other => mini.answer(other, stream),
         });
-        let upload = agent.session.attach_text("cargo test", "ok\n").unwrap();
-        let sent = client::AgentAttach { req: upload, session: AGENT, upload, name: "cargo test".into(), text: "ok\n".into() };
-        assert_eq!(recv(&agent.core), ToCore::AgentAttach(sent));
-        let parts = vec![PromptAttachment::Text { upload }, PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() }];
+        let upload = agent.session.upload(client::UploadKind::Text, "cargo test", b"ok\n"[..].into()).unwrap();
+        let begin = client::AgentUploadBegin {
+            req: upload,
+            session: AGENT,
+            upload,
+            kind: client::UploadKind::Text,
+            name: "cargo test".into(),
+            bytes: 3,
+        };
+        assert_eq!(recv(&agent.core), ToCore::AgentUploadBegin(begin));
+        let piece = client::AgentUploadChunk { session: AGENT, upload, data: b"ok\n".to_vec() };
+        assert_eq!(recv(&agent.core), ToCore::AgentUploadChunk(piece));
+        assert_eq!(recv(&agent.core), ToCore::AgentUploadEnd(client::AgentUploadEnd { req: upload, session: AGENT, upload }));
+        assert_eq!(next_life(&mut agent.feed), AgentEvent::UploadProgress { request: upload, sent: 3 });
+        let parts = vec![PromptAttachment::Upload { upload }, PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() }];
         let prompt = agent.session.prompt_with("why?", parts.clone()).unwrap();
         let sent = client::AgentPrompt { attachments: parts, ..client::AgentPrompt::text(prompt, AGENT, "why?") };
         assert_eq!(recv(&agent.core), ToCore::AgentPrompt(sent));
@@ -1860,10 +1897,12 @@ mod tests {
         let held: Vec<Entry> = agent.feed.shared.lock().transcript().entries().map(|(_, entry)| entry.clone()).collect();
         assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link] }]);
 
-        let read = agent.session.read_attachment(1).unwrap();
-        assert_eq!(recv(&agent.core), ToCore::AgentReadAttachment(client::AgentReadAttachment { req: read, session: AGENT, id: 1 }));
-        assert_eq!(next_life(&mut agent.feed), AgentEvent::Attachment { request: read, id: 1, text: "ok\n".into() });
-        let gone = agent.session.read_attachment(9).unwrap();
+        let read = agent.session.read_attachment(1, 0).unwrap();
+        let asked = client::AgentReadAttachment { req: read, session: AGENT, id: 1, offset: 0 };
+        assert_eq!(recv(&agent.core), ToCore::AgentReadAttachment(asked));
+        let piece = AgentEvent::Attachment { request: read, offset: 0, total: 3, data: b"ok\n".to_vec() };
+        assert_eq!(next_life(&mut agent.feed), piece);
+        let gone = agent.session.read_attachment(9, 0).unwrap();
         recv(&agent.core);
         let refused = AgentEvent::Reply { request: gone, outcome: Err(ReplyError::Failed("attachment 9 is no longer kept".into())) };
         assert_eq!(next_life(&mut agent.feed), refused);
