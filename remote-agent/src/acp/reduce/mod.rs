@@ -84,6 +84,7 @@ mod login;
 mod options;
 mod permission;
 mod rename;
+mod restore;
 mod starting;
 mod terminals;
 mod text;
@@ -93,7 +94,8 @@ mod turn;
 #[cfg(test)]
 mod harness;
 
-pub use lifecycle::{Greeting, Log, Phase, Replay, Start};
+pub use lifecycle::{Applied, Greeting, Log, Phase, Replay, Start};
+pub use restore::KeptValue;
 pub use list::ListAnswer;
 pub use login::{AfterLogin, Login};
 pub use terminals::{COMMAND_COLS, COMMAND_ROWS, CommandEvent, TerminalOp};
@@ -225,6 +227,14 @@ pub struct AgentSession {
     /// the agent is ready, and emptied, set or not, once any conversation
     /// of the session is ready.
     pub(super) starting: Vec<StartingOption>,
+    /// The conversation's option values as last in effect while it was
+    /// open (OpenSpec change `agents-option-restore`, decision 5), kept
+    /// across a stop and set back by a continue of it.
+    pub(super) kept: Vec<KeptValue>,
+    /// The kept values a continue hasn't set back yet (decision 11):
+    /// filled at the continue's answer, emptied as each is set back or
+    /// said, and when the agent stops.
+    pub(super) restoring: Vec<KeptValue>,
     /// The terminals the agent is offered and created (OpenSpec change
     /// `agents-client-terminals`).
     pub(super) terminals: Terminals,
@@ -274,6 +284,8 @@ impl AgentSession {
             texts: BTreeMap::new(),
             images: BTreeMap::new(),
             starting: Vec::new(),
+            kept: Vec::new(),
+            restoring: Vec::new(),
             terminals: Terminals::default(),
         }
     }
@@ -1121,12 +1133,13 @@ impl Step<'_> {
             self.needs_login(login);
             self.mark(Moment::Login);
         }
-        // A starting value's answer lost with the tail: said, and the next
-        // one set (`agents-option-defaults` decision 12).
+        // A starting or kept value's answer lost with the tail: said, and
+        // the next one set (`agents-option-defaults` decision 12,
+        // `agents-option-restore` decision 12).
         if let Phase::Applying { .. } = &self.s.phase
             && self.s.rpc.forget(Purpose::Starting)
         {
-            self.starting_lost();
+            self.applying_lost();
         }
         let starting = match self.s.phase {
             Phase::Initializing { .. } => self.s.rpc.forget(Purpose::Initialize),
@@ -1416,7 +1429,7 @@ impl Step<'_> {
             Purpose::Authenticate => self.authenticated(result),
             Purpose::List { req } => self.listed(req, result),
             Purpose::SetOption { id, value } => self.option_set(&id, &value, result),
-            Purpose::Starting => self.starting_answered(result),
+            Purpose::Starting => self.applying_answered(result),
             Purpose::SetTitle { title } => self.title_set(&title, result),
         }
     }
