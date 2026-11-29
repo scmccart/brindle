@@ -130,14 +130,15 @@ Decision 1 is the user's. Decisions 2 to 10 were **decided by the implementer, f
 - **What makes a review:**
   - `tool::review(entry) -> Option<Review>` reads the entry's raw result, then its raw input. Each is the helper's JSON text, parsed with `serde_json`.
   - The first one that is an object with a `review` object whose `status` is a string gives `Review { status: ReviewStatus, risk: Option<String> }`.
-  - `ReviewStatus` is `InProgress | Approved | Denied | Other(String)`. It reads Codex's `inProgress`, `approved` and `denied`, and keeps any other word as sent.
+  - `ReviewStatus` is `InProgress | Approved | Aborted | Other(String)`. These are the statuses the captures show: Codex 2.12.1's `inProgress`, `approved`, and `aborted` after a `session/cancel` (`codex-acp-2.12.1-guardian-aborted.log`). Any other word, such as a denial that no capture shows yet, is kept as sent.
+  - An aborted review's failing update sends no `rawInput`. The helper keeps the earlier one (`Patch::Keep`), and its `rawOutput` names the review `aborted`, so the row stays a review and reads `aborted`. The badge says `failed`.
   - `risk` is `riskLevel` when it is a string.
   - Only an entry of kind `Think` is read.
 - **Why generic:** nothing names Codex. The shape (`kind: think` and `review.status`) is the test, so another agent that reports reviews the same way gets the same row. No `Dialect` change is needed, since the helper already passes both raw values through.
 - **What a value that isn't JSON does:** a raw value cut at `RAW_LIMIT` no longer parses, and the row is then an ordinary `think` row. That is a value, not a failure (`railway R5`).
 - **The look:**
   - `Icon::ShieldCheck` (lucide `shield-check`, approximated with polylines as the other icons are) in place of the brain.
-  - The row's summary is the review's words, `approved · risk low`, `in review` or `denied · risk high`, so the status and the risk read at a glance.
+  - The row's summary is the review's words, so the status and the risk read at a glance: `approved · risk low`, `in review`, `aborted`, or another status's own word, such as `denied · risk high`.
   - The badge stays the call's own status.
 - **The detail:**
   - A review's text items show as `DetailPart::Report { text }`: plain text with its line breaks kept, in the code font, labelled `review`. They are not Markdown, because the report is a `Key: value` list whose single line breaks Markdown would join.
@@ -147,7 +148,7 @@ Decision 1 is the user's. Decisions 2 to 10 were **decided by the implementer, f
 
 ### 6. The dump's review fields (flagged)
 
-- **The fields:** a tool line of a review gains ` review=WORD` after the summary, then ` risk=LEVEL` when there is one. WORD is `in_progress`, `approved`, `denied` or `other:NAME`. For example: `open=no items=1 summary="approved · risk low" review=approved risk=low "Guardian Review"`.
+- **The fields:** a tool line of a review gains ` review=WORD` after the summary, then ` risk=LEVEL` when there is one. WORD is `in_progress`, `approved`, `aborted` or `other:NAME`. For example: `open=no items=1 summary="approved · risk low" review=approved risk=low "Guardian Review"`.
 - **Where they go:** after `summary=`, so the `open=… items=N` prefixes the e2e cases match still match.
 - **`open=`:** the dump's `open=` already reports the row as drawn, so the new default reads `open=no` for a running call. No field is added for the default, since `open=` is the default's effect.
 

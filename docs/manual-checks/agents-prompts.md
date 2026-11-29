@@ -181,6 +181,7 @@ These check the fixes for the problems reported in round 2. Build the branch `fi
 - [ ] **Codex's Guardian review.** In the same turn, the review shows as a tool row with a shield, not the brain.
   - Its line reads `in review` while it runs, then `approved · risk low` (or Codex's status and risk).
   - Opening it shows its report in a block labelled `review`, one line per field.
+  - Press escape while a review runs: the row keeps its shield and reads `aborted`, with a failed badge.
   - Check its look in brindle-dark, brindle-light and solarized-dark.
 - [ ] **Spacing around a user's message** (not changed). About 50 px above and below a user's bubble is its padding and the hover row with its copy button, as designed. Say whether it still looks too loose; a change would be its own.
 

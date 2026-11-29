@@ -269,12 +269,14 @@ pub struct Review {
     pub risk: Option<String>,
 }
 
-/// Where a review is.
+/// Where a review is: the statuses a capture shows (Codex 2.12.1's
+/// `inProgress`, `approved`, and `aborted` after a cancel), else the
+/// agent's own name for it, such as a denial no capture shows yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewStatus {
     InProgress,
     Approved,
-    Denied,
+    Aborted,
     /// A status this build doesn't know, as the agent named it.
     Other(String),
 }
@@ -284,18 +286,18 @@ impl ReviewStatus {
         match name {
             "inProgress" | "in_progress" => Self::InProgress,
             "approved" => Self::Approved,
-            "denied" => Self::Denied,
+            "aborted" => Self::Aborted,
             other => Self::Other(other.to_string()),
         }
     }
 
-    /// The dump's word: `in_progress`, `approved`, `denied` or
+    /// The dump's word: `in_progress`, `approved`, `aborted` or
     /// `other:NAME`.
     pub fn word(&self) -> String {
         match self {
             Self::InProgress => "in_progress".into(),
             Self::Approved => "approved".into(),
-            Self::Denied => "denied".into(),
+            Self::Aborted => "aborted".into(),
             Self::Other(name) => format!("other:{name}"),
         }
     }
@@ -322,7 +324,7 @@ pub fn review_words(review: &Review) -> SharedString {
     let status = match &review.status {
         ReviewStatus::InProgress => "in review",
         ReviewStatus::Approved => "approved",
-        ReviewStatus::Denied => "denied",
+        ReviewStatus::Aborted => "aborted",
         ReviewStatus::Other(name) => name,
     };
     match &review.risk {
@@ -763,10 +765,42 @@ mod tests {
         assert_eq!(review(&running), Some(Review { status: ReviewStatus::InProgress, risk: None }));
         let done = guardian(Some(codex_review_raw(false)), Some(codex_review_raw(true)));
         assert_eq!(review(&done), Some(Review { status: ReviewStatus::Approved, risk: Some("low".into()) }));
+        // A status no capture shows yet keeps its name.
         let denied = guardian(None, Some(r#"{"review": {"status": "denied", "riskLevel": "high"}}"#.into()));
-        assert_eq!(review(&denied), Some(Review { status: ReviewStatus::Denied, risk: Some("high".into()) }));
+        assert_eq!(
+            review(&denied),
+            Some(Review { status: ReviewStatus::Other("denied".into()), risk: Some("high".into()) })
+        );
         let other = guardian(None, Some(r#"{"review": {"status": "timedOut"}}"#.into()));
         assert_eq!(review(&other), Some(Review { status: ReviewStatus::Other("timedOut".into()), risk: None }));
+    }
+
+    /// Codex's review aborted by a cancel
+    /// (`codex-acp-2.12.1-guardian-aborted.log`, origin/capture/guardian-review
+    /// 80e8d15): the failing update sends no `rawInput`, so the entry keeps
+    /// the in-progress one, and its `rawOutput` names the review `aborted`
+    /// with no risk. The row reads `aborted`, its badge the call's failure.
+    #[test]
+    fn a_review_aborted_by_a_cancel_reads_aborted() {
+        let raw = |status: &str| {
+            let value = serde_json::json!({
+                "threadId": "01a22518-b8a7-7941-a3c2-5fcb3c724bb1",
+                "reviewId": "a00748b7-b926-4169-a88e-f94434a48c65",
+                "targetItemId": "exec-63760976-f40f-4067-85e7-657882c3a883",
+                "decisionSource": "agent",
+                "review": {"status": status, "riskLevel": null, "userAuthorization": null, "rationale": null},
+            });
+            serde_json::to_string_pretty(&value).unwrap()
+        };
+        let aborted = with(guardian(Some(raw("inProgress")), Some(raw("aborted"))), |e| {
+            if let Entry::Tool { status, .. } = e {
+                *status = ToolStatus::Failed;
+            }
+        });
+        let found = review(&aborted).expect("still a review");
+        assert_eq!(found, Review { status: ReviewStatus::Aborted, risk: None });
+        assert_eq!(review_words(&found), "aborted");
+        assert_eq!(found.status.word(), "aborted");
     }
 
     #[test]
@@ -793,13 +827,15 @@ mod tests {
         let words = |status, risk: Option<&str>| review_words(&Review { status, risk: risk.map(Into::into) });
         assert_eq!(words(ReviewStatus::Approved, Some("low")), "approved \u{b7} risk low");
         assert_eq!(words(ReviewStatus::InProgress, None), "in review");
-        assert_eq!(words(ReviewStatus::Denied, Some("high")), "denied \u{b7} risk high");
+        assert_eq!(words(ReviewStatus::Other("denied".into()), Some("high")), "denied \u{b7} risk high");
+        assert_eq!(words(ReviewStatus::Aborted, None), "aborted");
         assert_eq!(words(ReviewStatus::Approved, None), "approved");
         assert_eq!(words(ReviewStatus::Other("timedOut".into()), None), "timedOut");
         let word = |status: ReviewStatus| status.word();
         assert_eq!(word(ReviewStatus::InProgress), "in_progress");
         assert_eq!(word(ReviewStatus::Approved), "approved");
-        assert_eq!(word(ReviewStatus::Denied), "denied");
+        assert_eq!(word(ReviewStatus::Aborted), "aborted");
+        assert_eq!(word(ReviewStatus::Other("denied".into())), "other:denied");
         assert_eq!(word(ReviewStatus::Other("timedOut".into())), "other:timedOut");
     }
 

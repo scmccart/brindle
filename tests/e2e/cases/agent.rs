@@ -3422,10 +3422,16 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
 const CODEX_REVIEW_LOG: &str =
     include_str!("../../../remote-agent/tests/fixtures/acp/codex-acp-2.12.1-command-tool-call.log");
 
-/// The `update` objects of the capture's `session/update`s about its
-/// Guardian review, in order, each on one line.
-fn codex_review_updates() -> Result<Vec<String>> {
-    let updates: Vec<String> = CODEX_REVIEW_LOG
+/// Codex's capture of a Guardian review a `session/cancel` aborted
+/// (`codex-acp-2.12.1-guardian-aborted.log`, origin/capture/guardian-review
+/// 80e8d15): the failing update sends no `rawInput`.
+const CODEX_ABORTED_LOG: &str =
+    include_str!("../../../remote-agent/tests/fixtures/acp/codex-acp-2.12.1-guardian-aborted.log");
+
+/// The `update` objects of `log`'s `session/update`s about its Guardian
+/// review, in order, each on one line.
+fn codex_review_updates(log: &str) -> Result<Vec<String>> {
+    let updates: Vec<String> = log
         .lines()
         .filter_map(|line| line.strip_prefix("a>c\t"))
         .filter(|line| line.contains("guardian_assessment"))
@@ -3441,10 +3447,12 @@ fn codex_review_updates() -> Result<Vec<String>> {
 /// A think call that is a review (Codex's Guardian review, replayed from
 /// its capture) reads `review=in_progress` while it runs and its words,
 /// status and risk once done; a command whose title has several lines
-/// and no content reads `open=no` (its title to open), not `none`.
+/// and no content reads `open=no` (its title to open), not `none`. A
+/// review a stop aborts (its second capture) reads `aborted`, failed.
 pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
     let done = gate(ctx, "done");
-    let [running, approved] = <[String; 2]>::try_from(codex_review_updates()?).map_err(|_| "two updates")?;
+    let [running, approved] =
+        <[String; 2]>::try_from(codex_review_updates(CODEX_REVIEW_LOG)?).map_err(|_| "two updates")?;
     let command = update(
         r#"{"sessionUpdate":"tool_call","toolCallId":"c9","title":"pwsh -Command \"@'\n# Cycles\n\nA cycle repeats a step.\n'@\"","kind":"execute","status":"in_progress","content":[]}"#,
     );
@@ -3478,6 +3486,30 @@ pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
         2,
         "status=completed open=no items=1 summary=\"approved \u{b7} risk low\" review=approved risk=low \"Guardian Review\"",
     )?;
+
+    // Escape mid-review, as in the aborted capture: Codex fails the review's
+    // row with no `rawInput`, its `rawOutput`'s review `aborted`, then ends
+    // the turn cancelled.
+    let [reviewing, aborted] =
+        <[String; 2]>::try_from(codex_review_updates(CODEX_ABORTED_LOG)?).map_err(|_| "two updates")?;
+    let profile = Script::ready(&ctx.dir.join("aborted.jsonl"))
+        .step("expect session/prompt")
+        .step(update(&reviewing))
+        .step("expect session/cancel")
+        .step(update(&aborted))
+        .step(stop("cancelled"))
+        .profile(ctx, "aborted")?;
+    let out = Run::new(ctx, "aborted")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for("review=in_progress")
+        .key("escape")
+        .wait_for("turn=ended:cancelled")
+        .dump_at(6.0)
+        .run()?;
+    waited(&out)?;
+    tool_line(&out, 2, "kind=think status=failed open=no items=1 summary=\"aborted\" review=aborted \"Guardian Review\"")?;
     Ok(Outcome::Pass)
 }
 

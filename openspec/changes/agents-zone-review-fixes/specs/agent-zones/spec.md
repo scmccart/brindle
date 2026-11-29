@@ -137,6 +137,10 @@ A `think` tool call whose raw result or raw input is a JSON object holding a `re
 - **WHEN** the agent reports that `think` tool call in progress, its raw input's review `inProgress` with no risk level
 - **THEN** its line shows `in review`
 
+#### Scenario: Aborted
+- **WHEN** a cancel aborts that review: the agent fails the tool call with no raw input and a raw result whose review is `aborted`
+- **THEN** its row keeps the shield icon, shows `aborted` on its line, and `failed`
+
 #### Scenario: The report keeps its lines
 - **WHEN** the user opens that review's row, its text item reading `Status: Approved`, `Action: exec …` and `Risk: low` on lines of their own
 - **THEN** the detail shows those lines one under another, labelled `review`
