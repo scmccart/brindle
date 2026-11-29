@@ -168,4 +168,31 @@ Taken on `53910e93` (the perf case alone on `448a2d1a`), a release build in `tar
 
 **Decision (decision 1's criterion): the fault is shown.** The quiet runs' spread is 0.44 ms at frame p50 (22.98–23.42) and 0.03 ms at p90 (24.01–24.04); the table case's frame p50 (at least 174.86) and p90 (at least 190.74) are above the quiet case's largest by about 151 ms and 167 ms, some 7.5 times the quiet case's. Decisions 2–6 are made.
 
+### The "after" numbers (task 8.3)
+
+Taken on `28a0bb8e` (the summaries say `28a0bb8e-dirty`: only this file and `tasks.md` were uncommitted), the same machine and command with `agent-markdown-stream` added and `BRINDLE_PERF_BASELINE` set to the first before-run. Run directories: `target-lb/tmp/perf/20261129T213526Z`, `20261129T213717Z`, `20261129T213907Z`. p90 is read from `latency.jsonl` as before.
+
+| run | case | frame p50 | frame p90 | frame p99 | paint p50 | paint p90 | paint p99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | quiet | 23.37 | 24.05 | 32.03 | 8.47 | 9.13 | 17.05 |
+| 2 | quiet | 23.08 | 24.08 | 24.25 | 8.16 | 9.15 | 9.33 |
+| 3 | quiet | 23.50 | 24.03 | 24.17 | 8.60 | 9.12 | 9.31 |
+| 1 | table | 21.60 | 23.64 | 30.27 | 9.64 | 11.74 | 18.11 |
+| 2 | table | 21.56 | 23.65 | 31.58 | 9.57 | 11.76 | 18.00 |
+| 3 | table | 22.51 | 27.55 | 81.67 | 10.29 | 11.77 | 25.89 |
+
+Beside the 1,000-row table a key's frame now takes about 22 ms at p50 and 24 ms at p90, against 175 ms and 191 ms before: the same as beside an idle zone. The table case's frame is slightly quicker than the quiet case's because its paint is about 1.3 ms slower, which moves the key into an earlier frame. Run 3's p99 of 81.67 ms is a single tail; its p90 is 27.55 ms. The paint is about 1.2–1.7 ms above the quiet case's at p50, which is the cost of laying out the roughly 50 rows in view.
+
+`agent-markdown-stream` did not get slower. The before-runs didn't include the case, so three more runs (`20261129T201956Z`, `202030Z`, `202104Z`) were taken with the before build, the release binary built on `53910e93`. Their summaries name `9f45c8e3` and `28a0bb8e`, the checkout's HEAD while they ran. Those took 2,253.7–2,261.1 ms streamed, 2,255.8–2,258.8 ms whole and 21,540–21,592 ms trickled. The after-runs took 2,252.8–2,256.3 ms streamed, 2,256.2–2,259.1 ms whole and 21,507–21,571 ms trickled. `streamed_renders` stayed at 2.
+
+### What was built, and where it differs (flagged)
+
+- **Decisions 2–7 as written,** with these additions:
+  - `markdown::render_whole`, the same walk without the split. `render_entry` renders a thought with it and `change.rs` a tool text item, since each is one list item (decision 4): a split there would draw a long table's pieces inside one `Response`, with its block gap between them.
+  - `Piece::edges` (`PieceEdges { head, top, bottom }`) and `Piece::ruled(row, rows)` in `brindle-ui`, the pure decisions `Draw::table` reads; a table piece's body rows keep their selectors (`response-cell R,C`, R from 1) with or without the head.
+  - `view::part_gap(block) -> PartGap::{None, Item, Block}` for decision 4's spacing: a continued table none, a continued list `pt_1` (the list's `gap_1`), any other later part `pt_3`.
+  - Decision 7 covers `DetailPart::Title` and `Report` too (#168's).
+- **Tests:** borders leave no bounds in gpui's test context, so `a_continued_table_draws_no_header_and_joins_its_frame` checks the head and rows by bounds, and the frame's edges are pinned by the pure `a_pieces_edges_and_rules`. `pieces_of_one_table_line_up_their_columns` lays the two pieces out in two windows of the same width, as their cells' selectors would collide in one. The gallery check is `table-pieces-join-as-one-table` (three pieces meet with no gap at the same edges).
+- **Not changed, flagged as a follow-up:** an attached text's row (`AttachedState::Text { text: String }`) builds its `Code` from a copy of the text on every render while it is open, up to 256 KiB, as it did before through `shown_code`'s copy and its own `.into()`. Holding a built `Code` in the row's state would remove it.
+
 The perf case as built differs from task 2.1's text, flagged: the reply puts the 1,000-item list first and ends with the 1,000-row table, and `--wait-for` waits for the table's last cell (`End of the long table.`). A zone following its end lays out only the items in view, and at 1,000 rows each, one block fills the view: the reply's last block is the one measured, so the table, the heavier of the two (about 5,000 cells' divs against the list's 1,000 items), is last. The reply is sent in 32 KiB chunks.
