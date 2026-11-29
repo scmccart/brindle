@@ -28,8 +28,10 @@ pub struct ToolPolicy {
 }
 
 impl Default for ToolPolicy {
+    /// Closed, running or finished (OpenSpec change
+    /// `agents-zone-review-fixes` decision 1, the user's).
     fn default() -> Self {
-        Self { running: Shown::Open, done: Shown::Closed }
+        Self { running: Shown::Closed, done: Shown::Closed }
     }
 }
 
@@ -510,9 +512,12 @@ mod tests {
                 }
             }
         }
-        // The defaults: open while running, closed once done.
-        assert_eq!(row_state(&full, None, true, false, ToolPolicy::default()), RowState::Open);
+        // The defaults (`agents-zone-review-fixes` decision 1, the user's):
+        // closed while running and once done; a pending permission still
+        // shows the detail.
+        assert_eq!(row_state(&full, None, true, false, ToolPolicy::default()), RowState::Closed);
         assert_eq!(row_state(&full, None, false, false, ToolPolicy::default()), RowState::Closed);
+        assert_eq!(row_state(&full, None, true, true, ToolPolicy::default()), RowState::WithPermission);
         assert_eq!(RowState::WithPermission.word(), "permission");
         assert_eq!(RowState::Nothing.open(), None);
         assert_eq!(RowState::Closed.open(), Some(false));

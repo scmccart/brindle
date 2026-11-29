@@ -31,11 +31,12 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
 
 ## 3. Pure code in Brindle
 
-- [ ] 3.1 (item 3) Tests first:
+- [x] 3.1 (item 3) Tests first:
   - `tool.rs`: "the default policy keeps a running and a finished row closed".
   - `config.rs`: "tool_details defaults to closed".
   - Then change `ToolPolicy::default()`, `AgentConfig::default()` and `assets/default-config.toml`, and fix the model tests that assumed open rows by naming the policy they need.
   - Verify: `cargo test -p brindle --bin brindle agent:: config::`.
+  - Done: the config, default-config and row-state tests failed first (`tool_details: Open` against `Closed`), then pass. Ten model tests that assumed open rows now name `Zone::open_while_running()` (`OPEN_WHILE_RUNNING`, the old default), and `paged` uses it too. A cancelled permission's row is closed again. brindle bin: 1377 pass.
 - [ ] 3.2 (item 6) Tests first, in `tool.rs`:
   - "a title of several lines has a detail and opens with it whole, labelled command for an execute call";
   - "a one-line title adds no part".

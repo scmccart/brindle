@@ -881,6 +881,7 @@ mod tests {
     /// A running tool call whose row is open, with a text item, an output
     /// and a diff.
     fn running_tool(zone: &mut Zone, output: &str) {
+        zone.model.set_policy(OPEN_WHILE_RUNNING);
         zone.feed(&[
             added(1, user("go")),
             turn(TurnState::Working),

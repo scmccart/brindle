@@ -96,7 +96,20 @@ impl Zone {
         zone.feed(&[ready()]);
         zone
     }
+
+    /// This zone with `tool_details = "open"`: rows open while their call
+    /// runs, closed once it has finished (rows start closed by default
+    /// since `agents-zone-review-fixes`).
+    pub(super) fn open_while_running(mut self) -> Self {
+        self.model.set_policy(OPEN_WHILE_RUNNING);
+        self
+    }
 }
+
+/// `[agent] tool_details = "open"` with `tool_details_when_done` left
+/// closed.
+pub(super) const OPEN_WHILE_RUNNING: crate::agent::tool::ToolPolicy =
+    crate::agent::tool::ToolPolicy { running: crate::config::Shown::Open, done: crate::config::Shown::Closed };
 
 pub(super) fn ready() -> Event {
     Event::Agent { state: AgentState::Ready { name: Some("Fake Agent".into()), version: None } }
@@ -276,7 +289,7 @@ pub(super) fn long_log(count: u64) -> Transcript {
 
 /// A zone attached to `server`'s log with its newest page.
 pub(super) fn paged(server: &Transcript) -> Zone {
-    let mut zone = Zone::new(None);
+    let mut zone = Zone::new(None).open_while_running();
     zone.replay(&server.page(PAGE_BYTES));
     zone
 }

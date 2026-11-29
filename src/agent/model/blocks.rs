@@ -1130,11 +1130,12 @@ mod tests {
         detail.len()
     }
 
-    /// Decision 10: a running call's row is open, a finished one closed,
-    /// and the detail is a block per part after the row's.
+    /// Decision 10: with `tool_details = "open"`, a running call's row is
+    /// open, a finished one closed, and the detail is a block per part
+    /// after the row's.
     #[test]
     fn a_tool_row_opens_while_its_call_runs_and_closes_when_it_finishes() {
-        let mut zone = Zone::ready();
+        let mut zone = Zone::ready().open_while_running();
         zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
         let absorbed = zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/main.rs")]))]);
         assert_eq!(absorbed.splices, [Splice { range: 1..1, count: 2 }], "the row and its diff");
@@ -1187,7 +1188,7 @@ mod tests {
     /// change splices only the rows it changes.
     #[test]
     fn a_choice_by_hand_outlives_completion_and_the_policy() {
-        let mut zone = Zone::ready();
+        let mut zone = Zone::ready().open_while_running();
         zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
         zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/a.rs")]))]);
         zone.feed(&[added(3, in_progress("c2", vec![diff_item("/p/b.rs")]))]);
@@ -1235,7 +1236,7 @@ mod tests {
         for event in &events {
             server.apply(event).unwrap();
         }
-        let mut whole = Zone::new(None);
+        let mut whole = Zone::new(None).open_while_running();
         whole.replay(&server.replay());
         assert_eq!(row(&whole.model, 2).0, RowState::Closed, "left in progress by an ended turn");
         assert_eq!(row(&whole.model, 4).0, RowState::Open, "the running turn's");
@@ -1262,7 +1263,7 @@ mod tests {
     /// an open entry's parts.
     #[test]
     fn an_open_rows_changes_splice_only_the_parts_that_change() {
-        let mut zone = Zone::ready();
+        let mut zone = Zone::ready().open_while_running();
         zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
         zone.feed(&[added(2, in_progress("c1", vec![diff_item("/p/a.rs"), output_item(Some("cargo test"), "", None)]))]);
         assert_eq!(row(&zone.model, 2), (RowState::Open, 3));
@@ -1306,7 +1307,7 @@ mod tests {
     /// shows the line alone; answered, the detail goes back to the row.
     #[test]
     fn a_pending_permission_shows_its_calls_detail() {
-        for policy in [ToolPolicy::default(), ToolPolicy { running: Shown::Closed, done: Shown::Closed }] {
+        for policy in [OPEN_WHILE_RUNNING, ToolPolicy::default()] {
             let mut zone = Zone::ready();
             zone.model.set_policy(policy);
             zone.feed(&[added(1, user("go")), turn(TurnState::Working)]);
@@ -1336,13 +1337,13 @@ mod tests {
             assert_drawn_afresh(&zone.model);
         }
 
-        // Cancelled: no detail either.
+        // Cancelled: no detail either, the row back to the default's line.
         let mut zone = Zone::ready();
         zone.feed(&[turn(TurnState::Working), added(1, in_progress("c1", vec![diff_item("/p/a.rs")]))]);
         zone.feed(&[added(2, named_permission("c1"))]);
         zone.feed(&[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }]);
         assert_eq!(shown_with(&zone.model, 2), 0);
-        assert_eq!(row(&zone.model, 1).0, RowState::Open);
+        assert_eq!(row(&zone.model, 1).0, RowState::Closed);
 
         // No call, or a call the model doesn't hold: as before.
         let mut zone = Zone::ready();

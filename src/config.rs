@@ -383,8 +383,10 @@ pub const MAX_ATTACHMENTS_KEEP_DAYS: i64 = 3650;
 
 impl Default for AgentConfig {
     fn default() -> Self {
+        // Rows start closed (OpenSpec change `agents-zone-review-fixes`
+        // decision 1, the user's).
         Self {
-            tool_details: Shown::Open,
+            tool_details: Shown::Closed,
             tool_details_when_done: Shown::Closed,
             attachments_dir: None,
             attachments_keep_days: ATTACHMENTS_KEEP_DAYS,
@@ -1678,10 +1680,12 @@ mod tests {
 
     // agents-tool-content 5.1: the `[agent]` table.
 
+    /// `agents-zone-review-fixes` decision 1 (the user's): rows start
+    /// closed, running or finished.
     #[test]
-    fn agent_tool_details_default_open_while_running_and_closed_when_done() {
+    fn agent_tool_details_default_closed_while_running_and_when_done() {
         let defaults = AgentConfig {
-            tool_details: Shown::Open,
+            tool_details: Shown::Closed,
             tool_details_when_done: Shown::Closed,
             attachments_dir: None,
             attachments_keep_days: 14,
@@ -1700,7 +1704,7 @@ mod tests {
             assert_eq!(config.agent.tool_details_when_done, Shown::Closed);
             let config = parsed(&format!("[agent]\ntool_details_when_done = {word:?}")).unwrap();
             assert_eq!(config.agent.tool_details_when_done, shown);
-            assert_eq!(config.agent.tool_details, Shown::Open);
+            assert_eq!(config.agent.tool_details, Shown::Closed);
         }
     }
 
