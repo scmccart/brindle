@@ -55,6 +55,7 @@ pub mod loader;
 pub mod menu;
 pub mod message;
 pub mod message_scroller;
+pub mod plan;
 pub mod popover;
 pub mod prompt_input;
 pub mod reasoning;
@@ -93,6 +94,7 @@ pub use response::{
 };
 pub use code_block::{COPY_CODE, CodeBlock, shown_code};
 pub use tool::{Tool, ToolStatus, tool_status_colors};
+pub use plan::{Plan, PlanItem, PlanStatus};
 pub use button::Button;
 pub use card::{Card, CardHeader, CornerCutout, corner_cutouts};
 pub use checkbox::{Checkbox, toggle_request, toggles};

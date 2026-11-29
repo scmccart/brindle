@@ -47,7 +47,7 @@ Before starting, check that the changes this one builds on are implemented and a
 
 ## 5. brindle-ui
 
-- [ ] 5.1 Add `Plan` (`ui/src/components/plan.rs`): the trigger with chevron, label, count and current step; items with a status mark of its own shape each, muted text for completed and cancelled, a high-priority mark; content no taller than the height given, scrolling within; no focus; verify with component tests for the press asking the owner, the four marks, the cut step, and the bounded height; add it to the gallery.
+- [ ] 5.1 Add `Plan` (`ui/src/components/plan.rs`): the trigger with chevron, label, count and current step; items with a status mark of its own shape each, muted text for completed and cancelled, a high-priority mark; content no taller than the height given, scrolling within; no focus; verify with component tests for the press asking the owner, the four marks, the cut step, and the bounded height; add it to the gallery. Done: `Plan`, `PlanItem` and `PlanStatus`, with the dismiss mark (`on_dismiss`, which doesn't flip it); lucide `circle`, `circle-dot`, `circle-check` and `circle-minus` as the marks (the design's half-filled circle is `circle-dot`, since icons are strokes; flagged); the README's entry and deviation; the gallery's AI elements section; five component tests. No gallery `--check` was added: the component tests press the trigger and the mark.
 
 ## 6. The zone
 

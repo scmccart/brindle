@@ -36,8 +36,8 @@ use brindle_ui::{
 };
 use brindle_ui::{
     Alert, AlertVariant, BubblePart, Confirmation, ConfirmationAction, ConfirmationState, ConfirmationTone,
-    LOADER_STEPS, Loader, Message, MessageFrom, MessageScroller, PromptInput, PromptInputEvent, PromptStatus, Reasoning,
-    Shimmer, Tool, ToolStatus,
+    LOADER_STEPS, Loader, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus, PromptInput, PromptInputEvent,
+    PromptStatus, Reasoning, Shimmer, Tool, ToolStatus,
 };
 use brindle_ui::{Diff, DiffRowData, DiffSign};
 use brindle_ui::{
@@ -576,6 +576,9 @@ pub struct Gallery {
     thought_open: bool,
     /// The edit tool row's content shows.
     tool_open: bool,
+    /// The plan's items show, and whether it was dismissed.
+    plan_open: bool,
+    plan_dismissed: bool,
     permission: ConfirmationState,
     /// The permission's actions pressed, by label, in order.
     permission_log: Vec<String>,
@@ -997,6 +1000,8 @@ impl Gallery {
             prompt_log: Vec::new(),
             thought_open: false,
             tool_open: true,
+            plan_open: false,
+            plan_dismissed: false,
             permission: ConfirmationState::Requested,
             permission_log: Vec::new(),
             motion_step: 0,
@@ -1969,6 +1974,38 @@ impl Gallery {
         .header("Modified", ".github/workflows/build-windows.yml", None);
         let tool_open = self.tool_open;
         let edit = div().flex().flex_col().gap_1().child(edit).when(tool_open, |d| d.child(diff));
+        // An agent's plan: one line until pressed, its dismiss mark at the
+        // end.
+        let (plan_flip, plan_gone) = (cx.weak_entity(), cx.weak_entity());
+        let steps = [
+            (PlanStatus::Completed, false, "Read build-windows.yml"),
+            (PlanStatus::Completed, false, "Find where the SDK moved"),
+            (PlanStatus::InProgress, true, "Point GPUI_FXC_PATH at fxc.exe"),
+            (PlanStatus::Pending, false, "Run the Windows build"),
+            (PlanStatus::Cancelled, false, "Pin the SDK version"),
+        ];
+        let plan = (!self.plan_dismissed).then(|| {
+            Plan::new("demo-plan", self.plan_open)
+                .progress("2 of 5")
+                .current(Some("Point GPUI_FXC_PATH at fxc.exe".into()))
+                .on_toggle(move |open, _, cx| {
+                    plan_flip
+                        .update(cx, |gallery, cx| {
+                            gallery.plan_open = open;
+                            cx.notify();
+                        })
+                        .ok();
+                })
+                .on_dismiss(move |_, cx| {
+                    plan_gone
+                        .update(cx, |gallery, cx| {
+                            gallery.plan_dismissed = true;
+                            cx.notify();
+                        })
+                        .ok();
+                })
+                .children(steps.map(|(status, high, text)| PlanItem::new(status).high(high).child(text)))
+        });
         // An answered destructive request draws as a plain one.
         let answered = Confirmation::new(
             "demo-permission-answered",
@@ -2027,6 +2064,7 @@ impl Gallery {
                             .flex_col()
                             .gap_3()
                             .child(thought)
+                            .children(plan)
                             .child(Tool::new(Icon::Search, "Search for fxc.exe", ToolStatus::Pending))
                             .child(Tool::new(Icon::Globe, "Fetch the Windows SDK release notes", ToolStatus::Running))
                             .child(Tool::new(Icon::Pencil, "Edit .github/workflows/build-windows.yml", ToolStatus::Failed))
@@ -2067,6 +2105,8 @@ impl Gallery {
         self.conversation.update(cx, |scroller, cx| scroller.reset(count, cx));
         self.prompt_log.clear();
         self.thought_open = false;
+        self.plan_open = false;
+        self.plan_dismissed = false;
         self.permission = ConfirmationState::Requested;
         self.permission_log.clear();
         self.response_log.clear();
