@@ -5,6 +5,8 @@
 
 **Status: designed (2026-11-28).** design.md answers the four open questions below, each as a decision the implementer made and flagged (its decision 13).
 
+**Widened on 2026-11-29** at the user's request: every key an agent sends in `session_info_update` and `usage_update` is kept, `_meta` included, whether ACP defines it or not, and the cost (cumulative in Claude 0.113's captures) is shown beside the usage; `updatedAt` shows in the sessions palette (design decisions 14–17; decision 15 replaces decision 4).
+
 **Narrowed on 2026-11-25** by `agents-session-title`, which took the conversation's title in the zone, its tab and its notifications: the server reads `session_info_update`'s `title` and keeps it as an optional `title` of the transcript's `Conversation`, and the zone is titled with it, else with the profile's name. What is left here is the title outside an attached zone, naming a conversation from Brindle, and the context window's usage.
 
 ## Why
@@ -50,6 +52,7 @@ Answered by `agents-session-title` (the former questions 1, 2 and 7): the conver
 ## Impact
 
 - `transcript/` and `remote-agent/src/acp/`: usage as a field of the conversation, the agent's title capability, and their decoding in the v1 module.
-- `remote-protocol/`: an additive `AgentInfo` field for the title, and `AGENT_SET_TITLE` in protocol 4 (amended, unreleased).
+- `remote-protocol/`: additive `AgentInfo` fields for the title and `updatedAt`, and `AGENT_SET_TITLE` (message 30) in protocol 4 (amended, unreleased).
+- `transcript/`: the conversation's `SessionDetails`, everything else the agent said of the session.
 - `ui/`: a footer note on the prompt input.
 - `src/agent/`, `src/workspace.rs`, the sessions palette: the usage display, the rename, and the listed title.
