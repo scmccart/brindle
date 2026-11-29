@@ -26,7 +26,8 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
   - Then add `whole_pixel_line_height` and set it on the lines' container.
   - Verify: `cargo test -p brindle-ui`.
   - Done: `wrapped_lines_meet_at_any_offset` failed first ("offset 0.1: lines 1 and 2", 56 px against 55.5 px: a device pixel's gap at scale 2), and passes with the whole-pixel line height. Each line's selector is now `diff-line-N`. brindle-ui: 324 pass.
-- [ ] 2.3 (item 5) Add `Icon::ShieldCheck` (lucide `shield-check` in polylines) to `Icon` and `ALL`. Verify: `cargo test -p brindle-ui icon`.
+- [x] 2.3 (item 5) Add `Icon::ShieldCheck` (lucide `shield-check` in polylines) to `Icon` and `ALL`. Verify: `cargo test -p brindle-ui icon`.
+  - Done: its curves and arcs are sampled into polylines, as `brain`'s and `wrench`'s are. The icon tests (every icon builds, turns and is listed once) pass, 9 of them.
 
 ## 3. Pure code in Brindle
 

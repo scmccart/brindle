@@ -72,6 +72,7 @@ pub enum Icon {
     Wrench,
     CircleAlert,
     LoaderCircle,
+    ShieldCheck,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -371,8 +372,17 @@ const LOADER_CIRCLE: &[Stroke] = &[Stroke::Polyline(&[
     p(14.781, 3.44),
 ])];
 
+// lucide `shield-check`: M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01
+// C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1
+// 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z, m9 12 2 2 4-4 (a review row,
+// OpenSpec change `agents-zone-review-fixes`)
+const SHIELD_CHECK: &[Stroke] = &[
+    Stroke::Polyline(&[p(20.0, 13.0), p(19.841, 14.761), p(19.388, 16.304), p(18.673, 17.647), p(17.73, 18.806), p(16.592, 19.799), p(15.292, 20.643), p(13.864, 21.354), p(12.34, 21.95), p(12.004, 22.003), p(11.67, 21.94), p(10.143, 21.348), p(8.712, 20.639), p(7.411, 19.797), p(6.271, 18.805), p(5.327, 17.646), p(4.612, 16.304), p(4.159, 14.761), p(4.0, 13.0), p(4.0, 6.0), p(4.076, 5.617), p(4.293, 5.293), p(4.617, 5.076), p(5.0, 5.0), p(6.036, 4.904), p(7.12, 4.633), p(8.217, 4.21), p(9.293, 3.661), p(10.312, 3.009), p(11.24, 2.28), p(11.595, 2.072), p(12.0, 2.0), p(12.405, 2.072), p(12.76, 2.28), p(13.691, 3.013), p(14.711, 3.665), p(15.786, 4.214), p(16.882, 4.635), p(17.965, 4.905), p(19.0, 5.0), p(19.383, 5.076), p(19.707, 5.293), p(19.924, 5.617), p(20.0, 6.0), p(20.0, 13.0)]),
+    Stroke::Polyline(&[p(9., 12.), p(11., 14.), p(15., 10.)]),
+];
+
 impl Icon {
-    pub const ALL: [Icon; 29] = [
+    pub const ALL: [Icon; 30] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -402,6 +412,7 @@ impl Icon {
         Icon::Wrench,
         Icon::CircleAlert,
         Icon::LoaderCircle,
+        Icon::ShieldCheck,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -435,6 +446,7 @@ impl Icon {
             Icon::Wrench => WRENCH,
             Icon::CircleAlert => CIRCLE_ALERT,
             Icon::LoaderCircle => LOADER_CIRCLE,
+            Icon::ShieldCheck => SHIELD_CHECK,
         }
     }
 
