@@ -6,7 +6,7 @@ Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target
 
 - [x] 1.1 Add `ContextUsage { used, size }` and `Conversation.usage` and `Conversation.retitle` (each defaulted and left out when unset) in `transcript/src/event.rs`; extend the replay property test and `src/fuzz.rs` with them; add `tests/fixtures/v4/conversation-usage.json` and `conversation-retitle.json` with `BRINDLE_REGEN_FIXTURES=1`, and check that `git status` shows only the new files; verify with `cargo test -p brindle-transcript`.
   Done: both fields and fixtures, the fuzz's conversations draw them, and `acp/limits.rs`'s row covers them. The new draws exposed a fold bug (a page reaching into trimmed entries), fixed in its own commit with `FoldError::PageTrimmed`.
-- [x] 1.2 Add `AgentInfo.title` (left out when `None`) and `AGENT_SET_TITLE` (`MSG_AGENT_SET_TITLE` = 25, `ToCore::AgentSetTitle(AgentSetTitle { req, session, title })`) in `remote-protocol/src/client.rs` with its round trip and fuzzing; add the `client-agent-set-title` and `client-agent-list-titled` transcripts to `remote-protocol/tests/transcripts.rs`, the older fixtures byte for byte; verify with `cargo test -p brindle-remote-protocol`.
+- [x] 1.2 Add `AgentInfo.title` (left out when `None`) and `AGENT_SET_TITLE` (`MSG_AGENT_SET_TITLE` = 30, 25 before the rebase, `ToCore::AgentSetTitle(AgentSetTitle { req, session, title })`) in `remote-protocol/src/client.rs` with its round trip and fuzzing; add the `client-agent-set-title` and `client-agent-list-titled` transcripts to `remote-protocol/tests/transcripts.rs`, the older fixtures byte for byte; verify with `cargo test -p brindle-remote-protocol`.
   Done: with `client-agent-set-title-refused` and `-old-client` as well; four fixtures added, none changed. Committed with 3.1, since the core's exhaustive matches need the message, after group 2.
 
 ## 2. The server's ACP client (decisions 2, 3, 8)
@@ -60,7 +60,19 @@ Run every cargo command with `CARGO_TARGET_DIR=/home/scmccart/src/brindle/target
 - [x] 6.4 Update CLAUDE.md's dump paragraph (the `--- usage` line) and manual checks (the note's look, a real rename), and `docs/code-map.md`'s `brindle-transcript`, protocols, ACP client, management, `agent/` and sessions palette entries.
   Done: also the code map's `brindle-ui` prompt input passage and README.md's agent sessions paragraph.
 
+## 7. Rebase, captures and every field kept (2026-11-29; decisions 8, 14–17)
+
+- [x] 7.1 Rebase onto `origin/main`, keeping both sides of every conflict; `AGENT_SET_TITLE` becomes 30 (25 is retired there), its three hex fixtures' type byte with it; `PURE_MODULES` and `fcis`'s table merged.
+  Done: baseline after the rebase 3478 passed, 0 failed.
+- [x] 7.2 Cherry-pick `origin/capture/session-info`'s logs and `scripts/capture-session-info.py`; confirm decision 8 from them and revisit decision 4 (now decision 15).
+  Done: both agents answer `{"title": STORED}`, normalised; Claude 0.113's cost is cumulative.
+- [x] 7.3 Inventory every key of every `session_info_update` and `usage_update` in every capture, and keep each: `SessionDetails` in `transcript/src/event.rs`, `InfoUpdate`/`UsageUpdate`/`CostForm` decoded with every other key kept, merged and bounded in the new pure `acp/reduce/info.rs` (`PURE_MODULES`, `fcis`'s table), `CONVERSATION_EVENT` in `acp/limits.rs`; tests from the real logs for each field, the checkpoint round trip and the transcript fixture `conversation-details.json`.
+  Done: the fold fuzz's new draws exposed a page that left the log's first entries out; fixed in its own commit.
+- [x] 7.4 Carry `updatedAt` in `AgentInfo.updated_at` with the transcript `client-agent-list-updated`; show the cost in the footer note, the update time in the sessions palette's row, and the `--- session-info` line in the dump.
+- [x] 7.5 Extend `agent-usage` and `agent-session-rename`, and the dump parser and its self-test; update CLAUDE.md and `docs/code-map.md`.
+
 ## Workflow follow-up
 
-- Send the design's capture requests; revisit decision 8 if an adapter refuses `session/set_title` or replaces the title afterwards, and decision 4 with a cumulative cost.
+- ~~Send the design's capture requests; revisit decision 8 if an adapter refuses `session/set_title` or replaces the title afterwards, and decision 4 with a cumulative cost.~~ Answered (group 7).
+- A footer item for Claude's model or rate limits (decision 17), if wanted.
 - Archive the change in the implementation PR once its checks pass.

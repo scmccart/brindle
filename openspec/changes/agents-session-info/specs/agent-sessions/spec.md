@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The server keeps the context window's usage
-When the agent sends `usage_update` with whole numbers `used` and `size` for the conversation's ACP session, the server SHALL keep them as the conversation's usage and send the conversation with it to attached clients. An update equal to the kept usage, one before the conversation is known, one for another session, and one whose `used` or `size` isn't a whole number SHALL send nothing. The update's cost SHALL NOT be kept.
+When the agent sends `usage_update` with whole numbers `used` and `size` for the conversation's ACP session, the server SHALL keep them as the conversation's usage and send the conversation with it to attached clients. An update that changes nothing the server keeps, one before the conversation is known, one for another session, and one whose `used` or `size` isn't a whole number SHALL send nothing.
 
 #### Scenario: Usage
 - **WHEN** the fake ACP agent sends `usage_update` with `used` 14201 and `size` 258400 during a turn
@@ -15,9 +15,42 @@ When the agent sends `usage_update` with whole numbers `used` and `size` for the
 - **WHEN** the agent sends `usage_update` with `used` `"many"`
 - **THEN** the client receives nothing for it, the conversation keeps its usage, and the session goes on
 
+### Requirement: The server keeps the session's cost
+A `usage_update`'s cost, `{amount, currency}`, SHALL be kept as the conversation's cost and sent with it. An update without a cost SHALL keep it, and one whose cost is `null` SHALL clear it.
+
 #### Scenario: Cost
 - **WHEN** the agent sends `usage_update` with `cost` `{"amount": 0.25, "currency": "USD"}`
-- **THEN** the conversation the client receives holds the usage and no cost
+- **THEN** the conversation the client receives holds the usage and the cost 0.25 USD
+
+#### Scenario: An update without a cost
+- **WHEN** the agent then sends `usage_update` with `used` 340000, `size` 400000 and no `cost`
+- **THEN** the conversation holds the new usage and still the cost 0.25 USD
+
+### Requirement: The server keeps everything the agent says of its session
+The server SHALL keep every key of a `session_info_update` and a `usage_update` with the conversation, whether ACP defines it or not: the title, usage, `updatedAt` and cost typed, every other key, `_meta` included, as sent. A key an update leaves out SHALL keep its value. Each key SHALL replace its kept value, and each key of `_meta` its own, so a `_meta` naming one namespace keeps the others. It SHALL live as the usage does.
+
+#### Scenario: Claude's metadata over a turn
+- **WHEN** the agent sends `usage_update` with `_meta` `{"_claude/model": "m", "_claude/rateLimit": {"status": "allowed"}}`, then one with `_meta` `{"_claude/model": "n"}`
+- **THEN** the conversation keeps the rate limit `{"status": "allowed"}` and the model `n`
+
+#### Scenario: Codex's thread status
+- **WHEN** a titled conversation's agent sends `session_info_update` with only `_meta` `{"codex": {"threadStatus": {"type": "active", "activeFlags": ["waitingOnApproval"]}}}`, then one with `{"codex": {"threadStatus": {"type": "idle"}}}`
+- **THEN** the conversation keeps its title, and its thread status is `{"type": "idle"}` with no flags
+
+#### Scenario: When it was updated
+- **WHEN** the agent sends `session_info_update` with `updatedAt` `2026-11-28T19:05:19.463Z`, then one with only a title
+- **THEN** the conversation keeps the time `2026-11-28T19:05:19.463Z`
+
+#### Scenario: A key ACP doesn't define
+- **WHEN** the agent sends `session_info_update` with `"pinned": true`
+- **THEN** the conversation the client receives holds `"pinned": true`
+
+### Requirement: What the server keeps of a session is bounded
+A key, or a `_meta` key, that would take what is kept of one update kind past 16 KiB encoded SHALL be left out, the kept value staying, and counted with the conversation.
+
+#### Scenario: Too much
+- **WHEN** the agent sends a `usage_update` whose `_meta` holds a 20 KiB value under one key and a small value under another
+- **THEN** the conversation keeps the small value, leaves the large one out, and counts one key left out
 
 ### Requirement: A conversation keeps its usage
 The conversation's usage SHALL survive a core restart and an upgrade, the agent's exit, and an agent restart that continues the same ACP session, including a load whose replayed updates aren't shown, where a replayed usage SHALL apply. A new ACP session SHALL start with no usage.
@@ -78,7 +111,7 @@ The server SHALL refuse a request to name a conversation with an error naming th
 ## MODIFIED Requirements
 
 ### Requirement: The session list shows agent sessions
-On protocol 4 the session list SHALL mark each agent session with its activity (`idle`, `working`, `blocked`, `done` or `error`, the names of program status), the name the agent gave in `initialize`, and its conversation's title when it has one, whatever the agent's state. `working` covers starting, logging in and a running turn, `blocked` a pending permission request, `done` a turn that ended with `end_turn`, `idle` a cancelled turn or a new session, and `error` everything that stopped the agent or a turn, a login demand included.
+On protocol 4 the session list SHALL mark each agent session with its activity (`idle`, `working`, `blocked`, `done` or `error`, the names of program status), the name the agent gave in `initialize`, its conversation's title when it has one, and the time the agent last said the conversation changed (`updatedAt`) when it said one, whatever the agent's state. `working` covers starting, logging in and a running turn, `blocked` a pending permission request, `done` a turn that ended with `end_turn`, `idle` a cancelled turn or a new session, and `error` everything that stopped the agent or a turn, a login demand included.
 
 #### Scenario: Blocked and done
 - **WHEN** one agent session waits on a permission request and another has finished a turn with `end_turn`
@@ -99,3 +132,7 @@ On protocol 4 the session list SHALL mark each agent session with its activity (
 #### Scenario: Untitled
 - **WHEN** an agent session's agent has given no title
 - **THEN** the list shows the session with no title
+
+#### Scenario: When it changed
+- **WHEN** an agent has sent `session_info_update` with `updatedAt` `2026-11-28T19:05:19.463Z`
+- **THEN** the list carries that time for the session

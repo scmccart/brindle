@@ -23,6 +23,21 @@ An agent zone whose conversation has a usage SHALL show it at the end of the row
 - **WHEN** the prompt input has focus and the user presses tab
 - **THEN** focus doesn't land on the usage
 
+### Requirement: The session's cost under the prompt input
+An agent zone whose conversation has a cost SHALL show it after the usage under the prompt input, separated by ` · `, or alone when there is no usage: US dollars as `$` and the amount rounded to the cent, a positive amount under half a cent as `<$0.01`, and any other currency as the amount to two decimals and the currency's code. The cost SHALL NOT change whether the usage is marked nearly full.
+
+#### Scenario: Beside the usage
+- **WHEN** the conversation's usage is 43983 tokens of 1000000 and its cost 0.2040919 USD
+- **THEN** the zone shows `Context 4% · 44k/1M · $0.20`
+
+#### Scenario: Alone
+- **WHEN** the conversation has a cost of 0.25 USD and no usage
+- **THEN** the zone shows `$0.25`
+
+#### Scenario: Another currency
+- **WHEN** the conversation's cost is 0.2 EUR and it has no usage
+- **THEN** the zone shows `0.20 EUR`
+
 ### Requirement: A nearly full context window is marked
 The usage under the prompt input SHALL be drawn in the theme's warning colour once 80% or more of the window is used, and muted like the options below that or when the window's size is 0.
 
