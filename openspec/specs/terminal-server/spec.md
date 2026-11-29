@@ -250,7 +250,7 @@ A core crash SHALL NOT end any session: a holder whose core is gone SHALL start 
 - **THEN** the core is sent an error for that session, both programs keep running with the same pids, and the holder keeps carrying both sessions' input and output
 
 ### Requirement: Management commands
-`brindle-remote` SHALL provide `list`, `kill <id>`, `kill --all`, `status` and `stop` for the server of the current server directory. `list` and `status` SHALL accept `--json`. When no server is running, `list` prints nothing and `status` says so, and both exit successfully. `kill` with an unknown id SHALL fail with an error naming the id. `list` SHALL show agent sessions as well as terminal sessions, telling them apart, and `kill` and `stop` SHALL end agent sessions as they end terminals.
+`brindle-remote` SHALL provide `list`, `kill <id>`, `kill --all`, `status` and `stop` for the server of the current server directory. `list` and `status` SHALL accept `--json`. When no server is running, `list` prints nothing and `status` says so, and both exit successfully. `kill` with an unknown id SHALL fail with an error naming the id. `list` SHALL show agent sessions as well as terminal sessions, telling them apart, with an agent conversation's title after its activity, and `kill` and `stop` SHALL end agent sessions as they end terminals.
 
 #### Scenario: List
 - **WHEN** a server has two sessions and the user runs `brindle-remote list`
@@ -259,6 +259,10 @@ A core crash SHALL NOT end any session: a holder whose core is gone SHALL start 
 #### Scenario: List an agent session
 - **WHEN** a server has a terminal session and an agent session waiting on a permission request, and the user runs `brindle-remote list` and `brindle-remote list --json`
 - **THEN** the agent session's line shows `agent: blocked` in the title's place, and its JSON entry has an `agent` object with activity `blocked`; the terminal session's line and entry are as before
+
+#### Scenario: List a titled agent session
+- **WHEN** an agent session's agent has titled its conversation `Hello.txt file creation` and finished its turn, and the user runs `brindle-remote list` and `brindle-remote list --json`
+- **THEN** its line shows `agent: done · Hello.txt file creation` in the title's place, and its JSON entry's `agent` object has that `title`
 
 #### Scenario: Kill one
 - **WHEN** the user runs `brindle-remote kill <id>` for an attached session
