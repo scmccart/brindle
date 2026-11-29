@@ -307,6 +307,7 @@ fn unix() -> Vec<Case> {
         display("agent-markdown-copy", agent::markdown_copy).needs_fake_agent(),
         display("agent-markdown-links", agent::markdown_links).needs_fake_agent(),
         display("agent-markdown-layout", agent::markdown_layout).needs_fake_agent(),
+        display("agent-markdown-long-table", agent::markdown_long_table).needs_fake_agent(),
         display("agent-zone-theme", agent::zone_theme).needs_fake_agent(),
         display("agent-split", agent::split).needs_fake_agent(),
         display("agent-no-command", agent::no_command).needs_fake_agent(),

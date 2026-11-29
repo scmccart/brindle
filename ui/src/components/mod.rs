@@ -88,10 +88,10 @@ pub use loader::{LOADER_STEPS, Loader};
 pub use shimmer::Shimmer;
 pub use reasoning::Reasoning;
 pub use response::{
-    Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Response, RichBlock, RunBase,
-    RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
+    Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
+    RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
 };
-pub use code_block::{COPY_CODE, CodeBlock, shown_code};
+pub use code_block::{COPY_CODE, CodeBlock};
 pub use tool::{Tool, ToolStatus, tool_status_colors};
 pub use button::Button;
 pub use card::{Card, CardHeader, CornerCutout, corner_cutouts};

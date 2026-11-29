@@ -389,6 +389,47 @@ pub fn bubble_part(part: usize, last: bool) -> BubblePart {
     }
 }
 
+/// The space above a part of a message inside its bubble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartGap {
+    /// The first part, or one continuing a long table: its rows join the
+    /// rows above.
+    None,
+    /// A part continuing a long list: the list's own gap between items
+    /// (`gap-1`).
+    Item,
+    /// A later block: a response's gap between blocks (`gap-3`).
+    Block,
+}
+
+/// The space above `block`, a part of a message (OpenSpec change
+/// `agents-markdown-long-blocks`, decision 4), so the parts of a long
+/// table or list read as one.
+pub fn part_gap(block: &Block) -> PartGap {
+    if block.part == 0 {
+        return PartGap::None;
+    }
+    match &block.body {
+        BlockBody::AgentPart { block: rich, continues: true } => match &**rich {
+            RichBlock::Table(_) => PartGap::None,
+            RichBlock::List { .. } => PartGap::Item,
+            RichBlock::Paragraph(_)
+            | RichBlock::Heading { .. }
+            | RichBlock::Code(_)
+            | RichBlock::Quote(_)
+            | RichBlock::Rule => PartGap::Block,
+        },
+        BlockBody::AgentPart { continues: false, .. }
+        | BlockBody::UserText { .. }
+        | BlockBody::Attached { .. }
+        | BlockBody::Thought { .. }
+        | BlockBody::Tool { .. }
+        | BlockBody::ToolDetail(_)
+        | BlockBody::Permission { .. }
+        | BlockBody::Notice { .. } => PartGap::Block,
+    }
+}
+
 /// The icon a tool call's row shows: a review's shield (OpenSpec change
 /// `agents-zone-review-fixes`), else its kind's.
 pub fn row_icon(kind: ToolKind, review: bool) -> Icon {
@@ -1032,7 +1073,7 @@ impl AgentView {
     /// `copy_last_code_block`: the clipboard is left alone when no agent
     /// message has a code block.
     fn copy_last_code(&mut self, _: &CopyLastCodeBlock, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.agent.read(cx).model().last_code_block().map(str::to_string) {
+        if let Some(text) = self.agent.read(cx).model().last_code_block() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -1311,28 +1352,27 @@ fn detail_element(
                 None => diff.into_any_element(),
             }
         }
-        DetailPart::Output { item, head, text } => {
+        DetailPart::Output { item, head, code } => {
             let (view, item) = (view.clone(), *item);
-            let code = Code { label: head.as_ref().map(|head| head.label.clone()), text: text.clone() };
-            CodeBlock::new(id, code)
+            CodeBlock::new(id, code.clone())
                 .font(code_font.clone())
                 .joined(head.is_none(), below)
                 .on_copy(move |_, _, cx| copy_tool_item(&view, entry, item, cx))
                 .into_any_element()
         }
-        DetailPart::Title { label, text } => CodeBlock::new(id, Code { label: Some(label.clone()), text: text.clone() })
+        DetailPart::Title { code } => CodeBlock::new(id, code.clone())
             .font(code_font.clone())
             .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
             .into_any_element(),
-        DetailPart::Report { item, text } => {
+        DetailPart::Report { item, code } => {
             let (view, item) = (view.clone(), *item);
-            CodeBlock::new(id, Code { label: Some("review".into()), text: text.clone() })
+            CodeBlock::new(id, code.clone())
                 .font(code_font.clone())
                 .on_copy(move |_, _, cx| copy_tool_item(&view, entry, item, cx))
                 .into_any_element()
         }
-        DetailPart::Raw { which, text } => {
-            CodeBlock::new(id, Code { label: Some(which.word().into()), text: text.clone() })
+        DetailPart::Raw { code, .. } => {
+            CodeBlock::new(id, code.clone())
                 .font(code_font.clone())
                 .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
                 .into_any_element()
@@ -1364,7 +1404,9 @@ fn block_element(
     let entry = block.entry;
     let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
     // One part of a message: a later part is set apart from the one above
-    // it as a response's blocks are (`gap-3`), inside the same bubble.
+    // it as a response's blocks are (`gap-3`), inside the same bubble; one
+    // continuing a long table or list as its rows or items are.
+    let (gap, part) = (part_gap(block), block.part);
     let message = |view: WeakEntity<AgentView>, from: MessageFrom, content: gpui::AnyElement| {
         let copy = Button::icon_only(id("copy"), Icon::Copy)
             .variant(ButtonVariant::Ghost)
@@ -1382,15 +1424,16 @@ fn block_element(
             .child(
                 div()
                     .debug_selector(|| "agent-message-content".into())
-                    .when(block.part > 0, |d| d.pt_3())
-                    .child(content),
+                    .when(gap == PartGap::Block, |d| d.pt_3())
+                    .when(gap == PartGap::Item, |d| d.pt_1())
+                    .child(div().debug_selector(move || format!("agent-part {}-{part}", entry.0)).child(content)),
             )
             .action(div().debug_selector(|| "agent-message-copy".into()).child(copy))
             .into_any_element()
     };
     match &block.body {
         BlockBody::UserText { text } => message(view, MessageFrom::User, text.clone().into_any_element()),
-        BlockBody::AgentPart { block: rich } => {
+        BlockBody::AgentPart { block: rich, .. } => {
             let content = response(view.clone(), id("response"), [rich.clone()], code_font).into_any_element();
             message(view, MessageFrom::Assistant, content)
         }
@@ -1535,7 +1578,7 @@ fn attached_element(
                 AttachedState::Closed => Vec::new(),
                 AttachedState::Loading { got, total } => vec![words(model::loading_text(*got, *total))],
                 AttachedState::Text { text, total } => {
-                    let code = CodeBlock::new(id("code"), Code { label: Some(name.clone().into()), text: text.clone().into() })
+                    let code = CodeBlock::new(id("code"), Code::new(Some(name.clone().into()), text.clone()))
                         .font(code_font.clone())
                         .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
                         .into_any_element();

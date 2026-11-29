@@ -5,7 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use brindle_ui::{Inline, RichBlock};
+use brindle_ui::{Code, Inline, RichBlock};
 use gpui::SharedString;
 
 use crate::agent::markdown::{self, Part};
@@ -31,8 +31,10 @@ pub struct PermissionButton {
 pub enum BlockBody {
     /// A part of a user message, plain ([`parts`]).
     UserText { text: SharedString },
-    /// One top-level Markdown block of an agent message.
-    AgentPart { block: Arc<RichBlock> },
+    /// One top-level Markdown block of an agent message, or a run of a long
+    /// table's rows or list's items that `continues` the part before it
+    /// (OpenSpec change `agents-markdown-long-blocks`, decision 4).
+    AgentPart { block: Arc<RichBlock>, continues: bool },
     /// A thought, whole: all its Markdown blocks.
     Thought { blocks: Arc<[Arc<RichBlock>]>, open: bool },
     /// A tool call's line: its summary ([`tool::summary`]) and how its row
@@ -243,7 +245,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 part: i,
                 start: part.range.start,
                 last: i + 1 == rendered.len(),
-                body: BlockBody::AgentPart { block: part.block.clone() },
+                body: BlockBody::AgentPart { block: part.block.clone(), continues: part.continues },
             })
             .collect(),
         Entry::Thought { .. } => {
@@ -287,15 +289,18 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
 /// and whether the renderer panicked, when its text is shown as one plain
 /// paragraph instead; `None` for the entries that aren't Markdown.
 pub(super) fn render_entry(entry: &Entry) -> Option<(Vec<Part>, bool)> {
-    let text = match entry {
-        Entry::Agent { text } | Entry::Thought { text } => text,
+    // A thought is one list item (a collapsible can't span items), so its
+    // long tables and lists stay whole.
+    let (text, render): (&String, fn(&str) -> Vec<Part>) = match entry {
+        Entry::Agent { text } => (text, markdown::render),
+        Entry::Thought { text } => (text, markdown::render_whole),
         Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => return None,
     };
-    Some(match std::panic::catch_unwind(|| markdown::render(text)) {
+    Some(match std::panic::catch_unwind(|| render(text)) {
         Ok(parts) => (parts, false),
         Err(_) => {
             let block = RichBlock::Paragraph(Inline::plain(text.clone()));
-            (vec![Part { range: 0..text.len(), block: Arc::new(block) }], true)
+            (vec![Part { range: 0..text.len(), block: Arc::new(block), continues: false }], true)
         }
     })
 }
@@ -635,10 +640,10 @@ impl ChatModel {
 
     /// `copy_last_code_block`: the last code block's text, at any depth,
     /// of the latest agent message that has one (thoughts don't count).
-    pub fn last_code_block(&self) -> Option<&str> {
+    pub fn last_code_block(&self) -> Option<String> {
         self.entries.iter().rev().filter(|(_, entry)| matches!(entry, Entry::Agent { .. })).find_map(|(id, _)| {
             let parts = self.rendered.get(id)?;
-            parts.iter().rev().find_map(|part| markdown::last_code(&part.block)).map(|text| text.as_ref())
+            parts.iter().rev().find_map(|part| markdown::last_code(&part.block)).map(Code::copy_text)
         })
     }
 
@@ -1015,7 +1020,7 @@ mod tests {
         assert_eq!(parts, markdown::render("*a*"));
         assert_eq!(render_entry(&user("*a*")), None);
         let mut model = ChatModel::new("Fake", None);
-        let plain = vec![Part { range: 0..3, block: Arc::new(RichBlock::Paragraph(Inline::plain("*a*"))) }];
+        let plain = vec![Part { range: 0..3, block: Arc::new(RichBlock::Paragraph(Inline::plain("*a*"))), continues: false }];
         model.keep_render(EntryId(1), Some((plain.clone(), true)));
         assert!(model.render_failed);
         assert_eq!(model.rendered[&EntryId(1)], plain);
@@ -1106,11 +1111,11 @@ mod tests {
         zone.feed(&[added(1, agent("no code")), added(2, user("```\nuser\n```"))]);
         assert_eq!(zone.model.last_code_block(), None, "no agent code");
         zone.feed(&[added(3, agent("```\na\n```\n\n```\nb\n```"))]);
-        assert_eq!(zone.model.last_code_block(), Some("b\n"));
+        assert_eq!(zone.model.last_code_block().as_deref(), Some("b\n"));
         zone.feed(&[added(4, agent("- item\n\n  ```\n  nested\n  ```")), added(5, thought("```\nthought\n```"))]);
-        assert_eq!(zone.model.last_code_block(), Some("nested\n"), "a thought doesn't count");
+        assert_eq!(zone.model.last_code_block().as_deref(), Some("nested\n"), "a thought doesn't count");
         zone.feed(&[added(6, agent("plain again"))]);
-        assert_eq!(zone.model.last_code_block(), Some("nested\n"), "the latest message that has one");
+        assert_eq!(zone.model.last_code_block().as_deref(), Some("nested\n"), "the latest message that has one");
     }
 
     // agents-tool-content 5.3–5.7: tool call details.

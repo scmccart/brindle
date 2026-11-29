@@ -193,7 +193,7 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
         .iter()
         .map(|block| match &block.body {
             BlockBody::UserText { text } | BlockBody::Notice { text, .. } => text.to_string(),
-            BlockBody::AgentPart { block } => markdown::shown_text(block),
+            BlockBody::AgentPart { block, .. } => markdown::shown_text(block),
             BlockBody::Thought { blocks, .. } => {
                 blocks.iter().map(|block| markdown::shown_text(block)).collect::<Vec<_>>().join("\n\n")
             }
@@ -386,8 +386,10 @@ pub(super) fn in_step(model: &ChatModel) {
         .collect();
     assert_eq!(model.rendered.keys().copied().collect::<Vec<_>>(), markdown);
     for (id, entry) in &model.entries {
-        if let Entry::Agent { text } | Entry::Thought { text } = entry {
-            assert_eq!(model.rendered[id], markdown::render(text), "entry {id}");
+        match entry {
+            Entry::Agent { text } => assert_eq!(model.rendered[id], markdown::render(text), "entry {id}"),
+            Entry::Thought { text } => assert_eq!(model.rendered[id], markdown::render_whole(text), "entry {id}"),
+            Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
         }
     }
 }

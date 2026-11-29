@@ -489,8 +489,8 @@ rule, not a convenience.
     button that keeps its size (tooltip
     "Copy code", `COPY_CODE`), over the code in the owner's family
     (`.font`) in the foreground on `muted`, keeping its breaks and spaces
-    and wrapping long lines (`shown_code` drops the one line break that
-    ends it). The button is always shown, takes no focus and keeps focus
+    and wrapping long lines (without the one line break that ends it,
+    which `Code::new` takes off once, when the code is built). The button is always shown, takes no focus and keeps focus
     where it was on a press; it gives the owner the whole text
     (`.on_copy`, or a response's `.on_copy_code`) and never writes the
     clipboard. `.joined(above, below)` draws one run of a longer text the

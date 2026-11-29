@@ -878,7 +878,7 @@ fn only_a_messages_outer_edges_are_padded() {
         part,
         start: 0,
         last,
-        body: BlockBody::AgentPart { block: render("a").remove(0).block },
+        body: BlockBody::AgentPart { block: render("a").remove(0).block, continues: false },
     };
     assert_eq!(item_padding(&part(0, true)), (true, true));
     assert_eq!(item_padding(&part(0, false)), (true, false));
@@ -888,6 +888,48 @@ fn only_a_messages_outer_edges_are_padded() {
     assert_eq!(item_padding(&user), (false, false));
     let notice = Block { body: BlockBody::Notice { level: NoticeLevel::Info, text: "n".into() }, ..part(1, false) };
     assert_eq!(item_padding(&notice), (true, true));
+}
+
+/// `agents-markdown-long-blocks` decision 4: a part continuing a long table
+/// has no space above it, one continuing a list the list's own gap, any
+/// other later part a block's.
+#[test]
+fn a_continued_parts_gap_is_its_rows_or_items() {
+    use crate::agent::markdown::render;
+    let table: String = std::iter::once("| a |\n| - |\n".to_string()).chain((0..60).map(|n| format!("| {n} |\n"))).collect();
+    let list: String = (0..60).map(|n| format!("- {n}\n")).collect();
+    let source = format!("Before.\n\n{table}\n{list}");
+    let blocks: Vec<Block> = render(&source)
+        .into_iter()
+        .enumerate()
+        .map(|(part, rendered)| Block {
+            entry: EntryId(1),
+            part,
+            start: rendered.range.start,
+            last: false,
+            body: BlockBody::AgentPart { block: rendered.block, continues: rendered.continues },
+        })
+        .collect();
+    let gaps: Vec<PartGap> = blocks.iter().map(part_gap).collect();
+    assert_eq!(gaps, [PartGap::None, PartGap::Block, PartGap::None, PartGap::Block, PartGap::Item]);
+    let user = Block { body: BlockBody::UserText { text: "a".into() }, ..blocks[1].clone() };
+    assert_eq!(part_gap(&user), PartGap::Block);
+}
+
+/// The parts of a long table drawn one under the other: the second
+/// part's first row starts where the first part's last row ends, as rows
+/// inside a part do (no gap between grid rows).
+#[test]
+fn a_continued_part_sits_flush_under_the_one_before() {
+    let mut f = Fixture::new();
+    let table: String =
+        std::iter::once("| a | b |\n| - | - |\n".to_string()).chain((0..51).map(|n| format!("| {n} | x |\n"))).collect();
+    f.feed(&[ready(), added(1, crate::agent::test_support::agent(&table))]);
+    let first = f.cx.debug_bounds("agent-part 1-0").expect("the first part is drawn");
+    let second = f.cx.debug_bounds("agent-part 1-1").expect("the second part is drawn");
+    assert!((second.top() - first.bottom()).abs() <= gpui::px(0.5), "a gap between the parts: {first:?} {second:?}");
+    assert_eq!(first.left(), second.left());
+    assert_eq!(first.size.width, second.size.width);
 }
 
 /// 4.1 and 4.2: an agent message's code block is drawn as one, its copy

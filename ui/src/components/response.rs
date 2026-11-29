@@ -106,11 +106,45 @@ pub enum Task {
 }
 
 /// A code block: its label (a language name, say) when it has one, and its
-/// text exactly as it is to be shown and copied.
+/// text. Built once by [`Code::new`], which keeps the text as shown (without
+/// the one line break that ends its last line, which would draw an empty
+/// line) and whether that break was there, so a render clones the shown
+/// text and a copy gives the whole text back: the two can't disagree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Code {
-    pub label: Option<SharedString>,
-    pub text: SharedString,
+    label: Option<SharedString>,
+    shown: SharedString,
+    ends_in_break: bool,
+}
+
+impl Code {
+    pub fn new(label: Option<SharedString>, mut text: String) -> Self {
+        let ends_in_break = text.ends_with('\n');
+        if ends_in_break {
+            text.pop();
+        }
+        Self { label, shown: text.into(), ends_in_break }
+    }
+
+    /// Its label, when it has one.
+    pub fn label(&self) -> Option<&SharedString> {
+        self.label.as_ref()
+    }
+
+    /// The text drawn.
+    pub fn shown(&self) -> &SharedString {
+        &self.shown
+    }
+
+    /// The text copied: the whole text, its last line break included.
+    pub fn copy_text(&self) -> String {
+        let mut text = String::with_capacity(self.shown.len() + 1);
+        text.push_str(&self.shown);
+        if self.ends_in_break {
+            text.push('\n');
+        }
+        text
+    }
 }
 
 /// A table column's alignment. Not the placement primitive's `Align`, which
@@ -130,6 +164,51 @@ pub struct Table {
     columns: Vec<ColumnAlign>,
     head: Vec<Inline>,
     rows: Vec<Vec<Inline>>,
+    piece: Piece,
+}
+
+/// Which piece of a table a [`Table`] draws, when its owner lays a long
+/// table out as several blocks one under another: the whole table, or its
+/// first, a middle or its last run of rows. Every piece keeps the head (its
+/// width and alignments come from it) and draws its columns as equal parts
+/// of its width, so the pieces' columns line up; only the first draws the
+/// head and the frame's top edge, only the last the bottom edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Piece {
+    #[default]
+    Whole,
+    First,
+    Middle,
+    Last,
+}
+
+/// How a table piece is drawn: whether it draws the head, the frame's top
+/// edge (and its rounding) and its bottom edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PieceEdges {
+    pub head: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl Piece {
+    pub fn edges(self) -> PieceEdges {
+        let (top, bottom) = match self {
+            Self::Whole => (true, true),
+            Self::First => (true, false),
+            Self::Middle => (false, false),
+            Self::Last => (false, true),
+        };
+        PieceEdges { head: top, top, bottom }
+    }
+
+    /// Whether body row `row` (from 0) of a piece of `rows` body rows has a
+    /// line under it: every row but the table's last, so a run that goes on
+    /// in the next piece is ruled under its last row too. The head, when
+    /// drawn, always is when a body row follows.
+    pub fn ruled(self, row: usize, rows: usize) -> bool {
+        row + 1 < rows || !self.edges().bottom
+    }
 }
 
 impl Table {
@@ -142,7 +221,18 @@ impl Table {
         for row in &mut rows {
             row.resize_with(width, Inline::default);
         }
-        Self { columns, head, rows }
+        Self { columns, head, rows, piece: Piece::Whole }
+    }
+
+    /// The same table drawn as `piece` of a longer one.
+    pub fn with_piece(mut self, piece: Piece) -> Self {
+        self.piece = piece;
+        self
+    }
+
+    /// Which piece it draws: [`Piece::Whole`] unless given one.
+    pub fn piece(&self) -> Piece {
+        self.piece
     }
 
     /// The number of columns.
@@ -609,14 +699,23 @@ impl Draw<'_> {
     fn table(&mut self, table: &Table) -> AnyElement {
         let width = table.width();
         let columns = u16::try_from(width).unwrap_or(u16::MAX);
-        let last_row = table.rows().len();
-        let mut cells = Vec::with_capacity(width * (last_row + 1));
-        let rows = std::iter::once(table.head()).chain(table.rows().iter().map(Vec::as_slice));
-        for (row, cells_of_row) in rows.enumerate() {
+        let piece = table.piece();
+        let edges = piece.edges();
+        let body = table.rows().len();
+        let mut cells = Vec::with_capacity(width * (body + 1));
+        // Row 0 is the head, drawn only by a whole table or a first piece;
+        // body rows count from 1 either way.
+        let head = edges.head.then(|| (0, table.head()));
+        let rows = head.into_iter().chain(table.rows().iter().enumerate().map(|(at, row)| (at + 1, row.as_slice())));
+        for (row, cells_of_row) in rows {
             for (column, (cell, align)) in cells_of_row.iter().zip(table.columns()).enumerate() {
                 let text = self.inline(cell, row == 0);
-                // A line under the header and between body rows.
-                let ruled = row < last_row;
+                // A line under the header and between body rows, and under a
+                // piece's last row when the table goes on below it.
+                let ruled = match row {
+                    0 => body > 0,
+                    row => piece.ruled(row - 1, body),
+                };
                 cells.push(
                     div()
                         .debug_selector(move || format!("response-cell {row},{column}"))
@@ -629,12 +728,15 @@ impl Draw<'_> {
                 );
             }
         }
+        let radius = self.t.radius_md();
         div()
             .w_full()
             .min_w_0()
-            .rounded(self.t.radius_md())
-            .border_1()
+            .border_l_1()
+            .border_r_1()
             .border_color(self.t.border)
+            .when(edges.top, |d| d.border_t_1().rounded_t(radius))
+            .when(edges.bottom, |d| d.border_b_1().rounded_b(radius))
             .overflow_hidden()
             .child(div().grid().grid_cols(columns).w_full().children(cells))
             .into_any_element()
@@ -1212,5 +1314,79 @@ mod tests {
         }
         // The padded cell is there, as tall as its row.
         assert_eq!(cells[1][2].size.height, cells[1][0].size.height);
+    }
+
+    // OpenSpec change `agents-markdown-long-blocks`, decision 3: a long
+    // table drawn in pieces.
+
+    fn two_columns(rows: &[(&'static str, &'static str)]) -> Table {
+        Table::new(
+            vec![ColumnAlign::Start, ColumnAlign::End],
+            vec![cell("name"), cell("value")],
+            rows.iter().map(|(a, b)| vec![cell(a), cell(b)]).collect(),
+        )
+    }
+
+    #[test]
+    fn a_table_is_whole_until_given_a_piece() {
+        let table = two_columns(&[("a", "1")]);
+        assert_eq!(table.piece(), Piece::Whole);
+        let first = table.clone().with_piece(Piece::First);
+        assert_eq!(first.piece(), Piece::First);
+        assert_eq!((first.head(), first.rows()), (table.head(), table.rows()), "a piece keeps its head and rows");
+        assert_ne!(first, table);
+    }
+
+    #[test]
+    fn a_pieces_edges_and_rules() {
+        let edges = |piece: Piece| {
+            let PieceEdges { head, top, bottom } = piece.edges();
+            (head, top, bottom)
+        };
+        assert_eq!(edges(Piece::Whole), (true, true, true));
+        assert_eq!(edges(Piece::First), (true, true, false));
+        assert_eq!(edges(Piece::Middle), (false, false, false));
+        assert_eq!(edges(Piece::Last), (false, false, true));
+        // Under every body row but the table's last.
+        for piece in [Piece::Whole, Piece::Last] {
+            assert_eq!((0..3).map(|row| piece.ruled(row, 3)).collect::<Vec<_>>(), [true, true, false], "{piece:?}");
+        }
+        for piece in [Piece::First, Piece::Middle] {
+            assert_eq!((0..3).map(|row| piece.ruled(row, 3)).collect::<Vec<_>>(), [true, true, true], "{piece:?}");
+        }
+    }
+
+    /// The cell at `row`, `column` of the one table drawn in `cx`, if any.
+    fn cell_bounds(cx: &mut VisualTestContext, row: usize, column: usize) -> Option<Bounds<Pixels>> {
+        let selector: &'static str = Box::leak(format!("response-cell {row},{column}").into_boxed_str());
+        cx.debug_bounds(selector)
+    }
+
+    #[test]
+    fn a_continued_table_draws_no_header_and_joins_its_frame() {
+        let rows = [("a", "1"), ("b", "2")];
+        for (piece, head) in [(Piece::Whole, true), (Piece::First, true), (Piece::Middle, false), (Piece::Last, false)] {
+            let (_, cx) = open(vec![Arc::new(RichBlock::Table(two_columns(&rows).with_piece(piece)))]);
+            assert_eq!(cell_bounds(cx, 0, 0).is_some(), head, "{piece:?}'s head");
+            let first = cell_bounds(cx, 1, 0).unwrap_or_else(|| panic!("{piece:?}: no row 1"));
+            let second = cell_bounds(cx, 2, 0).unwrap_or_else(|| panic!("{piece:?}: no row 2"));
+            assert!(second.top() >= first.bottom(), "{piece:?}: {first:?} {second:?}");
+            // The frame's edges are `Piece::edges`, pinned above: borders
+            // leave no bounds of their own to read.
+        }
+    }
+
+    #[test]
+    fn pieces_of_one_table_line_up_their_columns() {
+        let first = two_columns(&[("a short", "1"), ("b", "a cell much longer than the other ones")]).with_piece(Piece::First);
+        let last = two_columns(&[("an even longer first cell than the first piece's", "2")]).with_piece(Piece::Last);
+        let (_, first_cx) = open(vec![Arc::new(RichBlock::Table(first))]);
+        let first: Vec<Bounds<Pixels>> = (0..2).map(|column| cell_bounds(first_cx, 1, column).expect("drawn")).collect();
+        let (_, last_cx) = open(vec![Arc::new(RichBlock::Table(last))]);
+        let last: Vec<Bounds<Pixels>> = (0..2).map(|column| cell_bounds(last_cx, 1, column).expect("drawn")).collect();
+        for (a, b) in first.iter().zip(&last) {
+            assert!((a.left() - b.left()).abs() <= px(0.5), "{a:?} {b:?}");
+            assert!((a.size.width - b.size.width).abs() <= px(0.5), "{a:?} {b:?}");
+        }
     }
 }
