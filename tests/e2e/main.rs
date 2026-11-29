@@ -5,7 +5,7 @@
 //! ```sh
 //! BRINDLE_E2E=1 cargo test --test e2e                 # every case
 //! BRINDLE_E2E=1 cargo test --test e2e -- titles       # cases matching "titles"
-//! BRINDLE_E2E=1 cargo test --test e2e -- --list
+//! BRINDLE_E2E=1 cargo test --test e2e -- --list       # the cases selected
 //! BRINDLE_E2E=1 cargo test --test e2e -- --shard 2/4 # every 4th case from the 2nd
 //! BRINDLE_E2E=1 cargo test --test e2e -- --self-test  # the harness's own tests
 //! ```
@@ -157,13 +157,16 @@ fn main() {
         std::process::exit(self_test());
     }
     let cases = cases::all();
+    let selection = Selection::parse(&args).unwrap_or_else(|why| usage(&why));
+    // The cases a run with these filters and this shard would run, as the
+    // perf runner lists them, so a CI job's shards can be checked without a
+    // display.
     if args.iter().any(|a| a == "--list") {
-        for case in &cases {
+        for case in selection.select(cases.iter().collect(), |case: &&Case| case.name) {
             println!("{}{}", case.name, if case.display { "" } else { "  (no display)" });
         }
         return;
     }
-    let selection = Selection::parse(&args).unwrap_or_else(|why| usage(&why));
     let mut selected: Vec<&Case> = selection.matching(cases.iter().collect(), |case| case.name);
     if let Some((k, n)) = selection.shard {
         let total = selected.len();
