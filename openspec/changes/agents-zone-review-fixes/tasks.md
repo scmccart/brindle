@@ -66,7 +66,7 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
 
 ## 5. End to end
 
-- [ ] 5.1 Set `[agent] tool_details = "open"` where a case checks a running row open:
+- [x] 5.1 Set `[agent] tool_details = "open"` where a case checks a running row open:
   - `agent-tool-diff`;
   - `agent-tool-output`;
   - `agent-permission-detail` (the "allowed" run);
@@ -74,11 +74,13 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
   - the perf case `agent-tool-output`.
 
   Add to `agent-tool-settings` a run with no `[agent]` table: a running call reads `open=no`, then a finished one `open=no`.
-- [ ] 5.2 Add `agent-tool-review`: the fake agent replays the Codex capture's review lines (the in-progress `tool_call`, then the completing update), and the case checks the dump:
+  - Done: `TOOL_ROWS_OPEN` is set on `agent-tool-diff`, `agent-tool-output` and `agent-tool-theme`, which samples the open diff's colours. `agent-permission-detail` runs "open" with it and "closed" with the default, and its "allowed" run goes both ways (`open=yes`, then `open=no`). `agent-tool-settings` has the "defaults" run, and its reload sets both keys open. In the perf suite, `config_with` and `run_with` give `agent-tool-output` alone `tool_details = "open"`, so its numbers stay comparable.
+- [x] 5.2 Add `agent-tool-review`: the fake agent replays the Codex capture's review lines (the in-progress `tool_call`, then the completing update), and the case checks the dump:
   - `review=in_progress` while it runs;
   - then `summary="approved · risk low" review=approved risk=low`.
 
   Add a call with a multi-line title, which reads `open=no` (not `none`).
+  - Done: the case reads the capture's two Guardian `session/update`s from the fixture (`include_str!`) and sends their `update` objects. The `agent-tool-*` cases and `agent-permission-detail` pass under `scripts/with-xvfb`: 10 of 10.
 - [ ] 5.3 Run the agent cases: `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent`, and the perf self-test.
 
 ## 6. Docs

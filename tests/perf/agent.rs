@@ -203,13 +203,23 @@ const RENDER_LOG: (&str, &str) = ("RUST_LOG", "brindle=debug,warn");
 /// The config: the perf suite's shell settings and an agent profile
 /// `Fake` running the fake agent `agent` on `script`.
 fn config(agent: &Path, script: &Path) -> String {
+    config_with(agent, script, "")
+}
+
+/// [`config`] with `settings` (whole tables) before the profile.
+fn config_with(agent: &Path, script: &Path, settings: &str) -> String {
     format!(
-        "{}\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\n",
+        "{}\n{settings}\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\n",
         crate::cases::CONFIG,
         agent.display(),
         script.display()
     )
 }
+
+/// Tool call rows open while their call runs, as they were by default
+/// before OpenSpec change `agents-zone-review-fixes`: `agent-tool-output`
+/// measures the open row, so its numbers stay comparable with earlier runs.
+const TOOL_ROWS_OPEN: &str = "[agent]\ntool_details = \"open\"\n";
 
 /// The record file shows the prompt the agent was sent.
 pub fn prompt_recorded(record: &str) -> bool {
@@ -247,6 +257,19 @@ fn run_env(
     make: &dyn Fn(&Path, &Path) -> String,
     env: &[(&str, &str)],
 ) -> Result<Duration> {
+    run_with(ctx, agent, label, last, make, env, "")
+}
+
+/// [`run_env`], with `settings` in the config ([`config_with`]).
+fn run_with(
+    ctx: &Ctx,
+    agent: &Path,
+    label: &str,
+    last: &str,
+    make: &dyn Fn(&Path, &Path) -> String,
+    env: &[(&str, &str)],
+    settings: &str,
+) -> Result<Duration> {
     let record = ctx.dir.join(format!("{label}.jsonl"));
     let gate = ctx.dir.join(format!("{label}.gate"));
     let script_path = ctx.dir.join(format!("{label}.script"));
@@ -254,7 +277,7 @@ fn run_env(
     let interval = STEP_INTERVAL.as_secs_f64().to_string();
     let args =
         ["agent", "Fake", "--no-restore", "-p", "go", "--step-interval", &interval, "--wait-for", last, "--action", "quit"];
-    let mut child = spawn_env(ctx, label, &config(agent, &script_path), &args, env)?;
+    let mut child = spawn_env(ctx, label, &config_with(agent, &script_path, settings), &args, env)?;
 
     let asked = Instant::now();
     loop {
@@ -612,15 +635,15 @@ pub fn tool_output(ctx: &Ctx) -> Result<Measured> {
     }
     let text = command_output();
     let deltas = chunks(&text, DELTA_BYTES);
-    let streamed_time =
-        run(ctx, &agent.path, "streamed", OUTPUT_LAST_LINE, &|record, gate| output_script(record, gate, &deltas))?;
-    let whole_time =
-        run(ctx, &agent.path, "whole", OUTPUT_LAST_LINE, &|record, gate| output_script(record, gate, &[text.as_str()]))?;
+    let open = |label: &str, make: &dyn Fn(&Path, &Path) -> String| {
+        run_with(ctx, &agent.path, label, OUTPUT_LAST_LINE, make, &[], TOOL_ROWS_OPEN)
+    };
+    let streamed_time = open("streamed", &|record, gate| output_script(record, gate, &deltas))?;
+    let whole_time = open("whole", &|record, gate| output_script(record, gate, &[text.as_str()]))?;
     // A-4 of the agent review: past the kept 64 KiB, each small delta once
     // moved the whole kept text (OpenSpec change `agents-checkpoint-deltas`).
     let small = chunks(&text, SMALL_DELTA_BYTES);
-    let small_time =
-        run(ctx, &agent.path, "small", OUTPUT_LAST_LINE, &|record, gate| output_script(record, gate, &small))?;
+    let small_time = open("small", &|record, gate| output_script(record, gate, &small))?;
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     Ok(Measured::Stream(StreamResult {
         bytes: text.len() as u64,
