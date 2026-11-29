@@ -213,9 +213,9 @@ These check the fixes for the problems reported in round 2. Build the branch `fi
 
 ## 7. The agent's plan (agents-plans)
 
-Build the branch `feat/agents-plans`, then run the throwaway build as in Setup (`scripts/run-throwaway.sh` on Linux, `scripts/run-throwaway.ps1` on Windows). The e2e cases `agent-plan-*` cover the line, its items, the dismissal and its return, a relaunch and `plan_details` with a fake agent; these need a real pointer and real agents. No capture of a real agent's plan exists yet, so note which agents send one at all (Claude, Codex, Copilot, Antigravity) and which form: one line with a count (a checklist) or a title (a text plan).
+Build the branch `feat/agents-plans`, then run the throwaway build as in Setup (`scripts/run-throwaway.sh` on Linux, `scripts/run-throwaway.ps1` on Windows). The e2e cases `agent-plan-*` cover the line, its items, the dismissal and its return, a relaunch and `plan_details` with a fake agent; these need a real pointer and real agents. The captures (design.md decision 13) show that only Claude and Copilot send a plan, and only when asked to keep a task list; Codex sends none, and Antigravity keeps its steps in its own `update_steps` tool row.
 
-- [ ] **A real agent's plan.** Give an agent a task of several steps (read a file, change two functions, run the tests).
+- [ ] **A real agent's plan.** Give Claude or Copilot a task of several steps (read a file, change two functions, run the tests) and ask it to keep a task list.
   - A line above the prompt input reads `N of M` and the step in progress, and moves from step to step as the agent works.
   - It stays in view while a long reply scrolls the conversation.
   - Once the agent has finished, the plan is still there, through the next prompt.

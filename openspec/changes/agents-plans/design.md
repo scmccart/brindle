@@ -75,7 +75,7 @@ pub enum Priority { High, Medium, Low, Other { name: String } }
 | `plan_removed { planId }` | `Removed { id }` |
 
 - Entries are decoded one by one from the raw JSON, as tool content is, so an unreadable entry loses only itself.
-- **The capability.** The v1 module's `initialize` advertises `clientCapabilities.plan: {}`, so a v1 agent may send the newer form. An agent that sends both forms simply has two plans, the unnamed one and its named ones; task 1.1 says whether any agent does.
+- **The capability.** The v1 module's `initialize` advertises `clientCapabilities.plan: {}`, so a v1 agent may send the newer form. An agent that sends both forms simply has two plans, the unnamed one and its named ones; task 1.1 says whether any agent does (none does: Claude switches to `plan_update` when advertised, decision 13).
 - **ACP v2** (for `agents-acp-v2`): `plan_update` and `plan_removed` map as above; `cancelled` and unknown statuses and priorities fill the values decision 1 already has; there is no unnamed plan.
 
 ### 3. Events, the fold and replay (`brindle-transcript`; `process R4`–`R6`)
@@ -179,7 +179,18 @@ Main gained the review remediation (#152 to #159), `agents-event-bounds`, `agent
 - **Pointer presses** (`agents-zone-focus-and-scroll` decision 1). The plan's trigger and dismiss mark take no focus, so the zone's press rule puts the caret in the prompt input after a press on them: typing goes on there. The agent-zones delta gains that scenario.
 - **The dump** (decision 7). The list lines now end with `agents-session-info`'s `--- usage` and `--- session-info`, so the `--- plan` lines come after those and before the first `--- entry`. A Markdown plan's line adds `title="…"`, the summary its closed line shows, and both kinds add `omitted=N` or `cut=yes` when set.
 - **Tool rows start closed** (#168) and `Shown` lives in `src/config.rs`; `plan_details` decodes into it beside `tool_details`, and starts closed as they do.
-- **Captures** (task 1.1). Still none: no fixture in `remote-agent/tests/fixtures/acp/` and no `origin/capture/*` branch holds a `plan`, `plan_update` or `plan_removed` update (the `plan` strings there are Antigravity's and Claude's Plan mode and command). The mapping follows the schema crate's types (1.22.0), and the change's report carries a capture request; task 1.1 and 2.5 stay open for it.
+- **Captures** (task 1.1). Still none: no fixture in `remote-agent/tests/fixtures/acp/` and no `origin/capture/*` branch holds a `plan`, `plan_update` or `plan_removed` update (the `plan` strings there are Antigravity's and Claude's Plan mode and command). The mapping follows the schema crate's types (1.22.0), and the change's report carries a capture request; task 1.1 and 2.5 stay open for it. Settled by decision 13.
+
+### 13. As built: the captures (task 1.1, 2026-11-29)
+
+`scripts/capture-plan.py` ran each agent on Windows on a task of several steps and on one asked to keep a task list (`calc.py`'s `add` and `mul` to fix, then `python -m unittest`), with today's `initialize` and with `clientCapabilities.plan: {}` advertised. The nine redacted logs are `remote-agent/tests/fixtures/acp/<agent>-<version>-plan-{multistep,tasklist}[-advertised].log`, and `reduce`'s `every_plan_capture_holds_its_agents_plans_and_repeats_cost_nothing` replays each (task 2.5).
+
+- **No agent sends a plan unprompted.** On the plain multi-step task none did; each that sends one did so only when asked to keep a task list.
+- **Claude** (`claude-agent-acp` 0.113.0) sends `plan { entries }` with today's `initialize`. When the client advertises `clientCapabilities.plan`, it sends `plan_update` of `{type: "items", planId: "plan", entries}` instead, never both forms. Either way it is 20 updates for 4 items, each the whole list, and 8 of the 19 consecutive pairs are byte for byte the same. The reducer's rule that an update equal to the plan held sends nothing (decision 3) makes those repeats free: no event, no checkpoint, no log growth, and nothing for a client to absorb or draw. The replay counts 12 `Plan` events for the 20 updates.
+- **Copilot** (1.0.117) sends `plan { entries }` whether or not the capability is advertised: 5 whole-list updates, none repeated.
+- **Codex** (`codex-acp` 2.12.1) sends no plan.
+- **Antigravity** (1.5.17) sends no ACP plan. It keeps its steps with a tool call of its own, `update_steps` (kind `other`, `rawInput.steps: [{status, title}]`), called 4 times in the capture, which stays a tool row. A possible follow-up is to show `update_steps` as a plan; it is not built here.
+- **The fields.** Statuses are `pending`, `in_progress` and `completed`. Priority is always `medium`, so no captured item gets the high-priority mark. No entry's text holds Markdown, no update carries `_meta`, and no agent sent `plan_removed`. A finished plan is never withdrawn: each agent's last update has every item completed, which is what decision 4's "a plan stays until the agent replaces or removes it" and the dismissal are for.
 
 ## The user's decisions
 

@@ -311,6 +311,10 @@ mod tests {
             entry("Run the tests", "pending", "medium"),
         ]));
         assert!(again.events.is_empty(), "{:?}", again.events);
+        // Nor a checkpoint, a line to the agent or a notice: a repeat
+        // (Claude repeats its whole list) costs nothing.
+        assert_eq!((again.checkpoint, again.stdin.is_empty()), (None, true));
+        assert!(agent.notices().is_empty(), "{:?}", agent.notices());
     }
 
     #[test]

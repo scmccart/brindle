@@ -1607,9 +1607,9 @@ fn within_room(text: &str, room: usize) -> (&str, &str) {
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
     use brindle_transcript::{
-        Activity, CALL_LIMIT, ContextUsage, Continuation, DiffLine, Exit, FileChange, FileOp, MAX_ITEMS,
-        MAX_LOCATIONS, MAX_PATH, OptionCategory, OptionControl, Output as ToolOutputItem,
-        PermissionOption, PermissionOutcome, RAW_LIMIT, SessionOption, StopReason, TEXT_CHUNK,
+        Activity, CALL_LIMIT, ContextUsage, Continuation, DiffLine, Exit, FileChange, FileOp, ItemStatus,
+        MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, OptionCategory, OptionControl, Output as ToolOutputItem,
+        PermissionOption, PermissionOutcome, PlanBody, RAW_LIMIT, SessionOption, StopReason, TEXT_CHUNK,
         ToolItem, ToolKind, ToolStatus,
     };
 
@@ -2325,6 +2325,127 @@ mod tests {
                 agent.turn_state()
             );
             assert!(agent.s.rpc().outgoing().is_empty(), "{name}");
+        }
+    }
+
+    // --- the plan captures (`agents-plans` tasks 1.1 and 2.5) -------------
+
+    /// Each capture of an agent on a task of several steps, or asked to
+    /// keep a task list, with today's `initialize` or advertising
+    /// `clientCapabilities.plan`; the plans the session holds at its end,
+    /// as `ID DONE/TOTAL`; and how many `Plan` events the reducer sent.
+    const PLAN_CAPTURES: [(&str, &[u8], &[&str], usize); 9] = [
+        (
+            "antigravity-1.5.17-plan-multistep-advertised",
+            include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.17-plan-multistep-advertised.log"),
+            &[],
+            0,
+        ),
+        (
+            "claude-agent-acp-0.113.0-plan-multistep",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-plan-multistep.log"),
+            &[],
+            0,
+        ),
+        // 20 updates of the whole list, 8 the same as the one before.
+        (
+            "claude-agent-acp-0.113.0-plan-tasklist",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-plan-tasklist.log"),
+            &[" 4/4"],
+            12,
+        ),
+        // Advertised, Claude sends `plan_update` of plan `plan` instead,
+        // never the unnamed one too.
+        (
+            "claude-agent-acp-0.113.0-plan-tasklist-advertised",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-plan-tasklist-advertised.log"),
+            &["plan 4/4"],
+            12,
+        ),
+        (
+            "codex-acp-2.12.1-plan-multistep",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-plan-multistep.log"),
+            &[],
+            0,
+        ),
+        (
+            "codex-acp-2.12.1-plan-tasklist-advertised",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-plan-tasklist-advertised.log"),
+            &[],
+            0,
+        ),
+        (
+            "copilot-1.0.117-plan-multistep",
+            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-plan-multistep.log"),
+            &[],
+            0,
+        ),
+        (
+            "copilot-1.0.117-plan-tasklist",
+            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-plan-tasklist.log"),
+            &[" 4/4"],
+            5,
+        ),
+        // Advertised or not, Copilot sends the unnamed plan.
+        (
+            "copilot-1.0.117-plan-tasklist-advertised",
+            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-plan-tasklist-advertised.log"),
+            &[" 4/4"],
+            5,
+        ),
+    ];
+
+    /// The `cwd` of the capture's `session/new`, which the core is started
+    /// in so its own line matches.
+    fn captured_cwd(log: &[u8]) -> String {
+        log.split(|b| *b == b'\n')
+            .filter_map(|line| line.strip_prefix(b"c>a\t"))
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .find(|line| line["method"] == "session/new")
+            .and_then(|line| line["params"]["cwd"].as_str().map(str::to_owned))
+            .expect("a session/new")
+    }
+
+    /// `agents-plans` 2.5: each agent's plans from the captures. No agent
+    /// sends a plan unprompted; Claude and Copilot keep a task list as one
+    /// whole-list plan, which ends with every item completed; Codex sends
+    /// none, and Antigravity's own `update_steps` is a tool call. An update
+    /// the same as the plan held sends no event, so Claude's repeats leave
+    /// the log as it was (and with no change, nothing for a client to draw
+    /// again) and the turn ends as captured.
+    #[test]
+    fn every_plan_capture_holds_its_agents_plans_and_repeats_cost_nothing() {
+        for (name, log, expected, events) in PLAN_CAPTURES {
+            let mut agent = Agent::in_dir(&captured_cwd(log));
+            agent.step(Input::Spawned);
+            let agent = replay_into(agent, log, |_| {});
+            assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{name}: {:?}", agent.s.phase());
+            assert!(matches!(agent.turn_state(), TurnState::Ended { .. }), "{name}: {:?}", agent.turn_state());
+            let plans: Vec<String> = agent
+                .s
+                .transcript
+                .plans()
+                .iter()
+                .map(|plan| match &plan.body {
+                    PlanBody::Items { items, .. } => {
+                        let done = items.iter().filter(|item| item.status == ItemStatus::Completed).count();
+                        format!("{} {done}/{}", plan.id, items.len())
+                    }
+                    PlanBody::Markdown { .. } => format!("{} markdown", plan.id),
+                })
+                .collect();
+            assert_eq!(plans, expected, "{name}");
+            let sent = agent.events.iter().filter(|event| matches!(event, Event::Plan { .. })).count();
+            assert_eq!(sent, events, "{name}: one event per plan that changed");
+            assert!(
+                !agent.events.iter().any(|event| matches!(event, Event::PlanRemoved { .. })),
+                "{name}: no agent removed a plan"
+            );
+            assert!(
+                !agent.notices().iter().any(|notice| notice.contains("plan")),
+                "{name}: {:?}",
+                agent.notices()
+            );
         }
     }
 
