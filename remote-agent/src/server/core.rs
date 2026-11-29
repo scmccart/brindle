@@ -452,8 +452,10 @@ impl<L: EventLoop> Core<L> {
         };
         let _ = self.ev.modify(LISTENER, listener);
         for (&token, client) in &mut self.clients {
+            // A client over its marks is left unread until it reads
+            // (`process R9`): its socket holds what it sends meanwhile.
             let want = Interest {
-                readable: true,
+                readable: client.takes_frames(),
                 writable: client.conn.queued() > 0,
             };
             if want != client.interest && self.ev.modify(token, want).is_ok() {
@@ -1056,7 +1058,7 @@ mod tests {
 
         /// What makes a live holder named `holder-test-N` for the core: its
         /// lock held and its socket listening.
-        fn holder_files(dir: &Path, n: u32) -> (File, Listener) {
+        pub(super) fn holder_files(dir: &Path, n: u32) -> (File, Listener) {
             let lock = File::create(dir.join(format!("holder-test-{n}.lock"))).unwrap();
             assert_eq!(
                 unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
@@ -1088,21 +1090,21 @@ mod tests {
             checkpoint::encode(&acp).unwrap().bytes
         }
 
-        struct Test {
-            temp: TempDir,
-            core: Core<Loop>,
-            events: Vec<Event>,
+        pub(super) struct Test {
+            pub(super) temp: TempDir,
+            pub(super) core: Core<Loop>,
+            pub(super) events: Vec<Event>,
         }
 
         impl Test {
-            fn turn(&mut self) {
+            pub(super) fn turn(&mut self) {
                 self.core
                     .turn(&mut self.events, Duration::from_millis(5))
                     .unwrap();
             }
 
             /// Turns the core until `done`, for a few seconds at most.
-            fn turn_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+            pub(super) fn turn_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while !done(self) {
                     assert!(Instant::now() < deadline, "never happened: {what}");
@@ -1111,7 +1113,7 @@ mod tests {
             }
 
             /// A client connected with `token`, welcomed.
-            fn client(&mut self, token: &str) -> Peer {
+            pub(super) fn client(&mut self, token: &str) -> Peer {
                 let socket = listen::connect(&self.temp.0.join("core.sock")).unwrap();
                 let mut client = Peer(conn::Conn::new(socket).unwrap());
                 client.send(
@@ -1261,6 +1263,117 @@ mod tests {
                     "{message:?}"
                 );
             }
+        }
+    }
+
+    /// A client's frames under its queue's marks (OpenSpec change
+    /// `agents-client-request-marks`). Linux only, as `restart_unplaced`,
+    /// whose stand-in holder it uses.
+    #[cfg(unix)]
+    mod request_marks {
+        use std::fs::File;
+
+        use super::restart_unplaced::{Test, holder_files};
+        use super::stored_before_told::Peer;
+        use super::*;
+
+        use brindle_remote_protocol::client as c1;
+        use brindle_remote_protocol::holder as h1;
+
+        /// A core adopted by a stand-in holder with no sessions, accepting
+        /// clients, and client A, welcomed: gives the test, the holder's
+        /// files and end (kept, so it stays live), A and A's token in the
+        /// core.
+        fn accepting(tag: &str) -> (Test, (File, Listener), Peer, Peer, Token) {
+            let temp = TempDir::new(tag);
+            let files = holder_files(&temp.0, 0);
+            let core = core_as(&temp, Identity::own());
+            let mut test = Test {
+                temp,
+                core,
+                events: Vec::new(),
+            };
+            test.core.discover(true);
+            let accepted = files.1.accept().unwrap().expect("the core's connection");
+            let mut holder = Peer(conn::Conn::new(accepted).unwrap());
+            test.turn_until("the core's HELLO", |_| holder.frame().is_some());
+            holder.send(
+                h1::ToCore::Welcome(h1::Welcome {
+                    protocol: h1::PROTOCOLS.max,
+                    build: "test".into(),
+                    pid: std::process::id(),
+                    previous: h1::Previous::Crash,
+                    sessions: Vec::new(),
+                })
+                .encode(),
+            );
+            test.turn_until("accepting clients", |test| test.core.lifecycle.accepting());
+            let a = test.client("a");
+            let token = *test.core.clients.keys().next().expect("A's entry");
+            (test, files, holder, a, token)
+        }
+
+        /// A's queue goes over its high mark, as the answers it doesn't
+        /// read would take it.
+        fn over(test: &mut Test, token: Token) {
+            test.core.clients.get_mut(&token).expect("A's entry").over = true;
+        }
+
+        #[test]
+        fn frames_buffered_while_over_the_mark_are_handled_in_order_once_the_queue_reaches_the_low_mark() {
+            let (mut test, _files, _holder, mut a, token) = accepting("core-marks-resume");
+            over(&mut test, token);
+            test.core.update_interests();
+            assert!(!test.core.clients[&token].interest.readable, "A is left unread");
+
+            // Read while over (a pipe's last read, say), A's frames wait in
+            // its connection's buffer.
+            for req in [1, 2, 3] {
+                a.send(c1::ToCore::List(c1::Request { req }).encode());
+            }
+            test.core.read_client(token);
+            assert_eq!(test.core.clients[&token].conn.queued(), 0, "none was answered");
+
+            // The next turn's flush finds A's queue under its low mark: its
+            // frames are handled, in order, and it is read again.
+            let mut answered = Vec::new();
+            test.turn_until("the three answers", |_| {
+                answered.extend(std::iter::from_fn(|| a.message()).filter_map(|message| match message {
+                    ToClient::Sessions(sessions) => Some(sessions.req),
+                    _ => None,
+                }));
+                answered.len() >= 3
+            });
+            assert_eq!(answered, [1, 2, 3]);
+            assert!(!test.core.clients[&token].over);
+            test.core.update_interests();
+            assert!(test.core.clients[&token].interest.readable, "A is read again");
+        }
+
+        #[test]
+        fn a_failed_clients_frames_are_all_handled_whatever_its_mark() {
+            let (mut test, _files, _holder, mut a, token) = accepting("core-marks-failed");
+            over(&mut test, token);
+            // A sends a STOP and goes, with an answer queued for it, so the
+            // core's next write to it fails.
+            a.send(c1::ToCore::Stop(c1::Request { req: 4 }).encode());
+            drop(a);
+            test.core.send_client(token, ToClient::Ok(c1::Request { req: 5 }));
+            test.core.flush_client(token);
+            assert!(test.core.clients.is_empty(), "A is dropped");
+            assert!(test.core.stopping.is_some(), "A's STOP was handled");
+        }
+
+        #[test]
+        fn a_closed_clients_frames_are_all_handled_whatever_its_mark() {
+            let (mut test, _files, _holder, mut a, token) = accepting("core-marks-closed");
+            over(&mut test, token);
+            a.send(c1::ToCore::Stop(c1::Request { req: 4 }).encode());
+            drop(a);
+            // The hang-up is reported whatever its interest.
+            test.core.read_client(token);
+            assert!(test.core.clients.is_empty(), "A is dropped");
+            assert!(test.core.stopping.is_some(), "A's STOP was handled");
         }
     }
 }

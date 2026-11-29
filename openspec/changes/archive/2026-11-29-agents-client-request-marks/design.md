@@ -4,12 +4,14 @@
 
 See `proposal.md` for why. Every site below was opened at `ba18a14` (`agents-commands`, PR #151, merged). This change lands after `agents-module-structure` (change 5), which adds a protocol-4 gate in `handle_client`; the first task re-opens the sites on the `main` it is implemented against.
 
-How the core treats a client today (`remote-agent/src/server/core/`):
-- `read_client` (`clients.rs:279-293`) reads what the socket has, up to `READ_BUDGET` a turn (`server/conn.rs`'s `read_available`), then calls `process_client_frames` (`clients.rs:295-310`), which decodes and handles every whole frame read so far, whatever `entry.over` says.
-- `update_interests` (`server/core.rs:420-435`) always asks a client for `readable`, and for `writable` while its queue holds bytes.
-- `send_client` (`clients.rs:368-396`) queues an answer and, past `CLIENT_QUEUE_HIGH` (1 MiB, `core.rs:95`), sets `entry.over` and pauses the client's sessions in their holders. `flush_client` (`clients.rs:402-417`) writes what the socket takes and, under `CLIENT_QUEUE_LOW` (256 KiB, `core.rs:97`), clears `over` and resumes them. The mark's decision is `policy::queue_mark` (`policy.rs:224-231`), with its table test.
-- `drop_failed_client` (`clients.rs:426-435`) sets `entry.failed`, reads up to `DEAD_CLIENT_READ_LIMIT` (16 MiB), handles those frames and drops the client (`process R10`). `send_client` sends a failed client nothing.
-- `client_agent_fetch` (`agents.rs:712-748`) answers an `AGENT_FETCH` with a page of the session's log, packed by `pack_page` into `AGENT_PAGE` frames.
+How the core treats a client today (`remote-agent/src/server/core/`), refreshed at implementation against `main` at `448a2d1a` (after `agents-module-structure`, `agents-process-lifecycle`, `agents-event-bounds` and #160–#172):
+- `read_client` (`clients.rs:281-295`) reads what the socket has, up to `READ_BUDGET` (1 MiB, `server/conn.rs:16`) a turn (`Conn::read_available`), then calls `process_client_frames` (`clients.rs:297-312`), which decodes and handles every whole frame read so far, whatever `entry.over` says. `handle_client` (`clients.rs:314-383`) starts with change 5's protocol-4 gate (`policy::agent_request`, `policy::agent_request_refusal`), on a decoded message.
+- `update_interests` (`server/core.rs:447-472`) always asks a client for `readable`, and for `writable` while its queue holds bytes.
+- `send_client` (`clients.rs:389-405`) and `send_client_frame` (`clients.rs:410-419`) queue an answer and call `queued_for_client` (`clients.rs:423-440`), which flushes eagerly past `EAGER_FLUSH` and, past `CLIENT_QUEUE_HIGH` (1 MiB, `core.rs:100`), sets `entry.over` and pauses the client's sessions in their holders. `flush_client` (`clients.rs:446-461`) writes what the socket takes and, under `CLIENT_QUEUE_LOW` (256 KiB, `core.rs:102`), clears `over` and resumes them. The mark's decision is `policy::queue_mark` (`policy.rs:229-235`), with its table test.
+- `drop_failed_client` (`clients.rs:470-479`) sets `entry.failed`, reads up to `DEAD_CLIENT_READ_LIMIT` (16 MiB, `core.rs:106`), handles those frames and drops the client (`process R10`). `send_client` sends a failed client nothing.
+- `client_agent_fetch` (`agents.rs:826-863`) answers an `AGENT_FETCH` with a page of the session's log (`Transcript::fetch`), packed by `client::page_frames` into `AGENT_PAGE` frames and queued with `send_client_frame`.
+- Brindle's `Connection::queue` (`src/remote/local/connection.rs:1490`) sends to the writer's unbounded channel, as decision 2 says.
+- `agents-event-bounds` (change 3) has landed (archived 2026-11-27), so decision 1's bound for the one answer that crosses the mark is the one with a text entry bounded at 1 MiB.
 
 The readiness loop is level-triggered on both platforms (`server/event_loop.rs`): a source whose interest is off stays registered and silent, and is reported again once the interest returns if it still has input. On Linux (`PollLoop`) a paused socket's input stays in the kernel; on Windows a paused pipe holds at most the one read that was in flight, into its 64 KiB `READ_BUFFER` (`platform/windows/pipe.rs`).
 
@@ -47,6 +49,7 @@ No crate gains a dependency, and no platform `cfg` is added: both event loops al
 - `process_client_frames` checks it before each frame and stops, leaving the frames already read in the connection's buffer.
 - `flush_client`, on `Mark::Resume`, resumes the client's sessions as today and then calls `process_client_frames`, so the buffered frames are handled in order before anything newer is read.
 - A client whose write failed (`drop_failed_client`) has every frame it sent handled whatever `over` says, as `process R10` requires (a `DETACH` sent just before a quit still counts). Their answers are dropped, as today.
+- *Added at implementation:* a client whose connection ended (`read_client` read its end, or a read failed) is marked `failed` before its frames are handled, for the same reason: the hang-up is reported whatever the interest, and without this a client that closed while over would be dropped with frames unhandled. Its answers were dropped with it before this change too, since `drop_client` follows at once.
 
 This bounds every request kind at once (`AGENT_FETCH`, `LIST`, `STATUS`, `ATTACH`'s replay): one client's queue reaches at most `CLIENT_QUEUE_HIGH` plus the answer to the one frame that crossed it. The largest such answer is a page: `PAGE_BYTES` plus one entry, at most 2,097,280 bytes after `agents-event-bounds` (change 3) decision 2, which bounds a text entry at 1 MiB. If change 3 hasn't landed, an entry has no bound of its own (A-1): a text entry grows until the session's checkpoint passes `MAX_CHECKPOINT_LEN` and the session fails, so that one answer is bounded only by about 64 MiB. This change bounds how many answers wait either way; change 3 bounds the size of each.
 
@@ -73,6 +76,8 @@ The core has no client liveness timeout, so a client the core doesn't read isn't
 ### 4. Shown first, or not made
 
 C-6 is *plausible*. Task 1.2 writes the real-role test first and runs it against the unchanged core. If it fails there, the fix is made and the test passes after it. If it can't be made to fail (the core already stops taking the client's requests somewhere this design missed), the fix is not made: the test stays as a pin of the behaviour the spec states, this decision records what was observed, and the change is closed with no code change beyond the test.
+
+*Observed at implementation (`448a2d1a`):* the fault showed. Against the unchanged core, `a_client_that_asks_without_reading_has_its_requests_left_unread_until_it_reads` reached its 4 MiB cap: the core took 4,264,960 bytes of fetches (50,176 of them) from a client that read none of its answers, never leaving its socket full across another client's `LIST`. With the fix the client's writes stop well under the cap and every fetch is answered, in order, once it reads. The test is Linux only: the Windows support client's pipe writes wait until they complete, so it can't tell a core that stopped reading it from a slow one without a clock; the in-process tests in `server/core.rs` (`request_marks`) are Linux only too, as the stand-in holder they share with `restart_unplaced` is a locked file and a Unix socket. The policy is ungated and tested on every platform.
 
 ### 5. Wire and versions
 
