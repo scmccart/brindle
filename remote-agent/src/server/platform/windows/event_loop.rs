@@ -331,7 +331,8 @@ impl fmt::Debug for Waker {
 }
 
 impl Waker {
-    #[allow(dead_code, reason = "for worker threads, as on Linux")]
+    /// Wakes the loop from a worker thread: the core's file searches
+    /// (`server/core/finder.rs`), as on Linux.
     pub fn wake(&self) -> io::Result<()> {
         self.port.wake()
     }

@@ -30,7 +30,8 @@ pub struct Waker {
 }
 
 impl Waker {
-    #[allow(dead_code, reason = "for the core's worker threads (task group 4)")]
+    /// Wakes the loop from a worker thread: the core's file searches
+    /// (`server/core/finder.rs`).
     pub fn wake(&self) -> io::Result<()> {
         write_wake_byte(self.fd.as_raw_fd())
     }

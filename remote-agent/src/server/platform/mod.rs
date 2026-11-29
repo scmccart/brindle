@@ -20,7 +20,10 @@
 //! - `store`: the attachment store's files (OpenSpec change
 //!   `agents-prompt-context`): private directories, texts written once
 //!   and read-only, reads, removals and listings ([`Listed`]), and
-//!   `WINDOWS`, whether this host's paths are Windows paths.
+//!   `WINDOWS`, whether this host's paths are Windows paths;
+//! - `files`: one directory's entries for a file search ([`DirEntry`],
+//!   OpenSpec change `agents-file-mentions`), links not followed, names
+//!   that aren't UTF-8 left out, and on Windows the hidden attribute.
 //!
 //! Both platforms implement every module. On Windows, `listen`'s paths are
 //! pipe names.
@@ -89,6 +92,32 @@ pub struct Listed {
     pub dir: bool,
     pub bytes: u64,
     pub modified: Option<u64>,
+}
+
+/// One entry of a directory a file search read (`files::read_dir`, OpenSpec
+/// change `agents-file-mentions`): its name, what it is, links not
+/// followed into, and whether it is hidden. Neutral, so the core's search
+/// (`server/core/files.rs`) reads it on every platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    pub kind: EntryKind,
+    /// A name starting with `.`, and on Windows one with the hidden
+    /// attribute.
+    pub hidden: bool,
+}
+
+/// What a [`DirEntry`] is to a search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    /// A file, or a symbolic link that leads to one (listed by its own
+    /// path, never followed).
+    File,
+    /// A directory that is not a link: the search may descend into it.
+    Dir,
+    /// Anything else: a link to a directory, a link that leads nowhere, a
+    /// device, a socket. Neither listed nor descended.
+    Other,
 }
 
 #[cfg(unix)]

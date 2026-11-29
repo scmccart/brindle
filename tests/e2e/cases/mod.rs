@@ -369,6 +369,7 @@ fn unix() -> Vec<Case> {
         display("terminal-to-agent-choose", attach::choose).needs_fake_agent(),
         display("terminal-to-agent-nothing", attach::nothing).needs_fake_agent(),
         display("agent-attach-file", attach::file).needs_fake_agent(),
+        display("agent-file-mention", attach::mention).needs_fake_agent(),
         display("agent-attach-bounds", attach::bounds).needs_fake_agent(),
         display("agent-attach-queue", attach::queue).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),

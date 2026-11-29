@@ -267,6 +267,13 @@ pub trait SessionSink: Send {
     fn attachment(&mut self, _request: RequestId, kept: client::AttachmentText) {
         log::debug!("terminal server: attachment {} for session {} dropped", kept.id, kept.session);
     }
+    /// `AGENT_FILES` answering the agent request `request` (an
+    /// `AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`): the
+    /// files in the session's directory that match a query, best first. A
+    /// terminal's sink never gets one.
+    fn files(&mut self, _request: RequestId, found: client::AgentFiles) {
+        log::debug!("terminal server: {} files found for session {} dropped", found.paths.len(), found.session);
+    }
     /// The link to the core went down; the session stays shown, and a
     /// reconnect's replay of it (or its loss) follows.
     fn link_down(&mut self) {}
@@ -664,14 +671,30 @@ struct State {
     reported: Option<LinkState>,
 }
 
-/// The client protocol a link's `WELCOME` agreed on.
+/// The client protocol a link's `WELCOME` agreed on, and the optional
+/// requests it said the core takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Negotiated(u32);
+struct Negotiated {
+    protocol: u32,
+    /// `WELCOME.find_files`: the core takes `AGENT_FIND_FILES` (OpenSpec
+    /// change `agents-file-mentions`).
+    find_files: bool,
+}
 
 impl Negotiated {
+    fn of(welcome: &client::Welcome) -> Self {
+        Self { protocol: welcome.protocol, find_files: welcome.find_files }
+    }
+
+    /// A link on `protocol` that offers no optional request.
+    #[cfg(test)]
+    fn on(protocol: u32) -> Self {
+        Self { protocol, find_files: false }
+    }
+
     /// Whether the core takes `SET_LAYOUT`, which client protocol 3 added.
     fn sets_layout(self) -> bool {
-        self.0 >= 3
+        self.protocol >= 3
     }
 }
 
@@ -1224,7 +1247,7 @@ impl Connection {
     /// Starts the reader and writer threads on a negotiated local connection.
     /// Its reconnects offer what its first `HELLO` did.
     pub fn start(endpoint: Endpoint, token: &str, connected: Connected) -> Result<Arc<Self>> {
-        let protocol = connected.welcome.protocol;
+        let protocol = Negotiated::of(&connected.welcome);
         let link = Link::local(connected.stream)?;
         let (this, queue) = Self::made(Transport::Local(endpoint), token, connected.offer, false, None);
         this.up(link.wire, None, protocol)?;
@@ -1742,7 +1765,7 @@ impl Connection {
         clippy::wildcard_enum_match_arm,
         reason = "railway R3 exception: any answer to HELLO but `Welcome` or `Error` fails the greeting, naming it"
     )]
-    fn greet(&self, name: &str, reader: &mut impl BufRead, wire: &dyn Wire) -> Result<(RelayHost, u32)> {
+    fn greet(&self, name: &str, reader: &mut impl BufRead, wire: &dyn Wire) -> Result<(RelayHost, Negotiated)> {
         let host = loop {
             let frame = next_frame(reader, wire)?;
             if !is_relay_type(frame.msg_type) {
@@ -1769,7 +1792,7 @@ impl Connection {
                         host.version,
                         host.build
                     );
-                    return Ok((host, welcome.protocol));
+                    return Ok((host, Negotiated::of(&welcome)));
                 }
                 ToClient::Error(error) => return Err(super::refused(&error.message)),
                 other => bail!("the terminal server answered HELLO with {other:?}"),
@@ -1781,7 +1804,7 @@ impl Connection {
     /// sessions the core no longer has, and so it does on the first link
     /// when a recorded attach or a listing hook waits for one; then the
     /// writer gets the link.
-    fn up(&self, wire: Arc<dyn Wire>, host: Option<RelayHost>, protocol: u32) -> Result<()> {
+    fn up(&self, wire: Arc<dyn Wire>, host: Option<RelayHost>, protocol: Negotiated) -> Result<()> {
         let list = {
             let mut state = self.state.lock();
             if let Some(reason) = &state.ended {
@@ -1791,7 +1814,7 @@ impl Connection {
             let after_loss = state.link.has_been_up();
             let wanted = after_loss || state.waits_for_listing();
             // Under the same lock: what registers after this asks itself.
-            state.link = LinkPhase::Up(Negotiated(protocol));
+            state.link = LinkPhase::Up(protocol);
             wanted.then(|| {
                 let listing = Listing { req: self.req(), after_loss };
                 state.list = Some(listing);
@@ -2084,6 +2107,30 @@ impl Connection {
                     return;
                 };
                 self.deliver(session, &sink, |sink| sink.attachment(req, kept));
+            }
+            ToClient::AgentFiles(found) => {
+                let (req, session) = (found.req, found.session);
+                let waiting = {
+                    let mut state = self.state.lock();
+                    match state.requests.get(&req).map(|pending| &pending.waiting) {
+                        Some(Waiting::Agent { session: asked, .. }) if *asked == session => {
+                            state.requests.remove(&req).map(|pending| pending.waiting)
+                        }
+                        Some(
+                            Waiting::Agent { .. }
+                            | Waiting::Spawn { .. }
+                            | Waiting::Attach { .. }
+                            | Waiting::List(_)
+                            | Waiting::Done(_),
+                        )
+                        | None => None,
+                    }
+                };
+                let Some(Waiting::Agent { sink, .. }) = waiting else {
+                    log::debug!("terminal server: files for session {session} answering no search, dropped");
+                    return;
+                };
+                self.deliver(session, &sink, |sink| sink.files(req, found));
             }
             ToClient::AgentPage(client::AgentPage { req, session, events, last }) => {
                 let waiting = {
@@ -2412,7 +2459,7 @@ impl Connection {
         let Connected { stream, welcome, .. } = connected;
         log::info!("reconnected to the terminal server (core pid {})", welcome.pid);
         let link = Link::local(stream)?;
-        self.up(link.wire, None, welcome.protocol)?;
+        self.up(link.wire, None, Negotiated::of(&welcome))?;
         Ok(link.reader)
     }
 
@@ -2537,7 +2584,8 @@ impl Connection {
             | ToCore::AgentChoose(client::AgentChoose { req, .. })
             | ToCore::AgentSetOption(client::AgentSetOption { req, .. })
             | ToCore::AgentAttach(client::AgentAttach { req, .. })
-            | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. }) => Some(*req),
+            | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. })
+            | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -2667,7 +2715,7 @@ impl Connection {
     /// Whether the current link's client protocol carries agent sessions
     /// ([`agent_start`], on the protocol its `WELCOME` agreed on).
     fn agent_gate(&self) -> std::result::Result<(), crate::agent::model::StartFailure> {
-        let protocol = self.state.lock().link.protocol().map_or(0, |Negotiated(protocol)| protocol);
+        let protocol = self.state.lock().link.protocol().map_or(0, |negotiated| negotiated.protocol);
         agent_start(protocol, &self.name())
     }
 
@@ -2884,6 +2932,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentSetOption(_)
         | ToCore::AgentAttach(_)
         | ToCore::AgentReadAttachment(_)
+        | ToCore::AgentFindFiles(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3224,6 +3273,28 @@ impl Running {
         Ok(req)
     }
 
+    /// Searches the session's directory for files matching `query`
+    /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`): the
+    /// `AGENT_FILES` answer reaches the sink ([`SessionSink::files`]) in
+    /// place of a reply, an `ERROR` as one. Only on a link whose `WELCOME`
+    /// offered it ([`NotSent::NotOffered`] otherwise), and never held for
+    /// the next link ([`NotSent::LinkDown`], [`Carry::Never`]): a search is
+    /// asked again as the user types.
+    pub fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let mut state = self.conn.state.lock();
+        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        match state.link {
+            LinkPhase::Up(Negotiated { find_files: true, .. }) => {}
+            LinkPhase::Up(Negotiated { find_files: false, .. }) => return Err(NotSent::NotOffered),
+            LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
+        }
+        let req = self.conn.req();
+        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
+        self.conn.send(ToCore::AgentFindFiles(client::AgentFindFiles { req, session, query: query.into() }));
+        Ok(req)
+    }
+
     /// Answers the permission request in entry `entry` with `option`, or
     /// cancelled with none (`AGENT_PERMISSION`).
     pub fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
@@ -3510,6 +3581,7 @@ pub(super) mod fake {
                         core_build: "core".into(),
                         pid: 4242,
                         holder_protocols: vec![2],
+                        find_files: false,
                     };
                     far.send(ToClient::Welcome(welcome));
                     welcomed = true;
@@ -3614,6 +3686,9 @@ pub(super) mod fake {
         }
         fn reply(&mut self, request: RequestId, outcome: std::result::Result<(), ReplyError>) {
             self.0.send(format!("reply {request} {outcome:?}")).ok();
+        }
+        fn files(&mut self, request: RequestId, found: client::AgentFiles) {
+            self.0.send(format!("files {request} {:?} {:?} {}", found.query, found.paths, found.partial)).ok();
         }
     }
 
@@ -4185,6 +4260,69 @@ mod tests {
         assert!(connection.state.lock().requests.is_empty(), "the fetch no longer waits");
     }
 
+    /// `agents-file-mentions` 4.1: a search goes only on a link whose
+    /// `WELCOME` offered it, its `AGENT_FILES` reaches the session's sink in
+    /// place of a reply, a refusal comes as the reply, and none waits for a
+    /// next link.
+    #[test]
+    fn a_file_search_goes_only_where_it_is_offered_and_its_answer_reaches_the_sink() {
+        let (connection, plan) = relay("A8");
+        let (link, far) = fake::link(&[], |message, out| match message {
+            ToCore::AgentFindFiles(find) if find.query == "no" => {
+                out.send(ToClient::Error(client::ErrorMessage {
+                    req: Some(find.req),
+                    session: Some(find.session),
+                    message: "session 11: too many file searches are running".into(),
+                }));
+            }
+            ToCore::AgentFindFiles(find) => out.send(ToClient::AgentFiles(client::AgentFiles {
+                req: find.req,
+                session: find.session,
+                query: find.query.clone(),
+                paths: vec!["src/main.rs".into()],
+                partial: false,
+            })),
+            _ => fake::spawning(message, out),
+        });
+        plan.link(link);
+        let (sink, tab) = fake::sink();
+        let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
+        far.next();
+        // The fake core's WELCOME offers none.
+        assert_eq!(running.find_files("ma"), Err(NotSent::NotOffered));
+        assert!(connection.state.lock().requests.is_empty(), "nothing waits");
+
+        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: true });
+        let req = running.find_files("ma").expect("offered");
+        let ToCore::AgentFindFiles(find) = far.next() else { panic!("not AGENT_FIND_FILES") };
+        assert_eq!((find.req, find.session, find.query.as_str()), (req, running.id(), "ma"));
+        assert_eq!(seen(&tab), format!("files {req} \"ma\" [\"src/main.rs\"] false"));
+        assert!(connection.state.lock().requests.is_empty(), "answered");
+        let refused = running.find_files("no").expect("offered");
+        far.next();
+        assert_eq!(
+            seen(&tab),
+            format!("reply {refused} Err(Failed(\"session 11: too many file searches are running\"))")
+        );
+
+        connection.state.lock().link = LinkPhase::Down(Negotiated { protocol: 4, find_files: true });
+        assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
+    }
+
+    #[test]
+    fn a_welcome_says_which_optional_requests_its_link_takes() {
+        let welcome = |find_files| client::Welcome {
+            protocol: 4,
+            core_version: "0.0.0".into(),
+            core_build: "core".into(),
+            pid: 1,
+            holder_protocols: vec![3],
+            find_files,
+        };
+        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true });
+        assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
+    }
+
     /// meanwhile goes out after the reconnect, and only the session the
     /// reconnected core's `LIST` lacks is lost.
     #[test]
@@ -4511,7 +4649,7 @@ mod tests {
         let (sink, _tab) = fake::sink();
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         assert!(matches!(far.next(), ToCore::Spawn(_)));
-        connection.state.lock().link = LinkPhase::Up(Negotiated(3));
+        connection.state.lock().link = LinkPhase::Up(Negotiated::on(3));
 
         let big = serde_json::json!({ "tab": "x".repeat(client::MAX_LAYOUT + 1) });
         let small = serde_json::json!({ "tab": "x" });
@@ -5754,11 +5892,11 @@ mod tests {
         // None before the limit.
         assert!(state.give_up_closes(limit, queued + limit - Duration::from_millis(1)).is_empty());
         // None while a link is up, however long they waited.
-        state.link = LinkPhase::Up(Negotiated(2));
+        state.link = LinkPhase::Up(Negotiated::on(2));
         assert_eq!(state.closes_due(limit), None);
         assert!(state.give_up_closes(limit, queued + limit * 2).is_empty());
         // All of them, oldest first, once the oldest waited the limit.
-        state.link = LinkPhase::Down(Negotiated(2));
+        state.link = LinkPhase::Down(Negotiated::on(2));
         assert_eq!(state.give_up_closes(limit, queued + limit), [7, 3]);
         assert!(!state.in_use());
         assert!(state.give_up_closes(limit, queued + limit * 2).is_empty(), "once");
@@ -6014,11 +6152,11 @@ mod tests {
         assert_eq!(never, LinkPhase::NeverUp);
         assert_eq!((never.is_up(), never.has_been_up(), never.protocol()), (false, false, None));
         assert_eq!(never.down(), LinkPhase::NeverUp, "nothing to lose before the first link");
-        let up = LinkPhase::Up(Negotiated(3));
-        assert_eq!((up.is_up(), up.has_been_up(), up.protocol()), (true, true, Some(Negotiated(3))));
+        let up = LinkPhase::Up(Negotiated::on(3));
+        assert_eq!((up.is_up(), up.has_been_up(), up.protocol()), (true, true, Some(Negotiated::on(3))));
         let down = up.down();
-        assert_eq!(down, LinkPhase::Down(Negotiated(3)));
-        assert_eq!((down.is_up(), down.has_been_up(), down.protocol()), (false, true, Some(Negotiated(3))));
+        assert_eq!(down, LinkPhase::Down(Negotiated::on(3)));
+        assert_eq!((down.is_up(), down.has_been_up(), down.protocol()), (false, true, Some(Negotiated::on(3))));
         assert_eq!(down.down(), down, "down stays down");
     }
 
@@ -6029,9 +6167,9 @@ mod tests {
         let sets = |link: LinkPhase| link.protocol().is_some_and(Negotiated::sets_layout);
         assert!(!sets(LinkPhase::NeverUp));
         for (protocol, expected) in [(1, false), (2, false), (3, true), (4, true)] {
-            assert_eq!(Negotiated(protocol).sets_layout(), expected, "protocol {protocol}");
-            assert_eq!(sets(LinkPhase::Up(Negotiated(protocol))), expected, "up on {protocol}");
-            assert_eq!(sets(LinkPhase::Down(Negotiated(protocol))), expected, "down from {protocol}");
+            assert_eq!(Negotiated::on(protocol).sets_layout(), expected, "protocol {protocol}");
+            assert_eq!(sets(LinkPhase::Up(Negotiated::on(protocol))), expected, "up on {protocol}");
+            assert_eq!(sets(LinkPhase::Down(Negotiated::on(protocol))), expected, "down from {protocol}");
         }
     }
 
@@ -6066,7 +6204,7 @@ mod tests {
     #[test]
     fn a_lost_link_fails_written_requests_and_carries_written_attaches() {
         let mut state = State {
-            link: LinkPhase::Up(Negotiated(2)),
+            link: LinkPhase::Up(Negotiated::on(2)),
             list: Some(Listing { req: 99, after_loss: false }),
             ..State::default()
         };
@@ -6095,7 +6233,7 @@ mod tests {
                 (5, "attach", Sent::Carried),
             ]
         );
-        assert_eq!(state.link, LinkPhase::Down(Negotiated(2)));
+        assert_eq!(state.link, LinkPhase::Down(Negotiated::on(2)));
         assert!(state.list.is_none(), "the listing waited for went with the link");
         // Nothing was written since: a second loss changes nothing.
         let again = state.link_lost();
@@ -6108,7 +6246,7 @@ mod tests {
     /// a queued prompt is carried to it.
     #[test]
     fn a_lost_link_fails_queued_fetches_and_carries_other_queued_requests() {
-        let mut state = State { link: LinkPhase::Up(Negotiated(4)), ..State::default() };
+        let mut state = State { link: LinkPhase::Up(Negotiated::on(4)), ..State::default() };
         let (fetch_sink, _fetch_tab) = fake::sink();
         let (prompt_sink, _prompt_tab) = fake::sink();
         let fetch = Waiting::Agent { req: 1, session: 7, sink: fetch_sink, carry: Carry::Never };
@@ -6212,7 +6350,7 @@ mod tests {
     fn a_failed_attempt_after_a_link_fails_new_tabs_only_on_a_refusal() {
         let message = "can't connect to A8: the terminal server refused Brindle";
         let after_a_link = || {
-            let mut state = State { link: LinkPhase::Down(Negotiated(2)), hurry: true, ..State::default() };
+            let mut state = State { link: LinkPhase::Down(Negotiated::on(2)), hurry: true, ..State::default() };
             let (spawn, ..) = spawn_waiting();
             state.requests.insert(1, Pending::queued(spawn));
             let (attach, _) = attach_waiting(2, attach_request(7));
@@ -6469,8 +6607,8 @@ mod tests {
         state.closing(3, queued + Duration::from_secs(10));
         let cases = [
             (LinkPhase::NeverUp, Some(queued + limit)),
-            (LinkPhase::Up(Negotiated(2)), None),
-            (LinkPhase::Down(Negotiated(2)), Some(queued + limit)),
+            (LinkPhase::Up(Negotiated::on(2)), None),
+            (LinkPhase::Down(Negotiated::on(2)), Some(queued + limit)),
         ];
         for (link, due) in cases {
             state.link = link;
