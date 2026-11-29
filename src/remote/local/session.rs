@@ -1584,7 +1584,13 @@ mod tests {
             conversation: None,
             start: None,
             keeping: Default::default(),
+            options: vec![plan()],
         }
+    }
+
+    /// The starting value `mode` `plan`.
+    fn plan() -> client::StartingOption {
+        client::StartingOption { option: "mode".into(), value: client::StartingValue::Text { text: "plan".into() } }
     }
 
     fn transcript(stream: &mut Stream, events: &[Event]) {
@@ -1784,6 +1790,7 @@ mod tests {
             env: BTreeMap::from([("AGENT_KEY".to_string(), "1".to_string())]),
             policy: client::Policy::Detach,
             profile: Some("Claude".into()),
+            options: vec![plan()],
             ..client::SpawnAgent::default()
         };
         assert_eq!(spawn, expected);
@@ -2081,6 +2088,7 @@ mod tests {
             Some(client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() })
         );
         assert_eq!((spawn.command.as_str(), spawn.profile.as_deref()), ("fake-agent", Some("Claude")));
+        assert!(spawn.options.is_empty(), "a continue sends no starting values");
         eventually(|| session.id_and_key() == Some((AGENT, SessionKey::from_wire("k7"))));
     }
 
@@ -2250,6 +2258,7 @@ mod tests {
             conversation: None,
             start: None,
             keeping: Default::default(),
+            options: Vec::new(),
         };
         let (sink, mut feed) = AgentSink::with_fault(Some(b"BRINDLE-FAULT-REAL".to_vec()));
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));

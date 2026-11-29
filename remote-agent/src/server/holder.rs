@@ -158,6 +158,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .map_err(|error| format!("can't open {}: {error}", slot.log_path.display()))?;
         daemon::daemonize(&log).map_err(|error| error.to_string())?;
     }
+    if fault::is_set(fault::HOLDER_EXIT) {
+        log!("{} is set: exiting before listening", fault::HOLDER_EXIT);
+        return Err(format!("{} is set", fault::HOLDER_EXIT));
+    }
     let core_args = std::env::var(CORE_ARGS_ENV)
         .ok()
         .map(|args| args.split_whitespace().map(String::from).collect())

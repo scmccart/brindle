@@ -361,6 +361,8 @@ fn unix() -> Vec<Case> {
         display("agent-option-refused", agent_options::option_refused).needs_fake_agent(),
         display("agent-option-restore", agent_options::option_restore).needs_fake_agent(),
         display("agent-option-continue", agent_options::option_continue).needs_fake_agent(),
+        display("agent-option-defaults", agent_options::option_defaults).needs_fake_agent(),
+        display("agent-option-defaults-refused", agent_options::option_defaults_refused).needs_fake_agent(),
         display("agent-conversations-cli", conversations::cli).needs_fake_agent(),
         display("agent-conversations-failures", conversations::failures).needs_fake_agent(),
         display("terminal-to-agent-output", attach::output).needs_fake_agent(),

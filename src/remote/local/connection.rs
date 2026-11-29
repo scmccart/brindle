@@ -1613,7 +1613,7 @@ impl Connection {
         abandon: Option<&Abandon>,
     ) -> Result<Running> {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
-        let AgentSpawnRequest { command, args, cwd, env, profile, conversation, start, keeping } = request;
+        let AgentSpawnRequest { command, args, cwd, env, profile, conversation, start, keeping, options } = request;
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
                 req,
@@ -1627,6 +1627,7 @@ impl Connection {
                 start,
                 attachments_dir: keeping.dir,
                 attachments_keep_days: keeping.keep_days,
+                options,
             };
             (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
         })?;

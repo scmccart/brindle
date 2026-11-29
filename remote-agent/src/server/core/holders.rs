@@ -755,8 +755,14 @@ impl<L: EventLoop> Core<L> {
         let start = self.holder_start.take().expect("a holder start");
         self.drop_source(start.token);
         if let Some(why) = failure {
-            log!("{why}; see its log");
-            return self.fail_waiting(&format!("{why}; see its log in the server directory"));
+            // What the holder last logged is the likeliest reason, and the
+            // client's message is all a failed test or a user has of it.
+            let tail = newest_holder_log_tail(&self.dir, HOLDER_LOG_TAIL_LINES);
+            log!("{why}; see its log{}", tail_note(&tail));
+            return self.fail_waiting(&format!(
+                "{why}; see its log in the server directory{}",
+                tail_note(&tail)
+            ));
         }
         self.discover(false);
         let (_, views) = self.holder_views();
@@ -781,6 +787,46 @@ impl<L: EventLoop> Core<L> {
             );
         }
     }
+}
+
+/// How many of a holder's last log lines a failed start reports.
+const HOLDER_LOG_TAIL_LINES: usize = 12;
+
+/// The last `lines` lines of `text`, trailing blank lines dropped.
+fn last_lines(text: &str, lines: usize) -> String {
+    let kept: Vec<&str> = text.lines().collect();
+    let end = kept.iter().rposition(|line| !line.trim().is_empty()).map_or(0, |last| last + 1);
+    kept[end.saturating_sub(lines)..end].join("\n")
+}
+
+/// ", its log ends:\n…" for a failed start's message, or nothing when the
+/// log has no lines.
+fn tail_note(tail: &str) -> String {
+    if tail.is_empty() {
+        String::new()
+    } else {
+        format!(", its log ends:\n{tail}")
+    }
+}
+
+/// The last `lines` lines of the newest `holder-*.log` in `dir`: the log of
+/// the holder that was just started, which names no slot to the core. Empty
+/// when there is none or it can't be read.
+fn newest_holder_log_tail(dir: &Path, lines: usize) -> String {
+    let newest = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("holder-") && name.ends_with(".log")
+        })
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .max_by_key(|(modified, _)| *modified);
+    newest
+        .and_then(|(_, path)| fs::read_to_string(path).ok())
+        .map(|text| last_lines(&text, lines))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -855,6 +901,16 @@ pub(super) fn unsent(message: &ToHolder, error: &io::Error) -> Unsent {
 #[cfg(test)]
 mod tests {
     use brindle_remote_protocol::{MAX_FRAME_PAYLOAD_SIZE, serde_json};
+
+    #[test]
+    fn a_failed_starts_log_tail_is_its_last_lines_without_trailing_blanks() {
+        assert_eq!(last_lines("a\nb\nc\nd\n\n\n", 2), "c\nd");
+        assert_eq!(last_lines("a\nb", 5), "a\nb");
+        assert_eq!(last_lines("", 3), "");
+        assert_eq!(last_lines("\n\n", 3), "");
+        assert_eq!(tail_note(""), "");
+        assert_eq!(tail_note("x\ny"), ", its log ends:\nx\ny");
+    }
 
     use super::*;
 

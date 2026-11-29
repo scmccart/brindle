@@ -55,6 +55,43 @@ pub const FAKE_AGENT: &str = env!("CARGO_BIN_EXE_brindle-fake-acp-agent");
 /// Long enough for a loaded CI machine; tests poll, so passing ones are fast.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How many of each log's last lines a failed wait shows.
+pub const FAILURE_LOG_LINES: usize = 200;
+
+/// Every `.log` in the server directory `dir` (the core's, each holder's),
+/// each as its name and its last [`FAILURE_LOG_LINES`] lines, for a failure
+/// message: a test that times out waiting for a server says why from these.
+pub fn server_logs(dir: &Path) -> String {
+    let mut logs: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+        .collect();
+    logs.sort();
+    let mut text = String::new();
+    for path in logs {
+        let content = fs::read_to_string(&path).unwrap_or_default();
+        let lines: Vec<&str> = content.lines().collect();
+        let skipped = lines.len().saturating_sub(FAILURE_LOG_LINES);
+        text.push_str(&format!(
+            "--- {} ({} lines{})\n",
+            path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default(),
+            lines.len(),
+            if skipped > 0 { format!(", the last {FAILURE_LOG_LINES} shown") } else { String::new() }
+        ));
+        for line in &lines[skipped..] {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    if text.is_empty() {
+        text.push_str("(no logs in the server directory)\n");
+    }
+    text
+}
+
 /// A fresh user-only directory under the system temp dir (short, so socket
 /// paths fit). Dropping it kills the servers it saw and removes it.
 pub struct TempDir {
@@ -90,6 +127,11 @@ impl TempDir {
             }
         }
         text
+    }
+
+    /// What a failed wait shows of the directory ([`server_logs`]).
+    pub fn server_logs(&self) -> String {
+        server_logs(&self.path)
     }
 
     /// Where the holders the directory shows listen
@@ -808,6 +850,9 @@ pub struct TestClient {
     /// The events folded into each session's log, in order, since its
     /// last `REPLAY_START` (for checks of what came in which order).
     events: HashMap<SessionId, Vec<Event>>,
+    /// The server directory it connected to, when it did through
+    /// [`TestClient::connect`]: what a failed wait prints the logs of.
+    dir: Option<PathBuf>,
 }
 
 impl TestClient {
@@ -815,7 +860,18 @@ impl TestClient {
         let endpoint = core_endpoint(dir);
         let stream = connect(&endpoint)
             .unwrap_or_else(|error| panic!("connect {}: {error}", endpoint.display()));
-        Self::over(stream)
+        let mut client = Self::over(stream);
+        client.dir = Some(dir.to_path_buf());
+        client
+    }
+
+    /// The server directory's logs for a failure message ([`server_logs`]),
+    /// or nothing when this client doesn't know its directory.
+    fn failure_logs(&self) -> String {
+        self.dir
+            .as_deref()
+            .map(|dir| format!("\nserver logs:\n{}", server_logs(dir)))
+            .unwrap_or_default()
     }
 
     /// A client on `stream`, before its `HELLO`.
@@ -830,6 +886,7 @@ impl TestClient {
             heartbeats: 0,
             transcripts: HashMap::new(),
             events: HashMap::new(),
+            dir: None,
         }
     }
 
@@ -1050,9 +1107,10 @@ impl TestClient {
                 }
                 Recv::Message(other) => kept.push(other),
                 other => panic!(
-                    "{other:?} before {:?}; output so far {:?}",
+                    "{other:?} before {:?}; output so far {:?}{}",
                     String::from_utf8_lossy(needle),
-                    String::from_utf8_lossy(&output)
+                    String::from_utf8_lossy(&output),
+                    self.failure_logs()
                 ),
             }
         }
@@ -1663,8 +1721,9 @@ impl TestClient {
                 Recv::Message(ToClient::Transcript(_)) => {}
                 Recv::Message(other) => kept.push(other),
                 other => panic!(
-                    "{other:?} before session {session}'s log {what}; it is {:#?}",
-                    self.transcript(session)
+                    "{other:?} before session {session}'s log {what}; it is {:#?}{}",
+                    self.transcript(session),
+                    self.failure_logs()
                 ),
             }
         }
@@ -1826,6 +1885,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         start: None,
         attachments_dir: None,
         attachments_keep_days: None,
+        options: Vec::new(),
     }
 }
 

@@ -64,6 +64,7 @@ impl Step<'_> {
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
+            | Phase::Applying { .. }
             | Phase::LoginRequired(_)
             | Phase::LoggingIn { .. }
             | Phase::Restarting { .. }

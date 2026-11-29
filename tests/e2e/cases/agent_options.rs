@@ -531,3 +531,125 @@ pub fn option_continue(ctx: &Ctx) -> Result<Outcome> {
     ensure!(recorded_count(&two, "session/resume") == 1, "not continued by resume");
     Ok(Outcome::Pass)
 }
+
+// OpenSpec change `agents-option-defaults`: a profile's starting values.
+
+/// The `Fake` profile `profile` with the starting values `options` (a
+/// TOML inline table's inside).
+fn with_options(profile: String, options: &str) -> String {
+    format!("{profile}options = {{ {options} }}\n")
+}
+
+/// The methods the agent was sent, in order, from its record.
+fn methods_sent(received: &Path) -> Result<Vec<String>> {
+    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    let mut methods = Vec::new();
+    for line in text.lines() {
+        let value: Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+        if let Some(method) = value["method"].as_str() {
+            methods.push(method.to_string());
+        }
+    }
+    Ok(methods)
+}
+
+/// agents-option-defaults 5.1: the zone says the agent is starting while a
+/// starting value is set (its answer held), the first prompt waiting;
+/// then each value is set in order, the model first and then the table's,
+/// before `-p`'s prompt, and the zone shows the values and the mode's
+/// notice.
+pub fn option_defaults(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("held.jsonl");
+    let held = offering(&received, "{}", &["compact", "review"])
+        .step("expect session/set_mode")
+        .step(format!("wait-file {}", gate(ctx, "never").display()))
+        .profile(ctx, "held")?;
+    let out = Run::new(ctx, "held")
+        .config(&with_options(held, "mode = \"plan\""))
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for("state=starting")
+        .wait_for(LISTED)
+        .dump_at(5.0)
+        .run()?;
+    waited(&out)?;
+    ensure!(out.dump.agent_field("state") == Some("starting"), "agent: {:?}", out.dump.agent);
+    ensure!(option_line(&out, "mode").is_some_and(|line| line.contains("current=\"default\"")), "{:?}", out.dump.agent);
+    ensure!(mode_sets(&received)? == ["plan"], "mode sets: {:?}", mode_sets(&received)?);
+    ensure!(prompts_sent(&received)?.is_empty(), "a prompt was sent: {:?}", prompts_sent(&received)?);
+
+    // The model first, then the table's (sorted) order: `fast`, `mode`.
+    let received = ctx.dir.join("set.jsonl");
+    let profile = offering(&received, "{}", &["compact", "review"])
+        .step("expect session/set_config_option")
+        .step(format!("respond {}", json!({"configOptions": config_options("sonnet", false)})))
+        .step("expect session/set_config_option")
+        .step(format!("respond {}", json!({"configOptions": config_options("sonnet", true)})))
+        .step("expect session/set_mode")
+        .step("respond {}")
+        .step("expect session/prompt")
+        .step(says("Hello!"))
+        .step(stop("end_turn"))
+        .profile(ctx, "set")?;
+    let out = Run::new(ctx, "set")
+        .config(&with_options(profile, "mode = \"Plan\", model = \"sonnet\", fast = true"))
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(&answered())
+        .dump_at(5.0)
+        .run()?;
+    waited(&out)?;
+    let methods = methods_sent(&received)?;
+    let expected = [
+        "initialize",
+        "session/new",
+        "session/set_config_option",
+        "session/set_config_option",
+        "session/set_mode",
+        "session/prompt",
+    ];
+    ensure!(methods == expected, "methods: {methods:?}");
+    ensure!(config_sets(&received, "model")? == [json!("sonnet")], "{:?}", config_sets(&received, "model")?);
+    ensure!(config_sets(&received, "fast")? == [json!(true)], "{:?}", config_sets(&received, "fast")?);
+    ensure!(option_line(&out, "model").is_some_and(|line| line.contains("current=\"sonnet\"")), "{:?}", out.dump.agent);
+    ensure!(option_line(&out, "mode").is_some_and(|line| line.contains("current=\"plan\"")), "{:?}", out.dump.agent);
+    ensure!(option_line(&out, "fast").is_some_and(|line| line.contains("current=on")), "{:?}", out.dump.agent);
+    ensure!(has_notice(&out, "Mode: Plan"), "no mode notice: {:?}", out.dump.agent);
+    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
+    Ok(Outcome::Pass)
+}
+
+/// agents-option-defaults 5.1: a starting option the agent doesn't offer
+/// and one it refuses are warning notices, ahead of `-p`'s prompt, which
+/// is still sent and answered.
+pub fn option_defaults_refused(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("received.jsonl");
+    let profile = offering(&received, "{}", &["compact", "review"])
+        .step("expect session/set_mode")
+        .step(r#"respond-error -32602 "plan mode is off""#)
+        .step("expect session/prompt")
+        .step(says("Hello!"))
+        .step(stop("end_turn"))
+        .profile(ctx, "refused")?;
+    let out = Run::new(ctx, "run")
+        .config(&with_options(profile, "speed = \"fast\", mode = \"plan\""))
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(&answered())
+        .dump_at(5.0)
+        .run()?;
+    waited(&out)?;
+    let entries = out.dump.agent_entries();
+    let at = |wanted: &[&str]| entries.iter().position(|entry| wanted.iter().all(|part| entry.contains(part)));
+    let missing = at(&["notice level=warn", "starting option", "speed", "isn't one the agent offers"]);
+    let refused = at(&["notice level=warn", "the agent didn't change Mode to Plan: plan mode is off"]);
+    let prompt = at(&["user \"hi\""]);
+    ensure!(
+        missing.is_some() && refused.is_some() && prompt.is_some() && missing < prompt && refused < prompt,
+        "entries: {entries:?}"
+    );
+    ensure!(option_line(&out, "mode").is_some_and(|line| line.contains("current=\"default\"")), "{:?}", out.dump.agent);
+    ensure!(prompts_sent(&received)? == ["hi"], "sent: {:?}", prompts_sent(&received)?);
+    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
+    Ok(Outcome::Pass)
+}

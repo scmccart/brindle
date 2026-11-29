@@ -50,7 +50,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::client::OptionValue;
+use brindle_remote_protocol::client::{OptionValue, StartingOption};
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Conversation, Entry, EntryId, Event, LoginMethod,
@@ -78,6 +78,7 @@ mod list;
 mod login;
 mod options;
 mod permission;
+mod starting;
 mod text;
 mod tools;
 mod turn;
@@ -211,6 +212,11 @@ pub struct AgentSession {
     /// encoded by the core's shell beside [`Self::texts`]
     /// (`agents-prompt-images`, decision 5); never checkpointed.
     pub images: BTreeMap<AttachmentId, String>,
+    /// The starting values not yet set (OpenSpec change
+    /// `agents-option-defaults`): set once `session/new` answers, before
+    /// the agent is ready, and emptied, set or not, once any conversation
+    /// of the session is ready.
+    pub(super) starting: Vec<StartingOption>,
 }
 
 impl AgentSession {
@@ -256,7 +262,14 @@ impl AgentSession {
             directories: false,
             texts: BTreeMap::new(),
             images: BTreeMap::new(),
+            starting: Vec::new(),
         }
+    }
+
+    /// This session with the starting values `starting` for a new
+    /// conversation (`SPAWN_AGENT`'s `options`).
+    pub fn with_starting(self, starting: Vec<StartingOption>) -> Self {
+        Self { starting, ..self }
     }
 
     pub fn transcript(&self) -> &Transcript {
@@ -330,6 +343,7 @@ impl AgentSession {
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
+            | Phase::Applying { .. }
             | Phase::Ready { .. }
             | Phase::Choosing { .. }
             | Phase::LoginRequired(_)
@@ -954,6 +968,7 @@ impl Step<'_> {
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
+            | Phase::Applying { .. }
             | Phase::Choosing { .. }
             | Phase::Restarting { .. } => Err(Refused::NotReady),
             Phase::Ready { session } => Ok(session.clone()),
@@ -990,6 +1005,7 @@ impl Step<'_> {
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
+            | Phase::Applying { .. }
             | Phase::Ready { .. }
             | Phase::Choosing { .. }
             | Phase::LoginRequired(_)
@@ -1062,12 +1078,20 @@ impl Step<'_> {
             self.needs_login(login);
             self.mark(Moment::Login);
         }
+        // A starting value's answer lost with the tail: said, and the next
+        // one set (`agents-option-defaults` decision 12).
+        if let Phase::Applying { .. } = &self.s.phase
+            && self.s.rpc.forget(Purpose::Starting)
+        {
+            self.starting_lost();
+        }
         let starting = match self.s.phase {
             Phase::Initializing { .. } => self.s.rpc.forget(Purpose::Initialize),
             Phase::Creating { .. } => self.s.rpc.forget(Purpose::NewSession),
             Phase::Resuming { .. } => self.s.rpc.forget(Purpose::Resume),
             Phase::Loading { .. } => self.s.rpc.forget(Purpose::Load),
             Phase::Spawning { .. }
+            | Phase::Applying { .. }
             | Phase::Ready { .. }
             | Phase::Choosing { .. }
             | Phase::LoginRequired(_)
@@ -1086,6 +1110,7 @@ impl Step<'_> {
                 Phase::Spawning { .. }
                 | Phase::Initializing { .. }
                 | Phase::Creating { .. }
+                | Phase::Applying { .. }
                 | Phase::Ready { .. }
                 | Phase::Choosing { .. }
                 | Phase::LoginRequired(_)
@@ -1234,6 +1259,7 @@ impl Step<'_> {
             | Phase::Initializing { .. }
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
+            | Phase::Applying { .. }
             | Phase::Ready { .. }
             | Phase::Choosing { .. }
             | Phase::LoginRequired(_)
@@ -1250,6 +1276,7 @@ impl Step<'_> {
         // Only the conversation's own updates count once it is known.
         let own = match &self.s.phase {
             Phase::Ready { session: id }
+            | Phase::Applying { session: id, .. }
             | Phase::Resuming {
                 conversation: id, ..
             }
@@ -1362,6 +1389,7 @@ impl Step<'_> {
             Purpose::Authenticate => self.authenticated(result),
             Purpose::List { req } => self.listed(req, result),
             Purpose::SetOption { id, value } => self.option_set(&id, &value, result),
+            Purpose::Starting => self.starting_answered(result),
         }
     }
 

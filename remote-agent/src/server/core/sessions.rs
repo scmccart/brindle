@@ -663,9 +663,13 @@ impl Session {
                 },
                 Content::Agent(Box::new(
                     match (&spawn.conversation, spawn.start) {
-                        (None, None) => Agent::new(cwd.clone()),
+                        (None, None) => Agent::new(cwd.clone(), spawn.options.clone()),
                         // `client_spawn_agent` refuses a spawn naming both.
-                        (None, Some(SpawnStart::Choose)) => Agent::choosing(cwd.clone()),
+                        (None, Some(SpawnStart::Choose)) => {
+                            Agent::choosing(cwd.clone(), spawn.options.clone())
+                        }
+                        // A continued conversation keeps the values it has
+                        // (`agents-option-defaults` decision 6).
                         (Some(conversation), _) => Agent::continuing(conversation),
                     }
                     .keeping(super::kept::spawn_store(spawn)),

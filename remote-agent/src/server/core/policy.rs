@@ -34,7 +34,9 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use brindle_remote_protocol::client::{Hello, Policy, ToCore};
+use brindle_remote_protocol::client::{
+    Hello, MAX_STARTING_OPTIONS, MAX_STARTING_TEXT, Policy, StartingOption, StartingValue, ToCore,
+};
 use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_remote_protocol::holder::{MAX_CHECKPOINT_LEN, SpawnMode};
 use brindle_transcript::PAGE_BYTES;
@@ -853,13 +855,36 @@ pub(super) fn agent_fetch_refusal(
     session.replay_pending.then_some(FetchRefusal::ReplayPending(id))
 }
 
-/// Why a `SPAWN_AGENT` of `command` is refused before anything starts: an
-/// agent session has no login-shell default, so it needs a command.
-pub(super) fn agent_spawn_refusal(command: &str) -> Option<&'static str> {
-    command
-        .trim()
-        .is_empty()
-        .then_some("an agent session needs a command")
+/// Why a `SPAWN_AGENT` of `command` with starting values `options` is
+/// refused before anything starts: an agent session has no login-shell
+/// default, so it needs a command, and its starting values keep the
+/// protocol's bounds (OpenSpec change `agents-option-defaults`, decision
+/// 11).
+pub(super) fn agent_spawn_refusal(command: &str, options: &[StartingOption]) -> Option<&'static str> {
+    if command.trim().is_empty() {
+        return Some("an agent session needs a command");
+    }
+    if options.len() > MAX_STARTING_OPTIONS {
+        return Some("a session takes at most 32 starting values");
+    }
+    let texts = || {
+        options.iter().flat_map(|wanted| {
+            let text = match &wanted.value {
+                StartingValue::Text { text } => Some(text.as_str()),
+                StartingValue::Flag { .. } => None,
+            };
+            std::iter::once(wanted.option.as_str()).chain(text)
+        })
+    };
+    if options.iter().any(|wanted| wanted.option.is_empty()) {
+        Some("a starting value needs an option")
+    } else if texts().any(|text| text.len() > MAX_STARTING_TEXT) {
+        Some("a starting value's option or text is over 1 KiB")
+    } else if texts().any(|text| text.chars().any(char::is_control)) {
+        Some("a starting value's option or text holds a control character")
+    } else {
+        None
+    }
 }
 
 /// A client protocol 4 message.
@@ -2078,9 +2103,40 @@ mod tests {
     #[test]
     fn an_agent_spawn_needs_a_command() {
         for command in ["", "  ", "\t"] {
-            assert_eq!(agent_spawn_refusal(command), Some("an agent session needs a command"));
+            assert_eq!(agent_spawn_refusal(command, &[]), Some("an agent session needs a command"));
         }
-        assert_eq!(agent_spawn_refusal("fake-agent"), None);
+        assert_eq!(agent_spawn_refusal("fake-agent", &[]), None);
+    }
+
+    #[test]
+    fn an_agent_spawns_starting_values_keep_the_protocols_bounds() {
+        let text = |option: &str, text: &str| StartingOption {
+            option: option.into(),
+            value: StartingValue::Text { text: text.into() },
+        };
+        let flag = |option: &str| StartingOption {
+            option: option.into(),
+            value: StartingValue::Flag { on: true },
+        };
+        let ok = [text("mode", "plan"), flag("fast"), text(&"m".repeat(MAX_STARTING_TEXT), "é")];
+        assert_eq!(agent_spawn_refusal("agent", &ok), None);
+        let many: Vec<StartingOption> = (0..=MAX_STARTING_OPTIONS).map(|n| flag(&format!("o{n}"))).collect();
+        assert_eq!(agent_spawn_refusal("agent", &many[1..]), None);
+        let cases = [
+            (many, "a session takes at most 32 starting values"),
+            (vec![flag("")], "a starting value needs an option"),
+            (vec![text("", "plan")], "a starting value needs an option"),
+            (vec![text(&"m".repeat(MAX_STARTING_TEXT + 1), "x")], "a starting value's option or text is over 1 KiB"),
+            (vec![text("mode", &"p".repeat(MAX_STARTING_TEXT + 1))], "a starting value's option or text is over 1 KiB"),
+            (vec![text("mo\nde", "plan")], "a starting value's option or text holds a control character"),
+            (vec![text("mode", "pl\u{1b}an")], "a starting value's option or text holds a control character"),
+            (vec![flag("fa\u{7f}st")], "a starting value's option or text holds a control character"),
+        ];
+        for (options, why) in cases {
+            assert_eq!(agent_spawn_refusal("agent", &options), Some(why), "{options:?}");
+        }
+        // The command comes first.
+        assert_eq!(agent_spawn_refusal("", &[flag("")]), Some("an agent session needs a command"));
     }
 
     // agents-sessions 4.6: agent checkpoints.

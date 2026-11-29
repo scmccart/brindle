@@ -1,3 +1,4 @@
+use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, PermissionOutcome,
@@ -41,6 +42,18 @@ pub enum Phase {
         greeting: Greeting,
         conversation: String,
         replay: Replay,
+    },
+    /// A new conversation's starting values are being set before the agent
+    /// is ready in the ACP session `session` (OpenSpec change
+    /// `agents-option-defaults`, decision 12): the set of option `option`
+    /// to `value` is out ([`Purpose::Starting`]), the rest are the
+    /// session's `starting`. With none out the agent is ready instead, so
+    /// this phase always awaits one answer.
+    Applying {
+        session: String,
+        greeting: Greeting,
+        option: String,
+        value: OptionValue,
     },
     /// Takes prompts in the ACP session `session`.
     Ready { session: String },
@@ -172,6 +185,17 @@ pub const NOT_REPLAYED: &str =
 pub const CANT_CONTINUE: &str =
     "the agent can't continue conversations: it offers neither session/load nor session/resume";
 
+/// How a conversation was opened, which says whether the session's
+/// starting values are set (OpenSpec change `agents-option-defaults`,
+/// decision 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    /// By `session/new`: they are.
+    New,
+    /// By `session/resume` or `session/load`: they aren't.
+    Continued,
+}
+
 /// A turn's end.
 pub(super) enum Ending {
     Stop(StopReason),
@@ -295,6 +319,7 @@ impl Step<'_> {
             | Phase::Creating { .. }
             | Phase::Resuming { .. }
             | Phase::Loading { .. }
+            | Phase::Applying { .. }
             | Phase::Ready { .. }
             | Phase::Choosing { .. }
             | Phase::LoggingIn { .. }
@@ -639,7 +664,13 @@ impl Step<'_> {
                             .to_owned(),
                     );
                 }
-                Ok(created) => self.ready(created.session_id, greeting, None, created.offered),
+                Ok(created) => self.ready(
+                    created.session_id,
+                    greeting,
+                    None,
+                    created.offered,
+                    Opened::New,
+                ),
                 Err(_) => self.refuse(
                     "the agent's answer to session/new isn't one Brindle can read".to_owned(),
                 ),
@@ -687,6 +718,7 @@ impl Step<'_> {
             Phase::Spawning { .. }
             | Phase::Initializing { .. }
             | Phase::Creating { .. }
+            | Phase::Applying { .. }
             | Phase::Ready { .. }
             | Phase::Choosing { .. }
             | Phase::LoginRequired(_)
@@ -733,19 +765,22 @@ impl Step<'_> {
         self.s.chose = false;
         // The replay's last chunk is no run a live chunk extends.
         self.s.process.run = None;
-        self.ready(conversation, greeting, notice, offered);
+        self.ready(conversation, greeting, notice, offered, Opened::Continued);
     }
 
-    /// The agent takes prompts in ACP session `session`: the conversation,
-    /// then the options its start `offered` (`agents-commands`, decision
-    /// 12) with any mode notice, then `notice` when there is one, then the
-    /// ready state.
+    /// The conversation in ACP session `session` is open: the
+    /// conversation, then the options its start `offered` (`agents-commands`,
+    /// decision 12) with any mode notice, then `notice` when there is one;
+    /// then a new conversation's starting values are set
+    /// (`agents-option-defaults`), and the agent is ready once they are.
+    /// A continue spends them unset (decision 6).
     fn ready(
         &mut self,
         session: String,
         greeting: Greeting,
         notice: Option<(NoticeLevel, String)>,
         offered: Offered,
+        opened: Opened,
     ) {
         // The same ACP session keeps its title (a login's restart, a
         // continue by resume or load); a new one has none yet.
@@ -769,6 +804,17 @@ impl Step<'_> {
         if let Some((level, text)) = notice {
             self.notice(level, text);
         }
+        match opened {
+            Opened::New => self.apply_starting(session, greeting),
+            Opened::Continued => {
+                self.s.starting.clear();
+                self.become_ready(session, greeting);
+            }
+        }
+    }
+
+    /// The agent takes prompts in ACP session `session`.
+    pub(super) fn become_ready(&mut self, session: String, greeting: Greeting) {
         self.s.phase = Phase::Ready { session };
         self.agent(AgentState::Ready {
             name: greeting.name,
