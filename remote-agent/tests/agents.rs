@@ -5462,3 +5462,43 @@ fn a_file_search_never_leaves_the_sessions_directory() {
     // A query naming a way out is only matched against what is inside.
     assert!(client.find_files(id, "../elsewhere").unwrap().paths.is_empty());
 }
+
+/// `process R8`'s exception is bounded: a core runs at most four searches
+/// at once. With four held at `BRINDLE_TEST_SEARCH_GATE`, a fifth is
+/// refused and the session runs on; once the gate opens the four are
+/// answered, and the next search is taken again.
+#[test]
+fn a_fifth_file_search_at_once_is_refused_until_one_ends() {
+    const SWITCH: &str = "BRINDLE_TEST_SEARCH_GATE";
+    if skip_without_switch(SWITCH) {
+        return;
+    }
+    let mut dir = TempDir::new("agent-find-busy");
+    let gate = dir.path.join("search-gate");
+    let named = gate.display().to_string();
+    start_core(&dir.path, &[(SWITCH, named.as_str())]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "token-agent-find-busy");
+    dir.track(client.core_pid());
+    let work = search_tree(&dir);
+    let (script, _record) = agent_script(&dir, "find", &[]);
+    let spawn = client::SpawnAgent {
+        cwd: Some(work.display().to_string()),
+        ..client_agent(&script)
+    };
+    let (id, pid) = client.spawn_agent(spawn);
+    dir.track(pid);
+
+    // The core takes each request in turn, so the four are running when
+    // the fifth arrives, and none can end before the gate opens.
+    let held: Vec<_> = (0..4).map(|_| client.start_find_files(id, "main")).collect();
+    let refusal = client.find_files(id, "main").unwrap_err();
+    assert_eq!(refusal.message, format!("session {id}: too many file searches are running"));
+    assert!(listed(&mut client, id).is_some());
+
+    std::fs::write(&gate, "open").unwrap();
+    for req in held {
+        assert_eq!(client.files_reply(id, req).unwrap().paths, ["src/main.rs", "docs/main.md"]);
+    }
+    // Their places are free again.
+    assert_eq!(client.find_files(id, "ma").unwrap().paths.len(), 3);
+}

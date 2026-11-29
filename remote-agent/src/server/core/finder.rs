@@ -16,8 +16,9 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::client::{self, AgentFiles, ToClient};
 use brindle_remote_protocol::{RequestId, SessionId};
@@ -27,7 +28,7 @@ use super::files::{self, Query};
 use super::policy::SessionKind;
 use super::{Core, log};
 use crate::server::event_loop::{EventLoop, Token};
-use crate::server::platform;
+use crate::server::{fault, platform};
 
 /// A search that ended: who asked, and what it found or why it failed.
 struct Done {
@@ -87,6 +88,7 @@ impl<L: EventLoop> Core<L> {
         let waker = self.ev.waker();
         let worker = std::thread::Builder::new().name("file-search".into()).spawn(move || {
             let shown = query.text().to_string();
+            hold_at_gate();
             let outcome = catch_unwind(AssertUnwindSafe(|| walk(&query, &root)))
                 .unwrap_or_else(|_| Err("the search failed".to_string()));
             let done = Done {
@@ -138,6 +140,25 @@ impl<L: EventLoop> Core<L> {
             };
             self.send_client(client, answer);
         }
+    }
+}
+
+/// How long a held search waits for `BRINDLE_TEST_SEARCH_GATE`'s file
+/// before it walks anyway, so a test that never opens the gate can't keep
+/// a core's searches taken for good.
+const GATE_LIMIT: Duration = Duration::from_secs(120);
+
+/// `BRINDLE_TEST_SEARCH_GATE` (debug builds only): the worker waits, before
+/// its time starts, until the file the switch names exists. The test that
+/// sets it holds every search it starts this way, then opens the gate.
+fn hold_at_gate() {
+    static GATE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let Some(gate) = fault::gate(fault::SEARCH_GATE, &GATE) else {
+        return;
+    };
+    let until = Instant::now() + GATE_LIMIT;
+    while !gate.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 

@@ -1377,8 +1377,20 @@ impl TestClient {
     /// `AGENT_FIND_FILES`: the session's directory searched for `query`
     /// (OpenSpec change `agents-file-mentions`).
     pub fn find_files(&mut self, session: SessionId, query: &str) -> Result<client::AgentFiles, client::ErrorMessage> {
+        let req = self.start_find_files(session, query);
+        self.files_reply(session, req)
+    }
+
+    /// Sends an `AGENT_FIND_FILES` without waiting: its answer is read
+    /// later with [`TestClient::files_reply`].
+    pub fn start_find_files(&mut self, session: SessionId, query: &str) -> RequestId {
         let req = self.take_req();
         self.send(client::ToCore::AgentFindFiles(client::AgentFindFiles { req, session, query: query.into() }));
+        req
+    }
+
+    /// The answer to the `AGENT_FIND_FILES` numbered `req`.
+    pub fn files_reply(&mut self, session: SessionId, req: RequestId) -> Result<client::AgentFiles, client::ErrorMessage> {
         match self.reply(req) {
             ToClient::AgentFiles(answer) => {
                 assert_eq!(answer.session, session);
