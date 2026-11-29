@@ -729,6 +729,7 @@ impl ChatModel {
             match &parts[mark].part {
                 DetailPart::Mark { .. } => mark,
                 DetailPart::Title { .. }
+                | DetailPart::Report { .. }
                 | DetailPart::Text { .. }
                 | DetailPart::Diff { .. }
                 | DetailPart::Output { .. }

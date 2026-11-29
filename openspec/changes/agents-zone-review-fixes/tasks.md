@@ -43,13 +43,14 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
   - Then add `DetailPart::Title`, extend `has_detail` and `detail`, and match the new part in `blocks.rs` and `change.rs`.
   - Verify: `cargo test -p brindle --bin brindle agent::`.
   - Done: the two tests (written before the part existed, so they first failed to build) pass, and so do 308 `agent::` tests. The view's arm (a `CodeBlock` under the label, with a copy button) went in here so the crate builds; 4.1 adds its view test.
-- [ ] 3.3 (item 5) Tests first, in `tool.rs`, from the Codex capture's raw values pretty-printed as the helper keeps them:
+- [x] 3.3 (item 5) Tests first, in `tool.rs`, from the Codex capture's raw values pretty-printed as the helper keeps them:
   - "a think call's review is read from its raw result, else its raw input";
   - "a non-think call, a value that isn't JSON and a review with no status are no review";
   - "a review's words read approved · risk low and in review";
   - "a review's text items are reports".
   - Then add `Review`, `ReviewStatus`, `review`, `review_words` and `DetailPart::Report`.
   - Verify: `cargo test -p brindle --bin brindle agent::tool`.
+  - Done: the four tests failed to build first (35 errors: nothing named `Review`), then pass; `agent::` 312 pass. `ReviewStatus::word` gives the dump's word. A cut or non-JSON raw value is no review, and a cut result falls back to the input's review. The view draws a report as a `CodeBlock` labelled `review` whose copy button copies the item.
 - [ ] 3.4 (items 5 and 6) Tests first, in the model:
   - "a review row's summary is its review's words";
   - "the dump's tool line ends with review=approved risk=low before its title".
