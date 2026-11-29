@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use gpui::SharedString;
 
-use crate::agent::transcript::{DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolItem, ToolStatus};
+use crate::agent::transcript::{DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolItem, ToolKind, ToolStatus};
 use crate::config::AgentConfig;
 pub use crate::config::Shown;
 
@@ -108,17 +108,28 @@ pub fn unfinished(status: ToolStatus) -> bool {
     }
 }
 
-/// Whether a tool entry has anything to open: content, a count of items
-/// left out, locations, or a raw value.
+/// Whether a tool entry has anything to open: a title of several lines,
+/// content, a count of items left out, locations, or a raw value.
 pub fn has_detail(entry: &Entry) -> bool {
     match entry {
-        Entry::Tool { content, more, locations, input, result, .. } => {
-            !content.is_empty() || *more > 0 || !locations.is_empty() || input.is_some() || result.is_some()
+        Entry::Tool { title, content, more, locations, input, result, .. } => {
+            several_lines(title)
+                || !content.is_empty()
+                || *more > 0
+                || !locations.is_empty()
+                || input.is_some()
+                || result.is_some()
         }
         Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
             false
         }
     }
+}
+
+/// Whether a title holds a line break: its line shows it on one line
+/// ([`brindle_ui::one_line`]), so its detail shows it whole.
+fn several_lines(title: &str) -> bool {
+    title.contains(['\n', '\r'])
 }
 
 /// A diff line's sign, and one line of a diff as drawn: its sign, its line
@@ -136,7 +147,8 @@ pub fn continues_into(part: &DetailPart, next: Option<&DetailPart>) -> bool {
         (DetailPart::Diff { item, .. }, Some(DetailPart::Diff { item: next, head: None, .. }))
         | (DetailPart::Output { item, .. }, Some(DetailPart::Output { item: next, head: None, .. })) => item == next,
         (
-            DetailPart::Text { .. }
+            DetailPart::Title { .. }
+            | DetailPart::Text { .. }
             | DetailPart::Diff { .. }
             | DetailPart::Output { .. }
             | DetailPart::Locations { .. }
@@ -199,6 +211,10 @@ impl Raw {
 /// its lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailPart {
+    /// The call's whole title, when it has several lines (OpenSpec change
+    /// `agents-zone-review-fixes`, decision 3), under `label`: `command`
+    /// for an execute call, `title` for any other.
+    Title { label: SharedString, text: SharedString },
     /// Text item `item`, its Markdown rendered by the model; its source
     /// stays in the entry (OpenSpec change `agents-absorb-cost`, decision 8).
     Text { item: usize },
@@ -239,14 +255,30 @@ fn plural(count: u64, one: &str, many: &str) -> String {
     if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }
 }
 
-/// A tool call's detail, in order: its content items (a text item whole, a
-/// diff's or an output's lines [`DETAIL_LINES`] at a time, each with the
-/// marks for what it left out), the count of items left out, then its
-/// locations, then its raw input and result only when it has no content
-/// items. Empty for an entry with nothing to open.
+/// A tool call's detail, in order: its title when it has several lines,
+/// its content items (a text item whole, a diff's or an output's lines
+/// [`DETAIL_LINES`] at a time, each with the marks for what it left out),
+/// the count of items left out, then its locations, then its raw input
+/// and result only when it has no content items. Empty for an entry with
+/// nothing to open.
 pub fn detail(entry: &Entry) -> Vec<DetailPart> {
-    let Entry::Tool { content, more, locations, input, result, .. } = entry else { return Vec::new() };
+    let Entry::Tool { title, kind, content, more, locations, input, result, .. } = entry else { return Vec::new() };
     let mut parts = Vec::new();
+    if several_lines(title) {
+        let label = match kind {
+            ToolKind::Execute => "command",
+            ToolKind::Read
+            | ToolKind::Edit
+            | ToolKind::Delete
+            | ToolKind::Move
+            | ToolKind::Search
+            | ToolKind::Think
+            | ToolKind::Fetch
+            | ToolKind::SwitchMode
+            | ToolKind::Other => "title",
+        };
+        parts.push(DetailPart::Title { label: label.into(), text: title.clone().into() });
+    }
     for (item, content) in content.iter().enumerate() {
         match content {
             ToolItem::Text { cut, .. } => {
@@ -440,7 +472,7 @@ pub fn copy_text(item: &ToolItem) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::transcript::{Hunk, Location, ToolKind};
+    use crate::agent::transcript::{Hunk, Location};
 
     fn tool(content: Vec<ToolItem>) -> Entry {
         let Entry::Tool { call, title, kind, status, .. } =
@@ -563,6 +595,49 @@ mod tests {
         assert_eq!(parts[2], DetailPart::Raw { which: Raw::Result, text: "done".into() });
         assert!(detail(&tool(Vec::new())).is_empty());
         assert!(detail(&Entry::Agent { text: "x".into() }).is_empty());
+    }
+
+    /// The first lines of Codex's command title in
+    /// `codex-acp-2.12.1-command-tool-call.log`, its backslashes its own.
+    const CODEX_COMMAND: &str = "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"@'\n# Cycles in a Workflow Interpreter\n\nCycles let a workflow interpreter repeat a step or group of steps when a condition calls for another pass.";
+
+    fn titled(kind: ToolKind, title: &str, content: Vec<ToolItem>) -> Entry {
+        with(tool(content), |e| {
+            if let Entry::Tool { kind: k, title: t, .. } = e {
+                (*k, *t) = (kind, title.into());
+            }
+        })
+    }
+
+    /// `agents-zone-review-fixes` decision 3: a title of several lines is
+    /// shown whole first in the detail, labelled `command` for an execute
+    /// call and `title` for any other, so a row with nothing else opens.
+    #[test]
+    fn a_title_of_several_lines_has_a_detail_and_opens_with_it_whole() {
+        let command = titled(ToolKind::Execute, CODEX_COMMAND, Vec::new());
+        assert!(has_detail(&command));
+        assert_eq!(
+            detail(&command),
+            [DetailPart::Title { label: "command".into(), text: CODEX_COMMAND.into() }]
+        );
+        assert_eq!(row_state(&command, None, true, false, ToolPolicy::default()), RowState::Closed, "not none");
+
+        let edit = titled(ToolKind::Edit, "Edit\nmain.rs", vec![main_rs()]);
+        let parts = detail(&edit);
+        assert_eq!(parts[0], DetailPart::Title { label: "title".into(), text: "Edit\nmain.rs".into() });
+        assert!(matches!(&parts[1], DetailPart::Diff { item: 0, head: Some(_), .. }), "{parts:?}");
+        assert!(!continues_into(&parts[0], parts.get(1)));
+        let carriage = titled(ToolKind::Execute, "a\rb", Vec::new());
+        assert!(has_detail(&carriage), "a carriage return breaks a line too");
+    }
+
+    #[test]
+    fn a_one_line_title_adds_no_part() {
+        let command = titled(ToolKind::Execute, "cargo test", Vec::new());
+        assert!(!has_detail(&command));
+        assert!(detail(&command).is_empty());
+        let edit = titled(ToolKind::Edit, "Edit main.rs", vec![main_rs()]);
+        assert!(matches!(&detail(&edit)[0], DetailPart::Diff { .. }));
     }
 
     /// OpenSpec change `agents-absorb-cost` decision 6: one output's parts

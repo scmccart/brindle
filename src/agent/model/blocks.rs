@@ -346,7 +346,8 @@ impl ChatModel {
             .map(|part| {
                 let text = match &part {
                     DetailPart::Text { item } => self.texts.get(&(id, *item)).cloned().unwrap_or_else(|| Arc::from([])),
-                    DetailPart::Diff { .. }
+                    DetailPart::Title { .. }
+                    | DetailPart::Diff { .. }
                     | DetailPart::Output { .. }
                     | DetailPart::Locations { .. }
                     | DetailPart::Raw { .. }

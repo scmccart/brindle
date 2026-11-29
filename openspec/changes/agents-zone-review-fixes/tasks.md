@@ -37,11 +37,12 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
   - Then change `ToolPolicy::default()`, `AgentConfig::default()` and `assets/default-config.toml`, and fix the model tests that assumed open rows by naming the policy they need.
   - Verify: `cargo test -p brindle --bin brindle agent:: config::`.
   - Done: the config, default-config and row-state tests failed first (`tool_details: Open` against `Closed`), then pass. Ten model tests that assumed open rows now name `Zone::open_while_running()` (`OPEN_WHILE_RUNNING`, the old default), and `paged` uses it too. A cancelled permission's row is closed again. brindle bin: 1377 pass.
-- [ ] 3.2 (item 6) Tests first, in `tool.rs`:
+- [x] 3.2 (item 6) Tests first, in `tool.rs`:
   - "a title of several lines has a detail and opens with it whole, labelled command for an execute call";
   - "a one-line title adds no part".
   - Then add `DetailPart::Title`, extend `has_detail` and `detail`, and match the new part in `blocks.rs` and `change.rs`.
   - Verify: `cargo test -p brindle --bin brindle agent::`.
+  - Done: the two tests (written before the part existed, so they first failed to build) pass, and so do 308 `agent::` tests. The view's arm (a `CodeBlock` under the label, with a copy button) went in here so the crate builds; 4.1 adds its view test.
 - [ ] 3.3 (item 5) Tests first, in `tool.rs`, from the Codex capture's raw values pretty-printed as the helper keeps them:
   - "a think call's review is read from its raw result, else its raw input";
   - "a non-think call, a value that isn't JSON and a review with no status are no review";

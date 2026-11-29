@@ -728,7 +728,8 @@ impl ChatModel {
             let mark = first.checked_sub(1)?;
             match &parts[mark].part {
                 DetailPart::Mark { .. } => mark,
-                DetailPart::Text { .. }
+                DetailPart::Title { .. }
+                | DetailPart::Text { .. }
                 | DetailPart::Diff { .. }
                 | DetailPart::Output { .. }
                 | DetailPart::Locations { .. }

@@ -1166,6 +1166,10 @@ fn detail_element(
                 .on_copy(move |_, _, cx| copy_tool_item(&view, entry, item, cx))
                 .into_any_element()
         }
+        DetailPart::Title { label, text } => CodeBlock::new(id, Code { label: Some(label.clone()), text: text.clone() })
+            .font(code_font.clone())
+            .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
+            .into_any_element(),
         DetailPart::Raw { which, text } => {
             CodeBlock::new(id, Code { label: Some(which.word().into()), text: text.clone() })
                 .font(code_font.clone())
