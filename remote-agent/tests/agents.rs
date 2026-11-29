@@ -406,6 +406,34 @@ fn an_agent_session_runs_a_turn_through_the_core() {
     assert_eq!(listed(&mut client, id).and_then(|info| info.agent).map(|agent| agent.activity), Some(AgentActivity::Done));
 }
 
+/// What a wait that fails shows (`support::report`): its time against its
+/// limit, the messages last read, the client's view of the session, how
+/// far the fake agent's script got, and the server's logs. Built here
+/// rather than waited for, which would take the whole limit.
+#[test]
+fn a_failed_wait_reports_the_session_the_agents_script_and_the_logs() {
+    let (mut dir, mut client) = agent_core("agent-wait-report", &[]);
+    let (script, _) = agent_script(&dir, "report", &[]);
+    let began = Began::now();
+    let (id, pid) = client.spawn_agent(client_agent(&script));
+    dir.track(pid);
+    client.transcript_until(id, "is ready", ready);
+
+    let report = client.wait_failure("expected a message from the core, got TimedOut", began, Some(TIMEOUT));
+    assert!(report.starts_with("expected a message from the core, got TimedOut\nwaited "), "{report}");
+    assert!(report.contains(&format!(" of its {TIMEOUT:?} limit, from ")), "{report}");
+    let messages = report.split("--- last messages received\n").nth(1).expect(&report);
+    assert!(messages.contains(" Spawned(") && messages.contains(" Transcript("), "{report}");
+    assert!(
+        report.contains(&format!("session {id}: agent Ready {{ name: Some(\"fake\"), version: Some(\"1.0\") }}")),
+        "{report}"
+    );
+    assert!(report.contains("report.received.jsonl ("), "{report}");
+    assert!(report.contains(" bytes): initialize, session/new\n"), "{report}");
+    assert!(report.contains("--- core.log ("), "{report}");
+    assert!(report.contains(&format!("session {id}: pid {pid}")), "the core's log: {report}");
+}
+
 #[test]
 fn an_agent_session_needs_a_command_and_its_commands_its_client() {
     let (_dir, mut client) = agent_core("agent-refusals", &[]);
