@@ -78,7 +78,7 @@ A thought SHALL be shown as a collapsible block labelled as the agent's thinking
 - **THEN** the thought shows only its label once the message starts, and pressing the label shows its text
 
 ### Requirement: Tool call rows
-A tool call SHALL be shown as a row whose line holds an icon for its kind, its title cut to one line, a summary of its content, and its status (pending, in progress, completed or failed). The summary SHALL give the lines added and removed over the call's file changes, and the exit status or signal of its last command output that has one. An update to the call SHALL change that row in place. A row whose tool call has a detail SHALL show that it can be opened, and whether it is open.
+A tool call SHALL be shown as a row whose line holds an icon for its kind, its title cut to one line, a summary of its content, and its status (pending, in progress, completed or failed). A title holding line breaks SHALL read as one line, each run of breaks shown as a space, and the row SHALL be one line high whatever the title. The summary SHALL give the lines added and removed over the call's file changes, and the exit status or signal of its last command output that has one. An update to the call SHALL change that row in place. A row whose tool call has a detail SHALL show that it can be opened, and whether it is open.
 
 #### Scenario: Updated in place
 - **WHEN** the agent reports tool call `call_1` titled `Read main.rs` as pending, then as completed
@@ -93,11 +93,15 @@ A tool call SHALL be shown as a row whose line holds an icon for its kind, its t
 - **THEN** its row's line shows `exit 1`
 
 #### Scenario: Nothing to open
-- **WHEN** a tool call has no content, no locations and no raw input or result
+- **WHEN** a tool call has no content, no locations, no raw input or result, and a title of one line
 - **THEN** its row is one line with no sign that it opens
 
+#### Scenario: A command of several lines
+- **WHEN** the agent reports an `execute` tool call whose title is an 11-line command holding a here-string
+- **THEN** its row is one line high, showing the command's lines joined by spaces and cut with an ellipsis at the row's width, and the row can be opened
+
 ### Requirement: Permission rows
-A permission request SHALL be shown as a row with its title and one button per option the agent offers, labelled with the option's name, reject options before allow options, each group in the agent's order. While the request is pending, the detail of the tool call it names SHALL be shown with it, above its buttons, whatever the settings, and SHALL NOT be shown a second time in that tool call's own row. Choosing an option SHALL send it as the answer. Once answered, the row SHALL show the chosen option, or that the request was cancelled, and offer no buttons and no detail.
+A permission request SHALL be shown as a row with its title and one button per option the agent offers, labelled with the option's name, reject options before allow options, each group in the agent's order. While the request is pending, the detail of the tool call it names SHALL be shown with it, above its buttons, whatever the settings, and SHALL NOT be shown a second time in that tool call's own row. Choosing an option SHALL send it as the answer. Once answered, the row SHALL show the chosen option, or that the request was cancelled, and offer no buttons and no detail, and the tool call's own row SHALL again be open or closed as the settings and the user leave it.
 
 #### Scenario: Reject from the keyboard
 - **WHEN** the agent asks `Run cargo test?` with options `Allow once` and `Reject`, the prompt input has focus, nothing is queued, and the user presses tab and then enter
@@ -124,11 +128,15 @@ A permission request SHALL be shown as a row with its title and one button per o
 - **THEN** the permission row shows that file change's lines above its buttons, and the tool call's own row shows its line alone
 
 #### Scenario: Shown even when rows start closed
-- **WHEN** the config sets `tool_details = "closed"` and the agent asks permission for a tool call that holds a file change
+- **WHEN** the config sets no `tool_details` and the agent asks permission for a tool call that holds a file change
 - **THEN** the permission row shows the file change above its buttons
 
 #### Scenario: After the answer
-- **WHEN** the user allows that request and the tool call goes on running
+- **WHEN** the user allows that request and the tool call goes on running, with the default settings
+- **THEN** the permission row shows the chosen option alone, and the tool call's own row shows its line alone, with the file change shown when the user opens it
+
+#### Scenario: After the answer, with rows open while they run
+- **WHEN** the config sets `tool_details = "open"`, and the user allows that request and the tool call goes on running
 - **THEN** the permission row shows the chosen option alone, and the file change shows in the tool call's own row again
 
 #### Scenario: A request naming no tool call
@@ -863,7 +871,7 @@ When an agent session has entries before the oldest one its zone holds, the conv
 - **THEN** the page is added and no further page is fetched until the zone is shown again and the item is still in view
 
 ### Requirement: Tool call details
-An open tool call row SHALL show its detail below its line: the tool call's content items in the agent's order, then its locations as paths with their lines. Raw input and raw result SHALL be shown, as text, only when the tool call has no content items. A text item SHALL be rendered as agent messages are. Where content was left out, the detail SHALL say how much.
+An open tool call row SHALL show its detail below its line: the whole title, when it has more than one line, in the code font and labelled `command` for an `execute` call and `title` otherwise; then the tool call's content items in the agent's order; then its locations as paths with their lines. Raw input and raw result SHALL be shown, as text, only when the tool call has no content items. A text item SHALL be rendered as agent messages are, except in a review row. Where content was left out, the detail SHALL say how much.
 
 #### Scenario: Raw input as the fallback
 - **WHEN** a tool call has no content and a raw input holding a patch as text
@@ -877,11 +885,19 @@ An open tool call row SHALL show its detail below its line: the tool call's cont
 - **WHEN** a file change kept its first lines and counts 400 more
 - **THEN** its detail ends with a line saying 400 more lines aren't shown
 
+#### Scenario: The whole command
+- **WHEN** the user opens the row of an `execute` tool call whose title is an 11-line command and whose content is a command output with no command line
+- **THEN** the detail shows the 11 lines as the agent sent them, labelled `command`, above the output
+
 ### Requirement: Tool call rows open while they run
-A tool call row that has a detail SHALL be open while its tool call is running and SHALL close when the tool call finishes, unless the `[agent]` settings `tool_details` and `tool_details_when_done` say otherwise. A tool call is running while its status is pending or in progress and its turn is running; it has finished once it is completed or failed, or its turn has ended. A row the user opened or closed by hand SHALL NOT be changed by this.
+A tool call row that has a detail SHALL start closed, and SHALL stay closed while its tool call runs and once it finishes, unless the `[agent]` settings say otherwise: `tool_details = "open"` SHALL open it while its tool call is running, and `tool_details_when_done = "open"` once it has finished. A tool call is running while its status is pending or in progress and its turn is running; it has finished once it is completed or failed, or its turn has ended. A row the user opened or closed by hand SHALL NOT be changed by this. That rows start closed is the user's decision (`agents-zone-review-fixes`).
+
+#### Scenario: Closed while it runs
+- **WHEN** the agent reports a tool call with a file change as in progress, and later as completed, with the default settings
+- **THEN** its row shows its line alone while in progress and once completed
 
 #### Scenario: Open, then closed
-- **WHEN** the agent reports a tool call with a file change as in progress, and later as completed
+- **WHEN** the config sets `tool_details = "open"`, and the agent reports a tool call with a file change as in progress, and later as completed
 - **THEN** its row is open while in progress and closed once completed
 
 #### Scenario: A call that arrives finished
@@ -889,11 +905,11 @@ A tool call row that has a detail SHALL be open while its tool call is running a
 - **THEN** its row is closed
 
 #### Scenario: The turn ends first
-- **WHEN** a tool call is still in progress when its turn is stopped
+- **WHEN** the config sets `tool_details = "open"`, and a tool call is still in progress when its turn is stopped
 - **THEN** its row closes
 
 #### Scenario: Opened by hand stays open
-- **WHEN** the user closes a running tool call's row and opens it again, and the tool call then completes
+- **WHEN** the user opens a running tool call's row, and the tool call then completes
 - **THEN** the row is still open
 
 #### Scenario: A restored conversation
@@ -1623,3 +1639,26 @@ When the terminal server the zone's session runs on doesn't offer file searches,
 #### Scenario: An older server
 - **WHEN** the zone's session runs on a server that doesn't offer file searches, and the user types `look at @mai`
 - **THEN** no list shows, nothing is attached, and the text is `look at @mai`
+
+### Requirement: Review rows
+A `think` tool call whose raw result or raw input is a JSON object holding a `review` object with a `status` string SHALL be shown as a review row: a shield icon, and on its line the review's status in words followed by its risk level when it has one. The raw result's review SHALL win over the raw input's. Its text items SHALL show in its detail as plain text with their line breaks, labelled `review`. Any other `think` tool call SHALL stay an ordinary tool row.
+
+#### Scenario: An approved review
+- **WHEN** the agent reports a `think` tool call `Guardian Review` whose raw input's review is in progress, then completes it with a raw result whose review is `approved` with risk level `low`
+- **THEN** its row shows the shield icon and `approved · risk low` on its line, and `done`
+
+#### Scenario: In review
+- **WHEN** the agent reports that `think` tool call in progress, its raw input's review `inProgress` with no risk level
+- **THEN** its line shows `in review`
+
+#### Scenario: Aborted
+- **WHEN** a cancel aborts that review: the agent fails the tool call with no raw input and a raw result whose review is `aborted`
+- **THEN** its row keeps the shield icon, shows `aborted` on its line, and `failed`
+
+#### Scenario: The report keeps its lines
+- **WHEN** the user opens that review's row, its text item reading `Status: Approved`, `Action: exec …` and `Risk: low` on lines of their own
+- **THEN** the detail shows those lines one under another, labelled `review`
+
+#### Scenario: Not a review
+- **WHEN** the agent reports a `think` tool call whose raw input has no `review`
+- **THEN** its row shows the thinking icon and no review words
