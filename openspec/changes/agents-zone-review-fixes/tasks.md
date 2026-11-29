@@ -81,7 +81,10 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
 
   Add a call with a multi-line title, which reads `open=no` (not `none`).
   - Done: the case reads the capture's two Guardian `session/update`s from the fixture (`include_str!`) and sends their `update` objects. The `agent-tool-*` cases and `agent-permission-detail` pass under `scripts/with-xvfb`: 10 of 10.
-- [ ] 5.3 Run the agent cases: `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent`, and the perf self-test.
+- [x] 5.3 Run the agent cases: `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent`, and the perf self-test.
+  - Done:
+    - The agent cases: 94 passed, 0 failed, 3 skipped. The skips are `remote-agent-ssh`, `-login-terminal` and `-attach`, which need a static musl fake agent built from these sources. Building one needs README's Docker build.
+    - Both harnesses' `--self-test` pass.
 
 ## 6. Docs
 
@@ -93,4 +96,9 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
   - Done: every size limit names its unit test or e2e case. Most of section 2's are the helper's unit tests, not e2e cases. Four boxes remain, each with its reason: a split reply after a relaunch (a gap a fake-agent case could fill, flagged), two "stays responsive" checks (a feel), and a slow real link. Section 6, "Round 2 fixes", holds the fixes' checks.
 - [x] 6.4 Add the proposal-only change `agents-sticky-row-headers` (item 2).
   - Done: in a7d45063, with Phase 1.
-- [ ] 6.5 Run the whole workspace's tests, clippy and `openspec validate agents-zone-review-fixes --strict`.
+- [x] 6.5 Run the whole workspace's tests, clippy and `openspec validate agents-zone-review-fixes --strict`.
+  - Done:
+    - `cargo test --workspace --locked` passes: brindle 1386, brindle-remote 795, brindle-ui 324, and every other target at its baseline count.
+    - Clippy (`-D warnings`) is clean.
+    - The change validates.
+    - The e2e run is in 5.3.
