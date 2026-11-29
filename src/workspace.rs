@@ -2155,10 +2155,15 @@ impl Workspace {
             .active_tab()
             .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
             .is_some_and(|view| !view.read(cx).agent().read(cx).model().attachments().is_empty());
+        let agent_plans = self
+            .active_tab()
+            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
+            .is_some_and(|view| !view.read(cx).agent().read(cx).model().plans().is_empty());
         let facts = PaletteFacts {
             agent_options,
             agent_modes,
             agent_attachments,
+            agent_plans,
             terminal_profiles: profiles.iter().any(|p| p.kind() == ProfileKind::Terminal),
             agent_profiles: profiles.iter().any(|p| p.kind() == ProfileKind::Agent),
             zone: if agent { PaletteZone::Agent } else { PaletteZone::Terminal },

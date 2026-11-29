@@ -57,6 +57,7 @@
 //! | `lines` and the partial's bytes | always; the bytes as a delta (below) |
 //! | `tool_epoch`, `acp`, `cwd`, `version`, `phase`, `rpc`, `run`, `bad_lines`, `lists`, `chose`, `option_keys`, `modes` | always, whole |
 //! | `methods` | only when they changed since the last record; `[]` when emptied |
+//! | `dismissed` (the plans a client dismissed, OpenSpec change `agents-plans`) | only when they changed since the last record; `[]` when emptied |
 //! | `outputs` | a patch: `{terminal: output}` for each one opened or changed, `{terminal: null}` for each one closed; left out when none changed |
 //!
 //! A new field bounded under 1 KiB in the typical case and under 64 KiB at
@@ -72,7 +73,8 @@
 //! the last record to tell.
 //!
 //! [`decode`] folds the base's log, then each segment's events; joins the
-//! partial line's bytes; takes the last `methods` written and patches the
+//! partial line's bytes; takes the last `methods` and `dismissed` written
+//! (none before `agents-plans`) and patches the
 //! `outputs`; and takes the rest from the last record. A record with no
 //! `tool_epoch` (every one written before `agents-checkpoint-deltas`), a
 //! delta that doesn't continue the record before it, and a patch closing an
@@ -84,8 +86,9 @@
 //! **Bounds.** A checkpoint is at most [`MAX_CHECKPOINT_LEN`] (64 MiB, what a
 //! holder keeps). That a whole one fits is `acp::limits`' invariant I2:
 //! the log's stored form is at most twice its 16 MiB measure, beside an
-//! 8 MiB partial line, the login methods, 64 open outputs and the rest of
-//! the state, `LARGEST_CHECKPOINT` in all, with about 12.7 MiB to spare
+//! 8 MiB partial line, the login methods, 64 open outputs, 4 MiB of plans
+//! (`PLANS_LIMIT`, held and dismissed) and the rest of the state,
+//! `LARGEST_CHECKPOINT` in all, with about 8.7 MiB to spare
 //! (`agents-event-bounds` decision 1). [`encode`] still refuses one past
 //! it rather than send what the holder drops.
 //!
@@ -102,7 +105,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
-use brindle_transcript::{EntryId, Event, LoginMethod};
+use brindle_transcript::{EntryId, Event, LoginMethod, Plan};
 
 use super::lines::Partial;
 use super::reduce::{AgentSession, OpenOutput};
@@ -133,6 +136,8 @@ pub struct Written {
     line: Option<LineMark>,
     methods: Vec<LoginMethod>,
     outputs: BTreeMap<String, OpenOutput>,
+    /// The dismissed plans' records last written (`agents-plans`).
+    dismissed: BTreeMap<String, Plan>,
 }
 
 /// A collected partial line as a record left it: the tool epoch (its agent
@@ -154,6 +159,8 @@ pub struct WrittenChanges {
     methods: Option<Vec<LoginMethod>>,
     /// Each output set or, `None`, closed.
     outputs: Vec<(String, Option<OpenOutput>)>,
+    /// The dismissed plans' records, when they changed.
+    dismissed: Option<BTreeMap<String, Plan>>,
 }
 
 impl Written {
@@ -162,6 +169,9 @@ impl Written {
         self.line = changes.line;
         if let Some(methods) = changes.methods {
             self.methods = methods;
+        }
+        if let Some(dismissed) = changes.dismissed {
+            self.dismissed = dismissed;
         }
         for (terminal, open) in changes.outputs {
             match open {
@@ -243,6 +253,7 @@ fn encode_into(session: &AgentSession, out: &mut Vec<u8>, limit: u64) -> Result<
             .iter()
             .map(|(terminal, open)| (terminal.as_str(), Some(open)))
             .collect(),
+        dismissed: (!session.dismissed.is_empty()).then_some(&session.dismissed),
     };
     push_record(
         out,
@@ -259,6 +270,7 @@ fn encode_into(session: &AgentSession, out: &mut Vec<u8>, limit: u64) -> Result<
         line: line_mark(session),
         methods: session.methods.clone(),
         outputs: book.outputs.clone(),
+        dismissed: session.dismissed.clone(),
     })
 }
 
@@ -291,10 +303,12 @@ pub fn encode_segment(
             .filter(|terminal| !now.contains_key(*terminal))
             .map(|terminal| (terminal.as_str(), None)),
     );
+    let dismissed = (session.dismissed != last.dismissed).then_some(&session.dismissed);
     let changes = Changes {
         from,
         methods,
         outputs,
+        dismissed,
     };
     let partial = partial_bytes(session);
     let mut bytes = Vec::new();
@@ -314,6 +328,7 @@ pub fn encode_segment(
             .into_iter()
             .map(|(terminal, open)| (terminal.to_owned(), open.cloned()))
             .collect(),
+        dismissed: changes.dismissed.cloned(),
     };
     Ok(Segment { bytes, changes })
 }
@@ -1267,6 +1282,86 @@ mod tests {
         assert_eq!((&lines["partial"], lines.get("from"), &bytes[..]), (&json!("collecting"), None, &b"{\"q"[..]));
         let (lines, bytes) = append_lines(&mut agent, &mut stored, b"\"");
         assert_eq!((&lines["from"], &bytes[..]), (&json!(3), &b"\""[..]));
+    }
+
+    // agents-plans 2.4: the plans as events, the dismissed records as a
+    // field written when they change.
+
+    fn plan_line(id: &str, status: &str) -> Vec<u8> {
+        update(json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": id,
+            "entries": [{"content": "Fix it", "status": status, "priority": "high"}]}}))
+    }
+
+    /// Gives a ready session an unnamed checklist, a Markdown plan and a
+    /// named checklist it dismissed, each step's events noted in `stored`.
+    fn add_plans(agent: &mut Agent, stored: &mut Stored) {
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "plan", "entries": [
+            {"content": "Read the test", "status": "completed", "priority": "medium"},
+            {"content": "Fix it", "status": "in_progress", "priority": "medium"}]}))));
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown",
+            "planId": "design", "content": "# Migration", "path": "/p/PLAN.md"}}))));
+        stored.saw(agent.feed(&plan_line("steps", "pending")));
+        let out = stored.saw(agent.step(Input::Command(Command::DismissPlan { plan: Some("steps".into()) })));
+        assert_eq!(out.reply, Some(Ok(())));
+    }
+
+    #[test]
+    fn plans_and_a_dismissed_one_round_trip_as_a_base_and_with_segments() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        add_plans(&mut agent, &mut stored);
+        assert_eq!(agent.s.transcript.plans().len(), 2);
+        assert_eq!(agent.s.dismissed.len(), 1);
+        // As a base with segments.
+        stored.append(&agent.s);
+        assert_eq!(stored.decode(agent.now), agent.s);
+        // As a base.
+        assert_eq!(agent.round_trip(), agent.s);
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let (state, _) = record_at(&bytes[PREFIX_LEN..]);
+        assert_eq!(state["dismissed"].as_array().map(Vec::len), Some(1));
+    }
+
+    /// Decision 12: `dismissed` only when it changed; `[]` when emptied;
+    /// none in a checkpoint without any.
+    #[test]
+    fn dismissed_plans_are_written_only_when_they_change_and_emptied_read_empty() {
+        let mut agent = Agent::ready();
+        let mut stored = Stored::whole(&agent.s);
+        let (base, _) = record_at(&stored.bytes[PREFIX_LEN..]);
+        assert_eq!(base.get("dismissed"), None, "none to write");
+        let dismissed_of = |stored: &Stored, before: usize| record_at(&stored.bytes[before..]).0.get("dismissed").cloned();
+        stored.saw(agent.feed(&plan_line("steps", "pending")));
+        stored.saw(agent.step(Input::Command(Command::DismissPlan { plan: None })));
+        let before = stored.bytes.len();
+        stored.append(&agent.s);
+        assert_eq!(dismissed_of(&stored, before).and_then(|d| d.as_array().map(Vec::len)), Some(1));
+        let before = stored.bytes.len();
+        stored.saw(agent.prompt("go"));
+        stored.append(&agent.s);
+        assert_eq!(dismissed_of(&stored, before), None, "unchanged");
+        assert_eq!(stored.decode(agent.now).dismissed.len(), 1);
+        // The agent moves the plan on: it is back, and the record goes.
+        stored.saw(agent.feed(&plan_line("steps", "completed")));
+        assert!(agent.s.dismissed.is_empty());
+        let before = stored.bytes.len();
+        stored.append(&agent.s);
+        assert_eq!(dismissed_of(&stored, before), Some(json!([])));
+        let decoded = stored.decode(agent.now);
+        assert!(decoded.dismissed.is_empty());
+        assert_eq!(decoded.transcript.plans().len(), 1);
+        assert_eq!(decoded, agent.s);
+    }
+
+    /// A format 2 checkpoint written before `agents-plans` has no
+    /// `dismissed` and no plan events: it decodes with none.
+    #[test]
+    fn a_checkpoint_from_before_plans_decodes_with_none() {
+        let agent = Agent::busy();
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        assert!(!String::from_utf8_lossy(&bytes).contains("dismissed"));
+        let decoded = decode(&bytes, agent.now).expect("it reads");
+        assert!(decoded.dismissed.is_empty() && decoded.transcript.plans().is_empty());
     }
 
     /// Decision 4.

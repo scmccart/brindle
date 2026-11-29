@@ -234,6 +234,16 @@ pub(super) fn queue_mark(over: bool, queued: usize) -> Option<Mark> {
     }
 }
 
+/// Whether the core reads and handles a client's frames, given whether its
+/// queue is `over` its marks and whether a write to it `failed`
+/// (OpenSpec change `agents-client-request-marks`): not while it is over,
+/// so the answers to its own requests wait under the same marks as its
+/// sessions' output (`process R9`); always once its write failed, since
+/// what it sent before it went still counts (`process R10`).
+pub(super) fn takes_frames(over: bool, failed: bool) -> bool {
+    failed || !over
+}
+
 /// The first H1 version with sessions on plain pipes (`SPAWN_PIPES`).
 pub(super) const PIPES_PROTOCOL: u32 = 3;
 
@@ -662,7 +672,8 @@ pub(super) fn agent_checkpoint_due(at: AgentCheckpoint, since: u64) -> bool {
             | Moment::Permission
             | Moment::Stopped
             | Moment::Login
-            | Moment::Answered,
+            | Moment::Answered
+            | Moment::Dismissed,
         ))
         | AgentCheckpoint::StepDown
         | AgentCheckpoint::Detach => true,
@@ -915,6 +926,8 @@ pub(super) enum AgentRequest {
     FindFiles,
     /// `AGENT_SET_TITLE` (OpenSpec change `agents-session-info`).
     SetTitle,
+    /// `AGENT_DISMISS_PLAN` (OpenSpec change `agents-plans`).
+    DismissPlan,
 }
 
 impl AgentRequest {
@@ -938,6 +951,7 @@ impl AgentRequest {
             Self::ReadAttachment => "AGENT_READ_ATTACHMENT",
             Self::FindFiles => "AGENT_FIND_FILES",
             Self::SetTitle => "AGENT_SET_TITLE",
+            Self::DismissPlan => "AGENT_DISMISS_PLAN",
         }
     }
 }
@@ -1040,6 +1054,9 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         }
         ToCore::AgentSetTitle(set) => {
             gated(AgentRequest::SetTitle, Some(set.req), Some(set.session))
+        }
+        ToCore::AgentDismissPlan(dismiss) => {
+            gated(AgentRequest::DismissPlan, Some(dismiss.req), Some(dismiss.session))
         }
     }
 }
@@ -1352,6 +1369,19 @@ mod tests {
         ];
         for (over, queued, mark) in cases {
             assert_eq!(queue_mark(over, queued), mark, "over {over}, {queued} queued");
+        }
+    }
+
+    #[test]
+    fn frames_are_taken_under_the_mark_not_over_it_and_always_from_a_failed_client() {
+        let cases = [
+            (false, false, true),
+            (true, false, false),
+            (false, true, true),
+            (true, true, true),
+        ];
+        for (over, failed, taken) in cases {
+            assert_eq!(takes_frames(over, failed), taken, "over {over}, failed {failed}");
         }
     }
 
@@ -1904,6 +1934,7 @@ mod tests {
             (AgentRequest::ReadAttachment, "AGENT_READ_ATTACHMENT needs client protocol 4"),
             (AgentRequest::FindFiles, "AGENT_FIND_FILES needs client protocol 4"),
             (AgentRequest::SetTitle, "AGENT_SET_TITLE needs client protocol 4"),
+            (AgentRequest::DismissPlan, "AGENT_DISMISS_PLAN needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -2080,6 +2111,16 @@ mod tests {
                 Some(6),
                 Some(9),
             ),
+            (
+                ToCore::AgentDismissPlan(client::AgentDismissPlan {
+                    req: 7,
+                    session: 9,
+                    plan: None,
+                }),
+                AgentRequest::DismissPlan,
+                Some(7),
+                Some(9),
+            ),
         ];
         for (message, request, req, session) in cases {
             assert_eq!(
@@ -2198,6 +2239,7 @@ mod tests {
             Moment::Stopped,
             Moment::Login,
             Moment::Answered,
+            Moment::Dismissed,
         ];
         for moment in moments {
             assert!(agent_checkpoint_due(AgentCheckpoint::Stepped(Some(moment)), 0), "{moment:?}");

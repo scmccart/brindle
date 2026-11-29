@@ -27,6 +27,19 @@ pub fn connect(endpoint: &Path) -> io::Result<Stream> {
     UnixStream::connect(endpoint)
 }
 
+/// Writes what `stream` takes of `bytes` now, without waiting: how many
+/// bytes it took, 0 when its socket's buffer is full.
+pub fn write_without_waiting(stream: &Stream, bytes: &[u8]) -> usize {
+    stream.set_nonblocking(true).unwrap();
+    let written = match io::Write::write(&mut &*stream, bytes) {
+        Ok(written) => written,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+        Err(error) => panic!("a write without waiting failed: {error}"),
+    };
+    stream.set_nonblocking(false).unwrap();
+    written
+}
+
 /// Closes the connection for every clone of `stream`, as its process
 /// exiting or being killed would.
 pub fn close(stream: &Stream) {

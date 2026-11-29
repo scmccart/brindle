@@ -291,7 +291,8 @@ rule, not a convenience.
   `Square`, `Copy`, `AppWindow`, `ArrowUp`, `ArrowDown`, `Columns2`, `Rows2`,
   `Lock`, `TriangleAlert`, `ClipboardPaste`, `Ban`, and for the AI elements
   `Send`, `Brain`, `FileText`, `Pencil`, `Trash`, `Move`, `Terminal`,
-  `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle` and `ShieldCheck` (lucide's arcs and
+  `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle`, `ShieldCheck`, `Image`,
+  `Circle`, `CircleDot`, `CircleCheck` and `CircleMinus` (lucide's arcs and
   curves flattened into chords once, the path data quoted beside each).
   `IconElement::turn` (and `Button::icon_turn`) draws one turned about its
   centre, a spinner's frame under gpui's `with_animation`. Strokes have butt caps and miter joins, since
@@ -420,6 +421,19 @@ rule, not a convenience.
     while open, and a primary press asks the owner to flip it
     (`.on_toggle`, the row needing an `.id`); the owner draws the content.
     `.open(None)`: no chevron, and a press does nothing.
+  - `Plan` (`components/plan.rs`): an agent's plan, a trigger line (a
+    chevron turned over while open, the owner's `.label`, a muted
+    `.progress` such as `3 of 7` kept whole, and the `.current` step on
+    one line cut with an ellipsis) over the owner's content; the owner
+    holds `open` and flips it from `.on_toggle`. `.on_dismiss` ends the
+    line in a ghost `x` whose press asks the owner to dismiss and doesn't
+    flip it. Open, the children sit in a box no taller than
+    `.max_height` (12 rem unless set) that scrolls within itself. Its
+    items are `PlanItem`s: a status mark of its own shape for each
+    `PlanStatus` (lucide `circle`, `circle-dot`, `circle-check`,
+    `circle-minus`), an `arrow-up` in the primary colour before a
+    `.high(true)` item, then the content, muted once completed or
+    cancelled. Nothing in it takes focus.
   - `Diff` (`components/diff.rs`): one file's change from plain lines the
     owner gives (`DiffRowData`: `DiffSign`, old and new line numbers, text,
     `hunk_start`): a header (`.header(op, path, from)`: the operation's
@@ -1014,6 +1028,13 @@ code comes from there.
   whether its content is open and draws it below the row (an agent zone
   lays a long detail out as separate list items), so the row is only the
   trigger, pointer-only as Reasoning's.
+- **Plan is a trigger line, not a card** (AI Elements' plan is a card
+  with a collapsible body and its own streaming shimmer): it sits above
+  an agent zone's prompt input, so closed it is one line, and the owner
+  holds whether it is open and draws the content, as with Reasoning and
+  Tool; its trigger and dismiss mark are pointer-only, with actions for
+  the keyboard. The in-progress mark is lucide `circle-dot`, a still
+  shape, since icons are strokes and a plan never moves on its own.
 - **Diff** has no AI Elements counterpart; its line tints are tokens
   (`diff_added`, `diff_removed`), not Tailwind's greens and reds, so a
   theme scope's set draws them.

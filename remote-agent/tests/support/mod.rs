@@ -1033,6 +1033,15 @@ impl TestClient {
         frame.write_to(&mut self.stream).unwrap();
     }
 
+    /// Writes what the connection takes of `bytes` now, without waiting:
+    /// how many bytes it took, 0 when the core reads none of them yet
+    /// ([`write_without_waiting`]). Unix only: the Windows client's pipe
+    /// writes wait until they complete.
+    #[cfg(unix)]
+    pub fn write_without_waiting(&mut self, bytes: &[u8]) -> usize {
+        write_without_waiting(&self.stream, bytes)
+    }
+
     fn frame(&mut self) -> Option<Frame> {
         let header = self.input.first_chunk::<5>()?;
         let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
@@ -1717,6 +1726,18 @@ impl TestClient {
             req,
             session,
             title: title.into(),
+        }));
+        self.agent_reply(req)
+    }
+
+    /// `AGENT_DISMISS_PLAN` (`agents-plans`): plan `plan` put away, or
+    /// every plan with `None`.
+    pub fn dismiss_plan(&mut self, session: SessionId, plan: Option<&str>) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentDismissPlan(client::AgentDismissPlan {
+            req,
+            session,
+            plan: plan.map(str::to_owned),
         }));
         self.agent_reply(req)
     }

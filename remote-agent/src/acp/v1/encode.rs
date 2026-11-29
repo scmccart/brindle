@@ -8,7 +8,8 @@
 //! OpenSpec change `agents-login` is `{"auth":{"terminal":true}}` (a client
 //! runs an agent's terminal login methods), and since `agents-commands`
 //! also `{"session":{"configOptions":{"boolean":{}}}}` (the zone shows a
-//! toggle). Every string goes through
+//! toggle), and since `agents-plans` `{"plan":{}}` (the zone shows the
+//! newer plan forms, `plan_update` and `plan_removed`). Every string goes through
 //! JSON's own escaping, so no line holds a raw newline, and a request id
 //! from the agent is echoed as it was sent.
 
@@ -37,7 +38,7 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
                 id,
                 "initialize",
                 &format!(
-                    r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},"session":{{"configOptions":{{"boolean":{{}}}}}}{terminal}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
+                    r#"{{"protocolVersion":{VERSION},"clientCapabilities":{{"auth":{{"terminal":true}},"session":{{"configOptions":{{"boolean":{{}}}}}},"plan":{{}}{terminal}}},"clientInfo":{{"name":"brindle","version":{}}}}}"#,
                     quote(version)
                 ),
             )

@@ -8,6 +8,7 @@
 mod win;
 mod agent;
 mod agent_options;
+mod agent_plans;
 mod attach;
 mod cards;
 mod clipboard;
@@ -370,6 +371,11 @@ fn unix() -> Vec<Case> {
         display("agent-option-set-back", agent_options::option_set_back).needs_fake_agent(),
         display("agent-option-defaults", agent_options::option_defaults).needs_fake_agent(),
         display("agent-option-defaults-refused", agent_options::option_defaults_refused).needs_fake_agent(),
+        display("agent-plan-progress", agent_plans::progress).needs_fake_agent(),
+        display("agent-plan-markdown", agent_plans::markdown).needs_fake_agent(),
+        display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
+        display("agent-plan-restore", agent_plans::restore).needs_fake_agent(),
+        display("agent-plan-settings", agent_plans::settings).needs_fake_agent(),
         display("agent-conversations-cli", conversations::cli).needs_fake_agent(),
         display("agent-conversations-failures", conversations::failures).needs_fake_agent(),
         display("terminal-to-agent-output", attach::output).needs_fake_agent(),

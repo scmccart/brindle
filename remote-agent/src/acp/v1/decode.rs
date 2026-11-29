@@ -14,7 +14,8 @@
 //!   tool call updates, `session_info_update` and (OpenSpec change
 //!   `agents-commands`) `available_commands_update`, `config_option_update`
 //!   and `current_mode_update`, and (`agents-session-info`)
-//!   `usage_update` are decoded; every other kind is [`Update::Ignored`].
+//!   `usage_update`, and (`agents-plans`) `plan`, `plan_update` and
+//!   `plan_removed`, are decoded; every other kind is [`Update::Ignored`].
 //!   `session_info_update` and `usage_update` keep every key they carry,
 //!   the typed ones read and the rest as sent (`agents-session-info`
 //!   decision 14).
@@ -59,6 +60,8 @@ use crate::acp::forms::{
     Failure, Update, CreateTerminal, TerminalMethod, TerminalRequest,
 };
 use brindle_transcript::Continuation;
+use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
+use crate::acp::forms::PlanChange;
 
 pub fn request_kind(method: &str) -> RequestKind {
     match method {
@@ -433,9 +436,129 @@ pub fn session_update(mut params: Value) -> Result<SessionUpdate, BadParams> {
         "config_option_update" => options_update(&update)?,
         "current_mode_update" => current_mode(&update)?,
         "usage_update" => Update::Usage(usage(update)?),
+        "plan" => Update::Plan(unnamed_plan(&update)?),
+        "plan_update" => Update::Plan(plan_update(&update)),
+        "plan_removed" => Update::Plan(plan_removed(&update)),
         _ => Update::Ignored { kind },
     };
     Ok(SessionUpdate { session_id, update })
+}
+
+/// v1's `plan` (OpenSpec change `agents-plans`, decision 2): the unnamed
+/// plan, whose id is empty, its entries read one by one; with none, its
+/// removal. Without an `entries` list the update is malformed.
+fn unnamed_plan(update: &Value) -> Result<PlanChange, BadParams> {
+    let entries = update
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| BadParams::missing("entries"))?;
+    if entries.is_empty() {
+        return Ok(PlanChange::Removed { id: String::new() });
+    }
+    let (items, unreadable) = plan_entries(entries);
+    Ok(PlanChange::Set {
+        plan: Plan {
+            id: String::new(),
+            body: PlanBody::Items { items, omitted: 0 },
+        },
+        unreadable,
+    })
+}
+
+/// `plan_update` (the `plan` client capability): a named checklist or
+/// Markdown text, whole. One without a plan id, or of a type Brindle
+/// doesn't know, is [`PlanChange::Unreadable`], saying what it lacked.
+fn plan_update(update: &Value) -> PlanChange {
+    let unreadable = |what: &str| PlanChange::Unreadable { what: what.into() };
+    let Some(plan) = update.get("plan").filter(|plan| plan.is_object()) else {
+        return unreadable("it has no plan");
+    };
+    let Some(id) = plan_id(plan) else {
+        return unreadable("it has no plan id");
+    };
+    match plan.get("type").and_then(Value::as_str) {
+        Some("items") => match plan.get("entries").and_then(Value::as_array) {
+            Some(entries) => {
+                let (items, unreadable) = plan_entries(entries);
+                PlanChange::Set {
+                    plan: Plan {
+                        id,
+                        body: PlanBody::Items { items, omitted: 0 },
+                    },
+                    unreadable,
+                }
+            }
+            None => unreadable("it has no entries"),
+        },
+        Some("markdown") => match plan.get("content").and_then(Value::as_str) {
+            Some(text) => PlanChange::Set {
+                plan: Plan {
+                    id,
+                    body: PlanBody::Markdown {
+                        text: text.to_owned(),
+                        path: plan.get("path").and_then(Value::as_str).map(str::to_owned),
+                        cut: false,
+                    },
+                },
+                unreadable: 0,
+            },
+            None => unreadable("it has no text"),
+        },
+        Some(other) => PlanChange::Unreadable {
+            what: format!("its type {other:?}"),
+        },
+        None => unreadable("it has no type"),
+    }
+}
+
+/// `plan_removed`: the plan with its `planId` is gone.
+fn plan_removed(update: &Value) -> PlanChange {
+    match plan_id(update) {
+        Some(id) => PlanChange::Removed { id },
+        None => PlanChange::Unreadable {
+            what: "it has no plan id".into(),
+        },
+    }
+}
+
+/// An object's `planId`, when it is a string that isn't empty.
+fn plan_id(object: &Value) -> Option<String> {
+    object
+        .get("planId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// A plan's entries, read one by one: each needs its `content`, `status`
+/// and `priority` as strings, a status or priority v1 doesn't name kept
+/// by its name. The count is of those that couldn't be read.
+fn plan_entries(entries: &[Value]) -> (Vec<PlanItem>, usize) {
+    let mut items = Vec::new();
+    let mut unreadable = 0;
+    for entry in entries {
+        let text = |key: &str| entry.get(key).and_then(Value::as_str);
+        match (text("content"), text("status"), text("priority")) {
+            (Some(content), Some(status), Some(priority)) => items.push(PlanItem {
+                text: content.to_owned(),
+                status: match status {
+                    "pending" => ItemStatus::Pending,
+                    "in_progress" => ItemStatus::InProgress,
+                    "completed" => ItemStatus::Completed,
+                    "cancelled" => ItemStatus::Cancelled,
+                    other => ItemStatus::Other { name: other.to_owned() },
+                },
+                priority: match priority {
+                    "high" => Priority::High,
+                    "medium" => Priority::Medium,
+                    "low" => Priority::Low,
+                    other => Priority::Other { name: other.to_owned() },
+                },
+            }),
+            (None, _, _) | (_, None, _) | (_, _, None) => unreadable += 1,
+        }
+    }
+    (items, unreadable)
 }
 
 /// A `session_info_update`, read by hand (`agents-session-info` decision
@@ -1947,6 +2070,122 @@ mod tests {
         commands(&update)
     }
 
+    /// The plan change a `session/update` of `update` decodes to.
+    fn plan_of(update: Value) -> Result<PlanChange, BadParams> {
+        let params = json!({"sessionId": "s1", "update": update});
+        match session_update(params)?.update {
+            Update::Plan(change) => Ok(change),
+            other => panic!("not a plan: {other:?}"),
+        }
+    }
+
+    fn medium(text: &str, status: ItemStatus) -> PlanItem {
+        PlanItem { text: text.into(), status, priority: Priority::Medium }
+    }
+
+    // agents-plans 2.1.
+
+    #[test]
+    fn v1s_plan_is_the_unnamed_checklist_and_with_no_entries_its_removal() {
+        let change = plan_of(json!({"sessionUpdate": "plan", "entries": [
+            {"content": "Read the test", "status": "completed", "priority": "medium"},
+            {"content": "Fix it", "status": "in_progress", "priority": "high", "_meta": {"x": 1}},
+            {"content": "Run the tests", "status": "pending", "priority": "low"},
+            {"content": "Later", "status": "blocked", "priority": "urgent"},
+            {"status": "pending", "priority": "low"},
+            {"content": "x", "status": 3, "priority": "low"},
+            {"content": "y", "status": "pending"},
+        ]}))
+        .unwrap();
+        let PlanChange::Set { plan, unreadable } = change else { panic!("{change:?}") };
+        assert_eq!((plan.id.as_str(), unreadable), ("", 3));
+        assert_eq!(
+            plan.body,
+            PlanBody::Items {
+                items: vec![
+                    medium("Read the test", ItemStatus::Completed),
+                    PlanItem { text: "Fix it".into(), status: ItemStatus::InProgress, priority: Priority::High },
+                    PlanItem { text: "Run the tests".into(), status: ItemStatus::Pending, priority: Priority::Low },
+                    PlanItem {
+                        text: "Later".into(),
+                        status: ItemStatus::Other { name: "blocked".into() },
+                        priority: Priority::Other { name: "urgent".into() },
+                    },
+                ],
+                omitted: 0,
+            }
+        );
+        assert_eq!(
+            plan_of(json!({"sessionUpdate": "plan", "entries": []})).unwrap(),
+            PlanChange::Removed { id: String::new() }
+        );
+        assert!(plan_of(json!({"sessionUpdate": "plan"})).is_err());
+        assert!(plan_of(json!({"sessionUpdate": "plan", "entries": {}})).is_err());
+    }
+
+    #[test]
+    fn plan_update_reads_each_type_and_names_what_it_cant() {
+        assert_eq!(
+            plan_of(json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a",
+                "entries": [{"content": "Fix it", "status": "cancelled", "priority": "medium"}]}}))
+            .unwrap(),
+            PlanChange::Set {
+                plan: Plan {
+                    id: "a".into(),
+                    body: PlanBody::Items { items: vec![medium("Fix it", ItemStatus::Cancelled)], omitted: 0 },
+                },
+                unreadable: 0,
+            }
+        );
+        let markdown = |path: Value| {
+            plan_of(json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown", "planId": "design",
+                "content": "# Migration\nMove it.", "path": path}}))
+            .unwrap()
+        };
+        let set = |path: Option<&str>| PlanChange::Set {
+            plan: Plan {
+                id: "design".into(),
+                body: PlanBody::Markdown {
+                    text: "# Migration\nMove it.".into(),
+                    path: path.map(Into::into),
+                    cut: false,
+                },
+            },
+            unreadable: 0,
+        };
+        assert_eq!(markdown(json!("/p/PLAN.md")), set(Some("/p/PLAN.md")));
+        assert_eq!(markdown(Value::Null), set(None));
+        for (plan, what) in [
+            (json!(null), "it has no plan"),
+            (json!({"type": "items", "entries": []}), "it has no plan id"),
+            (json!({"type": "items", "planId": "", "entries": []}), "it has no plan id"),
+            (json!({"type": "items", "planId": "a"}), "it has no entries"),
+            (json!({"type": "markdown", "planId": "a"}), "it has no text"),
+            (json!({"planId": "a"}), "it has no type"),
+            (json!({"type": "graph", "planId": "a"}), "its type \"graph\""),
+        ] {
+            assert_eq!(
+                plan_of(json!({"sessionUpdate": "plan_update", "plan": plan})).unwrap(),
+                PlanChange::Unreadable { what: what.into() },
+                "{plan}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_removed_names_its_plan() {
+        assert_eq!(
+            plan_of(json!({"sessionUpdate": "plan_removed", "planId": "a"})).unwrap(),
+            PlanChange::Removed { id: "a".into() }
+        );
+        for update in [json!({"sessionUpdate": "plan_removed"}), json!({"sessionUpdate": "plan_removed", "planId": ""})] {
+            assert_eq!(
+                plan_of(update).unwrap(),
+                PlanChange::Unreadable { what: "it has no plan id".into() }
+            );
+        }
+    }
+
     #[test]
     fn config_options_read_flat_and_grouped_selects_and_booleans_item_by_item() {
         let list = json!([
@@ -2777,6 +3016,7 @@ mod tests {
                         Update::Options(_) => "options",
                         Update::Current { .. } => "current",
                         Update::Usage(_) => "usage",
+                        Update::Plan(_) => "plan",
                         Update::Ignored { .. } => "ignored",
                     });
                 }
@@ -2867,6 +3107,7 @@ mod tests {
             | Update::Commands { .. }
             | Update::Options(_)
             | Update::Current { .. }
+            | Update::Plan(_)
             | Update::Ignored { .. } => None,
         }
     }

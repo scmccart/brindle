@@ -71,3 +71,7 @@ A plan SHALL start closed, unless `[agent] plan_details` says otherwise. A point
 #### Scenario: Tab passes over it
 - **WHEN** a plan shows, the prompt input has focus and the user presses tab
 - **THEN** focus goes to the zone's next stop, never into the plan
+
+#### Scenario: A press keeps typing in the prompt input
+- **WHEN** the user presses the plan's line with the pointer, then types
+- **THEN** the plan opens or closes, and the typing goes into the prompt input

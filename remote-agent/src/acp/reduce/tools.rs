@@ -1111,6 +1111,8 @@ mod tests {
                 | Event::Trimmed { .. }
                 | Event::Commands { .. }
                 | Event::Options { .. }
+                | Event::Plan { .. }
+                | Event::PlanRemoved { .. }
                 | Event::Window { .. } => None,
             })
             .collect();

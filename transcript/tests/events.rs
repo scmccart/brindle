@@ -27,8 +27,8 @@ use std::sync::Once;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, OptionCategory,
-    OptionChoice, OptionControl, Output, PermissionKind, PermissionOption, PermissionOutcome,
-    SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
+    ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
+    PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
 };
 use brindle_transcript::{Cost, SessionDetails};
 use serde_json::{Map, Value, json};
@@ -61,7 +61,11 @@ macro_rules! forms {
 
 forms!(event_form, EVENT_FORMS, Event, "Event::":
     Added, Appended, ToolChanged, ToolItems, ToolOutput, Answered, Queue, Turn, Agent,
-    Conversation, Trimmed, Window, Commands, Options);
+    Conversation, Trimmed, Window, Commands, Options, Plan, PlanRemoved);
+forms!(plan_body_form, PLAN_BODY_FORMS, PlanBody, "PlanBody::": Items, Markdown);
+forms!(item_status_form, ITEM_STATUS_FORMS, ItemStatus, "ItemStatus::":
+    Pending, InProgress, Completed, Cancelled, Other);
+forms!(priority_form, PRIORITY_FORMS, Priority, "Priority::": High, Medium, Low, Other);
 forms!(category_form, CATEGORY_FORMS, OptionCategory, "OptionCategory::":
     Mode, Model, ModelConfig, ThoughtLevel, Other);
 forms!(control_form, CONTROL_FORMS, OptionControl, "OptionControl::": Select, Toggle);
@@ -126,6 +130,9 @@ fn expected_forms() -> Vec<&'static str> {
         CONTROL_FORMS,
         ATTACHMENT_FORMS,
         IMAGE_TYPE_FORMS,
+        PLAN_BODY_FORMS,
+        ITEM_STATUS_FORMS,
+        PRIORITY_FORMS,
     ]
     .concat()
 }
@@ -230,10 +237,20 @@ fn forms(event: &Event) -> Vec<&'static str> {
                 forms.push(control_form(&option.kind));
             }
         }
+        Event::Plan { plan } => {
+            forms.push(plan_body_form(&plan.body));
+            if let PlanBody::Items { items, .. } = &plan.body {
+                for item in items {
+                    forms.push(item_status_form(&item.status));
+                    forms.push(priority_form(&item.priority));
+                }
+            }
+        }
         Event::Appended { .. }
         | Event::Trimmed { .. }
         | Event::Window { .. }
-        | Event::Commands { .. } => {}
+        | Event::Commands { .. }
+        | Event::PlanRemoved { .. } => {}
     }
     forms
 }
@@ -1052,7 +1069,77 @@ fn fixtures() -> Vec<(&'static str, Event)> {
             },
         ),
         ("options-empty", Event::Options { options: vec![] }),
+        // OpenSpec change `agents-plans`: protocol 4, amended.
+        (
+            "plan-items",
+            Event::Plan {
+                plan: Plan {
+                    id: String::new(),
+                    body: PlanBody::Items {
+                        items: vec![
+                            plan_item("Read the test", ItemStatus::Completed, Priority::High),
+                            plan_item("Fix it", ItemStatus::InProgress, Priority::Medium),
+                            plan_item("Run the tests", ItemStatus::Pending, Priority::Low),
+                            plan_item("Ask first", ItemStatus::Cancelled, Priority::Medium),
+                            plan_item(
+                                "Later",
+                                ItemStatus::Other { name: "blocked".into() },
+                                Priority::Other { name: "urgent".into() },
+                            ),
+                        ],
+                        omitted: 0,
+                    },
+                },
+            },
+        ),
+        (
+            "plan-items-omitted",
+            Event::Plan {
+                plan: Plan {
+                    id: "steps".into(),
+                    body: PlanBody::Items {
+                        items: vec![plan_item("Step 1", ItemStatus::Pending, Priority::Medium)],
+                        omitted: 44,
+                    },
+                },
+            },
+        ),
+        (
+            "plan-markdown",
+            Event::Plan {
+                plan: Plan {
+                    id: "design".into(),
+                    body: PlanBody::Markdown {
+                        text: "# Migration\n\nMove the store.".into(),
+                        path: Some("/home/u/src/PLAN.md".into()),
+                        cut: false,
+                    },
+                },
+            },
+        ),
+        (
+            "plan-markdown-no-path-cut",
+            Event::Plan {
+                plan: Plan {
+                    id: "notes".into(),
+                    body: PlanBody::Markdown {
+                        text: "Some notes".into(),
+                        path: None,
+                        cut: true,
+                    },
+                },
+            },
+        ),
+        ("plan-removed", Event::PlanRemoved { id: "design".into() }),
     ]
+}
+
+fn plan_item(text: &str, status: ItemStatus, priority: Priority) -> PlanItem {
+    PlanItem {
+        text: text.into(),
+        status,
+        priority,
+    }
 }
 
 fn choice(value: &str, name: &str, group: Option<&str>) -> OptionChoice {
@@ -1330,7 +1417,8 @@ fn a_conversation_with_a_field_it_doesnt_know_decodes_the_same() {
 
 /// The fields whose strings are a closed enum's values: the tags and the
 /// fieldless enums. Every other string is free text.
-const ENUM_FIELDS: [&str; 17] = [
+const ENUM_FIELDS: [&str; 18] = [
+    "priority",
     "category",
     "control",
     "item",

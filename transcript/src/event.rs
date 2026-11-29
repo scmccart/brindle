@@ -1348,6 +1348,84 @@ pub struct OptionChoice {
     pub group: Option<String>,
 }
 
+/// How many bytes of plans a session holds at most, counted as their
+/// [`Event::Plan`]s encode, its dismissed plans' records included (OpenSpec
+/// change `agents-plans`, design decision 3). The number of plans isn't
+/// limited; a plan that would pass this isn't kept.
+pub const PLANS_LIMIT: usize = 4 * 1024 * 1024;
+
+/// The most items a checklist plan keeps; later ones are counted in
+/// [`PlanBody::Items`]' `omitted`.
+pub const MAX_PLAN_ITEMS: usize = 256;
+
+/// The most bytes of one plan item's text.
+pub const PLAN_ITEM_TEXT: usize = 1024;
+
+/// The most bytes of a Markdown plan's text; its end is dropped past it,
+/// and [`PlanBody::Markdown`]' `cut` set.
+pub const PLAN_TEXT: usize = 64 * 1024;
+
+/// One of the agent's plans (OpenSpec change `agents-plans`, design
+/// decision 1): session state beside the log, not an entry. `id` is the
+/// agent's plan id, or empty for ACP v1's one unnamed plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub id: String,
+    pub body: PlanBody,
+}
+
+/// A plan is a checklist or a text, never both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PlanBody {
+    /// The items in the agent's order; `omitted` counts those past
+    /// [`MAX_PLAN_ITEMS`] that weren't kept.
+    Items {
+        items: Vec<PlanItem>,
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        omitted: u32,
+    },
+    /// The plan as Markdown, and the file it is kept in when the agent said;
+    /// `cut` when its end was dropped past [`PLAN_TEXT`].
+    Markdown {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        cut: bool,
+    },
+}
+
+/// One step of a checklist plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanItem {
+    pub text: String,
+    pub status: ItemStatus,
+    pub priority: Priority,
+}
+
+/// Where a plan item is; a status Brindle doesn't know keeps its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ItemStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Cancelled,
+    Other { name: String },
+}
+
+/// How much a plan item matters; a priority Brindle doesn't know keeps its
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "priority", rename_all = "snake_case")]
+pub enum Priority {
+    High,
+    Medium,
+    Low,
+    Other { name: String },
+}
+
 /// A transcript event: one change to the log, the slot, the turn or the
 /// agent's state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1445,6 +1523,11 @@ pub enum Event {
     /// The session's options, the whole list, replacing the last; an empty
     /// list clears them.
     Options { options: Vec<SessionOption> },
+    /// The plan with this id, whole: added after the others, or replacing
+    /// the one held in its place (OpenSpec change `agents-plans`).
+    Plan { plan: Plan },
+    /// The plan with this id is gone; nothing when none has it.
+    PlanRemoved { id: String },
 }
 
 impl Event {
@@ -1477,6 +1560,8 @@ impl Event {
             Self::Window { .. } => "window",
             Self::Commands { .. } => "commands",
             Self::Options { .. } => "options",
+            Self::Plan { .. } => "plan",
+            Self::PlanRemoved { .. } => "plan_removed",
         }
     }
 
@@ -2065,6 +2150,67 @@ mod tests {
             ]}))
             .is_err()
         );
+    }
+
+    #[test]
+    fn plans_encode_tagged_and_round_trip() {
+        let mut plan = checklist(
+            "",
+            &[("Read the test", ItemStatus::Completed), ("Fix it", ItemStatus::InProgress)],
+        );
+        if let PlanBody::Items { items, .. } = &mut plan.body {
+            items[1].priority = Priority::Other { name: "urgent".into() };
+        }
+        let event = Event::Plan { plan };
+        assert_eq!(
+            event.to_value(),
+            serde_json::json!({"event": "plan", "plan": {"id": "", "body": {"type": "items", "items": [
+                {"text": "Read the test", "status": {"status": "completed"}, "priority": {"priority": "medium"}},
+                {"text": "Fix it", "status": {"status": "in_progress"},
+                 "priority": {"priority": "other", "name": "urgent"}}
+            ]}}})
+        );
+        let markdown = Event::Plan {
+            plan: markdown_plan("design", "# Migration", Some("/p/PLAN.md")),
+        };
+        assert_eq!(
+            markdown.to_value(),
+            serde_json::json!({"event": "plan", "plan": {"id": "design", "body":
+                {"type": "markdown", "text": "# Migration", "path": "/p/PLAN.md"}}})
+        );
+        // `omitted` and `cut` are left out unless set.
+        let counted = Event::Plan {
+            plan: Plan {
+                id: "a".into(),
+                body: PlanBody::Items { items: vec![], omitted: 3 },
+            },
+        };
+        assert_eq!(counted.to_value()["plan"]["body"]["omitted"], 3);
+        let cut = Event::Plan {
+            plan: Plan {
+                id: "m".into(),
+                body: PlanBody::Markdown { text: "x".into(), path: None, cut: true },
+            },
+        };
+        assert_eq!(cut.to_value()["plan"]["body"]["cut"], true);
+        let removed = Event::PlanRemoved { id: "design".into() };
+        assert_eq!(
+            removed.to_value(),
+            serde_json::json!({"event": "plan_removed", "id": "design"})
+        );
+        for event in [event, markdown, counted, cut, removed] {
+            assert_eq!(Event::from_value(&event.to_value()), Ok(event.clone()), "{event:?}");
+            assert_eq!(event.encoded_len(), serde_json::to_vec(&event).unwrap().len());
+        }
+        // An unknown status or body type is a decode error.
+        for bad in [
+            serde_json::json!({"event": "plan", "plan": {"id": "", "body": {"type": "graph"}}}),
+            serde_json::json!({"event": "plan", "plan": {"id": "", "body": {"type": "items", "items": [
+                {"text": "x", "status": {"status": "later"}, "priority": {"priority": "low"}}]}}}),
+            serde_json::json!({"event": "plan_removed"}),
+        ] {
+            assert!(Event::from_value(&bad).is_err(), "{bad}");
+        }
     }
 
     /// `Event::encoded_len` equals `serde_json::to_vec(event).len()` for

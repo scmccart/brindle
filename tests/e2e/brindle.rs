@@ -872,7 +872,7 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 21] = [
+const AGENT_LINES: [&str; 23] = [
     "agent ",
     "attached ",
     "draft ",
@@ -882,6 +882,8 @@ const AGENT_LINES: [&str; 21] = [
     "option ",
     "usage ",
     "session-info ",
+    "plan ",
+    "plan-item ",
     "completion",
     "entry ",
     "block ",
@@ -1476,6 +1478,15 @@ pub fn self_test_dump() -> Result {
         lists.completion_rows
     );
     ensure!(lists.focus.as_deref() == Some("agent"), "focus after the rows {:?}", lists.focus);
+    // The plans' lines are agent lines (OpenSpec change `agents-plans`).
+    let plans = Dump::parse(
+        "--- agent zone=1 state=ready\n--- plan id=\"\" kind=items done=1 total=2 open=no current=\"Fix it\"\n\
+         --- plan-item plan=\"\" index=0 status=completed priority=medium \"Read the test\"\n\
+         --- plan id=\"design\" kind=markdown open=no title=\"Migration\" \"# Migration\"\n\
+         --- prompt status=ready\n",
+    );
+    ensure!(plans.agent.len() == 5, "agent lines {:?}", plans.agent);
+    ensure!(plans.agent[2].starts_with("plan-item plan=\"\" index=0 "), "the item line {:?}", plans.agent);
     ensure!(dump.agent_working().as_deref() == Some("Working…"), "working {:?}", dump.agent);
     ensure!(dump.agent_blocks(2) == ["part=0 kind=paragraph \"Hello!\""], "blocks {:?}", dump.agent_blocks(2));
     ensure!(dump.agent_blocks(1).is_empty() && dump.agent_links(1).is_empty(), "entry 1's {:?}", dump.agent);

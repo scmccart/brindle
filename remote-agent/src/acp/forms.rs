@@ -7,7 +7,7 @@
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
-    ContextUsage, Continuation, Exit, ImageType, Location, LoginMethod, PermissionKind,
+    ContextUsage, Continuation, Exit, ImageType, Location, LoginMethod, PermissionKind, Plan,
     SessionOption,
     SlashCommand, ToolKind, ToolStatus,
 };
@@ -326,8 +326,24 @@ pub enum Update {
     /// `usage_update`: how full the context window is, and what else it
     /// says (OpenSpec change `agents-session-info`, decisions 2 and 14).
     Usage(UsageUpdate),
-    /// Any other kind, known (`plan`, …) or not.
+    /// v1's `plan`, `plan_update` and `plan_removed` (OpenSpec change
+    /// `agents-plans`, decision 2).
+    Plan(PlanChange),
+    /// Any other kind, known or not.
     Ignored { kind: String },
+}
+
+/// What an update says of one of the agent's plans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanChange {
+    /// The plan as sent, not yet bounded or cleaned (its id empty for v1's
+    /// unnamed plan), and how many of its entries couldn't be read.
+    Set { plan: Plan, unreadable: usize },
+    /// The agent removed the plan with this id.
+    Removed { id: String },
+    /// A plan update Brindle can't read at all: what it lacked, for the
+    /// notice ("its type \"graph\"", "it has no plan id").
+    Unreadable { what: String },
 }
 
 /// What a `session_info_update` says.

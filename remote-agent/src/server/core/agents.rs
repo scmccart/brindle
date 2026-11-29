@@ -511,7 +511,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::List { .. }
             | Command::Choose { .. }
             | Command::SetOption { .. }
-            | Command::SetTitle { .. },
+            | Command::SetTitle { .. }
+            | Command::DismissPlan { .. },
         )
         | Input::Fault { .. }
         | Input::Terminal { .. }
@@ -618,6 +619,15 @@ impl AgentCommand {
             req: Some(set.req),
             session: set.session,
             command: Command::SetTitle { title: set.title },
+        }
+    }
+
+    /// `AGENT_DISMISS_PLAN` (OpenSpec change `agents-plans`).
+    pub(super) fn dismiss_plan(dismiss: client::AgentDismissPlan) -> Self {
+        Self {
+            req: Some(dismiss.req),
+            session: dismiss.session,
+            command: Command::DismissPlan { plan: dismiss.plan },
         }
     }
 }
