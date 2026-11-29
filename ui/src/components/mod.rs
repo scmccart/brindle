@@ -128,7 +128,7 @@ pub use switch::Switch;
 pub use tabs::{
     Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMove, TabTrigger, TriggerPress,
     drop_side, drop_target,
-    tab_key, tab_target, trigger_label, trigger_press,
+    one_line, tab_key, tab_target, trigger_label, trigger_press,
 };
 pub use textarea::Textarea;
 pub use toggle::Toggle;

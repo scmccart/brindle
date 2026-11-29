@@ -13,11 +13,12 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
 
 ## 2. brindle-ui
 
-- [ ] 2.1 (item 6) Tests first:
+- [x] 2.1 (item 6) Tests first:
   - `tabs.rs`: "one_line turns each run of line breaks into one space and keeps a text without one as it is".
   - `tool.rs`: "a tool row whose title holds the captured 11-line command is as tall as one with a one-line title". Record that the row test fails.
   - Then add `one_line` and use it in `trigger_label`.
   - Verify: `cargo test -p brindle-ui`.
+  - Done: `a_multi_line_title_keeps_the_row_one_line_high` failed first (the title 249 px tall against 22.5 px), and passes with `one_line`. brindle-ui: 322 pass.
 - [ ] 2.2 (item 4) Tests first, in `diff.rs`:
   - "the 13 lines of the captured diff meet with no gap or overlap under a spacer of 0.1 to 0.9 px": a test window, line lengths and text from the Copilot capture, one debug selector per line.
   - "whole_pixel_line_height rounds to device pixels".
