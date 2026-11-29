@@ -39,6 +39,9 @@ pub enum FoldError {
     WindowEmpty { from: EntryId },
     /// A fetched page that doesn't end right before the held entries.
     PageGap { last: EntryId, from: EntryId },
+    /// A fetched page holding an entry at or before the last one trimmed,
+    /// which no log still has.
+    PageTrimmed { first: EntryId, through: EntryId },
     /// A fetched page whose entries and `more` don't fit the window: `more`
     /// with no entries, no `more` while earlier entries would remain, or
     /// more entries than the window has.
@@ -94,6 +97,10 @@ impl fmt::Display for FoldError {
             Self::PageGap { last, from } => write!(
                 f,
                 "a fetched page ends at entry {last}, but the held entries start at {from}"
+            ),
+            Self::PageTrimmed { first, through } => write!(
+                f,
+                "a fetched page starts at entry {first}, but the entries through {through} were trimmed"
             ),
             Self::WindowMismatch {
                 earlier,

@@ -138,6 +138,14 @@ impl Transcript {
         let Some(window) = self.window else {
             return Err(FoldError::NoWindow);
         };
+        if let Some(trim) = self.trimmed
+            && first <= trim.through
+        {
+            return Err(FoldError::PageTrimmed {
+                first,
+                through: trim.through,
+            });
+        }
         let mut page = Self {
             next: first,
             ..Self::default()
@@ -154,9 +162,13 @@ impl Transcript {
         }
         let fetched = page.entries.len() as u64;
         let earlier = window.earlier.checked_sub(fetched);
+        // A page that leaves nothing earlier starts the log: at its first
+        // entry, or right after the trimmed ones. One that starts later
+        // leaves entries out that no window would name.
+        let start = self.trimmed.map_or(EntryId::FIRST, |trim| trim.through.next());
         let earlier = match (earlier, more) {
             (Some(earlier), true) if earlier > 0 => Some(earlier),
-            (Some(0), false) => None,
+            (Some(0), false) if first == start => None,
             (Some(_) | None, true | false) => {
                 return Err(FoldError::WindowMismatch {
                     earlier: window.earlier,
@@ -988,6 +1000,32 @@ mod tests {
         assert_eq!(copy, server);
     }
 
+    /// A paged copy told of a trim below its window refuses a page that
+    /// reaches into the trimmed entries, which no log still has: folded,
+    /// its replay would add them after the trim (found by the fuzz run).
+    #[test]
+    fn a_page_reaching_into_trimmed_entries_is_refused_and_changes_nothing() {
+        let server = long(8, 10);
+        let whole = server.fetch(EntryId(5), PAGE_BYTES);
+        let mut copy = paged();
+        copy.apply(&Event::Trimmed {
+            through: EntryId(2),
+            dropped: 2,
+        })
+        .unwrap();
+        let before = copy.clone();
+        let error = FoldError::PageTrimmed {
+            first: EntryId(1),
+            through: EntryId(2),
+        };
+        assert_eq!(copy.prepend(&whole.events, false), Err(error.clone()));
+        assert_eq!(copy, before);
+        assert_eq!(
+            error.to_string(),
+            "a fetched page starts at entry 1, but the entries through 2 were trimmed"
+        );
+    }
+
     #[test]
     fn an_empty_page_without_more_on_a_copy_with_no_window_changes_nothing() {
         let mut copy = long(3, 10);
@@ -1056,6 +1094,39 @@ mod tests {
             copy.prepend(&[], false),
             Err(FoldError::WindowMismatch { fetched: 0, .. })
         ));
+        // A page that would leave nothing earlier but doesn't start the
+        // log (entries 2 to 4 for a window that says 3 come before entry 5)
+        // leaves entry 1 out: refused, so a replay of the copy still folds.
+        let short: Vec<Event> = whole
+            .events
+            .iter()
+            .filter(|event| !matches!(event, Event::Added { id: EntryId(1), .. }))
+            .cloned()
+            .collect();
+        assert_eq!(short.iter().filter(|e| matches!(e, Event::Added { .. })).count(), 3);
+        let mut copy = fold(&[window(5, 3)]).unwrap();
+        let before = copy.clone();
+        assert_eq!(
+            copy.prepend(&short, false),
+            Err(FoldError::WindowMismatch {
+                earlier: 3,
+                fetched: 3,
+                more: false,
+            })
+        );
+        assert_eq!(copy, before);
+        // After a trim, the page right after the trimmed entries starts it.
+        let mut trimmed = fold(&[
+            Event::Trimmed {
+                through: EntryId(1),
+                dropped: 1,
+            },
+            window(5, 3),
+        ])
+        .unwrap();
+        assert_eq!(trimmed.prepend(&short, false), Ok(()));
+        assert_eq!(trimmed.window(), None);
+        assert_eq!(fold(&trimmed.replay()).unwrap(), trimmed);
     }
 
     #[test]

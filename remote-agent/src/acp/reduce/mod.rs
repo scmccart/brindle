@@ -37,11 +37,15 @@
 //!   `session/new`.
 //! - **The agent names the conversation** (OpenSpec change
 //!   `agents-session-title`). A `session_info_update`'s title, made one line
-//!   and bounded by [`session_title`], is the conversation's title: a new
+//!   and bounded by `text::session_title`, is the conversation's title: a new
 //!   [`Event::Conversation`] when it changes, applied (and not counted)
 //!   during a muted load too. [`AgentSession`]'s `ready` keeps it for the
 //!   same ACP session, so a restart that continues it keeps the title, and
-//!   a new ACP session starts without one.
+//!   a new ACP session starts without one. The same holds for everything
+//!   else a `session_info_update` or `usage_update` says (`agents-session-info`
+//!   decisions 3 and 14, `info.rs`): the usage, `updatedAt` and the cost
+//!   typed, every other key kept as sent, and a key left out never clearing
+//!   one kept.
 //!
 //! A whole pure module (`fcis` R2, R3; `PURE_MODULES`).
 
@@ -60,7 +64,7 @@ use brindle_transcript::{HoldReason, MAX_EVENT};
 
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
-    self, Content, NotificationKind, OptionKey, Patch, PromptSupport, Refusal, Request,
+    self, Content, NotificationKind, OptionKey, PromptSupport, Refusal, Request,
     RequestKind, Update,
 };
 use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
@@ -73,11 +77,13 @@ use tools::placeholder;
 pub use attach::Store;
 
 pub mod attach;
+mod info;
 mod lifecycle;
 mod list;
 mod login;
 mod options;
 mod permission;
+mod rename;
 mod starting;
 mod terminals;
 mod text;
@@ -90,7 +96,6 @@ mod harness;
 pub use lifecycle::{Greeting, Log, Phase, Replay, Start};
 pub use list::ListAnswer;
 pub use login::{AfterLogin, Login};
-pub use text::session_title;
 pub use terminals::{COMMAND_COLS, COMMAND_ROWS, CommandEvent, TerminalOp};
 pub(in crate::acp) use terminals::{Offer, Terminal, Terminals, env_len};
 pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
@@ -468,6 +473,9 @@ pub enum Command {
     /// `AGENT_SET_OPTION`: set the session option `option` to `value`
     /// (OpenSpec change `agents-commands`, decision 4).
     SetOption { option: String, value: OptionValue },
+    /// `AGENT_SET_TITLE`: name the conversation `title` (OpenSpec change
+    /// `agents-session-info`, decision 8).
+    SetTitle { title: String },
 }
 
 impl Command {
@@ -545,6 +553,12 @@ pub enum Refused {
     ChoiceNotOffered { id: String, value: String },
     /// An `AGENT_SET_OPTION` while an earlier set awaits its answer.
     OptionBusy,
+    /// An `AGENT_SET_TITLE` for an agent that takes no title.
+    TitleNotOffered,
+    /// An `AGENT_SET_TITLE` whose title cleans to nothing.
+    NoTitle,
+    /// An `AGENT_SET_TITLE` while an earlier rename awaits its answer.
+    TitleBusy,
     /// The agent is started again after its login: what was out to the
     /// one hung up is closed (OpenSpec change `agents-process-lifecycle`,
     /// decision 1).
@@ -609,6 +623,11 @@ impl fmt::Display for Refused {
             }
             Self::OptionBusy => {
                 f.write_str("an earlier change of an option hasn't been answered yet")
+            }
+            Self::TitleNotOffered => f.write_str("the agent can't take a title"),
+            Self::NoTitle => f.write_str("the title is blank"),
+            Self::TitleBusy => {
+                f.write_str("an earlier rename of the conversation hasn't been answered yet")
             }
             Self::Restarted => f.write_str("the agent is started again after its login"),
             Self::TooManyAttachments { count } => write!(
@@ -1326,8 +1345,12 @@ impl Step<'_> {
         // A title is the conversation's state, not its log: a muted load's
         // replay applies it and doesn't count it, so the agent's latest
         // title is the one kept.
-        if let Update::SessionInfo { title } = update.update {
-            return self.retitle(&update.session_id, title);
+        if let Update::SessionInfo(info) = update.update {
+            return self.session_info(&update.session_id, info);
+        }
+        // So is the context's usage (`agents-session-info`, decision 3).
+        if let Update::Usage(usage) = update.update {
+            return self.usage(&update.session_id, usage);
         }
         // So are the commands and options (`agents-commands`, decision
         // 12): applied, muted or shown, and never counted.
@@ -1346,7 +1369,8 @@ impl Step<'_> {
             | Update::ThoughtChunk(_)
             | Update::ToolCall(_)
             | Update::ToolChanged(_)
-            | Update::SessionInfo { .. }
+            | Update::SessionInfo(_)
+            | Update::Usage(_)
             | Update::Ignored { .. }) => update,
         };
         if self.mute() {
@@ -1359,35 +1383,13 @@ impl Step<'_> {
             Update::ToolCall(call) => self.tool_call(call),
             Update::ToolChanged(change) => self.tool_change(change),
             // Applied above.
-            Update::SessionInfo { .. }
+            Update::SessionInfo(_)
             | Update::Commands { .. }
             | Update::Options(_)
             | Update::Current { .. }
+            | Update::Usage(_)
             | Update::Ignored { .. } => {}
         }
-    }
-
-    /// A `session_info_update`'s title for ACP session `session`: the
-    /// conversation again with the new title when it differs, else nothing.
-    /// Before the agent gave the session (no conversation in the log, or
-    /// another session's), it names nothing Brindle knows.
-    fn retitle(&mut self, session: &str, title: Patch<String>) {
-        let title = match title {
-            Patch::Keep => return,
-            Patch::Clear => None,
-            Patch::Set(raw) => session_title(&raw),
-        };
-        let Some(current) = self.s.transcript.conversation() else {
-            return;
-        };
-        if current.id != session || current.title == title {
-            return;
-        }
-        let conversation = Conversation {
-            title,
-            ..current.clone()
-        };
-        self.emit(Event::Conversation { conversation });
     }
 
     fn chunk(&mut self, kind: RunKind, content: Content) {
@@ -1415,6 +1417,7 @@ impl Step<'_> {
             Purpose::List { req } => self.listed(req, result),
             Purpose::SetOption { id, value } => self.option_set(&id, &value, result),
             Purpose::Starting => self.starting_answered(result),
+            Purpose::SetTitle { title } => self.title_set(&title, result),
         }
     }
 
@@ -1434,6 +1437,7 @@ impl Step<'_> {
             Command::List { req, cursor } => self.list(req, cursor),
             Command::Choose { conversation } => self.choose_conversation(conversation),
             Command::SetOption { option, value } => self.set_option(option, value),
+            Command::SetTitle { title } => self.set_title(&title),
         };
         self.out.reply = Some(reply);
     }
@@ -1565,7 +1569,7 @@ fn within_room(text: &str, room: usize) -> (&str, &str) {
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
     use brindle_transcript::{
-        Activity, CALL_LIMIT, Continuation, DiffLine, Exit, FileChange, FileOp, MAX_ITEMS,
+        Activity, CALL_LIMIT, ContextUsage, Continuation, DiffLine, Exit, FileChange, FileOp, MAX_ITEMS,
         MAX_LOCATIONS, MAX_PATH, OptionCategory, OptionControl, Output as ToolOutputItem,
         PermissionOption, PermissionOutcome, RAW_LIMIT, SessionOption, StopReason, TEXT_CHUNK,
         ToolItem, ToolKind, ToolStatus,
@@ -2192,6 +2196,20 @@ mod tests {
                         ours.push((id, agent.prompt_id()));
                         after_prompt(&mut agent);
                     }
+                    // A rename (`agents-session-info` decision 8), sent
+                    // through `AGENT_SET_TITLE`: the title the core sends
+                    // is cleaned, so the line isn't the captured one.
+                    Some("session/set_title") => {
+                        let title = sent["params"]["title"].as_str().expect("a title");
+                        let out = agent.cmd(Command::SetTitle {
+                            title: title.into(),
+                        });
+                        assert_eq!(out.reply, Some(Ok(())), "a rename to {title:?}");
+                        let line: Value =
+                            serde_json::from_slice(&out.stdin).expect("a rename sent");
+                        assert_eq!(line["method"], "session/set_title");
+                        ours.push((id, line["id"].as_u64().expect("an id")));
+                    }
                     Some(_) => skipped.push(id),
                     None => {
                         let wire = Id::parse(&id).expect("an id");
@@ -2399,6 +2417,284 @@ mod tests {
                     assert!(!kept.contains('\n'), "{name}");
                 }
             }
+        }
+    }
+
+    /// Each captured session's conversation holds the last usage its agent
+    /// sent, and takes a title only from Claude 0.112 and Codex 2.12
+    /// (`agents-session-info`, decisions 3 and 8).
+    #[test]
+    fn every_captured_session_keeps_its_last_usage_and_title_capability() {
+        let mut with_usage = 0;
+        for (name, log) in CAPTURES {
+            let sent = std::str::from_utf8(log)
+                .expect("text")
+                .lines()
+                .rev()
+                .filter_map(|line| line.strip_prefix("a>c\t"))
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|line| line["params"]["update"]["sessionUpdate"] == "usage_update")
+                .map(|line| ContextUsage {
+                    used: line["params"]["update"]["used"].as_u64().expect("used"),
+                    size: line["params"]["update"]["size"].as_u64().expect("size"),
+                });
+            let agent = replay(log, |_| {});
+            let conversation = agent.s.transcript.conversation().expect("a conversation");
+            assert_eq!(conversation.usage, sent, "{name}");
+            with_usage += usize::from(sent.is_some());
+            let retitle = name.starts_with("claude-agent-acp-0.112.0") || name.starts_with("codex-acp-2.12.0");
+            assert_eq!(conversation.retitle, retitle, "{name}");
+        }
+        assert!(with_usage >= 10, "{with_usage}");
+    }
+
+    /// `agents-session-info`'s captures (its capture requests 1 and 2),
+    /// made on Windows.
+    const INFO_CAPTURES: [(&str, &[u8]); 6] = [
+        (
+            "agy-1.5.17-usage-cost",
+            include_bytes!("../../../tests/fixtures/acp/agy-1.5.17-usage-cost.log"),
+        ),
+        (
+            "claude-agent-acp-0.113.0-set-title",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-set-title.log"),
+        ),
+        (
+            "claude-agent-acp-0.113.0-usage-cost",
+            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-usage-cost.log"),
+        ),
+        (
+            "codex-acp-2.12.1-set-title",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-set-title.log"),
+        ),
+        (
+            "codex-acp-2.12.1-usage-cost",
+            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-usage-cost.log"),
+        ),
+        (
+            "copilot-1.0.117-usage-cost",
+            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-usage-cost.log"),
+        ),
+    ];
+
+    fn info_capture(name: &str) -> &'static [u8] {
+        INFO_CAPTURES
+            .iter()
+            .find(|(capture, _)| *capture == name)
+            .unwrap_or_else(|| panic!("no capture {name}"))
+            .1
+    }
+
+    /// The capture's lines from the agent, as JSON, with their place.
+    fn agent_lines(log: &[u8]) -> impl Iterator<Item = (usize, Value)> + '_ {
+        std::str::from_utf8(log)
+            .expect("text")
+            .lines()
+            .enumerate()
+            .filter_map(|(at, line)| Some((at, line.strip_prefix("a>c\t")?)))
+            .filter_map(|(at, line)| Some((at, serde_json::from_str::<Value>(line).ok()?)))
+    }
+
+    /// The `session/update`'s update of a line, else `Null`.
+    fn update_in(line: &Value) -> &Value {
+        &line["params"]["update"]
+    }
+
+    /// A capture played in the directory it was made in (a Windows one).
+    fn replay_info(log: &[u8]) -> Agent {
+        let cwd = std::str::from_utf8(log)
+            .expect("text")
+            .lines()
+            .filter_map(|line| line.strip_prefix("c>a\t"))
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|line| line["method"] == "session/new")
+            .and_then(|line| line["params"]["cwd"].as_str().map(str::to_owned))
+            .expect("a session/new");
+        let mut agent = Agent::in_dir(&cwd);
+        agent.step(Input::Spawned);
+        replay_into(agent, log, |_| {})
+    }
+
+    /// `log`'s lines up to and including the agent's `n`th (from 0) that
+    /// `pick` takes.
+    fn upto(log: &[u8], n: usize, pick: impl Fn(&Value) -> bool) -> Vec<u8> {
+        let (last, _) = agent_lines(log)
+            .filter(|(_, line)| pick(line))
+            .nth(n)
+            .expect("enough lines");
+        let lines: Vec<&[u8]> = log.split(|b| *b == b'\n').take(last + 1).collect();
+        lines.join(&b'\n')
+    }
+
+    fn details(agent: &Agent) -> brindle_transcript::SessionDetails {
+        *agent
+            .s
+            .transcript
+            .conversation()
+            .expect("a conversation")
+            .details
+            .clone()
+    }
+
+    fn title(agent: &Agent) -> Option<&str> {
+        agent.s.transcript.conversation().and_then(|c| c.title.as_deref())
+    }
+
+    /// Claude 0.113 and Codex 2.12.1 answer `session/set_title` with the
+    /// title they stored, made one line and trimmed (`agents-session-info`
+    /// decision 8): the answer alone names the conversation, with the
+    /// `session_info_update`s after the rename left out.
+    #[test]
+    fn the_captured_renames_take_the_answers_normalised_title() {
+        for name in ["claude-agent-acp-0.113.0-set-title", "codex-acp-2.12.1-set-title"] {
+            let log = info_capture(name);
+            let agent = replay_info(log);
+            let conversation = agent.s.transcript.conversation().expect("a conversation");
+            assert!(conversation.retitle, "{name}");
+            assert_eq!(title(&agent), Some("padded title"), "{name}");
+            // Without the agent's updates after the first rename.
+            let text = std::str::from_utf8(log).expect("text");
+            let first = text
+                .lines()
+                .position(|line| line.starts_with("c>a\t") && line.contains("session/set_title"))
+                .expect("a rename");
+            let answers_only: Vec<&str> = text
+                .lines()
+                .enumerate()
+                .filter(|(at, line)| *at < first || !line.contains("\"session_info_update\""))
+                .map(|(_, line)| line)
+                .collect();
+            let agent = replay_info(answers_only.join("\n").as_bytes());
+            assert_eq!(title(&agent), Some("padded title"), "{name}: the answer alone");
+            // The answer to the first rename named it before the second.
+            let upto_first_answer = upto(log, 0, |line| line["result"]["title"].is_string());
+            let filtered: Vec<&[u8]> = upto_first_answer
+                .split(|b| *b == b'\n')
+                .enumerate()
+                .filter(|(at, line)| *at < first || !line.windows(21).any(|w| w == b"\"session_info_update\""))
+                .map(|(_, line)| line)
+                .collect();
+            let agent = replay_info(&filtered.join(&b'\n'));
+            assert_eq!(title(&agent), Some("Renamed by Brindle"), "{name}: the first answer");
+        }
+    }
+
+    /// Codex's `session_info_update` of `_meta.codex.threadStatus` alone
+    /// keeps the title, and is kept itself, each replacing the last whole
+    /// (an idle status has no `activeFlags`).
+    #[test]
+    fn codexs_captured_thread_status_keeps_the_title_and_is_kept() {
+        let log = info_capture("codex-acp-2.12.1-usage-cost");
+        let status_only = |line: &Value| {
+            update_in(line)["sessionUpdate"] == "session_info_update"
+                && update_in(line).get("title").is_none()
+        };
+        // The third is the first after the title.
+        let agent = replay_info(&upto(log, 2, status_only));
+        assert_eq!(title(&agent), Some("Turn 1: reply with the single word OK."));
+        assert_eq!(
+            Value::Object(details(&agent).info),
+            json!({"_meta": {"codex": {"threadStatus": {"type": "active", "activeFlags": []}}}})
+        );
+        let agent = replay_info(log);
+        assert_eq!(title(&agent), Some("Single-word OK response"));
+        assert_eq!(
+            Value::Object(details(&agent).info),
+            json!({"_meta": {"codex": {"threadStatus": {"type": "idle"}}}})
+        );
+        assert_eq!(details(&agent).cost, None, "Codex sends no cost");
+    }
+
+    /// Claude 0.113 sends its cumulative cost on each turn's last
+    /// `usage_update`: one without a cost keeps it, a `_meta` naming only
+    /// the model keeps the rate limits and origin an earlier one gave, and
+    /// `updatedAt` is kept from the first `session_info_update` through
+    /// the later one that has none.
+    #[test]
+    fn claudes_captured_usage_keeps_its_cost_rate_limits_and_time() {
+        // In micro-dollars: serde_json reads the captured decimals to the
+        // nearest float it finds, not always the nearest float there is.
+        let usd = |agent: &Agent| {
+            details(agent).cost.map(|cost| {
+                let amount = cost.amount.as_f64().expect("a number");
+                ((amount * 1e6).round(), cost.currency)
+            })
+        };
+        let log = info_capture("claude-agent-acp-0.113.0-usage-cost");
+        let is_usage = |line: &Value| update_in(line)["sessionUpdate"] == "usage_update";
+        // The fourth names the model alone, after the first turn's cost.
+        let agent = replay_info(&upto(log, 3, is_usage));
+        assert_eq!(usd(&agent), Some((104_407.0, "USD".to_owned())));
+        let usage = details(&agent).usage;
+        let meta = usage["_meta"].as_object().expect("a _meta");
+        assert_eq!(meta["_claude/model"], "claude-sonnet-5-5");
+        assert_eq!(meta["_claude/origin"], json!({"kind": "human"}));
+        assert_eq!(meta["_claude/rateLimit"]["rateLimitType"], "seven_day");
+        assert_eq!(meta["_claude/rateLimit"]["utilization"], json!(0.59));
+        assert_eq!(usage.len(), 1, "only _meta is untyped: {usage:?}");
+        let agent = replay_info(log);
+        assert_eq!(usd(&agent), Some((204_092.0, "USD".to_owned())));
+        assert_eq!(details(&agent).updated_at.as_deref(), Some("2026-11-28T19:06:34.589Z"));
+        let agent = replay_info(info_capture("claude-agent-acp-0.113.0-set-title"));
+        assert_eq!(
+            details(&agent).updated_at.as_deref(),
+            Some("2026-11-28T19:05:19.463Z"),
+            "a rename's update has no time, and keeps it"
+        );
+        assert_eq!(usd(&agent), Some((258_066.0, "USD".to_owned())));
+    }
+
+    /// Every capture of every agent keeps each key its `session_info_update`s
+    /// and `usage_update`s sent, at the last value sent (by namespace in
+    /// `_meta`), with nothing left out (`agents-session-info` decision 14).
+    #[test]
+    fn every_info_capture_keeps_every_key_its_agent_sent() {
+        let typed = |kind: &str, key: &str, value: &Value| match (kind, key) {
+            ("session_info_update", "title" | "updatedAt") => value.is_string() || value.is_null(),
+            ("usage_update", "used" | "size") => true,
+            ("usage_update", "cost") => value.get("amount").is_some_and(Value::is_number),
+            _ => key == "sessionUpdate",
+        };
+        for (name, log) in INFO_CAPTURES {
+            let mut info = serde_json::Map::new();
+            let mut usage = serde_json::Map::new();
+            let (mut updated_at, mut cost) = (None, None);
+            for (_, line) in agent_lines(log) {
+                let update = update_in(&line);
+                let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+                let kept = match kind {
+                    "session_info_update" => &mut info,
+                    "usage_update" => &mut usage,
+                    _ => continue,
+                };
+                for (key, value) in update.as_object().expect("an object") {
+                    match (key.as_str(), value) {
+                        ("updatedAt", Value::String(time)) => updated_at = Some(time.clone()),
+                        ("cost", cost_sent) if typed(kind, key, cost_sent) => {
+                            cost = cost_sent["amount"].as_f64();
+                        }
+                        _ if typed(kind, key, value) => {}
+                        ("_meta", Value::Object(namespaces)) => {
+                            let meta = kept
+                                .entry("_meta")
+                                .or_insert_with(|| json!({}))
+                                .as_object_mut()
+                                .expect("an object");
+                            meta.extend(namespaces.clone());
+                        }
+                        _ => {
+                            kept.insert(key.clone(), value.clone());
+                        }
+                    }
+                }
+            }
+            let agent = replay_info(log);
+            let details = details(&agent);
+            assert_eq!(details.info, info, "{name}");
+            assert_eq!(details.usage, usage, "{name}");
+            assert_eq!(details.updated_at, updated_at, "{name}");
+            assert_eq!(details.cost.and_then(|c| c.amount.as_f64()), cost, "{name}");
+            assert_eq!(details.omitted, 0, "{name}");
         }
     }
 

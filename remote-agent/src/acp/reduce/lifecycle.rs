@@ -130,12 +130,14 @@ pub enum Replay {
 }
 
 /// What `initialize` said that the agent's ready state and conversation
-/// carry: its name and version, and what it offers for continuing.
+/// carry: its name and version, what it offers for continuing, and whether
+/// it takes a conversation's title (`agents-session-info`, decision 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Greeting {
     pub name: Option<String>,
     pub version: Option<String>,
     pub continuation: Continuation,
+    pub retitle: bool,
 }
 
 /// How a continue goes on once the new agent has answered `initialize`
@@ -379,8 +381,12 @@ impl Step<'_> {
                         id: session,
                         cwd: self.s.cwd.clone(),
                         continuation: login.greeting.continuation,
-                        // `ready` takes the title from the log.
+                        // `ready` takes the title, usage and details from
+                        // the log.
                         title: None,
+                        usage: None,
+                        retitle: false,
+                        details: Box::default(),
                     },
                     log: Log::Kept,
                 }
@@ -535,6 +541,7 @@ impl Step<'_> {
                     name,
                     version,
                     continuation: initialized.continuation,
+                    retitle: initialized.retitle,
                 };
                 self.s.lists = initialized.lists;
                 self.s.prompts = initialized.prompts;
@@ -641,6 +648,9 @@ impl Step<'_> {
                         cwd: self.s.cwd.clone(),
                         continuation: greeting.continuation,
                         title: None,
+                        usage: None,
+                        retitle: false,
+                        details: Box::default(),
                     },
                     log: Log::Fresh,
                 }
@@ -747,8 +757,12 @@ impl Step<'_> {
                         id: conversation,
                         cwd: self.s.cwd.clone(),
                         continuation: greeting.continuation,
-                        // `ready` takes the title from the log.
+                        // `ready` takes the title, usage and details from
+                        // the log.
                         title: None,
+                        usage: None,
+                        retitle: false,
+                        details: Box::default(),
                     },
                     log,
                 };
@@ -789,20 +803,26 @@ impl Step<'_> {
         offered: Offered,
         opened: Opened,
     ) {
-        // The same ACP session keeps its title (a login's restart, a
-        // continue by resume or load); a new one has none yet.
-        let title = self
+        // The same ACP session keeps its title, usage and details (a
+        // login's restart, a continue by resume or load); a new one has
+        // none yet (`agents-session-info` decisions 3 and 14).
+        let (title, usage, details) = self
             .s
             .transcript
             .conversation()
             .filter(|conversation| conversation.id == session)
-            .and_then(|conversation| conversation.title.clone());
+            .map_or_else(Default::default, |conversation| {
+                (conversation.title.clone(), conversation.usage, conversation.details.clone())
+            });
         self.emit(Event::Conversation {
             conversation: Conversation {
                 id: session.clone(),
                 cwd: self.s.cwd.clone(),
                 continuation: greeting.continuation,
                 title,
+                usage,
+                retitle: greeting.retitle,
+                details,
             },
         });
         // The start's options are the ones that stand, whole; a mode is
@@ -843,17 +863,18 @@ impl Step<'_> {
             | AgentState::Lost { .. }
             | AgentState::Choosing { .. } => (None, None),
         };
-        let continuation = self
+        let (continuation, retitle) = self
             .s
             .transcript
             .conversation()
-            .map_or(Continuation::Neither, |conversation| {
-                conversation.continuation
+            .map_or((Continuation::Neither, false), |conversation| {
+                (conversation.continuation, conversation.retitle)
             });
         Greeting {
             name,
             version,
             continuation,
+            retitle,
         }
     }
 }

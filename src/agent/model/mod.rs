@@ -53,6 +53,7 @@ mod phase;
 mod prompt;
 mod queue;
 mod recovery;
+mod usage;
 #[cfg(test)]
 mod harness;
 
@@ -79,6 +80,7 @@ pub use phase::DisabledWhy;
 pub use prompt::{ALREADY_QUEUED, UNSENT};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
+pub use usage::{UsageLevel, UsageNote};
 
 /// The client protocol version that carries agent sessions.
 pub const AGENT_PROTOCOL: u32 = 4;
@@ -411,6 +413,31 @@ impl ChatModel {
             .unwrap_or_else(|| self.profile.clone())
     }
 
+    /// Whether a tab renamed to `title` asks the agent to rename its
+    /// conversation (OpenSpec change `agents-session-info`, decision 8):
+    /// only while the agent is ready, when its conversation takes a title,
+    /// and when `title` isn't the conversation's already.
+    pub fn retitle(&self, title: &str) -> bool {
+        let ready = match &self.phase {
+            AgentPhase::Live(AgentState::Ready { .. }) => true,
+            AgentPhase::Live(
+                AgentState::Starting
+                | AgentState::Choosing { .. }
+                | AgentState::LoginRequired { .. }
+                | AgentState::LoggingIn { .. }
+                | AgentState::Failed { .. }
+                | AgentState::Exited { .. }
+                | AgentState::Lost { .. },
+            )
+            | AgentPhase::Connecting
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. } => false,
+        };
+        let Some(conversation) = self.conversation.as_ref().filter(|_| ready) else { return false };
+        conversation.retitle && !title.trim().is_empty() && conversation.title.as_deref() != Some(title)
+    }
+
     /// The agent's name for the failure texts' `{agent}`: its name from the
     /// last `Ready` that gave one (kept after it exits or fails), else the
     /// profile's.
@@ -514,6 +541,70 @@ impl ChatModel {
 mod tests {
     use super::harness::*;
     use super::*;
+
+    /// `agents-session-info` decision 8: a rename is sent only to a ready
+    /// agent whose conversation takes a title, and only for a title that
+    /// isn't its already.
+    #[test]
+    fn a_rename_goes_to_a_ready_agent_that_takes_a_title() {
+        let mut zone = Zone::new(None);
+        assert!(!zone.model.retitle("Build"), "no agent yet");
+        zone.feed(&[session_info(Some("Old"), None, true)]);
+        assert!(!zone.model.retitle("Build"), "starting");
+        zone.feed(&[ready()]);
+        assert!(zone.model.retitle("Build"));
+        assert!(!zone.model.retitle("Old"), "the conversation's title already");
+        assert!(!zone.model.retitle("  "), "a blank title");
+        zone.feed(&[session_info(Some("Old"), None, false)]);
+        assert!(!zone.model.retitle("Build"), "an agent that doesn't take a title");
+        zone.feed(&[session_info(None, None, true)]);
+        assert!(zone.model.retitle("Build"), "an untitled conversation");
+        for state in [
+            AgentState::Starting,
+            AgentState::LoginRequired { message: "log in".into(), methods: Vec::new() },
+            AgentState::Exited { code: Some(0), stderr: String::new() },
+            AgentState::Lost { message: "gone".into() },
+        ] {
+            zone.feed(&[agent_state(state.clone())]);
+            assert!(!zone.model.retitle("Build"), "{state:?}");
+        }
+        assert!(!Zone::ready().model.retitle("Build"), "a ready agent with no conversation");
+    }
+
+    /// A rename's answer: an OK changes nothing until the conversation
+    /// does; the server's refusal is the notice line's text; one that
+    /// couldn't go says nothing, the tab reading the new name already.
+    #[test]
+    fn a_renames_answer() {
+        let mut zone = Zone::ready();
+        zone.model.sent(3, Sent::SetTitle);
+        assert_eq!(zone.model.replied(3, Ok(())), Replied::Nothing);
+        zone.model.sent(4, Sent::SetTitle);
+        assert_eq!(
+            zone.model.replied(4, Err("session 2: the agent can't take a title".into())),
+            Replied::TitleRefused("the conversation wasn't renamed: the agent can't take a title".into())
+        );
+        assert_eq!(zone.model.refusal(), None, "not beside the input");
+        for why in [NotSent::Gone, NotSent::LinkDown, NotSent::Starting] {
+            assert_eq!(zone.model.not_sent(Sent::SetTitle, why), Replied::Nothing, "{why:?}");
+            assert_eq!(zone.model.refusal(), None, "{why:?}");
+        }
+    }
+
+    /// `agents-session-info` decision 5: the zone's note follows the
+    /// conversation it last saw, through an exit.
+    #[test]
+    fn the_usage_note_follows_the_conversation() {
+        let mut zone = Zone::ready();
+        assert_eq!(zone.model.usage_note(), None);
+        zone.feed(&[session_info(None, None, false)]);
+        assert_eq!(zone.model.usage_note(), None, "no usage yet");
+        zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
+        let note = zone.model.usage_note().unwrap();
+        assert_eq!((note.label.as_str(), note.level), ("Context 7% · 29.8k/400k", UsageLevel::Normal));
+        zone.feed(&[agent_state(AgentState::Exited { code: Some(0), stderr: String::new() })]);
+        assert_eq!(zone.model.usage_note().map(|note| note.percent), Some(Some(7)), "kept once the agent exits");
+    }
 
     /// `agents-session-title` decision 5: the title is the conversation's
     /// title, else the profile's name; the agent's own name labels only

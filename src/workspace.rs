@@ -345,8 +345,9 @@ pub enum Launch {
     Request(LaunchRequest),
     /// A window recorded by session restore.
     Restore(WindowState),
-    /// `brindle --attach ID`: that detached session, or why it can't be.
-    Attach { session: u32, target: Result<SessionInfo, String> },
+    /// `brindle --attach ID`: that detached session, or why it can't be
+    /// (boxed, as a session's listing is far larger than the others).
+    Attach { session: u32, target: Box<Result<SessionInfo, String>> },
 }
 
 enum PaletteKind {
@@ -805,7 +806,7 @@ impl Workspace {
         match launch {
             Launch::Request(request) => self.launch(request, window, cx),
             Launch::Restore(state) => self.restore(state, window, cx),
-            Launch::Attach { session, target } => self.launch_attach(session, target, window, cx),
+            Launch::Attach { session, target } => self.launch_attach(session, *target, window, cx),
         }
     }
 
@@ -1961,10 +1962,15 @@ impl Workspace {
         let this = cx.entity().downgrade();
         let submit: SubmitFn = Rc::new(move |text, cx| {
             this.update(cx, |this, cx| {
-                if let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id)
-                    && tab.set_manual_title(&text, cx)
-                {
+                let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
+                if tab.set_manual_title(&text, cx) {
                     cx.notify();
+                }
+                // A manual title renames the active agent's conversation too
+                // (`agents-session-info` decision 8); a cleared one sends
+                // nothing, since ACP can't unset a title.
+                if let Some(title) = tab.manual_title.clone() {
+                    tab.zones.update(cx, |zones, cx| zones.retitle_active(&title, cx));
                 }
             })
             .ok();

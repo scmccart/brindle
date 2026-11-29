@@ -25,12 +25,23 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use brindle_transcript::{
-    AgentState, Attachment, AttachmentId, ImageType, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
+    AgentState, Attachment, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
     FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, OptionCategory,
     OptionChoice, OptionControl, Output, PermissionKind, PermissionOption, PermissionOutcome,
     SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
 };
-use serde_json::Value;
+use brindle_transcript::{Cost, SessionDetails};
+use serde_json::{Map, Value, json};
+
+/// A JSON object's map, for a conversation's details.
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            panic!("not an object: {value}")
+        }
+    }
+}
 
 /// Declares an enum's forms: a function naming the form of a value, from a
 /// match over every variant with no `_ =>` arm (railway R3), and the list
@@ -758,6 +769,61 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 "Hello.txt file creation",
             ),
         ),
+        // Added by `agents-session-info`, within protocol 4 before it
+        // shipped (its design decision 1): a conversation's usage, and an
+        // agent that takes a title.
+        (
+            "conversation-usage",
+            Event::Conversation {
+                conversation: Conversation {
+                    usage: Some(ContextUsage {
+                        used: 29754,
+                        size: 400000,
+                    }),
+                    ..conversation_of("sess-6", Continuation::Resume)
+                },
+            },
+        ),
+        (
+            "conversation-retitle",
+            Event::Conversation {
+                conversation: Conversation {
+                    title: Some("Build".into()),
+                    retitle: true,
+                    ..conversation_of("sess-7", Continuation::ResumeAndLoad)
+                },
+            },
+        ),
+        // Its decision 14: everything else the agent said of the session,
+        // the time and cost typed, the rest as sent (Codex's thread status,
+        // Claude's model and rate limits, from the captures).
+        (
+            "conversation-details",
+            Event::Conversation {
+                conversation: Conversation {
+                    title: Some("Single word OK reply".into()),
+                    usage: Some(ContextUsage {
+                        used: 43661,
+                        size: 1000000,
+                    }),
+                    details: Box::new(SessionDetails {
+                        updated_at: Some("2026-11-28T19:06:34.589Z".into()),
+                        cost: Some(Cost {
+                            amount: serde_json::Number::from_f64(0.1044066).expect("finite"),
+                            currency: "USD".into(),
+                        }),
+                        info: object(json!({"_meta": {"codex": {"threadStatus": {"type": "idle"}}}})),
+                        usage: object(json!({"_meta": {
+                            "_claude/model": "claude-sonnet-5-5",
+                            "_claude/origin": {"kind": "human"},
+                            "_claude/rateLimit": {"status": "allowed_warning", "resetsAt": 1796356800,
+                                "rateLimitType": "seven_day", "utilization": 0.59}}})),
+                        omitted: 2,
+                    }),
+                    ..conversation_of("sess-8", Continuation::ResumeAndLoad)
+                },
+            },
+        ),
         // Added by `agents-log-paging`, within protocol 4 before it shipped
         // (its design decision 2): a page's window.
         (
@@ -1017,24 +1083,29 @@ fn select_option(
     }
 }
 
+fn conversation_of(id: &str, continuation: Continuation) -> Conversation {
+    Conversation {
+        id: id.into(),
+        cwd: "/home/u/src".into(),
+        continuation,
+        title: None,
+        usage: None,
+        retitle: false,
+        details: Default::default(),
+    }
+}
+
 fn conversation(id: &str, continuation: Continuation) -> Event {
     Event::Conversation {
-        conversation: Conversation {
-            id: id.into(),
-            cwd: "/home/u/src".into(),
-            continuation,
-            title: None,
-        },
+        conversation: conversation_of(id, continuation),
     }
 }
 
 fn titled(id: &str, continuation: Continuation, title: &str) -> Event {
     Event::Conversation {
         conversation: Conversation {
-            id: id.into(),
-            cwd: "/home/u/src".into(),
-            continuation,
             title: Some(title.into()),
+            ..conversation_of(id, continuation)
         },
     }
 }
@@ -1180,18 +1251,32 @@ fn every_form_appears_in_a_fixture() {
 /// name: a key added there is an entry, not an unknown field.
 const MAP_FIELDS: [&str; 1] = ["env"];
 
+/// The fields of a conversation's `details` that hold what the agent sent
+/// as it sent it (`agents-session-info` decision 14): raw JSON, every key
+/// and string the agent's, so neither a field nor an enum value.
+const RAW_FIELDS: [&str; 2] = ["info", "usage"];
+
+/// Whether `key` in an object under `parent` is a map or raw JSON.
+fn opaque(parent: &str, key: &str) -> bool {
+    MAP_FIELDS.contains(&key) || (parent == "details" && RAW_FIELDS.contains(&key))
+}
+
 /// `value` with a field it doesn't know added to every object in it but
-/// the maps ([`MAP_FIELDS`]).
+/// the maps ([`MAP_FIELDS`]) and the raw values ([`RAW_FIELDS`]).
 fn with_unknown_fields(value: &Value) -> Value {
+    with_unknown_fields_in("", value)
+}
+
+fn with_unknown_fields_in(parent: &str, value: &Value) -> Value {
     match value {
         Value::Object(object) => {
             let mut object: serde_json::Map<String, Value> = object
                 .iter()
                 .map(|(key, inner)| {
-                    let inner = if MAP_FIELDS.contains(&key.as_str()) {
+                    let inner = if opaque(parent, key) {
                         inner.clone()
                     } else {
-                        with_unknown_fields(inner)
+                        with_unknown_fields_in(key, inner)
                     };
                     (key.clone(), inner)
                 })
@@ -1202,7 +1287,12 @@ fn with_unknown_fields(value: &Value) -> Value {
             );
             Value::Object(object)
         }
-        Value::Array(items) => Value::Array(items.iter().map(with_unknown_fields).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| with_unknown_fields_in(parent, item))
+                .collect(),
+        ),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => value.clone(),
     }
 }
@@ -1260,18 +1350,26 @@ const ENUM_FIELDS: [&str; 17] = [
     "continuation",
 ];
 
-/// Each copy of `value` with one enum-valued string replaced by `unknown`.
+/// Each copy of `value` with one enum-valued string replaced by `unknown`,
+/// none inside raw values ([`RAW_FIELDS`]).
 fn with_one_unknown_value(value: &Value, unknown: &str) -> Vec<Value> {
+    with_one_unknown_value_in("", value, unknown)
+}
+
+fn with_one_unknown_value_in(parent: &str, value: &Value, unknown: &str) -> Vec<Value> {
     let mut copies = Vec::new();
     match value {
         Value::Object(object) => {
             for (key, inner) in object {
+                if parent == "details" && RAW_FIELDS.contains(&key.as_str()) {
+                    continue;
+                }
                 if ENUM_FIELDS.contains(&key.as_str()) && inner.is_string() {
                     let mut copy = object.clone();
                     copy.insert(key.clone(), Value::String(unknown.into()));
                     copies.push(Value::Object(copy));
                 }
-                for changed in with_one_unknown_value(inner, unknown) {
+                for changed in with_one_unknown_value_in(key, inner, unknown) {
                     let mut copy = object.clone();
                     copy.insert(key.clone(), changed);
                     copies.push(Value::Object(copy));
@@ -1280,7 +1378,7 @@ fn with_one_unknown_value(value: &Value, unknown: &str) -> Vec<Value> {
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                for changed in with_one_unknown_value(item, unknown) {
+                for changed in with_one_unknown_value_in(parent, item, unknown) {
                     let mut copy = items.clone();
                     copy[index] = changed;
                     copies.push(Value::Array(copy));

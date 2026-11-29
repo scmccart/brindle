@@ -913,6 +913,8 @@ pub(super) enum AgentRequest {
     ReadAttachment,
     /// `AGENT_FIND_FILES` (`agents-file-mentions`).
     FindFiles,
+    /// `AGENT_SET_TITLE` (OpenSpec change `agents-session-info`).
+    SetTitle,
 }
 
 impl AgentRequest {
@@ -935,6 +937,7 @@ impl AgentRequest {
             Self::UploadEnd => "AGENT_UPLOAD_END",
             Self::ReadAttachment => "AGENT_READ_ATTACHMENT",
             Self::FindFiles => "AGENT_FIND_FILES",
+            Self::SetTitle => "AGENT_SET_TITLE",
         }
     }
 }
@@ -1034,6 +1037,9 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         }
         ToCore::AgentFindFiles(find) => {
             gated(AgentRequest::FindFiles, Some(find.req), Some(find.session))
+        }
+        ToCore::AgentSetTitle(set) => {
+            gated(AgentRequest::SetTitle, Some(set.req), Some(set.session))
         }
     }
 }
@@ -1897,6 +1903,7 @@ mod tests {
             (AgentRequest::UploadEnd, "AGENT_UPLOAD_END needs client protocol 4"),
             (AgentRequest::ReadAttachment, "AGENT_READ_ATTACHMENT needs client protocol 4"),
             (AgentRequest::FindFiles, "AGENT_FIND_FILES needs client protocol 4"),
+            (AgentRequest::SetTitle, "AGENT_SET_TITLE needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -1918,7 +1925,7 @@ mod tests {
     fn every_agent_message_is_gated_with_its_request_and_session() {
         use brindle_remote_protocol::client::{
             self, AgentChoose, AgentFetch, AgentList, AgentLogin, AgentPermission, AgentPrompt,
-            AgentSetOption, OptionValue, SessionRef, SpawnAgent,
+            AgentSetOption, AgentSetTitle, OptionValue, SessionRef, SpawnAgent,
         };
         let request = client::AgentRequest { req: 5, session: 9 };
         let cases = [
@@ -2061,6 +2068,16 @@ mod tests {
                 }),
                 AgentRequest::SetOption,
                 Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentSetTitle(AgentSetTitle {
+                    req: 6,
+                    session: 9,
+                    title: "Build".into(),
+                }),
+                AgentRequest::SetTitle,
+                Some(6),
                 Some(9),
             ),
         ];

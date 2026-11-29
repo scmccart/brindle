@@ -412,6 +412,9 @@ mod tests {
             cwd: "/home/u/src".into(),
             continuation: crate::agent::transcript::Continuation::Resume,
             title: None,
+            usage: None,
+            retitle: false,
+            details: Default::default(),
         }
     }
 

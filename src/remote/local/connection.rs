@@ -2672,7 +2672,8 @@ impl Connection {
             | ToCore::AgentUploadBegin(client::AgentUploadBegin { req, .. })
             | ToCore::AgentUploadEnd(client::AgentUploadEnd { req, .. })
             | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. })
-            | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. }) => Some(*req),
+            | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. })
+            | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3024,6 +3025,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentUploadEnd(_)
         | ToCore::AgentReadAttachment(_)
         | ToCore::AgentFindFiles(_)
+        | ToCore::AgentSetTitle(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3447,6 +3449,15 @@ impl Running {
         self.agent_request(|req| ToCore::AgentSetOption(client::AgentSetOption { req, session, option, value }))
     }
 
+    /// Gives the session's conversation the title `title`
+    /// (`AGENT_SET_TITLE`, OpenSpec change `agents-session-info`): `OK`
+    /// once the agent was asked; the title comes as a `Conversation` event
+    /// once the agent answers.
+    pub fn set_title(&self, title: &str) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let title = title.to_string();
+        self.agent_request(|req| ToCore::AgentSetTitle(client::AgentSetTitle { req, session, title }))
+    }
     /// Cancels the running turn (`AGENT_CANCEL`, which has no answer; a
     /// refused one comes back as the session's note); [`NotSent::Gone`]
     /// once the connection no longer shows the session.

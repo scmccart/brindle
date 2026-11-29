@@ -209,6 +209,12 @@
 //!   that directory with `/` between names, best first, with `partial`
 //!   when a bound stopped the walk early. Only the client that has the
 //!   session attached may send it; the agent never can.
+//! - Titles (OpenSpec change `agents-session-info`, amending protocol 4
+//!   before it shipped): `AGENT_SET_TITLE` → `OK` or `ERROR` asks a ready
+//!   agent whose conversation takes a title (its `retitle`) to store
+//!   `title` as the conversation's: `OK` means asked (or already so), and
+//!   the agent's answer arrives as the conversation's event. `LIST`'s
+//!   `AgentInfo` carries the conversation's title.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -274,8 +280,9 @@ pub const MSG_AGENT_UPLOAD_BEGIN: u8 = 27;
 pub const MSG_AGENT_UPLOAD_CHUNK: u8 = 28;
 /// Protocol 4 (`agents-prompt-images`).
 pub const MSG_AGENT_UPLOAD_END: u8 = 29;
-/// Protocol 4 (`agents-session-list`; 30 is kept for the changes planned
-/// before it).
+/// Protocol 4 (`agents-session-info`).
+pub const MSG_AGENT_SET_TITLE: u8 = 30;
+/// Protocol 4 (`agents-session-list`).
 pub const MSG_AGENT_LIST: u8 = 31;
 /// Protocol 4 (`agents-session-list`): the first of the clients' second
 /// block, since 32 to 63 are the core's.
@@ -563,6 +570,15 @@ pub struct AgentInfo {
     /// The name the agent gave in `initialize`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The conversation's title, when it has one, whatever the agent's
+    /// state (OpenSpec change `agents-session-info`, decision 7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// When the agent last said the conversation changed, as it sent it
+    /// (ACP's `updatedAt`, an ISO 8601 time), when it has (OpenSpec change
+    /// `agents-session-info`, decision 14). An older server sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
 }
 
 /// What an agent session is doing, in program status's names: `working`
@@ -761,6 +777,16 @@ pub struct AgentSetOption {
     pub session: SessionId,
     pub option: String,
     pub value: OptionValue,
+}
+
+/// `AGENT_SET_TITLE` (protocol 4, OpenSpec change `agents-session-info`):
+/// give the session's conversation the title `title`, which the core
+/// cleans as it cleans an agent's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSetTitle {
+    pub req: RequestId,
+    pub session: SessionId,
+    pub title: String,
 }
 
 /// The value an `AGENT_SET_OPTION` sets: one of a select option's choices,
@@ -1439,6 +1465,8 @@ pub enum ToCore {
     AgentReadAttachment(AgentReadAttachment),
     /// Protocol 4, to a core that offers it: search the session's files.
     AgentFindFiles(AgentFindFiles),
+    /// Protocol 4: give the session's conversation a title.
+    AgentSetTitle(AgentSetTitle),
 }
 
 impl ToCore {
@@ -1475,6 +1503,7 @@ impl ToCore {
             Self::AgentUploadEnd(m) => wire::json(MSG_AGENT_UPLOAD_END, m),
             Self::AgentReadAttachment(m) => wire::json(MSG_AGENT_READ_ATTACHMENT, m),
             Self::AgentFindFiles(m) => wire::json(MSG_AGENT_FIND_FILES, m),
+            Self::AgentSetTitle(m) => wire::json(MSG_AGENT_SET_TITLE, m),
         }
     }
 
@@ -1519,6 +1548,9 @@ impl ToCore {
                 Self::AgentReadAttachment(wire::from_json("AGENT_READ_ATTACHMENT", frame)?)
             }
             MSG_AGENT_FIND_FILES => Self::AgentFindFiles(wire::from_json("AGENT_FIND_FILES", frame)?),
+            MSG_AGENT_SET_TITLE => {
+                Self::AgentSetTitle(wire::from_json("AGENT_SET_TITLE", frame)?)
+            }
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
     }
@@ -1890,6 +1922,11 @@ pub(crate) mod samples {
                 option: "fast".into(),
                 value: OptionValue::Toggle { on: true },
             }),
+            ToCore::AgentSetTitle(AgentSetTitle {
+                req: 25,
+                session: 9,
+                title: "Build".into(),
+            }),
             ToCore::SpawnAgent(SpawnAgent {
                 req: 23,
                 command: "fake-acp-agent".into(),
@@ -1995,6 +2032,8 @@ pub(crate) mod samples {
                     agent: Some(AgentInfo {
                         activity: AgentActivity::Blocked,
                         name: Some("claude-agent-acp".into()),
+                        title: Some("Hello.txt file creation".into()),
+                        updated_at: Some("2026-11-28T19:05:19.463Z".into()),
                     }),
                     ..Default::default()
                 }],
@@ -2714,6 +2753,27 @@ mod tests {
             frame.payload,
             br#"{"req":1,"command":"agent","args":[],"cwd":null,"env":{},"policy":"kill","attachments_dir":"/data/brindle","attachments_keep_days":0}"#
         );
+        // AGENT_SET_TITLE is type 30 (`agents-session-info`); a missing
+        // field or a title that isn't a string doesn't decode.
+        let frame = ToCore::AgentSetTitle(AgentSetTitle {
+            req: 4,
+            session: 5,
+            title: "Build".into(),
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(frame.msg_type, 30);
+        assert_eq!(frame.payload, br#"{"req":4,"session":5,"title":"Build"}"#);
+        for payload in [
+            &br#"{"req":4,"session":5}"#[..],
+            br#"{"req":4,"title":"t"}"#,
+            br#"{"session":5,"title":"t"}"#,
+            br#"{"req":4,"session":5,"title":null}"#,
+            br#"{"req":4,"session":5,"title":7}"#,
+        ] {
+            let frame = Frame::new(MSG_AGENT_SET_TITLE, payload.to_vec()).unwrap();
+            assert!(ToCore::decode(&frame).is_err(), "{payload:?}");
+        }
         // A conversation without its id is refused.
         let frame = Frame::new(
             MSG_SPAWN_AGENT,
@@ -2832,11 +2892,46 @@ mod tests {
             agent: Some(AgentInfo {
                 activity: AgentActivity::Done,
                 name: None,
+                title: None,
+                updated_at: None,
             }),
             ..info
         };
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.ends_with(r#""agent":{"activity":"done"}}"#), "{json}");
+        // A conversation's title (`agents-session-info`) is added after the
+        // name, and left out when there is none, as above.
+        let titled = SessionInfo {
+            agent: Some(AgentInfo {
+                activity: AgentActivity::Done,
+                name: Some("Codex".into()),
+                title: Some("Build".into()),
+                updated_at: None,
+            }),
+            ..info.clone()
+        };
+        let json = serde_json::to_string(&titled).unwrap();
+        assert!(
+            json.ends_with(r#""agent":{"activity":"done","name":"Codex","title":"Build"}}"#),
+            "{json}"
+        );
+        // And its time (decision 14) after the title.
+        let timed = SessionInfo {
+            agent: Some(AgentInfo {
+                activity: AgentActivity::Done,
+                name: None,
+                title: Some("Build".into()),
+                updated_at: Some("2026-11-28T19:05:19.463Z".into()),
+            }),
+            ..info
+        };
+        let json = serde_json::to_string(&timed).unwrap();
+        assert!(
+            json.ends_with(r#""agent":{"activity":"done","title":"Build","updated_at":"2026-11-28T19:05:19.463Z"}}"#),
+            "{json}"
+        );
+        let back = ToClient::decode(&Frame::new(MSG_SESSIONS, format!(r#"{{"req":1,"sessions":[{json}]}}"#).into_bytes()).unwrap()).unwrap();
+        assert!(matches!(&back, ToClient::Sessions(list) if list.sessions[0] == timed), "{back:?}");
         let frame = Frame::new(
             MSG_SESSIONS,
             br#"{"req":1,"sessions":[{"session":1,"pid":2,"agent":{"activity":"asleep"}}]}"#.to_vec(),

@@ -404,6 +404,10 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             format!(r#"{{"req":1,"sessions":[{{"session":1,"pid":2,"agent":{{"activity":{value},"name":{value}}}}}]}}"#),
         ));
         cases.push((
+            client::MSG_SESSIONS,
+            format!(r#"{{"req":1,"sessions":[{{"session":1,"pid":2,"agent":{{"activity":"done","title":{value},"updated_at":{value}}}}}]}}"#),
+        ));
+        cases.push((
             holder::MSG_SPAWN_PIPES,
             format!(r#"{{"session":1,"command":{value},"args":{value},"cwd":{value},"env":{value},"meta":{value}}}"#),
         ));
@@ -521,6 +525,11 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         cases.push((
             client::MSG_WELCOME,
             format!(r#"{{"protocol":4,"core_version":"v","pid":1,"find_files":{value}}}"#),
+        ));
+        // Titles (`agents-session-info`).
+        cases.push((
+            client::MSG_AGENT_SET_TITLE,
+            format!(r#"{{"req":{value},"session":{value},"title":{value}}}"#),
         ));
     }
     let decoders = decoders();

@@ -565,6 +565,8 @@ pub struct Gallery {
     conversation: Entity<MessageScroller>,
     conversation_items: Rc<RefCell<Vec<DemoItem>>>,
     prompt: Entity<PromptInput>,
+    /// A prompt input whose footer is a warning note alone.
+    full_prompt: Entity<PromptInput>,
     /// The layout section's two narrow disabled prompt inputs: the reason
     /// `LAYOUT_REASON`, and a one-letter reason to measure it against.
     narrow_prompts: [Entity<PromptInput>; 2],
@@ -853,6 +855,20 @@ impl Gallery {
                 ],
                 cx,
             );
+            // How full the agent's context is, at the row's end (OpenSpec
+            // change `agents-session-info`).
+            let note = brindle_ui::FooterNote { label: "Context 7% · 29.8k/400k".into(), tone: brindle_ui::FooterTone::Muted };
+            prompt.set_footer_note(Some(note), cx);
+            prompt
+        });
+        // A prompt input whose footer is a warning note alone: a context
+        // nearly full, with no options.
+        let full_prompt = cx.new(|cx| {
+            let mut prompt = PromptInput::new(cx);
+            prompt.set_placeholder("Ask anything…", cx);
+            let note =
+                brindle_ui::FooterNote { label: "Context 85% · 340k/400k".into(), tone: brindle_ui::FooterTone::Warning };
+            prompt.set_footer_note(Some(note), cx);
             prompt
         });
         // A narrow disabled prompt input with a reason (the layout section),
@@ -976,6 +992,7 @@ impl Gallery {
             conversation,
             conversation_items,
             prompt,
+            full_prompt,
             narrow_prompts,
             prompt_log: Vec::new(),
             thought_open: false,
@@ -2000,7 +2017,8 @@ impl Gallery {
                                     .overflow_hidden()
                                     .child(self.conversation.clone()),
                             )
-                            .child(recorded(self.prompt.clone(), "prompt-input", &self.records)),
+                            .child(recorded(self.prompt.clone(), "prompt-input", &self.records))
+                            .child(self.full_prompt.clone()),
                     )
                     .child(
                         div()

@@ -45,6 +45,11 @@ pub enum Purpose {
     /// decision 12): the option and value are the applying phase's, which
     /// waits on it, so it is checkpointed.
     Starting,
+    /// A rename of the conversation to `title`, as sent (OpenSpec change
+    /// `agents-session-info`, decision 8): an answer without a title takes
+    /// it, and a refusal's notice names it. Never checkpointed, as a set
+    /// of an option isn't.
+    SetTitle { title: String },
 }
 
 /// The cap of [`MAX_PENDING_PERMISSIONS`] is reached: answer this request
@@ -230,7 +235,8 @@ impl Rpc {
             | Purpose::Load
             | Purpose::Authenticate
             | Purpose::SetOption { .. }
-            | Purpose::Starting => None,
+            | Purpose::Starting
+            | Purpose::SetTitle { .. } => None,
         })
     }
 
@@ -281,10 +287,26 @@ impl Rpc {
             .any(|purpose| matches!(purpose, Purpose::SetOption { .. }))
     }
 
-    /// Stops awaiting any set of an option.
-    pub fn forget_sets(&mut self) {
+    /// Renames conversation `session` to `title`, already cleaned.
+    pub fn set_title(&mut self, session: &str, title: &str) -> Vec<u8> {
+        let id = self.request(Purpose::SetTitle {
+            title: title.to_owned(),
+        });
+        self.dialect.encode(Request::SetTitle { id, session, title })
+    }
+
+    /// Whether a rename of the conversation is awaited.
+    pub fn renaming(&self) -> bool {
         self.outgoing
-            .retain(|_, purpose| !matches!(purpose, Purpose::SetOption { .. }));
+            .values()
+            .any(|purpose| matches!(purpose, Purpose::SetTitle { .. }))
+    }
+
+    /// Stops awaiting any set of an option or rename of the conversation.
+    pub fn forget_sets(&mut self) {
+        self.outgoing.retain(|_, purpose| {
+            !matches!(purpose, Purpose::SetOption { .. } | Purpose::SetTitle { .. })
+        });
     }
 
     /// Stops awaiting the list, if one is out, giving its client request.
@@ -522,6 +544,30 @@ mod tests {
         rpc.forget_sets();
         assert!(!rpc.setting() && rpc.outgoing().is_empty());
         assert_eq!(rpc.next_id(), 11);
+    }
+
+    #[test]
+    fn a_rename_is_set_title_awaited_until_answered_or_forgotten() {
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap_or_default();
+        let mut rpc = Rpc::from_parts(4, BTreeMap::new(), BTreeMap::new())
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(!rpc.renaming());
+        assert_eq!(
+            text(&rpc.set_title("s1", "Build \"x\"")),
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/set_title\",\"params\":\
+             {\"sessionId\":\"s1\",\"title\":\"Build \\\"x\\\"\"}}\n"
+        );
+        assert!(rpc.renaming() && !rpc.setting());
+        assert_eq!(
+            rpc.answered(&Id::number(4)),
+            Some(Purpose::SetTitle {
+                title: "Build \"x\"".into()
+            })
+        );
+        assert!(!rpc.renaming());
+        rpc.set_title("s1", "Again");
+        rpc.forget_sets();
+        assert!(!rpc.renaming() && rpc.outgoing().is_empty());
     }
 
     #[test]
