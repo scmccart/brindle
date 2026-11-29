@@ -801,7 +801,8 @@ name, and `true` or `false` turns an on/off option on or off. The model is
 set first, since changing it can change the other options, then the rest in
 the keys' alphabetical order. One the agent
 doesn't offer, or refuses, is a notice in the conversation, and the rest are
-still set. A continued conversation keeps the values it had. On a terminal
+still set. The profile's values don't apply to a continued conversation: it
+keeps the values it had (see below). On a terminal
 profile `options` is ignored, and the config line says so.
 
 An agent may ask the terminal server to run a command for it (ACP's
@@ -1080,7 +1081,14 @@ lists the options and their choices, and Next Agent Mode
 new value shows once the agent takes it; a refusal says why on the
 window's config line, or in the conversation when the agent refused. An
 agent that stops takes its commands and options with it, and a continued
-one brings its own.
+one brings its own. Some agents forget a conversation's model or mode when
+they continue it (Claude its model, Codex and Antigravity both), so when Continue
+conversation starts the agent again, the terminal server sets back each
+value the conversation had and the agent's answer lost, model first, before
+the zone shows the agent ready, with a notice for each. One the agent no
+longer offers is a warning notice instead. A conversation continued into a
+new session (`-c`, `-r`, one chosen from the list) starts with the agent's
+values.
 
 Not yet: syntax highlighting, logging in from the zone (`agents-login`), going on after an agent exits (`agents-session-recovery`),
 and ACP version 2

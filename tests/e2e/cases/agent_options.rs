@@ -484,7 +484,9 @@ pub fn option_restore(ctx: &Ctx) -> Result<Outcome> {
 
 /// 7.5a (decision 12): the agent exits and its zone shows no options or
 /// commands and no list on `/`; Continue brings them back from the
-/// continued agent, with a `Mode:` notice since it starts in another mode.
+/// continued agent, which starts in another mode: the server sets the
+/// conversation's mode back, with no `Mode:` notice (OpenSpec change
+/// `agents-option-restore`).
 pub fn option_continue(ctx: &Ctx) -> Result<Outcome> {
     let go = gate(ctx, "exit");
     let first = |received: &Path| {
@@ -501,6 +503,8 @@ pub fn option_continue(ctx: &Ctx) -> Result<Outcome> {
             .step("expect session/resume")
             .step(format!("respond {answer}"))
             .step(commands_step(&["compact", "review"]))
+            .step("expect session/set_mode")
+            .step("respond {}")
     };
 
     let (one, two) = records(ctx);
@@ -522,13 +526,84 @@ pub fn option_continue(ctx: &Ctx) -> Result<Outcome> {
         .action("agent_continue")
         .wait_for(READY)
         .wait_for(LISTED)
-        .wait_for("current=\"plan\"")
         .dump_at(13.0)
         .run()?;
     waited(&out)?;
     ensure!(option_line(&out, "model").is_some(), "the options back: {:?}", out.dump.agent);
-    ensure!(has_notice(&out, "Mode: Plan"), "no mode notice: {:?}", out.dump.agent);
+    ensure!(option_line(&out, "mode").is_some_and(|line| line.contains("current=\"default\"")), "{:?}", out.dump.agent);
+    ensure!(!has_notice(&out, "Mode: "), "a mode notice: {:?}", out.dump.agent);
+    ensure!(has_notice(&out, "it was set back to Default"), "no set-back notice: {:?}", out.dump.agent);
+    ensure!(mode_sets(&two)? == ["default"], "mode sets: {:?}", mode_sets(&two)?);
     ensure!(recorded_count(&two, "session/resume") == 1, "not continued by resume");
+    Ok(Outcome::Pass)
+}
+
+/// agents-option-restore 3.2: the user sets the model in the options
+/// palette and steps the mode, the agent exits, and Continue conversation
+/// starts one that answers `session/resume` with its own defaults: the
+/// server sets the model, then the mode, back before the agent is ready,
+/// the zone's options show Sonnet and Plan, and the conversation says
+/// both were set back, with no second `Mode:` notice.
+pub fn option_set_back(ctx: &Ctx) -> Result<Outcome> {
+    let go = gate(ctx, "exit");
+    let first = |received: &Path| {
+        offering(received, RESUME, &["compact", "review"])
+            .step("expect session/prompt")
+            .step(says("Hello!"))
+            .step(stop("end_turn"))
+            .step("expect session/set_config_option")
+            .step(format!("respond {}", json!({"configOptions": config_options("sonnet", false)})))
+            .step("expect session/set_mode")
+            .step("respond {}")
+            .step(format!("wait-file {}", go.display()))
+            .step("exit 1")
+    };
+    let next = |received: &Path| {
+        let answer = json!({"modes": modes_in("default"), "configOptions": config_options("opus", false)});
+        Script::initialized(received, RESUME)
+            .step("expect session/resume")
+            .step(format!("respond {answer}"))
+            .step(commands_step(&["compact", "review"]))
+            .step("expect session/set_config_option")
+            .step(format!("respond {}", json!({"configOptions": config_options("sonnet", false)})))
+            .step("expect session/set_mode")
+            .step("respond {}")
+    };
+
+    let (one, two) = records(ctx);
+    let (profile, swap) = continued(ctx, first(&one), next(&two), &touch(&go))?;
+    let run = Run::new(ctx, "continued").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
+    let run = chosen(run).wait_for("current=\"sonnet\"").action("agent_next_mode").wait_for("current=\"plan\"");
+    let out = from_shell(run, &swap, true)
+        .wait_for(EXITED)
+        .action("agent_continue")
+        .wait_for(READY)
+        .wait_for("it was set back to Plan")
+        .dump_at(18.0)
+        .run()?;
+    waited(&out)?;
+    ensure!(config_sets(&one, "model")? == [json!("sonnet")], "the user's set: {:?}", config_sets(&one, "model")?);
+    ensure!(mode_sets(&one)? == ["plan"], "the user's mode: {:?}", mode_sets(&one)?);
+    let methods = methods_sent(&two)?;
+    let expected = ["initialize", "session/resume", "session/set_config_option", "session/set_mode"];
+    ensure!(methods == expected, "methods: {methods:?}");
+    ensure!(config_sets(&two, "model")? == [json!("sonnet")], "{:?}", config_sets(&two, "model")?);
+    ensure!(mode_sets(&two)? == ["plan"], "{:?}", mode_sets(&two)?);
+    ensure!(out.dump.agent_field("state") == Some("ready"), "agent: {:?}", out.dump.agent);
+    ensure!(option_line(&out, "model").is_some_and(|line| line.contains("current=\"sonnet\"")), "{:?}", out.dump.agent);
+    ensure!(option_line(&out, "mode").is_some_and(|line| line.contains("current=\"plan\"")), "{:?}", out.dump.agent);
+    ensure!(
+        has_notice(&out, "the agent didn't keep the conversation's Model; it was set back to Sonnet"),
+        "{:?}",
+        out.dump.agent
+    );
+    ensure!(
+        has_notice(&out, "the agent didn't keep the conversation's Mode; it was set back to Plan"),
+        "{:?}",
+        out.dump.agent
+    );
+    let modes = out.dump.agent_entries().into_iter().filter(|e| e.starts_with("notice ") && e.contains("Mode: ")).count();
+    ensure!(modes == 1, "the user's mode notice alone: {:?}", out.dump.agent);
     Ok(Outcome::Pass)
 }
 

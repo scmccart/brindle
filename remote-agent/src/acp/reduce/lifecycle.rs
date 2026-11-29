@@ -45,15 +45,18 @@ pub enum Phase {
     },
     /// A new conversation's starting values are being set before the agent
     /// is ready in the ACP session `session` (OpenSpec change
-    /// `agents-option-defaults`, decision 12): the set of option `option`
-    /// to `value` is out ([`Purpose::Starting`]), the rest are the
-    /// session's `starting`. With none out the agent is ready instead, so
-    /// this phase always awaits one answer.
+    /// `agents-option-defaults`, decision 12), or a continued one's kept
+    /// values set back (`agents-option-restore`, decision 11), as `applied`
+    /// says: the set of option `option` to `value` is out
+    /// ([`Purpose::Starting`]), the rest are the session's `starting` or
+    /// `restoring`. With none out the agent is ready instead, so this phase
+    /// always awaits one answer.
     Applying {
         session: String,
         greeting: Greeting,
         option: String,
         value: OptionValue,
+        applied: Applied,
     },
     /// Takes prompts in the ACP session `session`.
     Ready { session: String },
@@ -91,6 +94,17 @@ pub enum Phase {
     Exited,
     /// The agent's holder ended, and the agent with it.
     Lost,
+}
+
+/// Whose values [`Phase::Applying`] sets (OpenSpec change
+/// `agents-option-restore`, decision 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    /// A new conversation's starting values (`agents-option-defaults`).
+    Starting,
+    /// A continued conversation's kept values, set back: no mode notice
+    /// until the last is done (decision 9).
+    Restoring,
 }
 
 /// What a spawned agent starts: a new conversation, or one it continues
@@ -794,7 +808,10 @@ impl Step<'_> {
     /// decision 12) with any mode notice, then `notice` when there is one;
     /// then a new conversation's starting values are set
     /// (`agents-option-defaults`), and the agent is ready once they are.
-    /// A continue spends them unset (decision 6).
+    /// A continue spends them unset (decision 6), and sets back the
+    /// conversation's kept values instead (`agents-option-restore`,
+    /// decision 1), offering the answer's options with no mode notice
+    /// until they are (decision 9).
     fn ready(
         &mut self,
         session: String,
@@ -803,6 +820,18 @@ impl Step<'_> {
         offered: Offered,
         opened: Opened,
     ) {
+        let restores = match opened {
+            Opened::New => {
+                // The kept values are the new conversation's from here on.
+                self.s.kept.clear();
+                self.s.restoring.clear();
+                false
+            }
+            Opened::Continued => {
+                self.s.starting.clear();
+                self.restores(&session)
+            }
+        };
         // The same ACP session keeps its title, usage and details (a
         // login's restart, a continue by resume or load); a new one has
         // none yet (`agents-session-info` decisions 3 and 14).
@@ -838,17 +867,20 @@ impl Step<'_> {
             },
         });
         // The start's options are the ones that stand, whole; a mode is
-        // compared with the one last in effect.
-        self.offer_options(offered, Compare::Kept);
+        // compared with the one last in effect, once any kept values are
+        // set back.
+        let compare = if restores { Compare::None } else { Compare::Kept };
+        self.offer_options(offered, compare);
         if let Some((level, text)) = notice {
             self.notice(level, text);
         }
         match opened {
             Opened::New => self.apply_starting(session, greeting),
-            Opened::Continued => {
-                self.s.starting.clear();
-                self.become_ready(session, greeting);
+            Opened::Continued if restores => {
+                self.s.restoring = self.s.kept.clone();
+                self.apply_restoring(session, greeting);
             }
+            Opened::Continued => self.become_ready(session, greeting),
         }
     }
 

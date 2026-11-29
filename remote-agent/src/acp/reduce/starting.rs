@@ -16,7 +16,7 @@ use brindle_transcript::{
 
 use crate::acp::envelope::RpcError;
 
-use super::lifecycle::{Greeting, Phase};
+use super::lifecycle::{Applied, Greeting, Phase};
 use super::{Moment, Step};
 
 /// Why a starting value can't be set: its text is the notice the log gets.
@@ -200,6 +200,7 @@ impl Step<'_> {
                 greeting,
                 option: id,
                 value,
+                applied: Applied::Starting,
             };
             self.out.stdin.extend(line);
             self.mark(Moment::BeforeRequest);
@@ -208,21 +209,28 @@ impl Step<'_> {
         self.become_ready(session, greeting);
     }
 
-    /// The agent's answer to the starting value out: read as a client's
-    /// set's is, then the next is set.
-    pub(super) fn starting_answered(&mut self, result: Result<Value, &RpcError>) {
-        let Some((session, greeting, option, value)) = self.applying() else {
+    /// The agent's answer to the value out: read as a client's set's is (a
+    /// kept value set back is said, `agents-option-restore` decision 8),
+    /// then the next is set.
+    pub(super) fn applying_answered(&mut self, result: Result<Value, &RpcError>) {
+        let Some((session, greeting, option, value, applied)) = self.applying() else {
             return;
         };
         self.option_set(&option, &value, result);
-        self.apply_starting(session, greeting);
+        match applied {
+            Applied::Starting => self.apply_starting(session, greeting),
+            Applied::Restoring => {
+                self.said_set_back(&option, &value);
+                self.apply_restoring(session, greeting);
+            }
+        }
     }
 
-    /// The answer to the starting value out was lost with the agent's
-    /// output (a core restart that cut the holder's tail): said, and the
-    /// next one set.
-    pub(super) fn starting_lost(&mut self) {
-        let Some((session, greeting, option, value)) = self.applying() else {
+    /// The answer to the value out was lost with the agent's output (a
+    /// core restart that cut the holder's tail): said, and the next one
+    /// set.
+    pub(super) fn applying_lost(&mut self) {
+        let Some((session, greeting, option, value, applied)) = self.applying() else {
             return;
         };
         self.not_changed(
@@ -230,21 +238,26 @@ impl Step<'_> {
             &value,
             "its answer was lost while the terminal server restarted",
         );
-        self.apply_starting(session, greeting);
+        match applied {
+            Applied::Starting => self.apply_starting(session, greeting),
+            Applied::Restoring => self.apply_restoring(session, greeting),
+        }
     }
 
-    /// The applying phase's conversation, greeting and set out.
-    fn applying(&self) -> Option<(String, Greeting, String, OptionValue)> {
+    /// The applying phase's conversation, greeting, set out and whose
+    /// values it sets.
+    fn applying(&self) -> Option<(String, Greeting, String, OptionValue, Applied)> {
         let Phase::Applying {
             session,
             greeting,
             option,
             value,
+            applied,
         } = &self.s.phase
         else {
             return None;
         };
-        Some((session.clone(), greeting.clone(), option.clone(), value.clone()))
+        Some((session.clone(), greeting.clone(), option.clone(), value.clone(), *applied))
     }
 }
 

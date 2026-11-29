@@ -5,8 +5,8 @@ use std::time::Instant;
 use brindle_remote_protocol::client::StartingOption;
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 use brindle_transcript::{
-    Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod, Plan,
-    ReplayRef, TEXT_CHUNK, ToolItem, Transcript,
+    Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
+    MAX_OPTIONS, Plan, ReplayRef, TEXT_CHUNK, ToolItem, Transcript,
 };
 
 use crate::acp::dialect::{Dialect, Unsupported};
@@ -18,7 +18,7 @@ use crate::acp::limits::{
     MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
 };
 use crate::acp::reduce::{
-    AfterLogin, AgentSession, BadRun, Greeting, Log, Login, Offer, OpenOutput, Phase, Replay,
+    AfterLogin, AgentSession, Applied, BadRun, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
     Run, Process, RunKind, Start, Store, Terminal, Terminals, ToolBook, env_len, tool_index,
 };
 use crate::acp::rpc::{Purpose, Rpc};
@@ -241,6 +241,15 @@ pub(super) fn write_state(
     if !session.starting.is_empty() {
         state.value("starting", &json!(session.starting))?;
     }
+    // The conversation's kept values and those a continue hasn't set back
+    // yet (`agents-option-restore` decision 12): at most `MAX_OPTIONS`,
+    // each from a held option, so whole, and left out when empty.
+    if !session.kept.is_empty() {
+        state.value("kept", &kept_value(&session.kept))?;
+    }
+    if !session.restoring.is_empty() {
+        state.value("restoring", &kept_value(&session.restoring))?;
+    }
     // The terminals (OpenSpec change `agents-client-terminals`, decision
     // 10): the agent's environment, up to `MAX_TERMINAL_ENV`, only in a
     // base, since only a spawn or a restart sets it and each is followed by
@@ -382,11 +391,18 @@ fn phase_value(phase: &Phase) -> Value {
             greeting,
             option,
             value,
+            applied,
         } => {
             let mut phase = greeting_value("applying", greeting);
             phase["session"] = json!(session);
             phase["option"] = json!(option);
             phase["value"] = json!(value);
+            // Left out for starting values, as `agents-option-defaults`
+            // wrote it.
+            match applied {
+                Applied::Starting => {}
+                Applied::Restoring => phase["restoring"] = json!(true),
+            }
             phase
         }
         Phase::Choosing { greeting } => greeting_value("choosing", greeting),
@@ -799,6 +815,20 @@ pub(super) fn restore(
         Some(starting) => serde_json::from_value(starting.clone())
             .map_err(|_| Unreadable::Field { name: "starting" })?,
     };
+    let kept = restore_kept(state.get("kept"), "kept")?;
+    let restoring = restore_kept(state.get("restoring"), "restoring")?;
+    // Values wait to be set back only while a continue sets them back.
+    if !restoring.is_empty()
+        && !matches!(
+            phase,
+            Phase::Applying {
+                applied: Applied::Restoring,
+                ..
+            }
+        )
+    {
+        return Err(Unreadable::Field { name: "restoring" });
+    }
     // An applying phase awaits its set (`agents-option-defaults` decision
     // 12), or it would never be ready.
     if matches!(phase, Phase::Applying { .. })
@@ -907,9 +937,34 @@ pub(super) fn restore(
         texts: BTreeMap::new(),
         images: BTreeMap::new(),
         starting,
+        kept,
+        restoring,
         terminals,
         dismissed,
     })
+}
+
+/// Kept option values as the state's array (`agents-option-restore`).
+fn kept_value(kept: &[KeptValue]) -> Value {
+    Value::Array(kept.iter().map(KeptValue::to_value).collect())
+}
+
+/// The kept option values in the state's field `name`: none when it is
+/// left out, at most `MAX_OPTIONS`.
+fn restore_kept(stored: Option<&Value>, name: &'static str) -> Result<Vec<KeptValue>, Unreadable> {
+    let Some(stored) = stored else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = stored else {
+        return Err(Unreadable::Field { name });
+    };
+    if items.len() > MAX_OPTIONS {
+        return Err(Unreadable::Field { name });
+    }
+    items
+        .iter()
+        .map(|item| KeptValue::from_value(item).ok_or(Unreadable::Field { name }))
+        .collect()
 }
 
 /// The session's store as the state's `store` object.
@@ -1039,6 +1094,11 @@ fn restore_phase(phase: &Map<String, Value>) -> Result<Phase, Unreadable> {
             option: text(phase, "option")?.to_owned(),
             value: serde_json::from_value(field(phase, "value")?.clone())
                 .map_err(|_| Unreadable::Field { name: "value" })?,
+            applied: match phase.get("restoring") {
+                None => Applied::Starting,
+                Some(Value::Bool(true)) => Applied::Restoring,
+                Some(_) => return Err(Unreadable::Field { name: "restoring" }),
+            },
         },
         "choosing" => Phase::Choosing {
             greeting: restore_greeting(phase)?,
@@ -2489,5 +2549,124 @@ mod tests {
             decode(&rebuild(&state, &partial), agent.now),
             Err(Unreadable::Field { name: "value" })
         );
+    }
+
+    // --- kept values (agents-option-restore) ----------------------------
+
+    /// A start's answer in mode `mode` with the model at `model`.
+    fn options_answer(mode: &str, model: &str) -> Value {
+        json!({"modes": {"currentModeId": mode, "availableModes": [
+                {"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]},
+            "configOptions": [{"id": "model", "name": "Model", "category": "model",
+                "type": "select", "currentValue": model,
+                "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]}]})
+    }
+
+    /// A conversation moved to Plan and Sonnet, its agent exited and
+    /// continued (`initialize` 3, `session/resume` 4) by one that forgot
+    /// both: the model's set (id 5) out, the mode's left to set back.
+    fn restoring() -> Agent {
+        let mut agent = creating();
+        let mut answer = options_answer("default", "opus");
+        answer["sessionId"] = json!("s1");
+        agent.feed(&result(2, answer));
+        agent.feed(&update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})));
+        agent.feed(&update(json!({"sessionUpdate": "config_option_update",
+            "configOptions": options_answer("plan", "sonnet")["configOptions"].clone()})));
+        agent.step(Input::Exited { code: Some(1), stderr: b"" });
+        assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
+        agent.step(Input::Spawned);
+        agent.feed(&result(3, json!({"protocolVersion": 1,
+            "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}}})));
+        let out = agent.feed(&result(4, options_answer("default", "opus")));
+        let set = &sent(&out.stdin)[0];
+        assert_eq!((set["id"].clone(), set["params"]["value"].clone()), (json!(5), json!("sonnet")));
+        assert!(matches!(agent.s.phase, Phase::Applying { applied: Applied::Restoring, .. }));
+        agent
+    }
+
+    #[test]
+    fn a_restoring_session_round_trips_with_its_kept_values_and_its_set_out() {
+        let agent = restoring();
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["phase"]["phase"], "applying");
+        assert_eq!(state["phase"]["restoring"], json!(true));
+        assert_eq!(
+            state["kept"],
+            json!([
+                {"id": "model", "name": "Model", "value": {"kind": "choice", "value": "sonnet"}, "shown": "Sonnet"},
+                {"id": "mode", "name": "Mode", "value": {"kind": "choice", "value": "plan"}, "shown": "Plan"},
+            ])
+        );
+        assert_eq!(
+            state["restoring"],
+            json!([{"id": "mode", "name": "Mode", "value": {"kind": "choice", "value": "plan"}, "shown": "Plan"}])
+        );
+        assert_eq!(agent.round_trip(), agent.s);
+        // A starting phase writes no `restoring` (as before this change).
+        let (state, _) = state_of(&encode(&applying().s).expect("it fits").bytes);
+        assert!(state["phase"].get("restoring").is_none());
+        assert!(state.get("kept").is_some() && state.get("restoring").is_none());
+        // Once ready, only the kept values are left to write.
+        let mut agent = agent;
+        agent.feed(&result(5, json!({"configOptions": options_answer("plan", "sonnet")["configOptions"].clone()})));
+        agent.feed(&result(6, json!({})));
+        assert!(matches!(agent.s.phase, Phase::Ready { .. }));
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(state.get("restoring").is_none());
+        assert_eq!(state["kept"].as_array().map(Vec::len), Some(2));
+        assert_eq!(agent.round_trip(), agent.s);
+    }
+
+    #[test]
+    fn an_adoption_mid_restore_reads_the_answer_afterwards_and_sets_the_next_back() {
+        let agent = restoring();
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        let mut again = Agent {
+            s: adopted.session,
+            now: agent.now,
+        };
+        let out = again.feed(&result(5, json!({"configOptions": options_answer("plan", "sonnet")["configOptions"].clone()})));
+        let set = &sent(&out.stdin)[0];
+        assert_eq!((set["method"].clone(), set["params"]["modeId"].clone()), (json!("session/set_mode"), json!("plan")));
+        again.feed(&result(6, json!({})));
+        assert!(matches!(again.s.transcript.agent(), AgentState::Ready { .. }));
+        // After a truncated tail the set's answer is lost: said, and the
+        // mode set back.
+        let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        assert_eq!(sent(&adopted.output.stdin)[0]["method"], "session/set_mode");
+    }
+
+    #[test]
+    fn a_state_without_kept_values_reads_with_none_and_bad_ones_dont_read() {
+        let agent = Agent::busy();
+        let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert!(state.get("kept").is_none() && state.get("restoring").is_none());
+        assert!(agent.round_trip().kept.is_empty());
+
+        let agent = restoring();
+        let (good, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        let refused = |state: &Value, name: &'static str| {
+            assert_eq!(decode(&rebuild(state, &partial), agent.now), Err(Unreadable::Field { name }), "{name}");
+        };
+        let mut state = good.clone();
+        state["kept"] = json!([{"id": "model"}]);
+        refused(&state, "kept");
+        let mut state = good.clone();
+        state["kept"] = json!({"model": "sonnet"});
+        refused(&state, "kept");
+        let mut state = good.clone();
+        state["kept"] = Value::Array(vec![good["kept"][0].clone(); MAX_OPTIONS + 1]);
+        refused(&state, "kept");
+        let mut state = good.clone();
+        state["phase"]["restoring"] = json!("yes");
+        refused(&state, "restoring");
+        // Values to set back outside a restore's applying phase.
+        let mut state = good;
+        state["phase"].as_object_mut().map(|phase| phase.remove("restoring"));
+        refused(&state, "restoring");
     }
 }
