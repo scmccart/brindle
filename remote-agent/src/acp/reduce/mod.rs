@@ -2490,6 +2490,39 @@ mod tests {
         assert!(hunk.lines.iter().all(|line| matches!(line, DiffLine::Added(_))));
         let longest = hunk.lines.iter().map(|line| line.text().chars().count()).max();
         assert_eq!(longest, Some(258), "the line that wraps");
+
+        // A review a cancel aborted (`codex-acp-2.12.1-guardian-aborted.log`,
+        // origin/capture/guardian-review 80e8d15): the failing update sends
+        // no `rawInput`, so the input's review is kept, and its `rawOutput`
+        // names the review `aborted`.
+        let aborted = replay(include_bytes!(
+            "../../../tests/fixtures/acp/codex-acp-2.12.1-guardian-aborted.log"
+        ));
+        let entries = aborted.entries();
+        let review = entries
+            .iter()
+            .find(|entry| matches!(entry, Entry::Tool { title, .. } if title == "Guardian Review"))
+            .expect("the review's row");
+        let Entry::Tool {
+            kind,
+            status,
+            input,
+            result,
+            content,
+            ..
+        } = review
+        else {
+            unreachable!()
+        };
+        assert_eq!((*kind, *status), (ToolKind::Think, ToolStatus::Failed));
+        let input = input.as_deref().expect("the input kept");
+        assert!(input.contains("\"status\": \"inProgress\""), "{input}");
+        let result = result.as_deref().expect("a raw result");
+        assert!(result.contains("\"status\": \"aborted\""), "{result}");
+        let [ToolItem::Text { text, .. }] = content.as_slice() else {
+            panic!("{content:?}")
+        };
+        assert!(text.starts_with("Status: Aborted\nAction: exec "), "{text:?}");
     }
 
     /// What each captured agent's tool content becomes
