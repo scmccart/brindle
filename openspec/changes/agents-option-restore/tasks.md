@@ -20,7 +20,8 @@
 
 - [x] 3.1 See 1.2's tests pass, and add a real-role test of a core killed while the agent runs, the continue after its exit setting the model back (a stopped agent's session has no holder, so it doesn't outlast a core kill). Verify with `cargo test -p brindle-remote-agent --test agents`.
   Done: `values_kept_across_a_core_kill_are_set_back_after_the_agent_exits`, written with 1.2's; a first version killed the core after the exit and found no session, which the spec scenario now reflects.
-- [ ] 3.2 Add `agent-option-set-back` to `tests/e2e/cases/agent_options.rs` and the case list (the `agent-zones` delta's scenario), and change `agent-option-continue` (its mode set back, no `Mode:` notice). Verify with `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 BRINDLE_E2E_SLOW=2 cargo test --test e2e -- agent-option`.
+- [x] 3.2 Add `agent-option-set-back` to `tests/e2e/cases/agent_options.rs` and the case list (the `agent-zones` delta's scenario), and change `agent-option-continue` (its mode set back, no `Mode:` notice). Verify with `systemd-run --user --scope --quiet scripts/with-xvfb env BRINDLE_E2E=1 BRINDLE_E2E_SLOW=2 cargo test --test e2e -- agent-option`.
+  Done: the user sets Sonnet in the options palette and Plan with `agent_next_mode`; all nine `agent-option-*` cases pass at `BRINDLE_E2E_SLOW=2`. No dump line is new.
 
 ## 4. Docs and checks
 
