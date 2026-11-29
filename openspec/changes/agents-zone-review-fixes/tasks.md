@@ -85,8 +85,12 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
 
 ## 6. Docs
 
-- [ ] 6.1 (item 1) README: the agent profile examples run `npx -y @agentclientprotocol/claude-agent-acp`, with a note on the old adapter. Also update the `[agent]` reference's default and the review rows.
-- [ ] 6.2 CLAUDE.md's dump documentation: the tool line's `review=` and `risk=`, and the default `open=no`. `docs/code-map.md`'s tool call detail entry.
-- [ ] 6.3 (item 7) In `docs/manual-checks/agents-prompts.md`, mark each size check in sections 2 and 4 covered by its case or test, keeping a box only for what none can check, and why. Add "Round 2 fixes": the checks of this change's fixes.
-- [ ] 6.4 Add the proposal-only change `agents-sticky-row-headers` (item 2).
+- [x] 6.1 (item 1) README: the agent profile examples run `npx -y @agentclientprotocol/claude-agent-acp`, with a note on the old adapter. Also update the `[agent]` reference's default and the review rows.
+  - Done: the profile example gains a `Claude` profile, with a note on the old adapter and Windows' `cmd /c`. "Claude on A8" uses the new adapter. The tool rows paragraph covers one-line titles, the closed default and review rows, and the `[agent]` reference reads `"closed"`. `config::tests::the_readme_agent_example_parses` now reads both profiles. No other doc named the old adapter: the other mentions are test fixtures.
+- [x] 6.2 CLAUDE.md's dump documentation: the tool line's `review=` and `risk=`, and the default `open=no`. `docs/code-map.md`'s tool call detail entry.
+  - Done: CLAUDE.md's tool line, plus the code map's "Tool call detail" entry (Title, Report, `review`, `review_words`, `row_icon`, the whole-pixel diff lines, `one_line`). `ui/README.md`'s icon list, `Tool` and `Diff` were updated too.
+- [x] 6.3 (item 7) In `docs/manual-checks/agents-prompts.md`, mark each size check in sections 2 and 4 covered by its case or test, keeping a box only for what none can check, and why. Add "Round 2 fixes": the checks of this change's fixes.
+  - Done: every size limit names its unit test or e2e case. Most of section 2's are the helper's unit tests, not e2e cases. Four boxes remain, each with its reason: a split reply after a relaunch (a gap a fake-agent case could fill, flagged), two "stays responsive" checks (a feel), and a slow real link. Section 6, "Round 2 fixes", holds the fixes' checks.
+- [x] 6.4 Add the proposal-only change `agents-sticky-row-headers` (item 2).
+  - Done: in a7d45063, with Phase 1.
 - [ ] 6.5 Run the whole workspace's tests, clippy and `openspec validate agents-zone-review-fixes --strict`.
