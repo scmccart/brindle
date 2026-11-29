@@ -4,11 +4,12 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
 
 ## 1. The captures
 
-- [ ] 1.1 Add `codex-acp-2.12.1-command-tool-call.log` and `copilot-1.0.117-apply-patch.log` from `origin/capture/zone-review` (69c92be) to `remote-agent/tests/fixtures/acp/`, the logs alone. In `acp::reduce`'s capture tests, replay each and assert what design.md's Context rests on:
+- [x] 1.1 Add `codex-acp-2.12.1-command-tool-call.log` and `copilot-1.0.117-apply-patch.log` from `origin/capture/zone-review` (69c92be) to `remote-agent/tests/fixtures/acp/`, the logs alone. In `acp::reduce`'s capture tests, replay each and assert what design.md's Context rests on:
   - Codex's command call is `execute`, its title has 10 line feeds and no carriage return, and it holds `C:\\Program Files` with two backslashes as bytes.
   - Its review call is `think` and its raw result holds `"status": "approved"` and `"riskLevel": "low"`.
   - Copilot's call holds one diff of one hunk of 13 added lines.
   - Verify: `cargo test -p brindle-remote-agent acp::reduce::tests::the_zone_review_captures`.
+  - Done: `the_zone_review_captures_hold_what_the_fixes_rest_on` passes. The captures ran on Windows, so the replay starts the agent in the directory each log's `session/new` names.
 
 ## 2. brindle-ui
 
