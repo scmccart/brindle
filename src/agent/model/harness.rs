@@ -247,7 +247,15 @@ pub(super) fn every_phase() -> Vec<AgentPhase> {
 // `agents-session-recovery` section 4: continuing a conversation.
 
 pub(super) fn conversation(continuation: crate::agent::transcript::Continuation) -> Conversation {
-    Conversation { id: "sess-1".into(), cwd: "/home/u/src".into(), continuation, title: None }
+    Conversation {
+        id: "sess-1".into(),
+        cwd: "/home/u/src".into(),
+        continuation,
+        title: None,
+        usage: None,
+        retitle: false,
+        details: Default::default(),
+    }
 }
 
 /// The conversation `sess-1` as the core sends it when the agent
@@ -255,6 +263,18 @@ pub(super) fn conversation(continuation: crate::agent::transcript::Continuation)
 pub(super) fn titled(title: Option<&str>) -> Event {
     let conversation =
         Conversation { title: title.map(str::to_owned), ..conversation(crate::agent::transcript::Continuation::Resume) };
+    Event::Conversation { conversation }
+}
+
+/// The conversation `sess-1` titled `title`, with `used` of `size` tokens
+/// used and `retitle` as given (OpenSpec change `agents-session-info`).
+pub(super) fn session_info(title: Option<&str>, usage: Option<(u64, u64)>, retitle: bool) -> Event {
+    let conversation = Conversation {
+        title: title.map(str::to_owned),
+        usage: usage.map(|(used, size)| crate::agent::transcript::ContextUsage { used, size }),
+        retitle,
+        ..conversation(crate::agent::transcript::Continuation::Resume)
+    };
     Event::Conversation { conversation }
 }
 

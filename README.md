@@ -929,7 +929,11 @@ directory; ctrl-shift-e and ctrl-shift-o open a terminal beside the agent
 on a permission asks first, naming the agents, with Cancel focused (enter and
 escape cancel; tab then enter closes); closing an idle one, and quitting,
 don't ask. Detached agent sessions are listed in the sessions palette ("Attach
-Session…") as `agent · <activity>`, and `brindle-remote list` lists them too.
+Session…") as `agent · <activity>`, followed by the conversation's title when
+it has one, and `brindle-remote list` lists them too. Once the agent reports
+how full its context is, the row under the prompt input ends with it
+(`Context 7% · 29.8k/400k`), in the warning colour from 80%. Renaming an agent
+tab (Rename Tab) renames its conversation too, when the agent takes a title.
 
 An agent that needs a login says so, with its own message: log in through the
 agent's own command line, then open a new tab. An agent that exits, or speaks

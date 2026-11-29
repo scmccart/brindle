@@ -1241,7 +1241,7 @@ fn forwarded_launch(
     match request.asked().map_err(Refusal::Other)? {
         instance::Forward::Raise => Ok(None),
         instance::Forward::Attach(session) => {
-            Ok(Some(Launch::Attach { session, target: listing.attach_target(session) }))
+            Ok(Some(Launch::Attach { session, target: Box::new(listing.attach_target(session)) }))
         }
         instance::Forward::Terminal(launch) => {
             let profile = workspace::profile_for(config, TabKind::Terminal, launch.profile.as_deref(), config_error)
@@ -1332,7 +1332,7 @@ fn startup_launch(
         None
     };
     let asked = asked.map(|asked| match asked {
-        Opening::Attach(session) => Launch::Attach { session, target: listing.attach_target(session) },
+        Opening::Attach(session) => Launch::Attach { session, target: Box::new(listing.attach_target(session)) },
         Opening::Tab(request) => Launch::Request(request),
     });
     match restored {
@@ -2817,6 +2817,10 @@ mod tests {
 
     /// A [`Launch`] as a value to compare.
     #[derive(Debug, PartialEq)]
+    #[allow(
+        clippy::large_enum_variant,
+        reason = "a test's value to compare, built once per case: `Attach` holds a whole `SessionInfo`"
+    )]
     enum Opens {
         Tab(usize, Option<(String, Vec<String>)>, Option<PathBuf>),
         /// An agent tab: its profile, the directory the launch ran in, its
@@ -2836,7 +2840,7 @@ mod tests {
                 }
             },
             Launch::Restore(window) => Opens::Restore(window),
-            Launch::Attach { session, target } => Opens::Attach(session, target),
+            Launch::Attach { session, target } => Opens::Attach(session, *target),
         }
     }
 

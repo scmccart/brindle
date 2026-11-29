@@ -31,7 +31,10 @@ use brindle_ui::{
     PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued, Reasoning,
     Resend as UiResend, Response, RichBlock, Shimmer, TextAreaEvent, Tool, ToolStatus as UiToolStatus, TooltipFor as _,
 };
-use brindle_ui::{AttachmentItem, FooterItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace, TextInputPaste};
+use brindle_ui::{
+    AttachmentItem, FooterItem, FooterNote, FooterTone, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
+    TextInputPaste,
+};
 
 use crate::agent::commands::{Completion, CompletionKey, OptionItem};
 use brindle_ui::{Code, CodeBlock, Diff, IconElement};
@@ -44,7 +47,7 @@ use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
 use crate::agent::model::{
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PromptStatus,
-    QueueRow, Resend, ShownPart, AttachedState, WorkingRow, ZoneChoice,
+    QueueRow, Resend, ShownPart, AttachedState, UsageLevel, UsageNote, WorkingRow, ZoneChoice,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
@@ -327,6 +330,16 @@ pub fn draft_key_of(key: &str) -> Option<DraftKey> {
 /// option's id.
 pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
     items.iter().map(|item| FooterItem { key: item.id.clone().into(), label: item.label.clone().into() }).collect()
+}
+
+/// The prompt input's footer note for the model's usage note (OpenSpec
+/// change `agents-session-info`): a high usage warns.
+pub fn footer_note_of(note: UsageNote) -> FooterNote {
+    let tone = match note.level {
+        UsageLevel::Normal => FooterTone::Muted,
+        UsageLevel::High => FooterTone::Warning,
+    };
+    FooterNote { label: note.label.into(), tone }
 }
 
 /// The completion list's key for the prompt input's.
@@ -838,6 +851,7 @@ impl AgentView {
         self.login = login;
         let suggestions = agent.model().completion().map(suggestions_of);
         let footer = footer_of(&agent.model().option_items());
+        let note = agent.model().usage_note().map(footer_note_of);
         let wanted = agent.model().drawn_images();
         let pictures = &self.pictures;
         let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
@@ -852,6 +866,7 @@ impl AgentView {
             prompt.set_actions(prompt_actions(&state.actions), cx);
             prompt.set_suggestions(suggestions, cx);
             prompt.set_footer(footer, cx);
+            prompt.set_footer_note(note, cx);
         });
         // The set (16 requests at most) as the handles were built from:
         // kept while it is the same, as while a message streams.

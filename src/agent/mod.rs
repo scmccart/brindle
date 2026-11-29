@@ -140,6 +140,10 @@ pub trait Requests {
     /// (`AGENT_SET_OPTION`, OpenSpec change `agents-commands`): the new
     /// value comes as an `Options` event once the agent answers.
     fn set_option(&self, option: &str, value: OptionValue) -> Result<RequestId, NotSent>;
+    /// Gives the conversation the title `title` (`AGENT_SET_TITLE`,
+    /// OpenSpec change `agents-session-info`): the title comes as a
+    /// `Conversation` event once the agent answers.
+    fn set_title(&self, title: &str) -> Result<RequestId, NotSent>;
 }
 
 /// Opens an agent zone's session on a host (`remote::agent_link`), or a
@@ -231,6 +235,10 @@ impl Requests for crate::remote::AgentLink {
     fn set_option(&self, option: &str, value: OptionValue) -> Result<RequestId, NotSent> {
         crate::remote::AgentLink::set_option(self, option, value)
     }
+
+    fn set_title(&self, title: &str) -> Result<RequestId, NotSent> {
+        crate::remote::AgentLink::set_title(self, title)
+    }
 }
 
 /// What an [`Agent`] asks of its view, beside the status and title events
@@ -289,8 +297,9 @@ pub enum AgentAsk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachRefused(pub String);
 
-/// A set the server refused (OpenSpec change `agents-commands`, flag 11):
-/// its words, for the window's notice line.
+/// A set the server refused (OpenSpec change `agents-commands`, flag 11),
+/// or a rename (`agents-session-info`): its words, for the window's notice
+/// line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionRefused(pub String);
 
@@ -1095,7 +1104,8 @@ impl Agent {
             Replied::ClearDraft => cx.emit(AgentUpdate::ClearDraft),
             Replied::SetDraft(text) => cx.emit(AgentUpdate::SetDraft(text)),
             Replied::Listed(done) => self.apply_listed(done, cx),
-            Replied::OptionRefused(text) => cx.emit(OptionRefused(text)),
+            // Both go to the window's notice line.
+            Replied::OptionRefused(text) | Replied::TitleRefused(text) => cx.emit(OptionRefused(text)),
             Replied::Send(step) => self.send_step(step, cx),
             Replied::Nothing => {}
         }
@@ -1276,6 +1286,16 @@ impl Agent {
     /// window's notice line ([`OptionRefused`]).
     pub fn set_option(&mut self, option: &str, name: String, value: OptionValue, cx: &mut Context<Self>) {
         self.send(Sent::SetOption { name }, |requests| requests.set_option(option, value), cx);
+    }
+
+    /// The zone's tab was renamed to `title` by hand (OpenSpec change
+    /// `agents-session-info`, decision 8): the agent is asked to rename its
+    /// conversation (`AGENT_SET_TITLE`) when the model says it takes one;
+    /// a refusal goes to the window's notice line.
+    pub fn retitle(&mut self, title: &str, cx: &mut Context<Self>) {
+        if self.model.retitle(title) {
+            self.send(Sent::SetTitle, |requests| requests.set_title(title), cx);
+        }
     }
 
     /// The window's options palette on the zone: every option, or option

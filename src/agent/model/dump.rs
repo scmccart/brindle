@@ -4,8 +4,8 @@ use crate::agent::login::MethodOffer;
 use crate::agent::markdown;
 use crate::agent::tool;
 use crate::agent::transcript::{
-    AgentState, Attachment, DiffLine, Entry, EntryId, Exit, FileOp, NoticeLevel, OptionCategory, OptionControl, PermissionOutcome,
-    ToolItem, ToolKind, ToolStatus, TurnState, status_of,
+    AgentState, Attachment, Conversation, DiffLine, Entry, EntryId, Exit, FileOp, NoticeLevel, OptionCategory, OptionControl,
+    PermissionOutcome, SessionDetails, ToolItem, ToolKind, ToolStatus, TurnState, status_of,
 };
 use crate::terminal::links::Plan;
 use crate::terminal::status::State;
@@ -116,6 +116,74 @@ fn tool_lines(id: EntryId, entry: &Entry) -> String {
         }
     }
     out
+}
+
+/// The `--- usage` line (decisions 9 and 15), when the agent gave a usage
+/// or a cost: `used=U size=S percent=P` for the usage, `cost=AMOUNT
+/// currency="C"` for the cost, then the note's level and label.
+fn usage_line(conversation: &Conversation) -> String {
+    let cost = conversation.details.cost.as_ref();
+    let Some(note) = super::usage::session_note(conversation.usage, cost) else {
+        return String::new();
+    };
+    let mut line = String::from("--- usage");
+    if let Some(usage) = conversation.usage {
+        let percent = note.percent.map_or_else(|| "none".to_string(), |percent| percent.to_string());
+        line.push_str(&format!(" used={} size={} percent={percent}", usage.used, usage.size));
+    }
+    if let Some(cost) = cost {
+        line.push_str(&format!(" cost={} currency={:?}", cost.amount, cost.currency));
+    }
+    line.push_str(&format!(" level={} label={:?}\n", note.level.name(), note.label));
+    line
+}
+
+/// The `--- session-info` line (decision 14), when the agent said anything
+/// of its session beyond its title, usage and cost: `updated="TIME"`, then
+/// what it sent that Brindle keeps as sent, as compact JSON with its keys
+/// in order (`info=` from `session_info_update`, `usage=` from
+/// `usage_update`), then how many keys the bound left out.
+fn session_info_line(details: &SessionDetails) -> String {
+    let SessionDetails { updated_at, cost: _, info, usage, omitted } = details;
+    if updated_at.is_none() && info.is_empty() && usage.is_empty() && *omitted == 0 {
+        return String::new();
+    }
+    let mut line = String::from("--- session-info");
+    if let Some(time) = updated_at {
+        line.push_str(&format!(" updated={time:?}"));
+    }
+    for (name, map) in [("info", info), ("usage", usage)] {
+        if !map.is_empty() {
+            line.push_str(&format!(" {name}={}", sorted_json(&serde_json::Value::Object(map.clone()))));
+        }
+    }
+    if *omitted > 0 {
+        line.push_str(&format!(" omitted={omitted}"));
+    }
+    line.push('\n');
+    line
+}
+
+/// `value` as compact JSON with every object's keys in order, whatever
+/// order the map keeps them in.
+fn sorted_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let fields: Vec<String> = keys
+                .into_iter()
+                .map(|key| format!("{}:{}", serde_json::Value::String(key.clone()), sorted_json(&map[key])))
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        serde_json::Value::Array(items) => {
+            format!("[{}]", items.iter().map(sorted_json).collect::<Vec<_>>().join(","))
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) | serde_json::Value::String(_) => {
+            value.to_string()
+        }
+    }
 }
 
 fn state_word(phase: &AgentPhase) -> String {
@@ -411,6 +479,14 @@ impl ChatModel {
                 option.id, option.name
             ));
         }
+        // How full the context is (OpenSpec change `agents-session-info`,
+        // decision 9), after the options as the note follows them.
+        // With the session's cost (decision 15), and then everything else
+        // the agent said of the session (decision 14).
+        if let Some(conversation) = self.conversation.as_ref() {
+            out.push_str(&usage_line(conversation));
+            out.push_str(&session_info_line(&conversation.details));
+        }
         out
     }
 
@@ -524,6 +600,7 @@ mod tests {
     use super::super::harness::*;
     use super::super::*;
     use super::*;
+    use crate::agent::transcript::{ContextUsage, Continuation, Cost, Event};
 
     /// Decision 15: the dump's lines, and what `--wait-for` matches.
     #[test]
@@ -788,5 +865,71 @@ mod tests {
         let sending = zone.model.describe(1, true, &found(&zone.model), &linux);
         assert!(sending.ends_with("--- prompt status=sending sent=1024 total=2150\n"), "{sending}");
         assert!(line(&zone).contains("--- prompt status=sending sent=1024 total=2150\n"));
+    }
+
+    /// `agents-session-info` decision 9: the usage line after the option
+    /// lines and before the entries, in `--wait-for`'s text too; none
+    /// without usage, `percent=none` with a size of 0.
+    #[test]
+    fn the_dump_shows_the_contexts_usage_after_the_options() {
+        let mut zone = with_lists();
+        zone.feed(&[added(1, user("hi")), session_info(None, None, false)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        assert!(!dump.contains("--- usage"), "no usage, no line: {dump}");
+
+        zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let lines: Vec<&str> = dump.lines().collect();
+        let at = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {dump}"));
+        let line = "--- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"";
+        assert_eq!(lines[at("--- usage")], line);
+        assert_eq!(at("--- usage"), at("--- option") + 3, "right after the options: {dump}");
+        assert!(at("--- usage") < at("--- entry"), "{dump}");
+        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(wait.contains(&format!("{line}\n")), "{wait}");
+
+        zone.feed(&[session_info(None, Some((340_000, 400_000)), false)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(wait.contains("percent=85 level=high label=\"Context 85% · 340k/400k\"\n"), "{wait}");
+        zone.feed(&[session_info(None, Some((950, 0)), false)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(wait.contains("--- usage used=950 size=0 percent=none level=normal label=\"Context 950\"\n"), "{wait}");
+
+        // The session's cost (decision 15) before the level, alone when
+        // the agent gave no usage; then everything else it said
+        // (decision 14) on its own line, its JSON's keys in order.
+        let cost = Cost { amount: serde_json::Number::from_f64(0.2040919).unwrap(), currency: "USD".into() };
+        let mut details = SessionDetails {
+            updated_at: Some("2026-11-28T19:06:34.589Z".into()),
+            cost: Some(cost),
+            ..SessionDetails::default()
+        };
+        details.info.insert("_meta".into(), serde_json::json!({"codex": {"threadStatus": {"type": "idle"}}}));
+        details.usage.insert(
+            "_meta".into(),
+            serde_json::json!({"_claude/rateLimit": {"utilization": 0.59, "status": "allowed"}, "_claude/model": "m"}),
+        );
+        let with = |usage: Option<ContextUsage>, details: &SessionDetails| Event::Conversation {
+            conversation: Conversation { usage, details: Box::new(details.clone()), ..conversation(Continuation::Resume) },
+        };
+        zone.feed(&[with(Some(ContextUsage { used: 43_983, size: 1_000_000 }), &details)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let usage = "--- usage used=43983 size=1000000 percent=4 cost=0.2040919 currency=\"USD\" level=normal label=\"Context 4% · 44k/1M · $0.20\"\n";
+        let info = "--- session-info updated=\"2026-11-28T19:06:34.589Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} usage={\"_meta\":{\"_claude/model\":\"m\",\"_claude/rateLimit\":{\"status\":\"allowed\",\"utilization\":0.59}}}\n";
+        assert!(wait.contains(&format!("{usage}{info}")), "{wait}");
+        details.omitted = 2;
+        zone.feed(&[with(None, &details)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(wait.contains("--- usage cost=0.2040919 currency=\"USD\" level=normal label=\"$0.20\"\n"), "{wait}");
+        assert!(wait.contains(" omitted=2\n"), "{wait}");
+        zone.feed(&[with(None, &SessionDetails::default())]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        assert!(!wait.contains("--- usage") && !wait.contains("--- session-info"), "{wait}");
+
+        // An agent with no options has the line alone.
+        let mut plain = Zone::ready();
+        plain.feed(&[session_info(None, Some((1, 1_048_576)), false)]);
+        let dump = plain.model.describe(1, true, &found(&plain.model), &linux);
+        assert!(dump.contains("--- usage used=1 size=1048576 percent=0 level=normal label=\"Context 0% · 1/1M\"\n"), "{dump}");
     }
 }

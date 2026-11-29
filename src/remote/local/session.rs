@@ -446,6 +446,12 @@ impl Session {
         self.running(|running| running.set_option(option, value))
     }
 
+    /// Gives the conversation the title `title` (`AGENT_SET_TITLE`), as
+    /// [`Session::prompt`].
+    pub fn set_title(&self, title: &str) -> Result<RequestId, NotSent> {
+        self.running(|running| running.set_title(title))
+    }
+
     /// Answers the permission request in entry `entry` with `option`, or
     /// cancelled with none (`AGENT_PERMISSION`), as [`Session::prompt`].
     pub fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
@@ -2091,6 +2097,9 @@ mod tests {
             cwd: "/home/u/src".into(),
             continuation: crate::agent::transcript::Continuation::Load,
             title: None,
+            usage: None,
+            retitle: false,
+            details: Default::default(),
         };
         let request = agent_request().continuing(&conversation);
         let (sink, _feed) = AgentSink::with_fault(None);

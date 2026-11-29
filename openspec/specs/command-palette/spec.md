@@ -181,7 +181,7 @@ When ending a session from the sessions palette fails, the session's row SHALL s
 - **THEN** the session's row is still listed, and a row says that session could not be ended, with the server's answer
 
 ### Requirement: Agent sessions in the sessions palette
-The sessions palette SHALL list detached agent sessions with the terminals of their endpoint, each row marked as an agent with its activity in place of a title, and its command and directory. Enter on such a row SHALL attach it as a new agent tab, with the profile "Launch reattaches detached agent sessions" in `session-restore` gives it, and `picker_kill` SHALL end it.
+The sessions palette SHALL list detached agent sessions with the terminals of their endpoint, each row marked as an agent with its activity in place of a title, followed by its conversation's title when it has one and by when the agent last said the conversation changed (`updated 5 minutes ago`, `updated yesterday`, or a date) when it said so, and its command and directory. Enter on such a row SHALL attach it as a new agent tab, with the profile "Launch reattaches detached agent sessions" in `session-restore` gives it, and `picker_kill` SHALL end it.
 
 #### Scenario: Attach a detached agent
 - **WHEN** an agent session waiting on a permission request is detached, and the user runs "Attach Session…"
@@ -190,6 +190,14 @@ The sessions palette SHALL list detached agent sessions with the terminals of th
 #### Scenario: Kill a detached agent
 - **WHEN** the user highlights a detached agent session's row and presses ctrl-shift-delete
 - **THEN** the agent ends and its row disappears
+
+#### Scenario: A titled conversation
+- **WHEN** a detached agent session's conversation is titled `Build` and its turn ended, and the user runs "Attach Session…"
+- **THEN** its row reads `agent · done · Build`, and typing `build` in the palette keeps it listed
+
+#### Scenario: When the conversation changed
+- **WHEN** a detached agent session's conversation is titled `Build`, its agent last said it changed on 1970-01-01, and the user runs "Attach Session…"
+- **THEN** its row reads `agent · done · Build · updated 1970-01-01`
 
 ### Requirement: Conversation commands in the palette
 The command palette SHALL list `Agent Conversations…` while an agent zone has focus, and `Continue Agent Conversation…` in every pane while the config has an agent profile. Neither SHALL have a default key. The command that continues the conversation of a zone whose agent stopped SHALL be named `Continue This Conversation`.

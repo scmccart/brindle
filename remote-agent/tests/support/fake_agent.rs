@@ -198,6 +198,10 @@ pub const NEITHER: &str = r#"{}"#;
 /// Both ways to continue, and a list of conversations (OpenSpec change
 /// `agents-session-list`).
 pub const LISTS: &str = r#"{"loadSession":true,"sessionCapabilities":{"resume":{},"list":{}}}"#;
+/// Both ways to continue, and a title the client can give the conversation
+/// (`session/set_title`, OpenSpec change `agents-session-info`), as Claude
+/// 0.112 and Codex 2.12 offer.
+pub const TITLES: &str = r#"{"loadSession":true,"sessionCapabilities":{"resume":{},"title":{}}}"#;
 
 /// A script whose agent answers `initialize` as `fake` 1.0 offering
 /// `capabilities` (one of [`RESUME_AND_LOAD`] and the others), its record
@@ -258,6 +262,13 @@ pub fn said(text: &str) -> String {
 /// `agents-session-title`).
 pub fn title(title: Option<&str>) -> String {
     update(json!({"sessionUpdate": "session_info_update", "title": title}))
+}
+
+/// A `send` step of a `usage_update` saying `used` of `size` tokens, with
+/// a cost the core doesn't read (OpenSpec change `agents-session-info`).
+pub fn usage(used: u64, size: u64) -> String {
+    update(json!({"sessionUpdate": "usage_update", "used": used, "size": size,
+                  "cost": {"amount": 0.0052, "currency": "USD"}}))
 }
 
 /// A `send` step of a user message chunk, as an agent's `session/load`

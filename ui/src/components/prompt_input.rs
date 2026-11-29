@@ -177,6 +177,23 @@ pub struct FooterItem {
     pub label: SharedString,
 }
 
+/// Plain text at the end of the row under the text area, such as how full
+/// an agent's context is: neither pressable nor a stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FooterNote {
+    pub label: SharedString,
+    pub tone: FooterTone,
+}
+
+/// How a footer note is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FooterTone {
+    /// Muted, as the footer's items.
+    Muted,
+    /// In the warning colour (the held text's, [`PromptInput::set_held_color`]).
+    Warning,
+}
+
 /// What a prompt input asks its owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptInputEvent {
@@ -260,6 +277,8 @@ pub struct PromptInput {
     suggestions: Option<Suggestions>,
     /// The owner's items under the text area.
     footer: Vec<FooterItem>,
+    /// The owner's note at the footer row's end.
+    footer_note: Option<FooterNote>,
     held_color: Option<Hsla>,
     stop_handle: FocusHandle,
     /// The action buttons' handles by key (`types R3`): a button keeps its
@@ -294,6 +313,7 @@ impl PromptInput {
             actions: Vec::new(),
             suggestions: None,
             footer: Vec::new(),
+            footer_note: None,
             held_color: None,
             stop_handle: cx.focus_handle(),
             action_handles: Vec::new(),
@@ -444,6 +464,20 @@ impl PromptInput {
 
     pub fn footer(&self) -> &[FooterItem] {
         &self.footer
+    }
+
+    /// A note at the end of the row under the text area, after the items:
+    /// plain text, neither pressable nor a stop. The row shows when it has
+    /// items or a note.
+    pub fn set_footer_note(&mut self, note: Option<FooterNote>, cx: &mut Context<Self>) {
+        if self.footer_note != note {
+            self.footer_note = note;
+            cx.notify();
+        }
+    }
+
+    pub fn footer_note(&self) -> Option<&FooterNote> {
+        self.footer_note.as_ref()
     }
 
     /// The first action's label.
@@ -637,6 +671,18 @@ impl PromptInput {
                     .into_any_element(),
             );
         }
+        let note = self.footer_note.as_ref().map(|note| {
+            let color = match note.tone {
+                FooterTone::Muted => muted,
+                FooterTone::Warning => self.held_color.unwrap_or(t.destructive),
+            };
+            div()
+                .debug_selector(|| "prompt-footer-note".into())
+                .ml_auto()
+                .px_1()
+                .text_color(color)
+                .child(note.label.clone())
+        });
         div()
             .debug_selector(|| "prompt-footer".into())
             .flex()
@@ -645,6 +691,7 @@ impl PromptInput {
             .gap_1()
             .text_size(rems(0.75))
             .children(children)
+            .children(note)
     }
 
     fn submit_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -864,7 +911,7 @@ impl Render for PromptInput {
             })
             .collect();
         let suggestions = self.suggestions.clone().map(|suggestions| self.suggestion_list(&suggestions, cx));
-        let footer = (!self.footer.is_empty()).then(|| self.footer_row(cx));
+        let footer = (!self.footer.is_empty() || self.footer_note.is_some()).then(|| self.footer_row(cx));
         // While suggestions show, their keys are bound in this context.
         let mut context = KeyContext::default();
         context.add("PromptInput");
@@ -1459,6 +1506,40 @@ mod tests {
         assert_eq!(input.read_with(cx, |input, _| input.footer().len()), 3);
         update(&input, cx, |input, cx| input.set_footer(Vec::new(), cx));
         assert!(input.read_with(cx, |input, _| input.footer().is_empty()));
+    }
+
+    /// The spec's "Prompt input footer note": a note at the end of the row,
+    /// after the items, that asks nothing and is no stop; alone it shows
+    /// the row by itself, and with neither there is no row.
+    #[test]
+    fn a_footer_note_ends_the_row_and_asks_nothing() {
+        let (_, input, events, cx) = host();
+        let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
+        let item = |key: &'static str, label: &'static str| FooterItem { key: key.into(), label: label.into() };
+        let note = |tone| Some(FooterNote { label: "Context 7% · 29.8k/400k".into(), tone });
+        update(&input, cx, |input, cx| {
+            input.set_footer(vec![item("mode", "Auto"), item("model", "Opus")], cx);
+            input.set_footer_note(note(FooterTone::Muted), cx);
+        });
+        let shown = bounds("prompt-footer-note", cx).expect("the note shows");
+        let last = bounds("prompt-footer-1", cx).expect("the items show");
+        assert!(shown.left() >= last.right(), "{shown:?} after {last:?}");
+        click("prompt-footer-note", cx);
+        assert!(take(&events).is_empty(), "a press asks nothing");
+        let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
+        assert_eq!(focused, Some(PromptFocus::Text), "the press takes no focus");
+        assert_eq!(input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())), stops, "no new stops");
+        // Alone, the note is the row.
+        update(&input, cx, |input, cx| {
+            input.set_footer(Vec::new(), cx);
+            input.set_footer_note(note(FooterTone::Warning), cx);
+        });
+        let area = bounds("prompt-area", cx).expect("drawn");
+        assert!(bounds("prompt-footer", cx).expect("the row shows").top() >= area.bottom());
+        assert!(bounds("prompt-footer-note", cx).is_some());
+        assert_eq!(input.read_with(cx, |input, _| input.footer_note().map(|note| note.tone)), Some(FooterTone::Warning));
+        update(&input, cx, |input, cx| input.set_footer_note(None, cx));
+        assert!(input.read_with(cx, |input, _| input.footer_note().is_none() && input.footer().is_empty()));
     }
 
     /// Submitted draws the spinner, and a set text replaces the draft.

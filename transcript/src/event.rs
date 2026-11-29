@@ -1156,6 +1156,74 @@ pub struct Conversation {
     /// amended in place while unreleased).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// How full its context window is, as the agent last said (ACP's
+    /// `usage_update`; OpenSpec change `agents-session-info`, decision 1).
+    /// `None` until the agent says; left out when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ContextUsage>,
+    /// Whether the agent takes a title from Brindle (`initialize`'s
+    /// `sessionCapabilities.title`, ACP's `session/set_title`; decision
+    /// 8). Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retitle: bool,
+    /// Everything else the agent said of the session in its
+    /// `session_info_update`s and `usage_update`s (OpenSpec change
+    /// `agents-session-info`, decision 14). Left out when empty. Boxed, so
+    /// a conversation stays small beside the states that carry one.
+    #[serde(default, skip_serializing_if = "SessionDetails::is_empty")]
+    pub details: Box<SessionDetails>,
+}
+
+/// What a conversation's agent said of it beyond its title and usage, each
+/// field kept until the agent says it again (an update without it keeps
+/// it). A known field is typed; every other key, the update's `_meta`
+/// included, is kept as the agent sent it, merged (`agents-session-info`,
+/// decision 14). The producer keeps each map within its bound and counts
+/// what didn't fit in `omitted`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionDetails {
+    /// `session_info_update`'s `updatedAt`, as sent (ISO 8601).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// `usage_update`'s `cost`: the session's cumulative cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
+    /// `session_info_update`'s other keys, merged: a key the agent sends
+    /// again replaces its value, except `_meta`, whose keys (each agent's
+    /// namespace, such as `codex`) each replace their own.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub info: serde_json::Map<String, serde_json::Value>,
+    /// `usage_update`'s other keys, merged as `info`'s are.
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub usage: serde_json::Map<String, serde_json::Value>,
+    /// How many keys the producer left out of `info` and `usage`, because
+    /// they would have taken a map past its bound. Left out when 0.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub omitted: u64,
+}
+
+impl SessionDetails {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A session's cumulative cost, as its agent last said: `amount` in
+/// `currency`, an ISO 4217 code such as `USD` (ACP's `Cost`). The amount is
+/// the JSON number the agent sent, kept exact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cost {
+    pub amount: serde_json::Number,
+    pub currency: String,
+}
+
+/// How full a conversation's context window is, in tokens: `used` of
+/// `size`. A `size` of 0 is the agent's, kept as sent (the zone then shows
+/// no share).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub used: u64,
+    pub size: u64,
 }
 
 /// Which of ACP's `session/resume` and `session/load` the agent offered in

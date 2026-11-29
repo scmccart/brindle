@@ -440,13 +440,20 @@ fn login_value(phase: &str, login: &Login) -> Value {
     }
 }
 
+/// The phase's greeting; `retitle` is left out when false
+/// (`agents-session-info`, decision 11), so a greeting that offers no
+/// title encodes as before the change.
 fn greeting_value(phase: &str, greeting: &Greeting) -> Value {
-    json!({
+    let mut value = json!({
         "phase": phase,
         "name": greeting.name,
         "version": greeting.version,
         "continuation": continuation_name(greeting.continuation),
-    })
+    });
+    if greeting.retitle {
+        value["retitle"] = json!(true);
+    }
+    value
 }
 
 fn conversation_value(conversation: &Conversation) -> Value {
@@ -475,7 +482,8 @@ fn log_name(log: Log) -> &'static str {
 
 /// A request's purpose as checkpointed; none for a list, which isn't
 /// (`agents-session-list` flag 4): its late answer is ignored; nor for a
-/// set of an option (`agents-commands` flag 3).
+/// set of an option (`agents-commands` flag 3), nor a rename
+/// (`agents-session-info` decision 8).
 fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
     Some(match purpose {
         Purpose::Initialize => "initialize",
@@ -487,7 +495,9 @@ fn purpose_name(purpose: &Purpose) -> Option<&'static str> {
         // The applying phase waits on it (`agents-option-defaults`
         // decision 13).
         Purpose::Starting => "starting",
-        Purpose::List { .. } | Purpose::SetOption { .. } => return None,
+        Purpose::List { .. } | Purpose::SetOption { .. } | Purpose::SetTitle { .. } => {
+            return None;
+        }
     })
 }
 
@@ -1096,9 +1106,13 @@ fn restore_start(phase: &Map<String, Value>) -> Result<Start, Unreadable> {
             id: text(conversation, "id")?.to_owned(),
             cwd: text(conversation, "cwd")?.to_owned(),
             continuation: restore_continuation(Some(field(conversation, "continuation")?))?,
-            // A start names the session to take up; its title is the
-            // log's (`agents-session-title` decision 3).
+            // A start names the session to take up; its title and usage
+            // are the log's (`agents-session-title` decision 3), and
+            // whether it takes a title is the next greeting's.
             title: None,
+            usage: None,
+            retitle: false,
+            details: Box::default(),
         },
         log: restore_log_kind(text(start, "log")?)?,
     })
@@ -1121,10 +1135,15 @@ fn restore_login(phase: &Map<String, Value>) -> Result<Login, Unreadable> {
 /// What `initialize` said; a state without `continuation` predates it, and
 /// its agent offers nothing.
 fn restore_greeting(phase: &Map<String, Value>) -> Result<Greeting, Unreadable> {
+    let retitle = match phase.get("retitle") {
+        None => false,
+        Some(value) => value.as_bool().ok_or(Unreadable::Field { name: "retitle" })?,
+    };
     Ok(Greeting {
         name: optional_text(phase, "name")?,
         version: optional_text(phase, "version")?,
         continuation: restore_continuation(phase.get("continuation"))?,
+        retitle,
     })
 }
 
@@ -1278,6 +1297,7 @@ mod tests {
             name: name.map(Into::into),
             version: version.map(Into::into),
             continuation,
+            retitle: false,
         }
     }
 
@@ -1288,6 +1308,9 @@ mod tests {
                 cwd: "/home/u/src".into(),
                 continuation: Continuation::Load,
                 title: None,
+                usage: None,
+                retitle: false,
+                details: Box::default(),
             },
             log,
         }
@@ -2217,6 +2240,153 @@ mod tests {
         assert_eq!(adopted.session.rpc.next_id(), agent.s.rpc.next_id());
         assert_eq!(adopted.session.transcript.options(), agent.s.transcript.options());
     }
+
+    // --- usage, the title capability and renames (agents-session-info) --
+
+    /// Ready in `s1` with an agent that takes a title, its usage said.
+    fn titled_with_usage() -> Agent {
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        agent.feed(&result(
+            1,
+            json!({"protocolVersion": 1,
+            "agentCapabilities": {"loadSession": true,
+                "sessionCapabilities": {"resume": {}, "title": {}}},
+            "agentInfo": {"name": "fake", "version": "1.0"}}),
+        ));
+        agent.feed(&result(2, json!({"sessionId": "s1"})));
+        agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": 29754, "size": 400000})));
+        let conversation = agent.s.transcript.conversation().expect("a conversation");
+        assert!(conversation.retitle);
+        assert_eq!(conversation.usage.map(|u| (u.used, u.size)), Some((29754, 400000)));
+        agent
+    }
+
+    #[test]
+    fn usage_and_the_title_capability_round_trip_and_a_rename_out_is_dropped() {
+        let mut agent = titled_with_usage();
+        assert_eq!(agent.round_trip(), agent.s);
+        // With segments: a new usage as an event.
+        let mut stored = Stored::whole(&agent.s);
+        stored.saw(agent.feed(&update(
+            json!({"sessionUpdate": "usage_update", "used": 31000, "size": 400000}),
+        )));
+        stored.append(&agent.s);
+        assert_eq!(stored.decode(agent.now), agent.s);
+        // Everything else the agent said of the session (decision 14), in
+        // both: the time, the cost and the untyped keys, `_meta` included.
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "session_info_update",
+            "updatedAt": "2026-11-28T19:05:19.463Z", "pinned": true,
+            "_meta": {"codex": {"threadStatus": {"type": "idle"}}}}))));
+        stored.saw(agent.feed(&update(json!({"sessionUpdate": "usage_update",
+            "used": 31000, "size": 400000, "cost": {"amount": 0.25, "currency": "USD"},
+            "_meta": {"_claude/model": "claude-sonnet-5-5"}}))));
+        stored.append(&agent.s);
+        assert_eq!(stored.decode(agent.now), agent.s);
+        assert_eq!(agent.round_trip(), agent.s);
+        let details = &agent.s.transcript.conversation().expect("a conversation").details;
+        assert_eq!(details.updated_at.as_deref(), Some("2026-11-28T19:05:19.463Z"));
+        assert_eq!(details.cost.as_ref().map(|c| c.currency.as_str()), Some("USD"));
+        assert_eq!(details.info.len(), 2);
+        assert_eq!(details.usage.len(), 1);
+        // A rename out at an encode isn't kept; its id is, so its late
+        // answer is an unknown id.
+        let out = agent.step(Input::Command(Command::SetTitle {
+            title: "Build".into(),
+        }));
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(out.checkpoint, Some(crate::acp::reduce::Moment::BeforeRequest));
+        assert!(agent.s.rpc.renaming());
+        let id = sent(&out.stdin)[0]["id"].as_u64().expect("an id");
+        let bytes = encode(&agent.s).expect("it fits").bytes;
+        let adopted = adopt(&bytes, false, "/home/u/src", "0.3.0", agent.now);
+        assert_eq!(adopted.restored, Ok(()));
+        let mut again = Agent {
+            s: adopted.session,
+            now: agent.now,
+        };
+        assert!(!again.s.rpc.renaming());
+        assert_eq!(again.s.rpc.next_id(), agent.s.rpc.next_id());
+        assert_eq!(again.s.transcript.conversation(), agent.s.transcript.conversation());
+        assert_eq!(again.feed(&result(id, json!({"title": "Build"}))).events, []);
+        // The restored conversation still takes a rename.
+        let out = again.step(Input::Command(Command::SetTitle {
+            title: "Build".into(),
+        }));
+        assert_eq!(out.reply, Some(Ok(())));
+        assert_eq!(sent(&out.stdin)[0]["method"], "session/set_title");
+    }
+
+    #[test]
+    fn a_greeting_that_takes_a_title_is_kept_in_its_phase() {
+        // A login needed at the start keeps the greeting in the phase.
+        let mut agent = Agent::new();
+        agent.step(Input::Spawned);
+        agent.feed(&result(
+            1,
+            json!({"protocolVersion": 1,
+            "agentCapabilities": {"sessionCapabilities": {"title": {}}},
+            "agentInfo": {"name": "fake", "version": "1.0"},
+            "authMethods": auth_methods()}),
+        ));
+        agent.feed(&auth_error(2, "Authentication required"));
+        assert!(matches!(&agent.s.phase, Phase::LoginRequired(login) if login.greeting.retitle));
+        let (state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
+        assert_eq!(state["phase"]["retitle"], true);
+        assert_eq!(agent.round_trip(), agent.s);
+        let mut bad = state.clone();
+        bad["phase"]["retitle"] = json!("yes");
+        assert_eq!(
+            decode(&rebuild(&bad, &partial), agent.now),
+            Err(Unreadable::Field { name: "retitle" })
+        );
+    }
+
+    /// A build before `agents-session-info` wrote no `retitle` in a
+    /// greeting's phase: `creating()`'s base record, as it wrote it.
+    #[test]
+    fn a_checkpoint_from_before_titles_reads_with_no_title_capability() {
+        // This build writes the same bytes for a greeting with no title.
+        assert_eq!(hex(&encode(&creating().s).expect("it fits").bytes), PINNED_CREATING);
+        let before = unhex(PINNED_CREATING);
+        let session = decode(&before, Instant::now()).expect("it reads");
+        let Phase::Creating { greeting } = &session.phase else {
+            panic!("{:?}", session.phase);
+        };
+        assert!(!greeting.retitle);
+        assert_eq!(greeting.name.as_deref(), Some("fake"));
+    }
+
+    fn unhex(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// `creating()`'s base record: format 2, the greeting in the phase
+    /// with its name, version and continuation and no `retitle`.
+    const PINNED_CREATING: &str = concat!(
+        "4241435000024200000000000002237b22616370223a312c22637764223a222f686f6d652f752f73",
+        "7263222c2276657273696f6e223a22302e332e30222c227068617365223a7b227068617365223a22",
+        "6372656174696e67222c226e616d65223a2266616b65222c2276657273696f6e223a22312e30222c",
+        "22636f6e74696e756174696f6e223a22726573756d655f616e645f6c6f6164227d2c22727063223a",
+        "7b226e6578745f6964223a332c226f7574676f696e67223a5b5b322c226e65775f73657373696f6e",
+        "225d5d2c227065726d697373696f6e73223a5b5d7d2c2272756e223a6e756c6c2c22746f6f6c5f65",
+        "706f6368223a312c226261645f6c696e6573223a302c226c696e6573223a7b227061727469616c22",
+        "3a22636f6c6c656374696e67222c22636f76657273223a3332347d2c226d6574686f6473223a5b7b",
+        "226964223a226f617574682d706572736f6e616c222c226e616d65223a224c6f6720696e20776974",
+        "6820476f6f676c65222c226b696e64223a226167656e74227d2c7b226964223a22636c69222c226e",
+        "616d65223a22434c49222c226b696e64223a227465726d696e616c222c2261726773223a5b222d2d",
+        "6c6f67696e225d2c22656e76223a7b2241223a2231227d7d5d2c226c6f67223a5b7b226576656e74",
+        "223a227475726e222c227374617465223a7b227475726e223a2269646c65227d7d2c7b226576656e",
+        "74223a226167656e74222c227374617465223a7b226167656e74223a227374617274696e67227d7d",
+        "5d7d00000000",
+    );
 
     #[test]
     fn a_checkpoint_from_before_options_reads_with_both_lists_empty() {

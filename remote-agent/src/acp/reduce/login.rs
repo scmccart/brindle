@@ -277,6 +277,7 @@ mod tests {
                     name: Some("fake".into()),
                     version: Some("2.0".into()),
                     continuation: Continuation::ResumeAndLoad,
+                    retitle: false,
                 },
                 message: "Authentication required".into(),
                 then: AfterLogin::Start(Start::New),

@@ -168,6 +168,10 @@ pub enum Sent {
     /// a piece of its bytes comes in place of the reply; a refusal says the
     /// row's attachment is no longer kept.
     Read { entry: EntryId, index: usize },
+    /// `AGENT_SET_TITLE` (OpenSpec change `agents-session-info`): a
+    /// refusal goes to the window's notice line; one that couldn't go
+    /// shows nothing, since the tab already reads the new name.
+    SetTitle,
 }
 
 /// What a reply does to the prompt input.
@@ -185,6 +189,9 @@ pub enum Replied {
     /// An upload of a send was kept (OpenSpec change
     /// `agents-prompt-images`): the shell sends this next.
     Send(SendStep),
+    /// A rename was refused (OpenSpec change `agents-session-info`): this
+    /// text goes to the window's notice line, and nothing changes.
+    TitleRefused(String),
     /// The input is left as it is.
     Nothing,
 }
@@ -289,6 +296,9 @@ impl ChatModel {
                 self.refusal = Some(text.into());
                 Replied::Nothing
             }
+            // The tab reads the new name already; the agent's conversation
+            // keeps its own (`agents-session-info` decision 8).
+            Sent::SetTitle => Replied::Nothing,
             Sent::Prompt(_)
             | Sent::FirstPrompt(_)
             | Sent::Resend
@@ -332,7 +342,8 @@ impl ChatModel {
             | Sent::Login
             | Sent::Fetch
             | Sent::Choose
-            | Sent::SetOption { .. } => Replied::Nothing,
+            | Sent::SetOption { .. }
+            | Sent::SetTitle => Replied::Nothing,
             // The send ends, refusing nothing: the draft stays to send
             // again once the session runs.
             Sent::Upload => {
@@ -416,6 +427,11 @@ impl ChatModel {
             (Sent::SetOption { .. }, Ok(())) => Replied::Nothing,
             (Sent::SetOption { name }, Err(why)) => {
                 Replied::OptionRefused(format!("{name} wasn't changed: {}", without_session(&why)))
+            }
+            // The title comes as the agent's `Conversation`, never before.
+            (Sent::SetTitle, Ok(())) => Replied::Nothing,
+            (Sent::SetTitle, Err(why)) => {
+                Replied::TitleRefused(format!("the conversation wasn't renamed: {}", without_session(&why)))
             }
             (Sent::List(purpose), Err(why)) => Replied::Listed(self.list_refused(purpose, why)),
             (Sent::Choose, Err(why)) => {

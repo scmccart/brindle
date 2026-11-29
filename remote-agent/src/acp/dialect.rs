@@ -120,6 +120,15 @@ impl Dialect {
         }
     }
 
+    /// The answer to a rename of the conversation: the title the agent
+    /// stored, when the answer gives one (OpenSpec change
+    /// `agents-session-info`, decision 8).
+    pub fn set_title_result(self, result: &Value) -> Result<Option<String>, BadParams> {
+        match self {
+            Self::V1 => v1::decode::set_title_result(result),
+        }
+    }
+
     /// The options after a list from `config_option_update` or a set's
     /// answer replaces `held`'s: the version's own options outside the
     /// config options (v1's modes and model list) stay until the new list

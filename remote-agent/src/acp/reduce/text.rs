@@ -188,13 +188,17 @@ mod tests {
             agent.feed(&titled(json!(" Hello.txt\nfile  creation "))),
             Output::default()
         );
-        // No title keeps it.
-        let out = agent.feed(&update(
-            json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {}}}),
-        ));
-        assert_eq!(out, Output::default());
+        // No title keeps it; the `_meta` is kept beside it
+        // (`agents-session-info` decision 14), once.
+        let meta = json!({"sessionUpdate": "session_info_update", "_meta": {"codex": {}}});
+        let out = agent.feed(&update(meta.clone()));
+        assert_eq!(shape(&out.events), ["conversation"]);
+        assert_eq!(agent.feed(&update(meta)), Output::default());
         assert_eq!(title_of(&agent), Some("Hello.txt file creation"));
-        // A number is no title either.
+        // A number is no title either: it is kept as sent, and the title
+        // stays.
+        agent.feed(&titled(json!(7)));
+        assert_eq!(title_of(&agent), Some("Hello.txt file creation"));
         assert_eq!(agent.feed(&titled(json!(7))), Output::default());
         let out = agent.feed(&titled(Value::Null));
         assert_eq!(shape(&out.events), ["conversation"]);
