@@ -10,7 +10,8 @@ use brindle_transcript::{
 use crate::acp::envelope::RpcError;
 use crate::acp::forms::{Offered, OfferedOption, OptionKey};
 
-use super::lifecycle::Phase;
+use super::lifecycle::{Applied, Phase};
+use super::restore::kept_values;
 use super::text::cut_at;
 use super::{Moment, Refused, Step};
 
@@ -214,8 +215,9 @@ fn shown_value(option: &SessionOption, value: &OptionValue) -> String {
 impl Step<'_> {
     /// The agent stopped (OpenSpec change `agents-commands`, decision 12):
     /// both lists are emptied, with an event each only when it held
-    /// anything, and the keys and any set out are dropped. The kept mode
-    /// values stay.
+    /// anything, and the keys, any set out and the kept values not yet set
+    /// back are dropped. The kept mode values and the conversation's kept
+    /// values stay (`agents-option-restore` decision 11).
     pub(super) fn clear_lists(&mut self) {
         if !self.s.transcript.commands().is_empty() {
             self.emit(Event::Commands {
@@ -229,6 +231,7 @@ impl Step<'_> {
         }
         self.s.keys.clear();
         self.s.rpc.forget_sets();
+        self.s.restoring.clear();
     }
 
     // --- commands and options (`agents-commands`) -----------------------
@@ -254,8 +257,17 @@ impl Step<'_> {
     pub(super) fn comparing(&self) -> Compare {
         match self.s.phase {
             // A starting mode is a change on the record (`agents-option-defaults`
-            // decision 4).
-            Phase::Ready { .. } | Phase::Applying { .. } => Compare::Held,
+            // decision 4); a kept one set back is compared once the last is
+            // (`agents-option-restore` decision 9).
+            Phase::Ready { .. }
+            | Phase::Applying {
+                applied: Applied::Starting,
+                ..
+            } => Compare::Held,
+            Phase::Applying {
+                applied: Applied::Restoring,
+                ..
+            } => Compare::None,
             Phase::Spawning { .. }
             | Phase::Initializing { .. }
             | Phase::Creating { .. }
@@ -309,8 +321,9 @@ impl Step<'_> {
     }
 
     /// Holds `options` and their `keys`: an event when the list differs,
-    /// then the mode notices.
-    fn replace_options(
+    /// then the mode notices; and, as the conversation's values are in
+    /// effect, they are kept (`agents-option-restore` decision 5).
+    pub(super) fn replace_options(
         &mut self,
         options: Vec<SessionOption>,
         keys: BTreeMap<String, OptionKey>,
@@ -342,6 +355,7 @@ impl Step<'_> {
             }
         }
         self.s.modes.extend(mode_values(&options));
+        self.s.kept = kept_values(&options, &self.s.kept);
     }
 
     /// The current value of the option set by `key` changed (v1's
@@ -868,9 +882,11 @@ mod tests {
         assert!(agent.s.transcript.options().is_empty() && agent.s.keys.is_empty());
     }
 
+    /// `agents-option-restore` decision 9: a mode the continued agent
+    /// changed is set back, with no `Mode:` notice.
     #[test]
-    fn a_continue_takes_its_answers_options_and_says_when_the_mode_differs() {
-        for (mode, notices) in [("default", vec![]), ("plan", vec!["Mode: Plan"])] {
+    fn a_continue_takes_its_answers_options_and_sets_back_a_mode_that_differs() {
+        for (mode, set_back) in [("default", false), ("plan", true)] {
             let mut agent = Agent::with_options("default");
             let id = agent.turn("first");
             agent.end(id, "end_turn");
@@ -885,12 +901,17 @@ mod tests {
             let kinds = shape(&agent.events[before..]);
             assert_eq!(kinds[..2], ["conversation".to_owned(), "options 3".to_owned()], "{kinds:?}");
             assert_eq!(option_ids(&agent), ["model", "fast", "mode"]);
-            let new: Vec<String> = agent
-                .notices()
-                .into_iter()
-                .filter(|text| text.starts_with("Mode"))
-                .collect();
-            assert_eq!(new, notices, "{mode}");
+            if set_back {
+                let set = agent.last("session/set_mode").clone();
+                assert_eq!(set["params"]["modeId"], json!("default"));
+                agent.feed(&result(set["id"].as_u64().expect("an id"), json!({})));
+                assert!(agent.notices().contains(
+                    &"the agent didn't keep the conversation's Mode; it was set back to Default".to_owned()
+                ));
+            }
+            assert_eq!(current_value(&agent, "mode"), "default", "{mode}");
+            assert!(matches!(agent.agent_state(), AgentState::Ready { .. }), "{mode}");
+            assert!(agent.notices().iter().all(|text| !text.starts_with("Mode")), "{mode}");
         }
     }
 
@@ -919,16 +940,20 @@ mod tests {
         let mut answer = offering("s1", "plan");
         answer.as_object_mut().map(|answer| answer.remove("sessionId"));
         agent.feed(&result(id + 1, answer));
+        assert_eq!(current_value(&agent, "model"), "opus");
+        assert_eq!(current_value(&agent, "mode"), "plan");
+        // The conversation's mode is set back (`agents-option-restore`).
+        assert_eq!(agent.last("session/set_mode")["params"]["modeId"], json!("default"));
+        agent.feed(&result(id + 2, json!({})));
         assert_eq!(
             agent.notices(),
             [
                 "the agent was started again to continue the conversation".to_owned(),
-                "Mode: Plan".to_owned(),
                 "conversation continued; the agent's replay of 2 updates wasn't shown".to_owned(),
+                "the agent didn't keep the conversation's Mode; it was set back to Default".to_owned(),
             ]
         );
-        assert_eq!(current_value(&agent, "model"), "opus");
-        assert_eq!(current_value(&agent, "mode"), "plan");
+        assert_eq!(current_value(&agent, "mode"), "default");
     }
 
     #[test]

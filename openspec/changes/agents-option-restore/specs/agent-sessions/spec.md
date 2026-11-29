@@ -38,15 +38,15 @@ Each value the server sets back on a continue SHALL add an info notice to the lo
 - **THEN** the log gets a notice that the agent didn't keep the conversation's Model, which was set back to Sonnet
 
 ### Requirement: A conversation keeps its option values
-A conversation SHALL keep each option's current value as last in effect while it was open: from the answer that opened it, a set's answer, and the agent's updates once it was ready. The kept values SHALL outlast the agent's stop, and a new conversation's answer SHALL replace them.
+A conversation SHALL keep each option's current value as last in effect while it was open: from the answer that opened it, a set's answer, and the agent's updates once it was ready. The kept values SHALL outlast the agent's stop.
 
 #### Scenario: The agent's own change is kept
 - **WHEN** the agent changes its own mode to `plan` during the conversation, exits, and the continued agent answers with the mode `default`
 - **THEN** the agent receives a request setting the mode to `plan`
 
-#### Scenario: A new conversation's own
-- **WHEN** a session's conversation had the mode `plan`, and a new conversation started in the same session answers with the mode `default`
-- **THEN** a continue of the new conversation by an agent answering `default` gets no request to set the mode
+#### Scenario: A refused change isn't kept
+- **WHEN** a client sets the model to `sonnet` and the agent refuses it, the agent exits, and the continued agent answers with the model `opus`
+- **THEN** the agent receives no request to set the model
 
 ### Requirement: Values an agent reports in passing aren't kept
 Values the agent reports before it has answered the request that starts or continues the conversation, a load's replay included, SHALL NOT be kept, and a choice option's current value that is none of its choices SHALL NOT replace a kept value.
@@ -84,8 +84,8 @@ A kept value whose option the agent no longer offers, or whose choice the option
 ### Requirement: Kept values survive core restarts
 A conversation's kept values, the values not yet set back, and a set awaiting the agent's answer SHALL survive a core restart and an upgrade: the agent's answer after the restart SHALL be read as before it, and the rest set back. When the answer is lost with the agent's output, the log SHALL get a notice naming the option, and the next value SHALL be set back. When the agent stops before all are set back, the next continue SHALL set them back again.
 
-#### Scenario: A core restart while the agent is stopped
-- **WHEN** a conversation's model was `sonnet`, its agent exits, the core restarts, and the conversation is continued by an agent answering with the model `opus`
+#### Scenario: A core restart before the agent exits
+- **WHEN** a conversation's model was `sonnet`, the core restarts, its agent then exits, and the conversation is continued by an agent answering with the model `opus`
 - **THEN** the agent receives a request setting the model to `sonnet`
 
 #### Scenario: A core restart while one is set back
