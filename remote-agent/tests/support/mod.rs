@@ -1721,6 +1721,18 @@ impl TestClient {
         self.agent_reply(req)
     }
 
+    /// `AGENT_DISMISS_PLAN` (`agents-plans`): plan `plan` put away, or
+    /// every plan with `None`.
+    pub fn dismiss_plan(&mut self, session: SessionId, plan: Option<&str>) -> Result<(), client::ErrorMessage> {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentDismissPlan(client::AgentDismissPlan {
+            req,
+            session,
+            plan: plan.map(str::to_owned),
+        }));
+        self.agent_reply(req)
+    }
+
     /// `AGENT_CANCEL`, which has no reply (an `ERROR` without a `req` if
     /// it is refused).
     pub fn cancel(&mut self, session: SessionId) {

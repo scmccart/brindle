@@ -445,6 +445,52 @@ fn options(rng: &mut XorShift) -> Vec<SessionOption> {
     (0..rng.below(4)).map(|_| session_option(rng)).collect()
 }
 
+/// One of a few plan ids, the unnamed one among them, so plans replace
+/// each other.
+fn plan_id(rng: &mut XorShift) -> String {
+    ["", "a", "b"][rng.below(3)].into()
+}
+
+pub(crate) fn plan(rng: &mut XorShift) -> Plan {
+    let body = if rng.chance(3) {
+        PlanBody::Markdown {
+            text: text(rng),
+            path: rng.chance(2).then(|| short_text(rng)),
+            cut: rng.chance(4),
+        }
+    } else {
+        PlanBody::Items {
+            items: (0..rng.below(4))
+                .map(|_| PlanItem {
+                    text: short_text(rng),
+                    status: match rng.below(5) {
+                        0 => ItemStatus::Pending,
+                        1 => ItemStatus::InProgress,
+                        2 => ItemStatus::Completed,
+                        3 => ItemStatus::Cancelled,
+                        _ => ItemStatus::Other {
+                            name: short_text(rng),
+                        },
+                    },
+                    priority: match rng.below(4) {
+                        0 => Priority::High,
+                        1 => Priority::Medium,
+                        2 => Priority::Low,
+                        _ => Priority::Other {
+                            name: short_text(rng),
+                        },
+                    },
+                })
+                .collect(),
+            omitted: if rng.chance(4) { rng.below(3) as u32 } else { 0 },
+        }
+    };
+    Plan {
+        id: plan_id(rng),
+        body,
+    }
+}
+
 fn tool_changed(rng: &mut XorShift, id: EntryId) -> Event {
     Event::ToolChanged {
         id,
@@ -465,7 +511,7 @@ fn tool_changed(rng: &mut XorShift, id: EntryId) -> Event {
 /// Any event, with ids near the log's, valid or not.
 fn event(rng: &mut XorShift, near: u64) -> Event {
     let id = EntryId(near.saturating_sub(3) + rng.below(6) as u64);
-    match rng.below(15) {
+    match rng.below(17) {
         0 => Event::Added {
             id,
             entry: entry(rng),
@@ -506,6 +552,8 @@ fn event(rng: &mut XorShift, near: u64) -> Event {
         13 => Event::Options {
             options: options(rng),
         },
+        14 => Event::Plan { plan: plan(rng) },
+        15 => Event::PlanRemoved { id: plan_id(rng) },
         _ => Event::Window {
             from: id,
             earlier: rng.below(4) as u64,
@@ -593,7 +641,7 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             }
         }
         6 => Event::Queue { slot: slot(rng) },
-        7 => match rng.below(5) {
+        7 => match rng.below(7) {
             0 => Event::Turn { state: turn(rng) },
             1 => Event::Agent { state: agent(rng) },
             2 => Event::Commands {
@@ -602,6 +650,8 @@ fn step(rng: &mut XorShift, transcript: &mut Transcript) -> Option<Event> {
             3 => Event::Options {
                 options: options(rng),
             },
+            4 => Event::Plan { plan: plan(rng) },
+            5 => Event::PlanRemoved { id: plan_id(rng) },
             _ => Event::Conversation {
                 conversation: conversation(rng),
             },
@@ -732,6 +782,16 @@ const WORDS: &[&str] = &[
     "model",
     "model_config",
     "thought_level",
+    "plan",
+    "plan_removed",
+    "body",
+    "markdown",
+    "priority",
+    "in_progress",
+    "completed",
+    "high",
+    "medium",
+    "low",
 ];
 
 fn random_json(rng: &mut XorShift, depth: usize) -> Value {

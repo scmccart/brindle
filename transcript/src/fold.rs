@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::output::output_fields_len;
 use crate::{
-    AgentState, Conversation, Entry, EntryId, Event, Kept, SessionOption, SlashCommand, Slot,
+    AgentState, Conversation, Entry, EntryId, Event, Kept, Plan, SessionOption, SlashCommand, Slot,
     StopReason, TEXT_CHUNK, ToolItem, Transcript, Trim, TurnState, Window,
 };
 
@@ -300,6 +300,11 @@ impl Transcript {
             Event::Trimmed { through, dropped } => self.trim(*through, *dropped)?,
             Event::Commands { commands } => self.commands.clone_from(commands),
             Event::Options { options } => self.options.clone_from(options),
+            Event::Plan { plan } => match self.plans.iter_mut().find(|held| held.id == plan.id) {
+                Some(held) => held.clone_from(plan),
+                None => self.plans.push(plan.clone()),
+            },
+            Event::PlanRemoved { id } => self.plans.retain(|held| held.id != *id),
             Event::Window { from, earlier } => {
                 if !self.entries.is_empty() {
                     return Err(FoldError::WindowAfterEntries);
@@ -432,6 +437,18 @@ impl Transcript {
         &self.options
     }
 
+    /// The agent's plans, in the order each was first set (OpenSpec change
+    /// `agents-plans`). They stay when the agent stops: they are the
+    /// conversation's.
+    pub fn plans(&self) -> &[Plan] {
+        &self.plans
+    }
+
+    /// The plan with id `id`, if the session holds one.
+    pub fn plan(&self, id: &str) -> Option<&Plan> {
+        self.plans.iter().find(|plan| plan.id == id)
+    }
+
     /// The kept entries, oldest first.
     pub fn entries(&self) -> impl Iterator<Item = (EntryId, &Entry)> {
         self.entries.iter().map(|kept| (kept.id, &kept.entry))
@@ -543,6 +560,8 @@ pub(crate) fn entry_change(event: &Event) -> Option<EntryId> {
         | Event::Trimmed { .. }
         | Event::Commands { .. }
         | Event::Options { .. }
+        | Event::Plan { .. }
+        | Event::PlanRemoved { .. }
         | Event::Window { .. } => None,
     }
 }
@@ -1196,6 +1215,55 @@ mod tests {
         set(&mut transcript, Event::Options { options: vec![] });
         assert!(transcript.commands().is_empty() && transcript.options().is_empty());
         assert_eq!(transcript, Transcript::new());
+    }
+
+    #[test]
+    fn a_plan_replaces_its_id_in_place_a_new_one_is_appended_and_a_removal_by_id() {
+        let mut transcript = Transcript::new();
+        let first = checklist("", &[("a", ItemStatus::Pending)]);
+        let design = markdown_plan("design", "# Migration", None);
+        let later = checklist("", &[("a", ItemStatus::Completed)]);
+        for event in [
+            Event::Plan { plan: first.clone() },
+            Event::Plan { plan: design.clone() },
+            Event::Plan { plan: later.clone() },
+        ] {
+            transcript.apply(&event).unwrap();
+        }
+        assert_eq!(transcript.plans(), [later.clone(), design.clone()], "first-set order");
+        assert_eq!(transcript.plan("design"), Some(&design));
+        assert_eq!(transcript.plan("x"), None);
+        // An event applied twice gives the same state.
+        let before = transcript.clone();
+        transcript.apply(&Event::Plan { plan: later.clone() }).unwrap();
+        assert_eq!(transcript, before);
+        // A removal of an id no plan has changes nothing.
+        transcript.apply(&Event::PlanRemoved { id: "x".into() }).unwrap();
+        assert_eq!(transcript, before);
+        transcript.apply(&Event::PlanRemoved { id: String::new() }).unwrap();
+        transcript.apply(&Event::PlanRemoved { id: String::new() }).unwrap();
+        assert_eq!(transcript.plans(), [design]);
+        transcript.apply(&Event::PlanRemoved { id: "design".into() }).unwrap();
+        assert_eq!(transcript, Transcript::new());
+    }
+
+    #[test]
+    fn a_replay_of_a_log_with_plans_folds_to_it() {
+        let mut transcript = fold(&[added(1, Entry::user("go"))]).unwrap();
+        transcript
+            .apply(&Event::Plan {
+                plan: checklist("", &[("a", ItemStatus::InProgress)]),
+            })
+            .unwrap();
+        transcript
+            .apply(&Event::Plan {
+                plan: markdown_plan("m", "text", Some("/p")),
+            })
+            .unwrap();
+        let replay = transcript.replay();
+        let plans: Vec<&Event> = replay.iter().filter(|event| matches!(event, Event::Plan { .. })).collect();
+        assert_eq!(plans.len(), 2);
+        assert_eq!(fold(&replay), Ok(transcript));
     }
 
     // The fold's bounds (OpenSpec change `agents-event-bounds`).

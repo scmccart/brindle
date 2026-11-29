@@ -379,6 +379,9 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentSetTitle(set) => {
                 self.client_agent_command(client, AgentCommand::set_title(set))
             }
+            ToCore::AgentDismissPlan(dismiss) => {
+                self.client_agent_command(client, AgentCommand::dismiss_plan(dismiss))
+            }
         }
     }
 

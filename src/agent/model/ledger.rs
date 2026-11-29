@@ -20,6 +20,10 @@ pub const STARTING: &str = "the agent session is still starting";
 /// fails with while the link is down.
 pub const LINK_DOWN: &str = "the connection to the terminal server is down";
 
+/// What a refused or unsent dismissal's notice starts with (OpenSpec
+/// change `agents-plans`).
+pub const PLAN_NOT_DISMISSED: &str = "the plan wasn't dismissed";
+
 /// A prompt whose answer was lost with the link, missing from the
 /// reconnect's replay.
 pub const PROMPT_NOT_TAKEN: &str = "the connection to the terminal server dropped before the prompt arrived; nothing was sent";
@@ -172,6 +176,10 @@ pub enum Sent {
     /// refusal goes to the window's notice line; one that couldn't go
     /// shows nothing, since the tab already reads the new name.
     SetTitle,
+    /// `AGENT_DISMISS_PLAN` (OpenSpec change `agents-plans`): the plan
+    /// goes when the server says it is removed; a refusal, or a request
+    /// that couldn't go, goes to the window's notice line.
+    DismissPlan,
 }
 
 /// What a reply does to the prompt input.
@@ -192,6 +200,9 @@ pub enum Replied {
     /// A rename was refused (OpenSpec change `agents-session-info`): this
     /// text goes to the window's notice line, and nothing changes.
     TitleRefused(String),
+    /// A dismissal was refused or couldn't go (OpenSpec change
+    /// `agents-plans`): this text goes to the window's notice line.
+    PlanRefused(String),
     /// The input is left as it is.
     Nothing,
 }
@@ -299,6 +310,8 @@ impl ChatModel {
             // The tab reads the new name already; the agent's conversation
             // keeps its own (`agents-session-info` decision 8).
             Sent::SetTitle => Replied::Nothing,
+            // The plan stays, and the notice line says why.
+            Sent::DismissPlan => Replied::PlanRefused(format!("{PLAN_NOT_DISMISSED}: {text}")),
             Sent::Prompt(_)
             | Sent::FirstPrompt(_)
             | Sent::Resend
@@ -343,7 +356,8 @@ impl ChatModel {
             | Sent::Fetch
             | Sent::Choose
             | Sent::SetOption { .. }
-            | Sent::SetTitle => Replied::Nothing,
+            | Sent::SetTitle
+            | Sent::DismissPlan => Replied::Nothing,
             // The send ends, refusing nothing: the draft stays to send
             // again once the session runs.
             Sent::Upload => {
@@ -432,6 +446,11 @@ impl ChatModel {
             (Sent::SetTitle, Ok(())) => Replied::Nothing,
             (Sent::SetTitle, Err(why)) => {
                 Replied::TitleRefused(format!("the conversation wasn't renamed: {}", without_session(&why)))
+            }
+            // The plan goes with the server's `PlanRemoved`, never before.
+            (Sent::DismissPlan, Ok(())) => Replied::Nothing,
+            (Sent::DismissPlan, Err(why)) => {
+                Replied::PlanRefused(format!("{PLAN_NOT_DISMISSED}: {}", without_session(&why)))
             }
             (Sent::List(purpose), Err(why)) => Replied::Listed(self.list_refused(purpose, why)),
             (Sent::Choose, Err(why)) => {

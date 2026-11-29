@@ -105,6 +105,9 @@ pub fn all() -> Vec<Case> {
         // starts the agent again, 1 shows the methods with the status.
         display("windows-agent-login-terminal", super::agent::login_terminal).needs_fake_agent(),
         display("windows-agent-login-terminal-fails", super::agent::login_terminal_fails).needs_fake_agent(),
+        // A named Markdown plan, opened by its action, then removed by the
+        // agent (`agents-plans`).
+        display("windows-agent-plan", super::agent_plans::markdown).needs_fake_agent(),
         display("remote-container-exec", super::remote::container_exec),
         display("remote-ssh-container", super::remote::ssh_container),
     ]

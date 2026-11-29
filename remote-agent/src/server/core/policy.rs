@@ -662,7 +662,8 @@ pub(super) fn agent_checkpoint_due(at: AgentCheckpoint, since: u64) -> bool {
             | Moment::Permission
             | Moment::Stopped
             | Moment::Login
-            | Moment::Answered,
+            | Moment::Answered
+            | Moment::Dismissed,
         ))
         | AgentCheckpoint::StepDown
         | AgentCheckpoint::Detach => true,
@@ -915,6 +916,8 @@ pub(super) enum AgentRequest {
     FindFiles,
     /// `AGENT_SET_TITLE` (OpenSpec change `agents-session-info`).
     SetTitle,
+    /// `AGENT_DISMISS_PLAN` (OpenSpec change `agents-plans`).
+    DismissPlan,
 }
 
 impl AgentRequest {
@@ -938,6 +941,7 @@ impl AgentRequest {
             Self::ReadAttachment => "AGENT_READ_ATTACHMENT",
             Self::FindFiles => "AGENT_FIND_FILES",
             Self::SetTitle => "AGENT_SET_TITLE",
+            Self::DismissPlan => "AGENT_DISMISS_PLAN",
         }
     }
 }
@@ -1040,6 +1044,9 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         }
         ToCore::AgentSetTitle(set) => {
             gated(AgentRequest::SetTitle, Some(set.req), Some(set.session))
+        }
+        ToCore::AgentDismissPlan(dismiss) => {
+            gated(AgentRequest::DismissPlan, Some(dismiss.req), Some(dismiss.session))
         }
     }
 }
@@ -1904,6 +1911,7 @@ mod tests {
             (AgentRequest::ReadAttachment, "AGENT_READ_ATTACHMENT needs client protocol 4"),
             (AgentRequest::FindFiles, "AGENT_FIND_FILES needs client protocol 4"),
             (AgentRequest::SetTitle, "AGENT_SET_TITLE needs client protocol 4"),
+            (AgentRequest::DismissPlan, "AGENT_DISMISS_PLAN needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -2080,6 +2088,16 @@ mod tests {
                 Some(6),
                 Some(9),
             ),
+            (
+                ToCore::AgentDismissPlan(client::AgentDismissPlan {
+                    req: 7,
+                    session: 9,
+                    plan: None,
+                }),
+                AgentRequest::DismissPlan,
+                Some(7),
+                Some(9),
+            ),
         ];
         for (message, request, req, session) in cases {
             assert_eq!(
@@ -2198,6 +2216,7 @@ mod tests {
             Moment::Stopped,
             Moment::Login,
             Moment::Answered,
+            Moment::Dismissed,
         ];
         for moment in moments {
             assert!(agent_checkpoint_due(AgentCheckpoint::Stepped(Some(moment)), 0), "{moment:?}");

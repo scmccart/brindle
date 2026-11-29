@@ -62,6 +62,11 @@ when = "unfocused"
 # set; a click on a row's line opens it. A row you open or close by hand
 # stays as you left it.
 #
+# An agent's plan of the task shows above the prompt input as one line, how
+# many of its steps are done and the one in progress; plan_details = "open"
+# shows its steps too. A click on the line (or Toggle Agent Plan) opens or
+# closes it for the zone.
+#
 # Text attached to a prompt (a command's output, a file dropped on a remote
 # agent's zone) is kept in a file beside the agent, so the agent can read it
 # again. attachments_dir is where, for a local agent: by default the terminal
@@ -73,6 +78,7 @@ when = "unfocused"
 [agent]
 tool_details = "closed"
 tool_details_when_done = "closed"
+plan_details = "closed"
 # attachments_dir = "~/.cache/brindle/attachments"
 attachments_keep_days = 14
 

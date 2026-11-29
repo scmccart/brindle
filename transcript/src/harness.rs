@@ -281,6 +281,37 @@ pub(crate) fn fast_option() -> SessionOption {
     }
 }
 
+/// A checklist plan `id` of `(text, status)` items, each of medium
+/// priority.
+pub(crate) fn checklist(id: &str, items: &[(&str, ItemStatus)]) -> Plan {
+    Plan {
+        id: id.into(),
+        body: PlanBody::Items {
+            items: items
+                .iter()
+                .map(|(text, status)| PlanItem {
+                    text: (*text).into(),
+                    status: status.clone(),
+                    priority: Priority::Medium,
+                })
+                .collect(),
+            omitted: 0,
+        },
+    }
+}
+
+/// A Markdown plan `id` of `text`, at `path`.
+pub(crate) fn markdown_plan(id: &str, text: &str, path: Option<&str>) -> Plan {
+    Plan {
+        id: id.into(),
+        body: PlanBody::Markdown {
+            text: text.into(),
+            path: path.map(Into::into),
+            cut: false,
+        },
+    }
+}
+
 pub(crate) fn lines_diff(lines: &[&str], hunks: usize) -> ToolItem {
     ToolItem::Diff(FileChange {
         op: FileOp::Move { from: "/a".into() },

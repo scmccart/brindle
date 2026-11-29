@@ -355,6 +355,10 @@ fn tool_details_when_done<'de, D: serde::Deserializer<'de>>(deserializer: D) -> 
     Shown::read("tool_details_when_done", deserializer)
 }
 
+fn plan_details<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Shown, D::Error> {
+    Shown::read("plan_details", deserializer)
+}
+
 /// `[agent]`: agent zones' settings, global to every agent profile.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -365,6 +369,10 @@ pub struct AgentConfig {
     /// A finished tool call's row.
     #[serde(deserialize_with = "tool_details_when_done")]
     pub tool_details_when_done: Shown,
+    /// Whether the agent's plan shows its items, or is one line (OpenSpec
+    /// change `agents-plans` decision 6).
+    #[serde(deserialize_with = "plan_details")]
+    pub plan_details: Shown,
     /// Where a local agent's attached text is kept (OpenSpec change
     /// `agents-prompt-context`, decision 1); `None` is the terminal server's
     /// cache directory. A remote profile's is its remote's
@@ -388,6 +396,7 @@ impl Default for AgentConfig {
         Self {
             tool_details: Shown::Closed,
             tool_details_when_done: Shown::Closed,
+            plan_details: Shown::Closed,
             attachments_dir: None,
             attachments_keep_days: ATTACHMENTS_KEEP_DAYS,
         }
@@ -1726,6 +1735,7 @@ mod tests {
         let defaults = AgentConfig {
             tool_details: Shown::Closed,
             tool_details_when_done: Shown::Closed,
+            plan_details: Shown::Closed,
             attachments_dir: None,
             attachments_keep_days: 14,
         };
@@ -1758,6 +1768,22 @@ mod tests {
         }
         let err = format!("{:#}", parsed("[agent]\ntool_details = true").unwrap_err());
         assert!(err.contains("agent.tool_details"), "{err}");
+    }
+
+    // agents-plans 4.1: whether a plan starts open.
+
+    #[test]
+    fn agent_plan_details_default_closed_and_take_open_and_closed() {
+        assert_eq!(AgentConfig::default().plan_details, Shown::Closed);
+        assert_eq!(parsed(DEFAULT_CONFIG).unwrap().agent.plan_details, Shown::Closed);
+        for (word, shown) in [("open", Shown::Open), ("closed", Shown::Closed)] {
+            let config = parsed(&format!("[agent]\nplan_details = {word:?}")).unwrap();
+            assert_eq!(config.agent.plan_details, shown);
+            assert_eq!(config.agent.tool_details, Shown::Closed, "the rows' keys are their own");
+        }
+        let err = format!("{:#}", parsed("[agent]\nplan_details = \"auto\"").unwrap_err());
+        assert!(err.contains("agent.plan_details"), "{err}");
+        assert!(err.contains("auto") && err.contains("`open`") && err.contains("`closed`"), "{err}");
     }
 
     // agents-prompt-context 1.6b: where attached text is kept, and for how

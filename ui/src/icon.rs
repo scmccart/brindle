@@ -74,6 +74,12 @@ pub enum Icon {
     LoaderCircle,
     ShieldCheck,
     Image,
+    /// A plan item's status marks (`Plan`): pending, in progress, completed
+    /// and cancelled, each its own shape.
+    Circle,
+    CircleDot,
+    CircleCheck,
+    CircleMinus,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -390,8 +396,27 @@ const SHIELD_CHECK: &[Stroke] = &[
     Stroke::Polyline(&[p(9., 12.), p(11., 14.), p(15., 10.)]),
 ];
 
+// lucide `circle`: circle cx=12 cy=12 r=10
+const CIRCLE: &[Stroke] = &[Stroke::Circle { center: p(12., 12.), radius: 10. / GRID }];
+// lucide `circle-dot`: circle cx=12 cy=12 r=10, circle cx=12 cy=12 r=1 (its
+// stroke fills the dot)
+const CIRCLE_DOT: &[Stroke] = &[
+    Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
+    Stroke::Circle { center: p(12., 12.), radius: 1. / GRID },
+];
+// lucide `circle-check`: circle cx=12 cy=12 r=10, m9 12 2 2 4-4
+const CIRCLE_CHECK: &[Stroke] = &[
+    Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
+    Stroke::Polyline(&[p(9., 12.), p(11., 14.), p(15., 10.)]),
+];
+// lucide `circle-minus`: circle cx=12 cy=12 r=10, M8 12h8
+const CIRCLE_MINUS: &[Stroke] = &[
+    Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
+    Stroke::Polyline(&[p(8., 12.), p(16., 12.)]),
+];
+
 impl Icon {
-    pub const ALL: [Icon; 31] = [
+    pub const ALL: [Icon; 35] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -423,6 +448,10 @@ impl Icon {
         Icon::LoaderCircle,
         Icon::ShieldCheck,
         Icon::Image,
+        Icon::Circle,
+        Icon::CircleDot,
+        Icon::CircleCheck,
+        Icon::CircleMinus,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -458,6 +487,10 @@ impl Icon {
             Icon::LoaderCircle => LOADER_CIRCLE,
             Icon::ShieldCheck => SHIELD_CHECK,
             Icon::Image => IMAGE,
+            Icon::Circle => CIRCLE,
+            Icon::CircleDot => CIRCLE_DOT,
+            Icon::CircleCheck => CIRCLE_CHECK,
+            Icon::CircleMinus => CIRCLE_MINUS,
         }
     }
 

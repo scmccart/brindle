@@ -531,6 +531,11 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_AGENT_SET_TITLE,
             format!(r#"{{"req":{value},"session":{value},"title":{value}}}"#),
         ));
+        // Plans (`agents-plans`).
+        cases.push((
+            client::MSG_AGENT_DISMISS_PLAN,
+            format!(r#"{{"req":{value},"session":{value},"plan":{value}}}"#),
+        ));
     }
     let decoders = decoders();
     for (msg_type, payload) in cases {

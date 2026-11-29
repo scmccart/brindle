@@ -284,6 +284,8 @@ pub(super) fn shape(events: &[Event]) -> Vec<String> {
             Event::Window { .. } => "window".into(),
             Event::Commands { commands } => format!("commands {}", commands.len()),
             Event::Options { options } => format!("options {}", options.len()),
+            Event::Plan { .. } => "plan".into(),
+            Event::PlanRemoved { .. } => "plan removed".into(),
         })
         .collect()
 }

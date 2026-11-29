@@ -2673,7 +2673,8 @@ impl Connection {
             | ToCore::AgentUploadEnd(client::AgentUploadEnd { req, .. })
             | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. })
             | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. })
-            | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. }) => Some(*req),
+            | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. })
+            | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3026,6 +3027,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentReadAttachment(_)
         | ToCore::AgentFindFiles(_)
         | ToCore::AgentSetTitle(_)
+        | ToCore::AgentDismissPlan(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)
@@ -3457,6 +3459,15 @@ impl Running {
         let session = self.id;
         let title = title.to_string();
         self.agent_request(|req| ToCore::AgentSetTitle(client::AgentSetTitle { req, session, title }))
+    }
+
+    /// Puts away the session's plan `plan`, or every plan it holds with
+    /// `None` (`AGENT_DISMISS_PLAN`, OpenSpec change `agents-plans`): `OK`
+    /// once it is put away; the plan goes with the change that removes it.
+    pub fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent> {
+        let session = self.id;
+        let plan = plan.map(str::to_string);
+        self.agent_request(|req| ToCore::AgentDismissPlan(client::AgentDismissPlan { req, session, plan }))
     }
     /// Cancels the running turn (`AGENT_CANCEL`, which has no answer; a
     /// refused one comes back as the session's note); [`NotSent::Gone`]

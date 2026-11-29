@@ -843,6 +843,18 @@ impl Step<'_> {
             .map_or_else(Default::default, |conversation| {
                 (conversation.title.clone(), conversation.usage, conversation.details.clone())
             });
+        // The plans are the conversation's too (`agents-plans` decisions 11
+        // and 12): a new conversation, or a continue into another than the
+        // log's, has none yet. A continue into a fresh log keeps what its
+        // load's replay brought.
+        let same = self.s.transcript.conversation().map(|conversation| conversation.id == session);
+        let other_conversation = match opened {
+            Opened::New => same != Some(true),
+            Opened::Continued => same == Some(false),
+        };
+        if other_conversation {
+            self.drop_plans();
+        }
         self.emit(Event::Conversation {
             conversation: Conversation {
                 id: session.clone(),
@@ -928,7 +940,7 @@ mod tests {
         let out = agent.step(Input::Spawned);
         assert_eq!(
             out.stdin,
-            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}}}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}}},\"plan\":{}},\"clientInfo\":{\"name\":\"brindle\",\"version\":\"0.3.0\"}}}\n"
         );
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         assert_eq!(*agent.s.phase(), Phase::Initializing { start: Start::New });
@@ -1091,6 +1103,8 @@ mod tests {
             | Event::Trimmed { .. }
             | Event::Commands { .. }
             | Event::Options { .. }
+            | Event::Plan { .. }
+            | Event::PlanRemoved { .. }
             | Event::Window { .. } => None,
         });
         assert!(matches!(last_agent, Some(AgentState::Failed { .. })));
@@ -1475,7 +1489,7 @@ mod tests {
     // 2.3: the replay, muted or shown.
 
     #[test]
-    fn a_muted_replay_of_7_updates_leaves_the_log_as_it_was_plus_one_notice() {
+    fn a_muted_replay_of_6_updates_leaves_the_log_as_it_was_plus_one_notice() {
         let mut agent = Agent::ended();
         let id = agent.restart();
         let kept = agent.entries();
@@ -1487,6 +1501,8 @@ mod tests {
             chunk("agent_thought_chunk", "hmm"),
             tool_call("call_9", "Edit", "completed"),
             tool_update("call_9", "completed"),
+            // A plan is state, applied and not counted (`agents-plans`
+            // decision 11); removing one the log doesn't hold sends nothing.
             update(json!({"sessionUpdate": "plan", "entries": []})),
             // One Brindle can't read still counts.
             update(json!({"sessionUpdate": "agent_message_chunk"})),
@@ -1508,7 +1524,7 @@ mod tests {
         let mut expected = kept;
         expected.push(Entry::Notice {
             level: NoticeLevel::Info,
-            text: "conversation continued; the agent's replay of 7 updates wasn't shown".into(),
+            text: "conversation continued; the agent's replay of 6 updates wasn't shown".into(),
         });
         assert_eq!(agent.entries(), expected);
         assert_eq!(agent.last_entry().0, next);

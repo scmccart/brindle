@@ -177,6 +177,13 @@ impl AgentLink {
         self.0.set_title(title)
     }
 
+    /// Puts away the session's plan `plan`, or every plan with `None`
+    /// (`AGENT_DISMISS_PLAN`, OpenSpec change `agents-plans`), as
+    /// [`AgentLink::prompt`]: the plan goes with the change removing it.
+    pub fn dismiss_plan(&self, plan: Option<&str>) -> Result<protocol::RequestId, NotSent> {
+        self.0.dismiss_plan(plan)
+    }
+
     /// Cancels the running turn, or the agent's login, or says why it
     /// wasn't sent.
     pub fn cancel(&self) -> Result<(), NotSent> {
@@ -273,6 +280,10 @@ impl AgentLink {
     }
 
     pub fn set_title(&self, _title: &str) -> Result<protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn dismiss_plan(&self, _plan: Option<&str>) -> Result<protocol::RequestId, NotSent> {
         match *self {}
     }
 
