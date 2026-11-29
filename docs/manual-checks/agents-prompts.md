@@ -44,6 +44,31 @@ Use the profiles from `agents.md`'s Setup:
 - **Remote zones:** add one SSH profile (`remote = { type = "ssh", host = "<host>" }`). Also add one container profile (Docker Desktop on Windows), for the remote checks in sections 3 and 4.
 - **Agents:** use Claude only on Haiku, and sparingly.
 
+### Keeping a run's record
+
+Add `-Log` (`--log` on Linux) to the throwaway command, or `-LogFile FILE` (`--log-file FILE`), so that what goes wrong can be shared:
+
+```powershell
+$env:RUST_LOG = 'brindle=debug,warn'
+scripts/run-throwaway.ps1 -Config C:/Temp/agents-check.toml -Log
+```
+
+- **`-Log`** writes Brindle's log to `brindle.log` in the throwaway directory, and implies `-Keep`: otherwise the directory, and the log with it, is removed when Brindle exits. **`-LogFile FILE`** writes it to `FILE` instead (its directory must exist) and keeps nothing else. Without either, a GUI Brindle's log is lost.
+- **`RUST_LOG`** reaches Brindle untouched: `brindle=debug,warn` is the right string. The terminal server's helper doesn't read it: its logs are always in the kept directory's `server\`.
+- **A kept directory** (`%TEMP%\brindle-throwaway-<8 hex>\`, `/tmp/brindle-throwaway.XXXXXX/` on Linux) holds `brindle.log` (with `-Log`), `server\core.log` and `server\holder-<build>-<n>.log`, `cache\attachments\<date-id>\<n>` (the kept texts and images) and `state\session.toml`, plus the config when it isn't yours. **There is no file for an agent's conversation log or its checkpoint**: the core and the holder keep them in memory.
+- **The raw ACP wire:** to log every line between Brindle's server and an agent, run the agent behind `scripts/acp-log-wrapper.py`, which writes `c>a` (Brindle's) and `a>c` (the agent's) lines as in `remote-agent/tests/fixtures/acp/`. Use the absolute path of `python` (`(Get-Command python).Source`), and make the log's directory first:
+
+  ```toml
+  [[profiles]]
+  name = "Claude (wire)"
+  type = "agent"
+  command = "C:/Users/<you>/AppData/Local/Programs/Python/Python313/python.exe"
+  args = ["C:/Users/<you>/src/brindle/scripts/acp-log-wrapper.py", "--log", "C:/Temp/claude-acp.log", "--", "cmd", "/c", "npx", "-y", "@agentclientprotocol/claude-agent-acp"]
+  ```
+
+  The agent commands that worked behind it on Windows: Claude `cmd /c npx -y @agentclientprotocol/claude-agent-acp`, Codex `cmd /c npx -y @agentclientprotocol/codex-acp`, Copilot `copilot --acp --model auto`, Antigravity `agy acp`. On Linux, drop `cmd /c`.
+- **Sharing a run:** ask the Windows session to collect the kept directory and the wrapper logs, strip personal details (the user name, email, session ids) and push them as `capture/manual-<topic>`.
+
 ## 1. Focus and reading place (#154)
 
 - [ ] **Pointer presses leave the caret in the prompt input.** In an agent zone, press on each of these:
