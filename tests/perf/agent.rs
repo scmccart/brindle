@@ -890,8 +890,75 @@ pub fn latency_trickle(ctx: &Ctx) -> Result<Measured> {
     agent_latency(ctx, &script_text, None, Some(&done))
 }
 
+// `agent-latency-table` (OpenSpec change `agents-markdown-long-blocks`,
+// design.md decision 1): the quiet case's layout beside an agent zone whose
+// reply holds a 1,000-item numbered list and ends with a 1,000-row table,
+// the table in view (the zone follows the end), while the turn still runs,
+// so the working row's motion redraws the window ten times a second as the
+// bench types. gpui 0.2.2's list lays out every item in view on every
+// frame, and a top-level table is one item.
+
+/// The long reply's table rows and list items.
+pub const LONG_ROWS: usize = 1_000;
+/// The long reply's pieces: each sent as one `agent_message_chunk`.
+const LONG_CHUNK_BYTES: usize = 32 * 1024;
+/// The table's last cell, and what the table case's `--wait-for` waits for:
+/// the reply's last text, whole only with its last byte.
+pub const TABLE_LAST: &str = "End of the long table.";
+
+/// The table case's reply: a paragraph, a numbered list of [`LONG_ROWS`]
+/// items, a paragraph, then a 4-column table of [`LONG_ROWS`] body rows
+/// whose last cell is [`TABLE_LAST`]. ASCII.
+pub fn long_blocks() -> String {
+    let mut out = String::from("Here are the long blocks.\n\n");
+    for item in 1..=LONG_ROWS {
+        out.push_str(&format!("{item}. List item {item} with *emphasis*\n"));
+    }
+    out.push_str("\nAnd the table:\n\n| Row | Name | Value | Note |\n| --- | :--- | ---: | --- |\n");
+    for row in 1..=LONG_ROWS {
+        let note = if row == LONG_ROWS { TABLE_LAST.to_string() } else { format!("note {row}") };
+        out.push_str(&format!("| {row} | name `{row}` | {} | {note} |\n", row * 7));
+    }
+    out
+}
+
+/// The table case's script: [`script`] with the reply's pieces, its turn
+/// held open behind `held` until the bench is over.
+pub fn table_script(record: &Path, gate: &Path, held: &Path, reply: &str) -> String {
+    let pieces = chunks(reply, LONG_CHUNK_BYTES);
+    let mut lines: Vec<String> = script(record, gate, &pieces).lines().map(String::from).collect();
+    let end = lines.iter().rposition(|line| line.starts_with("respond ")).unwrap_or(lines.len());
+    lines.insert(end, format!("wait-file {}", held.display()));
+    lines.join("\n") + "\n"
+}
+
+pub fn latency_table(ctx: &Ctx) -> Result<Measured> {
+    let (record, gate, held) = (ctx.dir.join("agent.jsonl"), ctx.dir.join("agent.gate"), ctx.dir.join("turn.end"));
+    std::fs::write(&gate, b"").map_err(|e| format!("opening the gate: {e}"))?;
+    let script_text = table_script(&record, &gate, &held, &long_blocks());
+    let measured = agent_latency(ctx, &script_text, Some(TABLE_LAST), None);
+    // The bench is over (Brindle has exited): the turn may end.
+    std::fs::write(&held, b"").ok();
+    measured
+}
+
 /// The latency cases' arguments (`--self-test`).
 pub fn self_test_latency() -> Result {
+    let reply = long_blocks();
+    ensure!(reply.is_ascii(), "the long reply isn't ASCII");
+    ensure!(reply.trim_end().ends_with(&format!("{TABLE_LAST} |")), "the table's last cell doesn't end the reply");
+    ensure!(reply.matches(TABLE_LAST).count() == 1, "the table's last cell shows more than once");
+    ensure!(reply.lines().filter(|line| line.starts_with("| ")).count() == LONG_ROWS + 2, "not {LONG_ROWS} rows, a head and its rule");
+    ensure!(reply.contains(&format!("\n{LONG_ROWS}. List item {LONG_ROWS} ")), "the list doesn't reach {LONG_ROWS}");
+    let (record, gate, held) = (Path::new("/case/r.jsonl"), Path::new("/case/g"), Path::new("/case/t"));
+    let lines: Vec<String> = table_script(record, gate, held, &reply).lines().map(String::from).collect();
+    let sends = lines.iter().filter(|line| line.starts_with("send ")).count();
+    ensure!(sends == reply.len().div_ceil(LONG_CHUNK_BYTES), "{sends} sends");
+    let n = lines.len();
+    ensure!(lines[n - 2] == "wait-file /case/t", "the turn isn't held: {:?}", &lines[n - 2..]);
+    ensure!(lines[n - 1] == r#"respond {"stopReason":"end_turn"}"#, "no end of turn: {:?}", &lines[n - 1]);
+    ensure!(lines[n - 3].starts_with("send "), "the hold doesn't follow the last send");
+
     let args = latency_args("/case/l.jsonl", "500", Some(QUIET_REPLY));
     let at = |word: &str| args.iter().position(|a| a == word).ok_or(format!("no {word}: {args:?}"));
     ensure!(args[..3] == ["terminal", "Shell", "--no-restore"], "{args:?}");

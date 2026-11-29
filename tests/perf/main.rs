@@ -108,6 +108,7 @@ fn cases() -> Vec<Case> {
         Case { name: "agent-tool-heavy", run: agent::tool_heavy },
         Case { name: "agent-latency-quiet", run: agent::latency_quiet },
         Case { name: "agent-latency-trickle", run: agent::latency_trickle },
+        Case { name: "agent-latency-table", run: agent::latency_table },
     ]
 }
 
