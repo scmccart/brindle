@@ -271,6 +271,37 @@ pub fn usage(used: u64, size: u64) -> String {
                   "cost": {"amount": 0.0052, "currency": "USD"}}))
 }
 
+/// A plan's entries, each `(content, status)` at priority `medium`.
+fn plan_entries(entries: &[(&str, &str)]) -> Value {
+    entries
+        .iter()
+        .map(|(content, status)| json!({"content": content, "status": status, "priority": "medium"}))
+        .collect()
+}
+
+/// A `send` step of ACP v1's unnamed `plan` with `entries` (OpenSpec
+/// change `agents-plans`); none removes it.
+pub fn plan(entries: &[(&str, &str)]) -> String {
+    update(json!({"sessionUpdate": "plan", "entries": plan_entries(entries)}))
+}
+
+/// A `send` step of a `plan_update` of checklist `id`.
+pub fn named_plan(id: &str, entries: &[(&str, &str)]) -> String {
+    update(json!({"sessionUpdate": "plan_update",
+        "plan": {"type": "items", "planId": id, "entries": plan_entries(entries)}}))
+}
+
+/// A `send` step of a `plan_update` of Markdown plan `id`.
+pub fn markdown_plan(id: &str, content: &str, path: &str) -> String {
+    update(json!({"sessionUpdate": "plan_update",
+        "plan": {"type": "markdown", "planId": id, "content": content, "path": path}}))
+}
+
+/// A `send` step of a `plan_removed` of plan `id`.
+pub fn plan_removed(id: &str) -> String {
+    update(json!({"sessionUpdate": "plan_removed", "planId": id}))
+}
+
 /// A `send` step of a user message chunk, as an agent's `session/load`
 /// replays one.
 pub fn user_said(text: &str) -> String {

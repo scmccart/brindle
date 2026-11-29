@@ -657,6 +657,46 @@ fn a_held_prompt_survives_an_upgrade_and_is_sent_again() {
     assert_eq!(prompts(&record), ["one", "two"]);
 }
 
+/// OpenSpec change `agents-plans`, task 3.2: the agent's plans and a
+/// dismissal come through an upgrade, and the dismissed plan sent again
+/// unchanged stays away in the next core.
+#[test]
+fn an_upgrade_keeps_the_plans_and_a_dismissal() {
+    let (mut dir, mut client) = agent_core("agent-upgrade-plans");
+    let (mut script, _) = started(&dir.path, "plans");
+    script
+        .step("expect session/prompt")
+        .step(update(json!({"sessionUpdate": "plan",
+            "entries": [{"content": "Fix it", "status": "in_progress", "priority": "high"}]})))
+        .step(update(json!({"sessionUpdate": "plan_update",
+            "plan": {"type": "markdown", "planId": "design", "content": "# Migration"}})))
+        .step(stop("end_turn"))
+        .step("expect session/prompt")
+        .step(update(json!({"sessionUpdate": "plan_update",
+            "plan": {"type": "markdown", "planId": "design", "content": "# Migration"}})))
+        .step(said("same"))
+        .step(stop("end_turn"));
+    let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..client_agent(&script.write()) };
+    let (id, pid) = client.spawn_agent(spawn);
+    dir.track(pid);
+    client.transcript_until(id, "is ready", agent_ready);
+    client.prompt(id, "one").unwrap();
+    client.transcript_until(id, "has both plans", |log| {
+        log.plans().len() == 2 && matches!(log.turn(), TurnState::Ended { .. })
+    });
+    client.dismiss_plan(id, Some("design")).unwrap();
+    let before = client.transcript_until(id, "has put the text away", |log| log.plans().len() == 1);
+
+    let mut client = upgraded(&mut dir, &mut client, id, pid);
+    assert_eq!(client.transcript(id), before);
+    client.prompt(id, "two").unwrap();
+    let log = client.transcript_until(id, "has the second turn's end", |log| {
+        says(log).contains(&"agent: same".to_owned()) && matches!(log.turn(), TurnState::Ended { .. })
+    });
+    let ids: Vec<&str> = log.plans().iter().map(|plan| plan.id.as_str()).collect();
+    assert_eq!(ids, [""], "the dismissed text stays away");
+}
+
 /// A tool call's file change and its open output (OpenSpec change
 /// `agents-tool-content`, task 4.2) come through an upgrade, and the
 /// output carries on in the next core.
