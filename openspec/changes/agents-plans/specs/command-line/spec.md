@@ -1,7 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: Plans in the dump
-In an agent zone's dump, after the `--- agent` line and the lines for the session's commands and options, the dump SHALL print a `--- plan` line per plan, with its id, its kind, whether the zone shows plans open, and its progress and current step or its path and text, followed for a checklist by one `--- plan-item` line per item, whether open or closed. Texts SHALL be escaped onto one line, and `--wait-for` SHALL match these lines.
+An agent zone's dump SHALL print a `--- plan` line per plan before the conversation's entries, after the session's commands, options, usage and session info: its id, its kind, whether plans show open, and its progress and current step, or its title, path and text. A checklist's line SHALL be followed by a `--- plan-item` line per item, open or closed. Texts SHALL be escaped onto one line, and `--wait-for` SHALL match these lines.
+
+#### Scenario: A Markdown plan in the dump
+- **WHEN** the fake ACP agent reports a plan `design` as Markdown `# Migration` and a line below it, with the path `/p/PLAN.md`, and the dump is taken
+- **THEN** the dump has `--- plan id="design" kind=markdown open=no title="Migration" path="/p/PLAN.md"` followed by the text, escaped, and no `--- plan-item` line for it
 
 #### Scenario: A checklist in the dump
 - **WHEN** the fake ACP agent reports an unnamed plan of two items, `Read the test` completed and `Fix it` in progress, and the dump is taken
