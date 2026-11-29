@@ -31,13 +31,20 @@ pub const ACP_PANIC_LATE: &str = "BRINDLE_TEST_ACP_PANIC_LATE";
 /// returns an error, once its log is open and before it binds, when it is
 /// set: a test's way to start a holder that exits before listening.
 pub const HOLDER_EXIT: &str = "BRINDLE_TEST_HOLDER_EXIT";
+/// The core's switch that holds file searches (OpenSpec change
+/// `agents-file-mentions`): it names a file, and `hold_at_gate` in
+/// `core/finder.rs` keeps each search's worker from walking until that
+/// file exists, so a test can have `files::MAX_SEARCHES` running at once
+/// without a timing trick. It injects no panic, but it is a test's fault
+/// all the same, so it too exists only in debug builds.
+pub const SEARCH_GATE: &str = "BRINDLE_TEST_SEARCH_GATE";
 
 /// The switches this build honours, as `--list-fault-switches` prints
 /// them: all in a debug build, none in a release build, which never reads
 /// them (`process R20`).
 pub fn honoured() -> &'static [&'static str] {
     if cfg!(debug_assertions) {
-        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE, HOLDER_EXIT]
+        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE, HOLDER_EXIT, SEARCH_GATE]
     } else {
         &[]
     }
@@ -82,6 +89,20 @@ pub fn marker(_var: &str, _cell: &'static OnceLock<Option<Vec<u8>>>) -> Option<&
     None
 }
 
+/// The file the switch `var` names, read once into `cell`: `None` when it
+/// is unset or empty.
+#[cfg(debug_assertions)]
+pub fn gate(var: &str, cell: &'static OnceLock<Option<std::path::PathBuf>>) -> Option<&'static std::path::Path> {
+    cell.get_or_init(|| std::env::var_os(var).filter(|value| !value.is_empty()).map(Into::into))
+        .as_deref()
+}
+
+/// A release build has no fault switches.
+#[cfg(not(debug_assertions))]
+pub fn gate(_var: &str, _cell: &'static OnceLock<Option<std::path::PathBuf>>) -> Option<&'static std::path::Path> {
+    None
+}
+
 /// Whether `bytes` contain `marker`, which is never empty.
 pub fn holds(bytes: &[u8], marker: &[u8]) -> bool {
     bytes.windows(marker.len()).any(|window| window == marker)
@@ -101,7 +122,8 @@ mod tests {
                     "BRINDLE_TEST_FEED_PANIC",
                     "BRINDLE_TEST_ACP_PANIC",
                     "BRINDLE_TEST_ACP_PANIC_LATE",
-                    "BRINDLE_TEST_HOLDER_EXIT"
+                    "BRINDLE_TEST_HOLDER_EXIT",
+                    "BRINDLE_TEST_SEARCH_GATE"
                 ]
             );
         } else {

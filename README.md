@@ -933,6 +933,15 @@ as a command's output.
   at once than `scrollback_lines` holds loses its marks with them).
 - **Attach File…** (`agent_attach_file`) asks for a path on the agent's host,
   relative to the agent's directory or absolute.
+- **`@` and part of a path** in the input lists the files in the agent's
+  directory that match it, on the agent's host, the best first (`@ma` finds
+  `src/main.rs`; `@` alone lists them all). Up and down move, enter or tab
+  attaches the highlighted file as a link and takes the `@` word out of the
+  text, a click on a row does the same, and escape closes the list. Hidden
+  files show only when what you type starts with `.`, and `.git`,
+  `node_modules`, `target` and the like are never listed; `.gitignore` isn't
+  read. An address such as `me@example.com` lists nothing, and a prompt
+  sent with an `@` word you didn't choose from the list is sent as typed.
 - **Dropping files** on an agent zone attaches them: as links for an agent on
   this machine, and as their text for one over SSH or in a container (a
   directory, or a file that isn't UTF-8 text, is refused).

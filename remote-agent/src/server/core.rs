@@ -58,6 +58,8 @@ mod agents;
 mod attachments;
 mod clients;
 mod commands;
+mod files;
+mod finder;
 mod kept;
 mod holders;
 mod manage;
@@ -308,6 +310,9 @@ pub(super) struct Core<L: EventLoop> {
     /// Whether the default attachments directory was swept once clients
     /// were first accepted.
     swept: bool,
+    /// The file searches in flight (OpenSpec change
+    /// `agents-file-mentions`), each on a worker of its own.
+    finder: finder::Finder,
 }
 
 impl<L: EventLoop> Core<L> {
@@ -354,6 +359,7 @@ impl<L: EventLoop> Core<L> {
             uploads: attachments::Uploads::default(),
             kept: BTreeMap::new(),
             swept: false,
+            finder: finder::Finder::default(),
         })
     }
 
@@ -379,6 +385,7 @@ impl<L: EventLoop> Core<L> {
         for event in events.iter() {
             self.dispatch(*event);
         }
+        self.answer_searches();
         self.reap_starters();
         self.tick(Instant::now());
         self.reconcile_stores();
