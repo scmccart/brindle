@@ -51,11 +51,12 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
   - Then add `Review`, `ReviewStatus`, `review`, `review_words` and `DetailPart::Report`.
   - Verify: `cargo test -p brindle --bin brindle agent::tool`.
   - Done: the four tests failed to build first (35 errors: nothing named `Review`), then pass; `agent::` 312 pass. `ReviewStatus::word` gives the dump's word. A cut or non-JSON raw value is no review, and a cut result falls back to the input's review. The view draws a report as a `CodeBlock` labelled `review` whose copy button copies the item.
-- [ ] 3.4 (items 5 and 6) Tests first, in the model:
+- [x] 3.4 (items 5 and 6) Tests first, in the model:
   - "a review row's summary is its review's words";
   - "the dump's tool line ends with review=approved risk=low before its title".
   - Then put the review on `BlockBody::Tool` (its words as the summary, a `review: bool` for the icon) and the fields in `dump.rs`.
   - Verify: `cargo test -p brindle --bin brindle agent::model`.
+  - Done: both tests pass, with `agent::` at 314. The dump test fails without `dump.rs`'s change, checked by stashing it. It also checks that a multi-line command reads `open=no items=0` and opens to its title. The view's row arm picks `Icon::ShieldCheck` for a review.
 
 ## 4. The view
 

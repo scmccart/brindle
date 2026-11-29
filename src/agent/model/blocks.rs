@@ -38,7 +38,16 @@ pub enum BlockBody {
     /// A tool call's line: its summary ([`tool::summary`]) and how its row
     /// is drawn ([`tool::row_state`]). An open row's detail follows as
     /// [`BlockBody::ToolDetail`] blocks of the same entry.
-    Tool { kind: ToolKind, title: SharedString, status: ToolStatus, summary: Option<SharedString>, state: RowState },
+    /// `summary` a review's words for a review (`review`, drawn with the
+    /// review's icon; OpenSpec change `agents-zone-review-fixes`).
+    Tool {
+        kind: ToolKind,
+        title: SharedString,
+        status: ToolStatus,
+        summary: Option<SharedString>,
+        review: bool,
+        state: RowState,
+    },
     /// One part of an open tool call's detail.
     ToolDetail(ShownPart),
     /// The buttons, reject kinds first, then allow kinds, each group in
@@ -247,11 +256,13 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 RowState::Open => draw.detail,
                 RowState::Closed | RowState::WithPermission | RowState::Nothing => Vec::new(),
             };
+            let review = tool::review(entry);
             let row = BlockBody::Tool {
                 kind: *kind,
                 title: title.clone().into(),
                 status: *status,
-                summary: tool::summary(entry),
+                summary: review.as_ref().map(tool::review_words).or_else(|| tool::summary(entry)),
+                review: review.is_some(),
                 state,
             };
             let count = detail.len() + 1;
@@ -1436,5 +1447,102 @@ mod tests {
         assert_eq!(zone.model.tool_copy_text(EntryId(1), 0).as_deref(), Some("ok\n"));
         assert_eq!(zone.model.tool_copy_text(EntryId(1), 1), None);
         assert_eq!(zone.model.tool_copy_text(EntryId(2), 0), None);
+    }
+
+    /// Codex's Guardian review as the capture's `tool_call` and completing
+    /// update give it (`agents-zone-review-fixes` decision 5): a think call
+    /// whose raw input, then raw result, holds the review.
+    fn guardian_review(zone: &mut Zone) {
+        let report = ToolItem::Text { text: "Status: In progress\nAction: exec pwsh.exe".into(), cut: false };
+        let Entry::Tool { call, title, kind, status, .. } =
+            Entry::tool("guardian_assessment:7f2f".into(), "Guardian Review".into(), ToolKind::Think, ToolStatus::InProgress)
+        else {
+            unreachable!()
+        };
+        let input = r#"{"reviewId": "7f2f", "review": {"status": "inProgress", "riskLevel": null}}"#;
+        let entry = Entry::Tool {
+            call,
+            title,
+            kind,
+            status,
+            content: vec![report],
+            more: 0,
+            locations: Vec::new(),
+            input: Some(input.into()),
+            result: None,
+        };
+        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, entry)]);
+    }
+
+    fn review_done() -> Event {
+        let result = "{\n  \"review\": {\n    \"status\": \"approved\",\n    \"riskLevel\": \"low\"\n  }\n}";
+        Event::ToolChanged {
+            id: EntryId(2),
+            title: None,
+            kind: None,
+            status: Some(ToolStatus::Completed),
+            locations: None,
+            input: None,
+            result: Some(Some(result.into())),
+            more: None,
+        }
+    }
+
+    #[test]
+    fn a_review_rows_summary_is_its_reviews_words() {
+        let mut zone = Zone::ready();
+        guardian_review(&mut zone);
+        let BlockBody::Tool { summary, review, .. } = &zone.model.blocks()[1].body else { panic!() };
+        assert_eq!((summary.clone(), *review), (Some("in review".into()), true));
+        zone.feed(&[review_done()]);
+        let BlockBody::Tool { summary, review, .. } = &zone.model.blocks()[1].body else { panic!() };
+        assert_eq!((summary.clone(), *review), (Some("approved \u{b7} risk low".into()), true));
+        assert_drawn_afresh(&zone.model);
+
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, in_progress("c1", vec![diff_item("/p/a.rs")]))]);
+        let BlockBody::Tool { summary, review, .. } = &zone.model.blocks()[0].body else { panic!() };
+        assert_eq!((summary.clone(), *review), (Some("+1 \u{2212}1".into()), false), "not a review");
+    }
+
+    #[test]
+    fn the_dumps_tool_line_ends_with_review_approved_risk_low_before_its_title() {
+        let mut zone = Zone::ready();
+        guardian_review(&mut zone);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        assert!(
+            dump.contains("kind=think status=in_progress open=no items=1 summary=\"in review\" review=in_progress \"Guardian Review\""),
+            "{dump}"
+        );
+        zone.feed(&[review_done()]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        assert!(
+            dump.contains("status=completed open=no items=1 summary=\"approved \u{b7} risk low\" review=approved risk=low \"Guardian Review\""),
+            "{dump}"
+        );
+
+        // A command of several lines: its row has a detail to open.
+        let mut zone = Zone::ready();
+        let Entry::Tool { call, kind, status, .. } =
+            Entry::tool("c1".into(), "pwsh -Command \"@'\n# Cycles\n'@\"".into(), ToolKind::Execute, ToolStatus::InProgress)
+        else {
+            unreachable!()
+        };
+        let title = "pwsh -Command \"@'\n# Cycles\n'@\"".to_string();
+        let entry = Entry::Tool {
+            call,
+            title,
+            kind,
+            status,
+            content: Vec::new(),
+            more: 0,
+            locations: Vec::new(),
+            input: None,
+            result: None,
+        };
+        zone.feed(&[added(1, entry)]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        assert!(dump.contains("kind=execute status=in_progress open=no items=0 \"pwsh -Command"), "{dump}");
+        assert_eq!(zone.model.toggle_tool(EntryId(1)), [Splice { range: 0..1, count: 2 }], "opens to its title");
     }
 }

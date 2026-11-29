@@ -1249,8 +1249,9 @@ fn block_element(
                 .child(content)
                 .into_any_element()
         }
-        BlockBody::Tool { kind, title, status, summary, state } => {
-            Tool::new(tool_icon(*kind), title.clone(), tool_status(*status))
+        BlockBody::Tool { kind, title, status, summary, review, state } => {
+            let icon = if *review { Icon::ShieldCheck } else { tool_icon(*kind) };
+            Tool::new(icon, title.clone(), tool_status(*status))
                 .id(id("tool"))
                 .when_some(summary.clone(), |tool, summary| tool.summary(summary))
                 .open(state.open())
