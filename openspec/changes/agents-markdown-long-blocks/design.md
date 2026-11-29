@@ -188,7 +188,7 @@ Beside the 1,000-row table a key's frame now takes about 22 ms at p50 and 24 ms 
 ### What was built, and where it differs (flagged)
 
 - **Decisions 2–7 as written,** with these additions:
-  - `markdown::render_whole`, the same walk without the split. `render_entry` renders a thought with it and `change.rs` a tool text item, since each is one list item (decision 4): a split there would draw a long table's pieces inside one `Response`, with its block gap between them.
+  - `markdown::render_whole`, the same walk without the split. `render_entry` renders a thought with it and `change.rs` a tool text item, since each is one list item (decision 4): a split there would draw a long table's pieces inside one `Response`, with its block gap between them. After merging `main` with `agents-plans` (#173), `model/plan.rs` renders a plan's items and text with it too. A plan draws all its parts in one response above the prompt input, not as list items, so splitting would make nothing lazy; `a_plans_long_table_is_one_part` covers this.
   - `Piece::edges` (`PieceEdges { head, top, bottom }`) and `Piece::ruled(row, rows)` in `brindle-ui`, the pure decisions `Draw::table` reads; a table piece's body rows keep their selectors (`response-cell R,C`, R from 1) with or without the head.
   - `view::part_gap(block) -> PartGap::{None, Item, Block}` for decision 4's spacing: a continued table none, a continued list `pt_1` (the list's `gap_1`), any other later part `pt_3`.
   - Decision 7 covers `DetailPart::Title` and `Report` too (#168's).
