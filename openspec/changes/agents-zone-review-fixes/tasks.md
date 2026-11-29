@@ -19,12 +19,13 @@ Tests come first in each group, written as sentences (`testing R15`). No test sl
   - Then add `one_line` and use it in `trigger_label`.
   - Verify: `cargo test -p brindle-ui`.
   - Done: `a_multi_line_title_keeps_the_row_one_line_high` failed first (the title 249 px tall against 22.5 px), and passes with `one_line`. brindle-ui: 322 pass.
-- [ ] 2.2 (item 4) Tests first, in `diff.rs`:
+- [x] 2.2 (item 4) Tests first, in `diff.rs`:
   - "the 13 lines of the captured diff meet with no gap or overlap under a spacer of 0.1 to 0.9 px": a test window, line lengths and text from the Copilot capture, one debug selector per line.
   - "whole_pixel_line_height rounds to device pixels".
   - Record that the first fails.
   - Then add `whole_pixel_line_height` and set it on the lines' container.
   - Verify: `cargo test -p brindle-ui`.
+  - Done: `wrapped_lines_meet_at_any_offset` failed first ("offset 0.1: lines 1 and 2", 56 px against 55.5 px: a device pixel's gap at scale 2), and passes with the whole-pixel line height. Each line's selector is now `diff-line-N`. brindle-ui: 324 pass.
 - [ ] 2.3 (item 5) Add `Icon::ShieldCheck` (lucide `shield-check` in polylines) to `Icon` and `ALL`. Verify: `cargo test -p brindle-ui icon`.
 
 ## 3. Pure code in Brindle

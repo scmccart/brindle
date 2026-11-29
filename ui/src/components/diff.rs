@@ -21,8 +21,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
-    Styled, Window, div, prelude::FluentBuilder, rems,
+    App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
+    SharedString, Styled, Window, div, prelude::FluentBuilder, px, rems,
 };
 
 use crate::components::tooltip::TooltipFor;
@@ -126,22 +126,38 @@ impl Diff {
     }
 }
 
+/// The size of a diff's lines' text, as `rems(0.875)` reads at the window's
+/// rem size.
+const LINE_TEXT: f32 = 0.875;
+
+/// The line height a diff's lines are drawn at: gpui's default, `φ` times
+/// the text's size, rounded to a whole number of device pixels at `scale`
+/// (OpenSpec change `agents-zone-review-fixes`, design decision 4). Taffy
+/// rounds a node's place and its size apart, so lines of a fractional
+/// height can meet a device pixel apart, showing the zone's background
+/// between two tinted lines; lines of whole device pixels always meet.
+pub fn whole_pixel_line_height(font_size: Pixels, scale: f32) -> Pixels {
+    let phi = 1.618_034_f32;
+    px((f32::from(font_size) * phi * scale).round() / scale)
+}
+
 /// The text of a line number cell: the number, or nothing.
 fn number(line: Option<u32>) -> SharedString {
     line.map_or_else(SharedString::default, |line| line.to_string().into())
 }
 
 impl RenderOnce for Diff {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
+        let line_height = whole_pixel_line_height(window.rem_size() * LINE_TEXT, window.scale_factor());
         let (above, below) = self.joined;
         let radius = t.radius_md();
         let numbers = |text: SharedString| {
             div().flex_none().w(rems(2.5)).pr_2().text_right().text_color(t.muted_foreground).child(text)
         };
-        let lines = self.rows.into_iter().map(|row| {
+        let lines = self.rows.into_iter().enumerate().map(|(n, row)| {
             div()
-                .debug_selector(|| "diff-line".into())
+                .debug_selector(move || format!("diff-line-{n}"))
                 .flex()
                 .w_full()
                 .min_w_0()
@@ -200,7 +216,8 @@ impl RenderOnce for Diff {
                     .flex()
                     .flex_col()
                     .w_full()
-                    .text_size(rems(0.875))
+                    .text_size(rems(LINE_TEXT))
+                    .line_height(line_height)
                     .when_some(self.font, |d, family| d.font_family(family))
                     .children(lines),
             )
@@ -274,6 +291,60 @@ mod tests {
         assert!(focused.is_none(), "nothing took focus");
     }
 
+    /// Copilot's `apply_patch` from `copilot-1.0.117-apply-patch.log`
+    /// (OpenSpec change `agents-zone-review-fixes`): a new file's 13 lines,
+    /// the longest 258 characters.
+    const COPILOT_NOTES: &str = "# Cyc Notes\n\n- Cyc is a knowledge representation project focused on formalizing common-sense knowledge.\n- Its knowledge base contains concepts, relationships, rules, and assertions represented in a structured form.\n- CycL is a formal language used to express facts and rules about the world.\n- The project distinguishes between different contexts so that assertions can be evaluated within appropriate assumptions.\n- Ontologies organize concepts into categories and define how those categories relate to one another.\n- Inference rules allow a system to derive conclusions from stored knowledge and stated premises.\n- Maintaining consistency is important when a knowledge base grows through contributions from many sources.\n- Common-sense knowledge can help software reason about ordinary situations that are not explicitly described in a user request.\n- A useful knowledge representation needs both precise formal statements and enough context to avoid treating every statement as universally true; Cyc's use of microtheories offers a way to scope assertions to particular domains, viewpoints, and assumptions.\n- When documenting a concept, include its definition, relevant relationships, examples, and any caveats that affect how it should be interpreted, so readers can understand both what the entry says and the boundaries of what can safely be inferred from it.\n- Carefully designed vocabularies make it easier for people and software systems to share information without silently confusing similar but distinct ideas.\n";
+
+    /// The captured diff in a 1500 px column under a spacer `offset` tall.
+    struct Offset(f32);
+
+    impl Render for Offset {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let rows = COPILOT_NOTES.lines().enumerate().map(|(n, text)| DiffRowData {
+                sign: DiffSign::Added,
+                old: None,
+                new: Some(n as u32 + 1),
+                text: text.to_string().into(),
+                hunk_start: false,
+            });
+            div()
+                .w(px(1500.))
+                .child(div().h(px(self.0)))
+                .child(Diff::new("diff", rows).header("Modified", "C:/Temp/cyc-notes.md", None))
+        }
+    }
+
+    /// The spec's "Wrapped lines meet": at any offset, each line's bottom is
+    /// the next one's top, so no background shows between two lines
+    /// (taffy rounds a node's place and its size apart, so lines of a
+    /// fractional height met a device pixel apart at some boundaries).
+    #[test]
+    fn wrapped_lines_meet_at_any_offset() {
+        let count = COPILOT_NOTES.lines().count();
+        assert_eq!(count, 13);
+        let selectors: Vec<&'static str> =
+            (0..count).map(|n| &*Box::leak(format!("diff-line-{n}").into_boxed_str())).collect();
+        for offset in [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.3] {
+            let mut app = test_support::app();
+            let (_, cx) = app.add_window_view(move |_, _| Offset(offset));
+            cx.run_until_parked();
+            let lines: Vec<_> = selectors.iter().map(|name| cx.debug_bounds(name).expect("drawn")).collect();
+            assert!(lines.iter().any(|line| line.size.height > lines[0].size.height), "a line wraps");
+            for (n, pair) in lines.windows(2).enumerate() {
+                assert_eq!(pair[0].bottom(), pair[1].top(), "offset {offset}: lines {} and {}", n + 1, n + 2);
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_pixel_line_height_rounds_to_device_pixels() {
+        // 14 px × φ is 22.65 px: 45 device pixels at 2, 28 at 1.25.
+        assert_eq!(whole_pixel_line_height(px(14.), 2.), px(22.5));
+        assert_eq!(whole_pixel_line_height(px(14.), 1.25), px(28. / 1.25));
+        assert_eq!(whole_pixel_line_height(px(14.), 1.), px(23.));
+    }
+
     struct Scoped {
         seen: Rc<Cell<Option<Hsla>>>,
     }
@@ -299,7 +370,7 @@ mod tests {
         let shared = seen.clone();
         let (_, cx) = app.add_window_view(move |_, _| Scoped { seen: shared });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("diff-line").is_some());
+        assert!(cx.debug_bounds("diff-line-0").is_some());
         assert_eq!(seen.get(), Some(gpui::red()), "the scope's set is the active one beside the diff");
         let outside = cx.update(|_, cx| cx.ui_theme().diff_added);
         assert_ne!(outside, gpui::red(), "and only inside it");
