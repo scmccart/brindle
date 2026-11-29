@@ -909,6 +909,36 @@ fn a_panicking_emulator_leaves_its_session_and_the_others_running() {
     assert!(contains(&replay, b"fine"));
 }
 
+/// A holder that exits before listening (the CI-only start failure seen
+/// on three pull requests) tells the client why: the failure's message
+/// ends with the holder's last log lines, and the harness shows every log
+/// of the server directory, bounded, for the tests that wait on it.
+#[test]
+fn a_holder_that_exits_before_listening_says_so_with_its_log() {
+    if skip_without_switch("BRINDLE_TEST_HOLDER_EXIT") {
+        return;
+    }
+    let mut dir = TempDir::new("holder-exit");
+    start_core(&dir.path, &[("BRINDLE_TEST_HOLDER_EXIT", "1")]).unwrap();
+    let client = TestClient::hello(&dir.path, "t");
+    dir.track(client.core_pid());
+    let mut client = client;
+    let ToClient::Error(failed) = client.spawn_reply(programs::echoer()) else {
+        panic!("the spawn should have failed; logs:\n{}", dir.server_logs());
+    };
+    assert!(failed.message.contains("the holder exited before listening"), "{}", failed.message);
+    assert!(
+        failed.message.contains("BRINDLE_TEST_HOLDER_EXIT is set: exiting before listening"),
+        "the holder's own last log line is in the failure: {}",
+        failed.message
+    );
+
+    let shown = dir.server_logs();
+    assert!(shown.contains("--- core.log"), "{shown}");
+    assert!(shown.contains("exiting before listening"), "{shown}");
+    assert!(shown.contains("the holder exited before listening"), "the core's own log: {shown}");
+}
+
 #[test]
 fn a_client_refused_for_its_first_message_reads_the_error_then_the_end() {
     let (dir, mut client) = core("refuse-first");
