@@ -5,6 +5,8 @@
 #   scripts/run-throwaway.sh                   # a fresh default config
 #   scripts/run-throwaway.sh --config FILE     # use FILE in place
 #   scripts/run-throwaway.sh --keep            # keep the directory afterwards
+#   scripts/run-throwaway.sh --log             # Brindle's log in the directory (implies --keep)
+#   scripts/run-throwaway.sh --log-file FILE   # Brindle's log in FILE
 #   scripts/run-throwaway.sh -- terminal -d /tmp   # arguments after -- go to brindle
 #
 # On Windows use scripts/run-throwaway.ps1. It takes the same options, and
@@ -18,6 +20,14 @@
 # server, which is stopped (and the directory removed) when Brindle exits.
 # --keep keeps the directory, for its logs and config, but still stops the
 # server.
+#
+# Brindle logs to its standard error (`env_logger`): --log-file FILE writes
+# it to FILE (whose directory must exist), and --log writes it to brindle.log
+# in the throwaway directory and implies --keep, since the directory, and
+# the log with it, would be removed otherwise. RUST_LOG reaches Brindle
+# untouched: RUST_LOG=brindle=debug,warn. The terminal server's helper does
+# not read it: its logs are always in server/*.log (core.log, holder-*.log)
+# in the directory.
 #
 # Without --config, BRINDLE_CONFIG is a fresh config.toml in that directory,
 # removed with it. --config FILE points BRINDLE_CONFIG at FILE itself (its
@@ -41,6 +51,8 @@ set -eu
 root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 config=
 keep=0
+log=0
+logfile=
 while [ $# -gt 0 ]; do
     case $1 in
         --config)
@@ -51,6 +63,15 @@ while [ $# -gt 0 ]; do
         --keep)
             keep=1
             shift
+            ;;
+        --log)
+            log=1
+            shift
+            ;;
+        --log-file)
+            [ $# -ge 2 ] || { echo "run-throwaway: --log-file needs a file" >&2; exit 2; }
+            logfile=$2
+            shift 2
             ;;
         --)
             shift
@@ -111,8 +132,21 @@ if [ -n "$config" ]; then
     config=$(CDPATH='' cd -- "$(dirname -- "$config")" && pwd)/$(basename -- "$config")
 fi
 
+if [ -n "$logfile" ]; then
+    if [ ! -d "$(dirname -- "$logfile")" ]; then
+        echo "run-throwaway: the directory of $logfile doesn't exist" >&2
+        exit 1
+    fi
+    # Absolute, since Brindle's working directory can differ from this one.
+    logfile=$(CDPATH='' cd -- "$(dirname -- "$logfile")" && pwd)/$(basename -- "$logfile")
+fi
+
 dir=$(mktemp -d /tmp/brindle-throwaway.XXXXXX)
 mkdir "$dir/state" "$dir/server"
+if [ "$log" = 1 ] && [ -z "$logfile" ]; then
+    logfile=$dir/brindle.log
+    keep=1
+fi
 chmod 700 "$dir/server"
 
 cleanup() {
@@ -130,10 +164,17 @@ echo "run-throwaway: $bin (state in $dir)" >&2
 if [ -n "$config" ]; then
     echo "run-throwaway: config $config (edits apply live; the settings dialog writes it)" >&2
 fi
+if [ -n "$logfile" ]; then
+    echo "run-throwaway: Brindle's log in $logfile" >&2
+fi
 # Not `exec`, so the trap runs. brindle is a GUI program and may return as
 # soon as the window closes.
-BRINDLE_CONFIG="${config:-$dir/config.toml}" \
-BRINDLE_STATE_DIR="$dir/state" \
-BRINDLE_SERVER_DIR="$dir/server" \
-BRINDLE_CACHE_DIR="$dir/cache" \
+export BRINDLE_CONFIG="${config:-$dir/config.toml}"
+export BRINDLE_STATE_DIR="$dir/state"
+export BRINDLE_SERVER_DIR="$dir/server"
+export BRINDLE_CACHE_DIR="$dir/cache"
+if [ -n "$logfile" ]; then
+    "$bin" "$@" 2>"$logfile"
+else
     "$bin" "$@"
+fi
