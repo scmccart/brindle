@@ -234,6 +234,16 @@ pub(super) fn queue_mark(over: bool, queued: usize) -> Option<Mark> {
     }
 }
 
+/// Whether the core reads and handles a client's frames, given whether its
+/// queue is `over` its marks and whether a write to it `failed`
+/// (OpenSpec change `agents-client-request-marks`): not while it is over,
+/// so the answers to its own requests wait under the same marks as its
+/// sessions' output (`process R9`); always once its write failed, since
+/// what it sent before it went still counts (`process R10`).
+pub(super) fn takes_frames(over: bool, failed: bool) -> bool {
+    failed || !over
+}
+
 /// The first H1 version with sessions on plain pipes (`SPAWN_PIPES`).
 pub(super) const PIPES_PROTOCOL: u32 = 3;
 
@@ -1352,6 +1362,19 @@ mod tests {
         ];
         for (over, queued, mark) in cases {
             assert_eq!(queue_mark(over, queued), mark, "over {over}, {queued} queued");
+        }
+    }
+
+    #[test]
+    fn frames_are_taken_under_the_mark_not_over_it_and_always_from_a_failed_client() {
+        let cases = [
+            (false, false, true),
+            (true, false, false),
+            (false, true, true),
+            (true, true, true),
+        ];
+        for (over, failed, taken) in cases {
+            assert_eq!(takes_frames(over, failed), taken, "over {over}, failed {failed}");
         }
     }
 

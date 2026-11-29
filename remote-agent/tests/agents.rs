@@ -3208,6 +3208,98 @@ fn a_fetch_read_with_its_attach_is_refused_until_the_replay_ends() {
     assert_eq!(later.fetch(id, 1, 1024).unwrap(), (Vec::new(), false), "answered once it has");
 }
 
+/// How many bytes of `AGENT_FETCH`es
+/// [`a_client_that_asks_without_reading_has_its_requests_left_unread_until_it_reads`]
+/// writes at most. A core that stops taking the requests of a client over
+/// its high mark takes about 1.5 MiB of them: the requests whose answers
+/// fill its 1 MiB queue and the client's socket, one turn's 1 MiB read
+/// budget and what the socket buffers.
+#[cfg(unix)]
+const UNREAD_FETCHES_CAP: usize = 4 * 1024 * 1024;
+
+/// OpenSpec change `agents-client-request-marks` (C-6). Linux only: the
+/// Windows support client's pipe writes wait until they complete, so it
+/// can't tell a core that stopped reading it from a slow one.
+#[cfg(unix)]
+#[test]
+fn a_client_that_asks_without_reading_has_its_requests_left_unread_until_it_reads() {
+    let (mut dir, mut client) = agent_core("agent-unread", &[]);
+    let (mut script, _) = started(&dir.path, "unread");
+    script.step("expect session/prompt").step(said("hello")).step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "hi").unwrap();
+    client.transcript_until(id, "has the turn", ended(1));
+    let mut other = TestClient::hello(&dir.path, "other");
+
+    // Fetches of the whole log, written in batches and none of their
+    // answers read, until the core takes no more or the cap is reached.
+    // Their ids are past the support client's own.
+    const FIRST: brindle_remote_protocol::RequestId = 1 << 40;
+    let fetch = |req| {
+        let message = client::ToCore::AgentFetch(client::AgentFetch { req, session: id, before: u64::MAX, max_bytes: 1024 });
+        let mut bytes = Vec::new();
+        message.encode().unwrap().write_to(&mut bytes).unwrap();
+        bytes
+    };
+    let mut pending = Vec::new();
+    let mut asked = 0u64;
+    let mut written = 0usize;
+    let stalled = loop {
+        if pending.is_empty() {
+            if written >= UNREAD_FETCHES_CAP {
+                break false;
+            }
+            for _ in 0..1024 {
+                pending.extend(fetch(FIRST + asked));
+                asked += 1;
+            }
+        }
+        let mut took = client.write_without_waiting(&pending);
+        if took == 0 {
+            // The socket is full. The poll that finds the other client's
+            // `LIST` comes after that, so a core still reading this client
+            // reads from it in the same turn, before it answers the `LIST`.
+            assert!(!other.list().is_empty(), "the other client's LIST lists the session");
+            took = client.write_without_waiting(&pending);
+            if took == 0 {
+                break true;
+            }
+        }
+        pending.drain(..took);
+        written += took;
+    };
+    assert!(
+        stalled,
+        "the core took {written} bytes of fetches ({asked} of them) from a client that read none of its answers"
+    );
+    // Stalled, the client is left alone; another is answered.
+    assert!(!other.list().is_empty(), "the other client's LIST lists the session");
+
+    // Read, the client is answered every fetch, in the order sent, and its
+    // writes are taken again.
+    let mut answered = Vec::new();
+    while answered.len() < asked as usize {
+        if !pending.is_empty() {
+            let took = client.write_without_waiting(&pending);
+            pending.drain(..took);
+        }
+        match client.recv() {
+            ToClient::AgentPage(page) => {
+                assert_eq!(page.session, id);
+                if page.last.is_some() {
+                    answered.push(page.req);
+                }
+            }
+            ToClient::Error(error) => panic!("a fetch was refused: {}", error.message),
+            _ => {}
+        }
+    }
+    let expected: Vec<_> = (0..asked).map(|n| FIRST + n).collect();
+    assert!(answered == expected, "{} fetches answered out of the order sent", answered.len());
+    assert!(pending.is_empty(), "every fetch was written");
+}
+
 /// The records of the checkpoint the session's holder stores, read by a
 /// test core that adopts it once the client's core is killed.
 fn stored_records(dir: &TempDir, client: &mut TestClient, id: SessionId) -> Vec<(char, u32)> {

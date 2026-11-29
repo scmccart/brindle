@@ -63,7 +63,8 @@ pub(super) struct Client {
     /// The `client_token` from its `HELLO`; `None` when it named none.
     pub(super) token: Option<ClientToken>,
     /// Its queue passed [`CLIENT_QUEUE_HIGH`](super::CLIENT_QUEUE_HIGH), so
-    /// its sessions are paused ([`policy::queue_mark`]).
+    /// its sessions are paused ([`policy::queue_mark`]) and its frames left
+    /// unread ([`Client::takes_frames`]).
     pub(super) over: bool,
     /// How long its `kill` sessions wait for it once its connection ends:
     /// its `HELLO`'s `linger_secs`, at most
@@ -73,9 +74,19 @@ pub(super) struct Client {
     pub(super) process_info: bool,
     /// The client protocol its `HELLO` negotiated.
     pub(super) protocol: u32,
-    /// A write to it failed: what it sent is being handled before it is
-    /// dropped ([`Core::drop_failed_client`]), and nothing more is sent.
+    /// A write to it failed, or its connection ended: what it sent is being
+    /// handled before it is dropped ([`Core::drop_failed_client`],
+    /// [`Core::read_client`]), and nothing more is sent.
     failed: bool,
+}
+
+impl Client {
+    /// Whether its frames are read and handled now
+    /// ([`policy::takes_frames`]): not while its queue is over its marks,
+    /// unless a write to it failed.
+    pub(super) fn takes_frames(&self) -> bool {
+        policy::takes_frames(self.over, self.failed)
+    }
 }
 
 impl<L: EventLoop> Core<L> {
@@ -288,17 +299,29 @@ impl<L: EventLoop> Core<L> {
             Ok(true) => Some("the connection closed".to_string()),
             Err(error) => Some(format!("read failed: {error}")),
         };
+        if ended.is_some() {
+            // Gone, so every frame it sent is handled, even over its marks
+            // (`process R10`), and nothing more is sent.
+            client.failed = true;
+        }
         self.process_client_frames(token);
         if let Some(reason) = ended {
             self.drop_client(token, &reason);
         }
     }
 
+    /// Handles the client's frames read so far, in order, until its queue
+    /// goes over its marks: the rest wait in its connection's buffer until
+    /// [`Core::flush_client`] brings it back under them (OpenSpec change
+    /// `agents-client-request-marks`).
     fn process_client_frames(&mut self, token: Token) {
         loop {
             let Some(client) = self.clients.get_mut(&token) else {
                 return;
             };
+            if !client.takes_frames() {
+                return;
+            }
             let frame = match client.conn.next_frame() {
                 Ok(Some(frame)) => frame,
                 Ok(None) => return,
@@ -441,8 +464,9 @@ impl<L: EventLoop> Core<L> {
 
     /// Sends what the socket takes; back under
     /// [`CLIENT_QUEUE_LOW`](super::CLIENT_QUEUE_LOW), the client's sessions
-    /// are resumed. A failed write drops the client once what it sent is
-    /// handled ([`Core::drop_failed_client`]).
+    /// are resumed and the frames it sent while over are handled, before
+    /// anything newer is read. A failed write drops the client once what it
+    /// sent is handled ([`Core::drop_failed_client`]).
     pub(super) fn flush_client(&mut self, client: Token) {
         let Some(entry) = self.clients.get_mut(&client) else {
             return;
@@ -454,6 +478,7 @@ impl<L: EventLoop> Core<L> {
             Some(Mark::Resume) => {
                 entry.over = false;
                 self.pause_client_sessions(client, false);
+                self.process_client_frames(client);
             }
             // A flush only shrinks its queue.
             Some(Mark::Pause) | None => {}
