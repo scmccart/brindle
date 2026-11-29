@@ -791,6 +791,28 @@ doesn't offer, or refuses, is a notice in the conversation, and the rest are
 still set. A continued conversation keeps the values it had. On a terminal
 profile `options` is ignored, and the config line says so.
 
+An agent may ask the terminal server to run a command for it (ACP's
+`terminal/create`). The command runs where the agent runs: this machine for
+a local profile, the remote host for an SSH profile, inside the container for
+a container profile. It runs as the agent's user, with the agent's
+environment, in the directory the agent names. Its output shows in the tool
+call's row as it runs, with how it ended, and the agent reads the same text
+back. The server ends the command when the agent releases it or exits, or
+when the terminal server restarts or is upgraded. **Such a command runs
+outside any sandbox the agent applies to the commands it runs itself**, such
+as Codex's `read-only` and `workspace-write` modes, so set `terminals =
+false` on a profile whose agent you rely on to confine its commands. The
+key is `true` by default, applies only to agent profiles, and is an error on
+a terminal profile:
+
+```toml
+[[profiles]]
+name = "Codex (sandboxed)"
+type = "agent"
+command = "codex-acp"
+terminals = false    # don't run commands for the agent
+```
+
 `brindle agent [PROFILE] [-d DIR] [-p PROMPT]` opens an agent tab of PROFILE
 (the config's `default_profile` when it is an agent profile, else the first
 agent profile), in DIR (else the profile's `cwd`, else the directory it was

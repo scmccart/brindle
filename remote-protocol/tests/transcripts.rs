@@ -1578,8 +1578,131 @@ fn transcripts() -> Vec<Transcript> {
     .chain(session_list_transcripts())
     .chain(options_transcripts())
     .chain(attachment_transcripts())
+    .chain(client_terminal_transcripts())
     .chain(file_search_transcripts())
     .collect()
+}
+
+/// Transcripts added by `agents-client-terminals`, within client protocol
+/// 4 and H1 3 before they shipped (its design decision 11).
+fn client_terminal_transcripts() -> Vec<Transcript> {
+    let command_meta = |agent: &str| {
+        json!({
+            "agent": agent,
+            "command": "cargo test",
+            "cwd": "/home/u/src",
+            "key": "5e0d",
+            "owner": "",
+            "policy": "kill",
+            "scrollback": 0,
+        })
+    };
+    vec![
+        Transcript {
+            name: "client-agent-terminals",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with terminals: an agent session started with terminals offered, its agent exiting, and the conversation continued with terminals still offered.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                c(client::ToCore::SpawnAgent(client::SpawnAgent {
+                    req: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/terminals.script".into()],
+                    cwd: Some("~/src".into()),
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    policy: Policy::Detach,
+                    profile: Some("Agent".into()),
+                    terminals: true,
+                    ..Default::default()
+                })),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume_and_load"), ready()]),
+                c(client::ToCore::AgentRestart(client::AgentRestart {
+                    req: 2,
+                    session: 1,
+                    command: "fake-acp-agent".into(),
+                    args: vec!["--script".into(), "/home/u/terminals.script".into()],
+                    env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                    terminals: true,
+                })),
+                ok(2),
+            ],
+        },
+        Transcript {
+            name: "holder-agent-command",
+            protocol: Protocol::Holder,
+            about: "H1 version 3: a core runs a command for an agent as a PTY session whose meta names the agent's key; the next core adopts the holder and hangs that session up.",
+            steps: [
+                vec![
+                    ch(holder::ToHolder::Hello(holder::Hello {
+                        min: 1,
+                        max: 3,
+                        core_build: "e4a3".into(),
+                        instance: 1,
+                    })),
+                    h(holder::ToCore::Welcome(holder::Welcome {
+                        protocol: 3,
+                        build: "e4a3".into(),
+                        pid: 4242,
+                        previous: Previous::None,
+                        sessions: Vec::new(),
+                    })),
+                    ch(holder::ToHolder::Spawn(holder::Spawn {
+                        session: 2,
+                        command: Some("cargo".into()),
+                        args: vec!["test".into()],
+                        cwd: Some("/home/u/src".into()),
+                        env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
+                        cols: 160,
+                        rows: 50,
+                        cell_w: 0,
+                        cell_h: 0,
+                        meta: command_meta("9f2c41d0"),
+                    })),
+                    h(holder::ToCore::Spawned(holder::Spawned {
+                        session: 2,
+                        pid: 5010,
+                    })),
+                    h(holder::ToCore::Output(holder::Data {
+                        session: 2,
+                        bytes: b"running 3 tests\r\n".to_vec(),
+                    })),
+                    ch(holder::ToHolder::Hello(holder::Hello {
+                        min: 1,
+                        max: 3,
+                        core_build: "e4a3".into(),
+                        instance: 2,
+                    })),
+                    h(holder::ToCore::Welcome(holder::Welcome {
+                        protocol: 3,
+                        build: "e4a3".into(),
+                        pid: 4242,
+                        previous: Previous::Crash,
+                        sessions: vec![holder::HeldSession {
+                            session: 2,
+                            pid: 5010,
+                            cols: 160,
+                            rows: 50,
+                            exit: None,
+                            meta: command_meta("9f2c41d0"),
+                            truncated: false,
+                            mode: holder::SpawnMode::Pty,
+                        }],
+                    })),
+                ],
+                adopted(2, b"", b"running 3 tests\r\n", 16),
+                vec![
+                    ch(holder::ToHolder::Hangup(holder::SessionRef { session: 2 })),
+                    h(holder::ToCore::Exited(holder::Exited {
+                        session: 2,
+                        code: None,
+                    })),
+                ],
+            ]
+            .concat(),
+        },
+    ]
 }
 
 fn attach(req: u64, session: u32, upload: u64, name: &str, text: &str) -> Step {
@@ -2880,6 +3003,7 @@ fn agent_transcripts() -> Vec<Transcript> {
                         ("HOME".into(), "/home/u".into()),
                         ("PATH".into(), "/usr/local/bin:/usr/bin".into()),
                     ]),
+                    terminals: false,
                 })),
                 ok(12),
                 transcript(

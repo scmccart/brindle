@@ -100,6 +100,7 @@
 //!   asked for the current value), and the agent's answer reaches every
 //!   attached client as an `Options` event or a notice.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::OnceLock;
@@ -299,6 +300,25 @@ impl Agent {
         self
     }
 
+    /// This agent offered the terminal methods, its commands starting from
+    /// `env`, or none (OpenSpec change `agents-client-terminals`): set at
+    /// its spawn and each restart.
+    pub(super) fn offering(mut self, env: Option<&BTreeMap<String, String>>) -> Self {
+        self.offer_terminals(env);
+        self
+    }
+
+    /// Sets what [`Agent::offering`] sets; logged when an environment too
+    /// large to keep withholds them.
+    pub(super) fn offer_terminals(&mut self, env: Option<&BTreeMap<String, String>>) {
+        if let Some(acp) = self.running()
+            && !acp.offer_terminals(env)
+            && env.is_some()
+        {
+            log!("its agent's environment is over 256 KiB, so it isn't offered terminals");
+        }
+    }
+
     /// The holder's stored checkpoint, while adopting.
     pub(super) fn checkpoint_read(&mut self, bytes: &[u8]) {
         if let Acp::Adopting { checkpoint } = &mut self.acp {
@@ -482,6 +502,8 @@ fn marked(input: &Input<'_>, marker: Option<&[u8]>) -> bool {
             | Command::SetOption { .. },
         )
         | Input::Fault { .. }
+        | Input::Terminal { .. }
+        | Input::TerminalsLost
         | Input::Tick => return false,
     };
     fault::holds(bytes, marker)
@@ -909,6 +931,7 @@ impl<L: EventLoop> Core<L> {
             hang_up,
             wake,
             listed,
+            terminals,
         } = output;
         if let Some(answer) = listed {
             self.send_listed(id, answer);
@@ -965,6 +988,11 @@ impl<L: EventLoop> Core<L> {
         }
         if hang_up {
             self.hang_up(id);
+        }
+        // After the checkpoint that keeps their requests (`agents-client-
+        // terminals` decision 8), and after the stdin.
+        if !terminals.is_empty() {
+            self.apply_terminal_ops(id, terminals);
         }
         if references {
             self.store_changed(id);
@@ -1261,12 +1289,16 @@ impl<L: EventLoop> Core<L> {
         };
         session.meta.command = command_line(Some(command), args);
         session.paused = false;
+        // The new agent is offered terminals as the restart says, from its
+        // own environment (`agents-client-terminals` decision 1).
+        let offer = restart.restart.terminals.then(|| restart.restart.env.clone());
         session.life = Life::Restarting {
             restart,
             stage: RestartStage::Waiting,
         };
         if let Some(agent) = session.agent() {
             agent.restarted();
+            agent.offer_terminals(offer.as_ref());
         }
     }
 

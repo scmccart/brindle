@@ -3,7 +3,7 @@
 **Depends on:** `agents-tool-content` (the `Output` content item, the `Dialect` seam and its captures of which agents call `terminal/create`), implemented and archived.
 **Next:** nothing depends on it.
 
-**Status: proposal stage.** This change has no design, specs or tasks yet. It is taken further once `agents-tool-content` is archived and its capture task has shown which ACP v1 agents use the capability.
+**Status: designed (2026-11-28).** design.md answers the open questions below as its decisions 1 to 7.
 
 ## Why
 
@@ -38,8 +38,9 @@ Open questions, to answer before a design:
 
 ### Modified Capabilities
 - `agent-sessions` (added by `agents-sessions`): "The server is the agent's ACP client" and "The server answers the agent's requests", and new requirements for the commands the server runs for an agent.
-- `agent-zones` (added by `agents-profiles`): how such a command is shown, if it is more than `agents-tool-content`'s output block.
-- `terminal-server`: if the commands are sessions of their own.
+- `agent-zones` (added by `agents-profiles`): such a command is shown in its tool call through `agents-tool-content`'s output block.
+- `profiles`: an agent profile's `terminals` key.
+- `terminal-server` is unchanged: the commands are not sessions of their own (design decision 5).
 
 ## Impact
 

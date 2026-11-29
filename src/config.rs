@@ -556,6 +556,12 @@ pub struct Profile {
     /// starts with its value. Sent in the table's (sorted) order; a
     /// terminal profile's are ignored ([`ConfigFinding::AgentOnly`]).
     pub options: BTreeMap<String, OptionSetting>,
+    /// Whether an agent profile's agent is offered the terminal server's
+    /// terminal methods (OpenSpec change `agents-client-terminals`): read
+    /// through [`Profile::terminals`], `true` when absent; a config error
+    /// on a terminal profile.
+    #[serde(rename = "terminals")]
+    pub(crate) terminals_key: Option<bool>,
     /// The removed `tmux`, `tmux_session` and `tmux_args` keys, still
     /// accepted (whatever their values) so old configs load. Parsing reports
     /// that each is ignored.
@@ -654,6 +660,13 @@ impl Profile {
     /// The kind of tab the profile opens, from its `type` key.
     pub fn kind(&self) -> ProfileKind {
         self.kind
+    }
+
+    /// Whether the profile's agent is offered the terminal methods, so it
+    /// can have commands run on its host as its user (`terminals`, `true`
+    /// when absent). Only an agent profile's is read.
+    pub fn terminals(&self) -> bool {
+        self.terminals_key.unwrap_or(true)
     }
 
     /// Whether the profile names what its kind needs to run: a terminal
@@ -770,6 +783,12 @@ impl Config {
         }
         if let Some(error) = config.profiles.iter().find_map(options_error) {
             bail!(error);
+        }
+        let terminal_with_key = config.profiles.iter().find(|profile| {
+            profile.terminals_key.is_some() && profile.kind == ProfileKind::Terminal
+        });
+        if let Some(profile) = terminal_with_key {
+            bail!("profile {:?}: `terminals` applies only to agent profiles", profile.name);
         }
         findings.extend(clamped);
         // A terminal profile's starting values are ignored (decision 10).
@@ -1434,6 +1453,22 @@ mod tests {
         let loaded = Config::parse("[[profiles]]\nname = \"work\"\noptions = { mode = \"plan\" }").expect("it loads");
         let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
         assert_eq!(lines, ["profile \"work\": options is ignored: only an agent profile takes it"]);
+    }
+
+    /// `agents-client-terminals` decision 1: an agent profile offers its
+    /// agent terminals unless it says not to; a terminal profile can't say.
+    #[test]
+    fn an_agent_profile_says_whether_its_agent_runs_commands() {
+        let agent = |extra: &str| {
+            let text = format!("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\n{extra}");
+            parsed(&text).unwrap().profiles.remove(0)
+        };
+        assert!(agent("").terminals());
+        assert!(agent("terminals = true").terminals());
+        assert!(!agent("terminals = false").terminals());
+        assert!(parsed("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\nterminals = \"no\"").is_err());
+        let error = parsed("[[profiles]]\nname = \"Shell\"\nterminals = false").unwrap_err();
+        assert_eq!(format!("{error:#}"), "profile \"Shell\": `terminals` applies only to agent profiles");
     }
 
     /// 1.1: the profile's `type` and its remote target's live apart: the
