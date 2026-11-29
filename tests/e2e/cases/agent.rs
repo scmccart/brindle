@@ -2319,41 +2319,56 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A `send` step of a `usage_update`: `used` of `size` tokens.
-fn usage(used: u64, size: u64) -> String {
-    update(&format!(r#"{{"sessionUpdate":"usage_update","used":{used},"size":{size}}}"#))
-}
-
 /// The dump's `--- usage` line, without its `--- `.
 fn usage_line(out: &crate::brindle::Output) -> Option<&str> {
     out.dump.agent.iter().find(|line| line.starts_with("usage ")).map(String::as_str)
 }
 
-/// How full the agent's context is (OpenSpec change `agents-session-info`,
-/// decision 5), with an agent that reports usage once ready:
-/// - 29,754 of 400,000 reads `Context 7% · 29.8k/400k`, at `level=normal`;
-/// - behind a gate, 340,000 of 400,000 turns it `level=high`;
-/// - a relaunch that attaches the detached session shows the last usage,
+/// The dump's `--- session-info` line, without its `--- `.
+fn session_info_line(out: &crate::brindle::Output) -> Option<&str> {
+    out.dump.agent.iter().find(|line| line.starts_with("session-info ")).map(String::as_str)
+}
+
+/// How full the agent's context is and what the session has cost (OpenSpec
+/// change `agents-session-info`, decisions 5, 14 and 15), with an agent
+/// that reports usage once ready, as Claude's captured updates do:
+/// - 29,754 of 400,000 at $0.25 reads `Context 7% · 29.8k/400k · $0.25`,
+///   at `level=normal`;
+/// - behind a gate, a `session_info_update` of `updatedAt` and Codex's
+///   thread status alone, then 340,000 of 400,000 with no cost and a
+///   `_meta` naming the model alone, turns it `level=high` and keeps the
+///   cost, and the `--- session-info` line holds the time, the status and
+///   the rate limits the first update gave beside the new model;
+/// - a relaunch that attaches the detached session shows the same lines,
 ///   the agent not started again.
 pub fn usage_note(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let fuller = gate(ctx, "fuller");
     let profile = Script::ready(&received)
-        .step(usage(29_754, 400_000))
+        .step(update(
+            r#"{"sessionUpdate":"usage_update","used":29754,"size":400000,"cost":{"amount":0.25,"currency":"USD"},"_meta":{"_claude/model":"m","_claude/rateLimit":{"status":"allowed"}}}"#,
+        ))
         .step(format!("wait-file {}", fuller.display()))
-        .step(usage(340_000, 400_000))
+        .step(update(
+            r#"{"sessionUpdate":"session_info_update","updatedAt":"2026-11-28T19:05:19.463Z","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}"#,
+        ))
+        .step(update(r#"{"sessionUpdate":"usage_update","used":340000,"size":400000,"_meta":{"_claude/model":"n"}}"#))
         .profile(ctx, "usage")?;
-    let low = "usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"";
-    let high = "usage used=340000 size=400000 percent=85 level=high label=\"Context 85% · 340k/400k\"";
+    let low = "usage used=29754 size=400000 percent=7 cost=0.25 currency=\"USD\" level=normal label=\"Context 7% · 29.8k/400k · $0.25\"";
+    let high = "usage used=340000 size=400000 percent=85 cost=0.25 currency=\"USD\" level=high label=\"Context 85% · 340k/400k · $0.25\"";
+    let info = "session-info updated=\"2026-11-28T19:05:19.463Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} \
+                usage={\"_meta\":{\"_claude/model\":\"n\",\"_claude/rateLimit\":{\"status\":\"allowed\"}}}";
 
     let run = Run::new(ctx, "usage").config(&profile).agent("Fake").keep_detached().wait_for(READY).wait_for(low);
     let out = touch_from_shell(run, &fuller, true).wait_for("level=high").dump_at(6.0).run()?;
     waited(&out)?;
     ensure!(usage_line(&out) == Some(high), "the usage line: {:?}", out.dump.agent);
+    ensure!(session_info_line(&out) == Some(info), "the session-info line: {:?}", out.dump.agent);
 
     let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for("level=high").dump_at(4.0).run()?;
     waited(&out)?;
     ensure!(usage_line(&out) == Some(high), "restored: {:?}", out.dump.agent);
+    ensure!(session_info_line(&out) == Some(info), "restored: {:?}", out.dump.agent);
     ensure!(recorded_count(&received, "initialize") == 1, "the agent was started again");
     Ok(Outcome::Pass)
 }
@@ -2385,6 +2400,9 @@ pub fn session_rename(ctx: &Ctx) -> Result<Outcome> {
         .step("expect session/prompt")
         .step(says(HELLO))
         .step(stop("end_turn"))
+        // When the conversation changed (decision 14), long enough ago to
+        // read as its date whatever the clock.
+        .step(update(r#"{"sessionUpdate":"session_info_update","updatedAt":"1970-01-01T00:00:00Z"}"#))
         .step("expect session/set_title")
         .step("respond {}")
         .profile(ctx, "offered")?;
@@ -2404,7 +2422,7 @@ pub fn session_rename(ctx: &Ctx) -> Result<Outcome> {
     );
     let out = Run::new(ctx, "list").config(&profile).keep_detached().action("attach_session").dump_at(4.0).run()?;
     ensure!(
-        out.dump.palette.iter().skip(1).any(|row| row.starts_with("agent · done · Build  ")),
+        out.dump.palette.iter().skip(1).any(|row| row.starts_with("agent · done · Build · updated 1970-01-01  ")),
         "no titled agent row: {:?}",
         out.dump.palette
     );
