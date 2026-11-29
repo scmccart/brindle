@@ -43,6 +43,7 @@
 //! |   31 | `AGENT_LIST`    | client → core | `req, session, cursor?` (protocol 4)                           |
 //! |   64 | `AGENT_CHOOSE`  | client → core | `req, session, conversation?` (protocol 4)                     |
 //! |   65 | `AGENT_FIND_FILES` | client → core | `req, session, query` (protocol 4)                          |
+//! |   66 | `AGENT_DISMISS_PLAN` | client → core | `req, session, plan?` (protocol 4)                        |
 //! |   32 | `WELCOME`       | core → client | `protocol, core_version, core_build, pid, holder_protocols, find_files?` |
 //! |   33 | `ERROR`         | core → client | `req?, session?, message`                                      |
 //! |   34 | `SPAWNED`       | core → client | `req, session, pid, key?`                                      |
@@ -215,6 +216,14 @@
 //!   `title` as the conversation's: `OK` means asked (or already so), and
 //!   the agent's answer arrives as the conversation's event. `LIST`'s
 //!   `AgentInfo` carries the conversation's title.
+//! - Plans (OpenSpec change `agents-plans`, amending protocol 4 before it
+//!   shipped): the transcript's `plan` and `plan_removed` events carry the
+//!   agent's plans, and `AGENT_DISMISS_PLAN` → `OK` or `ERROR` asks the
+//!   core to put away plan `plan` (an id, the empty one being ACP v1's
+//!   unnamed plan), or every plan the session holds when it is absent,
+//!   whatever the agent's state. The agent isn't told; the plan stays away
+//!   until the agent sends it changed. `WELCOME` gains no flag: a core
+//!   from before it sends no plans, so its client has none to dismiss.
 //!
 //! A client below 4 isn't shown agent sessions, and is refused an `ATTACH`
 //! of one with an `ERROR` naming the session. Nothing else differs from
@@ -290,6 +299,8 @@ pub const MSG_AGENT_CHOOSE: u8 = 64;
 /// Protocol 4 (`agents-file-mentions`), sent only to a core whose
 /// `WELCOME` has `find_files`.
 pub const MSG_AGENT_FIND_FILES: u8 = 65;
+/// Protocol 4 (`agents-plans`).
+pub const MSG_AGENT_DISMISS_PLAN: u8 = 66;
 pub const MSG_WELCOME: u8 = 32;
 pub const MSG_ERROR: u8 = 33;
 pub const MSG_SPAWNED: u8 = 34;
@@ -787,6 +798,16 @@ pub struct AgentSetTitle {
     pub req: RequestId,
     pub session: SessionId,
     pub title: String,
+}
+
+/// `AGENT_DISMISS_PLAN` (protocol 4, OpenSpec change `agents-plans`): put
+/// away the session's plan `plan`, or every plan it holds when `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDismissPlan {
+    pub req: RequestId,
+    pub session: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 /// The value an `AGENT_SET_OPTION` sets: one of a select option's choices,
@@ -1467,6 +1488,8 @@ pub enum ToCore {
     AgentFindFiles(AgentFindFiles),
     /// Protocol 4: give the session's conversation a title.
     AgentSetTitle(AgentSetTitle),
+    /// Protocol 4: put away one of the agent's plans, or all of them.
+    AgentDismissPlan(AgentDismissPlan),
 }
 
 impl ToCore {
@@ -1504,6 +1527,7 @@ impl ToCore {
             Self::AgentReadAttachment(m) => wire::json(MSG_AGENT_READ_ATTACHMENT, m),
             Self::AgentFindFiles(m) => wire::json(MSG_AGENT_FIND_FILES, m),
             Self::AgentSetTitle(m) => wire::json(MSG_AGENT_SET_TITLE, m),
+            Self::AgentDismissPlan(m) => wire::json(MSG_AGENT_DISMISS_PLAN, m),
         }
     }
 
@@ -1550,6 +1574,9 @@ impl ToCore {
             MSG_AGENT_FIND_FILES => Self::AgentFindFiles(wire::from_json("AGENT_FIND_FILES", frame)?),
             MSG_AGENT_SET_TITLE => {
                 Self::AgentSetTitle(wire::from_json("AGENT_SET_TITLE", frame)?)
+            }
+            MSG_AGENT_DISMISS_PLAN => {
+                Self::AgentDismissPlan(wire::from_json("AGENT_DISMISS_PLAN", frame)?)
             }
             other => return Err(wire::unknown_type("client-to-core", other)),
         })
@@ -1938,6 +1965,16 @@ pub(crate) mod samples {
                 session: 9,
                 query: "src/ma".into(),
             }),
+            ToCore::AgentDismissPlan(AgentDismissPlan {
+                req: 26,
+                session: 9,
+                plan: Some("design".into()),
+            }),
+            ToCore::AgentDismissPlan(AgentDismissPlan {
+                req: 27,
+                session: 9,
+                plan: None,
+            }),
         ]
     }
 
@@ -2172,7 +2209,7 @@ mod tests {
         // 25 is retired (`agents-prompt-images`).
         for expected in (MSG_DATA..=MSG_AGENT_UPLOAD_END)
             .filter(|kind| *kind != 25)
-            .chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE, MSG_AGENT_FIND_FILES])
+            .chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE, MSG_AGENT_FIND_FILES, MSG_AGENT_DISMISS_PLAN])
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -2432,6 +2469,7 @@ mod tests {
             MSG_AGENT_UPLOAD_CHUNK,
             MSG_AGENT_UPLOAD_END,
             MSG_AGENT_FIND_FILES,
+            MSG_AGENT_DISMISS_PLAN,
             43,
             47,
             255,
@@ -2772,6 +2810,28 @@ mod tests {
             br#"{"req":4,"session":5,"title":7}"#,
         ] {
             let frame = Frame::new(MSG_AGENT_SET_TITLE, payload.to_vec()).unwrap();
+            assert!(ToCore::decode(&frame).is_err(), "{payload:?}");
+        }
+        // AGENT_DISMISS_PLAN is type 66 (`agents-plans`): `plan` left out
+        // for every plan, an empty one naming the unnamed plan; a missing
+        // id or a plan that isn't a string doesn't decode.
+        for (plan, payload) in [
+            (None, &br#"{"req":4,"session":5}"#[..]),
+            (Some(String::new()), br#"{"req":4,"session":5,"plan":""}"#),
+            (Some("design".to_owned()), br#"{"req":4,"session":5,"plan":"design"}"#),
+        ] {
+            let message = ToCore::AgentDismissPlan(AgentDismissPlan { req: 4, session: 5, plan });
+            let frame = message.encode().unwrap();
+            assert_eq!((frame.msg_type, &frame.payload[..]), (66, payload));
+            assert_eq!(ToCore::decode(&frame).unwrap(), message);
+        }
+        for payload in [
+            &br#"{"req":4}"#[..],
+            br#"{"session":5}"#,
+            br#"{"req":4,"session":5,"plan":7}"#,
+            br#"{"req":4,"session":5,"plan":["a"]}"#,
+        ] {
+            let frame = Frame::new(MSG_AGENT_DISMISS_PLAN, payload.to_vec()).unwrap();
             assert!(ToCore::decode(&frame).is_err(), "{payload:?}");
         }
         // A conversation without its id is refused.

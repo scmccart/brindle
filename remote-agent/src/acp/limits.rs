@@ -36,6 +36,8 @@
 //! | `Agent` | `LoginRequired`'s message and `MAX_LOGIN_METHODS_LEN` of methods, or `refuse`'s 6T | 2T + `MAX_LOGIN_METHODS_LEN` + F |
 //! | `Conversation` | a [`MAX_SESSION_ID`] id, the directory the agent was started in (at most 96 KiB as UTF-8), a 256-character title, the usage's two integers and `retitle`, and its details: two maps of at most [`DETAILS_LIMIT`] encoded, a [`MAX_UPDATED_AT`] time, a cost of a number and a [`MAX_CURRENCY`] code, a count (`agents-session-info`) | [`CONVERSATION_EVENT`] |
 //! | `Commands`, `Options` | the whole list, kept within T encoded | T + F |
+//! | `Plan` | a [`MAX_PLAN_ID`] id and [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two [`MAX_PLAN_NAME`] names, or a [`PLAN_TEXT`] text and a [`MAX_PATH`] path (`agents-plans`) | [`PLAN_EVENT`] |
+//! | `PlanRemoved` | a [`MAX_PLAN_ID`] id | 2 × [`MAX_PLAN_ID`] + F |
 //! | `Trimmed`, `Window` | two integers | F |
 //!
 //! A replay sends the same events: text in `chunks` pieces, a tool entry's
@@ -48,8 +50,10 @@
 //! starts a new one past it), so the largest entry, [`LARGEST_ENTRY`], is.
 //! A stored log (its replay and the tools map) is at most twice its
 //! measure, since the measure counts `ENTRY_FRAMING` an entry; the rest of
-//! the state is the partial line, the login methods, the open outputs and
-//! [`STATE_SLACK`] for everything else. [`LARGEST_CHECKPOINT`] sums them.
+//! the state is the partial line, the login methods, the open outputs,
+//! the plans held and dismissed (within `PLANS_LIMIT` together, counted
+//! encoded) and [`STATE_SLACK`] for everything else.
+//! [`LARGEST_CHECKPOINT`] sums them.
 //!
 //! **Every other bound and its home**: `TEXT_CHUNK`, `ITEM_LIMIT`,
 //! `MAX_ITEMS`, `CALL_LIMIT`, `RAW_LIMIT`, `MAX_LOCATIONS`, `MAX_PATH`,
@@ -78,7 +82,8 @@ use brindle_remote_protocol::client::{AGENT_PAGE_ENVELOPE, TRANSCRIPT_ENVELOPE};
 use brindle_remote_protocol::holder::MAX_CHECKPOINT_LEN;
 use brindle_transcript::{
     ENTRY_FRAMING, IMAGE_LIMIT, ITEM_LIMIT, MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, MAX_EVENT,
-    MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
+    MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, MAX_PLAN_ITEMS, PLAN_ITEM_TEXT, PLAN_TEXT, PLANS_LIMIT,
+    PROMPT_IMAGES, RAW_LIMIT, SIGNAL_RESERVE, TEXT_CHUNK,
 };
 
 use super::envelope::MAX_ID_LEN;
@@ -252,8 +257,39 @@ pub const PROMPT_ADDED_EVENT: usize = 2 * TEXT_CHUNK + ATTACHMENTS_LEN + EVENT_F
 /// [`ENTRY_LIMIT`], escaped, with its framing and its fields.
 pub const LARGEST_ENTRY: usize = 2 * ENTRY_LIMIT + ENTRY_FRAMING + 64;
 
-/// The most a whole checkpoint of a reachable session encodes to (I2).
+/// The longest plan id kept (OpenSpec change `agents-plans`, decision 12):
+/// a dismissal names it, so a longer one (or one holding a control
+/// character) leaves the plan out rather than be cut, as a permission
+/// option's id does.
+pub const MAX_PLAN_ID: usize = 1024;
+
+/// The most bytes of a plan item's status or priority name Brindle doesn't
+/// know (`ItemStatus::Other`, `Priority::Other`).
+pub const MAX_PLAN_NAME: usize = 64;
+
+/// The most a checklist plan's `Plan` event encodes to: its id and
+/// [`MAX_PLAN_ITEMS`] items of a [`PLAN_ITEM_TEXT`] text and two names,
+/// each escaped, with their fields.
+const PLAN_ITEMS_EVENT: usize = 2 * MAX_PLAN_ID
+    + MAX_PLAN_ITEMS * (2 * PLAN_ITEM_TEXT + 2 * 2 * MAX_PLAN_NAME + 128)
+    + EVENT_FIELDS;
+
+/// The most a Markdown plan's `Plan` event encodes to: its id, a
+/// [`PLAN_TEXT`] text and a [`MAX_PATH`] path, each escaped.
+const PLAN_MARKDOWN_EVENT: usize = 2 * MAX_PLAN_ID + 2 * PLAN_TEXT + 2 * MAX_PATH + EVENT_FIELDS;
+
+/// The most one `Plan` event encodes to: the larger of the two kinds.
+pub const PLAN_EVENT: usize = if PLAN_ITEMS_EVENT > PLAN_MARKDOWN_EVENT {
+    PLAN_ITEMS_EVENT
+} else {
+    PLAN_MARKDOWN_EVENT
+};
+
+/// The most a whole checkpoint of a reachable session encodes to (I2):
+/// the log and the rest of the state, and the plans, held and dismissed,
+/// within [`PLANS_LIMIT`] together (`agents-plans`, decision 12).
 pub const LARGEST_CHECKPOINT: u64 = (2 * LOG_LIMIT
+    + PLANS_LIMIT
     + MAX_LINE
     + 1
     + MAX_LOGIN_METHODS_LEN
@@ -273,6 +309,9 @@ const _: () = assert!(PERMISSION_EVENT <= MAX_EVENT);
 const _: () = assert!(QUEUE_EVENT <= MAX_EVENT);
 const _: () = assert!(PROMPT_ADDED_EVENT <= MAX_EVENT);
 const _: () = assert!(CONVERSATION_EVENT <= MAX_EVENT);
+const _: () = assert!(PLAN_EVENT <= MAX_EVENT);
+// A plan at its bounds is one event, so `PLANS_LIMIT` holds several.
+const _: () = assert!(4 * PLAN_EVENT <= PLANS_LIMIT);
 // A prompt at every bound is one line under 13 MiB (`agents-prompt-images`,
 // decision 4).
 const _: () = assert!(LARGEST_PROMPT_LINE < 13 * 1024 * 1024);
@@ -293,8 +332,8 @@ mod tests {
     use brindle_remote_protocol::serde_json::{Value, json};
     use brindle_transcript::{
         AgentState, Attachment, CALL_LIMIT, ContextUsage, Continuation, Conversation, Entry,
-        EntryId, Event, Exit, HoldReason, Location, LoginKind, LoginMethod, NoticeLevel, Output,
-        PAGE_BYTES, Cost, SessionDetails,
+        EntryId, Event, Exit, HoldReason, ItemStatus, Location, LoginKind, LoginMethod, NoticeLevel,
+        Output, PAGE_BYTES, Cost, Plan, PlanBody, PlanItem, Priority, SessionDetails,
         PermissionKind, PermissionOption, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
         ToolStatus, Transcript, TurnState,
     };
@@ -471,6 +510,41 @@ mod tests {
         for (name, event) in &events {
             assert_fits(name, event);
         }
+        // The largest plans (`agents-plans` decision 12): a checklist at
+        // every bound and a Markdown text at its own, each one event.
+        let name = || quotes(MAX_PLAN_NAME);
+        let checklist = Event::Plan {
+            plan: Plan {
+                id: quotes(MAX_PLAN_ID),
+                body: PlanBody::Items {
+                    items: (0..MAX_PLAN_ITEMS)
+                        .map(|_| PlanItem {
+                            text: quotes(PLAN_ITEM_TEXT),
+                            status: ItemStatus::Other { name: name() },
+                            priority: Priority::Other { name: name() },
+                        })
+                        .collect(),
+                    omitted: u32::MAX,
+                },
+            },
+        };
+        let markdown = |id: String| Plan {
+            id,
+            body: PlanBody::Markdown {
+                text: quotes(PLAN_TEXT),
+                path: Some(quotes(MAX_PATH)),
+                cut: true,
+            },
+        };
+        let removed = Event::PlanRemoved { id: quotes(MAX_PLAN_ID) };
+        for (name, event) in [
+            ("checklist", &checklist),
+            ("markdown", &Event::Plan { plan: markdown(quotes(MAX_PLAN_ID)) }),
+            ("plan removed", &removed),
+        ] {
+            assert_fits(name, event);
+            assert!(event.encoded_len() <= PLAN_EVENT, "{name}");
+        }
         // The largest login state: methods at their encoded bound beside a
         // full message.
         let method = |n: usize| LoginMethod {
@@ -526,6 +600,24 @@ mod tests {
             );
         }
         session.methods = methods;
+        // Plans at `PLANS_LIMIT`, half of them held and half dismissed.
+        let mut plans = 0;
+        let mut n = 0;
+        loop {
+            let plan = markdown(format!("{n:\"<width$}", width = MAX_PLAN_ID));
+            let len = Event::Plan { plan: plan.clone() }.encoded_len();
+            if plans + len > PLANS_LIMIT {
+                break;
+            }
+            plans += len;
+            if n % 2 == 0 {
+                session.transcript.apply(&Event::Plan { plan }).expect("a plan");
+            } else {
+                session.dismissed.insert(plan.id.clone(), plan);
+            }
+            n += 1;
+        }
+        assert!(n > 20, "{n}");
         // The largest terminals (`agents-client-terminals` decision 10): an
         // agent environment at its bound, every terminal at the longest id,
         // and every waiting request at the longest JSON-RPC id.
@@ -802,6 +894,23 @@ mod tests {
                 }
                 None => Move::Prompt(rng.upto(MAX_PROMPT / 2)),
             },
+            // The plans (`agents-plans`): an unnamed or a named checklist
+            // past its bounds, a Markdown text past its own, a removal.
+            10 => {
+                let id = format!("p{}", rng.below(40));
+                let entries: Vec<Value> = (0..rng.count(300))
+                    .map(|_| json!({"content": rng.sized(4 * 1024), "status": rng.upto(200), "priority": "high"}))
+                    .collect();
+                let sent = match rng.below(4) {
+                    0 => json!({"sessionUpdate": "plan", "entries": entries}),
+                    1 => json!({"sessionUpdate": "plan_update",
+                        "plan": {"type": "items", "planId": id, "entries": entries}}),
+                    2 => json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown", "planId": id,
+                        "content": rng.sized(256 * 1024), "path": rng.sized(16 * 1024)}}),
+                    _ => json!({"sessionUpdate": "plan_removed", "planId": id}),
+                };
+                Move::Line(update(sent))
+            }
             12 => Move::Line(terminal_request(rng, asked)),
             13 => {
                 let terminal = ours(rng);
@@ -942,6 +1051,14 @@ mod tests {
             let log = s.transcript();
             assert!(log.encoded_len() <= LOG_LIMIT, "step {at}: {}", log.encoded_len());
             assert!(!matches!(log.agent(), AgentState::Failed { .. }), "step {at}: {:?}", log.agent());
+            // The plans, held and dismissed, within their bound together.
+            let plans: usize = log
+                .plans()
+                .iter()
+                .chain(s.dismissed.values())
+                .map(|plan| Event::Plan { plan: plan.clone() }.encoded_len())
+                .sum();
+            assert!(plans <= PLANS_LIMIT, "step {at}: {plans}");
             // The entries this step changed; the others were checked when
             // they last changed.
             for id in out.events.iter().filter_map(touched) {
@@ -977,7 +1094,7 @@ mod tests {
                 assert!(checkpoint::encode(&s).is_ok(), "step {at}");
             }
         }
-        for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue"] {
+        for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue", "plan", "plan_removed"] {
             assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
         }
     }

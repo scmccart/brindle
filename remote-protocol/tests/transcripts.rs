@@ -55,7 +55,7 @@ forms!(to_core_form, TO_CORE_FORMS, client::ToCore, "client::ToCore::":
     Reparent, SetLayout, SpawnAgent, AgentPrompt, AgentCancel, AgentPermission, AgentUnqueue,
     AgentResend, AgentRestart, AgentLogin, AgentFetch, AgentList, AgentChoose, AgentSetOption,
     AgentReadAttachment, AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, AgentFindFiles,
-    AgentSetTitle);
+    AgentSetTitle, AgentDismissPlan);
 forms!(option_value_form, OPTION_VALUE_FORMS, client::OptionValue, "client::OptionValue::":
     Choice, Toggle);
 forms!(prompt_attachment_form, PROMPT_ATTACHMENT_FORMS, client::PromptAttachment,
@@ -90,6 +90,15 @@ fn find_files_form(welcome: &client::Welcome) -> &'static str {
     }
 }
 const FIND_FILES_FORMS: &[&str] = &["client::Welcome.find_files=true", "client::Welcome.find_files=false"];
+
+/// Whether a dismissal names one plan or means them all (`agents-plans`).
+fn dismiss_form(dismiss: &client::AgentDismissPlan) -> &'static str {
+    match dismiss.plan {
+        Some(_) => "client::AgentDismissPlan.plan=Some",
+        None => "client::AgentDismissPlan.plan=None",
+    }
+}
+const DISMISS_FORMS: &[&str] = &["client::AgentDismissPlan.plan=Some", "client::AgentDismissPlan.plan=None"];
 
 /// Whether an `AGENT_FILES` says a bound stopped its walk.
 fn partial_form(files: &client::AgentFiles) -> &'static str {
@@ -182,6 +191,7 @@ fn expected_forms() -> Vec<&'static str> {
         UPLOAD_KIND_FORMS,
         FIND_FILES_FORMS,
         PARTIAL_FORMS,
+        DISMISS_FORMS,
     ]
     .concat()
 }
@@ -255,6 +265,9 @@ impl Step {
                 }
                 if let client::ToCore::AgentUploadBegin(begin) = message {
                     forms.push(upload_kind_form(&begin.kind));
+                }
+                if let client::ToCore::AgentDismissPlan(dismiss) = message {
+                    forms.push(dismiss_form(dismiss));
                 }
                 forms
             }
@@ -1588,7 +1601,83 @@ fn transcripts() -> Vec<Transcript> {
     .chain(client_terminal_transcripts())
     .chain(file_search_transcripts())
     .chain(title_transcripts())
+    .chain(plan_transcripts())
     .collect()
+}
+
+fn dismiss_plan(req: u64, session: u32, plan: Option<&str>) -> Step {
+    c(client::ToCore::AgentDismissPlan(client::AgentDismissPlan {
+        req,
+        session,
+        plan: plan.map(Into::into),
+    }))
+}
+
+/// A checklist plan event of `id`, its one item at `status`.
+fn plan_event(id: &str, status: &str) -> serde_json::Value {
+    json!({"event": "plan", "plan": {"id": id, "body": {"type": "items", "items": [
+        {"text": "Fix it", "status": {"status": status}, "priority": {"priority": "medium"}}
+    ]}}})
+}
+
+/// Added by `agents-plans`, within protocol 4 before it shipped (its
+/// design decisions 3, 4 and 12).
+fn plan_transcripts() -> Vec<Transcript> {
+    vec![
+        Transcript {
+            name: "client-agent-plans",
+            protocol: Protocol::Client4,
+            about: "Protocol 4 with plans: the agent's unnamed plan and a named one arrive and change; one is dismissed by id and the rest all at once, each answered OK with its removal, and a dismissal with none left is refused.",
+            steps: vec![
+                hello_4(TOKEN),
+                welcome_4(),
+                spawn_scripted(1, "/home/u/plan.script"),
+                spawned(1, 1, 5000),
+                transcript(1, vec![conversation("resume"), ready()]),
+                transcript(1, vec![plan_event("", "in_progress")]),
+                transcript(
+                    1,
+                    vec![json!({"event": "plan", "plan": {"id": "design", "body":
+                        {"type": "markdown", "text": "# Migration", "path": "/home/u/src/PLAN.md"}}})],
+                ),
+                transcript(1, vec![plan_event("", "completed")]),
+                dismiss_plan(2, 1, Some("design")),
+                ok(2),
+                transcript(1, vec![json!({"event": "plan_removed", "id": "design"})]),
+                dismiss_plan(3, 1, Some("design")),
+                error(Some(3), Some(1), "session 1: the session has no plan \"design\""),
+                dismiss_plan(4, 1, None),
+                ok(4),
+                transcript(1, vec![json!({"event": "plan_removed", "id": ""})]),
+                dismiss_plan(5, 1, None),
+                error(Some(5), Some(1), "session 1: the session has no plan"),
+            ],
+        },
+        Transcript {
+            name: "client-agent-dismiss-plan-old-client",
+            protocol: Protocol::Client3,
+            about: "A protocol 3 client sending AGENT_DISMISS_PLAN is refused.",
+            steps: vec![
+                c(client::ToCore::Hello(client::Hello {
+                    min: 1,
+                    max: 3,
+                    client_version: "0.5.0".into(),
+                    client_token: TOKEN.into(),
+                    ..Default::default()
+                })),
+                s(client::ToClient::Welcome(client::Welcome {
+                    protocol: 3,
+                    core_version: "0.6.0".into(),
+                    core_build: "e4a3".into(),
+                    pid: 4242,
+                    holder_protocols: vec![3],
+                    find_files: false,
+                })),
+                dismiss_plan(2, 2, None),
+                error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
+            ],
+        },
+    ]
 }
 
 /// Transcripts added by `agents-client-terminals`, within client protocol

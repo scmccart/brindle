@@ -480,8 +480,8 @@ mod tests {
         assert_eq!(
             offered,
             plain.replace(
-                r#""session":{"configOptions":{"boolean":{}}}}"#,
-                r#""session":{"configOptions":{"boolean":{}}},"terminal":true}"#
+                r#""session":{"configOptions":{"boolean":{}}},"plan":{}}"#,
+                r#""session":{"configOptions":{"boolean":{}}},"plan":{},"terminal":true}"#
             )
         );
         assert_ne!(offered, plain);
@@ -495,19 +495,20 @@ mod tests {
     fn initialize_asks_for_version_1_advertising_auth_terminal_and_boolean_options() {
         let mut rpc = Rpc::new();
         // The capture's line, from before the boolean capability
-        // (`agents-commands`), with it added beside `auth`.
+        // (`agents-commands`) and the plan one (`agents-plans`), with them
+        // added beside `auth`.
         let earlier = captured(CLAUDE_AUTH, r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#);
         assert_eq!(
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
                 r#"{"auth":{"terminal":true}}"#,
-                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}}}}"#
+                r#"{"auth":{"terminal":true},"session":{"configOptions":{"boolean":{}}},"plan":{}}"#
             )
         );
         assert_eq!(
             text(&Rpc::new().initialize("1.2.3")),
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\
-             \"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}}}},\
+             \"clientCapabilities\":{\"auth\":{\"terminal\":true},\"session\":{\"configOptions\":{\"boolean\":{}}},\"plan\":{}},\
              \"clientInfo\":{\"name\":\"brindle\",\"version\":\"1.2.3\"}}}\n"
         );
     }

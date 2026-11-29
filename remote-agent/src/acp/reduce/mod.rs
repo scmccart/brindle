@@ -58,7 +58,7 @@ use brindle_remote_protocol::client::{OptionValue, StartingOption};
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, Conversation, Entry, EntryId, Event, LoginMethod,
-    NoticeLevel, Slot, Transcript, TurnState, chunks, clean,
+    NoticeLevel, Plan, Slot, Transcript, TurnState, chunks, clean,
 };
 use brindle_transcript::{HoldReason, MAX_EVENT};
 
@@ -83,6 +83,7 @@ mod list;
 mod login;
 mod options;
 mod permission;
+mod plans;
 mod rename;
 mod starting;
 mod terminals;
@@ -228,6 +229,10 @@ pub struct AgentSession {
     /// The terminals the agent is offered and created (OpenSpec change
     /// `agents-client-terminals`).
     pub(super) terminals: Terminals,
+    /// The plans a client dismissed, by id, as they were (OpenSpec change
+    /// `agents-plans`, decision 4): one the agent sends unchanged stays
+    /// away. Counted within `PLANS_LIMIT`, checkpointed.
+    pub(super) dismissed: BTreeMap<String, Plan>,
 }
 
 impl AgentSession {
@@ -275,6 +280,7 @@ impl AgentSession {
             images: BTreeMap::new(),
             starting: Vec::new(),
             terminals: Terminals::default(),
+            dismissed: BTreeMap::new(),
         }
     }
 
@@ -476,6 +482,9 @@ pub enum Command {
     /// `AGENT_SET_TITLE`: name the conversation `title` (OpenSpec change
     /// `agents-session-info`, decision 8).
     SetTitle { title: String },
+    /// `AGENT_DISMISS_PLAN`: put away plan `plan`, or every plan with none
+    /// (OpenSpec change `agents-plans`, decision 4).
+    DismissPlan { plan: Option<String> },
 }
 
 impl Command {
@@ -571,6 +580,9 @@ pub enum Refused {
     /// A prompt whose images together pass `PROMPT_IMAGES` (OpenSpec
     /// change `agents-prompt-images`, decision 4).
     TooManyImageBytes { bytes: u64 },
+    /// An `AGENT_DISMISS_PLAN` naming a plan the session doesn't hold, or,
+    /// with none named, while it holds none (`agents-plans`).
+    NoSuchPlan { id: Option<String> },
 }
 
 impl fmt::Display for Refused {
@@ -646,6 +658,8 @@ impl fmt::Display for Refused {
                 brindle_transcript::PROMPT_IMAGES,
                 brindle_transcript::PROMPT_IMAGES / (1024 * 1024)
             ),
+            Self::NoSuchPlan { id: Some(id) } => write!(f, "the session has no plan {id:?}"),
+            Self::NoSuchPlan { id: None } => f.write_str("the session has no plan"),
         }
     }
 }
@@ -672,6 +686,9 @@ pub enum Moment {
     /// read reaches the holder, as consumed, ahead of the answer's bytes
     /// (`agents-process-lifecycle` decision 8).
     Answered,
+    /// A client dismissed a plan: the record that keeps it away survives a
+    /// restart (OpenSpec change `agents-plans`, decision 12).
+    Dismissed,
 }
 
 impl Moment {
@@ -1364,6 +1381,8 @@ impl Step<'_> {
                 return self.offer_options(merged, self.comparing());
             }
             Update::Current { key, value } => return self.set_current(&key, value),
+            // And the plans (`agents-plans`, decision 11).
+            Update::Plan(change) => return self.plan_change(change),
             update @ (Update::UserChunk(_)
             | Update::AgentChunk(_)
             | Update::ThoughtChunk(_)
@@ -1388,6 +1407,7 @@ impl Step<'_> {
             | Update::Options(_)
             | Update::Current { .. }
             | Update::Usage(_)
+            | Update::Plan(_)
             | Update::Ignored { .. } => {}
         }
     }
@@ -1438,6 +1458,7 @@ impl Step<'_> {
             Command::Choose { conversation } => self.choose_conversation(conversation),
             Command::SetOption { option, value } => self.set_option(option, value),
             Command::SetTitle { title } => self.set_title(&title),
+            Command::DismissPlan { plan } => self.dismiss_plan(plan),
         };
         self.out.reply = Some(reply);
     }

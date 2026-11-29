@@ -2673,7 +2673,8 @@ impl Connection {
             | ToCore::AgentUploadEnd(client::AgentUploadEnd { req, .. })
             | ToCore::AgentReadAttachment(client::AgentReadAttachment { req, .. })
             | ToCore::AgentFindFiles(client::AgentFindFiles { req, .. })
-            | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. }) => Some(*req),
+            | ToCore::AgentSetTitle(client::AgentSetTitle { req, .. })
+            | ToCore::AgentDismissPlan(client::AgentDismissPlan { req, .. }) => Some(*req),
             // No request id the link has to keep: no answer, or one the
             // management requests wait for themselves.
             ToCore::Hello(_)
@@ -3026,6 +3027,7 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
         | ToCore::AgentReadAttachment(_)
         | ToCore::AgentFindFiles(_)
         | ToCore::AgentSetTitle(_)
+        | ToCore::AgentDismissPlan(_)
         | ToCore::Hello(_)
         | ToCore::Spawn(_)
         | ToCore::Attach(_)

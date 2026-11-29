@@ -302,10 +302,10 @@ fn agent_core(tag: &str, env: &[(&str, &str)]) -> (TempDir, TestClient) {
     (dir, client)
 }
 
-/// The client capabilities `initialize` offers: terminal logins and
-/// boolean session options.
+/// The client capabilities `initialize` offers: terminal logins, boolean
+/// session options and the newer plan forms (`agents-plans`).
 fn capabilities() -> Value {
-    json!({"auth": {"terminal": true}, "session": {"configOptions": {"boolean": {}}}})
+    json!({"auth": {"terminal": true}, "session": {"configOptions": {"boolean": {}}}, "plan": {}})
 }
 
 fn ready(log: &Transcript) -> bool {

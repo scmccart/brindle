@@ -5,7 +5,7 @@ use std::time::Instant;
 use brindle_remote_protocol::client::StartingOption;
 use brindle_remote_protocol::serde_json::{self, Map, Value, json};
 use brindle_transcript::{
-    Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod,
+    Attachment, Continuation, Conversation, Entry, EntryId, Event, ITEM_LIMIT, LoginMethod, Plan,
     ReplayRef, TEXT_CHUNK, ToolItem, Transcript,
 };
 
@@ -87,6 +87,9 @@ pub(super) struct Changes<'a> {
     /// The outputs: each one set or, `None`, closed; written when there is
     /// one.
     pub(super) outputs: Vec<(&'a str, Option<&'a OpenOutput>)>,
+    /// The dismissed plans' records (OpenSpec change `agents-plans`),
+    /// written when they are `Some`.
+    pub(super) dismissed: Option<&'a BTreeMap<String, Plan>>,
 }
 
 /// What follows the fields: the base's log or a segment's events.
@@ -185,6 +188,12 @@ pub(super) fn write_state(
     state.value("lines", &lines)?;
     if let Some(methods) = changes.methods {
         serde_json::to_writer(state.key("methods")?, methods).map_err(io::Error::from)?;
+    }
+    // The dismissed plans, as a list in id order, written as the methods
+    // are (`agents-plans` decision 12).
+    if let Some(dismissed) = changes.dismissed {
+        let plans: Vec<&Plan> = dismissed.values().collect();
+        serde_json::to_writer(state.key("dismissed")?, &plans).map_err(io::Error::from)?;
     }
     // Left out when false, so a state written before
     // `agents-session-list` reads as one whose agent lists nothing.
@@ -594,6 +603,8 @@ pub(super) struct Folded {
     line: Option<HeldLine>,
     methods: Option<Value>,
     outputs: Map<String, Value>,
+    /// The dismissed plans last written; `None` before `agents-plans`.
+    dismissed: Option<Value>,
     /// The base's `terminal_env`, which no segment writes.
     terminal_env: Option<Value>,
 }
@@ -607,6 +618,7 @@ impl Folded {
             line: None,
             methods: None,
             outputs: Map::new(),
+            dismissed: None,
             terminal_env: state.remove("terminal_env"),
         };
         folded.fold(state, partial, true)?;
@@ -671,6 +683,9 @@ impl Folded {
         if let Some(methods) = state.remove("methods") {
             self.methods = Some(methods);
         }
+        if let Some(dismissed) = state.remove("dismissed") {
+            self.dismissed = Some(dismissed);
+        }
         // Each terminal set or, `null`, closed, in order.
         if let Some(patch) = state.remove("outputs") {
             let Value::Object(patch) = patch else {
@@ -725,6 +740,14 @@ pub(super) fn restore(
         None => Vec::new(),
         Some(methods) => serde_json::from_value(methods)
             .map_err(|_| Unreadable::Field { name: "methods" })?,
+    };
+    let dismissed: BTreeMap<String, Plan> = match folded.dismissed {
+        None => BTreeMap::new(),
+        Some(plans) => serde_json::from_value::<Vec<Plan>>(plans)
+            .map_err(|_| Unreadable::Field { name: "dismissed" })?
+            .into_iter()
+            .map(|plan| (plan.id.clone(), plan))
+            .collect(),
     };
     let flag = |name: &'static str| match state.get(name) {
         None => Ok(false),
@@ -885,6 +908,7 @@ pub(super) fn restore(
         images: BTreeMap::new(),
         starting,
         terminals,
+        dismissed,
     })
 }
 
