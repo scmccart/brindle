@@ -14,8 +14,8 @@ use crate::agent::markdown;
 use crate::agent::shared::{Changes, Dirty};
 use crate::agent::tool::{self, DetailPart, RowState};
 use crate::agent::transcript::{
-    Activity, AgentState, Conversation, Entry, EntryId, Exit, SessionOption, Slot, SlashCommand, ToolItem, Transcript,
-    TurnState, Window,
+    Activity, AgentState, Conversation, Entry, EntryId, Exit, Plan, SessionOption, Slot, SlashCommand, ToolItem,
+    Transcript, TurnState, Window,
 };
 
 use super::blocks::{Block, BlockBody, ShownPart, Splice, render_entry, working_splice};
@@ -41,6 +41,9 @@ pub struct ChangeCopy {
     /// The slash commands and the session's options, when `reset` or
     /// `lists_changed`.
     lists: Option<(Vec<SlashCommand>, Vec<SessionOption>)>,
+    /// The agent's plans, when `reset` or `plans_changed` (OpenSpec change
+    /// `agents-plans`, decision 12).
+    plans: Option<Vec<Plan>>,
 }
 
 /// One changed entry's copy (decision 2): exactly one of these.
@@ -258,7 +261,8 @@ impl ChatModel {
         let slot = (changes.reset || changes.slot_changed).then(|| transcript.slot().clone());
         let lists = (changes.reset || changes.lists_changed)
             .then(|| (transcript.commands().to_vec(), transcript.options().to_vec()));
-        ChangeCopy { changes, entries, session, slot, window: transcript.window(), lists }
+        let plans = (changes.reset || changes.plans_changed).then(|| transcript.plans().to_vec());
+        ChangeCopy { changes, entries, session, slot, window: transcript.window(), lists, plans }
     }
 
     /// Held entry `id`'s copy after `dirty`: the least the zone needs, or
@@ -306,7 +310,7 @@ impl ChatModel {
     /// the rest with the next [`draw`](Self::draw).
     pub fn absorb(&mut self, taken: ChangeCopy) -> Absorbed {
         let before = self.before();
-        let ChangeCopy { changes, entries, session, slot, window, lists } = taken;
+        let ChangeCopy { changes, entries, session, slot, window, lists, plans } = taken;
         let mut splices = Vec::new();
         let last_user = self.facts.last_user;
         if changes.reset {
@@ -383,12 +387,14 @@ impl ChatModel {
             self.options = options;
             self.refresh_completion();
         }
+        // The plan block's parts are built here, outside the lock.
+        let plans_changed = plans.is_some_and(|plans| self.take_plans(&plans));
         self.follow_window(window, changes.reset, changes.prepended.is_some());
         // The reconnect's replay says whether a prompt whose answer was
         // lost with the link was taken (decision 5).
         let replied =
             if changes.reset { self.uncertain.take().map(|uncertain| self.settle_uncertain(uncertain, None)) } else { None };
-        Absorbed { replied, ..self.finish(before, splices, changes.status_from) }
+        Absorbed { replied, plans_changed, ..self.finish(before, splices, changes.status_from) }
     }
 
     /// Drops the entries through `through` and everything kept for them;

@@ -50,6 +50,7 @@ mod mention;
 mod options;
 mod paging;
 mod phase;
+mod plan;
 mod prompt;
 mod queue;
 mod recovery;
@@ -73,6 +74,7 @@ pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, Me
 pub use options::KeyOutcome;
 pub use paging::{Earlier, Fetch};
 pub use phase::{AgentPhase, Link, PromptStatus, StartFailure, agent_start};
+pub use plan::{PlanParts, Plans, ShownItem, ShownPlan, Summary, plan_summary};
 pub use prompt::{First, Submit};
 #[cfg(test)]
 pub use phase::DisabledWhy;
@@ -120,6 +122,8 @@ pub struct Absorbed {
     /// A prompt whose answer was lost with the link, settled now
     /// (OpenSpec change `agents-client-state-fixes`, decision 5).
     pub replied: Option<Replied>,
+    /// The plan block changed (OpenSpec change `agents-plans`).
+    pub plans_changed: bool,
 }
 
 /// How much Markdown the zone rendered (OpenSpec change
@@ -242,6 +246,9 @@ pub struct ChatModel {
     /// transcript last had them (OpenSpec change `agents-commands`).
     commands: Vec<SlashCommand>,
     options: Vec<SessionOption>,
+    /// The agent's plans and whether they show open (OpenSpec change
+    /// `agents-plans`).
+    plans: Plans,
     /// The prompt input's text and cursor as last typed, which the
     /// completion list follows.
     draft: (String, usize),
@@ -319,6 +326,7 @@ impl ChatModel {
             choosing: Choosing::default(),
             commands: Vec::new(),
             options: Vec::new(),
+            plans: Plans::default(),
             draft: (String::new(), 0),
             completion: None,
             dismissed: false,
@@ -533,6 +541,7 @@ impl ChatModel {
             queue_changed: self.queue != before.queue,
             first: self.settle_first(status_from),
             replied: None,
+            plans_changed: false,
         }
     }
 }

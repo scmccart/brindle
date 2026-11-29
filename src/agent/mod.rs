@@ -582,12 +582,18 @@ impl Agent {
         let mut model = model;
         if let Some(settings) = cx.try_global::<Settings>() {
             model.set_policy(ToolPolicy::of(&settings.config.agent));
+            model.set_plan_policy(settings.config.agent.plan_details);
         }
-        // A reload applies to the rows on screen at once (decision 10).
+        // A reload applies to the rows on screen at once (decision 10),
+        // and to the plan block (`agents-plans` decision 5).
         let settings = cx.observe_global::<Settings>(|this: &mut Self, cx| {
-            let policy = ToolPolicy::of(&Settings::get(cx).config.agent);
+            let agent = &Settings::get(cx).config.agent;
+            let (policy, plan_details) = (ToolPolicy::of(agent), agent.plan_details);
             let splices = this.model.set_policy(policy);
             this.splices(splices, cx);
+            if this.model.set_plan_policy(plan_details) {
+                cx.notify();
+            }
         });
         Self {
             _settings: settings,
@@ -1009,7 +1015,10 @@ impl Agent {
     /// Hands what the model decided on: the view's splices, the status and
     /// title events, the first prompt's send.
     fn apply_absorbed(&mut self, absorbed: Absorbed, cx: &mut Context<Self>) {
-        let Absorbed { splices, status, notice, title_changed, queue_changed: _, first, choosing, replied } = absorbed;
+        // The queue row and the plan block are drawn from the model in
+        // the next frame, which the update's notify asks for.
+        let Absorbed { splices, status, notice, title_changed, queue_changed: _, first, choosing, replied, plans_changed: _ } =
+            absorbed;
         if let Some(replied) = replied {
             self.apply_replied(replied, cx);
         }

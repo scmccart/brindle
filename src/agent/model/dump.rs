@@ -4,8 +4,9 @@ use crate::agent::login::MethodOffer;
 use crate::agent::markdown;
 use crate::agent::tool;
 use crate::agent::transcript::{
-    AgentState, Attachment, Conversation, DiffLine, Entry, EntryId, Exit, FileOp, NoticeLevel, OptionCategory, OptionControl,
-    PermissionOutcome, SessionDetails, ToolItem, ToolKind, ToolStatus, TurnState, status_of,
+    AgentState, Attachment, Conversation, DiffLine, Entry, EntryId, Exit, FileOp, ItemStatus, NoticeLevel, OptionCategory,
+    OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails, ToolItem, ToolKind, ToolStatus, TurnState,
+    status_of,
 };
 use crate::terminal::links::Plan;
 use crate::terminal::status::State;
@@ -16,6 +17,7 @@ use super::blocks::BlockBody;
 use super::login::LoginRow;
 use super::paging::Earlier;
 use super::phase::{AgentPhase, Link, PromptStatus, SessionLife};
+use super::plan::{Plans, Summary};
 
 /// What an `--- attached` line adds for its row's state: how much has
 /// arrived while it loads; a text shown, with its whole length when only
@@ -162,6 +164,74 @@ fn session_info_line(details: &SessionDetails) -> String {
     }
     line.push('\n');
     line
+}
+
+/// An item's status in the dump: `pending`, `in-progress`, `completed`,
+/// `cancelled` or `other:NAME`.
+fn item_status_word(status: &ItemStatus) -> String {
+    match status {
+        ItemStatus::Pending => "pending".into(),
+        ItemStatus::InProgress => "in-progress".into(),
+        ItemStatus::Completed => "completed".into(),
+        ItemStatus::Cancelled => "cancelled".into(),
+        ItemStatus::Other { name } => format!("other:{name}"),
+    }
+}
+
+/// An item's priority in the dump: `high`, `medium`, `low` or
+/// `other:NAME`.
+fn priority_word(priority: &Priority) -> String {
+    match priority {
+        Priority::High => "high".into(),
+        Priority::Medium => "medium".into(),
+        Priority::Low => "low".into(),
+        Priority::Other { name } => format!("other:{name}"),
+    }
+}
+
+/// The `--- plan` line of each plan (OpenSpec change `agents-plans`,
+/// decision 7), in the order the agent first set them: a checklist's
+/// followed by a `--- plan-item` line per item, open or closed; a Markdown
+/// plan's ending with its text.
+fn plan_lines(plans: &Plans) -> String {
+    let mut out = String::new();
+    let open = if plans.open() { "yes" } else { "no" };
+    for shown in plans.plans() {
+        let id = shown.id();
+        match (&shown.plan.body, &shown.summary) {
+            (PlanBody::Items { items, omitted }, Summary::Items { done, total, current }) => {
+                out.push_str(&format!("--- plan id={id:?} kind=items done={done} total={total} open={open}"));
+                if let Some(current) = current {
+                    out.push_str(&format!(" current={current:?}"));
+                }
+                if *omitted > 0 {
+                    out.push_str(&format!(" omitted={omitted}"));
+                }
+                out.push('\n');
+                for (index, item) in items.iter().enumerate() {
+                    out.push_str(&format!(
+                        "--- plan-item plan={id:?} index={index} status={} priority={} {:?}\n",
+                        item_status_word(&item.status),
+                        priority_word(&item.priority),
+                        item.text
+                    ));
+                }
+            }
+            (PlanBody::Markdown { text, path, cut }, Summary::Markdown { title }) => {
+                out.push_str(&format!("--- plan id={id:?} kind=markdown open={open} title={title:?}"));
+                if let Some(path) = path {
+                    out.push_str(&format!(" path={path:?}"));
+                }
+                if *cut {
+                    out.push_str(" cut=yes");
+                }
+                out.push_str(&format!(" {text:?}\n"));
+            }
+            // A summary is built from its own plan's body.
+            (PlanBody::Items { .. }, Summary::Markdown { .. }) | (PlanBody::Markdown { .. }, Summary::Items { .. }) => {}
+        }
+    }
+    out
 }
 
 /// `value` as compact JSON with every object's keys in order, whatever
@@ -327,6 +397,7 @@ impl ChatModel {
             out.push_str(&format!("--- note {note:?}\n"));
         }
         out.push_str(&self.list_lines());
+        out.push_str(&plan_lines(&self.plans));
         for (id, entry) in &self.entries {
             out.push_str(&format!("--- entry {id} {}\n", self.entry_line(*id, entry)));
             out.push_str(&self.part_lines(*id, plan));
@@ -664,6 +735,98 @@ mod tests {
         assert_eq!(held.model.link(), Link::Reconnecting);
         assert_eq!(held.model.banner("A8").as_deref(), Some("reconnecting to A8…"));
         assert!(held.model.describe(1, true, &found(&held.model), &linux).contains("link=reconnecting"));
+    }
+
+    // agents-plans 4.4: the `--- plan` and `--- plan-item` lines.
+
+    fn plan_item(text: &str, status: ItemStatus, priority: Priority) -> crate::agent::transcript::PlanItem {
+        crate::agent::transcript::PlanItem { text: text.into(), status, priority }
+    }
+
+    fn plan_event(id: &str, body: PlanBody) -> Event {
+        Event::Plan { plan: crate::agent::transcript::Plan { id: id.into(), body } }
+    }
+
+    #[test]
+    fn the_dump_has_a_line_per_plan_and_per_item_after_the_lists() {
+        let mut zone = Zone::ready();
+        zone.feed(&[
+            added(1, user("go")),
+            plan_event("", PlanBody::Items {
+                items: vec![
+                    plan_item("Read the test", ItemStatus::Completed, Priority::Medium),
+                    plan_item("Fix it", ItemStatus::InProgress, Priority::Medium),
+                ],
+                omitted: 0,
+            }),
+            plan_event("design", PlanBody::Markdown {
+                text: "# Migration\nMove the \"store\".".into(),
+                path: Some("/p/PLAN.md".into()),
+                cut: false,
+            }),
+        ]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let expected = "\
+--- plan id=\"\" kind=items done=1 total=2 open=no current=\"Fix it\"
+--- plan-item plan=\"\" index=0 status=completed priority=medium \"Read the test\"
+--- plan-item plan=\"\" index=1 status=in-progress priority=medium \"Fix it\"
+--- plan id=\"design\" kind=markdown open=no title=\"Migration\" path=\"/p/PLAN.md\" \"# Migration\\nMove the \\\"store\\\".\"
+--- entry 1 user \"go\"
+";
+        assert!(dump.contains(expected), "{dump}");
+        // `--wait-for` matches them, and a toggle shows on every plan.
+        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("done=1 total=2"));
+        assert!(zone.model.toggle_plan());
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        assert!(dump.contains("--- plan id=\"\" kind=items done=1 total=2 open=yes"), "{dump}");
+        assert!(dump.contains("--- plan id=\"design\" kind=markdown open=yes"), "{dump}");
+        assert_eq!(zone.model.plan_ids(), ["", "design"]);
+        // Removed, the lines go.
+        zone.feed(&[Event::PlanRemoved { id: String::new() }, Event::PlanRemoved { id: "design".into() }]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        assert!(!dump.contains("--- plan"), "{dump}");
+    }
+
+    #[test]
+    fn plan_lines_name_every_status_and_priority_and_say_what_was_left_out() {
+        let statuses = [
+            (ItemStatus::Pending, "pending"),
+            (ItemStatus::InProgress, "in-progress"),
+            (ItemStatus::Completed, "completed"),
+            (ItemStatus::Cancelled, "cancelled"),
+            (ItemStatus::Other { name: "blocked".into() }, "other:blocked"),
+        ];
+        let priorities = [
+            (Priority::High, "high"),
+            (Priority::Medium, "medium"),
+            (Priority::Low, "low"),
+            (Priority::Other { name: "urgent".into() }, "other:urgent"),
+        ];
+        for (status, word) in &statuses {
+            assert_eq!(item_status_word(status), *word);
+        }
+        for (priority, word) in &priorities {
+            assert_eq!(priority_word(priority), *word);
+        }
+        let mut zone = Zone::ready();
+        zone.feed(&[
+            plan_event("steps", PlanBody::Items {
+                items: vec![
+                    plan_item("a\nb\t\"c\"", ItemStatus::Completed, Priority::High),
+                    plan_item("d", ItemStatus::Cancelled, Priority::Other { name: "urgent".into() }),
+                ],
+                omitted: 44,
+            }),
+            plan_event("notes", PlanBody::Markdown { text: "no heading\nhere".into(), path: None, cut: true }),
+        ]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let expected = "\
+--- plan id=\"steps\" kind=items done=1 total=2 open=no omitted=44
+--- plan-item plan=\"steps\" index=0 status=completed priority=high \"a\\nb\\t\\\"c\\\"\"
+--- plan-item plan=\"steps\" index=1 status=cancelled priority=other:urgent \"d\"
+--- plan id=\"notes\" kind=markdown open=no title=\"no heading\" cut=yes \"no heading\\nhere\"
+";
+        assert!(dump.contains(expected), "{dump}");
     }
 
     /// `remote-login-environment` 5.4: an endpoint note shows below a
