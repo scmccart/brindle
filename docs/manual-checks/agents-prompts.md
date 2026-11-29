@@ -10,6 +10,7 @@ These are the checks the e2e suite can't make for the agent changes since `agent
 | 4 | #162 | agents-prompt-images: images and uploads in pieces | not yet |
 | 5 | #161 | agents-option-defaults: a profile's starting options | not yet |
 | 6 | this PR | agents-zone-review-fixes: round 2 fixes | not yet |
+| 7 | (feat/agents-plans) | agents-plans: the agent's plan above the prompt input | not yet |
 
 The suite never sends real keys or pointer presses, never drops files and never runs a real agent. So these need a person, a real pointer and the free-tier agents.
 
@@ -209,6 +210,27 @@ These check the fixes for the problems reported in round 2. Build the branch `fi
   - Press escape while a review runs: the row keeps its shield and reads `aborted`, with a failed badge.
   - Check its look in brindle-dark, brindle-light and solarized-dark.
 - [ ] **Spacing around a user's message** (not changed). About 50 px above and below a user's bubble is its padding and the hover row with its copy button, as designed. Say whether it still looks too loose; a change would be its own.
+
+## 7. The agent's plan (agents-plans)
+
+Build the branch `feat/agents-plans`, then run the throwaway build as in Setup (`scripts/run-throwaway.sh` on Linux, `scripts/run-throwaway.ps1` on Windows). The e2e cases `agent-plan-*` cover the line, its items, the dismissal and its return, a relaunch and `plan_details` with a fake agent; these need a real pointer and real agents. No capture of a real agent's plan exists yet, so note which agents send one at all (Claude, Codex, Copilot, Antigravity) and which form: one line with a count (a checklist) or a title (a text plan).
+
+- [ ] **A real agent's plan.** Give an agent a task of several steps (read a file, change two functions, run the tests).
+  - A line above the prompt input reads `N of M` and the step in progress, and moves from step to step as the agent works.
+  - It stays in view while a long reply scrolls the conversation.
+  - Once the agent has finished, the plan is still there, through the next prompt.
+- [ ] **Open and close with the pointer.** Press the plan's line.
+  - Its items show, each with its own mark: a circle, a dotted circle for the one in progress, a check, a dash for a cancelled one. Done and cancelled ones read muted.
+  - Press again: the one line is back.
+  - After either press, typing goes into the prompt input.
+  - Check the marks and the muted text in brindle-light, brindle-dark and solarized-dark.
+- [ ] **A long open plan.** With a plan of many items (ask for a 30-step plan), open it.
+  - The list is no taller than about 12 lines, and the wheel over it scrolls it alone.
+  - The conversation and the prompt input stay where they are.
+- [ ] **Dismiss with the pointer.** Hover the `×` at the line's end (it lights up), then press it.
+  - The plan goes, and the plan does not open first.
+  - When the agent next changes the plan (another step done), it shows again with the new count.
+  - Toggle Agent Plan and Dismiss Agent Plan are in the palette only while a plan shows.
 
 ## Not yet testable
 

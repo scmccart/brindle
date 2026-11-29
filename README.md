@@ -920,6 +920,18 @@ Agent to Bottom (the actions `agent_submit`, `agent_cancel`, `agent_unqueue`,
 `agent_scroll_to_bottom`),
 with the zone and tab commands; the terminal's commands aren't listed there.
 
+An agent that reports a plan of its task shows it above the prompt input,
+where it stays in view as the conversation scrolls: one line per plan,
+`3 of 7` and the step in progress for a checklist, or a text plan's title.
+A press on the line opens the items (each with a mark for its status: a
+circle, a dotted circle in progress, a check, a dash when cancelled) or the
+text, and closes them again; the `×` at its end dismisses that plan. A plan
+stays after the turn ends until the agent replaces or removes it, or you
+dismiss it; a dismissed plan comes back only if the agent changes it.
+Toggle Agent Plan and Dismiss Agent Plan (`toggle_agent_plan`,
+`agent_dismiss_plan`, no default keys) do the same from the palette, which
+lists them only while the zone has a plan.
+
 Split Agent Right or Down (ctrl-shift-alt-e, ctrl-shift-alt-o) in an agent
 zone opens another agent zone, with a session of its own, on the same
 profile, and from a terminal zone opens one beside it in the terminal's
@@ -1312,6 +1324,10 @@ row until it finishes, as earlier releases did by default.
 
 A row opened or closed by hand stays as you left it, and a change applies
 to the open zones when the config is saved.
+
+An agent's plan starts closed, one line; `plan_details = "open"` in the
+same table shows its items at once. Opened or closed by hand, it stays so
+in that zone.
 
 #### kitty's notification protocol (OSC 99)
 
