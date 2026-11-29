@@ -1222,7 +1222,7 @@ fn f() {
 ///
 /// A directory module joins file by file, so a file added to it can't skip
 /// the check; its test-only `harness.rs` is test code and stays out.
-const PURE_MODULES: [&str; 101] = [
+const PURE_MODULES: [&str; 105] = [
     "term-core/src/progress.rs",
     "term-core/src/context.rs",
     "term-core/src/pointer.rs",
@@ -1258,6 +1258,8 @@ const PURE_MODULES: [&str; 101] = [
     "src/agent/model/dump.rs",
     "src/agent/model/options.rs",
     "src/agent/model/attach.rs",
+    "src/agent/model/mention.rs",
+    "src/agent/mentions.rs",
     "src/agent/conversations.rs",
     "src/agent/commands.rs",
     "src/layout.rs",
@@ -1294,6 +1296,7 @@ const PURE_MODULES: [&str; 101] = [
     "remote-agent/src/pty/stat.rs",
     "remote-agent/src/server/core/policy.rs",
     "remote-agent/src/server/core/attachments.rs",
+    "remote-agent/src/server/core/files.rs",
     "remote-agent/src/server/holder/policy.rs",
     "remote-agent/src/server/login_env.rs",
     "remote-agent/src/acp/envelope.rs",
@@ -1319,6 +1322,7 @@ const PURE_MODULES: [&str; 101] = [
     "remote-agent/src/acp/reduce/text.rs",
     "remote-agent/src/acp/reduce/options.rs",
     "remote-agent/src/acp/reduce/starting.rs",
+    "remote-agent/src/acp/reduce/terminals.rs",
     "remote-agent/src/acp/checkpoint/mod.rs",
     "remote-agent/src/acp/checkpoint/format.rs",
     "remote-agent/src/acp/checkpoint/state.rs",

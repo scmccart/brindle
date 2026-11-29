@@ -496,6 +496,32 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","attachments_dir":{value},"attachments_keep_days":{value}}}"#),
         ));
+        // Terminals (`agents-client-terminals`).
+        cases.push((
+            client::MSG_SPAWN_AGENT,
+            format!(r#"{{"req":1,"command":"a","terminals":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_RESTART,
+            format!(r#"{{"req":1,"session":1,"command":"a","terminals":{value}}}"#),
+        ));
+        // File searches (`agents-file-mentions`).
+        cases.push((
+            client::MSG_AGENT_FIND_FILES,
+            format!(r#"{{"req":{value},"session":{value},"query":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_FILES,
+            format!(r#"{{"req":{value},"session":{value},"query":{value},"paths":{value},"partial":{value}}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_FILES,
+            format!(r#"{{"req":1,"session":1,"paths":["a",{value}]}}"#),
+        ));
+        cases.push((
+            client::MSG_WELCOME,
+            format!(r#"{{"protocol":4,"core_version":"v","pid":1,"find_files":{value}}}"#),
+        ));
     }
     let decoders = decoders();
     for (msg_type, payload) in cases {

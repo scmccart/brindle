@@ -116,6 +116,10 @@ pub enum Stage {
     Commands,
     /// The choices of option `option`, typed as `/command`.
     Choices { command: String, option: String },
+    /// The files in the session's directory an `@` word names (OpenSpec
+    /// change `agents-file-mentions`); `partial` when the search that
+    /// found them was stopped by a bound.
+    Files { partial: bool },
 }
 
 /// What a row of the list stands for.
@@ -125,6 +129,8 @@ pub enum Pick {
     Command { name: String },
     /// One of the option's choices.
     Choice { value: OptionValue },
+    /// A file, relative to the session's directory with `/`.
+    File { path: String },
 }
 
 /// A row of the completion list: its label, the command's input hint and
@@ -154,10 +160,16 @@ impl Completion {
     /// rows print (`label  hint  description`).
     pub fn lines(&self) -> String {
         let mut out = String::from("--- completion");
-        if let Stage::Choices { command, .. } = &self.stage {
-            out.push_str(&format!(" command={command:?}"));
+        match &self.stage {
+            Stage::Commands => {}
+            Stage::Choices { command, .. } => out.push_str(&format!(" command={command:?}")),
+            Stage::Files { .. } => out.push_str(" files"),
         }
-        out.push_str(&format!(" query={:?} highlighted={}\n", self.query, self.highlighted));
+        out.push_str(&format!(" query={:?} highlighted={}", self.query, self.highlighted));
+        if let Stage::Files { partial: true } = self.stage {
+            out.push_str(" partial");
+        }
+        out.push('\n');
         for item in &self.items {
             let row = format!(
                 "{}  {}  {}",
@@ -362,14 +374,14 @@ pub enum CompletionAction {
 }
 
 /// What `key` does in `stage`: up and down move; enter and tab take a
-/// command's name; for a choice, tab writes its name and enter sets it;
-/// escape dismisses.
+/// command's name or a file; for a choice, tab writes its name and enter
+/// sets it; escape dismisses.
 pub fn completion_key(key: CompletionKey, stage: &Stage) -> CompletionAction {
     match (key, stage) {
         (CompletionKey::Up, _) => CompletionAction::Previous,
         (CompletionKey::Down, _) => CompletionAction::Next,
         (CompletionKey::Escape, _) => CompletionAction::Dismiss,
-        (CompletionKey::Enter | CompletionKey::Tab, Stage::Commands) => CompletionAction::Accept,
+        (CompletionKey::Enter | CompletionKey::Tab, Stage::Commands | Stage::Files { .. }) => CompletionAction::Accept,
         (CompletionKey::Tab, Stage::Choices { .. }) => CompletionAction::Write,
         (CompletionKey::Enter, Stage::Choices { .. }) => CompletionAction::Set,
     }
@@ -396,7 +408,11 @@ pub fn accept(text: &str, completion: &Completion, item: usize) -> Option<(Strin
             if spaced { format!("/{name}") } else { format!("/{name} ") }
         }
         (Stage::Choices { .. }, Pick::Choice { .. }) => suggestion.label.clone(),
-        (Stage::Commands, Pick::Choice { .. }) | (Stage::Choices { .. }, Pick::Command { .. }) => return None,
+        // A file is attached, not written (`model/mention.rs`).
+        (Stage::Files { .. }, Pick::Command { .. } | Pick::Choice { .. } | Pick::File { .. })
+        | (Stage::Commands | Stage::Choices { .. }, Pick::File { .. })
+        | (Stage::Commands, Pick::Choice { .. })
+        | (Stage::Choices { .. }, Pick::Command { .. }) => return None,
     };
     let mut out = String::with_capacity(text.len() + written.len());
     out.push_str(&text[..range.start]);
@@ -808,7 +824,10 @@ mod tests {
     fn each_key_does_its_action() {
         let commands = Stage::Commands;
         let choices = Stage::Choices { command: "mode".into(), option: "mode".into() };
-        for stage in [&commands, &choices] {
+        let files = Stage::Files { partial: false };
+        assert_eq!(completion_key(CompletionKey::Enter, &files), CompletionAction::Accept);
+        assert_eq!(completion_key(CompletionKey::Tab, &files), CompletionAction::Accept);
+        for stage in [&commands, &choices, &files] {
             assert_eq!(completion_key(CompletionKey::Up, stage), CompletionAction::Previous);
             assert_eq!(completion_key(CompletionKey::Down, stage), CompletionAction::Next);
             assert_eq!(completion_key(CompletionKey::Escape, stage), CompletionAction::Dismiss);

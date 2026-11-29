@@ -5,6 +5,8 @@
 #   scripts/run-throwaway.ps1                      # a fresh default config
 #   scripts/run-throwaway.ps1 -Config FILE         # use FILE in place
 #   scripts/run-throwaway.ps1 -Keep                # keep the directory afterwards
+#   scripts/run-throwaway.ps1 -Log                 # Brindle's log in the directory (implies -Keep)
+#   scripts/run-throwaway.ps1 -LogFile FILE        # Brindle's log in FILE
 #   scripts/run-throwaway.ps1 -NoLinuxHelper       # don't provide the Linux helper
 #   scripts/run-throwaway.ps1 -BrindleArgs 'terminal','-d','C:/Temp'   # arguments for brindle
 #
@@ -19,6 +21,15 @@
 # server, which is stopped (and the directory removed) when Brindle exits.
 # -Keep keeps the directory, for its logs and config, but still stops the
 # server: the next run makes a new directory, so nothing would use it.
+#
+# Brindle logs to its standard error (`env_logger`), which a GUI program
+# started this way would lose: -LogFile FILE writes it to FILE (whose
+# directory must exist), and -Log writes it to brindle.log in the throwaway
+# directory and implies -Keep, since the directory, and the log with it,
+# would be removed otherwise. $env:RUST_LOG reaches Brindle untouched:
+# $env:RUST_LOG = 'brindle=debug,warn'. The terminal server's helper does
+# not read it: its logs are always in server\*.log (core.log, holder-*.log)
+# in the directory.
 #
 # Without -Config, BRINDLE_CONFIG is a fresh config.toml in that directory,
 # removed with it. -Config FILE points BRINDLE_CONFIG at FILE itself (its
@@ -50,6 +61,8 @@
 param(
     [string]$Config,
     [switch]$Keep,
+    [switch]$Log,
+    [string]$LogFile,
     [switch]$NoLinuxHelper,
     [switch]$Help,
     # Quote each one: PowerShell reads a bare -d as one of its own parameters.
@@ -67,11 +80,20 @@ if ($Help) {
     Get-Content -Path $PSCommandPath |
         Where-Object { $_ -match '^#' } |
         ForEach-Object { $_ -replace '^# ?', '' } |
-        Select-Object -First 47
+        Select-Object -First 59
     exit 0
 }
 
 $passed = @($BrindleArgs)
+if ($LogFile) {
+    $logParent = Split-Path -Parent $LogFile
+    if (-not $logParent) { $logParent = '.' }
+    if (-not (Test-Path -LiteralPath $logParent -PathType Container)) {
+        Fail "the directory of $LogFile doesn't exist" 1
+    }
+    # Absolute, since Brindle's working directory can differ from this shell's.
+    $LogFile = Join-Path (Resolve-Path -LiteralPath $logParent).ProviderPath (Split-Path -Leaf $LogFile)
+}
 
 $root = Split-Path -Parent $PSScriptRoot
 $bin = $env:BRINDLE_BIN
@@ -141,6 +163,10 @@ $dir = Join-Path ([System.IO.Path]::GetTempPath()) "brindle-throwaway-$([guid]::
 New-Item -ItemType Directory -Path (Join-Path $dir 'state') -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $dir 'server') -Force | Out-Null
 $configPath = if ($Config) { $Config } else { Join-Path $dir 'config.toml' }
+if ($Log -and -not $LogFile) {
+    $LogFile = Join-Path $dir 'brindle.log'
+    $Keep = [switch]$true
+}
 
 # One argument for Start-Process, which joins them with spaces: quote what
 # has whitespace or a quote in it, as the MSVC runtime reads it back.
@@ -171,6 +197,11 @@ try {
     if ($haveHelper) { $env:BRINDLE_SERVER_HELPER = $helper }
     if ($remoteAgent) { $env:BRINDLE_REMOTE_AGENT = $remoteAgent }
     $start = @{ FilePath = $bin; PassThru = $true }
+    if ($LogFile) {
+        Write-Host "run-throwaway: Brindle's log in $LogFile"
+        # Standard error only: Start-Process won't take both streams to one file.
+        $start.RedirectStandardError = $LogFile
+    }
     if ($passed.Count -gt 0) {
         $start.ArgumentList = ($passed | ForEach-Object { Quote-Argument $_ }) -join ' '
     }

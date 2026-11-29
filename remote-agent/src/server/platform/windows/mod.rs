@@ -9,6 +9,7 @@ pub mod conn;
 pub mod daemon;
 pub mod dir;
 pub mod event_loop;
+pub mod files;
 pub mod listen;
 pub mod lock;
 // Its items are the platform's (`platform::spawn_piped`); `platform::piped`

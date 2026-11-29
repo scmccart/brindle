@@ -60,6 +60,8 @@ pub enum Call {
     StopUpload(RequestId),
     /// A read of a kept attachment, from an offset.
     ReadAttachment(u64, u64),
+    /// `AGENT_FIND_FILES` (OpenSpec change `agents-file-mentions`).
+    FindFiles(String),
     Resend,
     Unqueue,
     Answer(u64, Option<String>),
@@ -118,6 +120,10 @@ impl Requests for FakeRequests {
 
     fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
         self.record(Call::ReadAttachment(id, offset))
+    }
+
+    fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
+        self.record(Call::FindFiles(query.to_string()))
     }
 
     fn resend(&self) -> Result<RequestId, NotSent> {

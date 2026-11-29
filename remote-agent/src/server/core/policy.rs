@@ -911,6 +911,8 @@ pub(super) enum AgentRequest {
     UploadEnd,
     /// `AGENT_READ_ATTACHMENT` (`agents-prompt-context`).
     ReadAttachment,
+    /// `AGENT_FIND_FILES` (`agents-file-mentions`).
+    FindFiles,
 }
 
 impl AgentRequest {
@@ -932,6 +934,7 @@ impl AgentRequest {
             Self::UploadChunk => "AGENT_UPLOAD_CHUNK",
             Self::UploadEnd => "AGENT_UPLOAD_END",
             Self::ReadAttachment => "AGENT_READ_ATTACHMENT",
+            Self::FindFiles => "AGENT_FIND_FILES",
         }
     }
 }
@@ -1029,7 +1032,18 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::AgentReadAttachment(read) => {
             gated(AgentRequest::ReadAttachment, Some(read.req), Some(read.session))
         }
+        ToCore::AgentFindFiles(find) => {
+            gated(AgentRequest::FindFiles, Some(find.req), Some(find.session))
+        }
     }
+}
+
+/// Whether a connection that negotiated `protocol` is told the core takes
+/// `AGENT_FIND_FILES` (`WELCOME`'s `find_files`, OpenSpec change
+/// `agents-file-mentions`): only on [`AGENT_PROTOCOL`] and later, where the
+/// message may be sent.
+pub(super) fn offers_file_search(protocol: u32) -> bool {
+    protocol >= AGENT_PROTOCOL
 }
 
 /// What [`attach_refusal`] and [`returning`] read of a session.
@@ -1464,6 +1478,7 @@ mod tests {
                     command: "agent".into(),
                     args: Vec::new(),
                     env: BTreeMap::new(),
+                    terminals: false,
                 },
                 cwd: "/w".into(),
             },
@@ -1881,6 +1896,7 @@ mod tests {
             (AgentRequest::UploadChunk, "AGENT_UPLOAD_CHUNK needs client protocol 4"),
             (AgentRequest::UploadEnd, "AGENT_UPLOAD_END needs client protocol 4"),
             (AgentRequest::ReadAttachment, "AGENT_READ_ATTACHMENT needs client protocol 4"),
+            (AgentRequest::FindFiles, "AGENT_FIND_FILES needs client protocol 4"),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -1889,6 +1905,13 @@ mod tests {
             }
             assert_eq!(agent_request_refusal(4, request), None);
         }
+    }
+
+    /// `agents-file-mentions` decision 8: a core says it takes file
+    /// searches only where they may be sent.
+    #[test]
+    fn file_searches_are_offered_on_protocol_4_alone() {
+        assert_eq!((1..=4).map(offers_file_search).collect::<Vec<_>>(), [false, false, false, true]);
     }
 
     #[test]
@@ -1950,6 +1973,12 @@ mod tests {
                     offset: 0,
                 }),
                 AgentRequest::ReadAttachment,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentFindFiles(client::AgentFindFiles { req: 5, session: 9, query: "ma".into() }),
+                AgentRequest::FindFiles,
                 Some(5),
                 Some(9),
             ),

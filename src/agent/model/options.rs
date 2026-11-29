@@ -18,6 +18,9 @@ pub enum KeyOutcome {
     /// Ask the server to set option `option` (named `name`) to `value`,
     /// the input emptied.
     Set { option: String, name: String, value: OptionValue },
+    /// A file couldn't be attached (OpenSpec change `agents-file-mentions`):
+    /// the notice line's words, the text kept.
+    Refused(String),
 }
 
 impl ChatModel {
@@ -80,12 +83,21 @@ impl ChatModel {
 
     /// The list for the draft as it is: none while dismissed, the
     /// highlight kept on the same row while the list's stage and word stay.
+    /// The slash list comes first; else an `@` word's files
+    /// (`model/mention.rs`).
     pub(super) fn refresh_completion(&mut self) {
         let (text, cursor) = (&self.draft.0, self.draft.1);
         if !commands::in_command(text, cursor) {
             self.dismissed = false;
         }
-        let fresh = if self.dismissed { None } else { commands::completion(text, cursor, &self.commands, &self.options) };
+        let slash = if self.dismissed { None } else { commands::completion(text, cursor, &self.commands, &self.options) };
+        let fresh = match slash {
+            Some(slash) => {
+                self.follow_mention(true);
+                Some(slash)
+            }
+            None => self.follow_mention(self.dismissed),
+        };
         self.completion = match (fresh, self.completion.take()) {
             (Some(mut fresh), Some(old)) if fresh.stage == old.stage && fresh.query == old.query => {
                 if let Some(at) = old.items.get(old.highlighted).and_then(|kept| fresh.items.iter().position(|i| i == kept)) {
@@ -116,8 +128,16 @@ impl ChatModel {
                 Some(KeyOutcome::Redraw)
             }
             CompletionAction::Dismiss => {
-                self.dismissed = true;
-                self.completion = None;
+                match completion.stage {
+                    Stage::Files { .. } => {
+                        let start = completion.range.start;
+                        self.dismiss_mention(start);
+                    }
+                    Stage::Commands | Stage::Choices { .. } => {
+                        self.dismissed = true;
+                        self.completion = None;
+                    }
+                }
                 Some(KeyOutcome::Redraw)
             }
             CompletionAction::Accept | CompletionAction::Set => self.take(highlighted),
@@ -149,8 +169,14 @@ impl ChatModel {
                 self.typed(&text, cursor, false);
                 Some(KeyOutcome::Text(text, cursor))
             }
+            (Stage::Files { .. }, Pick::File { path }) => {
+                let (path, range) = (path.clone(), completion.range.clone());
+                Some(self.take_file(&path, range))
+            }
             // Never built: each stage lists its own picks.
-            (Stage::Commands, Pick::Choice { .. }) | (Stage::Choices { .. }, Pick::Command { .. }) => None,
+            (Stage::Commands, Pick::Choice { .. } | Pick::File { .. })
+            | (Stage::Choices { .. }, Pick::Command { .. } | Pick::File { .. })
+            | (Stage::Files { .. }, Pick::Command { .. } | Pick::Choice { .. }) => None,
         }
     }
 

@@ -387,6 +387,13 @@ impl Session {
         self.running(|running| running.read_attachment(id, offset))
     }
 
+    /// Searches the session's directory for files matching `query`
+    /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`), as
+    /// [`Session::prompt`]; the files reach the sink in place of a reply.
+    pub fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
+        self.running(|running| running.find_files(query))
+    }
+
     /// Sends the held prompt again (`AGENT_RESEND`), as [`Session::prompt`].
     pub fn resend(&self) -> Result<RequestId, NotSent> {
         self.running(Running::resend)
@@ -689,6 +696,7 @@ mod tests {
                 core_build: "test".into(),
                 pid: std::process::id(),
                 holder_protocols: vec![1],
+                find_files: false,
             };
             ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -739,6 +747,7 @@ mod tests {
                 core_build: "test".into(),
                 pid: std::process::id(),
                 holder_protocols: vec![2],
+                find_files: protocol >= 4,
             };
             send(&mut stream, ToClient::Welcome(welcome));
             while let Ok(frame) = Frame::read_from(&mut stream) {
@@ -887,6 +896,7 @@ mod tests {
                     core_build: "test".into(),
                     pid: std::process::id(),
                     holder_protocols: vec![2],
+                    find_files: false,
                 };
                 send(stream, ToClient::Welcome(welcome));
             };
@@ -1585,6 +1595,7 @@ mod tests {
             start: None,
             keeping: Default::default(),
             options: vec![plan()],
+            terminals: true,
         }
     }
 
@@ -1791,6 +1802,7 @@ mod tests {
             policy: client::Policy::Detach,
             profile: Some("Claude".into()),
             options: vec![plan()],
+            terminals: true,
             ..client::SpawnAgent::default()
         };
         assert_eq!(spawn, expected);
@@ -1944,6 +1956,7 @@ mod tests {
             command: "fake-agent".into(),
             args: vec!["--second".into()],
             env: BTreeMap::from([("AGENT_KEY".to_string(), "2".to_string())]),
+            terminals: true,
         };
         let req = agent.session.restart(request.clone()).unwrap();
         let sent = client::AgentRestart {
@@ -1952,6 +1965,7 @@ mod tests {
             command: "fake-agent".into(),
             args: vec!["--second".into()],
             env: BTreeMap::from([("AGENT_KEY".to_string(), "2".to_string())]),
+            terminals: true,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;
@@ -2259,6 +2273,7 @@ mod tests {
             start: None,
             keeping: Default::default(),
             options: Vec::new(),
+            terminals: true,
         };
         let (sink, mut feed) = AgentSink::with_fault(Some(b"BRINDLE-FAULT-REAL".to_vec()));
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));

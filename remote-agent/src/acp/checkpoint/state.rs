@@ -14,9 +14,12 @@ use crate::acp::envelope::Id;
 use crate::acp::forms::{OptionKey, PromptSupport};
 use crate::acp::lines::{Lines, Partial};
 use crate::acp::plain::{self, Mode};
+use crate::acp::limits::{
+    MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
+};
 use crate::acp::reduce::{
-    AfterLogin, AgentSession, BadRun, Greeting, Log, Login, OpenOutput, Phase, Replay, Run,
-    Process, RunKind, Start, Store, ToolBook, tool_index,
+    AfterLogin, AgentSession, BadRun, Greeting, Log, Login, Offer, OpenOutput, Phase, Replay,
+    Run, Process, RunKind, Start, Store, Terminal, Terminals, ToolBook, env_len, tool_index,
 };
 use crate::acp::rpc::{Purpose, Rpc};
 
@@ -229,12 +232,102 @@ pub(super) fn write_state(
     if !session.starting.is_empty() {
         state.value("starting", &json!(session.starting))?;
     }
+    // The terminals (OpenSpec change `agents-client-terminals`, decision
+    // 10): the agent's environment, up to `MAX_TERMINAL_ENV`, only in a
+    // base, since only a spawn or a restart sets it and each is followed by
+    // a whole checkpoint; the ids and the waiting requests, within
+    // `TERMINALS_STATE`, whole in every record. Each left out when unset,
+    // so a state written before reads as a session offering none.
+    if let (Body::Log(_), Offer::On { env }) = (&body, &session.terminals.offer) {
+        state.value("terminal_env", &json!(env))?;
+    }
+    if let Some(terminals) = terminals_value(&session.terminals) {
+        state.value("terminals", &terminals)?;
+    }
     match body {
         Body::Log(log) => serde_json::to_writer(state.key("log")?, &log),
         Body::Events(events) => serde_json::to_writer(state.key("events")?, events),
     }
     .map_err(io::Error::from)?;
     state.end()
+}
+
+/// The state's `terminals` object: the next id's number and each live
+/// terminal's id with its waiting create and waits, as the agent sent
+/// their ids; `None` when the session made none.
+fn terminals_value(terminals: &Terminals) -> Option<Value> {
+    if terminals.next == 0 && terminals.live.is_empty() {
+        return None;
+    }
+    let live: Vec<Value> = terminals
+        .live
+        .iter()
+        .map(|(id, terminal)| {
+            let mut value = json!({ "id": id });
+            if let Some(create) = terminal.create() {
+                value["create"] = create.to_value();
+            }
+            if !terminal.waits.is_empty() {
+                value["waits"] = terminal.waits.iter().map(Id::to_value).collect();
+            }
+            value
+        })
+        .collect();
+    Some(json!({ "next": terminals.next, "live": live }))
+}
+
+/// The terminals from the base's `terminal_env` and the last record's
+/// `terminals`. A live terminal's output and state aren't kept: a restored
+/// one only waits for the adoption to answer its requests
+/// ([`Input::TerminalsLost`](crate::acp::reduce::Input::TerminalsLost)).
+fn restore_terminals(env: Option<&Value>, terminals: Option<&Value>) -> Result<Terminals, Unreadable> {
+    let bad = Unreadable::Field { name: "terminals" };
+    let offer = match env {
+        None => Offer::Off,
+        Some(env) => {
+            let env: BTreeMap<String, String> = serde_json::from_value(env.clone())
+                .map_err(|_| Unreadable::Field { name: "terminal_env" })?;
+            if env_len(&env) > MAX_TERMINAL_ENV {
+                return Err(Unreadable::Field { name: "terminal_env" });
+            }
+            Offer::On { env }
+        }
+    };
+    let Some(terminals) = terminals else {
+        return Ok(Terminals {
+            offer,
+            ..Terminals::default()
+        });
+    };
+    let next = terminals.get("next").and_then(Value::as_u64).ok_or(bad.clone())?;
+    let listed = terminals.get("live").and_then(Value::as_array).ok_or(bad.clone())?;
+    if listed.len() > MAX_TERMINALS {
+        return Err(bad);
+    }
+    let mut live = BTreeMap::new();
+    let mut waiting = 0;
+    for terminal in listed {
+        let id = terminal.get("id").and_then(Value::as_str).ok_or(bad.clone())?;
+        let create = match terminal.get("create") {
+            None => None,
+            Some(create) => Some(Id::parse(create).ok_or(bad.clone())?),
+        };
+        let waits = match terminal.get("waits") {
+            None => Vec::new(),
+            Some(waits) => waits
+                .as_array()
+                .ok_or(bad.clone())?
+                .iter()
+                .map(|wait| Id::parse(wait).ok_or(bad.clone()))
+                .collect::<Result<Vec<Id>, Unreadable>>()?,
+        };
+        waiting += usize::from(create.is_some()) + waits.len();
+        if id.len() > MAX_TERMINAL_ID_LEN || waiting > MAX_TERMINAL_REQUESTS {
+            return Err(bad);
+        }
+        live.insert(id.to_owned(), Terminal::restored(create, waits));
+    }
+    Ok(Terminals { offer, next, live })
 }
 
 /// A phase as the state's `phase` object. Of the fields
@@ -491,6 +584,8 @@ pub(super) struct Folded {
     line: Option<HeldLine>,
     methods: Option<Value>,
     outputs: Map<String, Value>,
+    /// The base's `terminal_env`, which no segment writes.
+    terminal_env: Option<Value>,
 }
 
 impl Folded {
@@ -502,6 +597,7 @@ impl Folded {
             line: None,
             methods: None,
             outputs: Map::new(),
+            terminal_env: state.remove("terminal_env"),
         };
         folded.fold(state, partial, true)?;
         Ok(folded)
@@ -513,6 +609,10 @@ impl Folded {
         state: &mut Map<String, Value>,
         partial: &[u8],
     ) -> Result<(), Unreadable> {
+        // Only a base keeps the agent's environment.
+        if state.contains_key("terminal_env") {
+            return Err(Unreadable::Field { name: "terminal_env" });
+        }
         self.fold(state, partial, false)
     }
 
@@ -651,6 +751,7 @@ pub(super) fn restore(
             }
         }
     };
+    let terminals = restore_terminals(folded.terminal_env.as_ref(), state.get("terminals"))?;
     // Each kept text the log and the slot name is one the store gave out.
     let named = transcript
         .entries()
@@ -773,6 +874,7 @@ pub(super) fn restore(
         texts: BTreeMap::new(),
         images: BTreeMap::new(),
         starting,
+        terminals,
     })
 }
 

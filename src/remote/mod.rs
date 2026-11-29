@@ -104,6 +104,14 @@ impl AgentLink {
         self.0.read_attachment(id, offset)
     }
 
+    /// Searches the session's directory for files matching `query`
+    /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`), as
+    /// [`AgentLink::prompt`]: the files come as `AgentEvent::Files` in
+    /// place of a reply.
+    pub fn find_files(&self, query: &str) -> Result<protocol::RequestId, NotSent> {
+        self.0.find_files(query)
+    }
+
     /// Sends the held prompt again, as [`AgentLink::prompt`].
     pub fn resend(&self) -> Result<protocol::RequestId, NotSent> {
         self.0.resend()
@@ -214,6 +222,10 @@ impl AgentLink {
     }
 
     pub fn read_attachment(&self, _id: u64, _offset: u64) -> Result<protocol::RequestId, NotSent> {
+        match *self {}
+    }
+
+    pub fn find_files(&self, _query: &str) -> Result<protocol::RequestId, NotSent> {
         match *self {}
     }
 

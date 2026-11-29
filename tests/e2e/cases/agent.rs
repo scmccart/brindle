@@ -3459,6 +3459,119 @@ pub fn tool_output(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// A `send` step of the agent's terminal request `id` (OpenSpec change
+/// `agents-client-terminals`), `params` a JSON object's members after the
+/// session's id.
+fn terminal_request(id: &str, method: &str, params: &str) -> String {
+    let comma = if params.is_empty() { "" } else { "," };
+    format!(r#"send {{"jsonrpc":"2.0","id":"{id}","method":"{method}","params":{{"sessionId":"s1"{comma}{params}}}}}"#)
+}
+
+/// The answer the agent recorded to its request `id`.
+fn answer_to(received: &Path, id: &str) -> Result<serde_json::Value> {
+    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    for line in text.lines() {
+        let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+        if value["id"] == id && value.get("method").is_none() {
+            return Ok(value);
+        }
+    }
+    Err(format!("no answer to {id} in {}", received.display()))
+}
+
+/// The recorded `initialize`'s `clientCapabilities.terminal`, if any.
+fn offered_terminals(received: &Path) -> Result<Option<serde_json::Value>> {
+    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    let line = text.lines().next().ok_or("an empty record")?;
+    let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+    ensure!(value["method"] == "initialize", "the record starts with {line}");
+    Ok(value["params"]["clientCapabilities"].get("terminal").cloned())
+}
+
+/// `agents-client-terminals` task 5.1: the agent has the terminal server
+/// run a command, names its terminal in a tool call, waits for it, reads
+/// it back and releases it. The row's output block shows the command line,
+/// its directory, its text and its exit, and the agent read the same text.
+pub fn client_terminal(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("received.jsonl");
+    let cwd = ctx.dir.display().to_string();
+    let create = format!(
+        r#""command":"sh","args":["-c","echo one; echo two; exit 2"],"cwd":{}"#,
+        serde_json::to_string(&cwd).unwrap_or_default()
+    );
+    let terminal = r#""terminalId":"brindle-1""#;
+    let profile = Script::ready(&received)
+        .step("expect session/prompt")
+        .step(terminal_request("t1", "terminal/create", &create))
+        .step(r#"expect-response "t1""#)
+        .step(update(
+            r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Count","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"brindle-1"}]}"#,
+        ))
+        .step(terminal_request("t2", "terminal/wait_for_exit", terminal))
+        .step(r#"expect-response "t2""#)
+        .step(terminal_request("t3", "terminal/output", terminal))
+        .step(r#"expect-response "t3""#)
+        .step(terminal_request("t4", "terminal/release", terminal))
+        .step(r#"expect-response "t4""#)
+        .step(update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}"#))
+        .step(says("done"))
+        .step(stop("end_turn"))
+        .profile(ctx, "terminal")?;
+    let out = Run::new(ctx, "terminal")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("count")
+        .wait_for("turn=ended:end_turn")
+        .dump_at(5.0)
+        .run()?;
+    waited(&out)?;
+    let offer = offered_terminals(&received)?;
+    ensure!(offer == Some(serde_json::Value::Bool(true)), "the offer {offer:?}");
+    tool_line(&out, 2, "kind=execute status=completed")?;
+    let items = out.dump.agent_items(2);
+    ensure!(
+        items.len() == 1
+            && items[0].starts_with("index=0 kind=output command=\"sh -c ")
+            && items[0].contains(&format!(" cwd={cwd:?} exit=2 omitted=0 \"one\\ntwo\\n\"")),
+        "items {items:?}"
+    );
+    ensure!(answer_to(&received, "t1")?["result"]["terminalId"] == "brindle-1", "the create's answer");
+    ensure!(answer_to(&received, "t2")?["result"]["exitCode"] == 2, "the wait's answer");
+    let read = answer_to(&received, "t3")?;
+    ensure!(
+        read["result"]["output"] == "one\ntwo\n" && read["result"]["truncated"] == false,
+        "the output's answer {read}"
+    );
+    ensure!(answer_to(&received, "t4")?["result"] == serde_json::json!({}), "the release's answer");
+    Ok(Outcome::Pass)
+}
+
+/// `agents-client-terminals` task 5.1: with `terminals = false` the agent
+/// is offered no terminals, and its `terminal/create` is an unknown method.
+pub fn client_terminal_off(ctx: &Ctx) -> Result<Outcome> {
+    let received = ctx.dir.join("received.jsonl");
+    let profile = Script::ready(&received)
+        .step("expect session/prompt")
+        .step(terminal_request("t1", "terminal/create", r#""command":"true""#))
+        .step(r#"expect-response "t1""#)
+        .step(says("done"))
+        .step(stop("end_turn"))
+        .profile(ctx, "terminal-off")?
+        + "terminals = false\n";
+    let out = Run::new(ctx, "off")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("count")
+        .wait_for("turn=ended:end_turn")
+        .dump_at(5.0)
+        .run()?;
+    waited(&out)?;
+    let offer = offered_terminals(&received)?;
+    ensure!(offer.is_none(), "the offer {offer:?}");
+    ensure!(answer_to(&received, "t1")?["error"]["code"] == -32601, "the create's answer");
+    Ok(Outcome::Pass)
+}
+
 /// A call with only a raw input shows it; a call with content doesn't.
 pub fn tool_raw(ctx: &Ctx) -> Result<Outcome> {
     let text = r#"[{"type":"content","content":{"type":"text","text":"**patched**"}}]"#;

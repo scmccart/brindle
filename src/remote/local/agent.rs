@@ -71,6 +71,10 @@ impl SessionSink for Sink {
         Sink::upload_progress(self, request, sent);
     }
 
+    fn files(&mut self, request: RequestId, found: crate::remote::protocol::client::AgentFiles) {
+        Sink::files(self, request, found);
+    }
+
     fn link_down(&mut self) {
         Sink::link_down(self);
     }

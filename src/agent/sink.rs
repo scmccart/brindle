@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use crate::agent::conversations::Page;
 use crate::agent::model::{ReplyError, StartFailure};
-use crate::remote::protocol::client::{AgentConversations, AttachmentPiece};
+use crate::remote::protocol::client::{AgentConversations, AgentFiles, AttachmentPiece};
 use crate::agent::shared::AgentShared;
 use crate::remote::protocol::RequestId;
 use crate::terminal::events::{Admit, EventGate, Kind, Merge, Recovered};
@@ -72,6 +72,11 @@ pub enum AgentEvent {
     /// The connection took `sent` bytes of upload `request`'s pieces
     /// (`agents-prompt-images`, decision 6).
     UploadProgress { request: RequestId, sent: u64 },
+    /// The files in the session's directory matching `query`, best first,
+    /// answering the search `request` (`AGENT_FILES`, OpenSpec change
+    /// `agents-file-mentions`), in place of its reply; `partial` when a
+    /// bound stopped the search.
+    Files { request: RequestId, query: String, paths: Vec<String>, partial: bool },
     /// The core's word about the session that answers no request (a
     /// refused cancel, a holder's fault report).
     Note(String),
@@ -96,6 +101,7 @@ pub fn kind_of(event: &AgentEvent) -> Kind {
         | AgentEvent::Conversations { .. }
         | AgentEvent::Attachment { .. }
         | AgentEvent::UploadProgress { .. }
+        | AgentEvent::Files { .. }
         | AgentEvent::Note(_)
         | AgentEvent::EndpointNote(_) => Kind::Life,
     }
@@ -286,6 +292,13 @@ impl Sink {
     /// The connection took `sent` bytes of upload `request`'s pieces.
     pub fn upload_progress(&mut self, request: RequestId, sent: u64) {
         self.send(AgentEvent::UploadProgress { request, sent });
+    }
+
+    /// `AGENT_FILES` answering the search `request`: the files go to the
+    /// zone in place of the request's reply.
+    pub fn files(&mut self, request: RequestId, found: AgentFiles) {
+        let AgentFiles { query, paths, partial, .. } = found;
+        self.send(AgentEvent::Files { request, query, paths, partial });
     }
 
     pub fn link_down(&mut self) {
@@ -491,6 +504,19 @@ mod tests {
                 AgentEvent::Attachment { request: 5, offset: 4, total: 7, data: b"ok\n".to_vec() },
                 AgentEvent::UploadProgress { request: 6, sent: 1024 },
             ]
+        );
+    }
+
+    /// `agents-file-mentions` 4.4: a search's answer reaches the zone as
+    /// its files, under its request.
+    #[test]
+    fn a_searchs_answer_reaches_the_zone_as_its_files() {
+        let (mut sink, mut feed) = Sink::with_fault(None);
+        let found = AgentFiles { req: 6, session: 7, query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true };
+        sink.files(6, found);
+        assert_eq!(
+            taken(&mut feed),
+            [AgentEvent::Files { request: 6, query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true }]
         );
     }
 

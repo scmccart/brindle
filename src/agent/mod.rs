@@ -25,6 +25,10 @@ pub mod conversations;
 // `agents-commands`).
 pub mod commands;
 
+// File mentions: the `@` word in the prompt, and the text once its file is
+// chosen (OpenSpec change `agents-file-mentions`).
+pub mod mentions;
+
 // Whether a close asks first, and what the confirmation says.
 pub mod close;
 
@@ -102,6 +106,12 @@ pub trait Requests {
     /// (`AGENT_READ_ATTACHMENT`): it comes as [`AgentEvent::Attachment`]
     /// in place of a reply.
     fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent>;
+    /// Searches the session's directory for files matching `query`
+    /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`): they
+    /// come as [`AgentEvent::Files`] in place of a reply. Never sent while
+    /// the link is down or on a core that doesn't offer it
+    /// ([`NotSent::NotOffered`]).
+    fn find_files(&self, query: &str) -> Result<RequestId, NotSent>;
     fn resend(&self) -> Result<RequestId, NotSent>;
     fn unqueue(&self) -> Result<RequestId, NotSent>;
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent>;
@@ -160,6 +170,10 @@ impl Requests for crate::remote::AgentLink {
 
     fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
         crate::remote::AgentLink::read_attachment(self, id, offset)
+    }
+
+    fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
+        crate::remote::AgentLink::find_files(self, query)
     }
 
     fn resend(&self) -> Result<RequestId, NotSent> {
@@ -880,6 +894,17 @@ impl Agent {
             AgentEvent::Failed(failure) => self.model.not_started(failure),
             AgentEvent::Broken(reason) => self.model.broken(reason),
             AgentEvent::Reply { request, outcome } => {
+                // A file search's failure shows nothing (OpenSpec change
+                // `agents-file-mentions`, decision 11).
+                if self.model.is_search(request) {
+                    if let Err(error) = &outcome {
+                        log::debug!("agent zone: a file search failed: {error:?}");
+                    }
+                    self.model.search_failed(request);
+                    self.search_due();
+                    cx.notify();
+                    return;
+                }
                 let read = self.model.reads(request);
                 let replied = self.model.replied(request, outcome);
                 self.apply_replied(replied, cx);
@@ -907,6 +932,13 @@ impl Agent {
             AgentEvent::UploadProgress { request, sent } => {
                 self.model.upload_progress(request, sent);
                 cx.notify();
+                return;
+            }
+            AgentEvent::Files { request, query, paths, partial } => {
+                if self.model.files_found(request, query, paths, partial) {
+                    cx.notify();
+                }
+                self.search_due();
                 return;
             }
             AgentEvent::Note(text) => {
@@ -1275,6 +1307,17 @@ impl Agent {
         if self.model.typed(text, cursor, composing) {
             cx.notify();
         }
+        self.search_due();
+    }
+
+    /// Sends the file search the model asks for, if any (OpenSpec change
+    /// `agents-file-mentions`, decision 7): its answer comes as
+    /// [`AgentEvent::Files`], and one that couldn't go shows nothing.
+    fn search_due(&mut self) {
+        if let Some(query) = self.model.take_search() {
+            let outcome = self.through(|requests| requests.find_files(&query));
+            self.model.searched(query, outcome);
+        }
     }
 
     /// A key the completion list takes, or a press on its row `label`
@@ -1292,7 +1335,9 @@ impl Agent {
                 cx.emit(AgentUpdate::ClearDraft);
                 self.set_option(&option, name, value, cx);
             }
+            Some(KeyOutcome::Refused(text)) => cx.emit(AttachRefused(text)),
         }
+        self.search_due();
         cx.notify();
     }
 

@@ -66,7 +66,8 @@ pub fn start_of(message: &ToCore) -> Option<Start> {
         | ToCore::AgentUploadBegin(_)
         | ToCore::AgentUploadChunk(_)
         | ToCore::AgentUploadEnd(_)
-        | ToCore::AgentReadAttachment(_) => None,
+        | ToCore::AgentReadAttachment(_)
+        | ToCore::AgentFindFiles(_) => None,
     }
 }
 
@@ -193,7 +194,8 @@ pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore
         | ToCore::AgentUploadBegin(_)
         | ToCore::AgentUploadChunk(_)
         | ToCore::AgentUploadEnd(_)
-        | ToCore::AgentReadAttachment(_) => return None,
+        | ToCore::AgentReadAttachment(_)
+        | ToCore::AgentFindFiles(_) => return None,
     };
     Some((message, fallback))
 }
@@ -261,7 +263,7 @@ mod tests {
     }
 
     fn restart(env: BTreeMap<String, String>) -> AgentRestart {
-        AgentRestart { req: 3, session: 7, command: "agy".into(), args: vec!["acp".into()], env }
+        AgentRestart { req: 3, session: 7, command: "agy".into(), args: vec!["acp".into()], env, terminals: true }
     }
 
     /// Every `ToCore` variant, one each.
@@ -304,6 +306,7 @@ mod tests {
                 ToCore::AgentReadAttachment(client::AgentReadAttachment { req: 1, session: 1, id: 1, offset: 0 }),
                 None,
             ),
+            (ToCore::AgentFindFiles(client::AgentFindFiles { req: 1, session: 1, query: "ma".into() }), None),
             (ToCore::AgentCancel(session()), None),
             (ToCore::AgentPermission(AgentPermission { req: 1, session: 1, entry: 1, option: None }), None),
             (ToCore::AgentUnqueue(AgentRequest { req: 1, session: 1 }), None),

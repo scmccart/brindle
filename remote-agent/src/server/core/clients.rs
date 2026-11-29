@@ -192,6 +192,7 @@ impl<L: EventLoop> Core<L> {
                 core_build: self.build.clone(),
                 pid: std::process::id(),
                 holder_protocols,
+                find_files: policy::offers_file_search(protocol),
             }),
         );
         let ClientOptions {
@@ -374,6 +375,7 @@ impl<L: EventLoop> Core<L> {
             ToCore::AgentUploadChunk(chunk) => self.client_agent_upload_chunk(client, chunk),
             ToCore::AgentUploadEnd(end) => self.client_agent_upload_end(client, end),
             ToCore::AgentReadAttachment(read) => self.client_agent_read_attachment(client, read),
+            ToCore::AgentFindFiles(find) => self.client_find_files(client, find),
         }
     }
 
@@ -546,6 +548,7 @@ pub(super) fn unsendable(message: &ToClient, failure: &io::Error) -> ToClient {
         ToClient::AgentPage(m) => (Some(m.req), Some(m.session)),
         ToClient::AgentConversations(m) => (Some(m.req), Some(m.session)),
         ToClient::Attachment(m) => (Some(m.req), Some(m.session)),
+        ToClient::AgentFiles(m) => (Some(m.req), Some(m.session)),
     };
     error(req, session, unsendable_text(message, failure))
 }
@@ -567,6 +570,7 @@ fn unsendable_text(message: &ToClient, failure: &io::Error) -> String {
         ToClient::AgentPage(_) => "page of earlier entries",
         ToClient::AgentConversations(_) => "list of conversations",
         ToClient::Attachment(_) => "attached text",
+        ToClient::AgentFiles(_) => "list of files",
     };
     format!("the terminal server couldn't send its {what}: {failure}")
 }

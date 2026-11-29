@@ -52,14 +52,68 @@ use crate::acp::forms::{
     MAX_LOGIN_DESCRIPTION, MAX_LOGIN_ID, MAX_LOGIN_METHODS, MAX_LOGIN_METHODS_LEN, Methods,
     NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OptionKind, OutputForm, Patch, PermissionRequest, PromptSupport, RequestKind,
     RequestedOption, SessionUpdate, ToolCall, ToolChange, ToolDetail, ToolItemForm,
-    Failure, Update,
+    Failure, Update, CreateTerminal, TerminalMethod, TerminalRequest,
 };
 use brindle_transcript::Continuation;
 
 pub fn request_kind(method: &str) -> RequestKind {
     match method {
         "session/request_permission" => RequestKind::Permission,
+        "terminal/create" => RequestKind::Terminal(TerminalMethod::Create),
+        "terminal/output" => RequestKind::Terminal(TerminalMethod::Output),
+        "terminal/wait_for_exit" => RequestKind::Terminal(TerminalMethod::Wait),
+        "terminal/kill" => RequestKind::Terminal(TerminalMethod::Kill),
+        "terminal/release" => RequestKind::Terminal(TerminalMethod::Release),
         _ => RequestKind::Unoffered,
+    }
+}
+
+/// A terminal request's params (OpenSpec change `agents-client-terminals`),
+/// read through the schema crate's types.
+pub fn terminal_request(method: TerminalMethod, params: Value) -> Result<TerminalRequest, BadParams> {
+    let read = |error: serde_json::Error| BadParams::from_serde(&error);
+    match method {
+        TerminalMethod::Create => {
+            let request: acp::CreateTerminalRequest = serde_json::from_value(params).map_err(read)?;
+            Ok(TerminalRequest::Create(CreateTerminal {
+                command: request.command,
+                args: request.args,
+                env: request
+                    .env
+                    .into_iter()
+                    .map(|variable| (variable.name, variable.value))
+                    .collect(),
+                cwd: request
+                    .cwd
+                    .map(|cwd| cwd.to_string_lossy().into_owned()),
+                limit: request.output_byte_limit,
+            }))
+        }
+        TerminalMethod::Output => {
+            let request: acp::TerminalOutputRequest = serde_json::from_value(params).map_err(read)?;
+            Ok(TerminalRequest::Output {
+                terminal: request.terminal_id.0.to_string(),
+            })
+        }
+        TerminalMethod::Wait => {
+            let request: acp::WaitForTerminalExitRequest =
+                serde_json::from_value(params).map_err(read)?;
+            Ok(TerminalRequest::Wait {
+                terminal: request.terminal_id.0.to_string(),
+            })
+        }
+        TerminalMethod::Kill => {
+            let request: acp::KillTerminalRequest = serde_json::from_value(params).map_err(read)?;
+            Ok(TerminalRequest::Kill {
+                terminal: request.terminal_id.0.to_string(),
+            })
+        }
+        TerminalMethod::Release => {
+            let request: acp::ReleaseTerminalRequest = serde_json::from_value(params).map_err(read)?;
+            Ok(TerminalRequest::Release {
+                terminal: request.terminal_id.0.to_string(),
+            })
+        }
     }
 }
 
@@ -1066,6 +1120,69 @@ mod tests {
     }
     use brindle_remote_protocol::serde_json::json;
 
+    /// `agents-client-terminals` decision 8: the five requests' params as
+    /// the schema names them.
+    #[test]
+    fn terminal_requests_read_their_params() {
+        let create = terminal_request(
+            TerminalMethod::Create,
+            json!({
+                "sessionId": "s1",
+                "command": "sh",
+                "args": ["-c", "echo $GREETING"],
+                "env": [{"name": "GREETING", "value": "hi"}, {"name": "A", "value": "1"}],
+                "cwd": "/home/u/src",
+                "outputByteLimit": 4096,
+            }),
+        );
+        assert_eq!(
+            create,
+            Ok(TerminalRequest::Create(CreateTerminal {
+                command: "sh".into(),
+                args: vec!["-c".into(), "echo $GREETING".into()],
+                env: vec![("GREETING".into(), "hi".into()), ("A".into(), "1".into())],
+                cwd: Some("/home/u/src".into()),
+                limit: Some(4096),
+            }))
+        );
+        // Only the command is required; `null` lists read as empty.
+        assert_eq!(
+            terminal_request(
+                TerminalMethod::Create,
+                json!({"sessionId": "s1", "command": "ls", "args": null, "env": null}),
+            ),
+            Ok(TerminalRequest::Create(CreateTerminal {
+                command: "ls".into(),
+                ..CreateTerminal::default()
+            }))
+        );
+        for (method, form) in [
+            (TerminalMethod::Output, TerminalRequest::Output { terminal: "brindle-1".into() }),
+            (TerminalMethod::Wait, TerminalRequest::Wait { terminal: "brindle-1".into() }),
+            (TerminalMethod::Kill, TerminalRequest::Kill { terminal: "brindle-1".into() }),
+            (TerminalMethod::Release, TerminalRequest::Release { terminal: "brindle-1".into() }),
+        ] {
+            let params = json!({"sessionId": "s1", "terminalId": "brindle-1"});
+            assert_eq!(terminal_request(method, params), Ok(form), "{method:?}");
+            // A missing or mistyped terminal id is bad params.
+            assert!(terminal_request(method, json!({"sessionId": "s1"})).is_err(), "{method:?}");
+            assert!(
+                terminal_request(method, json!({"sessionId": "s1", "terminalId": 7})).is_err(),
+                "{method:?}"
+            );
+        }
+        for bad in [
+            json!({"sessionId": "s1"}),
+            json!({"sessionId": "s1", "command": 3}),
+            json!({"sessionId": "s1", "command": "ls", "args": "x"}),
+            json!({"sessionId": "s1", "command": "ls", "env": [{"name": "A"}]}),
+            json!({"sessionId": "s1", "command": "ls", "outputByteLimit": -1}),
+            json!(null),
+        ] {
+            assert!(terminal_request(TerminalMethod::Create, bad.clone()).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn methods_map_to_their_kinds() {
         assert_eq!(
@@ -1074,11 +1191,20 @@ mod tests {
         );
         for method in [
             "fs/read_text_file",
-            "terminal/create",
+            "terminal/resize",
             "elicitation/create",
             "_x/y",
         ] {
             assert_eq!(request_kind(method), RequestKind::Unoffered, "{method}");
+        }
+        for (method, kind) in [
+            ("terminal/create", TerminalMethod::Create),
+            ("terminal/output", TerminalMethod::Output),
+            ("terminal/wait_for_exit", TerminalMethod::Wait),
+            ("terminal/kill", TerminalMethod::Kill),
+            ("terminal/release", TerminalMethod::Release),
+        ] {
+            assert_eq!(request_kind(method), RequestKind::Terminal(kind), "{method}");
         }
         assert_eq!(
             notification_kind("session/update"),
@@ -1542,7 +1668,7 @@ mod tests {
                     Message::Request { method, params, .. } => match request_kind(&method) {
                         RequestKind::Permission => permission_request(params)
                             .map_or_else(|e| Decoded::Bad(e.0), Decoded::Permission),
-                        RequestKind::Unoffered => Decoded::Ignored,
+                        RequestKind::Terminal(_) | RequestKind::Unoffered => Decoded::Ignored,
                     },
                     Message::Response { id, result } => {
                         match sent.get(&id.encode()).map(String::as_str) {

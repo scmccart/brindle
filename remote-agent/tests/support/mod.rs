@@ -1063,6 +1063,7 @@ impl TestClient {
                 ToClient::Sessions(sessions) => sessions.req == req,
                 ToClient::ServerStatus(status) => status.req == req,
                 ToClient::Attachment(attachment) => attachment.req == req,
+                ToClient::AgentFiles(files) => files.req == req,
                 _ => false,
             };
             if matches {
@@ -1441,6 +1442,33 @@ impl TestClient {
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// `AGENT_FIND_FILES`: the session's directory searched for `query`
+    /// (OpenSpec change `agents-file-mentions`).
+    pub fn find_files(&mut self, session: SessionId, query: &str) -> Result<client::AgentFiles, client::ErrorMessage> {
+        let req = self.start_find_files(session, query);
+        self.files_reply(session, req)
+    }
+
+    /// Sends an `AGENT_FIND_FILES` without waiting: its answer is read
+    /// later with [`TestClient::files_reply`].
+    pub fn start_find_files(&mut self, session: SessionId, query: &str) -> RequestId {
+        let req = self.take_req();
+        self.send(client::ToCore::AgentFindFiles(client::AgentFindFiles { req, session, query: query.into() }));
+        req
+    }
+
+    /// The answer to the `AGENT_FIND_FILES` numbered `req`.
+    pub fn files_reply(&mut self, session: SessionId, req: RequestId) -> Result<client::AgentFiles, client::ErrorMessage> {
+        match self.reply(req) {
+            ToClient::AgentFiles(answer) => {
+                assert_eq!(answer.session, session);
+                Ok(answer)
+            }
+            ToClient::Error(error) => Err(error),
+            other => panic!("expected AGENT_FILES or ERROR, got {other:?}"),
+        }
+    }
+
     /// `AGENT_UNQUEUE`: the prompt in the slot is discarded.
     pub fn unqueue(&mut self, session: SessionId) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
@@ -1486,6 +1514,7 @@ impl TestClient {
             command: command.into(),
             args: args.iter().map(|arg| arg.to_string()).collect(),
             env,
+            terminals: false,
         }));
         self.agent_reply(req)
     }
@@ -1886,6 +1915,7 @@ pub fn client_agent(script: &Path) -> client::SpawnAgent {
         attachments_dir: None,
         attachments_keep_days: None,
         options: Vec::new(),
+        terminals: false,
     }
 }
 

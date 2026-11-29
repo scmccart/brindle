@@ -5590,3 +5590,416 @@ fn a_set_out_at_a_core_kill_is_answered_to_the_new_core_and_the_rest_are_set() {
         ["initialize", "session/new", "session/set_config_option", "session/set_mode"]
     );
 }
+
+// --- the agent's commands (OpenSpec change `agents-client-terminals`) ----
+
+/// A `send` step of the agent's terminal request `id`.
+fn terminal_request(id: &str, method: &str, params: Value) -> String {
+    let mut params = params;
+    params["sessionId"] = json!("s1");
+    format!("send {}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+}
+
+/// The response the agent recorded to its request `id`.
+fn response_to(record: &Path, id: &str) -> Value {
+    recorded(record)
+        .into_iter()
+        .find(|value| value["id"] == id && value.get("method").is_none())
+        .unwrap_or_else(|| panic!("no response to {id} was recorded"))
+}
+
+/// Task 3.2: an agent offered terminals runs a command on its host, as its
+/// user, with its environment and the request's, in the directory asked;
+/// waits for it, reads its output back and sees it in its tool call; the
+/// command is never one of the server's sessions.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_runs_a_command_on_its_host_and_reads_it_back() {
+    let (mut dir, mut client) = agent_core("agent-terminal", &[]);
+    let work = dir.path.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (mut script, record) = initialized(&dir.path, "terminal", "{}");
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt")
+        .step(terminal_request(
+            "t1",
+            "terminal/create",
+            json!({"command": "sh", "args": ["-c", "printf '%s\\n' \"$GREETING\" \"$PWD\"; exit 3"],
+                "env": [{"name": "GREETING", "value": "hi"}], "cwd": work.display().to_string()}),
+        ))
+        .step(r#"expect-response "t1""#)
+        .step(update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "greet",
+            "kind": "execute", "status": "in_progress",
+            "content": [{"type": "terminal", "terminalId": "brindle-1"}]})))
+        .step(terminal_request("t2", "terminal/wait_for_exit", json!({"terminalId": "brindle-1"})))
+        .step(r#"expect-response "t2""#)
+        .step(terminal_request("t3", "terminal/output", json!({"terminalId": "brindle-1"})))
+        .step(r#"expect-response "t3""#)
+        .step(terminal_request("t4", "terminal/release", json!({"terminalId": "brindle-1"})))
+        .step(r#"expect-response "t4""#)
+        .step(terminal_request("t5", "terminal/output", json!({"terminalId": "brindle-1"})))
+        .step(r#"expect-response "t5""#)
+        .step(stop("end_turn"));
+    let spawn = client::SpawnAgent { terminals: true, ..client_agent(&script.write()) };
+    let (id, _) = spawned(&mut client, &mut dir, spawn);
+    client.transcript_until(id, "is ready", ready);
+    let offered = recorded(&record);
+    assert_eq!(offered[0]["params"]["clientCapabilities"]["terminal"], json!(true));
+    client.prompt(id, "greet").unwrap();
+    let log = client.transcript_until(id, "has the turn's end", ended(0));
+
+    assert_eq!(response_to(&record, "t1")["result"], json!({"terminalId": "brindle-1"}));
+    assert_eq!(response_to(&record, "t2")["result"], json!({"exitCode": 3, "signal": null}));
+    let read = response_to(&record, "t3")["result"].clone();
+    assert_eq!(read["output"], json!(format!("hi\n{}\n", work.display())));
+    assert_eq!((read["truncated"].clone(), read["exitStatus"]["exitCode"].clone()), (json!(false), json!(3)));
+    assert_eq!(response_to(&record, "t4")["result"], json!({}));
+    assert_eq!(response_to(&record, "t5")["error"]["code"], json!(-32602), "released");
+
+    // Its tool call shows the command, its directory, its output and exit.
+    let output = log
+        .entries()
+        .find_map(|(_, entry)| match entry {
+            Entry::Tool { content, .. } => match content.as_slice() {
+                [ToolItem::Output(output)] => Some(output.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the tool call's output");
+    assert!(output.command.as_deref().is_some_and(|command| command.starts_with("sh -c ")), "{output:?}");
+    assert_eq!(output.cwd.as_deref(), Some(work.display().to_string().as_str()));
+    assert_eq!(&*output.text, format!("hi\n{}\n", work.display()));
+    assert_eq!(output.exit, Some(Exit::Code { code: 3 }));
+    // Only the agent's session is listed.
+    let sessions: Vec<SessionId> = client.list().iter().map(|info| info.session).collect();
+    assert_eq!(sessions, [id]);
+}
+
+/// Task 3.2: an agent not offered terminals has `terminal/create` refused,
+/// and nothing runs.
+#[test]
+fn an_agent_not_offered_terminals_is_refused_them() {
+    let (mut dir, mut client) = agent_core("agent-no-terminal", &[]);
+    let (mut script, record) = started(&dir.path, "no-terminal");
+    script
+        .step("expect session/prompt")
+        .step(terminal_request("t1", "terminal/create", json!({"command": "true"})))
+        .step(r#"expect-response "t1""#)
+        .step(stop("end_turn"));
+    let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
+    client.transcript_until(id, "is ready", ready);
+    assert_eq!(recorded(&record)[0]["params"]["clientCapabilities"].get("terminal"), None);
+    client.prompt(id, "go").unwrap();
+    client.transcript_until(id, "has the turn's end", ended(0));
+    assert_eq!(response_to(&record, "t1")["error"]["code"], json!(-32601));
+}
+
+/// The pid a command wrote to `file`, once it has.
+#[cfg(target_os = "linux")]
+fn written_pid(file: &Path) -> u32 {
+    until("the command's pid", limit(Duration::from_secs(10)), || {
+        std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn gone(pid: u32) -> bool {
+    eventually(limit(Duration::from_secs(10)), || !Path::new(&format!("/proc/{pid}")).exists())
+}
+
+/// Task 3.2, decision 5: the agent's exit ends its running command.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agents_exit_ends_its_command() {
+    let (mut dir, mut client) = agent_core("agent-terminal-exit", &[]);
+    let pid_file = dir.path.join("command.pid");
+    let (mut script, _) = started(&dir.path, "terminal-exit");
+    script
+        .step("expect session/prompt")
+        .step(terminal_request(
+            "t1",
+            "terminal/create",
+            json!({"command": "sh", "args": ["-c", format!("echo $$ > {}; exec sleep 600", pid_file.display())]}),
+        ))
+        .step(r#"expect-response "t1""#)
+        .step(format!("wait-file {}", pid_file.display()))
+        .step("exit 0");
+    let spawn = client::SpawnAgent { terminals: true, ..client_agent(&script.write()) };
+    let (id, _) = spawned(&mut client, &mut dir, spawn);
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "go").unwrap();
+    let pid = written_pid(&pid_file);
+    dir.track(pid);
+    client.transcript_until(id, "has exited", |log| matches!(log.agent(), AgentState::Exited { .. }));
+    assert!(gone(pid), "the command {pid} outlived its agent");
+}
+
+/// Task 3.2, decisions 5 and 6: `terminal/kill` ends a running command,
+/// which the agent still holds; a ninth terminal is refused until one is
+/// released.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_kills_a_command_and_holds_at_most_eight() {
+    let (mut dir, mut client) = agent_core("agent-terminal-kill", &[]);
+    let pid_file = dir.path.join("command.pid");
+    let (mut script, record) = started(&dir.path, "terminal-kill");
+    script.step("expect session/prompt").step(terminal_request(
+        "k1",
+        "terminal/create",
+        json!({"command": "sh", "args": ["-c", format!("echo $$ > {}; exec sleep 600", pid_file.display())]}),
+    ));
+    script
+        .step(r#"expect-response "k1""#)
+        .step(format!("wait-file {}", pid_file.display()))
+        .step(terminal_request("k2", "terminal/kill", json!({"terminalId": "brindle-1"})))
+        .step(r#"expect-response "k2""#)
+        .step(terminal_request("k3", "terminal/wait_for_exit", json!({"terminalId": "brindle-1"})))
+        .step(r#"expect-response "k3""#);
+    for n in 2..=9 {
+        let id = format!("c{n}");
+        script
+            .step(terminal_request(&id, "terminal/create", json!({"command": "true"})))
+            .step(format!(r#"expect-response "{id}""#));
+    }
+    script
+        .step(terminal_request("r1", "terminal/release", json!({"terminalId": "brindle-1"})))
+        .step(r#"expect-response "r1""#)
+        .step(terminal_request("c10", "terminal/create", json!({"command": "true"})))
+        .step(r#"expect-response "c10""#)
+        .step(stop("end_turn"));
+    let spawn = client::SpawnAgent { terminals: true, ..client_agent(&script.write()) };
+    let (id, _) = spawned(&mut client, &mut dir, spawn);
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "go").unwrap();
+    let pid = written_pid(&pid_file);
+    dir.track(pid);
+    client.transcript_until(id, "has the turn's end", ended(0));
+
+    assert_eq!(response_to(&record, "k2")["result"], json!({}));
+    assert_eq!(response_to(&record, "k3")["result"], json!({"exitCode": null, "signal": null}), "killed");
+    assert!(gone(pid), "the killed command {pid} still runs");
+    for n in 2..=8 {
+        assert_eq!(response_to(&record, &format!("c{n}"))["result"], json!({"terminalId": format!("brindle-{n}")}));
+    }
+    let refused = response_to(&record, "c9")["error"].clone();
+    assert_eq!(refused["message"], json!("an agent holds at most 8 terminals; release one first"));
+    assert_eq!(response_to(&record, "r1")["result"], json!({}));
+    assert_eq!(response_to(&record, "c10")["result"], json!({"terminalId": "brindle-9"}));
+}
+
+/// Task 3.2, decision 5: a new core hangs up the command the last one ran
+/// for an agent, and answers the agent's wait on it once.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_core_restart_ends_an_agents_command_and_answers_its_wait() {
+    let token = "token-agent-terminal-adopt";
+    let (mut dir, mut client) = agent_core("agent-terminal-adopt", &[]);
+    let pid_file = dir.path.join("command.pid");
+    let (mut script, record) = started(&dir.path, "terminal-adopt");
+    script
+        .step("expect session/prompt")
+        .step(terminal_request(
+            "t1",
+            "terminal/create",
+            json!({"command": "sh", "args": ["-c", format!("echo $$ > {}; exec sleep 600", pid_file.display())]}),
+        ))
+        .step(r#"expect-response "t1""#)
+        .step(terminal_request("t2", "terminal/wait_for_exit", json!({"terminalId": "brindle-1"})))
+        // Shown once the core has read the wait before it.
+        .step(said("waiting"))
+        .step(r#"expect-response "t2""#)
+        .step(terminal_request("t3", "terminal/output", json!({"terminalId": "brindle-1"})))
+        .step(r#"expect-response "t3""#)
+        .step(stop("end_turn"));
+    let spawn = client::SpawnAgent { terminals: true, ..detached(&script.write()) };
+    let (id, _) = spawned(&mut client, &mut dir, spawn);
+    client.transcript_until(id, "is ready", ready);
+    client.prompt(id, "go").unwrap();
+    let pid = written_pid(&pid_file);
+    dir.track(pid);
+    client.transcript_until(id, "has read the wait", |log| says(log).contains(&"agent: waiting".to_owned()));
+    // A round trip: the wait's checkpoint is in the holder's connection.
+    listed(&mut client, id);
+
+    kill(client.core_pid());
+    assert!(client.closes());
+    start_core(&dir.path, &[]).unwrap();
+    let mut client = TestClient::hello(&dir.path, token);
+    dir.track(client.core_pid());
+    client.reconnect_replay();
+    let log = client.transcript_until(id, "has the turn's end", ended(1));
+    assert!(gone(pid), "the command {pid} outlived the core that ran it");
+    let error = response_to(&record, "t2")["error"].clone();
+    assert_eq!(error["message"], json!("the terminal server restarted and ended the command"));
+    assert_eq!(response_to(&record, "t3")["error"]["code"], json!(-32602));
+    assert!(
+        log.entries().any(|(_, entry)| matches!(entry, Entry::Notice { text, .. }
+            if text == "the terminal server restarted and ended a command it ran for the agent")),
+        "{:?}",
+        says(&log)
+    );
+    let sessions: Vec<SessionId> = client.list().iter().map(|info| info.session).collect();
+    assert_eq!(sessions, [id]);
+}
+
+// --- File searches (OpenSpec change `agents-file-mentions`, task 3.2) ----
+
+/// A working directory for searches: files at two depths, hidden ones, and
+/// ones under directories a search never descends.
+fn search_tree(dir: &TempDir) -> PathBuf {
+    let work = dir.path.join("work");
+    for file in [
+        "README.md",
+        "src/main.rs",
+        "src/agent/mail.rs",
+        "docs/main.md",
+        ".env",
+        ".config/main.toml",
+        ".git/main.rs",
+        "target/debug/main.rs",
+        "node_modules/x/main.js",
+    ] {
+        let path = work.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "x").unwrap();
+    }
+    work
+}
+
+#[test]
+fn a_client_searches_its_agent_sessions_directory_through_the_core() {
+    let (mut dir, mut client) = agent_core("agent-find-files", &[]);
+    assert!(client.welcome.as_ref().unwrap().find_files, "protocol 4 offers file searches");
+    let work = search_tree(&dir);
+    let (script, _record) = agent_script(&dir, "find", &[]);
+    let spawn = client::SpawnAgent {
+        cwd: Some(work.display().to_string()),
+        ..client_agent(&script)
+    };
+    let (id, pid) = client.spawn_agent(spawn);
+    dir.track(pid);
+
+    // Best first, relative with `/`, the skipped directories and hidden
+    // entries left out.
+    let found = client.find_files(id, "main").unwrap();
+    assert_eq!(found.query, "main");
+    assert_eq!(found.paths, ["src/main.rs", "docs/main.md"]);
+    assert!(!found.partial);
+    let found = client.find_files(id, "ma").unwrap();
+    assert_eq!(found.paths, ["src/main.rs", "docs/main.md", "src/agent/mail.rs"]);
+    // `\` reads as `/`, and a leading dot shows hidden entries.
+    assert_eq!(client.find_files(id, "src\\ma").unwrap().paths, ["src/main.rs", "src/agent/mail.rs"]);
+    assert_eq!(client.find_files(id, ".").unwrap().paths.len(), 6, "every file but the skipped ones");
+    assert_eq!(client.find_files(id, ".con").unwrap().paths, [".config/main.toml"]);
+    assert!(client.find_files(id, "zzz").unwrap().paths.is_empty());
+
+    // Refused: a query past its bound, a session that isn't there, one that
+    // isn't attached to this client, and a terminal session.
+    let refusal = client.find_files(id, &"a".repeat(257)).unwrap_err();
+    assert_eq!(refusal.message, format!("session {id}: a file search takes a query of at most 256 bytes, not 257"));
+    assert_eq!(client.find_files(999, "ma").unwrap_err().message, "no session 999");
+    let mut other = TestClient::hello(&dir.path, "token-other");
+    assert_eq!(other.find_files(id, "ma").unwrap_err().message, format!("session {id} isn't attached to this client"));
+    #[cfg(unix)]
+    let shell = client_shell("read x");
+    #[cfg(windows)]
+    let shell = client_shell("set /p x=");
+    let (terminal, shell_pid) = client.spawn(shell);
+    dir.track(shell_pid);
+    assert_eq!(
+        client.find_files(terminal, "ma").unwrap_err().message,
+        format!("session {terminal} is not an agent session")
+    );
+
+    // A protocol 3 client is offered none, and refused one.
+    let mut old = TestClient::hello_with(&dir.path, "old", |hello| hello.max = 3);
+    assert!(!old.welcome.as_ref().unwrap().find_files);
+    assert_eq!(old.find_files(id, "ma").unwrap_err().message, "AGENT_FIND_FILES needs client protocol 4");
+
+    // A directory gone under the session: the search says so, and the
+    // session runs on. (Windows keeps the agent's working directory.)
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir_all(&work).unwrap();
+        let refusal = client.find_files(id, "ma").unwrap_err().message;
+        assert!(
+            refusal.starts_with(&format!("session {id}: can't read the session's directory {}: ", work.display())),
+            "{refusal}"
+        );
+        assert!(listed(&mut client, id).is_some());
+    }
+}
+
+#[test]
+fn a_file_search_never_leaves_the_sessions_directory() {
+    let (mut dir, mut client) = agent_core("agent-find-inside", &[]);
+    let work = search_tree(&dir);
+    std::fs::write(dir.path.join("outside-main.rs"), "x").unwrap();
+    std::fs::create_dir_all(dir.path.join("elsewhere")).unwrap();
+    std::fs::write(dir.path.join("elsewhere/main.rs"), "x").unwrap();
+    // A link to a directory outside is never followed; a link to a file is
+    // listed by its own path. (Windows links need a privilege; the
+    // platform reader's own test covers junctions there.)
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path.join("elsewhere"), work.join("away")).unwrap();
+        std::os::unix::fs::symlink(dir.path.join("outside-main.rs"), work.join("linked-main.rs")).unwrap();
+    }
+    let (script, _record) = agent_script(&dir, "find", &[]);
+    let spawn = client::SpawnAgent {
+        cwd: Some(work.display().to_string()),
+        ..client_agent(&script)
+    };
+    let (id, pid) = client.spawn_agent(spawn);
+    dir.track(pid);
+    let found = client.find_files(id, "main").unwrap().paths;
+    assert!(found.iter().all(|path| !path.contains("..") && !path.starts_with('/')), "{found:?}");
+    assert!(!found.iter().any(|path| path.starts_with("away/")), "{found:?}");
+    #[cfg(unix)]
+    assert!(found.iter().any(|path| path == "linked-main.rs"), "{found:?}");
+    // A query naming a way out is only matched against what is inside.
+    assert!(client.find_files(id, "../elsewhere").unwrap().paths.is_empty());
+}
+
+/// `process R8`'s exception is bounded: a core runs at most four searches
+/// at once. With four held at `BRINDLE_TEST_SEARCH_GATE`, a fifth is
+/// refused and the session runs on; once the gate opens the four are
+/// answered, and the next search is taken again.
+#[test]
+fn a_fifth_file_search_at_once_is_refused_until_one_ends() {
+    const SWITCH: &str = "BRINDLE_TEST_SEARCH_GATE";
+    if skip_without_switch(SWITCH) {
+        return;
+    }
+    let mut dir = TempDir::new("agent-find-busy");
+    let gate = dir.path.join("search-gate");
+    let named = gate.display().to_string();
+    start_core(&dir.path, &[(SWITCH, named.as_str())]).unwrap();
+    let mut client = TestClient::hello(&dir.path, "token-agent-find-busy");
+    dir.track(client.core_pid());
+    let work = search_tree(&dir);
+    let (script, _record) = agent_script(&dir, "find", &[]);
+    let spawn = client::SpawnAgent {
+        cwd: Some(work.display().to_string()),
+        ..client_agent(&script)
+    };
+    let (id, pid) = client.spawn_agent(spawn);
+    dir.track(pid);
+
+    // The core takes each request in turn, so the four are running when
+    // the fifth arrives, and none can end before the gate opens.
+    let held: Vec<_> = (0..4).map(|_| client.start_find_files(id, "main")).collect();
+    let refusal = client.find_files(id, "main").unwrap_err();
+    assert_eq!(refusal.message, format!("session {id}: too many file searches are running"));
+    assert!(listed(&mut client, id).is_some());
+
+    std::fs::write(&gate, "open").unwrap();
+    for req in held {
+        assert_eq!(client.files_reply(id, req).unwrap().paths, ["src/main.rs", "docs/main.md"]);
+    }
+    // Their places are free again.
+    assert_eq!(client.find_files(id, "ma").unwrap().paths.len(), 3);
+}

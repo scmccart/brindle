@@ -890,6 +890,13 @@ impl Assembler {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionMeta {
+    /// For a command the core runs for an agent (ACP `terminal/create`,
+    /// OpenSpec change `agents-client-terminals`), the agent session's
+    /// key: such a session is the agent's, never one of its own, and the
+    /// next core hangs it up when it adopts the holder. Left out for every
+    /// other session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     /// The program and its arguments, for `list`; empty for the login shell.
     pub command: String,
     pub cwd: Option<String>,
@@ -935,6 +942,7 @@ impl SessionMeta {
         };
         let mut malformed = Vec::new();
         let read = Self {
+            agent: meta_field(object, "agent", &mut malformed),
             command: meta_field(object, "command", &mut malformed),
             cwd: meta_field(object, "cwd", &mut malformed),
             key: meta_field(object, "key", &mut malformed),
@@ -1271,6 +1279,7 @@ mod tests {
     #[test]
     fn the_cores_meta_has_sorted_keys_and_reads_back() {
         let meta = SessionMeta {
+            agent: None,
             command: "bash -l".into(),
             cwd: Some("/home/u".into()),
             key: "9f2c41d0".into(),
@@ -1298,6 +1307,22 @@ mod tests {
         assert_eq!(SessionMeta::from_value(&laid_out.to_value()), Ok(laid_out));
         let null = serde_json::json!({"layout": null, "owner": "o"});
         assert_eq!(SessionMeta::from_value(&null).unwrap().layout, None);
+        // An agent's command names its agent first, in sorted order
+        // (`agents-client-terminals` decision 9).
+        let command = SessionMeta {
+            agent: Some("71aa".into()),
+            ..meta.clone()
+        };
+        assert_eq!(
+            serde_json::to_string(&command.to_value()).unwrap(),
+            r#"{"agent":"71aa","command":"bash -l","cwd":"/home/u","key":"9f2c41d0","owner":"4f1c9a","policy":"detach","profile":"Shell","scrollback":10000,"started":1794000000}"#
+        );
+        assert_eq!(SessionMeta::from_value(&command.to_value()), Ok(command));
+        let wrong = serde_json::json!({"agent": 7, "owner": "o"});
+        assert_eq!(
+            SessionMeta::from_value(&wrong).map_err(|fault| fault.malformed),
+            Err(vec!["agent"])
+        );
         assert_eq!(SessionMeta::from_value(&samples::meta()).unwrap().owner, "4f1c9a");
     }
 
