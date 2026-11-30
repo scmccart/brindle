@@ -278,6 +278,18 @@ pub(super) fn session_info(title: Option<&str>, usage: Option<(u64, u64)>, retit
     Event::Conversation { conversation }
 }
 
+/// The wall clock the tests' dumps read their limits at.
+pub(super) const DUMP_NOW: super::EpochSeconds = super::EpochSeconds(1_800_000_000);
+
+/// The conversation with Claude's `_claude/rateLimit` (OpenSpec change
+/// `agents-usage-claude`) in its kept usage keys, as JSON text.
+pub(super) fn rate_limited(rate_limit: &str) -> Event {
+    let text = format!(r#"{{"_meta":{{"_claude/rateLimit":{rate_limit}}}}}"#);
+    let Ok(serde_json::Value::Object(usage)) = serde_json::from_str(&text) else { panic!("not an object: {text}") };
+    let details = Box::new(crate::agent::transcript::SessionDetails { usage, ..Default::default() });
+    Event::Conversation { conversation: Conversation { details, ..conversation(crate::agent::transcript::Continuation::Resume) } }
+}
+
 pub(super) fn conversation_event(continuation: crate::agent::transcript::Continuation) -> Event {
     Event::Conversation { conversation: conversation(continuation) }
 }

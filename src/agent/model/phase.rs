@@ -436,7 +436,7 @@ mod tests {
         let alert = zone.model.alert("fake-acp", "this machine").unwrap();
         assert_eq!(alert.text, format!("Fake can't be used: {message}"));
         assert!(!alert.text.contains("exit"));
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.starts_with(&format!("--- agent zone=1 state=failed message={message:?} turn=idle")), "{dump}");
         assert!(dump.contains(" session=ended continue=none:not-ended\n"), "{dump}");
         assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Failed));

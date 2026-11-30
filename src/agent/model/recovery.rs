@@ -310,11 +310,11 @@ mod tests {
         let alert = zone.model.alert("fake-acp", "this machine").unwrap();
         assert_eq!(alert.text, "Fake Agent was lost with its terminal server's holder");
         assert_eq!(alert.detail.as_deref(), Some("its holder ended"));
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.starts_with("--- agent state=holder-lost "), "{wait}");
         assert!(wait.contains(" session=open continue=restart\n"), "{wait}");
         let gone = zone.model.offer(&ProfileFound::Gone { name: "Fake".into() });
-        assert!(zone.model.describe(1, true, &gone, &linux).contains(" continue=none:profile-gone\n"));
+        assert!(zone.model.describe(1, true, &gone, &linux, DUMP_NOW).contains(" continue=none:profile-gone\n"));
         assert!(!zone.model.keeps_session(), "not recorded while the agent is lost");
         assert_eq!(zone.model.offer(&ProfileFound::Agent), Offer::Restart);
         zone.feed(&[agent_state(exited())]);

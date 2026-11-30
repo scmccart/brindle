@@ -151,7 +151,7 @@ mod tests {
     use super::*;
 
     fn conversation_line(model: &ChatModel) -> String {
-        let dump = model.describe(1, false, &found(model), &linux);
+        let dump = model.describe(1, false, &found(model), &linux, DUMP_NOW);
         dump.lines().find(|line| line.starts_with("--- conversation")).unwrap().to_string()
     }
 
@@ -220,7 +220,7 @@ mod tests {
         let count = zone.shared.transcript().window().unwrap().earlier;
         let held = zone.model.entries.len();
         assert_eq!(conversation_line(&zone.model), format!("--- conversation entries={held} at=away earlier={count}"));
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains(&format!("--- conversation entries={held} earlier={count}\n")), "{wait}");
         zone.model.fetching(3);
         zone.model.replied(3, Err("refused: \"no\"\nat all".into()));

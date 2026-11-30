@@ -1333,7 +1333,7 @@ mod tests {
             zone.feed(&[turn(TurnState::Blocked), added(3, named_permission("c1"))]);
             assert_eq!(row(&zone.model, 2), (RowState::WithPermission, 1), "{policy:?}");
             assert_eq!(shown_with(&zone.model, 3), 1);
-            let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+            let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
             assert!(dump.contains("status=in_progress open=permission items=1 summary=\"+1 \u{2212}1\" \"Edit c1\""), "{dump}");
             assert!(dump.contains("outcome=pending detail=1 \"Write a file\""), "{dump}");
             assert_drawn_afresh(&zone.model);
@@ -1350,7 +1350,7 @@ mod tests {
             assert_eq!(shown_with(&zone.model, 3), 0, "answered: no detail");
             let want = if policy.running == Shown::Open { (RowState::Open, 3) } else { (RowState::Closed, 1) };
             assert_eq!(row(&zone.model, 2), want);
-            let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+            let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
             assert!(dump.contains("outcome=selected:allow-once \"Write a file\""), "{dump}");
             assert_drawn_afresh(&zone.model);
         }
@@ -1372,7 +1372,7 @@ mod tests {
         zone.feed(&[added(1, in_progress("c1", vec![diff_item("/p/a.rs")])), added(2, no_call)]);
         zone.feed(&[added(3, named_permission("elsewhere"))]);
         assert_eq!((shown_with(&zone.model, 2), shown_with(&zone.model, 3)), (0, 0));
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("outcome=pending \"Write a file\"\n"), "{dump}");
     }
 
@@ -1417,7 +1417,7 @@ mod tests {
             *more = 8;
         }
         zone.feed(&[added(1, entry)]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let lines: Vec<&str> = dump.lines().filter(|line| line.contains("entry=1") || line.starts_with("--- entry 1")).collect();
         assert_eq!(lines, [
             "--- entry 1 tool call=\"c1\" kind=edit status=completed open=no items=5 more=8 summary=\"+1 \u{2212}1 · SIGKILL\" \"Edit c1\"",
@@ -1430,7 +1430,7 @@ mod tests {
             "--- location entry=1 path=\"/p/main.rs\" line=10",
             "--- location entry=1 path=\"/p/lib.rs\"",
         ], "no raw line beside content");
-        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("kind=diff"));
+        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("kind=diff"));
 
         // Raw values show with no content items; an empty call is `none`.
         let mut zone = Zone::ready();
@@ -1440,7 +1440,7 @@ mod tests {
             *result = Some("done".into());
         }
         zone.feed(&[added(1, raw), added(2, tool_entry("c3", ToolStatus::Pending, Vec::new()))]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("--- raw entry=1 which=input \"*** Begin Patch\"\n--- raw entry=1 which=result \"done\"\n"));
         assert!(dump.contains("status=pending open=none items=0 \"Edit c3\""), "{dump}");
     }
@@ -1514,13 +1514,13 @@ mod tests {
     fn the_dumps_tool_line_ends_with_review_approved_risk_low_before_its_title() {
         let mut zone = Zone::ready();
         guardian_review(&mut zone);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(
             dump.contains("kind=think status=in_progress open=no items=1 summary=\"in review\" review=in_progress \"Guardian Review\""),
             "{dump}"
         );
         zone.feed(&[review_done()]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(
             dump.contains("status=completed open=no items=1 summary=\"approved \u{b7} risk low\" review=approved risk=low \"Guardian Review\""),
             "{dump}"
@@ -1546,7 +1546,7 @@ mod tests {
             result: None,
         };
         zone.feed(&[added(1, entry)]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("kind=execute status=in_progress open=no items=0 \"pwsh -Command"), "{dump}");
         assert_eq!(zone.model.toggle_tool(EntryId(1)), [Splice { range: 0..1, count: 2 }], "opens to its title");
     }

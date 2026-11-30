@@ -333,7 +333,7 @@ mod tests {
         zone.feed(&[Event::Answered { id: EntryId(1), outcome: PermissionOutcome::Selected { option: "allow-once".into() } }]);
         assert!(!zone.model.answer(EntryId(1), "allow-once"), "answered");
         assert!(zone.model.pending_permissions().is_empty());
-        assert!(zone.model.describe(1, true, &found(&zone.model), &linux).contains("outcome=selected:allow-once"));
+        assert!(zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW).contains("outcome=selected:allow-once"));
     }
 
     /// Decision 10: the shown status is the activity's while live, with

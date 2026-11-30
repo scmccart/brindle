@@ -18,6 +18,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
@@ -32,7 +33,7 @@ use brindle_ui::{
     Resend as UiResend, Response, RichBlock, Shimmer, TextAreaEvent, Tool, ToolStatus as UiToolStatus, TooltipFor as _,
 };
 use brindle_ui::{
-    AttachmentItem, FooterItem, FooterNote, FooterTone, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
+    AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
     TextInputPaste,
 };
 
@@ -49,7 +50,7 @@ use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
 use crate::agent::model::{
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus, Summary,
-    QueueRow, Resend, ShownPart, AttachedState, UsageLevel, UsageNote, WorkingRow, ZoneChoice,
+    QueueRow, Resend, ShownPart, AttachedState, UsageLevel, UsageNote, WorkingRow, ZoneChoice, EpochSeconds, ShownLimit,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
@@ -334,14 +335,42 @@ pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
     items.iter().map(|item| FooterItem { key: item.id.clone().into(), label: item.label.clone().into() }).collect()
 }
 
-/// The prompt input's footer note for the model's usage note (OpenSpec
-/// change `agents-session-info`): a high usage warns.
-pub fn footer_note_of(note: UsageNote) -> FooterNote {
-    let tone = match note.level {
+/// The tone a note at `level` is drawn in: a high one warns.
+fn tone_of(level: UsageLevel) -> FooterTone {
+    match level {
         UsageLevel::Normal => FooterTone::Muted,
         UsageLevel::High => FooterTone::Warning,
-    };
-    FooterNote::one(note.label, tone)
+    }
+}
+
+/// The prompt input's footer note (OpenSpec changes `agents-session-info`
+/// and `agents-usage-claude`): the usage and cost, then the account's
+/// nearest limit, each part in its own tone; none with neither.
+pub fn footer_note_of(usage: Option<UsageNote>, limit: Option<ShownLimit>) -> Option<FooterNote> {
+    let parts: Vec<FooterPart> = usage
+        .map(|note| FooterPart { label: note.label.into(), tone: tone_of(note.level) })
+        .into_iter()
+        .chain(limit.map(|shown| FooterPart { label: shown.label.into(), tone: tone_of(shown.level) }))
+        .collect();
+    (!parts.is_empty()).then_some(FooterNote { parts })
+}
+
+/// How long the zone waits before drawing its limit again (decision 5):
+/// from `now`, the wall clock as a time since the epoch, to `next`, the
+/// whole second the note could next change at; none once it has come.
+pub fn limit_wait(next: EpochSeconds, now: Duration) -> Duration {
+    Duration::from_secs(next.0).saturating_sub(now)
+}
+
+/// The wall clock as a time since the epoch, for the limits' resets,
+/// which are wall time (a clock before the epoch reads as the epoch).
+fn wall_clock() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
+/// The wall clock in whole seconds, for the dump's limits.
+pub fn wall_now() -> EpochSeconds {
+    EpochSeconds(wall_clock().as_secs())
 }
 
 /// The completion list's key for the prompt input's.
@@ -531,6 +560,10 @@ pub struct AgentView {
     link_gesture: bool,
     /// The pictures of the images the zone draws.
     pictures: Pictures,
+    /// The timer that draws the limit again when its note could next
+    /// change, and that moment (OpenSpec change `agents-usage-claude`,
+    /// decision 5): one at most, none while no limit shows.
+    limit_timer: Option<(EpochSeconds, gpui::Task<()>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -639,6 +672,7 @@ impl AgentView {
             measure: measure_of(font_size_override, cx),
             link_gesture: false,
             pictures: Pictures::default(),
+            limit_timer: None,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -876,6 +910,31 @@ impl AgentView {
         .detach();
     }
 
+    /// Keeps one timer for the limit's next change (decision 5), replaced
+    /// only when that moment moves: it refreshes the zone, which reads the
+    /// clock again. None while no limit shows. Not the motion clock, which
+    /// would step a label that changes once a minute at most ten times a
+    /// second.
+    fn time_limit(&mut self, next: Option<EpochSeconds>, clock: Duration, cx: &mut Context<Self>) {
+        let Some(next) = next else {
+            self.limit_timer = None;
+            return;
+        };
+        if self.limit_timer.as_ref().is_some_and(|(at, _)| *at == next) {
+            return;
+        }
+        let wait = limit_wait(next, clock);
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                this.limit_timer = None;
+                this.refresh(cx);
+                cx.notify();
+            });
+        });
+        self.limit_timer = Some((next, task));
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let agent = self.agent.read(cx);
         let state = prompt_state(agent.model(), &agent.offer(cx));
@@ -894,7 +953,12 @@ impl AgentView {
         self.login = login;
         let suggestions = agent.model().completion().map(suggestions_of);
         let footer = footer_of(&agent.model().option_items());
-        let note = agent.model().usage_note().map(footer_note_of);
+        // The limits' resets are wall time: the clock is read here, once,
+        // and the model's note takes it (`fcis R2`).
+        let clock = wall_clock();
+        let limits = agent.model().limits_note(EpochSeconds(clock.as_secs()));
+        let next_change = limits.as_ref().and_then(|view| view.next_change);
+        let note = footer_note_of(agent.model().usage_note(), limits.and_then(|view| view.shown));
         let wanted = agent.model().drawn_images();
         let pictures = &self.pictures;
         let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
@@ -911,6 +975,7 @@ impl AgentView {
             prompt.set_footer(footer, cx);
             prompt.set_footer_note(note, cx);
         });
+        self.time_limit(next_change, clock, cx);
         // The set (16 requests at most) as the handles were built from:
         // kept while it is the same, as while a message streams.
         let keys = pending.iter().flat_map(|(entry, options)| options.iter().map(move |option| (*entry, option)));
