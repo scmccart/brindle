@@ -13,12 +13,15 @@
 //!   drained ([`drained`]).
 //! - **Supervision:** when a holder with sessions and no core starts one,
 //!   with backoff ([`CoreStart`]).
+//! - **Names:** which index a starting holder takes, never one used before
+//!   in the server directory ([`first_unused_index`]), and which logs of
+//!   holders that are gone it removes ([`stale_logs`]).
 
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::holder::{MAX_CHECKPOINT_LEN, Spawn, SpawnMode, SpawnPipes};
+use brindle_remote_protocol::{SessionId, server_dir};
 
 use super::{CORE_BACKOFF_MAX, CORE_BACKOFF_START, CORE_GRACE};
 use crate::pty::{OUTPUT_DRAIN_IDLE, OUTPUT_DRAIN_LIMIT};
@@ -222,6 +225,80 @@ impl CoreStart {
     }
 }
 
+/// What a holder's file in the server directory is, by its name's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HolderFile {
+    /// `.lock`, held for the holder's life and taken away when it exits.
+    Lock,
+    /// `.sock`, Linux's endpoint.
+    Socket,
+    /// `.log`, kept once the holder has gone.
+    Log,
+}
+
+/// The index of build `build`'s holder file `name` (`holder-<build>-<n>.…`)
+/// and which file it is; `None` for any other name.
+fn holder_file(build: &str, name: &str) -> Option<(u32, HolderFile)> {
+    let (stem, file) = [
+        (".lock", HolderFile::Lock),
+        (".sock", HolderFile::Socket),
+        (".log", HolderFile::Log),
+    ]
+    .into_iter()
+    .find_map(|(suffix, file)| Some((name.strip_suffix(suffix)?, file)))?;
+    let (named, n) = server_dir::parse_holder_stem(stem)?;
+    (named == build).then_some((n, file))
+}
+
+/// Where a new holder of `build` starts looking for its index: past every
+/// index a file in the server directory (`names`) gives that build. An
+/// exiting holder takes its lock file away before its endpoint has gone (a
+/// Windows pipe's name lasts until its last handle closes), but its log
+/// stays, so no start takes the name of a holder still going away, nor of
+/// one gone before. `None` once the indexes run out.
+pub(super) fn first_unused_index<'a>(
+    build: &str,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Option<u32> {
+    let highest = names
+        .into_iter()
+        .filter_map(|name| holder_file(build, name))
+        .map(|(n, _)| n)
+        .max();
+    match highest {
+        None => Some(0),
+        Some(n) => n.checked_add(1),
+    }
+}
+
+/// The logs of `build`'s holders that are gone to remove, past the `keep`
+/// newest: a log whose index has a lock file or a socket beside it is a
+/// running holder's, and stays. Every start takes a new index, so without
+/// this the logs would pile up. The newest log is always kept (`keep` is at
+/// least 1), so [`first_unused_index`] never goes back.
+pub(super) fn stale_logs<'a>(
+    build: &str,
+    names: impl IntoIterator<Item = &'a str>,
+    keep: usize,
+) -> Vec<&'a str> {
+    let files: Vec<(u32, HolderFile, &str)> = names
+        .into_iter()
+        .filter_map(|name| holder_file(build, name).map(|(n, file)| (n, file, name)))
+        .collect();
+    let running = |index: u32| {
+        files.iter().any(|(n, file, _)| {
+            *n == index && matches!(file, HolderFile::Lock | HolderFile::Socket)
+        })
+    };
+    let mut gone: Vec<(u32, &str)> = files
+        .iter()
+        .filter(|(n, file, _)| *file == HolderFile::Log && !running(*n))
+        .map(|(n, _, name)| (*n, *name))
+        .collect();
+    gone.sort_unstable_by_key(|&(n, _)| std::cmp::Reverse(n));
+    gone.into_iter().skip(keep.max(1)).map(|(_, name)| name).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -229,6 +306,69 @@ mod tests {
     use brindle_remote_protocol::serde_json::Value;
 
     use super::*;
+
+    #[test]
+    fn a_holder_started_after_one_exited_gets_another_index() {
+        assert_eq!(first_unused_index("b1", []), Some(0));
+        // Running: its lock file, its socket on Linux, its log.
+        let running = ["holder-b1-0.lock", "holder-b1-0.sock", "holder-b1-0.log"];
+        assert_eq!(first_unused_index("b1", running), Some(1));
+        // Exiting, or gone: its lock file and socket went first, its log
+        // stays, and the next start doesn't take its index again.
+        assert_eq!(first_unused_index("b1", ["holder-b1-0.log"]), Some(1));
+        // A lock file alone (a holder that failed before its log) counts.
+        assert_eq!(first_unused_index("b1", ["holder-b1-4.lock"]), Some(5));
+    }
+
+    #[test]
+    fn the_index_is_past_the_highest_of_its_own_build_only() {
+        let names = [
+            "core.lock",
+            "core.log",
+            "holder-b1-2.log",
+            "holder-b1-10.log",
+            "holder-b1-3.lock",
+            "holder-b2-40.log",
+            "holder-b1-x.log",
+            "holder-b1-7.txt",
+            "holder-b1-.log",
+        ];
+        assert_eq!(first_unused_index("b1", names), Some(11));
+        assert_eq!(first_unused_index("b2", names), Some(41));
+        assert_eq!(first_unused_index("b3", names), Some(0));
+        // A build with dashes in it is everything before the last one.
+        assert_eq!(first_unused_index("0.3.1-abc", ["holder-0.3.1-abc-2.log"]), Some(3));
+        assert_eq!(first_unused_index("abc", ["holder-0.3.1-abc-2.log"]), Some(0));
+        // No index past the last.
+        assert_eq!(first_unused_index("b1", ["holder-b1-4294967295.log"]), None);
+    }
+
+    #[test]
+    fn the_newest_logs_of_holders_that_are_gone_are_kept() {
+        let names = [
+            "holder-b1-0.log",
+            "holder-b1-1.log",
+            "holder-b1-1.lock",
+            "holder-b1-2.log",
+            "holder-b1-3.log",
+            "holder-b1-4.log",
+            "holder-b1-4.sock",
+            "holder-b1-5.log",
+            "holder-b2-0.log",
+            "core.log",
+        ];
+        // 1 has its lock file and 4 its socket: running, so kept.
+        let mut stale = stale_logs("b1", names, 2);
+        stale.sort_unstable();
+        assert_eq!(stale, ["holder-b1-0.log", "holder-b1-2.log"]);
+        assert_eq!(stale_logs("b1", names, 8), Vec::<&str>::new());
+        // The newest is kept even when asked to keep none, so the next
+        // index still goes past it.
+        let mut stale = stale_logs("b1", names, 0);
+        stale.sort_unstable();
+        assert_eq!(stale, ["holder-b1-0.log", "holder-b1-2.log", "holder-b1-3.log"]);
+        assert_eq!(stale_logs("b2", names, 1), Vec::<&str>::new());
+    }
 
     #[test]
     fn an_append_is_refused_onto_nothing_past_the_limit_and_below_version_3() {
