@@ -22,7 +22,7 @@
 
 - [x] 4.1 Add the `agent-limits` case to `tests/e2e/cases/agent.rs`. The fake ACP agent sends a `usage_update` whose `_claude/rateLimit` has `five_hour` at 0.17 and `seven_day` at 0.81 (`allowed_warning`), with `resetsAt` values the case computes when it writes the script (now + 2 days 5 hours). The case `--wait-for`s `--- limits`, checks `label="Week 81% · resets 2d"`, `level=high`, the overage fields and both `--- limit` lines. A second update moves the nearest window to `five_hour`. Verify with `scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- agent-limits`.
 - [x] 4.2 Add the manual checks to CLAUDE.md's list: the two footer parts' colours in brindle-light, brindle-dark and solarized-dark, at a large profile font size, and a real Claude zone's limit after a turn (on Linux and on Windows).
-- [ ] 4.3 Run the full `cargo test --workspace`, clippy, and the e2e `agent-` cases under `scripts/with-xvfb`, as separate chores (CLAUDE.md, Delegation). Verify that all pass.
+- [x] 4.3 Run the full `cargo test --workspace`, clippy, and the e2e `agent-` cases under `scripts/with-xvfb`, as separate chores (CLAUDE.md, Delegation). Verify that all pass.
 
 ## Workflow follow-up
 
