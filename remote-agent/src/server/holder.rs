@@ -11,7 +11,11 @@
 //!   [`Endpoints::holder`] says: on Linux at the socket
 //!   `holder-<build>-<n>.sock` in the server directory, on Windows at a
 //!   named pipe. Beside it in the directory are `holder-<build>-<n>.lock`,
-//!   which it holds for its whole life, and its log.
+//!   which it holds for its whole life, and its log. Each start takes an
+//!   `<n>` past every one a file of its build names ([`Slot::claim`]), so no
+//!   holder takes the name of one still going away, whose pipe a Windows
+//!   start would be refused; it removes the logs of gone holders past the
+//!   newest [`KEPT_LOGS`].
 //! - **One core at a time:** a newer `HELLO` takes the holder over from the
 //!   connected core. `WELCOME` lists the sessions, then each one's
 //!   checkpoint and tail follow. A core that is gone is dropped only once
@@ -154,9 +158,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let build = build_id::current().map_err(|error| format!("can't read the build id: {error}"))?;
     let slot = Slot::claim(server_dir.path(), &build).map_err(|error| error.to_string())?;
     if ready.is_some() {
-        let log = daemon::open_log(&slot.log_path)
-            .map_err(|error| format!("can't open {}: {error}", slot.log_path.display()))?;
-        daemon::daemonize(&log).map_err(|error| error.to_string())?;
+        daemon::daemonize(&slot.log).map_err(|error| error.to_string())?;
     }
     if fault::is_set(fault::HOLDER_EXIT) {
         log!("{} is set: exiting before listening", fault::HOLDER_EXIT);
@@ -188,39 +190,65 @@ struct Slot {
     _lock: Lock,
     lock_path: PathBuf,
     endpoint: PathBuf,
-    log_path: PathBuf,
+    /// Its log, opened (and so created) when the index is claimed, even for
+    /// a holder in the foreground: the file marks the index as used for the
+    /// directory's life ([`policy::first_unused_index`]).
+    log: fs::File,
 }
 
+/// How many logs of a build's holders that are gone a starting holder
+/// leaves in the server directory ([`policy::stale_logs`]).
+const KEPT_LOGS: usize = 8;
+
+/// How many indexes a start tries past the first unused one, which a
+/// holder of the same build starting at once may have taken.
+const CLAIM_ATTEMPTS: usize = 64;
+
 impl Slot {
-    /// Takes the first index whose lock file no live holder of this build
-    /// holds.
+    /// Takes an index of this build that no file in the server directory
+    /// names, so the holder's name is one no holder has had there, not even
+    /// one still going away, then removes the logs of gone holders past
+    /// [`KEPT_LOGS`].
     fn claim(dir: &Path, build: &str) -> io::Result<Self> {
         let endpoints = Endpoints::of(dir)?;
-        let mut index = 0u32;
-        let mut attempts = 0;
-        while index < 1024 && attempts < 4096 {
-            attempts += 1;
+        let names: Vec<String> = fs::read_dir(dir)?
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        let names = || names.iter().map(String::as_str);
+        let no_slot = || io::Error::other("no free holder slot in the server directory");
+        let mut index = policy::first_unused_index(build, names()).ok_or_else(no_slot)?;
+        for _ in 0..CLAIM_ATTEMPTS {
             let place = endpoints.holder(build, index);
+            let next = index.checked_add(1).ok_or_else(no_slot);
             let Some(lock) = Lock::create(&place.lock)? else {
-                index += 1;
+                index = next?;
                 continue;
             };
-            // An exiting holder removes its lock file; if that happened
-            // between the open and the lock, this lock protects nothing.
+            // Another start took this index and its holder has exited
+            // already, removing its lock file between the open and the
+            // lock: this lock protects nothing, and the name is used.
             if !lock.is_at(&place.lock)? {
+                index = next?;
                 continue;
             }
             listen::check_path(&place.endpoint)?;
+            let log = daemon::open_log(&place.log).map_err(|error| {
+                let why = format!("can't open {}: {error}", place.log.display());
+                io::Error::new(error.kind(), why)
+            })?;
+            for stale in policy::stale_logs(build, names(), KEPT_LOGS) {
+                // Only tidying: a log left behind is harmless.
+                let _ = fs::remove_file(dir.join(stale));
+            }
             return Ok(Self {
                 _lock: lock,
                 lock_path: place.lock,
                 endpoint: place.endpoint,
-                log_path: place.log,
+                log,
             });
         }
-        Err(io::Error::other(
-            "no free holder slot in the server directory",
-        ))
+        Err(no_slot())
     }
 }
 
@@ -2322,7 +2350,24 @@ mod tests {
     }
 
     #[test]
-    fn slots_take_the_first_free_index() {
+    fn a_holder_started_after_one_exited_gets_another_name() {
+        let temp = crate::server::dir::tests::TempDir::new("restart");
+        let first = Slot::claim(&temp.0, "b1").unwrap();
+        // An exiting holder takes its lock file away first (`shutdown`),
+        // while its endpoint may stay open: a Windows pipe's name lasts
+        // until its last handle closes.
+        fs::remove_file(&first.lock_path).unwrap();
+        let second = Slot::claim(&temp.0, "b1").unwrap();
+        assert_ne!(second.endpoint, first.endpoint, "a name still going away");
+        let gone = first.endpoint.clone();
+        drop(first);
+        let third = Slot::claim(&temp.0, "b1").unwrap();
+        assert_ne!(third.endpoint, gone, "a name used before in this directory");
+        assert_ne!(third.endpoint, second.endpoint, "a live holder's name");
+    }
+
+    #[test]
+    fn slots_take_an_index_no_file_names_and_create_their_logs() {
         let temp = crate::server::dir::tests::TempDir::new("slots");
         let endpoints = Endpoints::of(&temp.0).unwrap();
         let a = Slot::claim(&temp.0, "b1").unwrap();
@@ -2330,20 +2375,44 @@ mod tests {
         let other = Slot::claim(&temp.0, "b2").unwrap();
         assert_eq!(a.endpoint, endpoints.holder("b1", 0).endpoint);
         assert_eq!(b.endpoint, endpoints.holder("b1", 1).endpoint);
-        assert!(b.log_path.ends_with("holder-b1-1.log"));
+        assert!(endpoints.holder("b1", 1).log.exists());
         assert!(other.lock_path.ends_with("holder-b2-0.lock"));
         assert_eq!(other.endpoint, endpoints.holder("b2", 0).endpoint);
         drop(a);
         let c = Slot::claim(&temp.0, "b1").unwrap();
         assert_eq!(
             c.endpoint,
-            endpoints.holder("b1", 0).endpoint,
-            "a released index is reused"
+            endpoints.holder("b1", 2).endpoint,
+            "a released index isn't reused"
         );
-        // A lock file unlinked by an exiting holder doesn't count.
-        fs::remove_file(&b.lock_path).unwrap();
+        // An unlocked lock file another start left past the logs counts.
+        fs::write(endpoints.holder("b1", 5).lock, b"").unwrap();
         let d = Slot::claim(&temp.0, "b1").unwrap();
-        assert_eq!(d.endpoint, endpoints.holder("b1", 1).endpoint);
-        drop(b);
+        assert_eq!(d.endpoint, endpoints.holder("b1", 6).endpoint);
+        drop((b, c, d, other));
+    }
+
+    #[test]
+    fn a_start_removes_the_logs_of_gone_holders_past_the_newest() {
+        let temp = crate::server::dir::tests::TempDir::new("logs");
+        let endpoints = Endpoints::of(&temp.0).unwrap();
+        let running = Slot::claim(&temp.0, "b1").unwrap();
+        for _ in 0..KEPT_LOGS + 3 {
+            let slot = Slot::claim(&temp.0, "b1").unwrap();
+            fs::remove_file(&slot.lock_path).unwrap();
+        }
+        fs::write(endpoints.holder("b2", 0).log, b"").unwrap();
+        let last = Slot::claim(&temp.0, "b1").unwrap();
+        let last_index = KEPT_LOGS as u32 + 4;
+        assert_eq!(last.endpoint, endpoints.holder("b1", last_index).endpoint);
+        let logs: Vec<u32> = (0..=last_index)
+            .filter(|&n| endpoints.holder("b1", n).log.exists())
+            .collect();
+        // The running holder's, the newest of the gone ones, the new one's.
+        let mut kept = vec![0];
+        kept.extend(last_index - KEPT_LOGS as u32..=last_index);
+        assert_eq!(logs, kept);
+        assert!(endpoints.holder("b2", 0).log.exists(), "another build's");
+        drop((running, last));
     }
 }

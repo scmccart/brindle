@@ -402,6 +402,39 @@ fn exit_statuses_are_reported_and_an_empty_holder_exits() {
     );
 }
 
+/// A holder started while the last one is still going away (it has said
+/// its last and waits for its core to close the connection, so its endpoint
+/// is still open, as a Windows pipe's name stays while any handle to it
+/// does) listens under a name of its own: a continued agent's new holder
+/// once took the old one's name, and on Windows its pipe was refused.
+#[test]
+fn a_holder_started_while_the_last_one_exits_gets_a_name_of_its_own() {
+    let (mut dir, mut first, first_pid) = holder("restart-exiting");
+    let first_place = dir.holder_endpoints();
+    first.spawn(programs::exits(1, 0));
+    assert_eq!(first.exit_code(1), Some(0));
+    // The end of the connection: the holder has taken its lock file away
+    // and now waits for this core to close its side, which it doesn't yet.
+    assert!(first.closes());
+    assert!(alive(first_pid), "the first holder waits for its core");
+
+    start_holder(&dir.path);
+    let second_place = dir.holder_endpoints();
+    assert_eq!(second_place.len(), 1, "logs:\n{}", dir.logs());
+    assert_ne!(second_place, first_place, "the exiting holder's name");
+    let mut second = TestCore::connect_to(&dir);
+    let second_pid = second.hello(2).welcome().pid;
+    dir.track(second_pid);
+    assert_ne!(second_pid, first_pid);
+    second.spawn(programs::exits(1, 0));
+    assert_eq!(second.exit_code(1), Some(0));
+
+    drop(first);
+    assert!(second.closes());
+    drop(second);
+    assert!(holder_exits(&dir, first_pid) && holder_exits(&dir, second_pid));
+}
+
 /// Reads at most `chunk` bytes per call, pausing before each: a core
 /// slower than the program's output.
 struct Throttled<R> {
