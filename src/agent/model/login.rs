@@ -274,7 +274,7 @@ mod tests {
             "Fake Agent needs you to log in. Log in through the agent's own command line, then open the profile again."
         );
         assert_eq!((alert.destructive, alert.detail.as_deref()), (false, Some(message)));
-        assert!(zone.model.describe(1, true, &found(&zone.model), &linux).contains("--- queued held reason=login-required resend=no \"next\"\n"));
+        assert!(zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW).contains("--- queued held reason=login-required resend=no \"next\"\n"));
     }
 
     // OpenSpec change `agents-login`, sections 6.1–6.3.
@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(zone.model.choose_login("api-key"), LoginChoice::Nothing, "a login request is on its way");
         assert_eq!(zone.model.replied(4, Err("the agent offers no login method \"google\"".into())), Replied::Nothing);
         assert_eq!(zone.model.login_note(), Some("the agent offers no login method \"google\""));
-        let dump = zone.model.wait_text(&found(&zone.model), &linux);
+        let dump = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(
             dump.contains(
                 "--- login choice method=\"google\" kind=agent \"Log in with Google\"\n--- login choice method=\"api-key\" kind=agent \"API Key\" description=\"Use an API key\" refusal=\"the agent offers no login method \\\"google\\\"\"\n"
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(zone.model.alert("fake-acp", "here"), None);
         assert_eq!(zone.model.close_busy(), None, "a login running never asks");
         assert!(!zone.model.cancel(), "the turn's stop has no turn to stop");
-        let dump = zone.model.wait_text(&found(&zone.model), &linux);
+        let dump = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("state=logging-in "), "{dump}");
         assert!(dump.contains("--- login running method=\"google\" \"Log in with Google\"\n"), "{dump}");
         assert_eq!(zone.model.cancel_login(), CancelLogin::Send);
@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready);
         assert_eq!(zone.model.cancel_login(), CancelLogin::Nothing);
         assert_eq!(zone.model.choose_login("google"), LoginChoice::Nothing);
-        assert!(!zone.model.wait_text(&found(&zone.model), &linux).contains("--- login"));
+        assert!(!zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("--- login"));
     }
 
     /// Decision 7: a busy agent still asks before closing, a logging-in
@@ -408,7 +408,7 @@ mod tests {
         zone.model.set_command(AgentCommand { program: "fake-acp".into(), args: vec!["--acp".into()], ignore_case: false });
         let methods = vec![terminal_method("cli", "Log in from the terminal", &[("LOGIN_MODE", "device"), ("PATH", "/tmp/evil")])];
         zone.feed(&[login_required(methods.clone())]);
-        let dump = zone.model.wait_text(&found(&zone.model), &linux);
+        let dump = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(
             dump.contains("--- login choice method=\"cli\" kind=terminal \"Log in from the terminal\" args=\"login\" env=\"LOGIN_MODE=device\" dropped=\"PATH\"\n"),
             "{dump}"
@@ -427,7 +427,7 @@ mod tests {
         assert!(matches!(zone.model.choose_login("cli"), LoginChoice::Terminal(_)));
         assert_eq!(zone.model.login_zone_ended(LoginZoneEnd::Exited { code: Some(1) }), AfterLogin::Nothing);
         assert_eq!(zone.model.login_note(), Some("the login program exited with status 1"));
-        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains(" refusal=\"the login program exited with status 1\"\n"));
+        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains(" refusal=\"the login program exited with status 1\"\n"));
         assert!(matches!(zone.model.choose_login("cli"), LoginChoice::Terminal(_)));
         assert_eq!(zone.model.login_zone_ended(LoginZoneEnd::Exited { code: None }), AfterLogin::Nothing);
         assert_eq!(zone.model.login_note(), Some("the login program was ended by a signal"));
@@ -459,7 +459,7 @@ mod tests {
         assert!(matches!(&methods[0].offer, MethodOffer::Withheld(w) if w.why == "the login can't be run through `cmd /c`"));
         assert_eq!(zone.model.choose_login("cli"), LoginChoice::Nothing);
         assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::LoginElsewhere));
-        let dump = zone.model.wait_text(&found(&zone.model), &linux);
+        let dump = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains(" withheld=\"the login can't be run through `cmd /c`\"\n"), "{dump}");
     }
 
@@ -473,7 +473,7 @@ mod tests {
         let absorbed = zone.feed(&[agent_state(AgentState::Starting), login_required(two_methods())]);
         assert_eq!(absorbed.first, Some(First::Show("hi".into())));
         assert_eq!(zone.model.first_shown(), Some("hi"));
-        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("--- prompt status=disabled first=\"hi\"\n"));
+        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("--- prompt status=disabled first=\"hi\"\n"));
         // A failed login: back to the methods, still waiting, not shown again.
         assert_eq!(zone.feed(&[logging_in("google", "Google")]).first, None);
         let failed = AgentState::LoginRequired { message: "browser login timed out".into(), methods: two_methods() };

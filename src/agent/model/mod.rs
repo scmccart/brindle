@@ -45,6 +45,7 @@ mod choosing;
 mod dump;
 mod facts;
 mod ledger;
+mod limits;
 mod login;
 mod mention;
 mod options;
@@ -82,6 +83,7 @@ pub use phase::DisabledWhy;
 pub use prompt::{ALREADY_QUEUED, UNSENT};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
+pub use limits::{EpochSeconds, ShownLimit};
 pub use usage::{UsageLevel, UsageNote};
 
 /// The client protocol version that carries agent sessions.
@@ -637,6 +639,31 @@ mod tests {
         assert_eq!((note.label.as_str(), note.level), ("Context 7% · 29.8k/400k", UsageLevel::Normal));
         zone.feed(&[agent_state(AgentState::Exited { code: Some(0), stderr: String::new() })]);
         assert_eq!(zone.model.usage_note().map(|note| note.percent), Some(Some(7)), "kept once the agent exits");
+    }
+
+    /// OpenSpec change `agents-usage-claude` task 2.4: the limits follow
+    /// the conversation's latest `_claude/rateLimit`, through an exit.
+    #[test]
+    fn the_limits_note_follows_the_conversation() {
+        let now = EpochSeconds(1_800_000_000);
+        let label = |zone: &Zone| zone.model.limits_note(now).and_then(|view| view.shown).map(|shown| shown.label);
+        let mut zone = Zone::ready();
+        assert_eq!(zone.model.limits_note(now), None);
+        zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
+        assert_eq!(zone.model.limits_note(now), None, "no limits yet");
+        let limits = |five: f64, week: f64| {
+            format!(
+                r#"{{"unifiedWindows":{{"five_hour":{{"utilization":{five},"resetsAt":{},"status":"allowed"}},"seven_day":{{"utilization":{week},"resetsAt":{},"status":"allowed"}}}}}}"#,
+                now.0 + 40 * 60,
+                now.0 + 2 * 86_400 + 5 * 3_600
+            )
+        };
+        zone.feed(&[rate_limited(&limits(0.17, 0.81))]);
+        assert_eq!(label(&zone).as_deref(), Some("Week 81% · resets 2d"));
+        zone.feed(&[rate_limited(&limits(0.92, 0.85))]);
+        assert_eq!(label(&zone).as_deref(), Some("5h 92% · resets 40m"), "the second update");
+        zone.feed(&[agent_state(AgentState::Exited { code: Some(0), stderr: String::new() })]);
+        assert_eq!(label(&zone).as_deref(), Some("5h 92% · resets 40m"), "kept once the agent exits");
     }
 
     /// `agents-session-title` decision 5: the title is the conversation's

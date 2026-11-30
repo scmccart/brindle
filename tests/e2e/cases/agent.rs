@@ -2413,6 +2413,63 @@ pub fn usage_note(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// The dump's lines that start with `start`, without their `--- `.
+fn lines_starting<'a>(out: &'a crate::brindle::Output, start: &str) -> Vec<&'a str> {
+    out.dump.agent.iter().filter(|line| line.starts_with(start)).map(String::as_str).collect()
+}
+
+/// The account's limits under the prompt input (OpenSpec change
+/// `agents-usage-claude`, decisions 3 and 6), with an agent that sends
+/// Claude's `_claude/rateLimit` once ready:
+/// - `five_hour` at 0.17 resetting in 3 h 20 min and `seven_day` at 0.81
+///   (`allowed_warning`) resetting in 2 days 5 hours, both computed from
+///   the case's clock as it writes the script, read `Week 81% · resets 2d`
+///   at `level=high`, with the overage as sent and a `--- limit` line per
+///   window, the weekly one `shown`;
+/// - behind a gate, a second update with `five_hour` at 0.92 moves the
+///   shown window to it, `5h 92% · resets 3h`.
+pub fn limits(ctx: &Ctx) -> Result<Outcome> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("the clock is before 1970: {e}"))?
+        .as_secs();
+    let (five, week) = (now + 3 * 3_600 + 20 * 60, now + 2 * 86_400 + 5 * 3_600);
+    let rate_limit = |five_used: f64| {
+        format!(
+            r#"{{"sessionUpdate":"usage_update","used":29754,"size":400000,"_meta":{{"_claude/rateLimit":{{"status":"allowed_warning","resetsAt":{week},"rateLimitType":"seven_day","utilization":0.81,"overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{{"five_hour":{{"utilization":{five_used},"resetsAt":{five},"status":"allowed"}},"seven_day":{{"utilization":0.81,"resetsAt":{week},"status":"allowed_warning","surpassedThreshold":0.75}}}}}}}}}}"#
+        )
+    };
+    let received = ctx.dir.join("received.jsonl");
+    let nearer = gate(ctx, "nearer");
+    let profile = Script::ready(&received)
+        .step(update(&rate_limit(0.17)))
+        .step(format!("wait-file {}", nearer.display()))
+        .step(update(&rate_limit(0.92)))
+        .profile(ctx, "limits")?;
+
+    let weekly = "limits level=high label=\"Week 81% · resets 2d\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"";
+    // The first update's three lines, through one `--wait-for` (`\n` a line
+    // break to it): a wait that gives up fails the case at `waited`.
+    let first = format!(
+        r"{weekly}\n--- limit window=five_hour percent=17 resets={five} status=allowed\n--- limit window=seven_day percent=81 resets={week} status=warning shown\n"
+    );
+    let run = Run::new(ctx, "limits").config(&profile).agent("Fake").wait_for(READY).wait_for(&first);
+    let out = touch_from_shell(run, &nearer, true).wait_for("label=\"5h 92%").dump_at(7.0).run()?;
+    waited(&out)?;
+    let want = [
+        "limits level=high label=\"5h 92% · resets 3h\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"".to_string(),
+        format!("limit window=five_hour percent=92 resets={five} status=allowed shown"),
+        format!("limit window=seven_day percent=81 resets={week} status=warning"),
+    ];
+    let got = lines_starting(&out, "limit");
+    ensure!(got == want, "the limits lines: {got:?}, expected {want:?}");
+    let usage = usage_line(&out).unwrap_or_default();
+    ensure!(usage.ends_with("label=\"Context 7% · 29.8k/400k\""), "the usage line: {usage:?}");
+    let at = |start: &str| out.dump.agent.iter().position(|line| line.starts_with(start));
+    ensure!(at("usage ") < at("limits ") && at("limits ") < at("session-info "), "the order: {:?}", out.dump.agent);
+    Ok(Outcome::Pass)
+}
+
 /// Renaming an agent's tab renames its conversation (OpenSpec change
 /// `agents-session-info`, decision 8):
 /// - an agent that offers `sessionCapabilities.title` gets

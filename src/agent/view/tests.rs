@@ -1616,9 +1616,74 @@ fn the_contexts_usage_is_the_footer_note() {
     f.feed(&[ready()]);
     assert_eq!(note(&mut f), None);
     f.feed(&[usage(29_754, 400_000)]);
-    assert_eq!(note(&mut f), Some(FooterNote { label: "Context 7% · 29.8k/400k".into(), tone: FooterTone::Muted }));
+    assert_eq!(note(&mut f), Some(FooterNote::one("Context 7% · 29.8k/400k", FooterTone::Muted)));
     f.feed(&[usage(340_000, 400_000)]);
-    assert_eq!(note(&mut f), Some(FooterNote { label: "Context 85% · 340k/400k".into(), tone: FooterTone::Warning }));
+    assert_eq!(note(&mut f), Some(FooterNote::one("Context 85% · 340k/400k", FooterTone::Warning)));
+}
+
+/// OpenSpec change `agents-usage-claude`: the usage then the limit, each
+/// in its own tone (the spec's "Apart from the context").
+#[test]
+fn the_footer_note_is_the_usage_then_the_limit_each_in_its_tone() {
+    let usage = UsageNote { label: "Context 7% · 29.8k/400k".into(), level: UsageLevel::Normal, percent: Some(7) };
+    let limit = ShownLimit { index: 1, label: "Week 81% · resets 2d".into(), level: UsageLevel::High };
+    let part = |label: &str, tone| FooterPart { label: label.to_string().into(), tone };
+    assert_eq!(
+        footer_note_of(Some(usage.clone()), Some(limit.clone())),
+        Some(FooterNote {
+            parts: vec![
+                part("Context 7% · 29.8k/400k", FooterTone::Muted),
+                part("Week 81% · resets 2d", FooterTone::Warning)
+            ]
+        })
+    );
+    assert_eq!(footer_note_of(None, Some(limit)), Some(FooterNote::one("Week 81% · resets 2d", FooterTone::Warning)));
+    assert_eq!(footer_note_of(Some(usage), None), Some(FooterNote::one("Context 7% · 29.8k/400k", FooterTone::Muted)));
+    assert_eq!(footer_note_of(None, None), None);
+}
+
+/// Decision 5: the wait runs from the precise clock to the next whole
+/// second the note could change at, and is none once it has come.
+#[test]
+fn the_limits_timer_waits_for_the_next_change() {
+    let now = Duration::from_millis(1_800_000_000_250);
+    assert_eq!(limit_wait(EpochSeconds(1_800_000_031), now), Duration::from_millis(30_750));
+    assert_eq!(limit_wait(EpochSeconds(1_800_000_000), now), Duration::ZERO, "past");
+    assert_eq!(limit_wait(EpochSeconds(0), now), Duration::ZERO);
+}
+
+/// Decision 5: a limit shows beside the usage and the zone draws it again
+/// when its text steps, with no update from the agent.
+#[test]
+fn the_limit_follows_the_clock() {
+    let mut f = Fixture::new();
+    let note = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_note().cloned());
+    let timer = |f: &mut Fixture| f.view.read_with(f.cx, |view, _| view.limit_timer.as_ref().map(|(at, _)| *at));
+    f.feed(&[ready()]);
+    assert_eq!(timer(&mut f), None, "no limit, no timer");
+    let now = wall_clock().as_secs();
+    // An hour and 30 s left, rounded: `1h` until under an hour is left.
+    let reset = now + 3_600 + 30;
+    let usage: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&format!(
+        r#"{{"_meta":{{"_claude/rateLimit":{{"unifiedWindows":{{"five_hour":{{"utilization":0.4,"resetsAt":{reset},"status":"allowed"}}}}}}}}}}"#
+    ))
+    .expect("json");
+    f.feed(&[Event::Conversation {
+        conversation: Conversation {
+            id: "sess-1".into(),
+            cwd: "/home/u/src".into(),
+            continuation: Continuation::Resume,
+            title: None,
+            usage: None,
+            retitle: false,
+            details: Box::new(crate::agent::transcript::SessionDetails { usage, ..Default::default() }),
+        },
+    }]);
+    let shown = note(&mut f).expect("the limit shows");
+    assert_eq!(shown.parts.len(), 1);
+    assert!(shown.parts[0].label.starts_with("5h 40% · resets "), "{shown:?}");
+    let at = timer(&mut f).expect("a timer for the next step");
+    assert!(at.0 > now && at.0 <= reset - 3_600 + 1, "{at:?}");
 }
 
 fn checklist_plan(id: &str, items: &[(&str, crate::agent::transcript::ItemStatus)]) -> Event {

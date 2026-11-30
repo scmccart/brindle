@@ -581,7 +581,8 @@ impl ZoneContent {
                 let view = view.read(cx);
                 let at_end = view.scroller().read(cx).follow() == brindle_ui::Follow::AtEnd;
                 let agent = view.agent().read(cx);
-                Some(agent.model().describe(zone.0, at_end, &agent.offer(cx), &crate::terminal::links::plan_here))
+                let now = crate::agent::view::wall_now();
+                Some(agent.model().describe(zone.0, at_end, &agent.offer(cx), &crate::terminal::links::plan_here, now))
             }
         }
     }
@@ -593,7 +594,7 @@ impl ZoneContent {
             Self::Terminal(view) => view.read(cx).terminal.read(cx).screen_text(),
             Self::Agent(view) => {
                 let agent = view.read(cx).agent().read(cx);
-                agent.model().wait_text(&agent.offer(cx), &crate::terminal::links::plan_here)
+                agent.model().wait_text(&agent.offer(cx), &crate::terminal::links::plan_here, crate::agent::view::wall_now())
             }
         }
     }

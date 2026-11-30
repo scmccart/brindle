@@ -417,7 +417,7 @@ mod tests {
         assert!(zone.model.shown_status().is_none_or(|state| state == State::Idle));
         assert_eq!(zone.model.submit("hi", false), Submit::Nothing(Why::NotReady(DisabledWhy::Choosing)));
         assert!(!zone.model.keeps_session());
-        let dump = zone.model.describe(1, true, &found(&zone.model), &|_| unreachable!());
+        let dump = zone.model.describe(1, true, &found(&zone.model), &|_| unreachable!(), DUMP_NOW);
         assert!(dump.contains("state=choosing"), "{dump}");
         assert!(dump.contains(&format!("--- prompt status=disabled reason={CHOOSING:?} actions=conversations,new\n")), "{dump}");
         zone.feed(&[ready()]);

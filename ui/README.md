@@ -1011,11 +1011,14 @@ code comes from there.
   may take eight, and Tab from the text area would walk them all before
   the next control; the owner removes the last with backspace at the
   text's start and all with a command.
-- **The footer note** (`set_footer_note(Some(FooterNote { label, tone }))`)
-  has no AI Elements counterpart (an addition): plain text at the end of
-  the row of footer items, muted or (`FooterTone::Warning`) in the held
-  label's colour, neither pressable nor a stop. An agent zone shows how
-  full its context is there; the row shows with items, a note or both.
+- **The footer note** (`set_footer_note(Some(FooterNote { parts }))`, each
+  `FooterPart { label, tone }`) has no AI Elements counterpart (an
+  addition): plain text at the end of the row of footer items, its parts
+  in order with a muted `·` between them, each muted or
+  (`FooterTone::Warning`) in the held label's colour on its own, neither
+  pressable nor a stop. An agent zone shows how full its context is there,
+  then the account's nearest limit; the row shows with items, a note or
+  both.
 - **The reason line's action** has no AI Elements counterpart (an
   addition): one labelled button after the reason, for what to do while
   the input can't send (an agent zone's Continue conversation). It is a

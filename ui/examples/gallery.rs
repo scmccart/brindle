@@ -878,8 +878,14 @@ impl Gallery {
                 cx,
             );
             // How full the agent's context is, at the row's end (OpenSpec
-            // change `agents-session-info`).
-            let note = brindle_ui::FooterNote { label: "Context 7% · 29.8k/400k".into(), tone: brindle_ui::FooterTone::Muted };
+            // change `agents-session-info`), then the account's nearest limit
+            // in its own tone (`agents-usage-claude`).
+            let note = brindle_ui::FooterNote {
+                parts: vec![
+                    brindle_ui::FooterPart { label: "Context 7% · 29.8k/400k".into(), tone: brindle_ui::FooterTone::Muted },
+                    brindle_ui::FooterPart { label: "Week 81% · resets 2d".into(), tone: brindle_ui::FooterTone::Warning },
+                ],
+            };
             prompt.set_footer_note(Some(note), cx);
             prompt
         });
@@ -888,8 +894,7 @@ impl Gallery {
         let full_prompt = cx.new(|cx| {
             let mut prompt = PromptInput::new(cx);
             prompt.set_placeholder("Ask anything…", cx);
-            let note =
-                brindle_ui::FooterNote { label: "Context 85% · 340k/400k".into(), tone: brindle_ui::FooterTone::Warning };
+            let note = brindle_ui::FooterNote::one("Context 85% · 340k/400k", brindle_ui::FooterTone::Warning);
             prompt.set_footer_note(Some(note), cx);
             prompt
         });

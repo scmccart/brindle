@@ -13,6 +13,8 @@ use crate::terminal::status::State;
 
 use super::ChatModel;
 use super::attach::{AttachedState, Draft};
+use super::limits::EpochSeconds;
+use super::usage::UsageLevel;
 use super::blocks::BlockBody;
 use super::login::LoginRow;
 use super::paging::Earlier;
@@ -138,6 +140,52 @@ fn usage_line(conversation: &Conversation) -> String {
     }
     line.push_str(&format!(" level={} label={:?}\n", note.level.name(), note.label));
     line
+}
+
+/// The `--- limits` line and a `--- limit` line per window (OpenSpec change
+/// `agents-usage-claude`, decision 6), when the conversation holds limits:
+/// the level and label the zone shows at `now`, the overage as sent, then
+/// each window in order with its percent, reset, status, and whether it is
+/// shown or expired.
+fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
+    let Some(limits) = super::limits::claude_limits(&conversation.details.usage) else {
+        return String::new();
+    };
+    let view = super::limits::limits_note(&limits, now);
+    let level = view.shown.as_ref().map_or(UsageLevel::Normal, |shown| shown.level);
+    let mut out = format!("--- limits level={}", level.name());
+    if let Some(shown) = &view.shown {
+        out.push_str(&format!(" label={:?}", shown.label));
+    }
+    if let Some(overage) = &limits.overage {
+        if let Some(status) = &overage.status {
+            out.push_str(&format!(" overage={status}"));
+        }
+        if let Some(using) = overage.using {
+            out.push_str(&format!(" using-overage={}", if using { "yes" } else { "no" }));
+        }
+        if let Some(reason) = &overage.reason {
+            out.push_str(&format!(" overage-reason={reason:?}"));
+        }
+    }
+    out.push('\n');
+    for (index, window) in limits.windows.iter().enumerate() {
+        let percent = window.used.map_or_else(|| "none".to_string(), |used| used.percent().to_string());
+        let resets = window.resets_at.map_or_else(|| "none".to_string(), |at| at.0.to_string());
+        out.push_str(&format!(
+            "--- limit window={} percent={percent} resets={resets} status={}",
+            window.name.0,
+            window.status.word()
+        ));
+        if view.shown.as_ref().is_some_and(|shown| shown.index == index) {
+            out.push_str(" shown");
+        }
+        if view.expired.get(index).copied().unwrap_or(false) {
+            out.push_str(" expired");
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// The `--- session-info` line (decision 14), when the agent said anything
@@ -314,15 +362,16 @@ impl ChatModel {
     /// conversation `at_end` or away from it and the continue `offer`
     /// ([`Self::offer`], which needs the config's profiles); each link's
     /// action from what `plan` says of its target (`links::plan_here` in
-    /// Brindle).
-    pub fn describe(&self, zone: u64, at_end: bool, offer: &Offer, plan: &dyn Fn(&str) -> Plan) -> String {
-        self.lines(Some(zone), Some(at_end), offer, plan)
+    /// Brindle); the limits as they read at `now`, the wall clock
+    /// (OpenSpec change `agents-usage-claude`, decision 6).
+    pub fn describe(&self, zone: u64, at_end: bool, offer: &Offer, plan: &dyn Fn(&str) -> Plan, now: EpochSeconds) -> String {
+        self.lines(Some(zone), Some(at_end), offer, plan, now)
     }
 
     /// What `--wait-for` matches in an agent zone: the dump's lines,
     /// without the zone's id and the scroll position.
-    pub fn wait_text(&self, offer: &Offer, plan: &dyn Fn(&str) -> Plan) -> String {
-        self.lines(None, None, offer, plan)
+    pub fn wait_text(&self, offer: &Offer, plan: &dyn Fn(&str) -> Plan, now: EpochSeconds) -> String {
+        self.lines(None, None, offer, plan, now)
     }
 
     /// The `--- block` line of each of entry `id`'s top-level blocks, in
@@ -355,7 +404,14 @@ impl ChatModel {
         out
     }
 
-    fn lines(&self, zone: Option<u64>, at_end: Option<bool>, offer: &Offer, plan: &dyn Fn(&str) -> Plan) -> String {
+    fn lines(
+        &self,
+        zone: Option<u64>,
+        at_end: Option<bool>,
+        offer: &Offer,
+        plan: &dyn Fn(&str) -> Plan,
+        now: EpochSeconds,
+    ) -> String {
         let mut out = String::from("--- agent");
         if let Some(zone) = zone {
             out.push_str(&format!(" zone={zone}"));
@@ -407,7 +463,7 @@ impl ChatModel {
         for note in self.notes() {
             out.push_str(&format!("--- note {note:?}\n"));
         }
-        out.push_str(&self.list_lines());
+        out.push_str(&self.list_lines(now));
         out.push_str(&plan_lines(&self.plans));
         for (id, entry) in &self.entries {
             out.push_str(&format!("--- entry {id} {}\n", self.entry_line(*id, entry)));
@@ -536,7 +592,7 @@ impl ChatModel {
     /// The `--- commands` line and an `--- option` line per option, in the
     /// order the input shows them (OpenSpec change `agents-commands`,
     /// decision 8); nothing for an empty list.
-    fn list_lines(&self) -> String {
+    fn list_lines(&self, now: EpochSeconds) -> String {
         let mut out = String::new();
         if !self.commands.is_empty() {
             out.push_str(&format!("--- commands count={}\n", self.commands.len()));
@@ -564,9 +620,11 @@ impl ChatModel {
         // How full the context is (OpenSpec change `agents-session-info`,
         // decision 9), after the options as the note follows them.
         // With the session's cost (decision 15), and then everything else
-        // the agent said of the session (decision 14).
+        // the agent said of the session (decision 14). The account's limits
+        // between them (`agents-usage-claude`, decision 6).
         if let Some(conversation) = self.conversation.as_ref() {
             out.push_str(&usage_line(conversation));
+            out.push_str(&limits_lines(conversation, now));
             out.push_str(&session_info_line(&conversation.details));
         }
         out
@@ -714,8 +772,8 @@ mod tests {
 --- conversation entries=6 at=end earlier=none
 --- prompt status=streaming
 ";
-        assert_eq!(zone.model.describe(1, true, &found(&zone.model), &linux), expected);
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        assert_eq!(zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW), expected);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.starts_with("--- agent state=ready name=\"Fake Agent\" turn=working"), "{wait}");
         assert!(wait.contains("--- conversation entries=6 earlier=none\n"), "{wait}");
 
@@ -723,7 +781,7 @@ mod tests {
         zone.model.set_note("the profile \"Old\" is gone; this tab uses \"Fake\"");
         zone.model.not_started(StartFailure::TooOld { endpoint: "A8".into() });
         zone.model.submit("x", false);
-        let dump = zone.model.describe(2, false, &found(&zone.model), &linux);
+        let dump = zone.model.describe(2, false, &found(&zone.model), &linux, DUMP_NOW);
         assert_eq!(
             dump,
             "--- agent zone=2 state=not-started message=\"the terminal server on A8 is too old for agent sessions; \
@@ -738,14 +796,14 @@ mod tests {
         held.feed(&[queue(held_slot())]);
         held.model.sent(1, held.model.sent_prompt("next", false));
         held.model.replied(1, Err("the agent isn't ready".into()));
-        let dump = held.model.describe(1, true, &found(&held.model), &linux);
+        let dump = held.model.describe(1, true, &found(&held.model), &linux, DUMP_NOW);
         assert!(dump.contains("--- queued held reason=stopped:max_tokens resend=yes \"next\"\n"), "{dump}");
         assert!(dump.ends_with("--- prompt status=ready refusal=\"the agent isn't ready\"\n"), "{dump}");
         assert_eq!(held.model.banner("A8"), None);
         held.model.set_link(Link::Reconnecting);
         assert_eq!(held.model.link(), Link::Reconnecting);
         assert_eq!(held.model.banner("A8").as_deref(), Some("reconnecting to A8…"));
-        assert!(held.model.describe(1, true, &found(&held.model), &linux).contains("link=reconnecting"));
+        assert!(held.model.describe(1, true, &found(&held.model), &linux, DUMP_NOW).contains("link=reconnecting"));
     }
 
     // agents-plans 4.4: the `--- plan` and `--- plan-item` lines.
@@ -776,7 +834,7 @@ mod tests {
                 cut: false,
             }),
         ]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = "\
 --- plan id=\"\" kind=items done=1 total=2 open=no current=\"Fix it\"
 --- plan-item plan=\"\" index=0 status=completed priority=medium \"Read the test\"
@@ -786,16 +844,16 @@ mod tests {
 ";
         assert!(dump.contains(expected), "{dump}");
         // `--wait-for` matches them, and a toggle shows on every plan.
-        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("done=1 total=2"));
+        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("done=1 total=2"));
         assert!(zone.model.toggle_plan());
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains("--- plan id=\"\" kind=items done=1 total=2 open=yes"), "{dump}");
         assert!(dump.contains("--- plan id=\"design\" kind=markdown open=yes"), "{dump}");
         let ids: Vec<&str> = zone.model.plans().plans().iter().map(|shown| shown.id()).collect();
         assert_eq!(ids, ["", "design"]);
         // Removed, the lines go.
         zone.feed(&[Event::PlanRemoved { id: String::new() }, Event::PlanRemoved { id: "design".into() }]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(!dump.contains("--- plan"), "{dump}");
     }
 
@@ -831,7 +889,7 @@ mod tests {
             }),
             plan_event("notes", PlanBody::Markdown { text: "no heading\nhere".into(), path: None, cut: true }),
         ]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = "\
 --- plan id=\"steps\" kind=items done=1 total=2 open=no omitted=44
 --- plan-item plan=\"steps\" index=0 status=completed priority=high \"a\\nb\\t\\\"c\\\"\"
@@ -852,7 +910,7 @@ mod tests {
         zone.model.set_endpoint_note(FELL_BACK);
         assert_eq!(zone.model.notes().collect::<Vec<_>>(), [FELL_BACK]);
         assert_eq!(zone.model.note(), None);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(dump.contains(&format!("--- note {FELL_BACK:?}\n")), "{dump}");
 
         zone.model.set_note("the profile \"Old\" is gone; this tab uses \"Fake\"");
@@ -863,7 +921,7 @@ mod tests {
             zone.model.notes().collect::<Vec<_>>(),
             ["the profile \"Old\" is gone; this tab uses \"Fake\"", again]
         );
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let notes: Vec<&str> = dump.lines().filter(|line| line.starts_with("--- note ")).collect();
         assert_eq!(
             notes,
@@ -879,11 +937,11 @@ mod tests {
     /// `--wait-for` sees them too; an agent with neither has no line.
     #[test]
     fn the_dump_shows_the_commands_the_options_and_the_completion() {
-        assert!(!Zone::ready().model.describe(1, true, &found(&Zone::ready().model), &linux).contains("--- option"));
+        assert!(!Zone::ready().model.describe(1, true, &found(&Zone::ready().model), &linux, DUMP_NOW).contains("--- option"));
         let mut zone = with_lists();
         zone.feed(&[added(1, user("hi"))]);
         zone.model.typed("/co", 3, false);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let lines: Vec<&str> = dump.lines().collect();
         let at = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {dump}"));
         assert_eq!(lines[at("--- commands")], "--- commands count=2");
@@ -899,7 +957,7 @@ mod tests {
         assert_eq!(lines[at("--- completion")], "--- completion query=\"co\" highlighted=0");
         assert!(at("--- prompt") < at("--- completion"), "{dump}");
         assert_eq!(lines[at("--- completion") + 1], "/compact  <how>  about compact");
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("--- commands count=2\n") && wait.contains("--- completion query=\"co\""), "{wait}");
     }
 
@@ -913,7 +971,7 @@ mod tests {
             added(2, agent("Try:\n\n```rust\nfn main() {}\n```\nSee [docs](https://example.com) or <mailto:a@example.com> [x](javascript:void).")),
             added(3, thought("- [ ] check `x`\n- see https://t.example")),
         ]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = "\
 --- entry 1 user \"**hi**\"
 --- entry 2 agent \"Try:\\n\\n```rust\\nfn main() {}\\n```\\nSee [docs](https://example.com) or <mailto:a@example.com> [x](javascript:void).\"
@@ -930,13 +988,13 @@ mod tests {
 ";
         assert!(dump.contains(expected), "{dump}");
         assert!(!dump.contains("--- block entry=1"), "{dump}");
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("--- block entry=2 part=1 kind=code:rust \"fn main() {}\\n\"\n"), "{wait}");
         assert!(wait.contains("--- link entry=2 part=2 target=\"https://example.com\" text=\"docs\" action=open\n"), "{wait}");
         // The plan is the caller's: Windows refuses a file link with no drive.
         zone.feed(&[added(4, agent("[f](file:///etc/hosts)"))]);
         let windows = |uri: &str| crate::terminal::links::plan(uri, "thishost", true);
-        assert!(zone.model.wait_text(&found(&zone.model), &windows).contains("action=refuse:no-drive\n"));
+        assert!(zone.model.wait_text(&found(&zone.model), &windows, DUMP_NOW).contains("action=refuse:no-drive\n"));
     }
 
     /// `agents-markdown-long-blocks` decision 5: a table split into parts
@@ -951,7 +1009,7 @@ mod tests {
         }
         zone.feed(&[added(1, agent(&format!("Rows:\n\n{table}\nDone.")))]);
         assert_eq!(zone.model.rendered[&EntryId(1)].len(), 5, "rendered as five parts");
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let rows: Vec<String> = (1..=120).map(|n| format!("{n} | {}", if n == 75 { "r" } else { "x" })).collect();
         let expected = format!(
             "--- block entry=1 part=0 kind=paragraph \"Rows:\"\n\
@@ -971,7 +1029,7 @@ mod tests {
         let list: String = (1..=120).map(|n| format!("{n}. item {n}\n")).collect();
         zone.feed(&[added(1, agent(&list))]);
         assert_eq!(zone.model.rendered[&EntryId(1)].len(), 3, "rendered as three parts");
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let items: Vec<String> = (1..=120).map(|n| format!("{n}. item {n}")).collect();
         let expected = format!("--- block entry=1 part=0 kind=list {:?}\n", items.join("\n"));
         assert!(dump.contains(&expected), "{dump}");
@@ -993,7 +1051,7 @@ mod tests {
         ]);
         zone.model.attach(Draft::text("output from zsh", "a\tb\n")).unwrap();
         zone.model.attach(Draft::link("C:\\w\\a.rs")).unwrap();
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = "\
 --- entry 1 user attachments=2 \"why does this fail?\"
 --- attached entry=1 index=0 kind=text id=5 name=\"cargo \\\"test\\\"\" bytes=262144 state=closed
@@ -1005,27 +1063,27 @@ mod tests {
 --- prompt status=ready
 ";
         assert!(dump.ends_with(expected), "{dump}");
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("--- draft index=0 kind=text name=\"output from zsh\" bytes=4 \"a\\tb\\n\"\n"), "{wait}");
 
         let entry = EntryId(1);
         zone.model.press_row(entry, 0);
         zone.model.sent(7, Sent::Read { entry, index: 0 });
-        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("state=loading got=0 total=262144\n"));
+        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("state=loading got=0 total=262144\n"));
         let first = vec![b'x'; 1024];
         assert_eq!(zone.model.attachment_piece(7, 0, 262144, &first), RowPress::Read { id: 5, offset: 1024 });
         zone.model.sent(9, Sent::Read { entry, index: 0 });
-        let loading = zone.model.wait_text(&found(&zone.model), &linux);
+        let loading = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(loading.contains("state=loading got=1024 total=262144\n"), "{loading}");
         zone.model.attachment_piece(9, 1024, 262144, &vec![b'y'; 262144 - 1024]);
-        let shown = zone.model.wait_text(&found(&zone.model), &linux);
+        let shown = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(shown.contains("state=shown \"xxx"), "{shown}");
         zone.model.press_row(entry, 0);
-        assert!(zone.model.wait_text(&found(&zone.model), &linux).contains("state=closed\n"), "closed, its text dropped");
+        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("state=closed\n"), "closed, its text dropped");
         assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 });
         zone.model.sent(8, Sent::Read { entry, index: 0 });
         zone.model.replied(8, Err(ReplyError::Failed("attachment 5 is no longer kept".into())));
-        let gone = zone.model.wait_text(&found(&zone.model), &linux);
+        let gone = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(gone.contains("state=gone why=\"the attachment is no longer kept\"\n"), "{gone}");
     }
 
@@ -1047,7 +1105,7 @@ mod tests {
         let long = Attachment::Text { id: AttachmentId(4), name: "log".into(), bytes: 3 * 1024 * 1024 };
         zone.feed(&[added(1, user_with("look", vec![shot, long]))]);
         let entry = EntryId(1);
-        let line = |zone: &Zone| zone.model.wait_text(&found(&zone.model), &linux);
+        let line = |zone: &Zone| zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(line(&zone).contains(
             "--- attached entry=1 index=0 kind=image id=3 type=png name=\"shot.png\" bytes=10 state=closed\n"
         ));
@@ -1076,7 +1134,7 @@ mod tests {
         let SendStep::Upload(_) = zone.model.start_send("what is it?") else { panic!("an upload first") };
         zone.model.uploading(10);
         zone.model.upload_progress(10, 1024);
-        let sending = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let sending = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(sending.ends_with("--- prompt status=sending sent=1024 total=2150\n"), "{sending}");
         assert!(line(&zone).contains("--- prompt status=sending sent=1024 total=2150\n"));
     }
@@ -1088,25 +1146,25 @@ mod tests {
     fn the_dump_shows_the_contexts_usage_after_the_options() {
         let mut zone = with_lists();
         zone.feed(&[added(1, user("hi")), session_info(None, None, false)]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(!dump.contains("--- usage"), "no usage, no line: {dump}");
 
         zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let lines: Vec<&str> = dump.lines().collect();
         let at = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {dump}"));
         let line = "--- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"";
         assert_eq!(lines[at("--- usage")], line);
         assert_eq!(at("--- usage"), at("--- option") + 3, "right after the options: {dump}");
         assert!(at("--- usage") < at("--- entry"), "{dump}");
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains(&format!("{line}\n")), "{wait}");
 
         zone.feed(&[session_info(None, Some((340_000, 400_000)), false)]);
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("percent=85 level=high label=\"Context 85% · 340k/400k\"\n"), "{wait}");
         zone.feed(&[session_info(None, Some((950, 0)), false)]);
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("--- usage used=950 size=0 percent=none level=normal label=\"Context 950\"\n"), "{wait}");
 
         // The session's cost (decision 15) before the level, alone when
@@ -1127,23 +1185,72 @@ mod tests {
             conversation: Conversation { usage, details: Box::new(details.clone()), ..conversation(Continuation::Resume) },
         };
         zone.feed(&[with(Some(ContextUsage { used: 43_983, size: 1_000_000 }), &details)]);
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         let usage = "--- usage used=43983 size=1000000 percent=4 cost=0.2040919 currency=\"USD\" level=normal label=\"Context 4% · 44k/1M · $0.20\"\n";
         let info = "--- session-info updated=\"2026-11-28T19:06:34.589Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} usage={\"_meta\":{\"_claude/model\":\"m\",\"_claude/rateLimit\":{\"status\":\"allowed\",\"utilization\":0.59}}}\n";
         assert!(wait.contains(&format!("{usage}{info}")), "{wait}");
         details.omitted = 2;
         zone.feed(&[with(None, &details)]);
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains("--- usage cost=0.2040919 currency=\"USD\" level=normal label=\"$0.20\"\n"), "{wait}");
         assert!(wait.contains(" omitted=2\n"), "{wait}");
         zone.feed(&[with(None, &SessionDetails::default())]);
-        let wait = zone.model.wait_text(&found(&zone.model), &linux);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(!wait.contains("--- usage") && !wait.contains("--- session-info"), "{wait}");
 
         // An agent with no options has the line alone.
         let mut plain = Zone::ready();
         plain.feed(&[session_info(None, Some((1, 1_048_576)), false)]);
-        let dump = plain.model.describe(1, true, &found(&plain.model), &linux);
+        let dump = plain.model.describe(1, true, &found(&plain.model), &linux, DUMP_NOW);
         assert!(dump.contains("--- usage used=1 size=1048576 percent=0 level=normal label=\"Context 0% · 1/1M\"\n"), "{dump}");
+    }
+
+    /// OpenSpec change `agents-usage-claude` decision 6: the `--- limits`
+    /// line and a `--- limit` line per window, after `--- usage` and before
+    /// `--- session-info`; none without limits; no label and every window
+    /// `expired` once every reset has passed.
+    #[test]
+    fn the_dump_shows_the_limits_between_the_usage_and_the_session_info() {
+        let mut zone = Zone::ready();
+        zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(!wait.contains("--- limits") && !wait.contains("--- limit "), "no limits, no lines: {wait}");
+
+        let (five, week) = (DUMP_NOW.0 + 3 * 3_600 + 20 * 60, DUMP_NOW.0 + 2 * 86_400 + 5 * 3_600);
+        let rate_limit = serde_json::json!({
+            "status": "allowed_warning", "resetsAt": week, "rateLimitType": "seven_day", "utilization": 0.81,
+            "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled", "isUsingOverage": false,
+            "unifiedWindows": {
+                "five_hour": {"utilization": 0.17, "resetsAt": five, "status": "allowed"},
+                "seven_day": {"utilization": 0.81, "resetsAt": week, "status": "allowed_warning", "surpassedThreshold": 0.75}
+            }
+        });
+        let mut details = SessionDetails::default();
+        details.usage.insert("_meta".into(), serde_json::json!({ "_claude/rateLimit": rate_limit }));
+        let usage = Some(ContextUsage { used: 29_754, size: 400_000 });
+        zone.feed(&[Event::Conversation {
+            conversation: Conversation { usage, details: Box::new(details), ..conversation(Continuation::Resume) },
+        }]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let expected = format!(
+            "--- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"\n\
+             --- limits level=high label=\"Week 81% · resets 2d\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"\n\
+             --- limit window=five_hour percent=17 resets={five} status=allowed\n\
+             --- limit window=seven_day percent=81 resets={week} status=warning shown\n\
+             --- session-info usage="
+        );
+        assert!(dump.contains(&expected), "{dump}");
+        let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
+        assert!(wait.contains("--- limits level=high label=\"Week 81% · resets 2d\" "), "--wait-for matches it: {wait}");
+
+        // Every reset passed: no label, each window expired.
+        let later = EpochSeconds(week);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, later);
+        let expected = format!(
+            "--- limits level=normal overage=rejected using-overage=no overage-reason=\"org_level_disabled\"\n\
+             --- limit window=five_hour percent=17 resets={five} status=allowed expired\n\
+             --- limit window=seven_day percent=81 resets={week} status=warning expired\n"
+        );
+        assert!(dump.contains(&expected), "{dump}");
     }
 }

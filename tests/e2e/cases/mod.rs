@@ -332,6 +332,7 @@ fn unix() -> Vec<Case> {
         display("agent-notify", agent::notify).needs_fake_agent(),
         display("agent-session-title", agent::session_title).needs_fake_agent(),
         display("agent-usage", agent::usage_note).needs_fake_agent(),
+        display("agent-limits", agent::limits).needs_fake_agent(),
         display("agent-session-rename", agent::session_rename).needs_fake_agent(),
         // The agent profile is only listed: its agent never runs.
         display("agent-settings-profiles", agent::settings_profiles),

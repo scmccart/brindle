@@ -3,7 +3,7 @@
 **Depends on:** `agents-session-info` (archived, #170: every `session_info_update` and `usage_update` field kept, `_meta` included, and the footer's context and cost note).
 **Next:** `agents-usage-codex` (reuses the limits model and footer display built here), `agents-usage-ledger`.
 
-**Status: draft, proposal stage (2026-11-30).** Split out of `agents-usage-limits` (#177), which surveyed all four agents; this change keeps Claude's part. It has no design, specs or tasks yet. **Next step: an HTTP capture of Claude** (below), then the design.
+**Status: planned (2026-11-30).** Split out of `agents-usage-limits` (#177), which surveyed all four agents; this change keeps Claude's part. Proposal, specs, design and tasks are written. The HTTP capture (below) is done with the user and doesn't block the implementation.
 
 ## Why
 
@@ -35,8 +35,29 @@ Brindle gets the same windows in-band, on any host the agent runs on, with no to
 ## What Changes (to design)
 
 1. **An agent-neutral limits model.** A window (kind, used fraction, reset time) plus overage state, parsed from `_claude/rateLimit` at the boundary (`types`), tolerant of missing and unknown fields (`railway R5`). `agents-usage-codex` fills the same model from Codex's rollouts.
-2. **Limits in the zone.** Show the windows at the footer's end beside the context note (used, reset time, overage), with the warning colour near the limit, as the context note does from 80%. A tooltip or the dump lists every window.
+2. **Limits in the zone.** Show the window nearest its limit at the footer's end after the context note (share used, time to its reset), in the warning colour near the limit, as the context note is from 80%. The dump lists every window and the overage state.
 3. **Dump and tests.** A `--- limits …` line in `--dump-screen-after`, unit tests over the fixtures' `usage_update`s, and an e2e case with the fake ACP agent sending `_claude/rateLimit`.
+
+Decided with the user (2026-11-30): the footer shows **only the window nearest its limit**, with its reset relative to now (`Week 81% · resets 2d`); both windows, their exact reset times and the overage state go in the dump.
+
+## Capabilities
+
+### New Capabilities
+None.
+
+### Modified Capabilities
+- `agent-zones`: the account's limits under the prompt input, a limit near its end marked, a window whose reset has passed left out.
+- `ui-components`: the prompt input's footer note becomes parts, each with its own tone, so a warning limit doesn't colour the context note and a nearly full context doesn't colour the limit.
+- `command-line`: `--- limits` and `--- limit` lines in the dump.
+
+`agent-sessions` is unchanged: the server already keeps `_claude/rateLimit` with the conversation and sends it to clients (`agents-session-info`).
+
+## Impact
+
+- Client only: a pure limits model and its parser in `src/agent/model/`, the zone's footer note and a timer in `src/agent/view.rs` that redraws the note when its relative reset text would change, the dump in `src/agent/model/dump.rs`.
+- `brindle-ui`'s `PromptInput` footer note (`ui/src/components/prompt_input.rs`).
+- No wire, checkpoint or config change.
+- The e2e suite gets an `agent-limits` case with the fake ACP agent.
 
 ## HTTP capture (next step)
 
@@ -47,5 +68,4 @@ Capture Claude's own HTTPS traffic in a scratch project, under the same multi-st
 
 ## Open questions
 
-- Whether Claude's status-line `rate_limits` (Orca's path) or the HTTP headers carry anything `_claude/rateLimit` doesn't, such as model-scoped weekly windows.
-- Which window the footer shows when there are several: the nearest its limit (`rateLimitType`), or all of them.
+- Whether Claude's status-line `rate_limits` (Orca's path) or the HTTP headers carry anything `_claude/rateLimit` doesn't, such as model-scoped weekly windows. The capture runs alongside the implementation: a window found there that `_claude/rateLimit` lacks becomes a follow-up, since the model already takes windows by name.

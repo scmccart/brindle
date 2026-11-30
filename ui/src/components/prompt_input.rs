@@ -178,9 +178,24 @@ pub struct FooterItem {
 }
 
 /// Plain text at the end of the row under the text area, such as how full
-/// an agent's context is: neither pressable nor a stop.
+/// an agent's context is: neither pressable nor a stop. Its parts show in
+/// order, a muted `·` between them, each in its own tone, so one part's
+/// warning doesn't colour the others.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FooterNote {
+    pub parts: Vec<FooterPart>,
+}
+
+impl FooterNote {
+    /// A note of one part.
+    pub fn one(label: impl Into<SharedString>, tone: FooterTone) -> Self {
+        Self { parts: vec![FooterPart { label: label.into(), tone }] }
+    }
+}
+
+/// One part of a [`FooterNote`]: its text and how it is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FooterPart {
     pub label: SharedString,
     pub tone: FooterTone,
 }
@@ -671,17 +686,34 @@ impl PromptInput {
                     .into_any_element(),
             );
         }
+        let warning = self.held_color.unwrap_or(t.destructive);
         let note = self.footer_note.as_ref().map(|note| {
-            let color = match note.tone {
-                FooterTone::Muted => muted,
-                FooterTone::Warning => self.held_color.unwrap_or(t.destructive),
-            };
+            let mut parts: Vec<gpui::AnyElement> = Vec::new();
+            for (ix, part) in note.parts.iter().enumerate() {
+                if ix > 0 {
+                    parts.push(div().text_color(muted).child("·").into_any_element());
+                }
+                let color = match part.tone {
+                    FooterTone::Muted => muted,
+                    FooterTone::Warning => warning,
+                };
+                let selector: SharedString = format!("prompt-footer-note-{ix}").into();
+                parts.push(
+                    div()
+                        .debug_selector(move || selector.to_string())
+                        .text_color(color)
+                        .child(part.label.clone())
+                        .into_any_element(),
+                );
+            }
             div()
                 .debug_selector(|| "prompt-footer-note".into())
                 .ml_auto()
                 .px_1()
-                .text_color(color)
-                .child(note.label.clone())
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(parts)
         });
         div()
             .debug_selector(|| "prompt-footer".into())
@@ -1516,7 +1548,7 @@ mod tests {
         let (_, input, events, cx) = host();
         let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
         let item = |key: &'static str, label: &'static str| FooterItem { key: key.into(), label: label.into() };
-        let note = |tone| Some(FooterNote { label: "Context 7% · 29.8k/400k".into(), tone });
+        let note = |tone| Some(FooterNote::one("Context 7% · 29.8k/400k", tone));
         update(&input, cx, |input, cx| {
             input.set_footer(vec![item("mode", "Auto"), item("model", "Opus")], cx);
             input.set_footer_note(note(FooterTone::Muted), cx);
@@ -1537,9 +1569,35 @@ mod tests {
         let area = bounds("prompt-area", cx).expect("drawn");
         assert!(bounds("prompt-footer", cx).expect("the row shows").top() >= area.bottom());
         assert!(bounds("prompt-footer-note", cx).is_some());
-        assert_eq!(input.read_with(cx, |input, _| input.footer_note().map(|note| note.tone)), Some(FooterTone::Warning));
+        let tones = |input: &PromptInput| input.footer_note().map(|note| note.parts.iter().map(|part| part.tone).collect::<Vec<_>>());
+        assert_eq!(input.read_with(cx, |input, _| tones(input)), Some(vec![FooterTone::Warning]));
         update(&input, cx, |input, cx| input.set_footer_note(None, cx));
         assert!(input.read_with(cx, |input, _| input.footer_note().is_none() && input.footer().is_empty()));
+    }
+
+    /// The spec's "Parts in their own tones" (OpenSpec change
+    /// `agents-usage-claude`): the parts show in order, after one another,
+    /// each in its own tone, the whole still asking nothing.
+    #[test]
+    fn a_footer_notes_parts_show_in_order_each_in_its_tone() {
+        let (_, input, events, cx) = host();
+        let note = FooterNote {
+            parts: vec![
+                FooterPart { label: "Context 7% · 29.8k/400k".into(), tone: FooterTone::Muted },
+                FooterPart { label: "Week 81% · resets 2d".into(), tone: FooterTone::Warning },
+            ],
+        };
+        update(&input, cx, |input, cx| input.set_footer_note(Some(note.clone()), cx));
+        let first = bounds("prompt-footer-note-0", cx).expect("the first part shows");
+        let second = bounds("prompt-footer-note-1", cx).expect("the second part shows");
+        assert!(second.left() >= first.right(), "{second:?} after {first:?}");
+        let whole = bounds("prompt-footer-note", cx).expect("the note shows");
+        assert!(whole.left() <= first.left() && whole.right() >= second.right());
+        assert_eq!(input.read_with(cx, |input, _| input.footer_note().cloned()), Some(note));
+        click("prompt-footer-note-1", cx);
+        assert!(take(&events).is_empty(), "a press on a part asks nothing");
+        let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
+        assert_eq!(focused, Some(PromptFocus::Text), "the press takes no focus");
     }
 
     /// Submitted draws the spinner, and a set text replaces the draft.
