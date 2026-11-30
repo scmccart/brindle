@@ -341,7 +341,7 @@ pub fn footer_note_of(note: UsageNote) -> FooterNote {
         UsageLevel::Normal => FooterTone::Muted,
         UsageLevel::High => FooterTone::Warning,
     };
-    FooterNote { label: note.label.into(), tone }
+    FooterNote::one(note.label, tone)
 }
 
 /// The completion list's key for the prompt input's.

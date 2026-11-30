@@ -1616,9 +1616,9 @@ fn the_contexts_usage_is_the_footer_note() {
     f.feed(&[ready()]);
     assert_eq!(note(&mut f), None);
     f.feed(&[usage(29_754, 400_000)]);
-    assert_eq!(note(&mut f), Some(FooterNote { label: "Context 7% · 29.8k/400k".into(), tone: FooterTone::Muted }));
+    assert_eq!(note(&mut f), Some(FooterNote::one("Context 7% · 29.8k/400k", FooterTone::Muted)));
     f.feed(&[usage(340_000, 400_000)]);
-    assert_eq!(note(&mut f), Some(FooterNote { label: "Context 85% · 340k/400k".into(), tone: FooterTone::Warning }));
+    assert_eq!(note(&mut f), Some(FooterNote::one("Context 85% · 340k/400k", FooterTone::Warning)));
 }
 
 fn checklist_plan(id: &str, items: &[(&str, crate::agent::transcript::ItemStatus)]) -> Event {
