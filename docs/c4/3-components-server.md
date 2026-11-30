@@ -1,8 +1,64 @@
 # Level 3: components of the terminal server
 
-Inside `brindle-remote` (`remote-agent/src/`), one diagram per role. [Index](README.md) · previous: [the app's components](3-components-app.md) · next: [deployment](4-deployment.md)
+Inside `brindle-remote` (`remote-agent/src/`): how its modules layer, then one diagram per role. [Index](README.md) · previous: [the app's components](3-components-app.md) · next: [deployment](4-deployment.md)
 
 `remote-agent/src/main.rs` dispatches on the first argument: `serve`, `hold`, `relay`, the management commands (`list`, `kill`, `status`, `stop`, `check`), the Windows-only `launch` and the Linux-only hidden `login-env`.
+
+## Layering
+
+The crate's modules reference each other one way, read from the `use` items and `crate::` paths of its production code (2026-11-30):
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+flowchart TB
+    subgraph roles["Roles"]
+        role["`**core, holder, relay, cli, check**
+        *[Component: server/core.rs, core/, holder.rs, holder/, relay.rs, cli.rs, check.rs]*
+        No role names another, except the relay and cli calling check`"]:::component
+    end
+    subgraph pure["Pure code"]
+        acp["`**ACP client**
+        *[Component: acp/]*
+        Names no sibling module`"]:::component
+        policy["`**Policies and decisions**
+        *[Component: server/core/policy.rs, attachments.rs, files.rs, holder/policy.rs, login_env.rs]*
+        No IO. Each takes the ids, limits and plain types it decides over from its role's files`"]:::component
+    end
+    subgraph pieces["Shared pieces"]
+        shared["`**conn, event_loop, daemon, dir, build_id, fault**
+        *[Component: server/]*
+        Framed connections, the loop's types, the detached start, the server directory`"]:::component
+    end
+    subgraph seam["Platform seam"]
+        platform["`**platform/unix, platform/windows**
+        *[Component: server/platform/]*`"]:::component
+        pty["`**pty, conpty**
+        *[Component: pty.rs, pty/, conpty/]*
+        The PTY command and timings, the Linux PTY, the Windows pseudoconsole`"]:::component
+    end
+
+    role --> acp
+    role --> policy
+    role --> shared
+    role --> platform
+    role --> pty
+    policy -->|"Checkpoint and store types"| acp
+    policy -->|"Timings, Foreground"| pty
+    policy -->|"Listing types"| platform
+    shared --> platform
+    platform --> pty
+
+    classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
+    style roles fill:none,stroke:#bbb,stroke-dasharray:2 4
+    style pure fill:none,stroke:#bbb,stroke-dasharray:2 4
+    style pieces fill:none,stroke:#bbb,stroke-dasharray:2 4
+    style seam fill:none,stroke:#bbb,stroke-dasharray:2 4
+```
+
+- **Between the crate's modules nothing points up.** `server/` names `acp/`, `pty`, `conpty/` and `liveness.rs`; `conpty/` names `pty`; none of them names `server/`. The core and the holder name the same shared pieces and never each other.
+- **Inside a role, files name each other both ways.** A policy file is pure, and takes what it decides over from its role: `core/policy.rs` names `clients::ClientToken`, `sessions::{Life, Ownership, CHECKPOINT_AFTER}` and the core's limits, and `attachments.rs` and `files.rs` re-export the seam's plain listing types (`Listed`, `DirEntry`).
+- **One two-way pair, by design.** `event_loop.rs` and `daemon.rs` re-export their platform's items, and the platform modules name the types those two files define for both platforms (`Interest`, `timestamp`).
+- **`tests/architecture.rs` holds part of this:** the schema crate stays in `acp/`, and a platform `cfg` stays in its seam. The order between the modules is kept by review.
 
 ## The core (`serve`)
 
@@ -62,6 +118,9 @@ flowchart TB
     protocol["`**brindle-remote-protocol**
     *[Component: crate]*
     Client protocol and H1 codecs`"]:::lib
+    transcript["`**brindle-transcript**
+    *[Component: crate]*
+    Events, attachment ids`"]:::lib
     holder["`**Holder**
     *[Container]*`"]:::container
     files[("`**Kept attachments**
@@ -86,6 +145,8 @@ flowchart TB
     agents --> policy
     holders --> policy
     screen --> termcore
+    agents --> transcript
+    kept --> transcript
     clients --> protocol
     holders --> protocol
     clients --> platform
@@ -99,8 +160,10 @@ flowchart TB
     style core fill:none,stroke:#888,stroke-dasharray:5 5
 ```
 
+- **The core is one struct.** `clients.rs`, `manage.rs`, `sessions.rs`, `agents.rs`, `commands.rs`, `kept.rs`, `finder.rs`, `process.rs` and `holders.rs` are each an `impl Core` block over the same state, split by concern. The arrows between them are calls among parts of one loop, not layers: they name each other's types freely. `policy.rs`, `attachments.rs` and `files.rs` are the pure code those blocks call, and `screen.rs` is a type of its own.
+- **The crates.** Every file of the core names `brindle-remote-protocol`; the diagram draws the two parts that speak it on a connection. `brindle-transcript` is named by `agents.rs`, `kept.rs`, `attachments.rs` and `policy.rs`, and `brindle-term-core` by `screen.rs` and `sessions.rs`.
 - **A session's content is a screen or an agent.** A terminal session has an emulator the core feeds whether or not a client is attached. An agent session has an `AgentSession` from the ACP reducer instead.
-- **The core and the holder name no platform type.** What they need from the system is in `server/platform/{unix,windows}`, two module sets with the same items (`event_loop`, `conn`, `listen`, `lock`, `daemon`, `pty`, `piped`, `dir`, `files`, `store`, `sys`).
+- **The core and the holder name no platform type.** What they need from the system is in `server/platform/{unix,windows}`, two module sets with the same items (`event_loop`, `conn`, `listen`, `lock`, `daemon`, `pty`, `piped`, `dir`, `files`, `store`, `sys`), and in the crate's `pty` module (the PTY command, the shutdown timings, a session's `Foreground`, with the Linux PTY in `pty/unix.rs`) and `conpty/`.
 - **Checkpoints go to the holder.** After 512 KiB of a session's output (`CHECKPOINT_AFTER`), before a step-down and on a detach, the core renders the session and sends it to the holder, which then drops the output the checkpoint covers.
 
 ## The core's ACP client
