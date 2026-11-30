@@ -634,7 +634,7 @@ While the close confirmation is open, `--dump-screen-after` SHALL print a `--- c
 - **THEN** the dump has a `--- confirm close` line naming zone 1 as `working`, and `--- focus confirm stop=cancel modality=keyboard`
 
 ### Requirement: Rendered blocks in the dump
-In an agent zone's dump, each agent message's and thought's `--- entry` line SHALL keep its Markdown source and SHALL be followed by one `--- block entry=N part=K kind=KIND "TEXT"` line per top-level block, in order: KIND is `paragraph`, `heading:L`, `code` or `code:LANG`, `list`, `quote`, `table` or `rule`, and TEXT the block's shown text escaped onto one line. `--wait-for` SHALL match them.
+In an agent zone's dump, each agent message's and thought's `--- entry` line SHALL keep its Markdown source and SHALL be followed by one `--- block entry=N part=K kind=KIND "TEXT"` line per top-level block, in order: KIND is `paragraph`, `heading:L`, `code` or `code:LANG`, `list`, `quote`, `table` or `rule`, and TEXT the block's shown text escaped onto one line. A top-level table or list SHALL be one line however long it is, and K SHALL count top-level blocks. `--wait-for` SHALL match them.
 
 #### Scenario: A fence in the dump
 - **WHEN** entry 2, an agent message, is `Try:` then a blank line and a fence opened with three backticks and `rust` holding `fn main() {}`, and the dump is taken
@@ -643,6 +643,10 @@ In an agent zone's dump, each agent message's and thought's `--- entry` line SHA
 #### Scenario: User messages have no blocks
 - **WHEN** entry 1 is the user's message `**hi**` and the dump is taken
 - **THEN** the dump has `--- entry 1 user "**hi**"` and no `--- block entry=1` line
+
+#### Scenario: A long table is one block
+- **WHEN** entry 2, an agent message, is `Rows:`, a blank line, and a two-column table with header `| n | sq |` and 120 body rows `| 1 | 1 |` to `| 120 | 14400 |`, followed by a blank line and `Done.`, and the dump is taken
+- **THEN** the dump has `--- block entry=2 part=1 kind=table` with the header and all 120 rows in order, one per line, and then `--- block entry=2 part=2 kind=paragraph "Done."`
 
 ### Requirement: Links in the dump
 Each link in a block SHALL add, after that block's line and in order, a `--- link entry=N part=K target="URI" text="TEXT" action=ACTION` line, ACTION being what a ctrl-click would do on this platform: `open`, `confirm`, or `refuse:no-scheme`, `refuse:scheme`, `refuse:other-host` or `refuse:no-drive`. `--wait-for` SHALL match them.
