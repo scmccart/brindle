@@ -16,7 +16,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use brindle_ui::{
-    Code, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, RichBlock, RunStyle, Table, Task,
+    Code, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece, RichBlock, RunStyle, Table, Task,
 };
 use gpui::SharedString;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
@@ -41,19 +41,41 @@ fn options() -> Options {
     Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES
 }
 
-/// One top-level block of a message: its range in the source and what it
-/// draws.
+/// A top-level table of more body rows than this is drawn in parts of this
+/// many rows (OpenSpec change `agents-markdown-long-blocks`, decision 2):
+/// the conversation's list lays out every item in view on every frame, so
+/// an item stays about this size.
+pub const TABLE_ROWS: usize = 50;
+/// The same for a top-level list's items.
+pub const LIST_ITEMS: usize = 50;
+
+/// One top-level block of a message, or a run of a long top-level table's
+/// rows or list's items: its range in the source, what it draws, and
+/// whether it continues the part before it (the same table or list).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub range: Range<usize>,
     pub block: Arc<RichBlock>,
+    pub continues: bool,
 }
 
-/// `source` as Markdown, one part per top-level block in order. Source
-/// with no block (empty, blank lines, only a link reference definition) is
-/// one empty paragraph covering it, so a message that has started shows.
+/// `source` as Markdown, one part per top-level block in order, a top-level
+/// table of more than [`TABLE_ROWS`] body rows or list of more than
+/// [`LIST_ITEMS`] items as a part per run of that many. Source with no
+/// block (empty, blank lines, only a link reference definition) is one
+/// empty paragraph covering it, so a message that has started shows.
 pub fn render(source: &str) -> Vec<Part> {
-    let mut walk = Walk::new(source);
+    walk(source, true)
+}
+
+/// [`render`] without splitting a long table or list: for Markdown drawn
+/// as one list item, a thought's or a tool text item's.
+pub fn render_whole(source: &str) -> Vec<Part> {
+    walk(source, false)
+}
+
+fn walk(source: &str, split: bool) -> Vec<Part> {
+    let mut walk = Walk::new(source, split);
     for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
         walk.event(event, range);
     }
@@ -170,7 +192,13 @@ struct OpenImage {
 /// The walk over the parser's events.
 struct Walk<'a> {
     source: &'a str,
+    /// Whether long top-level tables and lists are split into parts.
+    split: bool,
     parts: Vec<Part>,
+    /// Where each body row of the top-level table being built starts, and
+    /// each item of the top-level list.
+    row_starts: Vec<usize>,
+    item_starts: Vec<usize>,
     /// The range of the top-level block being built.
     top: Option<Range<usize>>,
     /// The last event's range, for content outside any block.
@@ -243,10 +271,13 @@ fn image_text(alt: &str, target: &str) -> String {
 }
 
 impl<'a> Walk<'a> {
-    fn new(source: &'a str) -> Self {
+    fn new(source: &'a str, split: bool) -> Self {
         Self {
             source,
+            split,
             parts: Vec::new(),
+            row_starts: Vec::new(),
+            item_starts: Vec::new(),
             top: None,
             last: 0..0,
             frames: Vec::new(),
@@ -380,6 +411,9 @@ impl<'a> Walk<'a> {
             }
             Tag::List(start) => {
                 self.begin_block(range);
+                if self.frames.is_empty() {
+                    self.item_starts.clear();
+                }
                 let kind = match start {
                     Some(start) => ListKind::Numbered { start },
                     None => ListKind::Bullet,
@@ -391,14 +425,20 @@ impl<'a> Walk<'a> {
                 if self.skipped > 0 {
                     self.skipped += 1;
                 } else {
+                    if let [Frame::List { .. }] = self.frames.as_slice() {
+                        self.item_starts.push(range.start);
+                    }
                     self.frames.push(Frame::Item { task: None, blocks: Vec::new() });
                 }
             }
             Tag::Table(aligns) => {
                 self.begin_block(range.clone());
+                if self.frames.is_empty() {
+                    self.row_starts.clear();
+                }
                 if aligns.len() > MAX_COLUMNS {
                     let text = self.source.get(range).unwrap_or_default().to_string();
-                    self.emit(RichBlock::Code(Code { label: None, text: text.into() }));
+                    self.emit(RichBlock::Code(Code::new(None, text)));
                     self.wide_table = 1;
                 } else {
                     let columns = aligns.iter().map(column_align).collect();
@@ -408,6 +448,9 @@ impl<'a> Walk<'a> {
             Tag::TableHead | Tag::TableRow => {
                 if let Some(Leaf::Table(table)) = &mut self.leaf {
                     table.row.clear();
+                    if matches!(tag, Tag::TableRow) && self.frames.is_empty() {
+                        self.row_starts.push(range.start);
+                    }
                 }
             }
             Tag::TableCell => {
@@ -610,17 +653,77 @@ impl<'a> Walk<'a> {
         let block = match leaf {
             Leaf::Paragraph(buf) => RichBlock::Paragraph(buf.finish()),
             Leaf::Heading(level, buf) => RichBlock::Heading { level, text: buf.finish() },
-            Leaf::Code { label, text } => RichBlock::Code(Code { label, text: text.into() }),
+            Leaf::Code { label, text } => RichBlock::Code(Code::new(label, text)),
             Leaf::Html(text) => RichBlock::Paragraph(Inline::plain(text.trim_end_matches('\n').to_string())),
-            Leaf::Table(table) => RichBlock::Table(Table::new(table.columns, table.head, table.rows)),
+            Leaf::Table(table) => match self.runs(table.rows.len(), TABLE_ROWS, &self.row_starts) {
+                Some(bounds) => {
+                    let TableBuf { columns, head, rows, .. } = table;
+                    let count = bounds.len() - 1;
+                    let mut rows = rows.into_iter();
+                    let pieces = (0..count).map(|k| {
+                        let piece = match (k == 0, k + 1 == count) {
+                            (true, _) => Piece::First,
+                            (false, false) => Piece::Middle,
+                            (false, true) => Piece::Last,
+                        };
+                        let run: Vec<Vec<Inline>> = rows.by_ref().take(TABLE_ROWS).collect();
+                        RichBlock::Table(Table::new(columns.clone(), head.clone(), run).with_piece(piece))
+                    });
+                    let pieces: Vec<RichBlock> = pieces.collect();
+                    self.push_runs(&bounds, pieces);
+                    return;
+                }
+                None => RichBlock::Table(Table::new(table.columns, table.head, table.rows)),
+            },
         };
         self.emit(block);
+    }
+
+    /// The bounds of a top-level table's or list's runs of `bound` rows or
+    /// items, when it is split: its start, each later run's first row's or
+    /// item's start, and its end. `None` for a block kept whole: not split,
+    /// not at the top level, no longer than `bound`, or starts that don't
+    /// match it (never, from the parser).
+    fn runs(&self, count: usize, bound: usize, starts: &[usize]) -> Option<Vec<usize>> {
+        if !self.split || !self.frames.is_empty() || count <= bound || starts.len() != count {
+            return None;
+        }
+        let range = self.top.clone().unwrap_or_else(|| self.last.clone());
+        let mut bounds = vec![range.start];
+        bounds.extend(starts.iter().skip(bound).step_by(bound).copied());
+        bounds.push(range.end);
+        bounds.windows(2).all(|pair| pair[0] < pair[1]).then_some(bounds)
+    }
+
+    /// One part per run, the top-level block's range cut at `bounds`.
+    fn push_runs(&mut self, bounds: &[usize], blocks: Vec<RichBlock>) {
+        self.top = None;
+        for (k, block) in blocks.into_iter().enumerate() {
+            let range = bounds[k]..bounds[k + 1];
+            self.parts.push(Part { range, block: Arc::new(block), continues: k > 0 });
+        }
     }
 
     fn close_frame(&mut self, frame: Frame) {
         match frame {
             Frame::Quote(blocks) => self.emit(RichBlock::Quote(blocks)),
-            Frame::List { kind, items } => self.emit(RichBlock::List { kind, items }),
+            Frame::List { kind, items } => match self.runs(items.len(), LIST_ITEMS, &self.item_starts) {
+                Some(bounds) => {
+                    let mut items = items.into_iter();
+                    let runs = (0..bounds.len() - 1).map(|k| {
+                        let kind = match kind {
+                            ListKind::Numbered { start } => {
+                                ListKind::Numbered { start: start.saturating_add((k * LIST_ITEMS) as u64) }
+                            }
+                            ListKind::Bullet => ListKind::Bullet,
+                        };
+                        RichBlock::List { kind, items: items.by_ref().take(LIST_ITEMS).collect() }
+                    });
+                    let runs: Vec<RichBlock> = runs.collect();
+                    self.push_runs(&bounds, runs);
+                }
+                None => self.emit(RichBlock::List { kind, items }),
+            },
             Frame::Item { task, blocks } => match self.frames.last_mut() {
                 Some(Frame::List { items, .. }) => items.push(ListItem { task, blocks }),
                 Some(Frame::Quote(_) | Frame::Item { .. }) | None => {
@@ -639,7 +742,7 @@ impl<'a> Walk<'a> {
             Some(Frame::List { items, .. }) => items.push(ListItem { task: None, blocks: vec![block] }),
             None => {
                 let range = self.top.take().unwrap_or_else(|| self.last.clone());
-                self.parts.push(Part { range, block: Arc::new(block) });
+                self.parts.push(Part { range, block: Arc::new(block), continues: false });
             }
         }
     }
@@ -652,7 +755,7 @@ impl<'a> Walk<'a> {
         }
         if self.parts.is_empty() {
             let block = RichBlock::Paragraph(Inline::default());
-            self.parts.push(Part { range: 0..self.source.len(), block: Arc::new(block) });
+            self.parts.push(Part { range: 0..self.source.len(), block: Arc::new(block), continues: false });
         }
         self.parts
     }
@@ -718,8 +821,7 @@ pub fn kind_word(block: &RichBlock) -> String {
         }
         RichBlock::Code(code) => {
             let lang: String = code
-                .label
-                .as_ref()
+                .label()
                 .map_or("", |label| label.as_ref())
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '#' | '.' | '_' | '-'))
@@ -741,7 +843,7 @@ pub fn kind_word(block: &RichBlock) -> String {
 pub fn shown_text(block: &RichBlock) -> String {
     match block {
         RichBlock::Paragraph(text) | RichBlock::Heading { text, .. } => text.text().to_string(),
-        RichBlock::Code(code) => code.text.to_string(),
+        RichBlock::Code(code) => code.copy_text(),
         RichBlock::List { kind, items } => {
             let mut lines = Vec::new();
             for (index, item) in items.iter().enumerate() {
@@ -764,11 +866,23 @@ pub fn shown_text(block: &RichBlock) -> String {
         RichBlock::Quote(blocks) => {
             blocks_text(blocks).split('\n').map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n")
         }
+        // A later piece of a split table leaves its head to the first, so
+        // the pieces' texts joined are the whole table's.
         RichBlock::Table(table) => {
             let row = |cells: &[Inline]| cells.iter().map(|cell| cell.text().as_ref()).collect::<Vec<_>>().join(" | ");
-            std::iter::once(row(table.head())).chain(table.rows().iter().map(|cells| row(cells))).collect::<Vec<_>>().join("\n")
+            let head = table_head_shown(table).then(|| row(table.head()));
+            head.into_iter().chain(table.rows().iter().map(|cells| row(cells))).collect::<Vec<_>>().join("\n")
         }
         RichBlock::Rule => String::new(),
+    }
+}
+
+/// Whether a table's head counts as its own: a whole table's and a split
+/// one's first piece's.
+fn table_head_shown(table: &Table) -> bool {
+    match table.piece() {
+        Piece::Whole | Piece::First => true,
+        Piece::Middle | Piece::Last => false,
     }
 }
 
@@ -813,17 +927,18 @@ fn collect_links<'b>(block: &'b RichBlock, found: &mut Vec<(&'b InlineLink, &'b 
             }
         }
         RichBlock::Table(table) => {
-            for cell in table.head().iter().chain(table.rows().iter().flatten()) {
+            let head = if table_head_shown(table) { table.head() } else { &[] };
+            for cell in head.iter().chain(table.rows().iter().flatten()) {
                 inline_links(cell, found);
             }
         }
     }
 }
 
-/// The last code block's text in `block`, at any depth.
-pub fn last_code(block: &RichBlock) -> Option<&SharedString> {
+/// The last code block in `block`, at any depth.
+pub fn last_code(block: &RichBlock) -> Option<&Code> {
     match block {
-        RichBlock::Code(code) => Some(&code.text),
+        RichBlock::Code(code) => Some(code),
         RichBlock::List { items, .. } => items.iter().rev().flat_map(|item| item.blocks.iter().rev()).find_map(last_code),
         RichBlock::Quote(blocks) => blocks.iter().rev().find_map(last_code),
         RichBlock::Paragraph(_) | RichBlock::Heading { .. } | RichBlock::Table(_) | RichBlock::Rule => None,
@@ -939,7 +1054,10 @@ mod tests {
     fn an_empty_source_is_one_empty_paragraph() {
         for source in ["", "\n\n", "   \n", "[d]: https://example.com"] {
             let parts = render(source);
-            assert_eq!(parts, [Part { range: 0..source.len(), block: Arc::new(RichBlock::Paragraph(Inline::default())) }]);
+            assert_eq!(
+                parts,
+                [Part { range: 0..source.len(), block: Arc::new(RichBlock::Paragraph(Inline::default())), continues: false }]
+            );
         }
     }
 
@@ -977,7 +1095,7 @@ mod tests {
     #[test]
     fn code_blocks_keep_their_text_and_take_the_info_strings_first_word() {
         let code = |label: Option<&str>, text: &str| {
-            RichBlock::Code(Code { label: label.map(|l| l.to_string().into()), text: text.to_string().into() })
+            RichBlock::Code(Code::new(label.map(|l| l.to_string().into()), text.to_string()))
         };
         assert_eq!(one("```rust\nfn main() {}\n```"), code(Some("rust"), "fn main() {}\n"));
         assert_eq!(one("```rust ignore\n  a\n\n  b\n```"), code(Some("rust"), "  a\n\n  b\n"));
@@ -1185,8 +1303,8 @@ mod tests {
         let parts = render(&source);
         assert_eq!(parts.len(), 3);
         let RichBlock::Code(code) = &*parts[1].block else { panic!("{parts:?}") };
-        assert_eq!(code.label, None);
-        assert_eq!(code.text.trim_end(), head);
+        assert_eq!(code.label(), None);
+        assert_eq!(code.copy_text().trim_end(), head);
         assert_eq!(kind_word(&parts[2].block), "paragraph");
         let fits = format!("|{}\n|{}", " h |".repeat(MAX_COLUMNS), " - |".repeat(MAX_COLUMNS));
         assert!(matches!(one(&fits), RichBlock::Table(table) if table.width() == MAX_COLUMNS));
@@ -1314,7 +1432,7 @@ mod tests {
     #[test]
     fn the_dumps_kind_words() {
         let code = |label: Option<&str>| {
-            RichBlock::Code(Code { label: label.map(|l| l.to_string().into()), text: "x\n".into() })
+            RichBlock::Code(Code::new(label.map(|l| l.to_string().into()), "x\n".into()))
         };
         assert_eq!(kind_word(&code(Some("c++ \"x\""))), "code:c++x");
         assert_eq!(kind_word(&code(Some("C#"))), "code:C#");
@@ -1356,8 +1474,162 @@ mod tests {
 
     #[test]
     fn the_last_code_block_at_any_depth() {
-        assert_eq!(last_code(&one("```\na\n```")).map(|t| t.as_ref()), Some("a\n"));
-        assert_eq!(last_code(&one("- ```\n  a\n  ```\n- > ```\n  > b\n  > ```")).map(|t| t.as_ref()), Some("b\n"));
+        assert_eq!(last_code(&one("```\na\n```")).map(Code::copy_text).as_deref(), Some("a\n"));
+        assert_eq!(last_code(&one("- ```\n  a\n  ```\n- > ```\n  > b\n  > ```")).map(Code::copy_text).as_deref(), Some("b\n"));
         assert_eq!(last_code(&one("plain")), None);
+    }
+
+    // OpenSpec change `agents-markdown-long-blocks`, decision 2: long
+    // top-level tables and lists in continuation parts.
+
+    /// A table of `rows` body rows, `| r N | c N |`, its header `| a | b |`.
+    fn long_table(rows: usize) -> String {
+        let mut out = String::from("| a | b |\n| - | - |\n");
+        for n in 1..=rows {
+            out.push_str(&format!("| r {n} | c {n} |\n"));
+        }
+        out
+    }
+
+    /// The table a part draws.
+    fn table_of(part: &Part) -> &Table {
+        match &*part.block {
+            RichBlock::Table(table) => table,
+            other => panic!("not a table: {other:?}"),
+        }
+    }
+
+    /// A list part's kind and number of items.
+    fn list_of(part: &Part) -> (ListKind, usize) {
+        match &*part.block {
+            RichBlock::List { kind, items } => (*kind, items.len()),
+            other => panic!("not a list: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_long_table_renders_as_parts_of_fifty_rows() {
+        let parts = render(&long_table(120));
+        assert_eq!(parts.len(), 3, "{parts:#?}");
+        let rows: Vec<usize> = parts.iter().map(|part| table_of(part).rows().len()).collect();
+        assert_eq!(rows, [TABLE_ROWS, TABLE_ROWS, 20]);
+        let pieces: Vec<Piece> = parts.iter().map(|part| table_of(part).piece()).collect();
+        assert_eq!(pieces, [Piece::First, Piece::Middle, Piece::Last]);
+        for part in &parts {
+            let head: Vec<&str> = table_of(part).head().iter().map(|cell| cell.text().as_ref()).collect();
+            assert_eq!(head, ["a", "b"], "every piece keeps the head, for its width");
+        }
+        assert_eq!(table_of(&parts[1]).rows()[0][0].text().as_ref(), "r 51");
+        assert_eq!(parts.iter().map(|part| part.continues).collect::<Vec<_>>(), [false, true, true]);
+        // At the bound, one part.
+        let whole = render(&long_table(TABLE_ROWS));
+        assert_eq!(whole.len(), 1);
+        assert_eq!(table_of(&whole[0]).piece(), Piece::Whole);
+        assert!(!whole[0].continues);
+        assert_eq!(render(&long_table(TABLE_ROWS + 1)).len(), 2);
+    }
+
+    #[test]
+    fn a_long_numbered_list_continues_its_numbers_across_parts() {
+        let source: String = (0..120).map(|n| format!("{}. item {n}\n", n + 3)).collect();
+        let parts = render(&source);
+        let lists: Vec<(ListKind, usize)> = parts.iter().map(list_of).collect();
+        assert_eq!(
+            lists,
+            [
+                (ListKind::Numbered { start: 3 }, LIST_ITEMS),
+                (ListKind::Numbered { start: 53 }, LIST_ITEMS),
+                (ListKind::Numbered { start: 103 }, 20)
+            ]
+        );
+        assert!(shown_text(&parts[1].block).starts_with("53. item 50\n"), "{}", shown_text(&parts[1].block));
+        assert!(shown_text(&parts[2].block).ends_with("122. item 119"));
+        assert_eq!(render(&source[..source.find("51. ").unwrap_or(0)]).len(), 1, "48 items: one part");
+    }
+
+    #[test]
+    fn a_bullet_list_of_120_items_is_three_parts_of_the_same_kind() {
+        let bullets: String = (0..120).map(|n| format!("- item {n}\n")).collect();
+        let parts = render(&bullets);
+        assert_eq!(parts.iter().map(list_of).collect::<Vec<_>>(), [(ListKind::Bullet, 50), (ListKind::Bullet, 50), (ListKind::Bullet, 20)]);
+        let tasks: String = (0..120).map(|n| format!("- [{}] task {n}\n", if n % 2 == 0 { "x" } else { " " })).collect();
+        let parts = render(&tasks);
+        assert_eq!(parts.len(), 3);
+        assert!(shown_text(&parts[1].block).starts_with("- [x] task 50\n- [ ] task 51"), "{}", shown_text(&parts[1].block));
+    }
+
+    #[test]
+    fn continuation_parts_cover_the_block_in_order() {
+        let list: String = (0..120).map(|n| format!("- item {n}\n")).collect();
+        let source = format!("Before.\n\n{}\nBetween.\n\n{list}\nAfter.\n", long_table(120));
+        let parts = render(&source);
+        let whole = render_whole(&source);
+        assert_eq!(whole.len(), 5, "{whole:#?}");
+        assert_eq!(parts.len(), 9, "a paragraph, three table parts, a paragraph, three list parts, a paragraph");
+        for (block, at) in [(&whole[1], 1), (&whole[3], 5)] {
+            let run = &parts[at..at + 3];
+            assert_eq!(run[0].range.start, block.range.start, "the first part starts with the block");
+            assert_eq!(run[2].range.end, block.range.end, "the last ends with it");
+            for pair in run.windows(2) {
+                assert_eq!(pair[0].range.end, pair[1].range.start, "contiguous: {:?}", pair);
+            }
+            assert_eq!(run.iter().map(|part| part.continues).collect::<Vec<_>>(), [false, true, true]);
+        }
+        assert_eq!(&source[parts[2].range.clone()][..9], "| r 51 | ", "a part starts at its first row");
+        assert_eq!(&source[parts[6].range.clone()][..9], "- item 50", "or its first item");
+        for at in [0, 4, 8] {
+            assert_eq!(parts[at], Part { continues: false, ..whole[at / 2].clone() }, "other blocks are as they were");
+        }
+    }
+
+    #[test]
+    fn a_growing_table_keeps_its_earlier_parts() {
+        let whole_text = format!("Rows:\n\n{}", long_table(120));
+        let whole = render(&whole_text);
+        let head_end = "Rows:\n\n| a | b |\n| - | - |\n".len();
+        let ends = whole_text.match_indices('\n').map(|(at, _)| at + 1).filter(|end| *end > head_end);
+        for end in ends {
+            let parts = render(&whole_text[..end]);
+            let kept = parts.len().saturating_sub(2);
+            assert_eq!(parts[..kept], whole[..kept], "the prefix to {end}");
+        }
+    }
+
+    #[test]
+    fn a_nested_list_and_a_table_in_a_quote_stay_whole() {
+        let nested: String = (0..120).map(|n| format!("  - inner {n}\n")).collect();
+        let parts = render(&format!("- outer\n{nested}- last\n"));
+        assert_eq!(parts.len(), 1, "a top-level list of two items");
+        let quoted: String = long_table(120).lines().map(|line| format!("> {line}\n")).collect();
+        let parts = render(&quoted);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(kind_word(&parts[0].block), "quote");
+        // A thought's or a tool text item's Markdown isn't split.
+        assert_eq!(render_whole(&long_table(120)).len(), 1);
+        assert_eq!(table_of(&render_whole(&long_table(120))[0]).piece(), Piece::Whole);
+    }
+
+    #[test]
+    fn a_split_tables_shown_text_is_the_whole_tables() {
+        let source = long_table(120);
+        let joined = render(&source).iter().map(|part| shown_text(&part.block)).collect::<Vec<_>>().join("\n");
+        assert_eq!(joined, shown_text(&render_whole(&source)[0].block));
+        assert_eq!(joined.matches("a | b").count(), 1, "the head once");
+        let list: String = (0..120).map(|n| format!("{}. item\n", n + 1)).collect();
+        let joined = render(&list).iter().map(|part| shown_text(&part.block)).collect::<Vec<_>>().join("\n");
+        assert_eq!(joined, shown_text(&render_whole(&list)[0].block));
+    }
+
+    #[test]
+    fn a_continued_table_piece_lists_its_rows_links_only() {
+        let mut source = String::from("| [h](https://h.example) | b |\n| - | - |\n");
+        for n in 1..=120 {
+            source.push_str(&format!("| r {n} | {} |\n", if n == 60 { "https://r.example" } else { "c" }));
+        }
+        let targets: Vec<String> = render(&source)
+            .iter()
+            .flat_map(|part| block_links(&part.block).into_iter().map(|(link, _)| link.target.to_string()).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(targets, ["https://h.example", "https://r.example"]);
     }
 }

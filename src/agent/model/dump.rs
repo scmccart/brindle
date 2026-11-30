@@ -325,14 +325,25 @@ impl ChatModel {
         self.lines(None, None, offer, plan)
     }
 
-    /// The `--- block` line of each of entry `id`'s rendered parts, in
-    /// order, each followed by a `--- link` line per link in it.
+    /// The `--- block` line of each of entry `id`'s top-level blocks, in
+    /// order, each followed by a `--- link` line per link in it. A long
+    /// table's or list's parts are one block (OpenSpec change
+    /// `agents-markdown-long-blocks`, decision 5): the first part's kind,
+    /// the parts' texts joined, all their links.
     fn part_lines(&self, id: EntryId, plan: &dyn Fn(&str) -> Plan) -> String {
         let mut out = String::new();
-        for (index, part) in self.rendered.get(&id).into_iter().flatten().enumerate() {
-            let (kind, text) = (markdown::kind_word(&part.block), markdown::shown_text(&part.block));
+        let mut groups: Vec<Vec<&markdown::Part>> = Vec::new();
+        for part in self.rendered.get(&id).into_iter().flatten() {
+            match groups.last_mut() {
+                Some(group) if part.continues => group.push(part),
+                Some(_) | None => groups.push(vec![part]),
+            }
+        }
+        for (index, group) in groups.iter().enumerate() {
+            let kind = markdown::kind_word(&group[0].block);
+            let text = group.iter().map(|part| markdown::shown_text(&part.block)).collect::<Vec<_>>().join("\n");
             out.push_str(&format!("--- block entry={id} part={index} kind={kind} {text:?}\n"));
-            for (link, text) in markdown::block_links(&part.block) {
+            for (link, text) in group.iter().flat_map(|part| markdown::block_links(&part.block)) {
                 let action = markdown::link_action(&link.target, plan(&link.target));
                 out.push_str(&format!(
                     "--- link entry={id} part={index} target={:?} text={text:?} action={}\n",
@@ -926,6 +937,45 @@ mod tests {
         zone.feed(&[added(4, agent("[f](file:///etc/hosts)"))]);
         let windows = |uri: &str| crate::terminal::links::plan(uri, "thishost", true);
         assert!(zone.model.wait_text(&found(&zone.model), &windows).contains("action=refuse:no-drive\n"));
+    }
+
+    /// `agents-markdown-long-blocks` decision 5: a table split into parts
+    /// is one `--- block` line, its head once and every row, `part=K`
+    /// counting top-level blocks, its links all under that `K`.
+    #[test]
+    fn a_split_table_is_one_block_line_in_the_dump() {
+        let mut zone = Zone::ready();
+        let mut table = String::from("| [h](https://h.example) | b |\n| - | - |\n");
+        for n in 1..=120 {
+            table.push_str(&format!("| {n} | {} |\n", if n == 75 { "[r](https://r.example)" } else { "x" }));
+        }
+        zone.feed(&[added(1, agent(&format!("Rows:\n\n{table}\nDone.")))]);
+        assert_eq!(zone.model.rendered[&EntryId(1)].len(), 5, "rendered as five parts");
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let rows: Vec<String> = (1..=120).map(|n| format!("{n} | {}", if n == 75 { "r" } else { "x" })).collect();
+        let expected = format!(
+            "--- block entry=1 part=0 kind=paragraph \"Rows:\"\n\
+             --- block entry=1 part=1 kind=table {:?}\n\
+             --- link entry=1 part=1 target=\"https://h.example\" text=\"h\" action=open\n\
+             --- link entry=1 part=1 target=\"https://r.example\" text=\"r\" action=open\n\
+             --- block entry=1 part=2 kind=paragraph \"Done.\"\n",
+            format!("h | b\n{}", rows.join("\n"))
+        );
+        assert!(dump.contains(&expected), "{dump}");
+        assert_eq!(dump.matches("--- block entry=1").count(), 3, "{dump}");
+    }
+
+    #[test]
+    fn a_split_list_is_one_block_line_numbered_on() {
+        let mut zone = Zone::ready();
+        let list: String = (1..=120).map(|n| format!("{n}. item {n}\n")).collect();
+        zone.feed(&[added(1, agent(&list))]);
+        assert_eq!(zone.model.rendered[&EntryId(1)].len(), 3, "rendered as three parts");
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux);
+        let items: Vec<String> = (1..=120).map(|n| format!("{n}. item {n}")).collect();
+        let expected = format!("--- block entry=1 part=0 kind=list {:?}\n", items.join("\n"));
+        assert!(dump.contains(&expected), "{dump}");
+        assert_eq!(dump.matches("--- block entry=1").count(), 1, "{dump}");
     }
 
     /// `agents-prompt-context` 4.6 (decision 10): a user entry's count and

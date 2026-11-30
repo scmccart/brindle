@@ -1140,6 +1140,46 @@ pub fn markdown_stream(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
+/// `agent-markdown-long-table`'s table: a two-column table of `rows` body
+/// rows, `| N | vN |`, its source and its dump text.
+fn long_table(rows: std::ops::RangeInclusive<usize>) -> (String, Vec<String>) {
+    let source = rows.clone().map(|n| format!("| {n} | v{n} |\n")).collect();
+    (source, rows.map(|n| format!("{n} | v{n}")).collect())
+}
+
+/// A 120-row table and a 120-item numbered list in one reply (OpenSpec
+/// change `agents-markdown-long-blocks`): drawn in parts of 50 rows or
+/// items, they are still one `--- block` line each, the table's head once
+/// and every row, the list numbered 1 to 120, and the paragraph after them
+/// `part=3`. The table streams: the agent holds the rest of the reply
+/// after row 70 (a part boundary passed) until the case's gate opens.
+pub fn markdown_long_table(ctx: &Ctx) -> Result<Outcome> {
+    let (first, mut rows) = long_table(1..=70);
+    let (rest, more) = long_table(71..=120);
+    rows.extend(more);
+    let list: String = (1..=120).map(|n| format!("{n}. item {n}\n")).collect();
+    let items: Vec<String> = (1..=120).map(|n| format!("{n}. item {n}")).collect();
+    let gate_file = gate(ctx, "rest");
+    let profile = Script::ready(&ctx.dir.join("long.jsonl"))
+        .step("expect session/prompt")
+        .step(says(&format!("Rows:\n\n| N | Value |\n| - | - |\n{first}")))
+        .step(format!("wait-file {}", gate_file.display()))
+        .step(says(&format!("{rest}\n{list}\nDone.\n")))
+        .step(stop("end_turn"))
+        .profile(ctx, "long")?;
+    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for("70 | v70");
+    let out = touch_from_shell(run, &gate_file, true).wait_for(ENDED).dump_at(9.0).run()?;
+    waited(&out)?;
+    let parts = [
+        part(0, "paragraph", "Rows:"),
+        part(1, "table", &format!("N | Value\n{}", rows.join("\n"))),
+        part(2, "list", &items.join("\n")),
+        part(3, "paragraph", "Done."),
+    ];
+    ensure!(out.dump.agent_blocks(2) == parts, "the message's blocks {:#?}", out.dump.agent_blocks(2));
+    Ok(Outcome::Pass)
+}
+
 /// Copy Last Code Block puts the last code block of the agent's last
 /// message on the clipboard, its text as the agent wrote it, and Copy Last
 /// Agent Message still copies the message's Markdown source; a paste into

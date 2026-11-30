@@ -41,8 +41,8 @@ use brindle_ui::{
 };
 use brindle_ui::{Diff, DiffRowData, DiffSign};
 use brindle_ui::{
-    Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Response, RichBlock, RunStyle,
-    Table, Task,
+    Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece as TablePiece, Response, RichBlock,
+    RunStyle, Table, Task,
 };
 use std::sync::Arc;
 use gpui::{
@@ -685,6 +685,25 @@ fn rich(pieces: &[Piece]) -> Inline {
 /// The demo response: every block kind, every inline style, links with and
 /// without tooltips, a labelled and an unlabelled code block and a table
 /// with each alignment.
+/// A table of seven rows drawn as three pieces, as an agent zone draws a
+/// long one (OpenSpec change `agents-markdown-long-blocks`): first, middle
+/// and last, each its own block, one under another with no gap.
+fn table_pieces() -> Vec<(&'static str, Arc<RichBlock>)> {
+    let text = |s: String| Inline::plain(s);
+    let head = vec![text("Row".into()), text("Note".into())];
+    let rows = |range: std::ops::Range<usize>| -> Vec<Vec<Inline>> {
+        range.map(|n| vec![text(n.to_string()), text(if n == 4 { "a longer note that wraps".into() } else { format!("note {n}") })]).collect()
+    };
+    let piece = |rows: Vec<Vec<Inline>>, piece: TablePiece| {
+        Arc::new(RichBlock::Table(Table::new(vec![ColumnAlign::End, ColumnAlign::Start], head.clone(), rows).with_piece(piece)))
+    };
+    vec![
+        ("table-piece:first", piece(rows(1..3), TablePiece::First)),
+        ("table-piece:middle", piece(rows(3..6), TablePiece::Middle)),
+        ("table-piece:last", piece(rows(6..8), TablePiece::Last)),
+    ]
+}
+
 fn demo_response() -> Vec<Arc<RichBlock>> {
     let plain = RunStyle::default();
     let strong = RunStyle { strong: true, ..plain };
@@ -741,11 +760,11 @@ fn demo_response() -> Vec<Arc<RichBlock>> {
             ],
         },
         RichBlock::Quote(vec![paragraph("fxc.exe is part of the Windows SDK, not of Visual Studio.")]),
-        RichBlock::Code(Code {
-            label: Some("powershell".into()),
-            text: "$sdk = Get-ChildItem 'C:/Program Files (x86)/Windows Kits/10/bin' |\n    Sort-Object Name | Select-Object -Last 1\n$env:GPUI_FXC_PATH = \"$sdk/x64/fxc.exe\"\n".into(),
-        }),
-        RichBlock::Code(Code { label: None, text: "error: fxc.exe not found\n".into() }),
+        RichBlock::Code(Code::new(
+            Some("powershell".into()),
+            "$sdk = Get-ChildItem 'C:/Program Files (x86)/Windows Kits/10/bin' |\n    Sort-Object Name | Select-Object -Last 1\n$env:GPUI_FXC_PATH = \"$sdk/x64/fxc.exe\"\n".into(),
+        )),
+        RichBlock::Code(Code::new(None, "error: fxc.exe not found\n".into())),
         RichBlock::Rule,
         RichBlock::Table(Table::new(
             vec![ColumnAlign::Start, ColumnAlign::Center, ColumnAlign::End],
@@ -2140,7 +2159,7 @@ impl Gallery {
             .on_copy_code(move |text, _, cx| on_copy(format!("copy:{text}"), cx));
         let block = CodeBlock::new(
             "demo-code-block",
-            Code { label: Some("sh".into()), text: "cargo run -p brindle-ui --example gallery\n".into() },
+            Code::new(Some("sh".into()), "cargo run -p brindle-ui --example gallery\n".into()),
         )
         .font("monospace")
         .on_copy(move |text, _, cx| on_block_copy(format!("copy:{text}"), cx));
@@ -2159,7 +2178,17 @@ impl Gallery {
                         "response",
                         &self.records,
                     ))
-                    .child(div().w(px(320.)).child(recorded(block, "code-block", &self.records))),
+                    .child(
+                        div()
+                            .w(px(320.))
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(recorded(block, "code-block", &self.records))
+                            .child(div().flex().flex_col().children(table_pieces().into_iter().map(|(name, piece)| {
+                                recorded(Response::new(name, [piece]), name, &self.records)
+                            }))),
+                    ),
             )
             .child(div().text_size(px(12.)).text_color(t.muted_foreground).child(format!(
                 "Response: {}",
@@ -2173,7 +2202,7 @@ impl Gallery {
     /// the bounds painted with the platform's fonts.
     fn layout_section(&self, cx: &mut Context<Self>) -> Div {
         let records = &self.records;
-        let code = |label: Option<&str>| Code { label: label.map(|l| l.to_string().into()), text: "let x = 1;\n".into() };
+        let code = |label: Option<&str>| Code::new(label.map(|l| l.to_string().into()), "let x = 1;\n".into());
         let block = |id: &'static str, label: Option<&str>| CodeBlock::new(id, code(label)).font("monospace");
         let parts = div()
             .w(px(LAYOUT_ROW))
@@ -3576,6 +3605,8 @@ mod check {
         c.run_check("response-and-code-block-paint-every-block-kind", check).await;
         let check = code_block_copy_press(&mut c).await;
         c.run_check("code-block-copy-press-reports-the-text-and-keeps-focus", check).await;
+        let check = table_pieces_join(&mut c).await;
+        c.run_check("table-pieces-join-as-one-table", check).await;
         let check = message_parts_line_up(&mut c).await;
         c.run_check("message-parts-line-up", check).await;
         let check = code_block_label_one_line(&mut c).await;
@@ -6437,6 +6468,23 @@ mod check {
             "the copy button told the gallery {log:?}"
         );
         ensure!(c.focused_name("behind")?, "the press on the copy button moved focus");
+        Ok(())
+    }
+
+    /// A long table's pieces, each its own block, one under another: they
+    /// meet with no gap, at the same edges, the first (with the head)
+    /// taller than the last, which has as many rows and no head.
+    async fn table_pieces_join(c: &mut Checker) -> Check {
+        c.reveal("table-piece:last").await?;
+        let first = c.recorded("table-piece:first")?;
+        let middle = c.recorded("table-piece:middle")?;
+        let last = c.recorded("table-piece:last")?;
+        for (above, below) in [(first, middle), (middle, last)] {
+            ensure!((below.top() - above.bottom()).abs() <= HALF, "a gap between pieces: {above:?} {below:?}");
+            ensure!((below.left() - above.left()).abs() <= HALF, "the pieces' edges differ: {above:?} {below:?}");
+            ensure!((below.size.width - above.size.width).abs() <= HALF, "the pieces' widths differ: {above:?} {below:?}");
+        }
+        ensure!(first.size.height > last.size.height, "the first piece ({first:?}) has no head over the last's ({last:?}) rows");
         Ok(())
     }
 

@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use brindle_ui::Code;
 use gpui::SharedString;
 
 use crate::agent::transcript::{DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolItem, ToolKind, ToolStatus};
@@ -214,23 +215,25 @@ impl Raw {
 pub enum DetailPart {
     /// The call's whole title, when it has several lines (OpenSpec change
     /// `agents-zone-review-fixes`, decision 3), under `label`: `command`
-    /// for an execute call, `title` for any other.
-    Title { label: SharedString, text: SharedString },
+    /// for an execute call, `title` for any other. Each code a part holds
+    /// is built once, here, so drawing clones it (OpenSpec change
+    /// `agents-markdown-long-blocks`, decision 7).
+    Title { code: Code },
     /// Text item `item`, its Markdown rendered by the model; its source
     /// stays in the entry (OpenSpec change `agents-absorb-cost`, decision 8).
     Text { item: usize },
     /// A review's text item `item` (decision 5 of `agents-zone-review-fixes`):
-    /// plain text with its line breaks, not Markdown.
-    Report { item: usize, text: SharedString },
+    /// plain text with its line breaks, not Markdown, labelled `review`.
+    Report { item: usize, code: Code },
     /// Up to [`DETAIL_LINES`] lines of diff item `item`.
     Diff { item: usize, head: Option<DiffHead>, rows: Arc<[DiffRow]> },
     /// Up to [`DETAIL_LINES`] lines of output item `item`, whole lines with
-    /// their line breaks.
-    Output { item: usize, head: Option<OutputHead>, text: SharedString },
+    /// their line breaks, labelled as its header when it has one.
+    Output { item: usize, head: Option<OutputHead>, code: Code },
     /// The files the call works on, one line each (`path:line`).
     Locations { lines: Arc<[SharedString]> },
-    /// A raw value, as text.
-    Raw { which: Raw, text: SharedString },
+    /// A raw value, as text, labelled with its word.
+    Raw { which: Raw, code: Code },
     /// What was left out, in words.
     Mark { text: SharedString },
 }
@@ -355,14 +358,14 @@ pub fn detail(entry: &Entry) -> Vec<DetailPart> {
             | ToolKind::SwitchMode
             | ToolKind::Other => "title",
         };
-        parts.push(DetailPart::Title { label: label.into(), text: title.clone().into() });
+        parts.push(DetailPart::Title { code: Code::new(Some(label.into()), title.clone()) });
     }
     let is_review = review(entry).is_some();
     for (item, content) in content.iter().enumerate() {
         match content {
             ToolItem::Text { text, cut } => {
                 parts.push(if is_review {
-                    DetailPart::Report { item, text: text.clone().into() }
+                    DetailPart::Report { item, code: Code::new(Some("review".into()), text.clone()) }
                 } else {
                     DetailPart::Text { item }
                 });
@@ -391,7 +394,7 @@ pub fn detail(entry: &Entry) -> Vec<DetailPart> {
     if content.is_empty() {
         for (which, value) in [(Raw::Input, input), (Raw::Result, result)] {
             if let Some(text) = value {
-                parts.push(DetailPart::Raw { which, text: text.clone().into() });
+                parts.push(DetailPart::Raw { which, code: Code::new(Some(which.word().into()), text.clone()) });
             }
         }
     }
@@ -481,7 +484,9 @@ pub fn output_parts(item: usize, output: &Output) -> Vec<DetailPart> {
             .match_indices('\n')
             .nth(DETAIL_LINES - 1)
             .map_or(text.len(), |(at, _)| start + at + 1);
-        parts.push(DetailPart::Output { item, head: head.take(), text: text[start..end].to_string().into() });
+        let own = head.take();
+        let code = Code::new(own.as_ref().map(|own| own.label.clone()), text[start..end].to_string());
+        parts.push(DetailPart::Output { item, head: own, code });
         start = end;
         if start >= text.len() {
             break;
@@ -674,10 +679,57 @@ mod tests {
 
         let parts = detail(&raw(tool(Vec::new())));
         assert!(matches!(&parts[0], DetailPart::Locations { .. }));
-        assert_eq!(parts[1], DetailPart::Raw { which: Raw::Input, text: "{\"patch\":1}".into() });
-        assert_eq!(parts[2], DetailPart::Raw { which: Raw::Result, text: "done".into() });
+        assert_eq!(parts[1], DetailPart::Raw { which: Raw::Input, code: Code::new(Some("input".into()), "{\"patch\":1}".into()) });
+        assert_eq!(parts[2], DetailPart::Raw { which: Raw::Result, code: Code::new(Some("result".into()), "done".into()) });
         assert!(detail(&tool(Vec::new())).is_empty());
         assert!(detail(&Entry::Agent { text: "x".into() }).is_empty());
+    }
+
+    /// OpenSpec change `agents-markdown-long-blocks`, decision 7: the view
+    /// draws each part's code as the part holds it, built once.
+    #[test]
+    fn a_tool_outputs_and_raw_values_carry_a_built_code() {
+        let long: String = (0..DETAIL_LINES + 3).map(|n| format!("line {n}\n")).collect();
+        let parts = detail(&tool(vec![output(&long, Some(Exit::Code { code: 0 }))]));
+        let runs: Vec<_> = parts
+            .iter()
+            .filter_map(|part| match part {
+                DetailPart::Output { head, code, .. } => Some((head.as_ref().map(|head| head.label.clone()), code)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs.len(), 2, "{parts:?}");
+        assert_eq!(runs[0].1.label(), runs[0].0.as_ref(), "the first run is labelled as its header");
+        assert_eq!(runs[0].1.label().map(|label| label.as_ref()), Some("output \u{b7} exit 0"));
+        assert_eq!(runs[1].1.label(), None, "a later run has no header");
+        assert_eq!(runs.iter().map(|(_, code)| code.copy_text()).collect::<String>(), long, "the runs copy the output");
+        assert!(!runs[0].1.shown().ends_with('\n'), "the run's last line break isn't drawn");
+
+        let raw = with(tool(Vec::new()), |e| {
+            if let Entry::Tool { input, result, .. } = e {
+                *input = Some("{\"patch\":1}\n".into());
+                *result = Some("done".into());
+            }
+        });
+        let codes: Vec<_> = detail(&raw)
+            .into_iter()
+            .filter_map(|part| match part {
+                DetailPart::Raw { which, code } => Some((which, code.label().cloned(), code.copy_text())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                (Raw::Input, Some("input".into()), "{\"patch\":1}\n".to_string()),
+                (Raw::Result, Some("result".into()), "done".to_string()),
+            ]
+        );
+
+        // The title and a review's report too, since #168 added them.
+        let titled = titled(ToolKind::Execute, "a\nb\n", Vec::new());
+        let [DetailPart::Title { code }] = &detail(&titled)[..] else { panic!("{:?}", detail(&titled)) };
+        assert_eq!((code.label().map(|l| l.as_ref()), code.copy_text().as_str()), (Some("command"), "a\nb\n"));
     }
 
     /// The first lines of Codex's command title in
@@ -701,13 +753,13 @@ mod tests {
         assert!(has_detail(&command));
         assert_eq!(
             detail(&command),
-            [DetailPart::Title { label: "command".into(), text: CODEX_COMMAND.into() }]
+            [DetailPart::Title { code: Code::new(Some("command".into()), CODEX_COMMAND.into()) }]
         );
         assert_eq!(row_state(&command, None, true, false, ToolPolicy::default()), RowState::Closed, "not none");
 
         let edit = titled(ToolKind::Edit, "Edit\nmain.rs", vec![main_rs()]);
         let parts = detail(&edit);
-        assert_eq!(parts[0], DetailPart::Title { label: "title".into(), text: "Edit\nmain.rs".into() });
+        assert_eq!(parts[0], DetailPart::Title { code: Code::new(Some("title".into()), "Edit\nmain.rs".into()) });
         assert!(matches!(&parts[1], DetailPart::Diff { item: 0, head: Some(_), .. }), "{parts:?}");
         assert!(!continues_into(&parts[0], parts.get(1)));
         let carriage = titled(ToolKind::Execute, "a\rb", Vec::new());
@@ -844,7 +896,7 @@ mod tests {
     #[test]
     fn a_reviews_text_items_are_reports() {
         let done = guardian(None, Some(codex_review_raw(true)));
-        assert_eq!(detail(&done), [DetailPart::Report { item: 0, text: CODEX_REPORT.into() }]);
+        assert_eq!(detail(&done), [DetailPart::Report { item: 0, code: Code::new(Some("review".into()), CODEX_REPORT.into()) }]);
         let thought = with(done, |e| {
             if let Entry::Tool { result, .. } = e {
                 *result = None;
@@ -940,10 +992,10 @@ mod tests {
             parts[0],
             DetailPart::Mark { text: "The first 1000 bytes of output aren't kept, nor the start of its first line".into() }
         );
-        let texts: Vec<&str> = parts[1..]
+        let texts: Vec<String> = parts[1..]
             .iter()
             .map(|p| match p {
-                DetailPart::Output { text, .. } => text.as_ref(),
+                DetailPart::Output { code, .. } => code.copy_text(),
                 other => panic!("{other:?}"),
             })
             .collect();

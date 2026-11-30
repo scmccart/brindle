@@ -52,15 +52,17 @@ fn title_of(text: &str, parts: &[Part]) -> String {
         .unwrap_or_else(|| text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_string())
 }
 
-/// `text` rendered ([`markdown::render`]), and whether the renderer
-/// panicked, when it is one plain paragraph instead (design.md decision
-/// 8).
+/// `text` rendered, and whether the renderer panicked, when it is one
+/// plain paragraph instead (design.md decision 8). Whole
+/// ([`markdown::render_whole`]): a plan's parts are drawn in one
+/// response, not as list items of their own, so a long table or list
+/// isn't split (OpenSpec change `agents-markdown-long-blocks`).
 fn rendered(text: &str) -> (Vec<Part>, bool) {
-    match std::panic::catch_unwind(|| markdown::render(text)) {
+    match std::panic::catch_unwind(|| markdown::render_whole(text)) {
         Ok(parts) => (parts, false),
         Err(_) => {
             let block = RichBlock::Paragraph(Inline::plain(text.to_string()));
-            (vec![Part { range: 0..text.len(), block: Arc::new(block) }], true)
+            (vec![Part { range: 0..text.len(), block: Arc::new(block), continues: false }], true)
         }
     }
 }
@@ -353,6 +355,22 @@ mod tests {
         assert_eq!((parts.len(), path.as_str()), (2, "/p/PLAN.md"));
         assert_eq!(markdown::kind_word(&parts[0].block), "heading:1");
         assert_eq!(second.id(), "design");
+    }
+
+    /// A plan's long table stays one part: the plan draws its parts in one
+    /// response, so pieces would gain nothing (OpenSpec change
+    /// `agents-markdown-long-blocks`).
+    #[test]
+    fn a_plans_long_table_is_one_part() {
+        let rows: String = (1..=120).map(|row| format!("| {row} | v{row} |\n")).collect();
+        let text = format!("| N | Value |\n| --- | --- |\n{rows}");
+        let mut plans = Plans::default();
+        plans.set(&[markdown_plan("long", &text)]);
+        let [plan] = plans.plans() else { panic!("one plan") };
+        let PlanParts::Markdown { parts, .. } = &plan.parts else { panic!("{:?}", plan.parts) };
+        assert_eq!(parts.len(), 1);
+        assert!(!parts[0].continues);
+        assert_eq!(markdown::kind_word(&parts[0].block), "table");
     }
 
     #[test]

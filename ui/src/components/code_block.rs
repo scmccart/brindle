@@ -35,16 +35,6 @@ pub(crate) type OnCopy = Rc<dyn Fn(SharedString, &mut Window, &mut App) + 'stati
 /// The copy button's tooltip.
 pub const COPY_CODE: &str = "Copy code";
 
-/// The text a code block shows: its text without the one line break that
-/// ends its last line, which would otherwise draw an empty line. The text
-/// copied is the whole text.
-pub fn shown_code(text: &SharedString) -> SharedString {
-    match text.strip_suffix('\n') {
-        Some(shown) => SharedString::from(shown.to_string()),
-        None => text.clone(),
-    }
-}
-
 /// A code block.
 #[derive(IntoElement)]
 pub struct CodeBlock {
@@ -93,14 +83,15 @@ impl CodeBlock {
 impl RenderOnce for CodeBlock {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
-        let Code { label, text } = self.code;
-        let shown = shown_code(&text);
+        // Pointers: the copy text is built only on a press.
+        let (label, shown) = (self.code.label().cloned(), self.code.shown().clone());
+        let code = self.code;
         let copy = Button::icon_only("copy", Icon::Copy)
             .variant(ButtonVariant::Ghost)
             .size(ButtonSize::IconXs)
             .tooltip_for(COPY_CODE, None)
             .when_some(self.on_copy, |button, on_copy| {
-                button.on_click(move |_, window, cx| on_copy(text.clone(), window, cx))
+                button.on_click(move |_, window, cx| on_copy(code.copy_text().into(), window, cx))
             });
         // The button takes no focus, and nothing around it may either: a
         // press would focus the nearest ancestor that tracks focus.
@@ -169,18 +160,21 @@ mod tests {
     use crate::test_support;
 
     #[test]
-    fn the_last_line_break_is_not_shown() {
-        assert_eq!(shown_code(&"fn main() {}\n".into()).as_ref(), "fn main() {}");
-        assert_eq!(shown_code(&"a\n\n".into()).as_ref(), "a\n");
-        assert_eq!(shown_code(&"unclosed".into()).as_ref(), "unclosed");
-        assert_eq!(shown_code(&"".into()).as_ref(), "");
+    fn code_shows_its_text_without_the_last_line_break_and_copies_it_whole() {
+        for (text, shown) in [("fn main() {}\n", "fn main() {}"), ("a\n\n", "a\n"), ("unclosed", "unclosed"), ("", "")] {
+            let code = Code::new(Some("rust".into()), text.to_string());
+            assert_eq!(code.shown().as_ref(), shown, "{text:?}");
+            assert_eq!(code.copy_text(), text, "{text:?}");
+            assert_eq!(code.label().map(|label| label.as_ref()), Some("rust"));
+        }
+        assert_eq!(Code::new(None, "x\n".into()).label(), None);
     }
 
     struct Joined;
 
     impl Render for Joined {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let code = |text: &str| Code { label: Some("cargo test".into()), text: text.to_string().into() };
+            let code = |text: &str| Code::new(Some("cargo test".into()), text.to_string());
             div()
                 .w(px(400.))
                 .flex()
@@ -223,7 +217,7 @@ mod tests {
                 .flex_col()
                 .child(div().track_focus(&self.elsewhere).h(px(20.)))
                 .child(
-                    CodeBlock::new("code", Code { label: Some("rust".into()), text: "fn main() {}\n".into() })
+                    CodeBlock::new("code", Code::new(Some("rust".into()), "fn main() {}\n".into()))
                         .font("Mono")
                         .on_copy(move |text, _, _| copied.borrow_mut().push(text)),
                 )
@@ -264,7 +258,7 @@ mod tests {
 
     impl Render for InMessage {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let code = Code { label: Some(self.label.into()), text: "x".into() };
+            let code = Code::new(Some(self.label.into()), "x".into());
             let response =
                 crate::components::Response::new("r", [std::sync::Arc::new(crate::components::RichBlock::Code(code))])
                     .code_font("Mono");

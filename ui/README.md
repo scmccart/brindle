@@ -489,7 +489,12 @@ rule, not a convenience.
     blocks are `CodeBlock`s; tables a grid of equal-width columns
     (`grid_cols(n)`) in a `border` frame, the header bold with a line
     under it, lines between rows, each column aligned from its
-    `ColumnAlign`, cells wrapping. Links: a press and release on the same
+    `ColumnAlign`, cells wrapping. A `Table` given a `Piece`
+    (`with_piece`: `First`, `Middle` or `Last`) draws one run of a longer
+    table its owner lays out as several blocks, one under another: the
+    head and the frame's top only in the first, the bottom only in the
+    last, and a line under every row but the table's last, so the pieces
+    read as one grid. Links: a press and release on the same
     link calls `.on_link(|link, modifiers, …|)` with the modifiers held at
     the release; the pointing hand shows over a link only while the
     owner's `.link_modifiers(Modifiers)` are held (`holds_modifiers`), and
@@ -503,8 +508,8 @@ rule, not a convenience.
     button that keeps its size (tooltip
     "Copy code", `COPY_CODE`), over the code in the owner's family
     (`.font`) in the foreground on `muted`, keeping its breaks and spaces
-    and wrapping long lines (`shown_code` drops the one line break that
-    ends it). The button is always shown, takes no focus and keeps focus
+    and wrapping long lines (without the one line break that ends it,
+    which `Code::new` takes off once, when the code is built). The button is always shown, takes no focus and keeps focus
     where it was on a press; it gives the owner the whole text
     (`.on_copy`, or a response's `.on_copy_code`) and never writes the
     clipboard. `.joined(above, below)` draws one run of a longer text the
@@ -1203,7 +1208,7 @@ in an agent's bubble with every block kind (headings, every inline style,
 links with and without tooltips, nested numbered and bulleted lists, task
 marks, a quote, a labelled and an unlabelled code block, a rule, a table
 with each alignment and a short row, an image's text) beside a code block
-on its own.
+on its own, and under it a table drawn in three pieces.
 
 `--check` drives the scenarios of the `ui-components` spec (the Verify
 clauses of the change's tasks 4.x and 5.1–5.7) and prints one `ok NAME`,

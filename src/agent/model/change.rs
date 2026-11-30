@@ -646,7 +646,7 @@ impl ChatModel {
         };
         probe();
         self.stats.rendered(&source);
-        let blocks: Arc<[Arc<RichBlock>]> = match std::panic::catch_unwind(|| markdown::render(&source)) {
+        let blocks: Arc<[Arc<RichBlock>]> = match std::panic::catch_unwind(|| markdown::render_whole(&source)) {
             Ok(parts) => parts.into_iter().map(|part| part.block).collect(),
             Err(_) => {
                 if !self.render_failed {
