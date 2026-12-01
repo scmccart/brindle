@@ -1,10 +1,10 @@
 //! Actions and default keybindings.
 
-use gpui::{Action, App, KeyBinding, NoAction, SharedString, actions};
+use gpui::{Action, App, FocusHandle, KeyBinding, NoAction, SharedString, Window, actions};
 
 use crate::config::ConfigFinding;
+use crate::ids::TabTarget;
 use crate::settings::Settings;
-use crate::workspace::TabTarget;
 
 actions!(
     brindle,
@@ -730,6 +730,18 @@ pub fn user_bindings(user: &[(String, String)]) -> (Vec<KeyBinding>, Vec<ConfigF
         }
     }
     (bindings, findings)
+}
+
+/// The keys that run `action` in the element `focus`, as the palettes show them.
+pub(crate) fn shortcut(action: &dyn Action, focus: &FocusHandle, window: &Window) -> Option<SharedString> {
+    let binding = window.highest_precedence_binding_for_action_in(action, focus)?;
+    Some(keys_text(&binding))
+}
+
+/// A binding's keystrokes as the keymap prints them (`ctrl-alt-1`), with a
+/// space between strokes.
+pub(crate) fn keys_text(binding: &KeyBinding) -> SharedString {
+    binding.keystrokes().iter().map(|k| k.unparse()).collect::<Vec<_>>().join(" ").into()
 }
 
 #[cfg(test)]

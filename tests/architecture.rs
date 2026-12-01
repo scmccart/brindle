@@ -1222,7 +1222,7 @@ fn f() {
 ///
 /// A directory module joins file by file, so a file added to it can't skip
 /// the check; its test-only `harness.rs` is test code and stays out.
-const PURE_MODULES: [&str; 113] = [
+const PURE_MODULES: [&str; 114] = [
     "term-core/src/progress.rs",
     "term-core/src/context.rs",
     "term-core/src/pointer.rs",
@@ -1273,7 +1273,8 @@ const PURE_MODULES: [&str; 113] = [
     "src/workspace/overlays.rs",
     "src/workspace/previews.rs",
     "src/workspace/notices.rs",
-    "src/workspace/mark.rs",
+    "src/ids.rs",
+    "src/mark.rs",
     "src/workspace/targets.rs",
     "src/palette_rows.rs",
     "src/picker/sessions.rs",
@@ -2539,14 +2540,13 @@ const NEUTRAL_MODULES: [&str; 1] = ["remote-protocol/src/server_dir.rs"];
 /// Pure items in seam and shell files that one platform's code calls, as
 /// (file, `fn` name), from `fcis`'s "Pure items in shell modules" table:
 /// each is a `fn` at the top of its file with no platform `cfg` on it.
-const NEUTRAL_ITEMS: [(&str, &str); 7] = [
+const NEUTRAL_ITEMS: [(&str, &str); 6] = [
     ("src/desktop.rs", "without_verbatim_prefix"),
     ("src/notify/mod.rs", "escape_markup"),
     ("src/notify/toast.rs", "xml"),
     ("src/notify/toast.rs", "action_key"),
     ("src/instance.rs", "socket_path_in"),
     ("src/instance.rs", "pipe_name_for"),
-    ("src/workspace.rs", "program_title"),
 ];
 
 /// The one gate a neutral module's ancestor may carry, as written without

@@ -107,16 +107,12 @@ flowchart TB
     notify -->|"The notification policy"| config
     notify -->|"D-Bus or WinRT"| service
 
-    workspace ===|"↑ TabTarget"| actions
     agent ===|"↑ SessionSink and AgentLink are typed in agent::model, agent::spawn and agent::sink"| client
     terminal ===|"↑ child_env, GridSize, tab_note, merge_environment"| client
     terminal ===|"↑ A WeakEntity of Terminal, to write a program its answer"| notify
     workspace ===|"↑ The window's handle, raised on a click"| notify
-    workspace ===|"↑ TabId"| agent
-    workspace ===|"↑ shortcut"| termview
-    workspace ===|"↑ TabId, shortcut, titles, tab_bar_height, mark"| zoneview
 
-    linkStyle 28,29,30,31,32,33,34,35 stroke:#c0392b,stroke-width:3px
+    linkStyle 28,29,30,31 stroke:#c0392b,stroke-width:3px
 
     classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
     classDef container fill:#438dd5,stroke:#2e6295,color:#fff
@@ -138,7 +134,7 @@ flowchart TB
 
 ## Layering
 
-The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (2026-11-30, with `arch-palette-rows` retired), the top-level modules sort into the seven bands with eight references pointing up. Without those eight the modules form a graph with no cycle between components.
+The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (2026-11-30, with `arch-palette-rows` and `arch-workspace-shared-items` retired), the top-level modules sort into the seven bands with four references pointing up. Without those four the modules form a graph with no cycle between components.
 
 | From | Names | Of | In |
 | --- | --- | --- | --- |
@@ -146,23 +142,18 @@ The bands are an order the code keeps, not one a rule sets. `docs/architecture/`
 | Server client | `child_env`, `GridSize`, `tab_note`, `cmdline::merge_environment` | `terminal` | `remote/local/{relay,connection,windows}.rs` |
 | Notifications | `Terminal`, as a `WeakEntity` it writes a program's answer to | `terminal` | `notify/mod.rs` |
 | Notifications | `Workspace`, as the window handle a click raises | `workspace` | `notify/mod.rs` |
-| Agent zone | `TabId` | `workspace::tabs` | `agent/conversations.rs` |
-| Zone view | `TabId`, `shortcut`, `program_title`, `terminal_automatic_title`, `tab_bar_height`, `mark` | `workspace` | `zone_view.rs` |
-| Terminal view | `shortcut` | `workspace` | `find_bar.rs` |
-| Actions | `TabTarget` | `workspace` | `actions.rs` |
 
-Each row has an open OpenSpec change that retires it: `arch-client-port-types` (the first), `arch-session-plumbing` (the second), `arch-notify-handles` (the two of `notify/`) and `arch-workspace-shared-items` (the four that name `workspace`). `arch-module-order` makes the order a rule with a check, and `arch-remote-module-names` and `arch-wire-types-boundary` take up the module names and the protocol's types below.
+Each row has an open OpenSpec change that retires it: `arch-client-port-types` (the first), `arch-session-plumbing` (the second) and `arch-notify-handles` (the two of `notify/`). `arch-module-order` makes the order a rule with a check, and `arch-remote-module-names` and `arch-wire-types-boundary` take up the module names and the protocol's types below.
 
 - **The client's port is typed in its callers' values.** `SessionSink::reply` takes `agent::model::ReplyError`, `remote::agent_link` takes the agent zone's own `Sink`, and a connection builds its `SPAWN_AGENT` from `agent::spawn`'s request. The terminal's sink implements `SessionSink` in `terminal/server.rs`; the agent's is implemented for it in `remote/local/agent.rs`. So `remote/` and `agent/` name each other, and neither reads or builds alone. What `remote/` names there are plain values: outcomes and requests, no entity.
-- **The other six are ids and small helpers kept in a higher module than their users**, and two entity handles `notify/` holds.
+- **The other two** are entity handles `notify/` holds.
 - **Inside a band:** `agent/view.rs` names `terminal_view::LinkFailed`; `session.rs` and `layout.rs` name the zone tree's types; `terminal_view.rs`, `terminal_element.rs` and `find_bar.rs` name each other, as one component.
 - **Not counted, being a shared crate's items under a module's name:** `remote::protocol` is `brindle-remote-protocol`; `terminal::{context, progress, shell_integration, status}`, `terminal::pointer`'s types and `notify::osc` are `brindle-term-core`'s; `zone_view` re-exports `zone_tree`'s types. So `theme.rs` naming `terminal::status::State`, or `win.rs` naming `remote::protocol::win`, is a reference to a crate.
 
-Three module names cover more than they say:
+Two module names cover more than they say:
 
 - **`terminal/`** is the terminal model, and also the plumbing every kind of session shares: the event gate (`events.rs`), pacing (`pace.rs`), link plans (`links.rs`), a tab's note line (`tab_note.rs`) and the environment merge. The agent zone and the server client name `terminal/` for those, not for a terminal.
 - **`remote/`** holds four things: which endpoint a session is on (`host.rs`, `hosts.rs`, `identity.rs`); the server client (`local.rs`, `local/`), which is the client for every endpoint, this machine's included; an endpoint's transport and helper deployment (`client.rs`); and the protocol crate's re-export with `AgentLink` (`mod.rs`).
-- **`workspace.rs`** is the window, and the home of what its children share: `TabId`, `TabTarget`, `shortcut`, the title rules.
 
 The shared crates, by who names them:
 

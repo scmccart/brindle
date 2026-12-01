@@ -16,15 +16,12 @@ use gpui::{
 
 mod conversations;
 mod launch;
-pub mod mark;
 mod notices;
 mod overlays;
 mod previews;
 mod send_output;
 pub mod tabs;
 mod targets;
-
-pub use tabs::{TabId, TabTarget};
 
 use self::conversations::ConversationsPalette;
 pub use self::launch::LaunchWith;
@@ -39,6 +36,8 @@ use crate::agent::commands::OptionPick;
 use crate::agent::{Agent, AttachRefused, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
+use crate::ids::TabId;
+use crate::mark;
 use crate::TabKind;
 use crate::config_edit;
 use crate::notify::osc::Source;
@@ -61,7 +60,6 @@ use crate::session::{self, RestoredTab, RestoredZoneNode, SessionStore, Snapshot
 use crate::settings::{FontPreview, Settings};
 use crate::settings_dialog::{self, SettingsDialog, SettingsEvent};
 use crate::terminal::process::{self, ElevationCache};
-use crate::terminal::shell_integration::PathStyle;
 use crate::terminal::context::Badge;
 use crate::terminal::progress::Progress;
 use crate::terminal::status::State;
@@ -86,7 +84,7 @@ use crate::close_confirm::{CloseConfirm, Confirmed};
 /// under it: the strip's background runs on into the margin round the cards
 /// below. (A function, not a constant: gpui reads a `Pixels` value only
 /// outside a constant.)
-pub(crate) fn tab_bar_height() -> f32 {
+fn tab_bar_height() -> f32 {
     f32::from(brindle_ui::style::rems_at_default(brindle_ui::style::TAB_LIST_HEIGHT)) + ZONE_GAP
 }
 /// The room between two tab faces, in logical pixels.
@@ -155,7 +153,7 @@ impl Tab {
     /// Recomputes the zones' titles, then the tab's: its manual title, else
     /// its active zone's title (the program's own title, else the
     /// foreground process name, else the profile name; see
-    /// [`terminal_automatic_title`]). Returns whether either changed. The
+    /// [`crate::terminal::cmdline::terminal_automatic_title`]). Returns whether either changed. The
     /// foreground name is read only when a title needs it (a program's own
     /// title, which can change thousands of times a second, never does),
     /// and on Windows is what the title tick last found off the UI thread
@@ -913,7 +911,7 @@ impl Workspace {
             let (profile, start) = self.restored_zone(&profile, &zone.host, zone.cwd, zone.session.as_ref(), gone, &config, cx);
             started.push((id, ZoneSpec::of(profile, zone.host, &config), start));
         }
-        let view = cx.new(|cx| ZoneTreeView::from_restored(tree, started, active_id, window, cx));
+        let view = cx.new(|cx| ZoneTreeView::from_restored(tree, started, active_id, window, cx).with_strip_height(tab_bar_height()));
         for (id, note) in notes {
             view.update(cx, |zones, cx| zones.note_zone(id, &note, cx));
         }
@@ -1126,7 +1124,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> TabId {
         let spec = ZoneSpec::of(profile, host, Self::settings(cx));
-        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx));
+        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height()));
         let subscriptions = Self::zone_tab_subscriptions(&view, window, cx);
         let tab = Tab::new(view, TabOrigin::Local, subscriptions, cx);
         let id = tab.id;
@@ -1173,7 +1171,7 @@ impl Workspace {
                         (id, ZoneSpec::of(profile, host.clone(), &config), start)
                     })
                     .collect();
-                let view = cx.new(|cx| ZoneTreeView::from_restored(tree, zones, active, window, cx));
+                let view = cx.new(|cx| ZoneTreeView::from_restored(tree, zones, active, window, cx).with_strip_height(tab_bar_height()));
                 let subscriptions = Self::zone_tab_subscriptions(&view, window, cx);
                 let tab = Tab::new(view, TabOrigin::Local, subscriptions, cx);
                 let id = tab.id;
@@ -1777,7 +1775,7 @@ impl Workspace {
         let host = Host::of(&profile);
         let start = ZoneStart::Terminal(terminal);
         let spec = ZoneSpec::of(profile, host, &config);
-        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx));
+        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height()));
         let tab = Tab::new(view, TabOrigin::Message, Vec::new(), cx);
         self.insert_tab(tab, None, window, cx);
     }
@@ -3306,36 +3304,6 @@ fn parse_manual_title(text: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// The program's own title: its OSC title, unless that is empty or blank,
-/// or, where programs' paths are Windows paths (`style`), a title the
-/// console built from a program's path (`cmdline::is_console_title`). When
-/// there is none, a zone's title needs the foreground process's name
-/// ([`terminal_automatic_title`]). Callers pass
-/// [`process::LOCAL_PATH_STYLE`](crate::terminal::process::LOCAL_PATH_STYLE).
-pub(crate) fn program_title(osc_title: Option<&str>, style: PathStyle) -> Option<&str> {
-    // A console host's default title is a Windows program's path.
-    let console_titles = match style {
-        PathStyle::Windows => true,
-        PathStyle::Posix => false,
-    };
-    osc_title.filter(|t| !t.trim().is_empty() && !(console_titles && crate::terminal::cmdline::is_console_title(t)))
-}
-
-/// Automatic title for a zone: the program's own title ([`program_title`]),
-/// else the foreground process's name (`process_name`, which the caller
-/// looks up only when there is no program title), else the profile name.
-pub(crate) fn terminal_automatic_title(
-    osc_title: Option<&str>,
-    profile_name: &str,
-    style: PathStyle,
-    process_name: Option<String>,
-) -> String {
-    match program_title(osc_title, style) {
-        Some(title) => title.to_string(),
-        None => process_name.unwrap_or_else(|| profile_name.to_string()),
-    }
-}
-
 /// Updates `displayed` to `manual_title` when set, else to `automatic_title`.
 /// Returns whether `displayed` changed.
 fn refresh_displayed_title(displayed: &mut SharedString, manual_title: Option<&str>, automatic_title: &str) -> bool {
@@ -3678,18 +3646,6 @@ fn describe_menu(entries: &[MenuEntry], highlighted: Option<usize>) -> String {
         out.push('\n');
     }
     out
-}
-
-/// The keys that run `action` in the element `focus`, as the palettes show them.
-pub(crate) fn shortcut(action: &dyn Action, focus: &FocusHandle, window: &Window) -> Option<SharedString> {
-    let binding = window.highest_precedence_binding_for_action_in(action, focus)?;
-    Some(keys_text(&binding))
-}
-
-/// A binding's keystrokes as the keymap prints them (`ctrl-alt-1`), with a
-/// space between strokes.
-fn keys_text(binding: &gpui::KeyBinding) -> SharedString {
-    binding.keystrokes().iter().map(|k| k.unparse()).collect::<Vec<_>>().join(" ").into()
 }
 
 /// The command that opens `path` in `$VISUAL`, else `$EDITOR`, else nano,
@@ -4698,33 +4654,6 @@ mod tests {
         assert_eq!(renamed("Work", &[]), None);
     }
 
-    /// The program's own title is its OSC title when that has text, with
-    /// either path style.
-    #[test]
-    fn a_programs_own_title_is_not_empty_or_blank() {
-        for style in [PathStyle::Posix, PathStyle::Windows] {
-            assert_eq!(program_title(Some("vim: Cargo.toml"), style), Some("vim: Cargo.toml"), "{style:?}");
-            assert_eq!(program_title(Some("  padded  "), style), Some("  padded  "), "{style:?}");
-            assert_eq!(program_title(Some(""), style), None, "{style:?}");
-            assert_eq!(program_title(Some(" \t "), style), None, "{style:?}");
-            assert_eq!(program_title(None, style), None, "{style:?}");
-        }
-    }
-
-    /// A zone's automatic title: the program's own title, else the
-    /// foreground process's name, else the profile's name.
-    #[test]
-    fn the_automatic_title_is_the_programs_then_the_process_then_the_profile() {
-        let htop = || Some("htop".to_string());
-        for style in [PathStyle::Posix, PathStyle::Windows] {
-            assert_eq!(terminal_automatic_title(Some("vim: Cargo.toml"), "Shell", style, htop()), "vim: Cargo.toml");
-            assert_eq!(terminal_automatic_title(None, "Shell", style, htop()), "htop");
-            assert_eq!(terminal_automatic_title(Some("  "), "Shell", style, htop()), "htop");
-            assert_eq!(terminal_automatic_title(None, "Shell", style, None), "Shell");
-            assert_eq!(terminal_automatic_title(Some(""), "Shell", style, None), "Shell");
-        }
-    }
-
     #[test]
     fn title_refresh_automatic_manual_and_clear() {
         let mut displayed = SharedString::default();
@@ -4750,19 +4679,5 @@ mod tests {
         assert_eq!(manual, None);
         assert!(refresh_displayed_title(&mut displayed, manual.as_deref(), "bash"));
         assert_eq!(displayed.as_ref(), "bash");
-    }
-
-    #[test]
-    fn a_console_title_is_dropped_only_for_windows_paths() {
-        let console = r"C:\WINDOWS\system32\cmd.exe - python";
-        // A console host's title names no program: the foreground process
-        // stands in for it, else the profile.
-        assert_eq!(program_title(Some(console), PathStyle::Windows), None);
-        assert_eq!(terminal_automatic_title(Some(console), "Shell", PathStyle::Windows, Some("python".into())), "python");
-        assert_eq!(terminal_automatic_title(Some(console), "Shell", PathStyle::Windows, None), "Shell");
-        // Where programs' paths aren't Windows paths, the same text is the
-        // program's own title.
-        assert_eq!(program_title(Some(console), PathStyle::Posix), Some(console));
-        assert_eq!(terminal_automatic_title(Some(console), "Shell", PathStyle::Posix, Some("python".into())), console);
     }
 }

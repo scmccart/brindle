@@ -7,10 +7,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Profile;
+pub use crate::ids::ZoneId;
 use crate::remote::Host;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ZoneId(pub u64);
 
 /// Which way `FocusZone*` moves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

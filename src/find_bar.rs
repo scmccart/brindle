@@ -18,7 +18,6 @@ use gpui::{
 use crate::actions::*;
 use crate::terminal::search::{self, COUNT_CAP, Count, SearchOptions, Step, VisibleMatches};
 use crate::terminal_view::TerminalView;
-use crate::workspace::shortcut;
 use brindle_ui::{
     ActiveTheme as _, Button, ButtonSize, ButtonVariant, Icon, Input, Separator, TextInput, TextInputEvent, Toggle,
     ToggleSize, Tooltip, TooltipFor as _,

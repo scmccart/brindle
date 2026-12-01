@@ -2,7 +2,7 @@
 //! (OpenSpec change `agents-zone-attention`, design decision 3): a dot in
 //! the status's colour, or a spinner while an agent works.
 
-use crate::terminal::status::State;
+use brindle_term_core::status::State;
 
 /// A status mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

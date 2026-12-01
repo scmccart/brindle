@@ -26,6 +26,7 @@ use crate::agent::view::{AgentView, ConfirmLink};
 use brindle_ui::FocusStops as _;
 use gpui::Focusable as _;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
+use crate::ids::TabId;
 use crate::remote::Host;
 use crate::settings::Settings;
 use crate::terminal::MIN_COLS;
@@ -37,8 +38,8 @@ use crate::terminal::{Terminal, TerminalEvent};
 use crate::terminal_element::cell_metrics;
 use crate::terminal_view::{GridLayout, LinkFailed, SendOutput, TerminalView};
 use crate::theme::Theme;
-use crate::workspace::{program_title, shortcut, terminal_automatic_title};
-use crate::workspace::mark::{Mark, mark};
+use crate::mark::{Mark, mark};
+use crate::terminal::cmdline::{program_title, terminal_automatic_title};
 use crate::motion::{self, Motion};
 pub use crate::zone_tree::{Direction, SplitAxis, ZoneId, ZoneTree, split_target};
 
@@ -703,6 +704,9 @@ pub struct ZoneTreeView {
     /// The zone whose bell or notification the tree passed on last, which
     /// the window's notification names ([`ZoneTreeView::notifying_profile`]).
     notifying: Option<ZoneId>,
+    /// The tab strip's height in logical pixels, supplied by `Workspace`
+    /// for estimating content bounds before a terminal's first paint.
+    strip_height: f32,
     /// Where the tree and each zone's header were laid out in the last
     /// frame, in window coordinates, for placing a menu opened from a key.
     /// Recorded while the frame is drawn, so without a notify.
@@ -757,8 +761,15 @@ impl ZoneTreeView {
             shutting_down: false,
             focus_handle: cx.focus_handle(),
             notifying: None,
+            strip_height: 0.0,
             laid_out: Rc::default(),
         }
+    }
+
+    /// Records the tab strip's height for pre-paint split-size estimates.
+    pub fn with_strip_height(mut self, height: f32) -> Self {
+        self.strip_height = height;
+        self
     }
 
     /// A closed tab can't keep the motion clock running.
@@ -1278,7 +1289,7 @@ impl ZoneTreeView {
         let (_, rect) = self.tree.rects().into_iter().find(|(zid, _)| *zid == id)?;
         let win_size = window.inner_window_bounds().get_bounds().size;
         let content_w = (f32::from(win_size.width) - ZONE_GAP * 2.0).max(0.0);
-        let content_h = (f32::from(win_size.height) - crate::workspace::tab_bar_height() - ZONE_GAP * 2.0).max(0.0);
+        let content_h = (f32::from(win_size.height) - self.strip_height - ZONE_GAP * 2.0).max(0.0);
         Some(size(px(content_w * rect.w as f32), px(content_h * rect.h as f32)))
     }
 
@@ -1528,7 +1539,7 @@ impl ZoneTreeView {
     /// (OpenSpec change `agents-session-list`): its profile, host,
     /// directory, what runs in it and its agent's conversation, and how
     /// recently it had focus, `base` added (larger for the active tab).
-    pub fn zone_facts(&self, tab: crate::workspace::TabId, base: u64, cx: &App) -> Vec<ZoneFacts> {
+    pub fn zone_facts(&self, tab: TabId, base: u64, cx: &App) -> Vec<ZoneFacts> {
         self.zones
             .iter()
             .filter(|(_, zone)| zone.login_for.is_none())

@@ -11,10 +11,10 @@ use super::targets::{AgentTarget, NO_AGENT_ZONE, Target, output_name, target_pla
 use super::{PaletteKind, Workspace};
 use crate::agent::conversations::{ZoneAt, ZoneRun};
 use crate::agent::model::Draft;
+use crate::ids::TabId;
 use crate::palette_rows::PaletteRow;
 use crate::picker::{Palette, PromptRequest, SubmitFn};
 use crate::terminal_view::SendOutput;
-use crate::workspace::tabs::TabId;
 
 /// A command's output on its way to an agent zone, named.
 #[derive(Debug, Clone, PartialEq, Eq)]

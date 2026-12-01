@@ -76,7 +76,7 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `src/notify/kitty.rs` | how a terminal's OSC 99 chunks come together into notifications, the replies and reports written back byte for byte, what a click or a close writes, and which notifications are open, replaced or closed |
 | `src/terminal/{keys,mouse}.rs` | xterm key and mouse encodings |
 | `src/terminal/pointer.rs` | the platform pointer each OSC 22 shape shows as, and which pointer the grid shows (link, selection, program, Brindle's own) |
-| `src/terminal/cmdline.rs` | the Windows default program, the Unix and Windows editor commands, the merged environment, the Unix default program |
+| `src/terminal/cmdline.rs` | the Windows default program, the Unix and Windows editor commands, the merged environment, the Unix default program, and the terminal title rules (`program_title`, `terminal_automatic_title`) |
 | `src/terminal/feedback.rs` | the label a mouse copy or paste shows at the pointer: its text, whether it shows, fades or is gone at a moment, when it must next be drawn, and that a new one replaces the old |
 | `src/terminal/dir_check.rs` | whether the directory a local program last reported exists, from checks the terminal runs off the UI thread: which directory to check next, one at a time, and which answer still counts |
 | `src/notify/policy.rs` | whether to notify, the notification's text, rate limits |
@@ -96,7 +96,9 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `src/layout.rs` | the layout a tab is detached with (`record`), and which tabs and splits a launch rebuilds from them (`group`) |
 | `src/zone_tree.rs` | a local tab's split tree of zones (`ZoneTree`, `ZoneId`): a split, a removal, each zone's rectangle and which zone a directional move focuses; and where a split's new zone runs and starts (`split_target`) |
 | `src/reattach.rs` | which profile a session takes, which sessions are swept into tabs, which endpoints stay connected |
-| `src/workspace/{tabs,launch,overlays,previews,notices,mark,targets}.rs` | which agent zone takes a terminal's output; which tab is active once one is added, removed, switched to or moved, and where a new one goes; the directory a new tab starts in; what asking for an overlay does while another shows; the theme and profile a tab shows while the settings dialog previews them; which transient notices the config line shows, and when the next one goes; whether a tab's face or a zone's header leads with a dot or a spinner |
+| `src/ids.rs` | stable window identities (`TabId`, `TabTarget`, `ZoneId`) |
+| `src/mark.rs` | whether a tab's face or a zone's header leads with a dot or a spinner (`Mark`, `mark`) |
+| `src/workspace/{tabs,launch,overlays,previews,notices,targets}.rs` | which agent zone takes a terminal's output; which tab is active once one is added, removed, switched to or moved, and where a new one goes; the directory a new tab starts in; what asking for an overlay does while another shows; the theme and profile a tab shows while the settings dialog previews them; which transient notices the config line shows, and when the next one goes |
 | `src/palette_rows.rs` | plain palette rows and groups (`PaletteRow`, `PaletteGroup`) |
 | `src/picker/sessions.rs` | the sessions palette's state and rows: what each endpoint listed, the sessions killed from it and the failed kills, the highlighted row, whether every endpoint has answered |
 | `src/settings_dialog/themes.rs` | the settings dialog's Theme section (`ThemesState`): the theme list and its selection by name, the theme editor and its fields (`FieldId`), what deleting a theme refuses, and the `ConfigEdit` each operation writes |
@@ -131,7 +133,6 @@ These modules mix pure items with shell code, which a text search can't tell apa
 | `src/settings.rs` (`Settings::new`, `Settings::zoomed`) | the fonts and sizes a config and a preview resolve to, and the zoom a key leaves |
 | `src/settings_dialog.rs` (`Model`, `focus_target`), `src/settings_dialog/profiles.rs` (`ProfilesState`, `ProfileEditor`), `src/settings_dialog/fonts.rs` (`FontsState`), `src/settings_dialog/clipboard.rs` (`ClipboardState`) | overlay state and rows, which buttons are enabled, where focus goes, and the `ConfigEdit` each operation writes |
 | `ui/src/text_input.rs` (`EditState`) | editing |
-| `src/workspace.rs` (`program_title`) | whether an OSC title is the program's own, by the path style of the programs' paths |
 | `src/desktop.rs` (`without_verbatim_prefix`) | a Windows path without its verbatim `\\?\` prefix |
 | `src/notify/mod.rs` (`escape_markup`) | a notification's text as D-Bus markup |
 | `src/notify/toast.rs` (`xml`, `action_key`) | a toast's XML, with its buttons and silence, and the action a toast's activation arguments stand for |

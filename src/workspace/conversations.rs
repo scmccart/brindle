@@ -17,13 +17,14 @@ use crate::agent::commands::{self, OptionPick};
 use crate::agent::{Agent, AgentListed};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Profile, ProfileKey, ProfileKind};
+use crate::ids::TabId;
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
 use crate::remote::Host;
 use crate::zone_view::{SplitAxis, ZoneSpec, ZoneStart, ZoneTreeView};
 
 use super::overlays::{OverlayKind, PaletteRole};
-use super::tabs::{Pick, TabId};
+use super::tabs::Pick;
 use super::{Overlay, PaletteKind, Workspace, profile_rows, unix_now};
 
 /// The conversations palette (OpenSpec change `agents-session-list`
