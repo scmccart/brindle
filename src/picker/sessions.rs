@@ -6,8 +6,8 @@
 
 use gpui::SharedString;
 
-use super::{PaletteGroup, PaletteRow};
 use crate::config::Config;
+use crate::palette_rows::{PaletteGroup, PaletteRow};
 use crate::remote::protocol::SessionId;
 use crate::remote::protocol::client::SessionInfo;
 use crate::remote::{Host, SessionKey};

@@ -17,7 +17,8 @@ use crate::agent::commands::{self, OptionPick};
 use crate::agent::{Agent, AgentListed};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Profile, ProfileKey, ProfileKind};
-use crate::picker::{Palette, PaletteGroup};
+use crate::palette_rows::PaletteGroup;
+use crate::picker::Palette;
 use crate::remote::Host;
 use crate::zone_view::{SplitAxis, ZoneSpec, ZoneStart, ZoneTreeView};
 

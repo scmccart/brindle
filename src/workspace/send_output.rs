@@ -11,7 +11,8 @@ use super::targets::{AgentTarget, NO_AGENT_ZONE, Target, output_name, target_pla
 use super::{PaletteKind, Workspace};
 use crate::agent::conversations::{ZoneAt, ZoneRun};
 use crate::agent::model::Draft;
-use crate::picker::{Palette, PaletteRow, PromptRequest, SubmitFn};
+use crate::palette_rows::PaletteRow;
+use crate::picker::{Palette, PromptRequest, SubmitFn};
 use crate::terminal_view::SendOutput;
 use crate::workspace::tabs::TabId;
 

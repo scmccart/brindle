@@ -19,6 +19,7 @@ mod layout;
 mod link_confirm;
 mod motion;
 mod notify;
+mod palette_rows;
 mod picker;
 mod primary;
 mod queue_marks;

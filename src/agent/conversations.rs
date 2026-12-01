@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::agent::spawn::{self, OpenedBy};
 use crate::config::{Profile, ProfileKey};
-use crate::picker::PaletteRow;
+use crate::palette_rows::PaletteRow;
 use crate::remote::Host;
 use crate::remote::protocol::client::{AgentConversations, ListedConversation};
 use crate::workspace::tabs::TabId;

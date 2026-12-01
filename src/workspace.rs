@@ -43,8 +43,9 @@ use crate::TabKind;
 use crate::config_edit;
 use crate::notify::osc::Source;
 use crate::notify::{self, Notifier};
+use crate::palette_rows::PaletteRow;
 use crate::picker::{
-    KillOutcome, Listing, Palette, PaletteEvent, PaletteRow, PromptRequest, SessionRef, SessionRow, SessionsModel, SubmitFn,
+    KillOutcome, Listing, Palette, PaletteEvent, PromptRequest, SessionRef, SessionRow, SessionsModel, SubmitFn,
 };
 use crate::settings::Zoom;
 use crate::motion::Motion;

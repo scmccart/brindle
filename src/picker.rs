@@ -28,6 +28,7 @@ use gpui::{
 pub use sessions::{KillOutcome, Listing, OPEN_GRACE, SessionRef, SessionRow, SessionsModel};
 
 use crate::actions::PickerKill;
+use crate::palette_rows::{PaletteGroup, PaletteRow};
 use brindle_ui::{
     Command, CommandEvent, CommandGroup, CommandItem, Dialog, Dismiss, FocusStops, Input, ItemKey, ListConfirm,
     TextInput,
@@ -42,26 +43,15 @@ pub enum PaletteEvent {
     Dismissed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaletteRow {
-    pub label: SharedString,
-    pub detail: Option<SharedString>,
-    pub shortcut: Option<SharedString>,
-    /// Listed muted, and can't be highlighted or chosen.
-    pub disabled: bool,
-}
-
-impl PaletteRow {
-    /// The row as the command list's item, keyed `key`.
-    fn item(&self, key: ItemKey) -> CommandItem {
-        CommandItem {
-            key,
-            label: self.label.clone(),
-            detail: self.detail.clone(),
-            shortcut: self.shortcut.clone(),
-            disabled: self.disabled,
-            checked: false,
-        }
+/// `row` as the command list's item, keyed `key`.
+fn row_item(row: &PaletteRow, key: ItemKey) -> CommandItem {
+    CommandItem {
+        key,
+        label: row.label.clone(),
+        detail: row.detail.clone(),
+        shortcut: row.shortcut.clone(),
+        disabled: row.disabled,
+        checked: false,
     }
 }
 
@@ -71,25 +61,6 @@ impl PaletteRow {
 /// groups, as before keys.
 fn row_key(ix: usize) -> ItemKey {
     ItemKey::new(ix.to_string())
-}
-
-/// Rows under a heading, or none. A group after the first has a separator
-/// above it, which the command list shows only while the groups on both
-/// sides list rows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaletteGroup {
-    pub heading: Option<SharedString>,
-    pub rows: Vec<PaletteRow>,
-}
-
-impl PaletteGroup {
-    pub fn unnamed(rows: Vec<PaletteRow>) -> Self {
-        Self { heading: None, rows }
-    }
-
-    pub fn named(heading: impl Into<SharedString>, rows: Vec<PaletteRow>) -> Self {
-        Self { heading: Some(heading.into()), rows }
-    }
 }
 
 /// The command list's groups, each row keyed by its index across them
@@ -105,7 +76,7 @@ fn command_groups(groups: &[PaletteGroup]) -> Vec<CommandGroup> {
                 .rows
                 .iter()
                 .map(|r| {
-                    let item = r.item(row_key(row));
+                    let item = row_item(r, row_key(row));
                     row += 1;
                     item
                 })
