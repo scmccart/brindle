@@ -80,15 +80,12 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedSender;
 #[cfg(any(target_os = "linux", windows))]
 use futures::channel::mpsc::unbounded;
-#[cfg(target_os = "linux")]
-use gpui::AppContext as _;
-use gpui::{App, BorrowAppContext as _, EntityId, Global, WeakEntity, WindowHandle};
+use gpui::{App, AppContext as _, BorrowAppContext as _, Entity, EntityId, EventEmitter, Global, WindowId};
 
 use self::kitty::{Arrival, Caps, Closing, Expiry, KittyId, Program, Replace, Sound, Urgency};
 use self::osc::Source;
 use self::policy::RateLimiter;
-use crate::terminal::Terminal;
-use crate::workspace::Workspace;
+use crate::ids::TabId;
 
 /// Environment variable naming a file that receives notifications instead
 /// of the desktop (for tests).
@@ -111,8 +108,8 @@ pub struct Request {
     pub source: Source,
     pub summary: String,
     pub body: String,
-    pub window: WindowHandle<Workspace>,
-    pub tab: u64,
+    pub window: WindowId,
+    pub tab: TabId,
     /// What an OSC 99 notification asks of clicks, closes and the sink.
     pub program: Option<ProgramNotice>,
 }
@@ -121,14 +118,31 @@ pub struct Request {
 /// and what it asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProgramNotice {
-    pub terminal: WeakEntity<Terminal>,
+    pub source: EntityId,
     pub program: Program,
 }
 
+/// An outcome emitted by [`Notifier`] when the desktop sink reports a
+/// click or close.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// A notification was clicked: show `tab` in `window` and raise it
+    /// with `token`.
+    Show { window: WindowId, tab: TabId, token: Option<String> },
+    /// An OSC 99 report to write back to the terminal identified by
+    /// `source`.
+    Report { source: EntityId, text: String },
+}
+
+/// Event emitter entity for [`Notifier`] outcomes (`Outcome`).
+pub struct NotifyEvents;
+
+impl EventEmitter<Outcome> for NotifyEvents {}
+
 #[derive(Clone)]
 struct Target {
-    window: WindowHandle<Workspace>,
-    tab: u64,
+    window: WindowId,
+    tab: TabId,
     source: Source,
     program: Option<ProgramNotice>,
 }
@@ -204,8 +218,8 @@ pub(crate) enum Reply {
 /// write a report to a terminal.
 #[derive(Default)]
 struct Effects {
-    show: Option<(Target, Option<String>)>,
-    write: Option<(WeakEntity<Terminal>, String)>,
+    show: Option<(WindowId, TabId, Option<String>)>,
+    write: Option<(EntityId, String)>,
 }
 
 /// What the `notify-log` thread is asked to do, in order.
@@ -296,13 +310,15 @@ pub struct Notifier {
     shown: HashMap<u32, Target>,
     order: VecDeque<u32>,
     /// Each tab's latest bell notification, which its next one replaces.
-    bell_ids: HashMap<u64, u32>,
+    bell_ids: HashMap<TabId, u32>,
     /// Activation tokens, which arrive just before the click itself.
     tokens: HashMap<u32, String>,
     /// What the sink can show, for the OSC 99 query's reply.
     caps: Caps,
     /// The open OSC 99 notifications with ids, by terminal.
     open: kitty::Open<EntityId>,
+    /// Event emitter entity for sink outcomes (clicks and close reports).
+    events: Entity<NotifyEvents>,
 }
 
 impl Global for Notifier {}
@@ -355,6 +371,7 @@ impl Notifier {
                 Sink::Bus(commands)
             }
         };
+        let events = cx.new(|_| NotifyEvents);
         cx.set_global(Notifier {
             sink,
             limiter: RateLimiter::new(),
@@ -366,7 +383,14 @@ impl Notifier {
             tokens: HashMap::new(),
             caps: PLATFORM_CAPS,
             open: kitty::Open::default(),
+            events,
         });
+    }
+
+    /// Event source emitting [`Outcome`]s when a notification is clicked or
+    /// closed.
+    pub fn events(cx: &App) -> Option<Entity<NotifyEvents>> {
+        cx.try_global::<Notifier>().map(|this| this.events.clone())
     }
 
     /// What OSC 99 can do here, for the query's reply: the sink's latest
@@ -375,30 +399,20 @@ impl Notifier {
         cx.try_global::<Notifier>().map_or(PLATFORM_CAPS, |this| this.caps)
     }
 
-    /// The program in `terminal` asks for the ids of its open OSC 99
-    /// notifications: the reply, oldest first, is written back to it.
-    pub fn answer_alive(terminal: &WeakEntity<Terminal>, id: &KittyId, cx: &mut App) {
-        let open = cx.try_global::<Notifier>().map_or_else(Vec::new, |this| this.open.alive(terminal.entity_id()));
-        Self::report(terminal, kitty::reply_alive(id, &open), cx);
+    /// The program in `source` asks for the ids of its open OSC 99
+    /// notifications: returns the reply, oldest first.
+    pub fn answer_alive(source: EntityId, id: &KittyId, cx: &App) -> String {
+        let open = cx.try_global::<Notifier>().map_or_else(Vec::new, |this| this.open.alive(source));
+        kitty::reply_alive(id, &open)
     }
 
-    /// The program in `terminal` closes its notification `id`: closes it,
-    /// and writes the close report back when it asked for one.
-    pub fn close_program(terminal: &WeakEntity<Terminal>, id: &KittyId, cx: &mut App) {
+    /// The program in `source` closes its notification `id`: closes it,
+    /// and returns the close report when it asked for one.
+    pub fn close_program(source: EntityId, id: &KittyId, cx: &mut App) -> Option<String> {
         if !cx.has_global::<Notifier>() {
-            return;
+            return None;
         }
-        let report = cx.update_global::<Notifier, _>(|this, _| this.close_request(terminal.entity_id(), id));
-        if let Some(report) = report {
-            Self::report(terminal, report, cx);
-        }
-    }
-
-    /// Writes `text` to `terminal`'s program, unless the terminal closed.
-    fn report(terminal: &WeakEntity<Terminal>, text: String, cx: &mut App) {
-        if terminal.update(cx, |terminal, _| terminal.write(text.into_bytes())).is_err() {
-            log::debug!("an OSC 99 reply found its terminal closed");
-        }
+        cx.update_global::<Notifier, _>(|this, _| this.close_request(source, id))
     }
 
     /// Shows `request` unless a rate limit says no. Never blocks on D-Bus.
@@ -410,7 +424,7 @@ impl Notifier {
     }
 
     fn send_request(&mut self, request: Request, now: Instant) {
-        if !self.limiter.allow(request.tab, request.source, now) {
+        if !self.limiter.allow(request.tab.0, request.source, now) {
             log::debug!("rate limit: dropping a {} notification", request.source.name());
             return;
         }
@@ -419,9 +433,9 @@ impl Notifier {
         // An OSC 99 update replaces its open notification; one sent before
         // the first had an id closes the first once it has.
         let replace = match (&request.program, request.source) {
-            (Some(notice), _) => notice.program.id.as_ref().map_or(Replace::Nothing, |id| {
-                self.open.send(notice.terminal.entity_id(), id, key)
-            }),
+            (Some(notice), _) => {
+                notice.program.id.as_ref().map_or(Replace::Nothing, |id| self.open.send(notice.source, id, key))
+            }
             (None, Source::Bell) => self.bell_ids.get(&request.tab).map_or(Replace::Nothing, |&id| Replace::Id(id)),
             (None, Source::Osc9 | Source::Osc777 | Source::Osc99 | Source::Osc7501 | Source::Agent) => {
                 Replace::Nothing
@@ -557,12 +571,12 @@ impl Notifier {
     }
 
     fn on_reply(reply: Reply, cx: &mut App) {
-        let effects = cx.update_global::<Notifier, _>(|this, _| this.apply_reply(reply));
-        if let Some((terminal, text)) = effects.write {
-            Self::report(&terminal, text, cx);
+        let (events, effects) = cx.update_global::<Notifier, _>(|this, _| (this.events.clone(), this.apply_reply(reply)));
+        if let Some((source, text)) = effects.write {
+            events.update(cx, |_, cx| cx.emit(Outcome::Report { source, text }));
         }
-        if let Some((target, token)) = effects.show {
-            Self::show(target, token, cx);
+        if let Some((window, tab, token)) = effects.show {
+            events.update(cx, |_, cx| cx.emit(Outcome::Show { window, tab, token }));
         }
     }
 
@@ -583,8 +597,8 @@ impl Notifier {
                 let Some(target) = self.shown.get(&id).cloned() else { return Effects::default() };
                 let notice = target.program.as_ref();
                 let activation = kitty::activation(notice.map(|n| &n.program), &action);
-                let write = activation.write.zip(notice).map(|(text, n)| (n.terminal.clone(), text));
-                let show = activation.raise.then_some((target, token));
+                let write = activation.write.zip(notice).map(|(text, n)| (n.source, text));
+                let show = activation.raise.then_some((target.window, target.tab, token));
                 Effects { show, write }
             }
             Reply::Closed { id } => {
@@ -593,24 +607,13 @@ impl Notifier {
                 self.forget(id);
                 self.open.closed(id);
                 let notice = target.and_then(|t| t.program);
-                let write = notice.and_then(|n| kitty::on_close(Some(&n.program)).map(|text| (n.terminal, text)));
+                let write = notice.and_then(|n| kitty::on_close(Some(&n.program)).map(|text| (n.source, text)));
                 Effects { show: None, write }
             }
             Reply::Capabilities { buttons } => {
                 self.caps.buttons = buttons;
                 Effects::default()
             }
-        }
-    }
-
-    /// The user clicked a notification: show its tab and raise its window.
-    fn show(target: Target, token: Option<String>, cx: &mut App) {
-        let shown = target.window.update(cx, |workspace, window, cx| {
-            workspace.show_tab(target.tab, window, cx);
-            activation::raise(window, token.as_deref(), cx);
-        });
-        if shown.is_err() {
-            log::debug!("a notification was clicked after its window closed");
         }
     }
 }
@@ -786,5 +789,95 @@ mod tests {
         assert_eq!(log_line(Source::Osc9, "make", "done"), "osc9\tmake\tdone\n");
         assert_eq!(log_line(Source::Osc777, "a\tb", "c\nd"), "osc777\ta b\tc d\n");
         assert_eq!(log_line(Source::Bell, "bash", "Bell"), "bell\tbash\tBell\n");
+    }
+
+    #[gpui::test]
+    fn clicks_and_closes_emit_outcomes_and_queries_return_reports(cx: &mut gpui::TestAppContext) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let received: Rc<RefCell<Vec<Outcome>>> = Rc::default();
+        cx.update(|cx| {
+            let events = cx.new(|_| NotifyEvents);
+            cx.set_global(Notifier {
+                sink: Sink::Log { writer: LogWriter(tx), next_id: 1 },
+                limiter: RateLimiter::new(),
+                next_key: 1,
+                pending: HashMap::new(),
+                shown: HashMap::new(),
+                order: VecDeque::new(),
+                bell_ids: HashMap::new(),
+                tokens: HashMap::new(),
+                caps: PLATFORM_CAPS,
+                open: kitty::Open::default(),
+                events: events.clone(),
+            });
+            let log = received.clone();
+            cx.subscribe(&events, move |_, outcome: &Outcome, _| {
+                log.borrow_mut().push(outcome.clone());
+            })
+            .detach();
+        });
+
+        let window = WindowId::from(7u64);
+        let tab = TabId(11);
+        let source = EntityId::from(42u64);
+        let job = KittyId::parse(b"job").unwrap();
+        let notice = Program { id: Some(job.clone()), report: true, close_report: true, ..program(None) };
+
+        cx.update(|cx| {
+            Notifier::send(
+                Request {
+                    source: Source::Osc99,
+                    summary: "Build".into(),
+                    body: "Done".into(),
+                    window,
+                    tab,
+                    program: Some(ProgramNotice { source, program: notice.clone() }),
+                },
+                cx,
+            );
+            assert_eq!(Notifier::answer_alive(source, &job, cx), "\x1b]99;i=job:p=alive;job\x1b\\");
+
+            Notifier::on_reply(Reply::Token { id: 1, token: "tok-1".into() }, cx);
+            Notifier::on_reply(Reply::Action { id: 1, action: "default".into() }, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            received.borrow().as_slice(),
+            &[
+                Outcome::Report { source, text: "\x1b]99;i=job;\x1b\\".into() },
+                Outcome::Show { window, tab, token: Some("tok-1".into()) },
+            ]
+        );
+
+        received.borrow_mut().clear();
+        cx.update(|cx| {
+            Notifier::on_reply(Reply::Closed { id: 1 }, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            received.borrow().as_slice(),
+            &[Outcome::Report { source, text: "\x1b]99;i=job:p=close;\x1b\\".into() }]
+        );
+
+        cx.update(|cx| {
+            let job2 = KittyId::parse(b"job2").unwrap();
+            let notice2 = Program { id: Some(job2.clone()), close_report: true, ..program(None) };
+            Notifier::send(
+                Request {
+                    source: Source::Osc99,
+                    summary: "Build 2".into(),
+                    body: String::new(),
+                    window,
+                    tab,
+                    program: Some(ProgramNotice { source, program: notice2 }),
+                },
+                cx,
+            );
+            assert_eq!(Notifier::close_program(source, &job2, cx), Some("\x1b]99;i=job2:p=close;\x1b\\".into()));
+            assert_eq!(Notifier::close_program(source, &job2, cx), None);
+        });
     }
 }

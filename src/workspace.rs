@@ -668,6 +668,8 @@ pub struct Workspace {
     /// Waits for the next notice's deadline, then drops what is due and
     /// waits for the one after. One at a time: a new one replaces it.
     notice_expiry: Task<()>,
+    /// Receives notification click and OSC 99 close-report outcomes.
+    _notify_subscription: Option<Subscription>,
 }
 
 impl Workspace {
@@ -698,6 +700,8 @@ impl Workspace {
                 let MenuEvent::Selected(key) = event;
                 this.context_menu_selected(key, window, cx);
             });
+        let notify_subscription =
+            Notifier::events(cx).map(|events| cx.subscribe_in(&events, window, Self::on_notify_outcome));
         // A closed window can't keep the motion clock running.
         let motion_id = cx.entity_id();
         cx.on_release(move |_, cx| Motion::want(motion_id, false, cx)).detach();
@@ -731,6 +735,7 @@ impl Workspace {
             origin,
             notices: Notices::default(),
             notice_expiry: Task::ready(()),
+            _notify_subscription: notify_subscription,
         };
         // A close the window manager or Windows asks for (its close button,
         // alt-F4, the taskbar) quits too.
@@ -1559,8 +1564,15 @@ impl Workspace {
             }
             TerminalEvent::Notify99(notify) => match &notify.request {
                 Request99::Show(_) => self.on_attention(ix, event, window, cx),
-                Request99::Close(id) => Notifier::close_program(&notify.terminal, id, cx),
-                Request99::Alive(id) => Notifier::answer_alive(&notify.terminal, id, cx),
+                Request99::Close(id) => {
+                    if let Some(report) = Notifier::close_program(notify.terminal.entity_id(), id, cx) {
+                        Self::write_osc99_report(&notify.terminal, report, cx);
+                    }
+                }
+                Request99::Alive(id) => {
+                    let reply = Notifier::answer_alive(notify.terminal.entity_id(), id, cx);
+                    Self::write_osc99_report(&notify.terminal, reply, cx);
+                }
             },
             TerminalEvent::TitleChanged => {
                 // The tree says so when another zone becomes active, whose
@@ -1607,7 +1619,7 @@ impl Workspace {
             TerminalEvent::Notify(notice) => (notice.source, notice.title.as_str(), notice.body.as_str(), always, None),
             TerminalEvent::Notify99(notify) => {
                 let Request99::Show(notice) = &notify.request else { return };
-                let program = notify::ProgramNotice { terminal: notify.terminal.clone(), program: notice.program.clone() };
+                let program = notify::ProgramNotice { source: notify.terminal.entity_id(), program: notice.program.clone() };
                 (Source::Osc99, notice.title.as_str(), notice.body.as_str(), notice.occasion, Some(program))
             }
             TerminalEvent::Status(notice) => {
@@ -1620,14 +1632,56 @@ impl Workspace {
         if !notify::policy::wanted(&Self::settings(cx).notifications, source, occasion, visible, active) {
             return;
         }
-        let Some(handle) = window.window_handle().downcast::<Workspace>() else { return };
         let tab = &self.tabs[ix];
         let tab_title = notify::policy::TabTitle::of(tab.manual_title.as_deref(), &tab.title);
         // The zone it is about names its own profile.
         let profile = tab.zones.read(cx).notifying_profile();
         let (summary, body) = notify::policy::layout(source, title, body, tab_title, &profile);
-        let request = notify::Request { source, summary, body, window: handle, tab: tab.id.0, program };
+        let request = notify::Request {
+            source,
+            summary,
+            body,
+            window: window.window_handle().window_id(),
+            tab: tab.id,
+            program,
+        };
         Notifier::send(request, cx);
+    }
+
+    fn write_osc99_report(terminal: &WeakEntity<Terminal>, text: String, cx: &mut App) {
+        if terminal.update(cx, |terminal, _| terminal.write(text.into_bytes())).is_err() {
+            log::debug!("an OSC 99 reply found its terminal closed");
+        }
+    }
+
+    fn on_notify_outcome(
+        &mut self,
+        _: &Entity<notify::NotifyEvents>,
+        outcome: &notify::Outcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
+            notify::Outcome::Show { window: target, tab, token } => {
+                if *target == window.window_handle().window_id() {
+                    self.show_tab(*tab, window, cx);
+                    notify::activation::raise(window, token.as_deref(), cx);
+                }
+            }
+            notify::Outcome::Report { source, text } => {
+                let terminal = self
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| tab.zones.read(cx).terminals(cx))
+                    .find(|terminal| terminal.entity_id() == *source);
+                match terminal {
+                    Some(terminal) => {
+                        terminal.update(cx, |terminal, _| terminal.write(text.as_bytes().to_vec()));
+                    }
+                    None => log::debug!("an OSC 99 reply found its terminal closed"),
+                }
+            }
+        }
     }
 
     /// Recomputes tab `ix`'s status dot from its terminals' records. Unlike
@@ -1660,8 +1714,8 @@ impl Workspace {
 
     /// Activates the tab with this id, if it is still open (a notification
     /// for it was clicked).
-    pub fn show_tab(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.activate(Pick::Tab(TabId(tab_id)), window, cx);
+    pub fn show_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(Pick::Tab(tab_id), window, cx);
     }
 
     /// Makes the tab `pick` names the active one and, unless an overlay is
