@@ -77,3 +77,5 @@ operations:
         tests/architecture.rs, stop and raise a design issue instead of adding
         it or loosening the test.
 skillsScope: project
+githubCopilot:
+  cloudAgent: false
