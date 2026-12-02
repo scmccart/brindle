@@ -126,10 +126,10 @@ flowchart TB
 
 ## Layering
 
-The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (with `arch-palette-rows`, `arch-workspace-shared-items`, `arch-notify-handles`, `arch-client-port-types`, `arch-session-plumbing`, `arch-remote-module-names` and `arch-wire-types-boundary` retired), the top-level modules sort into the seven bands with no reference pointing up and no cycle between components (`arch-module-order` makes the order a rule with a check).
+The bands are an order enforced by `tests/architecture.rs` (`ports R15`, `app_modules_stay_in_their_bands`) with zero exceptions. With `arch-palette-rows`, `arch-workspace-shared-items`, `arch-notify-handles`, `arch-client-port-types`, `arch-session-plumbing`, `arch-remote-module-names`, `arch-wire-types-boundary` and `arch-module-order` retired, the top-level modules sort cleanly into the seven bands with no reference pointing up and no cycle between components.
 
-- **Inside a band:** `agent/view.rs` names `terminal_view::LinkFailed`; `session.rs` and `layout.rs` name the zone tree's types; `terminal_view.rs`, `terminal_element.rs` and `find_bar.rs` name each other, as one component.
-- **Not counted, being a shared crate's items under a module's name:** `terminal::{context, progress, shell_integration, status}`, `terminal::pointer`'s types and `notify::osc` are `brindle-term-core`'s; `zone_view` re-exports `zone_tree`'s types. So `theme.rs` naming `terminal::status::State` is a reference to a crate.
+- **Inside a band:** `agent/view.rs` names `terminal_view::LinkFailed`; `terminal_view.rs`, `terminal_element.rs` and `find_bar.rs` name each other, as one component.
+- **Direct crate imports:** cross-band code imports `brindle_term_core`, `brindle_remote_protocol`, and `crate::zone_tree` directly rather than through higher-band re-exports. (`terminal::{context, progress, shell_integration, status}`, `terminal::pointer`'s types, `notify::osc`, and `zone_view`'s `zone_tree` re-exports remain available to callers in their own or higher bands.)
 
 The shared crates, by who names them:
 

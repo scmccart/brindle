@@ -3291,3 +3291,223 @@ mod tests {
     assert_eq!(test_env_writes("fn f() { std::env::set_var(\"A\", \"1\"); }\n", false), Vec::<usize>::new());
     assert_eq!(test_env_writes("fn f() { std::env::var(\"A\"); }\n", true), Vec::<usize>::new());
 }
+
+// ports R15: inside `brindle` and `brindle-remote-agent`, production code in a
+// module names only modules of its own band or a lower band.
+
+/// `docs/architecture/ports-and-adapters.md` R15's band assignment for `brindle`
+/// (`src/`): `(top-level module, band)` from 1 (top) to 7 (bottom).
+const APP_BANDS: &[(&str, usize)] = &[
+    ("instance", 1),
+    ("workspace", 2),
+    ("zone_view", 3),
+    ("picker", 3),
+    ("settings_dialog", 3),
+    ("close_confirm", 3),
+    ("link_confirm", 3),
+    ("agent", 4),
+    ("terminal_view", 4),
+    ("terminal_element", 4),
+    ("find_bar", 4),
+    ("terminal", 5),
+    ("session", 5),
+    ("reattach", 5),
+    ("layout", 5),
+    ("zone_tree", 5),
+    ("actions", 5),
+    ("motion", 5),
+    ("latency", 5),
+    ("server", 6),
+    ("notify", 6),
+    ("zone_feed", 6),
+    ("links", 6),
+    ("session_env", 6),
+    ("grid_size", 6),
+    ("tab_note", 6),
+    ("palette_rows", 6),
+    ("mark", 6),
+    ("ids", 6),
+    ("queue_marks", 6),
+    ("cursor", 6),
+    ("desktop", 6),
+    ("primary", 6),
+    ("config", 7),
+    ("config_edit", 7),
+    ("settings", 7),
+    ("theme", 7),
+    ("win", 7),
+];
+
+/// `docs/architecture/ports-and-adapters.md` R15's band assignment for
+/// `brindle-remote-agent` (`remote-agent/src/`): `(top-level module, band)`
+/// from 1 (top) to 3 (bottom).
+const HELPER_BANDS: &[(&str, usize)] = &[
+    ("server", 1),
+    ("acp", 2),
+    ("conpty", 2),
+    ("liveness", 2),
+    ("pty", 3),
+];
+
+/// Production lines of `text` that name any module in a higher band (`band < from_band`).
+fn upward_module_refs(file: &str, text: &str, bands: &[(&str, usize)], from_band: usize) -> Vec<String> {
+    let higher: Vec<String> = bands
+        .iter()
+        .filter(|(_, band)| *band < from_band)
+        .map(|(module, _)| format!("crate::{module}"))
+        .collect();
+    if higher.is_empty() {
+        return Vec::new();
+    }
+    let needles: Vec<&str> = higher.iter().map(String::as_str).collect();
+    let original: Vec<&str> = text.lines().collect();
+    needle_lines(&production_lines(text), &needles)
+        .into_iter()
+        .map(|number| format!("{file}:{number}: {}", original[number - 1].trim()))
+        .collect()
+}
+
+/// Production lines of `text` that name any of `needles`.
+fn forbidden_role_refs(file: &str, text: &str, needles: &[&str]) -> Vec<String> {
+    let original: Vec<&str> = text.lines().collect();
+    needle_lines(&production_lines(text), needles)
+        .into_iter()
+        .map(|number| format!("{file}:{number}: {}", original[number - 1].trim()))
+        .collect()
+}
+
+/// Top-level module name of `file` under `prefix` (e.g. `"src/workspace/tabs.rs"` -> `"workspace"`).
+fn top_module<'a>(file: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = file.strip_prefix(prefix)?;
+    let head = rest.split('/').next()?;
+    Some(head.strip_suffix(".rs").unwrap_or(head))
+}
+
+/// ports R15: `brindle`'s top-level modules stay in their bands (`APP_BANDS`).
+#[test]
+fn app_modules_stay_in_their_bands() {
+    let (_, test_modules) = scan_production();
+    let band_map: BTreeMap<&str, usize> = APP_BANDS.iter().copied().collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut upward: Vec<String> = Vec::new();
+    for (file, text) in production_texts() {
+        if !file.starts_with("src/") || file == "src/main.rs" || in_test_module(&file, &test_modules) {
+            continue;
+        }
+        let Some(module) = top_module(&file, "src/") else { continue };
+        seen.insert(module.to_string());
+        let Some(&from_band) = band_map.get(module) else {
+            missing.push(format!("{file} (module `{module}`)"));
+            continue;
+        };
+        upward.extend(upward_module_refs(&file, &text, APP_BANDS, from_band));
+    }
+    assert!(
+        missing.is_empty(),
+        "every production module in src/ belongs to a band in APP_BANDS and ports-and-adapters.md R15:\n{}",
+        missing.join("\n")
+    );
+    let expected: BTreeSet<String> = band_map.keys().map(|m| (*m).to_string()).collect();
+    assert_eq!(seen, expected, "APP_BANDS and src/ top-level modules must match");
+    assert_none(
+        upward,
+        "modules in src/ may name only modules of their own band or a lower band \
+         (docs/architecture/ports-and-adapters.md R15)",
+    );
+}
+
+/// ports R15: `brindle-remote-agent`'s modules stay in their bands (`HELPER_BANDS`),
+/// and `server/core` and `server/holder` never name each other.
+#[test]
+fn helper_modules_stay_in_their_bands() {
+    let (_, test_modules) = scan_production();
+    let band_map: BTreeMap<&str, usize> = HELPER_BANDS.iter().copied().collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut violations: Vec<String> = Vec::new();
+    for (file, text) in production_texts() {
+        if !file.starts_with("remote-agent/src/")
+            || file == "remote-agent/src/main.rs"
+            || file.starts_with("remote-agent/src/fake_acp/")
+            || in_test_module(&file, &test_modules)
+        {
+            continue;
+        }
+        let Some(module) = top_module(&file, "remote-agent/src/") else { continue };
+        seen.insert(module.to_string());
+        let Some(&from_band) = band_map.get(module) else {
+            missing.push(format!("{file} (module `{module}`)"));
+            continue;
+        };
+        violations.extend(upward_module_refs(&file, &text, HELPER_BANDS, from_band));
+        if file == "remote-agent/src/server/core.rs" || file.starts_with("remote-agent/src/server/core/") {
+            violations.extend(forbidden_role_refs(
+                &file,
+                &text,
+                &["crate::server::holder", "super::holder", "super::super::holder"],
+            ));
+        }
+        if file == "remote-agent/src/server/holder.rs" || file.starts_with("remote-agent/src/server/holder/") {
+            violations.extend(forbidden_role_refs(
+                &file,
+                &text,
+                &["crate::server::core", "super::core", "super::super::core"],
+            ));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "every production module in remote-agent/src/ belongs to a band in HELPER_BANDS and ports-and-adapters.md R15:\n{}",
+        missing.join("\n")
+    );
+    let expected: BTreeSet<String> = band_map.keys().map(|m| (*m).to_string()).collect();
+    assert_eq!(seen, expected, "HELPER_BANDS and remote-agent/src/ top-level modules must match");
+    assert_none(
+        violations,
+        "modules in remote-agent/src/ may name only modules of their own band or a lower band, and \
+         core/holder never name each other (docs/architecture/ports-and-adapters.md R15)",
+    );
+}
+
+/// The band-order scanner catches upward references and `core`/`holder`
+/// cross-references in production code while ignoring same-band, lower-band,
+/// comment, string, and test-only references.
+#[test]
+fn an_upward_module_reference_is_found() {
+    let text = "\
+use crate::workspace::Workspace;
+use crate::config::Config;
+use crate::server::Host;
+fn ok(c: &Config, h: &Host) -> usize { c.profiles.len() + usize::from(h.is_local()) }
+fn bad() -> usize { std::mem::size_of::<crate::terminal::Terminal>() }
+// use crate::workspace::Tab;
+const NOTE: &str = \"crate::workspace::Workspace\";
+#[cfg(test)]
+mod tests {
+    use crate::workspace::Workspace;
+    fn in_test() { let _ = std::mem::size_of::<Workspace>(); }
+}
+";
+    // From Band 6 (`server`): Band 2 (`workspace`) and Band 5 (`terminal`) are upward;
+    // Band 6 (`server`) and Band 7 (`config`) are allowed.
+    let found = upward_module_refs("src/server/example.rs", text, APP_BANDS, 6);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].starts_with("src/server/example.rs:1:"));
+    assert!(found[1].starts_with("src/server/example.rs:5:"));
+
+    let role_text = "\
+use super::holder::Slot;
+#[cfg(test)]
+mod tests {
+    use super::holder::Slot as TestSlot;
+}
+";
+    let role_found = forbidden_role_refs(
+        "remote-agent/src/server/core/example.rs",
+        role_text,
+        &["crate::server::holder", "super::holder", "super::super::holder"],
+    );
+    assert_eq!(role_found.len(), 1, "{role_found:?}");
+    assert!(role_found[0].starts_with("remote-agent/src/server/core/example.rs:1:"));
+}

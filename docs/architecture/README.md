@@ -36,7 +36,7 @@ brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-pr
 | `remote-agent/**` | process, ports, railway |
 | `remote-agent/src/acp/**` | fcis, railway, ports (R14: one module per ACP version) |
 | an ACP method or field name, or a new ACP version | ports (R14) |
-| `src/remote/**`, `src/terminal/**`, `src/instance.rs`, `src/session.rs`, `src/config.rs` | process, railway, fcis |
+| `src/server/**`, `src/terminal/**`, `src/instance.rs`, `src/session.rs`, `src/config.rs` | process, railway, fcis |
 | the rest of `src/**` (views, overlays, settings) | fcis, types, ports |
 | `tests/**`, `remote-agent/tests/**`, any new kind of test, any flake | testing |
 | a `cfg(unix)`, `cfg(windows)` or `cfg(target_os)` in production code | ports |
@@ -64,7 +64,7 @@ brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-pr
 
 ## Enforcement
 
-`tests/architecture.rs` runs with plain `cargo test` on every platform CI builds. It checks the crate boundaries from the manifests and a few source rules by text search; each doc's Enforcement section says which of its rules that covers. CI also runs `cargo clippy --workspace --all-targets -- -D warnings` on Linux and Windows, and the crate roots switch on `clippy::wildcard_enum_match_arm` (all six crates) and `clippy::unwrap_used` and `clippy::expect_used` (`brindle-remote-protocol`, `brindle-term-core` and `brindle-transcript`) for non-test code; `tests/architecture.rs` fails if a root loses one. Everything else is held by review, through the `architecture-review` skill.
+`tests/architecture.rs` runs with plain `cargo test` on every platform CI builds. It checks the crate boundaries from the manifests, module band order (`ports R15`: `app_modules_stay_in_their_bands`, `helper_modules_stay_in_their_bands`), the wire-envelope boundary (`types R9`: `only_the_server_client_names_wire_envelopes`), and a few source rules by text search; each doc's Enforcement section says which of its rules that covers. CI also runs `cargo clippy --workspace --all-targets -- -D warnings` on Linux and Windows, and the crate roots switch on `clippy::wildcard_enum_match_arm` (all six crates) and `clippy::unwrap_used` and `clippy::expect_used` (`brindle-remote-protocol`, `brindle-term-core` and `brindle-transcript`) for non-test code; `tests/architecture.rs` fails if a root loses one. Everything else is held by review, through the `architecture-review` skill.
 
 ## Scope of adoption
 
