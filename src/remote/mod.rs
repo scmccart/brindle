@@ -9,6 +9,7 @@
 // Only `local`, built on Linux and Windows, counts input against it.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub mod budget;
+pub mod agent;
 // Only `local`, built on Linux and Windows, launches relays.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub mod client;
@@ -20,9 +21,11 @@ pub mod hosts;
 mod identity;
 #[cfg(any(target_os = "linux", windows))]
 pub mod local;
+pub mod sink;
 pub use brindle_remote_protocol as protocol;
 pub use host::Host;
 pub use identity::{ListedSession, SessionKey};
+pub use sink::SessionSink;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -33,9 +36,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
-use crate::agent::model::NotSent;
-use crate::agent::sink::Sink as AgentSink;
-use crate::agent::spawn::{AgentRestartRequest, AgentSpawnRequest};
+use self::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent};
 use crate::config::RemoteTarget;
 
 /// The debug-only fault switch (`process R20`) that delays a session's
@@ -335,8 +336,7 @@ const NEEDS_THE_SERVER: Unsupported =
 /// the spawn or attach happen on the session's own thread, and a failure
 /// reaches the sink (`AgentEvent::Failed`).
 #[cfg(any(target_os = "linux", windows))]
-pub fn agent_link(host: Host, start: AgentStart, sink: AgentSink) -> Result<AgentLink, Unsupported> {
-    let sink: Box<dyn local::SessionSink> = Box::new(sink);
+pub fn agent_link(host: Host, start: AgentStart, sink: Box<dyn SessionSink>) -> Result<AgentLink, Unsupported> {
     let session = match start {
         AgentStart::Spawn(request) => local::Session::start_agent(host, request, sink),
         AgentStart::Attach { session, key, recorded } => {
@@ -351,7 +351,7 @@ pub fn agent_link(host: Host, start: AgentStart, sink: AgentSink) -> Result<Agen
 
 /// [`agent_link`] where there is no terminal server: always refused.
 #[cfg(not(any(target_os = "linux", windows)))]
-pub fn agent_link(host: Host, start: AgentStart, sink: AgentSink) -> Result<AgentLink, Unsupported> {
+pub fn agent_link(host: Host, start: AgentStart, sink: Box<dyn SessionSink>) -> Result<AgentLink, Unsupported> {
     let _ = (host, start, sink);
     Err(NEEDS_THE_SERVER)
 }
@@ -569,9 +569,18 @@ mod tests {
         );
         #[cfg(not(any(target_os = "linux", windows)))]
         {
-            let (sink, _feed) = AgentSink::with_fault(None);
+            struct NoSink;
+            impl SessionSink for NoSink {
+                fn output(&mut self, _: &[u8]) {}
+                fn note(&mut self, _: &str) {}
+                fn replay(&mut self, _: bool) {}
+                fn exited(&mut self, _: Option<i32>) {}
+                fn lost(&mut self, _: &str) {}
+                fn failed(&mut self, _: &anyhow::Error) {}
+                fn broken(&mut self, _: &str) {}
+            }
             let start = AgentStart::Attach { session: 1, key: None, recorded: false };
-            assert_eq!(agent_link(Host::Local, start, sink).err(), Some(NEEDS_THE_SERVER));
+            assert_eq!(agent_link(Host::Local, start, Box::new(NoSink)).err(), Some(NEEDS_THE_SERVER));
         }
     }
 

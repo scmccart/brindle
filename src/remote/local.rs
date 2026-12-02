@@ -29,7 +29,6 @@
 //! and each remote connection tells [`watch_hosts`]' callback how it
 //! stands, for `remote::hosts::Hosts`.
 
-mod agent;
 mod connection;
 mod endpoint_env;
 mod link;
@@ -47,8 +46,9 @@ mod upgrade;
 mod upload;
 
 pub use connection::{
-    AttachRequest, Attaching, Connection, Foreground, ListingHook, Report, SessionSink, SpawnRequest,
+    AttachRequest, Attaching, Connection, Foreground, ListingHook, Report, SpawnRequest,
 };
+pub use super::SessionSink;
 pub use super::Host;
 /// What `remote::client`'s tests of the relay's launch against real
 /// endpoints start for themselves.

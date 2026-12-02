@@ -19,9 +19,8 @@ use parking_lot::Mutex;
 
 use super::connection::{Abandon, Budget, Running, Sink};
 use super::{AttachRequest, Connection, Foreground, Host, SessionSink, SpawnRequest};
-use crate::agent::model::{NotSent, StartFailure};
-use crate::agent::spawn::{AgentRestartRequest, AgentSpawnRequest};
 use crate::remote::SessionKey;
+use crate::remote::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, StartFailure};
 use crate::remote::budget::{Delivery, Offer};
 use crate::remote::protocol::{RequestId, SessionId};
 
@@ -124,7 +123,7 @@ enum Start {
     Spawn(Box<dyn FnOnce() -> SpawnRequest + Send>),
     /// An agent session's start (`SPAWN_AGENT`), said on the session's
     /// thread as a spawn's is. The connection's writer checks the link's
-    /// protocol first ([`agent_start`](crate::agent::model::agent_start)).
+    /// protocol first ([`agent_start`](crate::remote::agent::agent_start)).
     SpawnAgent(Box<dyn FnOnce() -> AgentSpawnRequest + Send>),
     Attach(AttachRequest),
 }
@@ -2107,7 +2106,7 @@ mod tests {
             retitle: false,
             details: Default::default(),
         };
-        let request = agent_request().continuing(&conversation);
+        let request = crate::agent::spawn::continuing(agent_request(), &conversation);
         let (sink, _feed) = AgentSink::with_fault(None);
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
         let ToCore::SpawnAgent(spawn) = recv(&core) else { panic!("not SPAWN_AGENT") };

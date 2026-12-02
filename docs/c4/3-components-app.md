@@ -107,10 +107,9 @@ flowchart TB
     notify -->|"The notification policy"| config
     notify -->|"D-Bus or WinRT"| service
 
-    agent ===|"↑ SessionSink and AgentLink are typed in agent::model, agent::spawn and agent::sink"| client
     terminal ===|"↑ child_env, GridSize, tab_note, merge_environment"| client
 
-    linkStyle 28,29 stroke:#c0392b,stroke-width:3px
+    linkStyle 28 stroke:#c0392b,stroke-width:3px
 
     classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
     classDef container fill:#438dd5,stroke:#2e6295,color:#fff
@@ -132,16 +131,14 @@ flowchart TB
 
 ## Layering
 
-The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (2026-11-30, with `arch-palette-rows`, `arch-workspace-shared-items` and `arch-notify-handles` retired), the top-level modules sort into the seven bands with two references pointing up. Without those two the modules form a graph with no cycle between components.
+The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (2026-11-30, with `arch-palette-rows`, `arch-workspace-shared-items`, `arch-notify-handles` and `arch-client-port-types` retired), the top-level modules sort into the seven bands with one reference pointing up. Without it the modules form a graph with no cycle between components.
 
 | From | Names | Of | In |
 | --- | --- | --- | --- |
-| Server client | `StartFailure`, `NotSent`, `ReplyError`, `LINK_DOWN`, `agent_start`; `AgentSpawnRequest`, `AgentRestartRequest`; `Sink` | `agent::model`, `agent::spawn`, `agent::sink` | `remote/mod.rs`, `remote/local/{connection,session,agent}.rs` |
 | Server client | `child_env`, `GridSize`, `tab_note`, `cmdline::merge_environment` | `terminal` | `remote/local/{relay,connection,windows}.rs` |
 
-Each row has an open OpenSpec change that retires it: `arch-client-port-types` (the first) and `arch-session-plumbing` (the second). `arch-module-order` makes the order a rule with a check, and `arch-remote-module-names` and `arch-wire-types-boundary` take up the module names and the protocol's types below.
+An open OpenSpec change (`arch-session-plumbing`) retires it. `arch-module-order` makes the order a rule with a check, and `arch-remote-module-names` and `arch-wire-types-boundary` take up the module names and the protocol's types below.
 
-- **The client's port is typed in its callers' values.** `SessionSink::reply` takes `agent::model::ReplyError`, `remote::agent_link` takes the agent zone's own `Sink`, and a connection builds its `SPAWN_AGENT` from `agent::spawn`'s request. The terminal's sink implements `SessionSink` in `terminal/server.rs`; the agent's is implemented for it in `remote/local/agent.rs`. So `remote/` and `agent/` name each other, and neither reads or builds alone. What `remote/` names there are plain values: outcomes and requests, no entity.
 - **Inside a band:** `agent/view.rs` names `terminal_view::LinkFailed`; `session.rs` and `layout.rs` name the zone tree's types; `terminal_view.rs`, `terminal_element.rs` and `find_bar.rs` name each other, as one component.
 - **Not counted, being a shared crate's items under a module's name:** `remote::protocol` is `brindle-remote-protocol`; `terminal::{context, progress, shell_integration, status}`, `terminal::pointer`'s types and `notify::osc` are `brindle-term-core`'s; `zone_view` re-exports `zone_tree`'s types. So `theme.rs` naming `terminal::status::State`, or `win.rs` naming `remote::protocol::win`, is a reference to a crate.
 
@@ -254,7 +251,7 @@ Data flows **the connection's reader → `AgentShared` → `ChatModel` → `Agen
 flowchart TB
     subgraph reader["server-reader thread"]
         sink["`**Agent sink**
-        *[Component: agent/sink.rs, remote/local/agent.rs]*
+        *[Component: agent/sink.rs]*
         Decodes each TRANSCRIPT event and folds it`"]:::component
     end
 
@@ -340,8 +337,8 @@ flowchart TB
         *[Component: remote/local/session.rs]*
         One program in a server. Starts or attaches on its own thread, then sends input, resize, close, detach.`"]:::component
         sinktrait["`**SessionSink**
-        *[Component: a trait in remote/local/connection.rs]*
-        What the reader calls. The terminal's sink implements it in terminal/server.rs; the agent's is implemented for it here, in remote/local/agent.rs`"]:::component
+        *[Component: a trait in remote/sink.rs]*
+        What the reader calls. The terminal's sink implements it in terminal/server.rs; the agent's is implemented in agent/sink.rs`"]:::component
         connection["`**Connection**
         *[Component: remote/local/connection.rs]*
         A reader and a writer thread, pending requests, reconnects`"]:::component
@@ -391,10 +388,9 @@ flowchart TB
     deploy -->|"Child process"| transport
     transport --> relay
     relaylink -->|"RELAY_HOST, then client protocol"| relay
-    callers ===|"↑ Connection and Session name agent::model's outcomes, agent::spawn's requests and agent::sink's Sink"| connection
     callers ===|"↑ The relay link names terminal's child_env and GridSize"| relaylink
 
-    linkStyle 16,17 stroke:#c0392b,stroke-width:3px
+    linkStyle 16 stroke:#c0392b,stroke-width:3px
 
     classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
     classDef lib fill:#d9d9d9,stroke:#8a8a8a,color:#000

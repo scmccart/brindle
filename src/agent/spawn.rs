@@ -10,9 +10,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::agent::transcript::Conversation;
-use crate::config::{AgentConfig, Config, Profile, ProfileKind};
+use crate::config::{Config, Profile, ProfileKind};
 use crate::remote::Host;
-use crate::remote::protocol::client::{AgentConversation, SpawnStart, StartingOption};
+pub use crate::remote::agent::{AgentRestartRequest, AgentSpawnRequest, Keeping};
+use crate::remote::protocol::client::{AgentConversation, StartingOption};
 
 /// The variables that describe a terminal, which an agent (on plain pipes,
 /// with no grid) doesn't get from Brindle: those Brindle sets for its
@@ -33,128 +34,17 @@ pub enum OpenedBy {
     Window,
 }
 
-/// An agent session's start, as `SPAWN_AGENT` sends it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentSpawnRequest {
-    /// The profile's command (an agent profile always has one: the config
-    /// is refused without it).
-    pub command: String,
-    pub args: Vec<String>,
-    /// Where the agent starts: `None` leaves it to the server (the home
-    /// directory there).
-    pub cwd: Option<String>,
-    /// The agent's complete environment; the server adds nothing.
-    pub env: BTreeMap<String, String>,
-    /// The profile's name, which the session's listing carries.
-    pub profile: String,
-    /// A conversation for the agent to continue instead of starting one
-    /// (`SPAWN_AGENT`'s `conversation`): a continue in a new session.
-    pub conversation: Option<AgentConversation>,
-    /// `Some(Choose)`: the agent is initialized and then waits for a
-    /// conversation to be chosen (`SPAWN_AGENT`'s `start`, OpenSpec change
-    /// `agents-session-list` decision 1). Never with `conversation`.
-    pub start: Option<SpawnStart>,
-    /// Where the session keeps attached text, and for how long after it
-    /// ends (`SPAWN_AGENT`'s `attachments_dir` and
-    /// `attachments_keep_days`, OpenSpec change `agents-prompt-context`):
-    /// [`Keeping::of`].
-    pub keeping: Keeping,
-    /// The profile's starting option values (`SPAWN_AGENT`'s `options`,
-    /// OpenSpec change `agents-option-defaults`), in its table's order:
-    /// set by the server on a new conversation, none on a continue.
-    pub options: Vec<StartingOption>,
-    /// Whether the agent is offered the terminal methods (the profile's
-    /// `terminals`, OpenSpec change `agents-client-terminals`).
-    pub terminals: bool,
-}
-
-/// Where an agent session keeps attached text, and for how long.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Keeping {
-    /// `None` is the server's cache directory.
-    pub dir: Option<String>,
-    /// `None` is the server's 14 days.
-    pub keep_days: Option<u32>,
-}
-
-impl Keeping {
-    /// A zone's on `host`, running `profile`: on a remote, `profile`'s
-    /// remote's `attachments_dir` while that remote is still `host` (none is
-    /// the remote user's cache), never `[agent] attachments_dir`, which
-    /// names a local directory; here, `[agent] attachments_dir`. The keep
-    /// time is `[agent]`'s for both. The zone's host is its endpoint, which
-    /// keeps no directory, so the profile names it.
-    pub fn of(host: &Host, profile: &Profile, agent: &AgentConfig) -> Self {
-        let dir = match host {
-            Host::Local => agent.attachments_dir.clone(),
-            Host::Remote(_) => profile
-                .remote
-                .as_ref()
-                .filter(|remote| Host::Remote((*remote).clone()) == *host)
-                .and_then(|remote| remote.attachments_dir())
-                .map(str::to_owned),
-        };
-        Self { dir, keep_days: Some(agent.keep_days()) }
+/// `request` continuing `conversation` (an `Offer::Respawn`), in the
+/// conversation's directory, which ACP ties it to (the server runs it
+/// there whatever `cwd` says). A continued conversation keeps the
+/// values it has, so it sends no starting values.
+pub fn continuing(request: AgentSpawnRequest, conversation: &Conversation) -> AgentSpawnRequest {
+    AgentSpawnRequest {
+        cwd: Some(conversation.cwd.clone()),
+        conversation: Some(AgentConversation { id: conversation.id.clone(), cwd: conversation.cwd.clone() }),
+        options: Vec::new(),
+        ..request
     }
-}
-
-impl AgentSpawnRequest {
-    /// This start keeping attached text as `keeping` says.
-    pub fn keeping(self, keeping: Keeping) -> Self {
-        Self { keeping, ..self }
-    }
-
-    /// This start choosing: initialized, it waits for `AGENT_CHOOSE`
-    /// instead of starting a conversation. A new one chosen gets the
-    /// starting values.
-    pub fn choosing(self) -> Self {
-        Self { start: Some(SpawnStart::Choose), conversation: None, ..self }
-    }
-
-    /// This start continuing the listed conversation `id` of directory
-    /// `cwd` (a choice from a list a running zone's agent gave), in that
-    /// directory, as [`Self::continuing`] does a zone's own, with no
-    /// starting values.
-    pub fn continuing_listed(self, id: &str, cwd: &str) -> Self {
-        Self {
-            cwd: Some(cwd.to_string()),
-            conversation: Some(AgentConversation { id: id.to_string(), cwd: cwd.to_string() }),
-            start: None,
-            options: Vec::new(),
-            ..self
-        }
-    }
-
-    /// This start continuing `conversation` (an `Offer::Respawn`), in the
-    /// conversation's directory, which ACP ties it to (the server runs it
-    /// there whatever `cwd` says). A continued conversation keeps the
-    /// values it has, so it sends no starting values.
-    pub fn continuing(self, conversation: &Conversation) -> Self {
-        Self {
-            cwd: Some(conversation.cwd.clone()),
-            conversation: Some(AgentConversation { id: conversation.id.clone(), cwd: conversation.cwd.clone() }),
-            options: Vec::new(),
-            ..self
-        }
-    }
-
-    /// What `AGENT_RESTART` sends for this start (an `Offer::Restart`): the
-    /// command, its arguments and its environment. The session keeps its
-    /// directory, the conversation's.
-    pub fn restart(self) -> AgentRestartRequest {
-        AgentRestartRequest { command: self.command, args: self.args, env: self.env, terminals: self.terminals }
-    }
-}
-
-/// An ended agent's restart, as `AGENT_RESTART` sends it: built from the
-/// profile as a new zone's start is ([`agent_spawn_request`], then
-/// [`AgentSpawnRequest::restart`]), so the environment rules are one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentRestartRequest {
-    pub command: String,
-    pub args: Vec<String>,
-    pub env: BTreeMap<String, String>,
-    pub terminals: bool,
 }
 
 /// The agent profile a continue runs: the one named `name` (the profile
@@ -269,34 +159,10 @@ mod tests {
         agent_spawn_request(profile, host, asked.map(PathBuf::from), opened, own, Some(Path::new(HOME)), false)
     }
 
-    /// `agents-prompt-context` 1.6c: where attached text is kept, by host.
     #[test]
-    fn a_local_agent_keeps_text_where_agent_says_and_a_remote_one_where_its_remote_says() {
-        let config = Config::parse(
-            "[agent]\nattachments_dir = \"~/local-att\"\nattachments_keep_days = 3\n\
-             [[profiles]]\nname = \"a\"\nremote = { type = \"ssh\", host = \"A8\", attachments_dir = \"/srv/att\" }\n\
-             [[profiles]]\nname = \"b\"\nremote = { type = \"ssh\", host = \"A8\" }\n\
-             [[profiles]]\nname = \"c\"\nremote = { type = \"container\", container = \"d\", attachments_dir = \"~/c\" }",
-        )
-        .unwrap()
-        .config;
-        // A zone's host is its profile's endpoint, without the directory.
-        let remote = |i: usize| Host::Remote(config.profiles[i].remote.as_ref().unwrap().endpoint());
-        let of = |host: &Host, i: usize| Keeping::of(host, &config.profiles[i], &config.agent);
-        let keeping = |dir: Option<&str>| Keeping { dir: dir.map(str::to_owned), keep_days: Some(3) };
-        assert_eq!(of(&Host::Local, 1), keeping(Some("~/local-att")));
-        assert_eq!(of(&remote(0), 0), keeping(Some("/srv/att")));
-        // Never the local directory for a remote.
-        assert_eq!(of(&remote(1), 1), keeping(None));
-        assert_eq!(of(&remote(2), 2), keeping(Some("~/c")));
-        // A profile now on another remote names nothing for a zone left on
-        // the old one.
-        assert_eq!(of(&remote(2), 0), keeping(None));
-        let defaults = AgentConfig::default();
-        assert_eq!(Keeping::of(&Host::Local, &config.profiles[1], &defaults), Keeping { dir: None, keep_days: Some(14) });
+    fn a_new_spawn_request_leaves_keeping_default() {
         let request = request(&agent(""), &Host::Local, None, &OpenedBy::Window);
         assert_eq!(request.keeping, Keeping::default(), "kept only when asked");
-        assert_eq!(request.keeping(keeping(None)).keeping, keeping(None));
     }
 
     #[test]
@@ -450,7 +316,7 @@ mod tests {
         let profile = agent("cwd = \"/srv\"\n");
         let start = request(&profile, &Host::Local, None, &OpenedBy::Window);
         assert_eq!(start.conversation, None, "a new zone's start continues nothing");
-        let continuing = start.clone().continuing(&conversation());
+        let continuing = continuing(start.clone(), &conversation());
         assert_eq!(continuing.cwd.as_deref(), Some("/home/u/src"));
         assert_eq!(continuing.conversation, Some(AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() }));
         assert_eq!((continuing.command, continuing.args, continuing.env), (start.command, start.args, start.env));
@@ -465,7 +331,7 @@ mod tests {
         let start = request(&profile, &Host::Local, None, &OpenedBy::Window);
         assert_eq!(start.start, None, "a new zone's start starts a conversation");
         let choosing = start.clone().choosing();
-        assert_eq!(choosing.start, Some(SpawnStart::Choose));
+        assert_eq!(choosing.start, Some(crate::remote::protocol::client::SpawnStart::Choose));
         assert_eq!((choosing.cwd.as_deref(), choosing.conversation.as_ref()), (Some("/srv"), None));
         let listed = choosing.continuing_listed("s7", "/home/u/api");
         assert_eq!(listed.start, None, "a continue never also chooses");
@@ -490,7 +356,7 @@ mod tests {
         ];
         assert_eq!(start.options, expected);
         assert_eq!(start.clone().choosing().options, expected);
-        assert!(start.clone().continuing(&conversation()).options.is_empty());
+        assert!(continuing(start.clone(), &conversation()).options.is_empty());
         assert!(start.clone().choosing().continuing_listed("s7", "/home/u/api").options.is_empty());
         assert!(request(&agent(""), &Host::Local, None, &OpenedBy::Window).options.is_empty());
     }

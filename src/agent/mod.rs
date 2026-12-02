@@ -158,7 +158,7 @@ pub(crate) type Connect = Box<dyn Fn(Host, AgentStart, Sink) -> Result<Box<dyn R
 /// The terminal server's [`Connect`].
 fn server_connect() -> Connect {
     Box::new(|host, start, sink| {
-        crate::remote::agent_link(host, start, sink).map(|link| Box::new(link) as Box<dyn Requests>)
+        crate::remote::agent_link(host, start, Box::new(sink)).map(|link| Box::new(link) as Box<dyn Requests>)
     })
 }
 
@@ -713,7 +713,7 @@ impl Agent {
         let conversation = conversation.clone();
         let directory = PathBuf::from(&conversation.cwd);
         // The server no longer has the zone's session: nothing to close.
-        self.renew(profile, directory, Box::new(move |request| request.continuing(&conversation)), false, cx);
+        self.renew(profile, directory, Box::new(move |request| crate::agent::spawn::continuing(request, &conversation)), false, cx);
     }
 
     /// A new session of `profile`'s agent in `directory`, its request
