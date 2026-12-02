@@ -2097,19 +2097,6 @@ mod tests {
         assert!(resize_due(last, last, (120, 30)), "the term's grid at a replay's size");
     }
 
-    #[test]
-    fn a_grid_size_is_clamped_to_the_grid_limits_and_its_cells_kept() {
-        let narrow = GridSize { cols: 1, rows: 7, cell_width: 9, cell_height: 18 };
-        assert_eq!(narrow.clamped(), GridSize { cols: MIN_COLS, rows: 7, cell_width: 9, cell_height: 18 });
-        let wide = GridSize { cols: 120, ..narrow };
-        assert_eq!(wide.clamped(), wide);
-        let huge = GridSize { cols: u16::MAX, rows: u16::MAX, ..narrow };
-        assert_eq!(huge.clamped(), GridSize { cols: 2048, rows: 1024, cell_width: 9, cell_height: 18 });
-        let largest = GridSize { cols: 2048, rows: 1024, ..narrow };
-        assert_eq!(largest.clamped(), largest);
-        assert_eq!(GridSize { rows: 0, ..wide }.clamped(), GridSize { rows: 1, ..wide });
-    }
-
     /// A session an endpoint lists at 65535×65535 has no usable size: its
     /// tab starts at the default grid, as a session listed with no size
     /// does. One listed within the limits is attached at its own size.

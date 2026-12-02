@@ -130,8 +130,8 @@ pub enum Outcome {
     /// with `token`.
     Show { window: WindowId, tab: TabId, token: Option<String> },
     /// An OSC 99 report to write back to the terminal identified by
-    /// `source`.
-    Report { source: EntityId, text: String },
+    /// `source` in `window`.
+    Report { window: WindowId, source: EntityId, text: String },
 }
 
 /// Event emitter entity for [`Notifier`] outcomes (`Outcome`).
@@ -219,7 +219,7 @@ pub(crate) enum Reply {
 #[derive(Default)]
 struct Effects {
     show: Option<(WindowId, TabId, Option<String>)>,
-    write: Option<(EntityId, String)>,
+    write: Option<(WindowId, EntityId, String)>,
 }
 
 /// What the `notify-log` thread is asked to do, in order.
@@ -570,10 +570,32 @@ impl Notifier {
         self.tokens.remove(&id);
     }
 
+    /// Installs a log-sink [`Notifier`] global with no background threads or
+    /// env vars, returning its [`NotifyEvents`] entity for GPUI unit tests.
+    #[cfg(test)]
+    pub(crate) fn init_for_test(cx: &mut App) -> Entity<NotifyEvents> {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let events = cx.new(|_| NotifyEvents);
+        cx.set_global(Notifier {
+            sink: Sink::Log { writer: LogWriter(tx), next_id: 1 },
+            limiter: RateLimiter::new(),
+            next_key: 1,
+            pending: HashMap::new(),
+            shown: HashMap::new(),
+            order: VecDeque::new(),
+            bell_ids: HashMap::new(),
+            tokens: HashMap::new(),
+            caps: PLATFORM_CAPS,
+            open: kitty::Open::default(),
+            events: events.clone(),
+        });
+        events
+    }
+
     fn on_reply(reply: Reply, cx: &mut App) {
         let (events, effects) = cx.update_global::<Notifier, _>(|this, _| (this.events.clone(), this.apply_reply(reply)));
-        if let Some((source, text)) = effects.write {
-            events.update(cx, |_, cx| cx.emit(Outcome::Report { source, text }));
+        if let Some((window, source, text)) = effects.write {
+            events.update(cx, |_, cx| cx.emit(Outcome::Report { window, source, text }));
         }
         if let Some((window, tab, token)) = effects.show {
             events.update(cx, |_, cx| cx.emit(Outcome::Show { window, tab, token }));
@@ -597,7 +619,7 @@ impl Notifier {
                 let Some(target) = self.shown.get(&id).cloned() else { return Effects::default() };
                 let notice = target.program.as_ref();
                 let activation = kitty::activation(notice.map(|n| &n.program), &action);
-                let write = activation.write.zip(notice).map(|(text, n)| (n.source, text));
+                let write = activation.write.zip(notice).map(|(text, n)| (target.window, n.source, text));
                 let show = activation.raise.then_some((target.window, target.tab, token));
                 Effects { show, write }
             }
@@ -606,8 +628,10 @@ impl Notifier {
                 let target = self.shown.get(&id).cloned();
                 self.forget(id);
                 self.open.closed(id);
-                let notice = target.and_then(|t| t.program);
-                let write = notice.and_then(|n| kitty::on_close(Some(&n.program)).map(|text| (n.source, text)));
+                let write = target.and_then(|t| {
+                    let window = t.window;
+                    t.program.and_then(|n| kitty::on_close(Some(&n.program)).map(|text| (window, n.source, text)))
+                });
                 Effects { show: None, write }
             }
             Reply::Capabilities { buttons } => {
@@ -796,23 +820,9 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        let (tx, _rx) = std::sync::mpsc::channel();
         let received: Rc<RefCell<Vec<Outcome>>> = Rc::default();
         cx.update(|cx| {
-            let events = cx.new(|_| NotifyEvents);
-            cx.set_global(Notifier {
-                sink: Sink::Log { writer: LogWriter(tx), next_id: 1 },
-                limiter: RateLimiter::new(),
-                next_key: 1,
-                pending: HashMap::new(),
-                shown: HashMap::new(),
-                order: VecDeque::new(),
-                bell_ids: HashMap::new(),
-                tokens: HashMap::new(),
-                caps: PLATFORM_CAPS,
-                open: kitty::Open::default(),
-                events: events.clone(),
-            });
+            let events = Notifier::init_for_test(cx);
             let log = received.clone();
             cx.subscribe(&events, move |_, outcome: &Outcome, _| {
                 log.borrow_mut().push(outcome.clone());
@@ -847,7 +857,7 @@ mod tests {
         assert_eq!(
             received.borrow().as_slice(),
             &[
-                Outcome::Report { source, text: "\x1b]99;i=job;\x1b\\".into() },
+                Outcome::Report { window, source, text: "\x1b]99;i=job;\x1b\\".into() },
                 Outcome::Show { window, tab, token: Some("tok-1".into()) },
             ]
         );
@@ -859,7 +869,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             received.borrow().as_slice(),
-            &[Outcome::Report { source, text: "\x1b]99;i=job:p=close;\x1b\\".into() }]
+            &[Outcome::Report { window, source, text: "\x1b]99;i=job:p=close;\x1b\\".into() }]
         );
 
         cx.update(|cx| {

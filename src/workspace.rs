@@ -1654,6 +1654,13 @@ impl Workspace {
         }
     }
 
+    fn terminal_by_id(&self, source: gpui::EntityId, cx: &App) -> Option<Entity<Terminal>> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.zones.read(cx).terminals(cx))
+            .find(|terminal| terminal.entity_id() == source)
+    }
+
     fn on_notify_outcome(
         &mut self,
         _: &Entity<notify::NotifyEvents>,
@@ -1661,20 +1668,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let this_window = window.window_handle().window_id();
         match outcome {
             notify::Outcome::Show { window: target, tab, token } => {
-                if *target == window.window_handle().window_id() {
+                if *target == this_window {
                     self.show_tab(*tab, window, cx);
                     notify::activation::raise(window, token.as_deref(), cx);
                 }
             }
-            notify::Outcome::Report { source, text } => {
-                let terminal = self
-                    .tabs
-                    .iter()
-                    .flat_map(|tab| tab.zones.read(cx).terminals(cx))
-                    .find(|terminal| terminal.entity_id() == *source);
-                match terminal {
+            notify::Outcome::Report { window: target, source, text } => {
+                if *target != this_window {
+                    return;
+                }
+                match self.terminal_by_id(*source, cx) {
                     Some(terminal) => {
                         terminal.update(cx, |terminal, _| terminal.write(text.as_bytes().to_vec()));
                     }
@@ -1714,7 +1720,7 @@ impl Workspace {
 
     /// Activates the tab with this id, if it is still open (a notification
     /// for it was clicked).
-    pub fn show_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         self.activate(Pick::Tab(tab_id), window, cx);
     }
 
@@ -4733,5 +4739,101 @@ mod tests {
         assert_eq!(manual, None);
         assert!(refresh_displayed_title(&mut displayed, manual.as_deref(), "bash"));
         assert_eq!(displayed.as_ref(), "bash");
+    }
+
+    #[gpui::test]
+    fn notify_outcomes_activate_matching_tabs_and_route_reports(cx: &mut gpui::TestAppContext) {
+        let events = cx.update(|cx| {
+            brindle_ui::init(cx);
+            cx.bind_keys(crate::actions::default_bindings());
+            Settings::set_ui_theme(&Theme::default(), cx);
+            cx.set_global(Settings::new(
+                shell_and_work(),
+                crate::config::ConfigReport::default(),
+                Vec::new(),
+            ));
+            notify::Notifier::init_for_test(cx)
+        });
+
+        let (workspace, cx) = cx.add_window_view(|window, cx| {
+            Workspace::new(
+                Launch::Attach { session: 1, target: Box::new(Err("first".into())) },
+                "test".into(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let (this_window, tab1_id, tab2_id, t1_id, t2_id) = workspace.update_in(cx, |ws, window, cx| {
+            ws.launch_attach(2, Err("second".into()), window, cx);
+            assert_eq!(ws.tabs.len(), 2);
+            ws.tabs[0].bell = true;
+            let tab1_id = ws.tabs[0].id;
+            let tab2_id = ws.tabs[1].id;
+            assert_eq!(ws.strip.active(), Some(tab2_id));
+            let t1_id = ws.tabs[0].zones.read(cx).terminals(cx)[0].entity_id();
+            let t2_id = ws.tabs[1].zones.read(cx).terminals(cx)[0].entity_id();
+            assert!(ws.terminal_by_id(t1_id, cx).is_some());
+            assert!(ws.terminal_by_id(t2_id, cx).is_some());
+            assert!(ws.terminal_by_id(gpui::EntityId::from(999_999u64), cx).is_none());
+            (window.window_handle().window_id(), tab1_id, tab2_id, t1_id, t2_id)
+        });
+        cx.run_until_parked();
+
+        let other_window = gpui::WindowId::from(this_window.as_u64() + 100);
+        // Outcome for another window does not switch tabs or clear bell.
+        cx.update(|_, cx| {
+            events.update(cx, |_, cx| {
+                cx.emit(notify::Outcome::Show { window: other_window, tab: tab1_id, token: None });
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.strip.active(), Some(tab2_id));
+            assert!(ws.tabs[0].bell);
+        });
+
+        // Unknown tab id in this window is a no-op.
+        cx.update(|_, cx| {
+            events.update(cx, |_, cx| {
+                cx.emit(notify::Outcome::Show { window: this_window, tab: TabId(999_999), token: None });
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.strip.active(), Some(tab2_id));
+            assert!(ws.tabs[0].bell);
+        });
+
+        // Matching window + tab activates the tab and clears its bell.
+        cx.update(|_, cx| {
+            events.update(cx, |_, cx| {
+                cx.emit(notify::Outcome::Show { window: this_window, tab: tab1_id, token: None });
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.strip.active(), Some(tab1_id));
+            assert!(!ws.tabs[0].bell);
+        });
+
+        // Report outcomes (matching terminal, missing terminal, other window) complete safely.
+        cx.update(|_, cx| {
+            events.update(cx, |_, cx| {
+                cx.emit(notify::Outcome::Report { window: this_window, source: t1_id, text: "\x1b]99;i=1;\x1b\\".into() });
+                cx.emit(notify::Outcome::Report {
+                    window: this_window,
+                    source: gpui::EntityId::from(999_999u64),
+                    text: "\x1b]99;i=2;\x1b\\".into(),
+                });
+                cx.emit(notify::Outcome::Report {
+                    window: other_window,
+                    source: t2_id,
+                    text: "\x1b]99;i=3;\x1b\\".into(),
+                });
+            });
+        });
+        cx.run_until_parked();
     }
 }
