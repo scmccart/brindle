@@ -41,11 +41,12 @@ use crate::server::platform::{Loop, Source, Listener, Pty};
 | the app's connection to a server | `src/remote/local/{unix,windows,pipe}.rs` |
 | a remote endpoint's transport (OpenSSH, Docker and Podman exec) | `src/remote/client.rs` |
 | a local program's name and directory, the path style its directory reports use (`LOCAL_PATH_STYLE`) and whether its directory is read from the system or taken from those reports (`LOCAL_DIRECTORY`) | `src/terminal/process.rs` |
+| local environment variable name case sensitivity (`LOCAL_ENV_IGNORES_CASE`) | `src/session_env/platform.rs` |
 | the primary selection | `src/primary.rs` |
 | showing the pointer a frame sets at once, not at the mouse's next move | `src/cursor.rs` |
 | desktop notifications and window activation | `src/notify/{dbus,toast,activation}.rs` |
 | launcher registration | `src/desktop.rs` |
-| opening links | `src/terminal/links.rs` |
+| opening links | `src/links.rs` |
 | small Windows helpers | `src/win.rs` |
 | the relay, which runs on Linux only (declared under `target_os = "linux"`; every other platform refuses `relay`) | `remote-agent/src/server/relay.rs`, `remote-agent/src/liveness.rs` |
 | resources compiled into the Windows executables (icon, version, manifest; `embed-resource` exists only on a Windows build host; the helper's version resource goes into `brindle-remote` only, not the test binary `brindle-fake-acp-agent`) | `build.rs`, `remote-agent/build.rs` |

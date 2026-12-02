@@ -20,7 +20,7 @@
 //!   shell's for a program, the SSH session's or container's own for a login
 //!   shell session).
 //!
-//! [`child_env`]: crate::terminal::child_env
+//! [`child_env`]: crate::session_env::child_env
 
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -39,7 +39,7 @@ use crate::remote::client::{self, HelperLookup};
 pub use crate::remote::client::Unstarted;
 use crate::remote::protocol::client::Policy;
 use crate::remote::protocol::{Frame, HEARTBEAT_INTERVAL, skip_preamble};
-use crate::terminal::GridSize;
+use crate::grid_size::GridSize;
 
 /// How long a relay's process may take to write its frame marker: an SSH
 /// connect (`ConnectTimeout=15`) and the login's startup files.
@@ -448,7 +448,7 @@ impl SpawnRequest {
     /// [`child_env`] as the environment, which the connection puts over the
     /// endpoint's.
     ///
-    /// [`child_env`]: crate::terminal::child_env
+    /// [`child_env`]: crate::session_env::child_env
     pub fn remote(
         profile: &Profile,
         command: Option<(String, Vec<String>)>,
@@ -470,7 +470,7 @@ impl SpawnRequest {
             command,
             args,
             cwd,
-            env: crate::terminal::child_env(profile).into_iter().collect(),
+            env: crate::session_env::child_env(profile).into_iter().collect(),
             cols: size.cols,
             rows: size.rows,
             cell_w: size.cell_width,
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(request.command, None);
         assert!(request.args.is_empty());
         assert_eq!(request.cwd, None);
-        assert_eq!(request.env, crate::terminal::child_env(&profile()).into_iter().collect());
+        assert_eq!(request.env, crate::session_env::child_env(&profile()).into_iter().collect());
         assert_eq!((request.cols, request.rows, request.cell_w, request.cell_h), (80, 24, 8, 16));
         assert_eq!((request.scrollback, request.policy), (1000, Policy::Detach));
         assert_eq!(request.profile.as_deref(), Some("A8"));

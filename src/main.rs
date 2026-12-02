@@ -13,11 +13,13 @@ mod config_edit;
 mod cursor;
 mod desktop;
 mod find_bar;
+mod grid_size;
 mod ids;
 mod instance;
 mod latency;
 mod layout;
 mod link_confirm;
+mod links;
 mod mark;
 mod motion;
 mod notify;
@@ -28,8 +30,10 @@ mod queue_marks;
 mod reattach;
 mod remote;
 mod session;
+mod session_env;
 mod settings;
 mod settings_dialog;
+mod tab_note;
 mod terminal;
 mod terminal_element;
 mod terminal_view;
@@ -39,6 +43,7 @@ mod theme;
 #[cfg(windows)]
 mod win;
 mod workspace;
+mod zone_feed;
 mod zone_tree;
 mod zone_view;
 
@@ -1356,7 +1361,7 @@ const LAUNCH_LISTING: &str = "BRINDLE_TEST_LAUNCH_LISTING";
 /// `--list-fault-switches` prints them: all three in a debug build, none in a
 /// release build, which never reads them.
 fn fault_switches() -> &'static [&'static str] {
-    if cfg!(debug_assertions) { &[terminal::SINK_PANIC, LAUNCH_LISTING, remote::SESSION_START_DELAY] } else { &[] }
+    if cfg!(debug_assertions) { &[zone_feed::SINK_PANIC, LAUNCH_LISTING, remote::SESSION_START_DELAY] } else { &[] }
 }
 
 /// `BRINDLE_TEST_LAUNCH_LISTING` (debug builds only, `process R20`): what

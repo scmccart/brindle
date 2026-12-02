@@ -44,7 +44,7 @@ pub use super::pipe::Listener;
 use super::{Endpoint, Start};
 use crate::remote::protocol::environment::environment_block;
 use crate::remote::protocol::win::{self, Contents};
-use crate::terminal::cmdline::merge_environment;
+use crate::session_env::merge_environment;
 
 /// How long the trampoline may take to exit, and its stderr to end, once
 /// the core has signalled. Both happen before the signal, bar a core that

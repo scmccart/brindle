@@ -365,7 +365,7 @@ mod tests {
             env: vars(&[("MODEL", "small"), ("PATH", "/opt/bin")]),
             ..Default::default()
         };
-        let own: BTreeMap<String, String> = crate::terminal::child_env(&profile).into_iter().collect();
+        let own: BTreeMap<String, String> = crate::session_env::child_env(&profile).into_iter().collect();
         let mut endpoint = endpoint(captured());
         if let Login::Captured(env) = &mut endpoint.login {
             env.insert("TERM".into(), "dumb".into());
@@ -394,7 +394,7 @@ mod tests {
             env: vars(&[("FOO", "1"), ("PATH", "/usr/bin")]),
             ..Default::default()
         };
-        let own: BTreeMap<String, String> = crate::terminal::child_env(&profile).into_iter().collect();
+        let own: BTreeMap<String, String> = crate::session_env::child_env(&profile).into_iter().collect();
         let env = merged(&endpoint, Start::LoginShell, &own).env;
         assert_eq!(env["LANG"], "en_GB.UTF-8");
         assert_eq!(env["HOME"], "/home/ubuntu");
@@ -458,7 +458,7 @@ mod tests {
         );
         // A reason quoting a startup file's output can't steer the terminal.
         let hostile = Fallback { reason: "the login shell exited with status 1 before printing it: \x1b]0;pwned\x07x\r\ny".into() };
-        let line = crate::terminal::tab_note::line(&hostile.text("A8"));
+        let line = crate::tab_note::line(&hostile.text("A8"));
         assert!(!line.contains("\x1b]0") && !line.contains('\x07'), "{line:?}");
         assert!(line.contains("x; y"), "{line:?}");
     }

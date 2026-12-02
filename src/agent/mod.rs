@@ -82,9 +82,9 @@ use crate::remote::protocol::client::{OptionValue, PromptAttachment, UploadKind}
 use crate::remote::protocol::{RequestId, SessionId};
 use crate::remote::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
-use crate::terminal::TerminalEvent;
-use crate::terminal::pace::{self, Pace};
-use crate::terminal::status::State;
+use crate::zone_feed::pace::{self, Pace};
+use crate::zone_feed::ZoneEvent;
+use brindle_term_core::status::State;
 
 /// The requests an agent zone sends its session: the terminal server's
 /// [`crate::remote::AgentLink`], or a test's fake. Each returns the
@@ -250,7 +250,7 @@ impl Requests for crate::remote::AgentLink {
 }
 
 /// What an [`Agent`] asks of its view, beside the status and title events
-/// it shares with terminals ([`TerminalEvent`]); everything else the view
+/// it shares with terminals ([`ZoneEvent`]); everything else the view
 /// reads from the model when the agent notifies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentUpdate {
@@ -358,7 +358,7 @@ fn agent_command(profile: &Profile, host: &Host) -> AgentCommand {
     AgentCommand {
         program: profile.command.clone().unwrap_or_default(),
         args: profile.args.clone(),
-        ignore_case: host.is_local() && crate::terminal::process::LOCAL_ENV_IGNORES_CASE,
+        ignore_case: host.is_local() && crate::session_env::LOCAL_ENV_IGNORES_CASE,
     }
 }
 
@@ -413,7 +413,7 @@ pub struct Agent {
     _settings: Subscription,
 }
 
-impl EventEmitter<TerminalEvent> for Agent {}
+impl EventEmitter<ZoneEvent> for Agent {}
 impl EventEmitter<AgentUpdate> for Agent {}
 impl EventEmitter<LoginZone> for Agent {}
 impl EventEmitter<AgentAsk> for Agent {}
@@ -511,7 +511,7 @@ impl Agent {
                         &opened,
                         std::env::vars_os(),
                         home.as_deref(),
-                        crate::terminal::process::LOCAL_ENV_IGNORES_CASE,
+                        crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     )
                     .keeping(keeping),
                 )
@@ -674,7 +674,7 @@ impl Agent {
             &OpenedBy::Window,
             std::env::vars_os(),
             home.as_deref(),
-            crate::terminal::process::LOCAL_ENV_IGNORES_CASE,
+            crate::session_env::LOCAL_ENV_IGNORES_CASE,
         )
         .restart();
         self.command = request.command.clone();
@@ -748,7 +748,7 @@ impl Agent {
                         &OpenedBy::Window,
                         std::env::vars_os(),
                         home.as_deref(),
-                        crate::terminal::process::LOCAL_ENV_IGNORES_CASE,
+                        crate::session_env::LOCAL_ENV_IGNORES_CASE,
                     )
                     .keeping(keeping),
                 )
@@ -1040,10 +1040,10 @@ impl Agent {
         }
         if status.is_some() {
             let notice = notice.map(|notice| Notice { source: Source::Agent, title: notice.title, body: notice.body });
-            cx.emit(TerminalEvent::Status(notice));
+            cx.emit(ZoneEvent::Status(notice));
         }
         if title_changed {
-            cx.emit(TerminalEvent::TitleChanged);
+            cx.emit(ZoneEvent::TitleChanged);
         }
         match first {
             Some(First::Send(text)) => {
@@ -1424,7 +1424,7 @@ impl Agent {
     /// is seen.
     pub fn seen(&mut self, cx: &mut Context<Self>) {
         if self.model.seen().is_some() {
-            cx.emit(TerminalEvent::Status(None));
+            cx.emit(ZoneEvent::Status(None));
             cx.notify();
         }
     }
@@ -1530,7 +1530,7 @@ impl Agent {
         let before = self.model.title();
         self.model.set_profile_name(name);
         if self.model.title() != before {
-            cx.emit(TerminalEvent::TitleChanged);
+            cx.emit(ZoneEvent::TitleChanged);
             cx.notify();
         }
     }

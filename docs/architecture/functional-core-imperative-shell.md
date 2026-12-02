@@ -13,7 +13,7 @@ Brindle's shell is expensive to test: a view needs a window, a server role needs
 - The boundary is plain data, never a GPUI handle, a socket or a callback into the world.
 
 ```rust
-// src/terminal/pace.rs: the pacing decision is pure, and `now` is a parameter.
+// src/zone_feed/pace.rs: the pacing decision is pure, and `now` is a parameter.
 pub fn step(last_update: Option<Instant>, quick: u32, now: Instant) -> (u32, Option<Duration>) { … }
 
 // The event task around it only reads the clock and waits:
@@ -74,9 +74,13 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `term-core/src/pointer.rs` | a terminal's OSC 22 pointer shape stacks after each set, push or pop, the names Brindle shows, and the reply each query gets |
 | `term-core/src/kitty.rs` | what one OSC 99 chunk says: its id, payload type, metadata and checked payload, or that it is ignored |
 | `src/notify/kitty.rs` | how a terminal's OSC 99 chunks come together into notifications, the replies and reports written back byte for byte, what a click or a close writes, and which notifications are open, replaced or closed |
+| `src/grid_size.rs` | grid cell dimensions, limits (`clamped`), and attach sizes (`listed`) shared by terminals and relay requests |
+| `src/tab_note.rs` | terminal notice-line formatting (`line`, stripping C0/C1 controls) and repeat suppression (`NoteGate`) |
+| `src/session_env/mod.rs` | child and merged session environments (`child_env`, `merged_env`, `merge_environment`) for terminals, agents, and relay spawns |
+| `src/zone_feed/events.rs` | the shared event gate (`EventGate`, `EVENT_MARKS`), admitting, merging, and dropping side events at high/low marks |
 | `src/terminal/{keys,mouse}.rs` | xterm key and mouse encodings |
 | `src/terminal/pointer.rs` | the platform pointer each OSC 22 shape shows as, and which pointer the grid shows (link, selection, program, Brindle's own) |
-| `src/terminal/cmdline.rs` | the Windows default program, the Unix and Windows editor commands, the merged environment, the Unix default program, and the terminal title rules (`program_title`, `terminal_automatic_title`) |
+| `src/terminal/cmdline.rs` | the Windows default program, the Unix and Windows editor commands, the Unix default program, and the terminal title rules (`program_title`, `terminal_automatic_title`) |
 | `src/terminal/feedback.rs` | the label a mouse copy or paste shows at the pointer: its text, whether it shows, fades or is gone at a moment, when it must next be drawn, and that a new one replaces the old |
 | `src/terminal/dir_check.rs` | whether the directory a local program last reported exists, from checks the terminal runs off the UI thread: which directory to check next, one at a time, and which answer still counts |
 | `src/notify/policy.rs` | whether to notify, the notification's text, rate limits |
@@ -129,7 +133,7 @@ These modules mix pure items with shell code, which a text search can't tell apa
 
 | Pure code | What it decides |
 | --- | --- |
-| `src/terminal/pace.rs` (`step`, `draw_wait`) | when the event task waits; when an agent zone draws its growing messages |
+| `src/zone_feed/pace.rs` (`step`, `draw_wait`) | when the event task waits; when an agent zone draws its growing messages |
 | `src/session.rs` (`merge_windows`, `drop_lost_zones`, `record_zones`, `resolve_tab`) | which windows, tabs and zones a launch restores, and the zones a tab is saved with |
 | `src/settings.rs` (`Settings::new`, `Settings::zoomed`) | the fonts and sizes a config and a preview resolve to, and the zoom a key leaves |
 | `src/settings_dialog.rs` (`Model`, `focus_target`), `src/settings_dialog/profiles.rs` (`ProfilesState`, `ProfileEditor`), `src/settings_dialog/fonts.rs` (`FontsState`), `src/settings_dialog/clipboard.rs` (`ClipboardState`) | overlay state and rows, which buttons are enabled, where focus goes, and the `ConfigEdit` each operation writes |

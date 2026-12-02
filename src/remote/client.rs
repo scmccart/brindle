@@ -1371,7 +1371,7 @@ mod tests {
         use crate::remote::protocol::Frame;
         use crate::remote::protocol::client::Policy;
         use crate::remote::protocol::relay::{LoginEnv, RelayHost, RelayMessage};
-        use crate::terminal::GridSize;
+        use crate::grid_size::GridSize;
 
         type Scenario = std::result::Result<(), String>;
 

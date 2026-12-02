@@ -22,7 +22,8 @@ use crate::find_bar::{FindBar, LastFind};
 use crate::latency::Latency;
 use crate::terminal::feedback::{FeedbackKind, FeedbackSlot, Phase};
 use crate::terminal::mouse::{self, Button};
-use crate::terminal::{Link, NoOutput, Terminal, keys, links, pointer, report_focus};
+use crate::links;
+use crate::terminal::{Link, NoOutput, Terminal, keys, pointer, report_focus};
 use crate::terminal_element::TerminalElement;
 
 /// Geometry of the last painted frame, used for hit-testing.

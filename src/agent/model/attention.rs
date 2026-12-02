@@ -7,7 +7,7 @@ use crate::agent::close::AgentBusy;
 use crate::agent::transcript::{
     AgentState, Entry, EntryId, ToolKind, ToolStatus, TurnState, status_of,
 };
-use crate::terminal::status::State;
+use brindle_term_core::status::State;
 
 use super::ChatModel;
 use super::blocks::{PermissionButton, buttons};

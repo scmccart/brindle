@@ -29,7 +29,7 @@ use crate::agent::model::{ReplyError, StartFailure};
 use crate::remote::protocol::client::{AgentConversations, AgentFiles, AttachmentPiece};
 use crate::agent::shared::AgentShared;
 use crate::remote::protocol::RequestId;
-use crate::terminal::events::{Admit, EventGate, Kind, Merge, Recovered};
+use crate::zone_feed::events::{Admit, EventGate, Kind, Merge, Recovered};
 
 /// What an agent session's sink tells its zone, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,7 +215,7 @@ impl Sink {
         for event in events {
             let text = event.to_string();
             if text.as_bytes().windows(marker.len()).any(|window| window == marker) {
-                panic!("{}: a transcript event held its marker", crate::terminal::SINK_PANIC);
+                panic!("{}: a transcript event held its marker", crate::zone_feed::SINK_PANIC);
             }
         }
     }
@@ -416,7 +416,7 @@ impl crate::remote::SessionSink for Sink {
 /// has the switch.
 #[cfg(debug_assertions)]
 fn fault_marker() -> Option<Vec<u8>> {
-    std::env::var_os(crate::terminal::SINK_PANIC).filter(|value| !value.is_empty()).map(|value| value.into_encoded_bytes())
+    std::env::var_os(crate::zone_feed::SINK_PANIC).filter(|value| !value.is_empty()).map(|value| value.into_encoded_bytes())
 }
 
 /// A release build has no fault switch.

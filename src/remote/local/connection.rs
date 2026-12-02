@@ -128,7 +128,7 @@ use crate::remote::hosts::LinkState;
 use crate::remote::protocol::relay::{RelayHost, RelayMessage, is_relay_type};
 use crate::remote::protocol::{Frame, RequestId, SessionId};
 use crate::remote::{ListedSession, SessionKey};
-use crate::terminal::tab_note;
+use crate::tab_note;
 
 /// How long a request waits for its answer (a spawn's `SPAWNED`, an
 /// attach's `REPLAY_START`) on the local core, a reconnect included.

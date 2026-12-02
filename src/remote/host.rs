@@ -5,7 +5,7 @@
 use std::hash::{Hash, Hasher};
 
 use crate::config::{Profile, RemoteTarget};
-use crate::terminal::shell_integration::PathStyle;
+use brindle_term_core::shell_integration::PathStyle;
 
 /// An endpoint the process keeps one connection to (`remote::local::shared`).
 ///

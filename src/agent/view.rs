@@ -59,7 +59,7 @@ use crate::agent::transcript::{
 };
 use crate::agent::{Agent, AgentUpdate, AttachRefused};
 use crate::settings::Settings;
-use crate::terminal::links::{self, OpenError, Plan};
+use crate::links::{self, OpenError, Plan};
 use crate::terminal_view::LinkFailed;
 use crate::theme::Theme;
 

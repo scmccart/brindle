@@ -29,12 +29,14 @@ use crate::config::{Config, Profile, ProfileKey, ProfileKind};
 use crate::ids::TabId;
 use crate::remote::Host;
 use crate::settings::Settings;
+use crate::links;
 use crate::terminal::MIN_COLS;
 use crate::terminal::context::{Badge, BadgeKind};
 use crate::terminal::process::LOCAL_PATH_STYLE;
 use crate::terminal::progress::{self, Progress};
 use crate::terminal::status::State;
 use crate::terminal::{Terminal, TerminalEvent};
+use crate::zone_feed::ZoneEvent;
 use crate::terminal_element::cell_metrics;
 use crate::terminal_view::{GridLayout, LinkFailed, SendOutput, TerminalView};
 use crate::theme::Theme;
@@ -583,7 +585,7 @@ impl ZoneContent {
                 let at_end = view.scroller().read(cx).follow() == brindle_ui::Follow::AtEnd;
                 let agent = view.agent().read(cx);
                 let now = crate::agent::view::wall_now();
-                Some(agent.model().describe(zone.0, at_end, &agent.offer(cx), &crate::terminal::links::plan_here, now))
+                Some(agent.model().describe(zone.0, at_end, &agent.offer(cx), &links::plan_here, now))
             }
         }
     }
@@ -595,7 +597,7 @@ impl ZoneContent {
             Self::Terminal(view) => view.read(cx).terminal.read(cx).screen_text(),
             Self::Agent(view) => {
                 let agent = view.read(cx).agent().read(cx);
-                agent.model().wait_text(&agent.offer(cx), &crate::terminal::links::plan_here, crate::agent::view::wall_now())
+                agent.model().wait_text(&agent.offer(cx), &links::plan_here, crate::agent::view::wall_now())
             }
         }
     }
@@ -829,8 +831,12 @@ impl ZoneTreeView {
                 let view = cx.new(|cx| AgentView::new(agent.clone(), theme, font_size, window, cx));
                 // The agent emits the terminals' status and title events,
                 // never `Exited`: its zone stays until the user closes it.
-                let events = cx.subscribe_in(&agent, window, move |this, _, event, window, cx| {
-                    this.on_zone_terminal_event(id, event, window, cx);
+                let events = cx.subscribe_in(&agent, window, move |this, _, event: &ZoneEvent, window, cx| {
+                    let event = match event {
+                        ZoneEvent::TitleChanged => TerminalEvent::TitleChanged,
+                        ZoneEvent::Status(notice) => TerminalEvent::Status(notice.clone()),
+                    };
+                    this.on_zone_terminal_event(id, &event, window, cx);
                 });
                 // Its links, as a terminal's: a failure for the config line,
                 // and a link that asks first for the window's confirmation.

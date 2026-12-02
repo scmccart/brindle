@@ -93,7 +93,7 @@ fn environment(
     };
     let inherited: Vec<(OsString, OsString)> = vars.into_iter().filter(|(name, _)| !terminal_only(name)).collect();
     let set: HashMap<String, String> = profile.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    crate::terminal::merged_env(inherited, set, ignore_case)
+    crate::session_env::merged_env(inherited, set, ignore_case)
 }
 
 /// The `SPAWN_AGENT` request for an agent of `profile` on `host`, opened by

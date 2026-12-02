@@ -16,29 +16,23 @@ mod dir_check;
 pub mod events;
 pub mod feedback;
 pub mod keys;
-pub mod links;
 pub mod mouse;
-pub mod pace;
 pub mod pointer;
 pub mod process;
 pub mod search;
-pub mod tab_note;
 #[cfg(any(target_os = "linux", windows))]
 mod server;
-/// The fault switch the server sink reads (`server`'s `inject_fault`), named
-/// here so `--list-fault-switches` and the reader share one constant.
-pub const SINK_PANIC: &str = "BRINDLE_TEST_SINK_PANIC";
+pub use crate::grid_size::GridSize;
 // Moved to `brindle-term-core`, which the server core shares.
 pub use brindle_term_core::emulator::MIN_COLS;
 pub use brindle_term_core::{context, progress, shell_integration, status};
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{Event as AlacEvent, EventListener, WindowSize};
+use alacritty_terminal::event::{Event as AlacEvent, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -52,17 +46,19 @@ use parking_lot::Mutex;
 
 use self::events::{EventGate, Merge, Recovered};
 use self::context::{Badge, Contexts, Elevation};
-use self::pace::Pace;
 use self::progress::Progress;
 use self::shell_integration::{Marks, Parser};
 
 use crate::config::{Config, CursorShapeConfig, Profile};
 use crate::latency::Latency;
+use crate::links;
 use crate::notify::osc::{Found, Notice};
 use crate::notify::{Notifier, kitty};
-use crate::settings::Settings;
 use crate::remote::Host;
+use crate::settings::Settings;
+use crate::tab_note;
 use crate::theme::{Color, Theme};
+use crate::zone_feed::pace::{self, Pace};
 
 /// What reaches the UI thread from the emulator and output scanner.
 pub enum ChannelEvent {
@@ -131,7 +127,7 @@ impl Listener {
     /// marks. The channel is unbounded; the gate is what bounds it.
     pub fn send(&self, event: ChannelEvent) {
         let mut gate = self.gate.lock();
-        if let Some(event) = gate.pass(event) {
+        if let Some(event) = events::pass(&mut gate, event) {
             // Under the gate's lock, so the channel's order is the gate's.
             self.tx.unbounded_send(event).ok();
         }
@@ -177,65 +173,6 @@ impl OutputMarker {
     /// When the latest output arrived.
     pub fn at(&self) -> Instant {
         epoch() + Duration::from_nanos(self.at.load(Ordering::Relaxed))
-    }
-}
-
-/// Grid dimensions in cells, plus the cell size in pixels (reported to apps
-/// through `TIOCGWINSZ`, used by image protocols and some TUIs).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GridSize {
-    pub cols: u16,
-    pub rows: u16,
-    pub cell_width: u16,
-    pub cell_height: u16,
-}
-
-impl Default for GridSize {
-    fn default() -> Self {
-        Self { cols: 80, rows: 24, cell_width: 8, cell_height: 16 }
-    }
-}
-
-impl GridSize {
-    /// This size within the limits every grid keeps, on the client and in
-    /// the server's emulators alike (`emulator::clamped`): [`MIN_COLS`] to
-    /// 2048 columns and 1 to 1024 rows. Where a size comes from outside the
-    /// term (a layout, a listing), it goes through here before a grid is
-    /// made or resized with it.
-    pub fn clamped(self) -> Self {
-        let (cols, rows) = brindle_term_core::emulator::clamped(self.cols, self.rows);
-        Self { cols, rows, ..self }
-    }
-
-    /// The grid a session listed at `size` is attached at: its own size,
-    /// so attaching resizes nothing, or the default grid when its listing
-    /// gave none (`ListedSession::size`: a core that predates sizes, or a
-    /// size outside the grid limits).
-    pub fn listed(size: Option<(u16, u16)>) -> Self {
-        size.map_or_else(Self::default, |(cols, rows)| Self { cols, rows, ..Self::default() }.clamped())
-    }
-}
-
-impl Dimensions for GridSize {
-    fn total_lines(&self) -> usize {
-        self.rows as usize
-    }
-    fn screen_lines(&self) -> usize {
-        self.rows as usize
-    }
-    fn columns(&self) -> usize {
-        self.cols as usize
-    }
-}
-
-impl From<GridSize> for WindowSize {
-    fn from(s: GridSize) -> Self {
-        WindowSize {
-            num_lines: s.rows,
-            num_cols: s.cols,
-            cell_width: s.cell_width,
-            cell_height: s.cell_height,
-        }
     }
 }
 
@@ -1997,26 +1934,11 @@ fn default_program(args: &[String]) -> (String, Vec<String>) {
     (program, own)
 }
 
-/// Environment for programs started by Brindle.
-pub fn child_env(profile: &Profile) -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = [
-        ("TERM", "xterm-256color"),
-        ("COLORTERM", "truecolor"),
-        ("TERM_PROGRAM", "Brindle"),
-        ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect();
-    env.extend(profile.env.iter().map(|(k, v)| (k.clone(), v.clone())));
-    env
-}
-
 /// The whole environment of a local server session's program: `vars`
-/// (Brindle's own environment) with [`child_env`] applied over it. The
-/// server adds nothing, so this is what the program sees. Variables that
-/// aren't UTF-8 can't travel in `SPAWN` and are left out, as are the
-/// startup-notification tokens that were for Brindle's own launch.
+/// (Brindle's own environment) with [`crate::session_env::child_env`] applied
+/// over it. The server adds nothing, so this is what the program sees.
+/// Variables that aren't UTF-8 can't travel in `SPAWN` and are left out, as
+/// are the startup-notification tokens that were for Brindle's own launch.
 ///
 /// On Windows names are compared case-insensitively, as Windows does: a
 /// profile's `path` replaces Brindle's `Path`, under the profile's spelling.
@@ -2025,28 +1947,11 @@ pub fn server_env(
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     profile: &Profile,
 ) -> std::collections::BTreeMap<String, String> {
-    merged_env(vars, child_env(profile), cfg!(windows))
-}
-
-/// `vars` with `set` over them; see [`server_env`]. An agent's environment
-/// is merged the same way (`agent::spawn`).
-pub(crate) fn merged_env(
-    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-    set: HashMap<String, String>,
-    ignore_case: bool,
-) -> std::collections::BTreeMap<String, String> {
-    let mut env: std::collections::BTreeMap<String, String> = vars
-        .into_iter()
-        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .collect();
-    for key in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
-        env.remove(key);
-    }
-    if ignore_case {
-        return cmdline::merge_environment(env.into_iter().collect(), set.into_iter().collect()).into_iter().collect();
-    }
-    env.extend(set);
-    env
+    crate::session_env::merged_env(
+        vars,
+        crate::session_env::child_env(profile),
+        crate::session_env::LOCAL_ENV_IGNORES_CASE,
+    )
 }
 
 /// How lines are joined in text copied from the grid: what the platform's
@@ -2596,22 +2501,6 @@ mod tests {
         // Without profile entries, Brindle's own value is what the program sees.
         let env = server_env([(OsString::from("FOO"), OsString::from("2"))], &Profile::default_shell());
         assert_eq!(env.get("FOO").map(String::as_str), Some("2"));
-    }
-
-    /// Windows compares names case-insensitively, so a profile's `path`
-    /// replaces Brindle's `Path` instead of joining it.
-    #[test]
-    fn windows_sessions_get_one_value_per_name_whatever_its_case() {
-        use std::ffi::OsString;
-        let own = [("Path", "C:\\Windows"), ("TEMP", "C:\\t"), ("term", "dumb")]
-            .map(|(key, value)| (OsString::from(key), OsString::from(value)));
-        let set: HashMap<String, String> =
-            [("path".to_string(), "C:\\tools".to_string()), ("TERM".to_string(), "xterm-256color".to_string())].into();
-        let env = merged_env(own.clone(), set.clone(), true);
-        let pairs: Vec<(&str, &str)> = env.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-        assert_eq!(pairs, [("TEMP", "C:\\t"), ("TERM", "xterm-256color"), ("path", "C:\\tools")]);
-        // Elsewhere they are different variables.
-        assert_eq!(merged_env(own, set, false).len(), 5);
     }
 
     #[test]

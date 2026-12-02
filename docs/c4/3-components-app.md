@@ -42,7 +42,7 @@ flowchart TB
         subgraph b5["Sessions and state"]
             terminal["`**Terminal model**
             *[Component: terminal/]*
-            An alacritty grid and the session feeding it; key and mouse encoders, links, program status, the event gate`"]:::component
+            An alacritty grid and the session feeding it; key and mouse encoders, program status`"]:::component
             restore["`**Session restore**
             *[Component: session.rs, reattach.rs, layout.rs]*
             Records tabs and zones, and decides which detached sessions a launch attaches`"]:::component
@@ -94,7 +94,6 @@ flowchart TB
     termview -->|"Writes input, reads the grid"| terminal
     termview -->|"Binds its keys"| actions
     agent -->|"Binds its keys"| actions
-    agent -->|"The event gate, pacing, links, status states"| terminal
     agent -->|"AgentLink: prompts, permissions, uploads"| client
     terminal -->|"Session: spawn, attach, input, resize"| client
     terminal -->|"Notifier, OSC 99 assembly"| notify
@@ -106,10 +105,6 @@ flowchart TB
     endpoints -->|"Profiles, remote targets"| config
     notify -->|"The notification policy"| config
     notify -->|"D-Bus or WinRT"| service
-
-    terminal ===|"↑ child_env, GridSize, tab_note, merge_environment"| client
-
-    linkStyle 28 stroke:#c0392b,stroke-width:3px
 
     classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
     classDef container fill:#438dd5,stroke:#2e6295,color:#fff
@@ -131,20 +126,13 @@ flowchart TB
 
 ## Layering
 
-The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (2026-11-30, with `arch-palette-rows`, `arch-workspace-shared-items`, `arch-notify-handles` and `arch-client-port-types` retired), the top-level modules sort into the seven bands with one reference pointing up. Without it the modules form a graph with no cycle between components.
-
-| From | Names | Of | In |
-| --- | --- | --- | --- |
-| Server client | `child_env`, `GridSize`, `tab_note`, `cmdline::merge_environment` | `terminal` | `remote/local/{relay,connection,windows}.rs` |
-
-An open OpenSpec change (`arch-session-plumbing`) retires it. `arch-module-order` makes the order a rule with a check, and `arch-remote-module-names` and `arch-wire-types-boundary` take up the module names and the protocol's types below.
+The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (with `arch-palette-rows`, `arch-workspace-shared-items`, `arch-notify-handles`, `arch-client-port-types` and `arch-session-plumbing` retired), the top-level modules sort into the seven bands with no reference pointing up and no cycle between components (`arch-module-order` makes the order a rule with a check, and `arch-remote-module-names` and `arch-wire-types-boundary` take up the module names and the protocol's types below).
 
 - **Inside a band:** `agent/view.rs` names `terminal_view::LinkFailed`; `session.rs` and `layout.rs` name the zone tree's types; `terminal_view.rs`, `terminal_element.rs` and `find_bar.rs` name each other, as one component.
 - **Not counted, being a shared crate's items under a module's name:** `remote::protocol` is `brindle-remote-protocol`; `terminal::{context, progress, shell_integration, status}`, `terminal::pointer`'s types and `notify::osc` are `brindle-term-core`'s; `zone_view` re-exports `zone_tree`'s types. So `theme.rs` naming `terminal::status::State`, or `win.rs` naming `remote::protocol::win`, is a reference to a crate.
 
-Two module names cover more than they say:
+One module name covers more than it says:
 
-- **`terminal/`** is the terminal model, and also the plumbing every kind of session shares: the event gate (`events.rs`), pacing (`pace.rs`), link plans (`links.rs`), a tab's note line (`tab_note.rs`) and the environment merge. The agent zone and the server client name `terminal/` for those, not for a terminal.
 - **`remote/`** holds four things: which endpoint a session is on (`host.rs`, `hosts.rs`, `identity.rs`); the server client (`local.rs`, `local/`), which is the client for every endpoint, this machine's included; an endpoint's transport and helper deployment (`client.rs`); and the protocol crate's re-export with `AgentLink` (`mod.rs`).
 
 The shared crates, by who names them:
@@ -152,7 +140,7 @@ The shared crates, by who names them:
 | Crate | Named by |
 | --- | --- |
 | `brindle-ui` | every module that draws: `workspace.rs`, `zone_view.rs`, the overlays, `terminal_view.rs`, `find_bar.rs`, `agent/` (8 files), and `actions.rs`, `settings.rs`, `theme.rs`, `motion.rs`, `main.rs` |
-| `brindle-term-core` | `terminal/` (`mod.rs`, `events.rs`, `pointer.rs`, `tab_note.rs`), `terminal_element.rs`, `notify/{osc,kitty}.rs`, `remote/identity.rs`; the rest reach its types through the re-exports above |
+| `brindle-term-core` | `terminal/` (`mod.rs`, `pointer.rs`), `links.rs`, `tab_note.rs`, `grid_size.rs`, `agent/` (`status::State`), `remote/{host,identity}.rs`, `terminal_element.rs`, `notify/{osc,kitty}.rs`; the rest reach its types through the re-exports above |
 | `brindle-remote-protocol` | `remote/mod.rs`, which re-exports it as `remote::protocol`, and `config.rs` and `terminal/process.rs` directly. Through the re-export its message types reach `agent/` (10 files, the chat model's `OptionValue`, `PromptAttachment` and `UploadKind` among them), `terminal/`, `instance.rs`, `layout.rs`, `reattach.rs`, `picker/`, `win.rs`, `workspace.rs`, `zone_view.rs` and `main.rs` |
 | `brindle-transcript` | `agent/transcript.rs` alone, which re-exports what the zone uses |
 
@@ -177,7 +165,7 @@ flowchart TB
         *[Component: terminal_element.rs]*
         Batches each row into same-style runs and paints them`"]:::component
         task["`**Event task**
-        *[Component: terminal/pace.rs]*
+        *[Component: zone_feed/pace.rs]*
         Drains the channel in paced chunks and applies them in order`"]:::component
     end
 
@@ -186,7 +174,7 @@ flowchart TB
         *[Arc of FairMutex of alacritty Term]*
         The grid, scrollback and modes`")]:::component
         gate["`**EventGate**
-        *[Component: terminal/events.rs]*
+        *[Component: zone_feed/events.rs]*
         Bounds the channel: merges wakeups, drops side events past its marks`"]:::component
         budget["`**InputBudget**
         *[Component: remote/budget.rs]*
@@ -260,7 +248,7 @@ flowchart TB
         *[Arc of Mutex, agent/shared.rs]*
         The transcript and what changed since the zone last looked`")]:::component
         gate["`**EventGate**
-        *[Component: terminal/events.rs]*
+        *[Component: zone_feed/events.rs]*
         One merged Changed, plus life events`"]:::component
     end
 
@@ -388,9 +376,6 @@ flowchart TB
     deploy -->|"Child process"| transport
     transport --> relay
     relaylink -->|"RELAY_HOST, then client protocol"| relay
-    callers ===|"↑ The relay link names terminal's child_env and GridSize"| relaylink
-
-    linkStyle 16 stroke:#c0392b,stroke-width:3px
 
     classDef component fill:#85bbf0,stroke:#5d82a8,color:#000
     classDef lib fill:#d9d9d9,stroke:#8a8a8a,color:#000
@@ -399,6 +384,6 @@ flowchart TB
     style client fill:none,stroke:#888,stroke-dasharray:5 5
 ```
 
-The thick red lines are the client naming its callers' types (see [Layering](#layering)). The module names mislead here: `remote/local/` is the client of every endpoint's server, this machine's and remote ones, and `remote/client.rs` is an endpoint's transport and helper deployment, not the client.
+The module names mislead here: `remote/local/` is the client of every endpoint's server, this machine's and remote ones, and `remote/client.rs` is an endpoint's transport and helper deployment, not the client.
 
 The threads, by the names they are started with: `server-reader` and `server-writer` for a local connection; `relay-reader`, `relay-writer`, `relay-watch` and `relay-idle` for a remote one, with `relay-marker`, `relay-wait`, `relay-stderr` and `remote-stderr` around its child process; `server-spawn` per starting session; `eager-connect` for an endpoint connected at launch; `launch-list` and `launch-connect` at launch; `instance`, `link-opener`, `notify-log` and, on Windows, `toasts`.

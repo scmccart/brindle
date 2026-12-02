@@ -33,8 +33,8 @@ pub use brindle_transcript::{Hunk, ITEM_LIMIT, Location};
 #[cfg(test)]
 pub use brindle_transcript::Continuation;
 
+use brindle_term_core::status::State;
 use crate::remote::protocol::client::AgentActivity;
-use crate::terminal::status::State;
 
 /// The status a live agent zone shows for what its transcript says the
 /// agent is doing: one to one, in program status's names.

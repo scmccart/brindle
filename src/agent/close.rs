@@ -6,7 +6,7 @@
 //!
 //! Pure: the shell gathers each zone's kind, name and shown status.
 
-use crate::terminal::status::State;
+use brindle_term_core::status::State;
 use crate::zone_tree::ZoneId;
 
 /// What makes an agent busy for closing.

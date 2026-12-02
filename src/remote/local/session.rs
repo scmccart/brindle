@@ -2314,7 +2314,7 @@ mod tests {
             }
             None
         });
-        assert!(why.contains(crate::terminal::SINK_PANIC), "{why}");
+        assert!(why.contains(crate::zone_feed::SINK_PANIC), "{why}");
         assert!(heard.contains(&reply(req)), "{heard:?}");
         assert_eq!(session.prompt("more"), Err(NotSent::Gone), "no longer shown");
         let detached = || {
@@ -2618,6 +2618,6 @@ mod tests {
         let marker = b"BRINDLE-FAULT-7".to_vec();
         let bad = Event::Added { id: EntryId(1), entry: Entry::Agent { text: "says BRINDLE-FAULT-7".into() } }.to_value();
         let why = broken_by("agent-panic", Some(marker), bad);
-        assert!(why.contains(crate::terminal::SINK_PANIC), "{why}");
+        assert!(why.contains(crate::zone_feed::SINK_PANIC), "{why}");
     }
 }

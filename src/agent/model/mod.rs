@@ -20,7 +20,7 @@ use crate::agent::tool::{Shown, ToolPolicy};
 use crate::agent::transcript::{
     Activity, AgentState, Conversation, Entry, EntryId, SessionOption, Slot, SlashCommand, TurnState, Window,
 };
-use crate::terminal::status::State;
+use brindle_term_core::status::State;
 
 use attention::AgentNotice;
 use blocks::Rich;

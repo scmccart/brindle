@@ -1,19 +1,19 @@
-//! Links in terminal text: finding URLs in a line of characters, deciding
-//! what a clicked link does ([`plan`]), and handing it to the desktop's
-//! opener.
+//! Links in text: finding URLs in a line of characters, deciding what a
+//! clicked link does ([`plan`]), and handing it to the desktop's opener.
 //!
 //! Finding and planning are pure so they can be tested without a terminal
-//! or a desktop; the grid side (joining wrapped rows, OSC 8 cells) lives
-//! in [`super::link_at`]. A link is whatever a program printed, so only
-//! the schemes Brindle detects are opened, a `file:` link only on this
-//! machine, and on Windows a file is shown in Explorer, never run.
+//! or a desktop; the terminal grid side (joining wrapped rows, OSC 8
+//! cells) lives in [`crate::terminal::link_at`]. A link is whatever a
+//! program printed, so only the schemes Brindle detects are opened, a
+//! `file:` link only on this machine, and on Windows a file is shown in
+//! Explorer, never run.
 
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-use super::shell_integration::{PathStyle, is_absolute_path};
+use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
 /// The schemes Brindle detects in plain text and opens, each with the
 /// separator that must follow it in text. One list for both, so what is

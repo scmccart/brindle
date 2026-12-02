@@ -73,7 +73,7 @@ use crate::zone_view::{
 use crate::agent::close::{BusyAgent, ClosePlan, close_plan, close_text, describe_busy};
 use crate::agent::view::ConfirmLink;
 use crate::link_confirm::{self, LinkConfirm, OpenLink};
-use crate::terminal::links;
+use crate::links;
 use crate::close_confirm::{CloseConfirm, Confirmed};
 
 /// The tab strip's height in logical pixels: the pill tab list's

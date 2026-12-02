@@ -82,21 +82,6 @@ pub fn unix_default_program(shell: Option<String>, args: &[String]) -> (String, 
     (shell.unwrap_or_else(|| "/bin/sh".into()), args.to_vec())
 }
 
-/// The variables for a child: `overrides` (the profile's, which win) and
-/// then `inherited`, with names compared case-insensitively as Windows does,
-/// sorted case-insensitively as `CreateProcessW` requires. Each name keeps
-/// the case of the entry that won.
-pub fn merge_environment<V>(inherited: Vec<(String, V)>, overrides: Vec<(String, V)>) -> Vec<(String, V)> {
-    let mut merged: Vec<(String, V)> = Vec::new();
-    for (name, value) in overrides.into_iter().chain(inherited) {
-        if !merged.iter().any(|(seen, _)| seen.eq_ignore_ascii_case(&name)) {
-            merged.push((name, value));
-        }
-    }
-    merged.sort_by_cached_key(|(name, _)| name.to_uppercase());
-    merged
-}
-
 /// The program's own title: its OSC title, unless that is empty or blank,
 /// or, where programs' paths are Windows paths (`style`), a title the
 /// console built from a program's path (`is_console_title`). When
@@ -240,25 +225,6 @@ mod tests {
         assert_eq!(unix_default_program(None, &args), ("/bin/sh".to_string(), args.to_vec()));
         // An empty `$SHELL` is passed on as it is, as before.
         assert_eq!(unix_default_program(Some(String::new()), &[]), (String::new(), Vec::new()));
-    }
-
-    #[test]
-    fn profile_entries_win_whatever_their_case() {
-        let inherited = vec![("Path".to_string(), "C:\\Windows"), ("TEMP".to_string(), "C:\\t")];
-        let overrides = vec![("path".to_string(), "C:\\tools")];
-        assert_eq!(merge_environment(inherited, overrides), [("path".to_string(), "C:\\tools"), ("TEMP".to_string(), "C:\\t")]);
-    }
-
-    #[test]
-    fn environment_is_sorted_case_insensitively() {
-        let inherited = vec![
-            ("windir".to_string(), 1),
-            ("ALLUSERSPROFILE".to_string(), 2),
-            ("=C:".to_string(), 3),
-            ("Path".to_string(), 4),
-        ];
-        let names: Vec<String> = merge_environment(inherited, vec![("TERM".to_string(), 5)]).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, ["=C:", "ALLUSERSPROFILE", "Path", "TERM", "windir"]);
     }
 
     /// The program's own title is its OSC title when that has text, with

@@ -1222,12 +1222,16 @@ fn f() {
 ///
 /// A directory module joins file by file, so a file added to it can't skip
 /// the check; its test-only `harness.rs` is test code and stays out.
-const PURE_MODULES: [&str; 115] = [
+const PURE_MODULES: [&str; 119] = [
     "term-core/src/progress.rs",
     "term-core/src/context.rs",
     "term-core/src/pointer.rs",
     "term-core/src/kitty.rs",
     "src/notify/kitty.rs",
+    "src/grid_size.rs",
+    "src/tab_note.rs",
+    "src/session_env/mod.rs",
+    "src/zone_feed/events.rs",
     "src/terminal/keys.rs",
     "src/terminal/mouse.rs",
     "src/terminal/pointer.rs",
@@ -1557,6 +1561,8 @@ const SEAMS: &[&str] = &[
     "src/remote/client.rs",
     // a local program's name and directory, and its directory reports' path style
     "src/terminal/process.rs",
+    // local environment case sensitivity
+    "src/session_env/platform.rs",
     // the primary selection
     "src/primary.rs",
     // showing a frame's pointer at once
@@ -1568,7 +1574,7 @@ const SEAMS: &[&str] = &[
     // launcher registration
     "src/desktop.rs",
     // opening links
-    "src/terminal/links.rs",
+    "src/links.rs",
     // small Windows helpers
     "src/win.rs",
     // the relay, which runs on Linux only

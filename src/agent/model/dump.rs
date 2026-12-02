@@ -8,8 +8,8 @@ use crate::agent::transcript::{
     OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails, ToolItem, ToolKind, ToolStatus, TurnState,
     status_of,
 };
-use crate::terminal::links::Plan;
-use crate::terminal::status::State;
+use brindle_term_core::status::State;
+use crate::links::Plan;
 
 use super::ChatModel;
 use super::attach::{AttachedState, Draft};
@@ -993,7 +993,7 @@ mod tests {
         assert!(wait.contains("--- link entry=2 part=2 target=\"https://example.com\" text=\"docs\" action=open\n"), "{wait}");
         // The plan is the caller's: Windows refuses a file link with no drive.
         zone.feed(&[added(4, agent("[f](file:///etc/hosts)"))]);
-        let windows = |uri: &str| crate::terminal::links::plan(uri, "thishost", true);
+        let windows = |uri: &str| crate::links::plan(uri, "thishost", true);
         assert!(zone.model.wait_text(&found(&zone.model), &windows, DUMP_NOW).contains("action=refuse:no-drive\n"));
     }
 

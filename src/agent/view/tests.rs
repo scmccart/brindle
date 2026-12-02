@@ -572,7 +572,7 @@ fn typing_marks_done_as_seen() {
     let mut f = Fixture::new();
     f.feed(&[ready(), working(), ended(StopReason::EndTurn)]);
     let status = |f: &mut Fixture| f.zone.agent.read_with(f.cx, |agent, _| agent.status());
-    assert_eq!(status(&mut f), Some(crate::terminal::status::State::Done));
+    assert_eq!(status(&mut f), Some(brindle_term_core::status::State::Done));
     f.cx.simulate_input("x");
     assert_eq!(status(&mut f), None);
 }

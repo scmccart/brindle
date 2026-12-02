@@ -16,13 +16,13 @@ fn drained<T>(rx: &mut futures::channel::mpsc::UnboundedReceiver<T>) -> Vec<T> {
 fn events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once() {
     let mut cx = app();
     let mut zone = Zone::new(Some("hello there"), &mut cx);
-    let mut terminal_events = cx.events::<TerminalEvent, _>(&zone.agent);
+    let mut terminal_events = cx.events::<ZoneEvent, _>(&zone.agent);
     let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
 
     zone.feed(&[Event::Agent { state: AgentState::Starting }]);
     settle(&cx);
     assert!(zone.take_calls().is_empty(), "not sent while starting");
-    assert_eq!(drained(&mut terminal_events), [TerminalEvent::Status(None)], "live: idle");
+    assert_eq!(drained(&mut terminal_events), [ZoneEvent::Status(None)], "live: idle");
     zone.agent.read_with(&cx, |agent, _| {
         assert_eq!(agent.model().phase(), &AgentPhase::Live(AgentState::Starting));
         assert_eq!(agent.title(), "Fake");
@@ -33,7 +33,7 @@ fn events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once() {
     assert_eq!(zone.take_calls(), [Call::Prompt("hello there".into())]);
     assert_eq!(
         drained(&mut terminal_events),
-        [TerminalEvent::Status(None)],
+        [ZoneEvent::Status(None)],
         "ready; the agent's own name doesn't retitle the zone"
     );
     zone.agent.read_with(&cx, |agent, _| {
@@ -61,11 +61,11 @@ fn events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once() {
         .find_map(|update| if let AgentUpdate::Splices(splices) = update { splices.last().cloned() } else { None });
     assert_eq!(last, Some(model::Splice { range: blocks..blocks, count: 1 }), "the working row, last");
     assert_eq!(zone.agent.read_with(&cx, |agent, _| agent.model().working_row()), Some(model::WorkingRow::Working));
-    assert_eq!(drained(&mut terminal_events), [TerminalEvent::Status(None)], "working");
+    assert_eq!(drained(&mut terminal_events), [ZoneEvent::Status(None)], "working");
     zone.feed(&[Event::Turn { state: TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn } }]);
     settle(&cx);
     let events = drained(&mut terminal_events);
-    let [TerminalEvent::Status(Some(notice))] = events.as_slice() else { panic!("a done notice: {events:?}") };
+    let [ZoneEvent::Status(Some(notice))] = events.as_slice() else { panic!("a done notice: {events:?}") };
     assert_eq!((notice.source, notice.title.as_str(), notice.body.as_str()), (Source::Agent, "Fake", "Done"));
     zone.agent.read_with(&cx, |agent, _| {
         assert_eq!(agent.model().blocks().len(), 2);
@@ -629,8 +629,8 @@ fn emitted(zone: &Zone, cx: &mut gpui::TestAppContext) -> (std::rc::Rc<std::cell
     let subscriptions = cx.update(|cx| {
         let (statuses, updates) = (log.clone(), log.clone());
         [
-            cx.subscribe(&zone.agent, move |_, event: &TerminalEvent, _| {
-                if let TerminalEvent::Status(_) = event {
+            cx.subscribe(&zone.agent, move |_, event: &ZoneEvent, _| {
+                if let ZoneEvent::Status(_) = event {
                     statuses.borrow_mut().push("status".to_string());
                 }
             }),
@@ -717,7 +717,7 @@ fn a_growing_message_is_drawn_once_per_frame() {
     }
     assert_eq!(renders(&cx), before + 1, "within the frame");
     assert_eq!(blocks(&cx), drawn, "drawn as it was");
-    executor.advance_clock(crate::terminal::pace::FRAME);
+    executor.advance_clock(crate::zone_feed::pace::FRAME);
     executor.run_until_parked();
     assert_eq!(renders(&cx), before + 2, "once, at the frame's end");
     zone.agent.read_with(&cx, |agent, _| {
