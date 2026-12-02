@@ -96,7 +96,7 @@ pub fn helper_name() -> String {
 }
 
 /// The names Brindle looks for the Linux helper by beside its binary, in
-/// order (`HELPER_NAMES` in `src/remote/mod.rs`): the archives' name, then
+/// order (`HELPER_NAMES` in `src/server/mod.rs`): the archives' name, then
 /// cargo's. Remote tabs deploy it, and on Linux it is the terminal server's
 /// helper too.
 pub const LINUX_HELPER_NAMES: [&str; 2] = ["brindle-remote-linux-x86_64", "brindle-remote"];
@@ -110,7 +110,7 @@ pub fn server_helper_names() -> &'static [&'static str] {
 
 /// The paths Brindle looks beside: `bin` as given, then the file behind it
 /// when that is elsewhere (a link, such as WinGet's), as `exe_paths` in
-/// `src/remote/mod.rs` does.
+/// `src/server/mod.rs` does.
 pub fn bin_paths(bin: &Path) -> Vec<PathBuf> {
     let mut paths = vec![bin.to_path_buf()];
     if let Ok(resolved) = std::fs::canonicalize(bin)

@@ -8,7 +8,7 @@ use crate::FirstPrompt;
 use crate::agent::model::LaunchChoice;
 use crate::agent::spawn::OpenedBy;
 use crate::config::ProfileKind;
-use crate::remote::Host;
+use crate::server::Host;
 
 /// What a launch asks of its tab beyond its profile.
 #[derive(Debug, Clone, PartialEq, Eq)]

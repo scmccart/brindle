@@ -16,7 +16,7 @@
 //! [`NOT_CACHED`] when the endpoint has no helper it may run (in a
 //! container: one that isn't root's own, or is a symbolic link). Only then
 //! is the helper deployed, and the launch run once more. The relay's link
-//! itself is `remote::local`'s.
+//! itself is `server::client`'s.
 
 use std::fs::File;
 use std::io::Read;
@@ -1366,12 +1366,12 @@ mod tests {
 
         use super::*;
         use crate::config::Profile;
-        use crate::remote::Host;
-        use crate::remote::local::{self, Link, Session, SessionSink, SpawnRequest, dial_with, start_relay};
-        use crate::remote::protocol::Frame;
-        use crate::remote::protocol::client::Policy;
-        use crate::remote::protocol::relay::{LoginEnv, RelayHost, RelayMessage};
+        use brindle_remote_protocol::Frame;
+        use brindle_remote_protocol::client::Policy;
+        use brindle_remote_protocol::relay::{LoginEnv, RelayHost, RelayMessage};
         use crate::grid_size::GridSize;
+        use crate::server::Host;
+        use crate::server::client::{self, Link, Session, SessionSink, SpawnRequest, dial_with, start_relay};
 
         type Scenario = std::result::Result<(), String>;
 
@@ -1614,7 +1614,7 @@ mod tests {
                 let fixture = Self { container, target, scratch: scratch.to_path_buf() };
                 let deadline = Instant::now() + Duration::from_secs(30);
                 loop {
-                    let mut probe = crate::remote::remote_command(
+                    let mut probe = crate::server::remote_command(
                         &fixture.target,
                         "printf",
                         &["BRINDLE_SSH_READY".into()],
@@ -1779,7 +1779,7 @@ mod tests {
                 let (tx, seen) = mpsc::channel();
                 let (host, lookup) = (Host::of(profile), lookup_of(static_helper()));
                 let session =
-                    Session::start_with(move || local::shared_with(&host, &lookup), request, Box::new(Sink(tx)));
+                    Session::start_with(move || client::shared_with(&host, &lookup), request, Box::new(Sink(tx)));
                 Self { session, seen, output: String::new(), received: 0 }
             }
 

@@ -21,12 +21,12 @@ use super::context::Elevation;
 use super::shell_integration::PathStyle;
 
 /// How a program on this machine spells the directories it reports (OSC 7,
-/// 9;9). [`crate::remote::Host::path_style`] picks it for a local session.
+/// 9;9). [`crate::server::Host::path_style`] picks it for a local session.
 #[cfg(windows)]
 pub const LOCAL_PATH_STYLE: PathStyle = PathStyle::Windows;
 
 /// How a program on this machine spells the directories it reports (OSC 7,
-/// 9;9). [`crate::remote::Host::path_style`] picks it for a local session.
+/// 9;9). [`crate::server::Host::path_style`] picks it for a local session.
 #[cfg(not(windows))]
 pub const LOCAL_PATH_STYLE: PathStyle = PathStyle::Posix;
 

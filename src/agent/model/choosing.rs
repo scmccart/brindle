@@ -279,7 +279,7 @@ impl ChatModel {
     /// list the agent can't answer at all marks it.
     pub(super) fn list_refused(&mut self, purpose: ListFor, why: String) -> ListDone {
         let why = without_session(&why).to_owned();
-        if why == crate::remote::protocol::client::LIST_NOT_OFFERED {
+        if why == brindle_remote_protocol::client::LIST_NOT_OFFERED {
             self.choosing.unlisted = true;
         }
         match purpose {
@@ -387,7 +387,7 @@ mod tests {
         // The agent can't list: New conversation alone, with its reason.
         let request = 5;
         zone.model.sent(request, Sent::List(ListFor::Latest));
-        let replied = zone.model.replied(request, Err(crate::remote::protocol::client::LIST_NOT_OFFERED.into()));
+        let replied = zone.model.replied(request, Err(brindle_remote_protocol::client::LIST_NOT_OFFERED.into()));
         assert_eq!(replied, Replied::Listed(ListDone::Nothing));
         zone.feed(&[choosing(None)]);
         assert_eq!(zone.model.zone_choices(&found(&zone.model)), [New]);
@@ -482,9 +482,9 @@ mod tests {
         let mut zone = chooser(None);
         zone.feed(&[choosing(None)]);
         zone.model.sent(7, Sent::List(ListFor::Palette));
-        let why = format!("session 3: {}", crate::remote::protocol::client::LIST_NOT_OFFERED);
+        let why = format!("session 3: {}", brindle_remote_protocol::client::LIST_NOT_OFFERED);
         let replied = zone.model.replied(7, Err(ReplyError::Failed(why)));
-        let words = crate::remote::protocol::client::LIST_NOT_OFFERED;
+        let words = brindle_remote_protocol::client::LIST_NOT_OFFERED;
         assert_eq!(replied, Replied::Listed(ListDone::Palette(Err(words.into()))));
         // Marked: New conversation alone.
         assert_eq!(zone.model.zone_choices(&found(&zone.model)), [ZoneChoice::New]);

@@ -38,8 +38,8 @@ use crate::server::platform::{Loop, Source, Listener, Pty};
 | the terminal server's OS layer (loop, pipes and sockets, locks, detached start, PTYs, and pipe sessions: `piped`'s `Piped`, `PipeCommand` and `spawn_piped`, re-exported at `platform::`'s top, with `agent_directory` for an agent session's directory; the pure `platform/piped.rs` beside them decides the Windows flags, handle list and job, the launch, the batch-file hint, the hang-up steps and that directory) | `remote-agent/src/server/platform/` (`mod.rs` and its `unix` and `windows` sets) |
 | PTYs and pseudoconsoles | `remote-agent/src/pty.rs`, `remote-agent/src/pty/`, `remote-agent/src/conpty/` |
 | the server directory, endpoint names, access checks, scopes | `remote-protocol/src/{server_dir,endpoint,access,scope,win}.rs` |
-| the app's connection to a server | `src/remote/local/{unix,windows,pipe}.rs` |
-| a remote endpoint's transport (OpenSSH, Docker and Podman exec) | `src/remote/client.rs` |
+| the app's connection to a server | `src/server/client/{unix,windows,pipe}.rs` |
+| a remote endpoint's transport (OpenSSH, Docker and Podman exec) | `src/server/transport.rs` |
 | a local program's name and directory, the path style its directory reports use (`LOCAL_PATH_STYLE`) and whether its directory is read from the system or taken from those reports (`LOCAL_DIRECTORY`) | `src/terminal/process.rs` |
 | local environment variable name case sensitivity (`LOCAL_ENV_IGNORES_CASE`) | `src/session_env/platform.rs` |
 | the primary selection | `src/primary.rs` |

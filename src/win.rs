@@ -129,16 +129,16 @@ pub fn hwnd(window: &gpui::Window) -> Option<windows::Win32::Foundation::HWND> {
 /// Whether this process runs elevated (high integrity or above), which
 /// decides its default state directory.
 pub fn elevated() -> Result<bool, String> {
-    crate::remote::protocol::win::is_elevated().map_err(|error| format!("reading this process's token: {error}"))
+    brindle_remote_protocol::win::is_elevated().map_err(|error| format!("reading this process's token: {error}"))
 }
 
 /// What [`protect_state_dir`] makes the directory as; it says why.
-const STATE_DIR_CONTENTS: crate::remote::protocol::win::Contents =
-    crate::remote::protocol::win::Contents::Executables;
+const STATE_DIR_CONTENTS: brindle_remote_protocol::win::Contents =
+    brindle_remote_protocol::win::Contents::Executables;
 
 /// Makes or checks an elevated Brindle's state directory `dir` for
 /// Administrators and SYSTEM only, as its terminal server's `run-elevated`
-/// is ([`win::protected_dir`](crate::remote::protocol::win::protected_dir)),
+/// is ([`win::protected_dir`](brindle_remote_protocol::win::protected_dir)),
 /// and holds it until the process exits, so an unelevated process can't add,
 /// swap or rename what is read from it. `Err` says why, naming `dir`.
 ///
@@ -148,7 +148,7 @@ const STATE_DIR_CONTENTS: crate::remote::protocol::win::Contents =
 /// `session.toml` in it that an elevated Brindle would then restore
 /// ([`STATE_DIR_CONTENTS`], which a test pins).
 pub fn protect_state_dir(dir: &std::path::Path) -> Result<(), String> {
-    use crate::remote::protocol::win::{ProtectedDir, protected_dir};
+    use brindle_remote_protocol::win::{ProtectedDir, protected_dir};
 
     static HELD: std::sync::OnceLock<ProtectedDir> = std::sync::OnceLock::new();
     let held = protected_dir(dir, STATE_DIR_CONTENTS).map_err(|error| error.to_string())?;
@@ -227,7 +227,7 @@ pub fn attach_parent_console() {
 
 #[cfg(test)]
 mod tests {
-    use crate::remote::protocol::access::{Found, Step, protected_step};
+    use brindle_remote_protocol::access::{Found, Step, protected_step};
 
     /// The elevated state directory keeps nothing it didn't make: whatever
     /// is found in its place without the elevated descriptor (a directory

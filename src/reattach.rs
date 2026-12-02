@@ -11,8 +11,8 @@
 use crate::TabKind;
 use crate::config::{Config, Profile, ProfileKind};
 use crate::layout::LayoutTab;
-use crate::remote::Host;
-use crate::remote::protocol::client::SessionInfo;
+use crate::server::Host;
+use brindle_remote_protocol::client::SessionInfo;
 use crate::session::ServerSession;
 
 /// How long a session's owner may still come back for it: until then a
@@ -385,8 +385,8 @@ mod tests {
     }
 
     fn agent_info(session: u32, key: &str, started: u64) -> SessionInfo {
-        let agent = crate::remote::protocol::client::AgentInfo {
-            activity: crate::remote::protocol::client::AgentActivity::Idle,
+        let agent = brindle_remote_protocol::client::AgentInfo {
+            activity: brindle_remote_protocol::client::AgentActivity::Idle,
             name: None,
             title: None,
             updated_at: None,
@@ -533,7 +533,7 @@ mod tests {
     }
 
     fn agent_session(profile: Option<&str>) -> SessionInfo {
-        use crate::remote::protocol::client::{AgentActivity, AgentInfo};
+        use brindle_remote_protocol::client::{AgentActivity, AgentInfo};
         SessionInfo {
             agent: Some(AgentInfo { activity: AgentActivity::Idle, name: None, title: None, updated_at: None }),
             ..started_with(profile)

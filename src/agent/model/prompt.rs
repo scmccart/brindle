@@ -4,7 +4,7 @@ use crate::FirstPrompt;
 use crate::agent::commands::{self, Local};
 use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{AgentState, Slot};
-use crate::remote::protocol::client::OptionValue;
+use brindle_remote_protocol::client::OptionValue;
 
 use super::{ChatModel, SessionHandle};
 use super::phase::{AgentPhase, DisabledWhy, Link, PromptStatus, SessionLife};

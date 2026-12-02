@@ -12,7 +12,7 @@
 //! are always queued, and are bounded by the session's one lifetime and the
 //! requests its zone sent.
 //!
-//! The connection calls it through [`crate::remote::local`]'s
+//! The connection calls it through [`crate::server::client`]'s
 //! `SessionSink`, under `Connection::deliver`'s `catch_unwind`: an event it
 //! can't decode or fold, or a panic, breaks the session (it is detached,
 //! still running), as an emulator failure breaks a terminal's.
@@ -26,9 +26,9 @@ use serde_json::Value;
 
 use crate::agent::conversations::Page;
 use crate::agent::model::{ReplyError, StartFailure};
-use crate::remote::protocol::client::{AgentConversations, AgentFiles, AttachmentPiece};
+use brindle_remote_protocol::client::{AgentConversations, AgentFiles, AttachmentPiece};
 use crate::agent::shared::AgentShared;
-use crate::remote::protocol::RequestId;
+use brindle_remote_protocol::RequestId;
 use crate::zone_feed::events::{Admit, EventGate, Kind, Merge, Recovered};
 
 /// What an agent session's sink tells its zone, in order.
@@ -342,7 +342,7 @@ impl Sink {
 /// into an agent zone's sink. Output (a relay's lost-link line, an
 /// attach's retry line) is a terminal's: an agent session has none, so it
 /// is logged and dropped.
-impl crate::remote::SessionSink for Sink {
+impl crate::server::SessionSink for Sink {
     fn output(&mut self, bytes: &[u8]) {
         log::debug!("agent session: {} bytes of terminal output dropped", bytes.len());
     }
@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn a_lists_answer_reaches_the_zone_as_a_page() {
         use crate::agent::conversations::{Listed, Page};
-        use crate::remote::protocol::client::{AgentConversations, ListedConversation};
+        use brindle_remote_protocol::client::{AgentConversations, ListedConversation};
         let (mut sink, mut feed) = Sink::with_fault(None);
         let listed = AgentConversations {
             req: 4,

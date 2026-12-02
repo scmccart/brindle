@@ -27,7 +27,7 @@ use brindle_ui::FocusStops as _;
 use gpui::Focusable as _;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
 use crate::ids::TabId;
-use crate::remote::Host;
+use crate::server::Host;
 use crate::settings::Settings;
 use crate::links;
 use crate::terminal::MIN_COLS;
@@ -482,7 +482,7 @@ impl ZoneContent {
     pub fn server_session(
         &self,
         cx: &App,
-    ) -> Option<(crate::remote::protocol::SessionId, Option<crate::remote::SessionKey>)> {
+    ) -> Option<(brindle_remote_protocol::SessionId, Option<crate::server::SessionKey>)> {
         match self {
             Self::Terminal(view) => view.read(cx).terminal.read(cx).server_session(),
             Self::Agent(view) => view.read(cx).agent().read(cx).server_session(),
@@ -1051,7 +1051,7 @@ impl ZoneTreeView {
             let zone = self.zones.get(&id)?;
             let (id, key) = zone.content.server_session(cx)?;
             // The state file's form: an empty key for none.
-            let key = key.map(crate::remote::SessionKey::into_string).unwrap_or_default();
+            let key = key.map(crate::server::SessionKey::into_string).unwrap_or_default();
             Some(crate::session::ServerSession { id, key })
         }
         #[cfg(not(any(target_os = "linux", windows)))]

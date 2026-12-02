@@ -70,7 +70,7 @@ pub use change::Due;
 #[cfg(test)]
 pub(crate) use change::RENDER_PROBE;
 pub use choosing::{Choose, LaunchChoice, Leaving, ListDone, ListFor, ListerState, OnChoosing, ZoneChoice};
-pub use crate::remote::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
+pub use crate::server::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
 pub use ledger::{Replied, Sent};
 pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, MethodChoice};
 pub use options::KeyOutcome;

@@ -18,10 +18,10 @@ use crate::agent::spawn::{AgentRestartRequest, AgentSpawnRequest};
 use crate::agent::transcript::{AgentState, Entry, EntryId, Event};
 use crate::agent::{Agent, Connect, Requests};
 use crate::config::{Config, ConfigReport};
-use crate::remote::{AgentStart, Host};
-use crate::remote::SessionKey;
-use crate::remote::protocol::client::{OptionValue, PromptAttachment, UploadKind};
-use crate::remote::protocol::{RequestId, SessionId};
+use crate::server::{AgentStart, Host};
+use crate::server::SessionKey;
+use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind};
+use brindle_remote_protocol::{RequestId, SessionId};
 use crate::settings::Settings;
 
 /// A test app with Brindle's bindings, the `brindle-ui` setup, the light

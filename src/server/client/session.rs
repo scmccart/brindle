@@ -19,10 +19,10 @@ use parking_lot::Mutex;
 
 use super::connection::{Abandon, Budget, Running, Sink};
 use super::{AttachRequest, Connection, Foreground, Host, SessionSink, SpawnRequest};
-use crate::remote::SessionKey;
-use crate::remote::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, StartFailure};
-use crate::remote::budget::{Delivery, Offer};
-use crate::remote::protocol::{RequestId, SessionId};
+use crate::server::SessionKey;
+use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, StartFailure};
+use crate::server::budget::{Delivery, Offer};
+use brindle_remote_protocol::{RequestId, SessionId};
 
 /// How a tab let its session go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +123,7 @@ enum Start {
     Spawn(Box<dyn FnOnce() -> SpawnRequest + Send>),
     /// An agent session's start (`SPAWN_AGENT`), said on the session's
     /// thread as a spawn's is. The connection's writer checks the link's
-    /// protocol first ([`agent_start`](crate::remote::agent::agent_start)).
+    /// protocol first ([`agent_start`](crate::server::agent::agent_start)).
     SpawnAgent(Box<dyn FnOnce() -> AgentSpawnRequest + Send>),
     Attach(AttachRequest),
 }
@@ -347,7 +347,7 @@ impl Session {
     pub fn prompt_with(
         &self,
         text: &str,
-        attachments: Vec<crate::remote::protocol::client::PromptAttachment>,
+        attachments: Vec<brindle_remote_protocol::client::PromptAttachment>,
     ) -> Result<RequestId, NotSent> {
         self.running(|running| running.prompt(text, attachments))
     }
@@ -363,7 +363,7 @@ impl Session {
     /// number too.
     pub fn upload(
         &self,
-        kind: crate::remote::protocol::client::UploadKind,
+        kind: brindle_remote_protocol::client::UploadKind,
         name: &str,
         bytes: std::sync::Arc<[u8]>,
     ) -> Result<RequestId, NotSent> {
@@ -440,7 +440,7 @@ impl Session {
     pub fn set_option(
         &self,
         option: &str,
-        value: crate::remote::protocol::client::OptionValue,
+        value: brindle_remote_protocol::client::OptionValue,
     ) -> Result<RequestId, NotSent> {
         self.running(|running| running.set_option(option, value))
     }
@@ -522,7 +522,7 @@ fn run(
     budget: Budget,
 ) {
     #[cfg(debug_assertions)]
-    let delay = start_delay(std::env::var(crate::remote::SESSION_START_DELAY).ok().as_deref());
+    let delay = start_delay(std::env::var(crate::server::SESSION_START_DELAY).ok().as_deref());
     let left = || matches!(&*phase.lock(), Phase::Left(_));
     let started = match connect() {
         // An agent zone tells a server it couldn't reach from one that
@@ -619,11 +619,11 @@ mod tests {
     use crate::agent::transcript::{
         AgentState, Entry, EntryId, Event, HoldReason, PermissionOutcome, Slot, StopReason, Transcript, TurnState,
     };
-    use crate::remote::local::sys::Listener;
-    use crate::remote::local::{Attaching, Endpoint, Stream, connect};
-    use crate::remote::protocol::Frame;
-    use crate::remote::budget::Refusal;
-    use crate::remote::protocol::client::{self, KillTarget, Spawned, ToClient, ToCore, Welcome};
+    use crate::server::client::sys::Listener;
+    use crate::server::client::{Attaching, Endpoint, Stream, connect};
+    use brindle_remote_protocol::Frame;
+    use crate::server::budget::Refusal;
+    use brindle_remote_protocol::client::{self, KillTarget, Spawned, ToClient, ToCore, Welcome};
     use crate::test_support::TempDir;
     use crate::test_support::wait::{limit, until};
 
@@ -1496,7 +1496,7 @@ mod tests {
     /// withdraws the attach: it never goes out, and the tab says nothing.
     #[test]
     fn a_tab_closed_while_its_attach_waits_for_a_relay_withdraws_it() {
-        use crate::remote::local::connection::fake;
+        use crate::server::client::connection::fake;
 
         let (dial, plan) = fake::dialer("A8");
         let connection = Connection::relay(dial, "tok", fake::quick()).unwrap();
@@ -2273,7 +2273,7 @@ mod tests {
         // isn't private.
         let dir = temp.join("server");
         let endpoint = Endpoint::at(helper.clone(), dir.clone());
-        let connected = crate::remote::local::connect_offering(&endpoint, "agent-real", client::PROTOCOLS).unwrap();
+        let connected = crate::server::client::connect_offering(&endpoint, "agent-real", client::PROTOCOLS).unwrap();
         assert_eq!(connected.welcome.protocol, 4);
         let connection = Connection::start(endpoint, "agent-real", connected).unwrap();
         let starting = connection.clone();
@@ -2323,7 +2323,7 @@ mod tests {
         };
         until("the session listed, detached", Duration::from_secs(10), detached);
 
-        let stop = crate::remote::hide_window(&mut std::process::Command::new(&helper))
+        let stop = crate::server::hide_window(&mut std::process::Command::new(&helper))
             .arg("stop")
             .env("BRINDLE_SERVER_DIR", &dir)
             .output()

@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::sync::Arc;
 
 use super::Stream;
-use crate::remote::protocol::Frame;
+use brindle_remote_protocol::Frame;
 
 /// The writing half of a link.
 pub trait Wire: Send + Sync {

@@ -334,7 +334,7 @@ fn a_respawn_starts_a_new_session_continuing_the_conversation() {
     let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
     assert_eq!(
         request.conversation,
-        Some(crate::remote::protocol::client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() })
+        Some(brindle_remote_protocol::client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() })
     );
     assert_eq!((request.cwd.as_deref(), request.command.as_str()), (Some("/home/u/src"), "fake-acp"));
     zone.agent.read_with(&cx, |agent, _| {
@@ -736,7 +736,7 @@ fn a_growing_message_is_drawn_once_per_frame() {
 #[test]
 fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
     use crate::agent::model::{Draft, PromptStatus, ReplyError};
-    use crate::remote::protocol::client::{PromptAttachment, UploadKind};
+    use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
     use gpui::TestAppContext;
     let mut cx = app();
     let mut zone = Zone::new(None, &mut cx);
@@ -816,7 +816,7 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
 fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
     use crate::agent::commands::CompletionKey;
     use crate::agent::model::Draft;
-    use crate::remote::protocol::client::AgentFiles;
+    use brindle_remote_protocol::client::AgentFiles;
     let mut cx = app();
     let mut zone = Zone::new(None, &mut cx);
     let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);

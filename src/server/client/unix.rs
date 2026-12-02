@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 
 use super::{Endpoint, Start};
-use crate::remote::protocol::{ready, scope, server_dir};
+use brindle_remote_protocol::{ready, scope, server_dir};
 
 /// The connection to the core.
 pub type Stream = UnixStream;

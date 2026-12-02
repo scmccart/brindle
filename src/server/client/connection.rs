@@ -76,7 +76,7 @@
 //!   Unless it is eager, it ends [`Timings::idle`] after it was last in use:
 //!   its process is killed and [`super::shared`] forgets it.
 //! - **State reports:** a relay connection made with a [`Report`] tells it
-//!   each change of its state ([`LinkState`], for `remote::hosts::Hosts`):
+//!   each change of its state ([`LinkState`], for `server::hosts::Hosts`):
 //!   connecting until its first link is up, connected while one is, offline
 //!   with why from a failed attempt or a lost link until the next link is
 //!   up, and ended once for good. Reports are sent under the state lock, so
@@ -118,16 +118,16 @@ use super::link::{Link, Wire};
 use super::relay::{self, Dial, Timings};
 use super::upload::{Answered, Stopped, UploadRequest, Uploads, Written};
 use super::{Connected, Endpoint, Refused, SessionSink};
-use crate::remote::agent::{AgentRestartRequest, AgentSpawnRequest, LINK_DOWN, NotSent, ReplyError, StartFailure, agent_start};
-use crate::remote::budget::{Delivery, InputBudget, Offer};
-use crate::remote::protocol::client::{
+use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, LINK_DOWN, NotSent, ReplyError, StartFailure, agent_start};
+use crate::server::budget::{Delivery, InputBudget, Offer};
+use brindle_remote_protocol::client::{
     self, AgentPermission, AgentPrompt, AgentRequest, AgentRestart, Data, Kill, KillTarget, Policy, Reparent, ReplayStart, Request,
     Resize, SessionInfo, Detach, SessionRef, SetLayout, SpawnAgent, ToClient, ToCore,
 };
-use crate::remote::hosts::LinkState;
-use crate::remote::protocol::relay::{RelayHost, RelayMessage, is_relay_type};
-use crate::remote::protocol::{Frame, RequestId, SessionId};
-use crate::remote::{ListedSession, SessionKey};
+use crate::server::hosts::LinkState;
+use brindle_remote_protocol::relay::{RelayHost, RelayMessage, is_relay_type};
+use brindle_remote_protocol::{Frame, RequestId, SessionId};
+use crate::server::{ListedSession, SessionKey};
 use crate::tab_note;
 
 /// How long a request waits for its answer (a spawn's `SPAWNED`, an
@@ -3396,8 +3396,8 @@ pub(super) mod fake {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
-    use crate::remote::protocol::client::{Hello, Spawned, Welcome};
-    use crate::remote::protocol::relay::LoginEnv;
+    use brindle_remote_protocol::client::{Hello, Spawned, Welcome};
+    use brindle_remote_protocol::relay::LoginEnv;
 
     /// Timings short enough for tests.
     pub fn quick() -> Timings {
@@ -3774,9 +3774,9 @@ mod tests {
 
     use super::fake::{self, Plan};
     use super::*;
-    use crate::remote::budget::Refusal;
-    use crate::remote::protocol::client::Spawned;
-    use crate::remote::protocol::relay::{LoginEnv, RelayError};
+    use crate::server::budget::Refusal;
+    use brindle_remote_protocol::client::Spawned;
+    use brindle_remote_protocol::relay::{LoginEnv, RelayError};
     use crate::test_support::wait::{limit, until};
 
     const MIB: usize = 1 << 20;

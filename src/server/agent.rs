@@ -6,9 +6,10 @@
 
 use std::collections::BTreeMap;
 
+use brindle_remote_protocol::client::{AgentConversation, SpawnStart, StartingOption};
+
 use crate::config::{AgentConfig, Profile};
-use crate::remote::Host;
-use crate::remote::protocol::client::{AgentConversation, SpawnStart, StartingOption};
+use crate::server::Host;
 
 /// The client protocol version that carries agent sessions.
 pub const AGENT_PROTOCOL: u32 = 4;
@@ -221,7 +222,7 @@ pub struct AgentRestartRequest {
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::remote::protocol::client::StartingValue;
+    use brindle_remote_protocol::client::StartingValue;
 
     #[test]
     fn agent_sessions_need_client_protocol_4() {

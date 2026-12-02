@@ -1,8 +1,9 @@
 //! The port every session kind implements for the server client's reader
 //! and session threads.
 
+use brindle_remote_protocol::{RequestId, client};
+
 use super::agent::ReplyError;
-use super::protocol::{RequestId, client};
 
 /// Where a session delivers its program's output, replays, exits, failures
 /// and agent answers.

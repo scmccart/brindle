@@ -1,28 +1,28 @@
-//! Remote Linux host and container support.
+//! Brindle's server client, endpoint identity, and remote endpoint
+//! transport.
 //!
 //! A remote endpoint's sessions run in its own terminal server, which
 //! Brindle reaches through a `brindle-remote relay` started over SSH or a
-//! container's exec (`remote_command`): `client` deploys the helper and
-//! launches the relay, and `local` keeps one connection per endpoint
+//! container's exec (`remote_command`): `transport` deploys the helper and
+//! launches the relay, and `client` keeps one connection per endpoint
 //! ([`Host`]) through it.
 
-// Only `local`, built on Linux and Windows, counts input against it.
+// Only `client`, built on Linux and Windows, counts input against it.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub mod budget;
 pub mod agent;
-// Only `local`, built on Linux and Windows, launches relays.
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+#[cfg(any(target_os = "linux", windows))]
 pub mod client;
 mod host;
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub mod hosts;
-// Only `local`, built on Linux and Windows, reads keys and listings yet.
+// Only `client`, built on Linux and Windows, reads keys and listings yet.
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 mod identity;
-#[cfg(any(target_os = "linux", windows))]
-pub mod local;
 pub mod sink;
-pub use brindle_remote_protocol as protocol;
+// Only `client`, built on Linux and Windows, launches relays.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub mod transport;
 pub use host::Host;
 pub use identity::{ListedSession, SessionKey};
 pub use sink::SessionSink;
@@ -54,14 +54,14 @@ pub enum AgentStart {
     /// A detached agent session, listed now (`recorded: false`: attached at
     /// once) or recorded by a restored zone (`recorded: true`: attached
     /// once the core's listing still has it).
-    Attach { session: protocol::SessionId, key: Option<SessionKey>, recorded: bool },
+    Attach { session: brindle_remote_protocol::SessionId, key: Option<SessionKey>, recorded: bool },
 }
 
 /// An agent zone's session in a terminal server, as [`agent_link`] starts
-/// it: on Linux and Windows the session in `remote::local`, which its
+/// it: on Linux and Windows the session in `server::client`, which its
 /// requests go through. Elsewhere none is ever made.
 #[cfg(any(target_os = "linux", windows))]
-pub struct AgentLink(local::Session);
+pub struct AgentLink(client::Session);
 
 /// Where there is no terminal server, no agent session is ever made.
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -75,8 +75,8 @@ impl AgentLink {
     pub fn prompt(
         &self,
         text: &str,
-        attachments: Vec<protocol::client::PromptAttachment>,
-    ) -> Result<protocol::RequestId, NotSent> {
+        attachments: Vec<brindle_remote_protocol::client::PromptAttachment>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.prompt_with(text, attachments)
     }
 
@@ -86,22 +86,22 @@ impl AgentLink {
     /// as `AgentEvent::UploadProgress`.
     pub fn upload(
         &self,
-        kind: protocol::client::UploadKind,
+        kind: brindle_remote_protocol::client::UploadKind,
         name: &str,
         bytes: std::sync::Arc<[u8]>,
-    ) -> Result<protocol::RequestId, NotSent> {
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.upload(kind, name, bytes)
     }
 
     /// Stops upload `req`, keeping nothing of it on the server.
-    pub fn stop_upload(&self, req: protocol::RequestId) -> Result<(), NotSent> {
+    pub fn stop_upload(&self, req: brindle_remote_protocol::RequestId) -> Result<(), NotSent> {
         self.0.stop_upload(req)
     }
 
     /// Reads a piece of the kept attachment `id` from `offset`
     /// (`AGENT_READ_ATTACHMENT`), as [`AgentLink::prompt`]: it comes as
     /// `AgentEvent::Attachment` in place of a reply.
-    pub fn read_attachment(&self, id: u64, offset: u64) -> Result<protocol::RequestId, NotSent> {
+    pub fn read_attachment(&self, id: u64, offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.read_attachment(id, offset)
     }
 
@@ -109,35 +109,35 @@ impl AgentLink {
     /// (`AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`), as
     /// [`AgentLink::prompt`]: the files come as `AgentEvent::Files` in
     /// place of a reply.
-    pub fn find_files(&self, query: &str) -> Result<protocol::RequestId, NotSent> {
+    pub fn find_files(&self, query: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.find_files(query)
     }
 
     /// Sends the held prompt again, as [`AgentLink::prompt`].
-    pub fn resend(&self) -> Result<protocol::RequestId, NotSent> {
+    pub fn resend(&self) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.resend()
     }
 
     /// Discards the queued prompt, waiting or held, as [`AgentLink::prompt`].
-    pub fn unqueue(&self) -> Result<protocol::RequestId, NotSent> {
+    pub fn unqueue(&self) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.unqueue()
     }
 
     /// Answers the permission request in entry `entry` (`None`: cancelled),
     /// as [`AgentLink::prompt`].
-    pub fn answer(&self, entry: u64, option: Option<String>) -> Result<protocol::RequestId, NotSent> {
+    pub fn answer(&self, entry: u64, option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.answer(entry, option)
     }
 
     /// Runs the session's ended agent again to continue its conversation
     /// (`AGENT_RESTART`), as [`AgentLink::prompt`].
-    pub fn restart(&self, request: AgentRestartRequest) -> Result<protocol::RequestId, NotSent> {
+    pub fn restart(&self, request: AgentRestartRequest) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.restart(request)
     }
 
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`), as
     /// [`AgentLink::prompt`].
-    pub fn login(&self, method: &str) -> Result<protocol::RequestId, NotSent> {
+    pub fn login(&self, method: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.login(method)
     }
 
@@ -146,7 +146,7 @@ impl AgentLink {
     /// [`AgentLink::prompt`]: the sink folds the page in front before the
     /// reply comes; while the link is down it isn't sent
     /// ([`NotSent::LinkDown`]).
-    pub fn fetch(&self, before: u64, max_bytes: u32) -> Result<protocol::RequestId, NotSent> {
+    pub fn fetch(&self, before: u64, max_bytes: u32) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.fetch(before, max_bytes)
     }
 
@@ -154,34 +154,34 @@ impl AgentLink {
     /// (`AGENT_LIST`, OpenSpec change `agents-session-list`), as
     /// [`AgentLink::prompt`]: the page comes as `AgentEvent::Conversations`,
     /// a refusal as the reply.
-    pub fn list(&self, cursor: Option<String>) -> Result<protocol::RequestId, NotSent> {
+    pub fn list(&self, cursor: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.list(cursor)
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues
     /// `conversation`, or starts a new one; as [`AgentLink::prompt`].
-    pub fn choose(&self, conversation: Option<String>) -> Result<protocol::RequestId, NotSent> {
+    pub fn choose(&self, conversation: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.choose(conversation)
     }
 
     /// Sets session option `option` to `value` (`AGENT_SET_OPTION`,
     /// OpenSpec change `agents-commands`), as [`AgentLink::prompt`]: the
     /// new value comes as an `Options` event once the agent answers.
-    pub fn set_option(&self, option: &str, value: protocol::client::OptionValue) -> Result<protocol::RequestId, NotSent> {
+    pub fn set_option(&self, option: &str, value: brindle_remote_protocol::client::OptionValue) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.set_option(option, value)
     }
 
     /// Gives the conversation the title `title` (`AGENT_SET_TITLE`,
     /// OpenSpec change `agents-session-info`), as [`AgentLink::prompt`]:
     /// the title comes as a `Conversation` event once the agent answers.
-    pub fn set_title(&self, title: &str) -> Result<protocol::RequestId, NotSent> {
+    pub fn set_title(&self, title: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.set_title(title)
     }
 
     /// Puts away the session's plan `plan`, or every plan with `None`
     /// (`AGENT_DISMISS_PLAN`, OpenSpec change `agents-plans`), as
     /// [`AgentLink::prompt`]: the plan goes with the change removing it.
-    pub fn dismiss_plan(&self, plan: Option<&str>) -> Result<protocol::RequestId, NotSent> {
+    pub fn dismiss_plan(&self, plan: Option<&str>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.dismiss_plan(plan)
     }
 
@@ -208,7 +208,7 @@ impl AgentLink {
     }
 
     /// The session's id and key, once it exists (an attach's as asked).
-    pub fn id_and_key(&self) -> Option<(protocol::SessionId, Option<SessionKey>)> {
+    pub fn id_and_key(&self) -> Option<(brindle_remote_protocol::SessionId, Option<SessionKey>)> {
         self.0.id_and_key()
     }
 }
@@ -218,73 +218,73 @@ impl AgentLink {
     pub fn prompt(
         &self,
         _text: &str,
-        _attachments: Vec<protocol::client::PromptAttachment>,
-    ) -> Result<protocol::RequestId, NotSent> {
+        _attachments: Vec<brindle_remote_protocol::client::PromptAttachment>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
     pub fn upload(
         &self,
-        _kind: protocol::client::UploadKind,
+        _kind: brindle_remote_protocol::client::UploadKind,
         _name: &str,
         _bytes: std::sync::Arc<[u8]>,
-    ) -> Result<protocol::RequestId, NotSent> {
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn stop_upload(&self, _req: protocol::RequestId) -> Result<(), NotSent> {
+    pub fn stop_upload(&self, _req: brindle_remote_protocol::RequestId) -> Result<(), NotSent> {
         match *self {}
     }
 
-    pub fn read_attachment(&self, _id: u64, _offset: u64) -> Result<protocol::RequestId, NotSent> {
+    pub fn read_attachment(&self, _id: u64, _offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn find_files(&self, _query: &str) -> Result<protocol::RequestId, NotSent> {
+    pub fn find_files(&self, _query: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn resend(&self) -> Result<protocol::RequestId, NotSent> {
+    pub fn resend(&self) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn unqueue(&self) -> Result<protocol::RequestId, NotSent> {
+    pub fn unqueue(&self) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn answer(&self, _entry: u64, _option: Option<String>) -> Result<protocol::RequestId, NotSent> {
+    pub fn answer(&self, _entry: u64, _option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn restart(&self, _request: AgentRestartRequest) -> Result<protocol::RequestId, NotSent> {
+    pub fn restart(&self, _request: AgentRestartRequest) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn login(&self, _method: &str) -> Result<protocol::RequestId, NotSent> {
+    pub fn login(&self, _method: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn fetch(&self, _before: u64, _max_bytes: u32) -> Result<protocol::RequestId, NotSent> {
+    pub fn fetch(&self, _before: u64, _max_bytes: u32) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn list(&self, _cursor: Option<String>) -> Result<protocol::RequestId, NotSent> {
+    pub fn list(&self, _cursor: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn choose(&self, _conversation: Option<String>) -> Result<protocol::RequestId, NotSent> {
+    pub fn choose(&self, _conversation: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn set_option(&self, _option: &str, _value: protocol::client::OptionValue) -> Result<protocol::RequestId, NotSent> {
+    pub fn set_option(&self, _option: &str, _value: brindle_remote_protocol::client::OptionValue) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn set_title(&self, _title: &str) -> Result<protocol::RequestId, NotSent> {
+    pub fn set_title(&self, _title: &str) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn dismiss_plan(&self, _plan: Option<&str>) -> Result<protocol::RequestId, NotSent> {
+    pub fn dismiss_plan(&self, _plan: Option<&str>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
@@ -304,7 +304,7 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn id_and_key(&self) -> Option<(protocol::SessionId, Option<SessionKey>)> {
+    pub fn id_and_key(&self) -> Option<(brindle_remote_protocol::SessionId, Option<SessionKey>)> {
         match *self {}
     }
 }
@@ -338,12 +338,12 @@ const NEEDS_THE_SERVER: Unsupported =
 #[cfg(any(target_os = "linux", windows))]
 pub fn agent_link(host: Host, start: AgentStart, sink: Box<dyn SessionSink>) -> Result<AgentLink, Unsupported> {
     let session = match start {
-        AgentStart::Spawn(request) => local::Session::start_agent(host, request, sink),
+        AgentStart::Spawn(request) => client::Session::start_agent(host, request, sink),
         AgentStart::Attach { session, key, recorded } => {
             // An agent session has no size: the listed 0×0 goes back, and
             // the core ignores it.
-            let when = if recorded { local::Attaching::Recorded } else { local::Attaching::Now { cols: 0, rows: 0 } };
-            local::Session::attach(host, local::AttachRequest { session, key, when }, sink)
+            let when = if recorded { client::Attaching::Recorded } else { client::Attaching::Now { cols: 0, rows: 0 } };
+            client::Session::attach(host, client::AttachRequest { session, key, when }, sink)
         }
     };
     Ok(AgentLink(session))

@@ -55,10 +55,10 @@ flowchart TB
         end
         subgraph b6["Server access and services"]
             client["`**Server client**
-            *[Component: remote/local.rs, remote/local/]*
+            *[Component: server/client.rs, server/client/]*
             One connection per endpoint, a session per zone, input bounds, upgrades`"]:::component
             endpoints["`**Remote endpoints**
-            *[Component: remote/mod.rs, client.rs, host.rs, hosts.rs, identity.rs, budget.rs]*
+            *[Component: server/mod.rs, transport.rs, host.rs, hosts.rs, identity.rs, budget.rs]*
             Which server a session runs in; finds and deploys the helper; launches an endpoint's relay`"]:::component
             notify["`**Notifications**
             *[Component: notify/]*
@@ -126,22 +126,18 @@ flowchart TB
 
 ## Layering
 
-The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (with `arch-palette-rows`, `arch-workspace-shared-items`, `arch-notify-handles`, `arch-client-port-types` and `arch-session-plumbing` retired), the top-level modules sort into the seven bands with no reference pointing up and no cycle between components (`arch-module-order` makes the order a rule with a check, and `arch-remote-module-names` and `arch-wire-types-boundary` take up the module names and the protocol's types below).
+The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (with `arch-palette-rows`, `arch-workspace-shared-items`, `arch-notify-handles`, `arch-client-port-types`, `arch-session-plumbing` and `arch-remote-module-names` retired), the top-level modules sort into the seven bands with no reference pointing up and no cycle between components (`arch-module-order` makes the order a rule with a check, and `arch-wire-types-boundary` takes up the protocol's types below).
 
 - **Inside a band:** `agent/view.rs` names `terminal_view::LinkFailed`; `session.rs` and `layout.rs` name the zone tree's types; `terminal_view.rs`, `terminal_element.rs` and `find_bar.rs` name each other, as one component.
-- **Not counted, being a shared crate's items under a module's name:** `remote::protocol` is `brindle-remote-protocol`; `terminal::{context, progress, shell_integration, status}`, `terminal::pointer`'s types and `notify::osc` are `brindle-term-core`'s; `zone_view` re-exports `zone_tree`'s types. So `theme.rs` naming `terminal::status::State`, or `win.rs` naming `remote::protocol::win`, is a reference to a crate.
-
-One module name covers more than it says:
-
-- **`remote/`** holds four things: which endpoint a session is on (`host.rs`, `hosts.rs`, `identity.rs`); the server client (`local.rs`, `local/`), which is the client for every endpoint, this machine's included; an endpoint's transport and helper deployment (`client.rs`); and the protocol crate's re-export with `AgentLink` (`mod.rs`).
+- **Not counted, being a shared crate's items under a module's name:** `terminal::{context, progress, shell_integration, status}`, `terminal::pointer`'s types and `notify::osc` are `brindle-term-core`'s; `zone_view` re-exports `zone_tree`'s types. So `theme.rs` naming `terminal::status::State` is a reference to a crate.
 
 The shared crates, by who names them:
 
 | Crate | Named by |
 | --- | --- |
 | `brindle-ui` | every module that draws: `workspace.rs`, `zone_view.rs`, the overlays, `terminal_view.rs`, `find_bar.rs`, `agent/` (8 files), and `actions.rs`, `settings.rs`, `theme.rs`, `motion.rs`, `main.rs` |
-| `brindle-term-core` | `terminal/` (`mod.rs`, `pointer.rs`), `links.rs`, `tab_note.rs`, `grid_size.rs`, `agent/` (`status::State`), `remote/{host,identity}.rs`, `terminal_element.rs`, `notify/{osc,kitty}.rs`; the rest reach its types through the re-exports above |
-| `brindle-remote-protocol` | `remote/mod.rs`, which re-exports it as `remote::protocol`, and `config.rs` and `terminal/process.rs` directly. Through the re-export its message types reach `agent/` (10 files, the chat model's `OptionValue`, `PromptAttachment` and `UploadKind` among them), `terminal/`, `instance.rs`, `layout.rs`, `reattach.rs`, `picker/`, `win.rs`, `workspace.rs`, `zone_view.rs` and `main.rs` |
+| `brindle-term-core` | `terminal/` (`mod.rs`, `pointer.rs`), `links.rs`, `tab_note.rs`, `grid_size.rs`, `agent/` (`status::State`), `server/{host,identity}.rs`, `terminal_element.rs`, `notify/{osc,kitty}.rs`; the rest reach its types through the re-exports above |
+| `brindle-remote-protocol` | named directly by `server/` (`mod.rs`, `agent.rs`, `sink.rs`, `identity.rs`, `transport.rs`, `client.rs`, `client/`), `config.rs`, `terminal/{mod,process}.rs`, `agent/` (10 files, the chat model's `OptionValue`, `PromptAttachment` and `UploadKind` among them), `instance.rs`, `layout.rs`, `reattach.rs`, `picker/`, `win.rs`, `workspace.rs`, `zone_view.rs` and `main.rs` |
 | `brindle-transcript` | `agent/transcript.rs` alone, which re-exports what the zone uses |
 
 ## The terminal pipeline
@@ -177,13 +173,13 @@ flowchart TB
         *[Component: zone_feed/events.rs]*
         Bounds the channel: merges wakeups, drops side events past its marks`"]:::component
         budget["`**InputBudget**
-        *[Component: remote/budget.rs]*
+        *[Component: server/budget.rs]*
         Bounds input waiting for a session at 4 MiB`"]:::component
     end
 
     subgraph reader["server-reader thread, one per connection"]
         demux["`**Connection reader**
-        *[Component: remote/local/connection.rs]*
+        *[Component: server/client/connection.rs]*
         Reads frames and hands each to its session's sink, under catch_unwind`"]:::component
         sink["`**Session sink**
         *[Component: terminal/server.rs]*
@@ -195,7 +191,7 @@ flowchart TB
 
     subgraph writer["server-writer thread"]
         out["`**Connection writer**
-        *[Component: remote/local/connection.rs]*
+        *[Component: server/client/connection.rs]*
         Queues messages and holds them while the link is down`"]:::component
     end
 
@@ -271,7 +267,7 @@ flowchart TB
     end
 
     link["`**AgentLink**
-    *[Component: remote/mod.rs]*
+    *[Component: server/mod.rs]*
     An agent session of the server client`"]:::component
     transcript["`**brindle-transcript**
     *[Component: crate]*
@@ -319,34 +315,34 @@ flowchart TB
 
     subgraph client["Server client and remote endpoints"]
         registry["`**shared(host)**
-        *[Component: remote/local.rs]*
+        *[Component: server/client.rs]*
         Keeps one connection per endpoint`"]:::component
         session["`**Session**
-        *[Component: remote/local/session.rs]*
+        *[Component: server/client/session.rs]*
         One program in a server. Starts or attaches on its own thread, then sends input, resize, close, detach.`"]:::component
         sinktrait["`**SessionSink**
-        *[Component: a trait in remote/sink.rs]*
+        *[Component: a trait in server/sink.rs]*
         What the reader calls. The terminal's sink implements it in terminal/server.rs; the agent's is implemented in agent/sink.rs`"]:::component
         connection["`**Connection**
-        *[Component: remote/local/connection.rs]*
+        *[Component: server/client/connection.rs]*
         A reader and a writer thread, pending requests, reconnects`"]:::component
         upgrade["`**Upgrade offer**
-        *[Component: remote/local/upgrade.rs]*
+        *[Component: server/client/upgrade.rs]*
         Decides whether the helper Brindle found should replace the running core`"]:::component
         uploads["`**Uploads**
-        *[Component: remote/local/upload.rs]*
+        *[Component: server/client/upload.rs]*
         Pure: one attachment at a time, piece by piece`"]:::component
         locallink["`**Local link**
-        *[Component: remote/local/unix.rs, windows.rs, pipe.rs]*
+        *[Component: server/client/unix.rs, windows.rs, pipe.rs]*
         The core's Unix socket or named pipe, and starting a core`"]:::component
         relaylink["`**Relay link**
-        *[Component: remote/local/relay.rs, link.rs, endpoint_env.rs]*
+        *[Component: server/client/relay.rs, link.rs, endpoint_env.rs]*
         A relay's stdio as the link; heartbeats; the endpoint's environment`"]:::component
         deploy["`**Helper deployment**
-        *[Component: remote/client.rs, remote/mod.rs]*
+        *[Component: server/transport.rs, server/mod.rs]*
         Finds the helper, builds the ssh or exec command, copies the helper when the endpoint lacks it`"]:::component
         hosts["`**Endpoint states**
-        *[Component: remote/host.rs, hosts.rs]*
+        *[Component: server/host.rs, hosts.rs]*
         Host, local or a remote target, and how each endpoint stands`"]:::component
     end
 
@@ -383,7 +379,5 @@ flowchart TB
     classDef external fill:#8a8a8a,stroke:#5f5f5f,color:#fff
     style client fill:none,stroke:#888,stroke-dasharray:5 5
 ```
-
-The module names mislead here: `remote/local/` is the client of every endpoint's server, this machine's and remote ones, and `remote/client.rs` is an endpoint's transport and helper deployment, not the client.
 
 The threads, by the names they are started with: `server-reader` and `server-writer` for a local connection; `relay-reader`, `relay-writer`, `relay-watch` and `relay-idle` for a remote one, with `relay-marker`, `relay-wait`, `relay-stderr` and `remote-stderr` around its child process; `server-spawn` per starting session; `eager-connect` for an endpoint connected at launch; `launch-list` and `launch-connect` at launch; `instance`, `link-opener`, `notify-log` and, on Windows, `toasts`.

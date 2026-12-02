@@ -13,8 +13,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::remote::protocol::client::{AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, MAX_PIECE, ToCore, UploadKind};
-use crate::remote::protocol::{RequestId, SessionId};
+use brindle_remote_protocol::client::{AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, MAX_PIECE, ToCore, UploadKind};
+use brindle_remote_protocol::{RequestId, SessionId};
 
 /// An upload a zone asked for: its number is its request's id.
 #[derive(Clone, PartialEq, Eq)]

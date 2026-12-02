@@ -28,8 +28,8 @@ mod picker;
 mod primary;
 mod queue_marks;
 mod reattach;
-mod remote;
 mod session;
+mod server;
 mod session_env;
 mod settings;
 mod settings_dialog;
@@ -61,8 +61,8 @@ use crate::agent::model::LaunchChoice;
 use crate::config::{Config, ConfigReport};
 use crate::latency::Latency;
 use crate::reattach::Listing;
-use crate::remote::hosts::Hosts;
-use crate::remote::protocol::client::SessionInfo;
+use brindle_remote_protocol::client::SessionInfo;
+use crate::server::hosts::Hosts;
 use crate::settings::Settings;
 use crate::terminal_view::{PointerAction, PointerButton};
 use crate::session::{PendingWrite, SessionStore, WindowState};
@@ -1104,7 +1104,7 @@ fn watch_hosts(cx: &mut App) {
         use futures::StreamExt as _;
 
         let (reported, mut reports) = futures::channel::mpsc::unbounded();
-        remote::local::watch_hosts(move |host, conn, state| {
+        server::client::watch_hosts(move |host, conn, state| {
             reported.unbounded_send((host.clone(), conn, state)).ok();
         });
         cx.spawn(async move |cx| {
@@ -1136,7 +1136,7 @@ fn keep_hosts_connected(cx: &mut App) {
     let eager = reattach::eager_hosts(&Settings::get(cx).config);
     let changed = cx.update_global(|hosts: &mut Hosts, _| hosts.want(&eager));
     #[cfg(any(target_os = "linux", windows))]
-    remote::local::keep_connected(eager);
+    server::client::keep_connected(eager);
     if changed {
         hosts_changed(cx);
     }
@@ -1361,7 +1361,7 @@ const LAUNCH_LISTING: &str = "BRINDLE_TEST_LAUNCH_LISTING";
 /// `--list-fault-switches` prints them: all three in a debug build, none in a
 /// release build, which never reads them.
 fn fault_switches() -> &'static [&'static str] {
-    if cfg!(debug_assertions) { &[zone_feed::SINK_PANIC, LAUNCH_LISTING, remote::SESSION_START_DELAY] } else { &[] }
+    if cfg!(debug_assertions) { &[zone_feed::SINK_PANIC, LAUNCH_LISTING, server::SESSION_START_DELAY] } else { &[] }
 }
 
 /// `BRINDLE_TEST_LAUNCH_LISTING` (debug builds only, `process R20`): what
@@ -1397,12 +1397,12 @@ fn merge_renames(batch: Vec<Vec<(String, String)>>) -> Vec<(String, String)> {
 
 /// The running terminal server's sessions, attached or not: none when no
 /// server runs (none is started), [`Listing::Failed`] when listing fails
-/// (logged). It blocks (see `remote::local::running_sessions`), so it runs
+/// (logged). It blocks (see `server::client::running_sessions`), so it runs
 /// on the `launch-list` thread and the instance listener's, never the UI
 /// thread.
 fn running_sessions() -> Listing {
     #[cfg(any(target_os = "linux", windows))]
-    match remote::local::running_sessions(Duration::from_secs(2)) {
+    match server::client::running_sessions(Duration::from_secs(2)) {
         Ok(sessions) => Listing::Listed(sessions),
         Err(why) => {
             log::warn!("not attaching detached sessions: {why:#}");
@@ -1502,10 +1502,10 @@ fn sweep_launch_hosts(window: gpui::WindowHandle<Workspace>, cx: &mut App) {
             let listed = listed.clone();
             let spawned = std::thread::Builder::new().name("launch-connect".into()).spawn(move || {
                 let named = host.clone();
-                let hook: remote::local::ListingHook = Box::new(move |sessions| {
+                let hook: server::client::ListingHook = Box::new(move |sessions| {
                     listed.unbounded_send((named, sessions)).ok();
                 });
-                remote::local::when_listed(&host, hook);
+                server::client::when_listed(&host, hook);
             });
             if let Err(error) = spawned {
                 log::warn!("not connecting at launch: {error}");
@@ -1874,7 +1874,7 @@ fn main() {
     // them at once). A lost `DETACH` leaves a session its owner, so the
     // next launch wouldn't open it as a tab.
     #[cfg(any(target_os = "linux", windows))]
-    if !remote::local::flush(remote::local::QUIT_FLUSH) {
+    if !server::client::flush(server::client::QUIT_FLUSH) {
         log::info!("quitting before every terminal server connection had written what its tabs sent");
     }
 }

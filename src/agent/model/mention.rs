@@ -14,7 +14,7 @@ use brindle_ui::filter::fuzzy_match;
 
 use crate::agent::commands::{Completion, Pick, Stage, Suggestion};
 use crate::agent::mentions::{self, Mention};
-use crate::remote::protocol::RequestId;
+use brindle_remote_protocol::RequestId;
 
 use super::attach::Draft;
 use super::options::KeyOutcome;

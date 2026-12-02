@@ -42,8 +42,8 @@ pub use super::pipe::{Stream, address, connect};
 #[cfg(test)]
 pub use super::pipe::Listener;
 use super::{Endpoint, Start};
-use crate::remote::protocol::environment::environment_block;
-use crate::remote::protocol::win::{self, Contents};
+use brindle_remote_protocol::environment::environment_block;
+use brindle_remote_protocol::win::{self, Contents};
 use crate::session_env::merge_environment;
 
 /// How long the trampoline may take to exit, and its stderr to end, once

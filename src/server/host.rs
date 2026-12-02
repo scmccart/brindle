@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use crate::config::{Profile, RemoteTarget};
 use brindle_term_core::shell_integration::PathStyle;
 
-/// An endpoint the process keeps one connection to (`remote::local::shared`).
+/// An endpoint the process keeps one connection to (`server::client::shared`).
 ///
 /// Remote endpoints are equal when their targets name the same endpoint:
 /// an SSH target's host, user, port, identity file and SSH arguments, or a

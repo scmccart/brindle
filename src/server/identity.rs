@@ -11,8 +11,8 @@
 
 use brindle_term_core::emulator;
 
-use crate::remote::protocol::SessionId;
-use crate::remote::protocol::client::SessionInfo;
+use brindle_remote_protocol::SessionId;
+use brindle_remote_protocol::client::SessionInfo;
 
 /// A session's key: the random value its core gave it, which tells it
 /// apart from another core's session with the same id. Never empty: a core

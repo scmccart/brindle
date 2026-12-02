@@ -20,7 +20,7 @@ use crate::config::{Profile, ProfileKey, ProfileKind};
 use crate::ids::TabId;
 use crate::palette_rows::PaletteGroup;
 use crate::picker::Palette;
-use crate::remote::Host;
+use crate::server::Host;
 use crate::zone_view::{SplitAxis, ZoneSpec, ZoneStart, ZoneTreeView};
 
 use super::overlays::{OverlayKind, PaletteRole};

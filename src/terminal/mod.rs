@@ -3,7 +3,7 @@
 //! The backends:
 //! - `Server` (Linux and Windows): a session of a terminal server, on this
 //!   machine or at a remote endpoint (its [`Host`], through
-//!   [`crate::remote::local`]), whose output the connection's reader thread
+//!   [`crate::server::client`]), whose output the connection's reader thread
 //!   parses. Every tab with a program uses it. What assumes the program
 //!   runs here (its pid, its directory checked on disk, its console window)
 //!   is for [`Host::Local`] only; a remote session's program is what its
@@ -54,7 +54,7 @@ use crate::latency::Latency;
 use crate::links;
 use crate::notify::osc::{Found, Notice};
 use crate::notify::{Notifier, kitty};
-use crate::remote::Host;
+use crate::server::Host;
 use crate::settings::Settings;
 use crate::tab_note;
 use crate::theme::{Color, Theme};
@@ -216,7 +216,7 @@ enum Backend {
     /// A session of `host`'s terminal server.
     #[cfg(any(target_os = "linux", windows))]
     Server {
-        session: crate::remote::local::Session,
+        session: crate::server::client::Session,
         closing: Closing,
         host: Host,
         /// Whether a layout has sized the term, which the session's sink
@@ -247,10 +247,10 @@ impl Closing {
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    fn policy(self) -> crate::remote::protocol::client::Policy {
+    fn policy(self) -> brindle_remote_protocol::client::Policy {
         match self {
-            Self::Ends => crate::remote::protocol::client::Policy::Kill,
-            Self::Keeps => crate::remote::protocol::client::Policy::Detach,
+            Self::Ends => brindle_remote_protocol::client::Policy::Kill,
+            Self::Keeps => brindle_remote_protocol::client::Policy::Detach,
         }
     }
 }
@@ -538,7 +538,7 @@ impl Terminal {
     }
 
     /// A terminal whose session `request` starts on `host`, in the
-    /// background ([`crate::remote::local::Session::start`]). The directory
+    /// background ([`crate::server::client::Session::start`]). The directory
     /// of a request for this machine is checked there, on the thread that
     /// starts the session and not on this one, which a path that takes long
     /// to answer would hold up ([`with_checked_dir`]). A remote host's is a
@@ -550,7 +550,7 @@ impl Terminal {
     )]
     fn start_session(
         host: &Host,
-        request: crate::remote::local::SpawnRequest,
+        request: crate::server::client::SpawnRequest,
         doing: String,
         closing: Closing,
         theme: Theme,
@@ -565,7 +565,7 @@ impl Terminal {
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
         let session = match host {
-            Host::Local => crate::remote::local::Session::start(
+            Host::Local => crate::server::client::Session::start(
                 host.clone(),
                 move || {
                     let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
@@ -573,7 +573,7 @@ impl Terminal {
                 },
                 Box::new(sink),
             ),
-            Host::Remote(_) => crate::remote::local::Session::start(host.clone(), move || request, Box::new(sink)),
+            Host::Remote(_) => crate::server::client::Session::start(host.clone(), move || request, Box::new(sink)),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
@@ -590,7 +590,7 @@ impl Terminal {
     #[cfg(any(target_os = "linux", windows))]
     pub fn attach(
         host: &Host,
-        request: crate::remote::local::AttachRequest,
+        request: crate::server::client::AttachRequest,
         what: String,
         profile: &Profile,
         config: &Config,
@@ -617,7 +617,7 @@ impl Terminal {
         if !recorded {
             sink = sink.replayed_at(size);
         }
-        let session = crate::remote::local::Session::attach(host.clone(), request, Box::new(sink));
+        let session = crate::server::client::Session::attach(host.clone(), request, Box::new(sink));
         let backend = Backend::Server { session, closing: Closing::Keeps, host: host.clone(), laid_out };
         let theme = config.profile_theme(profile);
         let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
@@ -1023,7 +1023,7 @@ impl Terminal {
         match &self.backend {
             #[cfg(any(target_os = "linux", windows))]
             Backend::Server { session, .. } => {
-                use crate::remote::budget::{Delivery, Refusal};
+                use crate::server::budget::{Delivery, Refusal};
                 match session.input(&bytes) {
                     Delivery::Refused(Refusal::First) => self.listener.send(ChannelEvent::InputRefused),
                     Delivery::Queued | Delivery::Refused(Refusal::Again) | Delivery::Discarded => {}
@@ -1487,7 +1487,7 @@ impl Terminal {
     #[cfg(any(target_os = "linux", windows))]
     pub fn server_session(
         &self,
-    ) -> Option<(crate::remote::protocol::SessionId, Option<crate::remote::SessionKey>)> {
+    ) -> Option<(brindle_remote_protocol::SessionId, Option<crate::server::SessionKey>)> {
         match &self.backend {
             Backend::Server { session, .. } if self.life == Life::Running => session.id_and_key(),
             Backend::Server { .. } | Backend::Remote => None,
@@ -1791,7 +1791,7 @@ fn quiet(event: TerminalEvent) -> Option<TerminalEvent> {
 pub const DIM_FACTOR: f32 = 0.4;
 
 /// What a tab says, once per crossing of its input budget, when input is
-/// refused ([`crate::remote::budget`]).
+/// refused ([`crate::server::budget`]).
 const INPUT_REFUSED: &str =
     "\r\n\x1b[2minput not sent: 4 MiB of earlier input is still waiting to reach this session\x1b[22m\r\n";
 
@@ -1809,7 +1809,7 @@ fn broken_line(reason: &str) -> String {
 /// session is left to it: its login shell when the profile names no
 /// command, a directory as given (its holder expands `~` and falls back to
 /// home), and its own environment under the profile's
-/// ([`SpawnRequest::remote`](crate::remote::local::SpawnRequest::remote)).
+/// ([`SpawnRequest::remote`](crate::server::client::SpawnRequest::remote)).
 /// This machine's is resolved here: the program, the directory it is to
 /// start in (the asked one, else the profile's with `~` as `home`, else
 /// `home`), and Brindle's own environment under the profile's. Which one
@@ -1826,13 +1826,13 @@ pub(crate) fn spawn_request(
     cwd_override: Option<std::path::PathBuf>,
     config: &Config,
     home: Option<std::path::PathBuf>,
-) -> (crate::remote::local::SpawnRequest, String) {
+) -> (crate::server::client::SpawnRequest, String) {
     let policy = Closing::new(command_override.is_some()).policy();
     let size = GridSize::default();
     let scrollback = u32::try_from(config.scrollback_lines).unwrap_or(u32::MAX);
     if !host.is_local() {
         let request =
-            crate::remote::local::SpawnRequest::remote(profile, command_override, cwd_override, size, scrollback, policy);
+            crate::server::client::SpawnRequest::remote(profile, command_override, cwd_override, size, scrollback, policy);
         let doing = match &request.command {
             None => format!("open a shell on {}", host.name()),
             Some(command) => format!("start {command:?} on {}", host.name()),
@@ -1847,7 +1847,7 @@ pub(crate) fn spawn_request(
     });
     let working_directory = cwd_override.or_else(|| profile.working_directory(home.as_deref())).or(home);
     let doing = format!("start {program:?}");
-    let request = crate::remote::local::SpawnRequest {
+    let request = crate::server::client::SpawnRequest {
         // A profile's empty `command` is none.
         command: Some(program).filter(|program| !program.is_empty()),
         args,
@@ -1871,9 +1871,9 @@ pub(crate) fn spawn_request(
 /// place.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn with_checked_dir(
-    mut request: crate::remote::local::SpawnRequest,
+    mut request: crate::server::client::SpawnRequest,
     is_dir: bool,
-) -> crate::remote::local::SpawnRequest {
+) -> crate::server::client::SpawnRequest {
     if !is_dir {
         request.cwd = None;
     }
@@ -1895,12 +1895,12 @@ fn resize_due(asked: GridSize, last: GridSize, grid: (u16, u16)) -> bool {
 /// window's grid differs. The size is the caller's (`GridSize::listed`),
 /// taken within the limits every grid keeps whatever it says.
 #[cfg(any(target_os = "linux", windows))]
-fn attach_size(when: crate::remote::local::Attaching) -> (GridSize, bool) {
+fn attach_size(when: crate::server::client::Attaching) -> (GridSize, bool) {
     match when {
-        crate::remote::local::Attaching::Now { cols, rows } => {
+        crate::server::client::Attaching::Now { cols, rows } => {
             (GridSize { cols, rows, ..GridSize::default() }.clamped(), false)
         }
-        crate::remote::local::Attaching::Recorded => (GridSize::default(), true),
+        crate::server::client::Attaching::Recorded => (GridSize::default(), true),
     }
 }
 
@@ -2116,9 +2116,9 @@ mod tests {
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn a_session_listed_past_the_grid_limits_attaches_at_the_default_size() {
-        use crate::remote::ListedSession;
-        use crate::remote::local::Attaching;
-        use crate::remote::protocol::client::SessionInfo;
+        use crate::server::ListedSession;
+        use crate::server::client::Attaching;
+        use brindle_remote_protocol::client::SessionInfo;
 
         // As `Workspace::attached_terminal` asks for the attach.
         let attach = |cols, rows| {
@@ -2141,7 +2141,7 @@ mod tests {
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn an_attach_never_starts_past_the_grid_limits() {
-        use crate::remote::local::Attaching;
+        use crate::server::client::Attaching;
 
         let default = GridSize::default();
         assert_eq!(
@@ -2160,7 +2160,7 @@ mod tests {
     #[test]
     fn a_spawn_request_follows_its_host() {
         use crate::config::RemoteTarget;
-        use crate::remote::protocol::client::Policy;
+        use brindle_remote_protocol::client::Policy;
 
         use std::path::{Path, PathBuf};
 
@@ -2414,7 +2414,7 @@ mod tests {
         assert_eq!(Closing::new(true), Closing::Ends);
         #[cfg(any(target_os = "linux", windows))]
         {
-            use crate::remote::protocol::client::Policy;
+            use brindle_remote_protocol::client::Policy;
             assert_eq!(Closing::Keeps.policy(), Policy::Detach);
             assert_eq!(Closing::Ends.policy(), Policy::Kill);
         }

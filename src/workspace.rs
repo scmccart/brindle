@@ -53,9 +53,9 @@ use brindle_ui::{
     LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger,
     TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
 };
-use crate::remote::Host;
-use crate::remote::hosts::{HostState, Hosts};
-use crate::remote::protocol::client::SessionInfo;
+use crate::server::Host;
+use crate::server::hosts::{HostState, Hosts};
+use brindle_remote_protocol::client::SessionInfo;
 use crate::session::{self, RestoredTab, RestoredZoneNode, SessionStore, SnapshotTab, WindowState};
 use crate::settings::{FontPreview, Settings};
 use crate::settings_dialog::{self, SettingsDialog, SettingsEvent};
@@ -571,11 +571,11 @@ fn list_sessions(host: &Host, kill: Option<&SessionRef>) -> Listed {
     let kill = kill.map(|target| target.session);
     #[cfg(any(target_os = "linux", windows))]
     {
-        use crate::remote::local;
+        use crate::server::client;
 
         let connection = match host {
-            Host::Local => local::shared(host).map_err(|why| format!("{why:#}")),
-            Host::Remote(_) => local::existing(host).ok_or_else(|| format!("the connection to {} ended", host.name())),
+            Host::Local => client::shared(host).map_err(|why| format!("{why:#}")),
+            Host::Remote(_) => client::existing(host).ok_or_else(|| format!("the connection to {} ended", host.name())),
         };
         let connection = match connection {
             Ok(connection) => connection,
@@ -1218,7 +1218,7 @@ impl Workspace {
         match crate::reattach::session_kind(info) {
             TabKind::Terminal => ZoneStart::Terminal(Self::attached_terminal(host, info, profile, config, cx)),
             TabKind::Agent => {
-                let listed = crate::remote::ListedSession::of(info);
+                let listed = crate::server::ListedSession::of(info);
                 let directory = info.cwd.as_ref().map(PathBuf::from);
                 let started_with = info.profile.clone();
                 ZoneStart::Agent(cx.new(|cx| {
@@ -1240,12 +1240,12 @@ impl Workspace {
     ) -> Entity<Terminal> {
         // At the session's own size, so attaching resizes nothing; one
         // listed with no usable size starts at the default grid.
-        let listed = crate::remote::ListedSession::of(info);
+        let listed = crate::server::ListedSession::of(info);
         let size = crate::terminal::GridSize::listed(listed.size);
-        let request = crate::remote::local::AttachRequest {
+        let request = crate::server::client::AttachRequest {
             session: listed.session,
             key: listed.key,
-            when: crate::remote::local::Attaching::Now { cols: size.cols, rows: size.rows },
+            when: crate::server::client::Attaching::Now { cols: size.cols, rows: size.rows },
         };
         let what = crate::reattach::label(info);
         cx.new(|cx| Terminal::attach(host, request, what, profile, config, cx))
@@ -1277,13 +1277,13 @@ impl Workspace {
         match recorded {
             Some(recorded) if !host.is_local() => {
                 self.restored_sessions.push((host.clone(), recorded.clone()));
-                let key = crate::remote::SessionKey::from_wire(&recorded.key);
+                let key = crate::server::SessionKey::from_wire(&recorded.key);
                 let start = match kind {
                     TabKind::Terminal => {
-                        let request = crate::remote::local::AttachRequest {
+                        let request = crate::server::client::AttachRequest {
                             session: recorded.id,
                             key,
-                            when: crate::remote::local::Attaching::Recorded,
+                            when: crate::server::client::Attaching::Recorded,
                         };
                         let what = host.name();
                         ZoneStart::Terminal(cx.new(|cx| Terminal::attach(host, request, what, profile, config, cx)))
@@ -1790,7 +1790,7 @@ impl Workspace {
     /// Removes the tab `id`, ending its terminals' programs. When it was the
     /// last tab on a remote endpoint that no profile connects to at launch,
     /// the launch stops waiting for that endpoint's first listing
-    /// ([`crate::remote::local::stop_listing`]), so it doesn't sweep it.
+    /// ([`crate::server::client::stop_listing`]), so it doesn't sweep it.
     fn remove_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.tab_ix(id) else { return };
         #[cfg(any(target_os = "linux", windows))]
@@ -1805,7 +1805,7 @@ impl Workspace {
             let after: Vec<Host> = self.tabs.iter().flat_map(|tab| tab.hosts(cx)).collect();
             let eager = crate::reattach::eager_hosts(Self::settings(cx));
             for host in crate::reattach::endpoints_without_tabs(&before, &after, &eager) {
-                crate::remote::local::stop_listing(&host);
+                crate::server::client::stop_listing(&host);
             }
         }
         match removed {

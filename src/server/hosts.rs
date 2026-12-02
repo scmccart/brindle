@@ -10,7 +10,7 @@
 //! connection that replaced an ended one counts, and the ended one's late
 //! reports don't.
 
-use crate::remote::Host;
+use crate::server::Host;
 
 /// A relay connection's state, as it reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]

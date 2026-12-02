@@ -549,7 +549,7 @@ fn run_opener(program: &str, uri: &str) -> Result<(), OpenError> {
     command.arg(uri).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    crate::remote::hide_window(&mut command);
+    crate::server::hide_window(&mut command);
     let status = command
         .spawn()
         .and_then(|mut child| child.wait())

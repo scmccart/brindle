@@ -16,8 +16,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::remote::protocol::client::{AgentRestart, Spawn, SpawnAgent, ToCore};
-use crate::remote::protocol::relay::{LoginEnv, RelayHost};
+use brindle_remote_protocol::client::{AgentRestart, Spawn, SpawnAgent, ToCore};
+use brindle_remote_protocol::relay::{LoginEnv, RelayHost};
 
 /// What a message starts on the endpoint, which decides its base
 /// environment.
@@ -209,9 +209,9 @@ mod tests {
     use super::*;
     use crate::agent::spawn::{OpenedBy, agent_spawn_request};
     use crate::config::{Config, Profile};
-    use crate::remote::Host;
-    use crate::remote::protocol::client;
-    use crate::remote::protocol::client::{
+    use crate::server::Host;
+    use brindle_remote_protocol::client;
+    use brindle_remote_protocol::client::{
         AgentFetch, AgentLogin, AgentPermission, AgentPrompt, AgentRequest, Attach, Data, Detach, Hello, Kill, KillTarget, Policy,
         Reparent, Request, Resize, SessionRef, SetLayout,
     };

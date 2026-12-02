@@ -13,8 +13,8 @@ use crate::agent::spawn::{self, OpenedBy};
 use crate::config::{Profile, ProfileKey};
 use crate::ids::TabId;
 use crate::palette_rows::PaletteRow;
-use crate::remote::Host;
-use crate::remote::protocol::client::{AgentConversations, ListedConversation};
+use crate::server::Host;
+use brindle_remote_protocol::client::{AgentConversations, ListedConversation};
 use crate::zone_tree::{ZoneId, split_target};
 
 /// One conversation an agent listed: its id, and its title and last

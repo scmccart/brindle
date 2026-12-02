@@ -6,7 +6,7 @@
 //!   production one ([`dial_with`]) runs the endpoint's launch command, which is
 //!   the cached helper's `relay` or an exit with 97; on that [`Unstarted`]
 //!   the helper is deployed and the launch run again
-//!   ([`client::launch`](crate::remote::client::launch)).
+//!   ([`client::launch`](crate::server::transport::launch)).
 //! - **The process** ([`start`]): its stdin and stdout are the link, and its
 //!   stderr is kept for errors. A thread waits for it with a blocking
 //!   `wait()`, and ending the link kills it by its pid only until that
@@ -35,10 +35,10 @@ use parking_lot::{Condvar, Mutex};
 use super::link::{Link, Wire};
 use super::{SpawnRequest, sys};
 use crate::config::{Profile, RemoteTarget};
-use crate::remote::client::{self, HelperLookup};
-pub use crate::remote::client::Unstarted;
-use crate::remote::protocol::client::Policy;
-use crate::remote::protocol::{Frame, HEARTBEAT_INTERVAL, skip_preamble};
+use crate::server::transport::{self, HelperLookup};
+pub use crate::server::transport::Unstarted;
+use brindle_remote_protocol::client::Policy;
+use brindle_remote_protocol::{Frame, HEARTBEAT_INTERVAL, skip_preamble};
 use crate::grid_size::GridSize;
 
 /// How long a relay's process may take to write its frame marker: an SSH
@@ -126,7 +126,7 @@ impl Dial for Deployed {
     }
 
     fn launch(&self) -> Result<Link> {
-        client::launch(&self.target, &self.helper, |command| start(command, MARKER_LIMIT))
+        transport::launch(&self.target, &self.helper, |command| start(command, MARKER_LIMIT))
     }
 }
 
@@ -205,7 +205,7 @@ pub fn start(mut command: Command, limit: Duration) -> Result<Link, Unstarted> {
 /// is the first line.
 fn unstarted_message(problem: &str, exit: Option<&str>, said: &str) -> String {
     let ending = exit.map(|exit| format!(" ({exit})")).unwrap_or_default();
-    let Some((cause, rest)) = client::split_cause(said) else {
+    let Some((cause, rest)) = transport::split_cause(said) else {
         return format!("the relay didn't start: {problem}{ending}");
     };
     let mut message = format!("the relay didn't start: {cause}{ending}");
@@ -411,7 +411,7 @@ impl Wire for ChildWire {
         let ended = self.process.wait_for(EXIT_WAIT);
         let said = self.stderr.text(EXIT_WAIT);
         let exit = ended.as_ref().map(|ended| ended.text(&self.program));
-        match client::split_cause(&said) {
+        match transport::split_cause(&said) {
             // A process that exited 0 and wrote nothing has nothing to add
             // to a stream that ended.
             None if ended.as_ref().is_some_and(Ended::success) => None,
@@ -558,7 +558,7 @@ mod tests {
 
             let mut command = Command::new("cmd");
             command.args(["/d", "/c"]).raw_arg(format!("echo {text} 1>&2 & exit {code}"));
-            crate::remote::hide_window(&mut command);
+            crate::server::hide_window(&mut command);
             command
         }
         #[cfg(unix)]
@@ -582,7 +582,7 @@ mod tests {
             );
             let mut command = Command::new("powershell");
             command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
-            crate::remote::hide_window(&mut command);
+            crate::server::hide_window(&mut command);
             command
         }
         #[cfg(unix)]
@@ -599,7 +599,7 @@ mod tests {
         {
             let mut command = Command::new("powershell");
             command.args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep 60"]);
-            crate::remote::hide_window(&mut command);
+            crate::server::hide_window(&mut command);
             command
         }
         #[cfg(unix)]

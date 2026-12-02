@@ -26,11 +26,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 
 use super::{Connected, Endpoint, Stream, connection::RECONNECT_LIMIT, hello_offering, start_core, sys, try_connect};
-use crate::remote::hide_window;
-use crate::remote::protocol::build_id;
-use crate::remote::protocol::upgrade::{Build, is_newer};
-use crate::remote::protocol::client::{self, Request, ToClient, ToCore, Welcome};
-use crate::remote::protocol::Frame;
+use crate::server::hide_window;
+use brindle_remote_protocol::build_id;
+use brindle_remote_protocol::upgrade::{Build, is_newer};
+use brindle_remote_protocol::client::{self, Request, ToClient, ToCore, Welcome};
+use brindle_remote_protocol::Frame;
 
 /// How long a stepping-down core may take to checkpoint its sessions and
 /// answer (it waits up to 10 s per holder).

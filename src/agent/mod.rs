@@ -78,16 +78,16 @@ use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, co
 use crate::agent::transcript::{Conversation, EntryId};
 use crate::config::{Config, Profile};
 use crate::notify::osc::{Notice, Source};
-use crate::remote::protocol::client::{OptionValue, PromptAttachment, UploadKind};
-use crate::remote::protocol::{RequestId, SessionId};
-use crate::remote::{AgentStart, Host, SessionKey, Unsupported};
+use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind};
+use brindle_remote_protocol::{RequestId, SessionId};
+use crate::server::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
 use crate::zone_feed::pace::{self, Pace};
 use crate::zone_feed::ZoneEvent;
 use brindle_term_core::status::State;
 
 /// The requests an agent zone sends its session: the terminal server's
-/// [`crate::remote::AgentLink`], or a test's fake. Each returns the
+/// [`crate::server::AgentLink`], or a test's fake. Each returns the
 /// request's id, which its answer comes back under, or why nothing was
 /// sent ([`NotSent`], which the model decides on: [`ChatModel::not_sent`]).
 pub trait Requests {
@@ -150,7 +150,7 @@ pub trait Requests {
     fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent>;
 }
 
-/// Opens an agent zone's session on a host (`remote::agent_link`), or a
+/// Opens an agent zone's session on a host (`server::agent_link`), or a
 /// test's fake: how a zone starts, attaches, and continues its conversation
 /// in a new session.
 pub(crate) type Connect = Box<dyn Fn(Host, AgentStart, Sink) -> Result<Box<dyn Requests>, Unsupported>>;
@@ -158,94 +158,94 @@ pub(crate) type Connect = Box<dyn Fn(Host, AgentStart, Sink) -> Result<Box<dyn R
 /// The terminal server's [`Connect`].
 fn server_connect() -> Connect {
     Box::new(|host, start, sink| {
-        crate::remote::agent_link(host, start, Box::new(sink)).map(|link| Box::new(link) as Box<dyn Requests>)
+        crate::server::agent_link(host, start, Box::new(sink)).map(|link| Box::new(link) as Box<dyn Requests>)
     })
 }
 
-impl Requests for crate::remote::AgentLink {
+impl Requests for crate::server::AgentLink {
     fn prompt(&self, text: &str, attachments: Vec<PromptAttachment>) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::prompt(self, text, attachments)
+        crate::server::AgentLink::prompt(self, text, attachments)
     }
 
     fn upload(&self, kind: UploadKind, name: &str, bytes: Arc<[u8]>) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::upload(self, kind, name, bytes)
+        crate::server::AgentLink::upload(self, kind, name, bytes)
     }
 
     fn stop_upload(&self, request: RequestId) {
         // A session that no longer runs has no upload to stop.
-        crate::remote::AgentLink::stop_upload(self, request).ok();
+        crate::server::AgentLink::stop_upload(self, request).ok();
     }
 
     fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::read_attachment(self, id, offset)
+        crate::server::AgentLink::read_attachment(self, id, offset)
     }
 
     fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::find_files(self, query)
+        crate::server::AgentLink::find_files(self, query)
     }
 
     fn resend(&self) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::resend(self)
+        crate::server::AgentLink::resend(self)
     }
 
     fn unqueue(&self) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::unqueue(self)
+        crate::server::AgentLink::unqueue(self)
     }
 
     fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::answer(self, entry, option)
+        crate::server::AgentLink::answer(self, entry, option)
     }
 
     fn cancel(&self) -> Result<(), NotSent> {
-        crate::remote::AgentLink::cancel(self)
+        crate::server::AgentLink::cancel(self)
     }
 
     fn close(&self) {
-        crate::remote::AgentLink::close(self);
+        crate::server::AgentLink::close(self);
     }
 
     fn detach_with(&self, layout: Option<serde_json::Value>) {
-        crate::remote::AgentLink::detach_with(self, layout);
+        crate::server::AgentLink::detach_with(self, layout);
     }
 
     fn set_layout(&self, layout: Option<serde_json::Value>) {
-        crate::remote::AgentLink::set_layout(self, layout);
+        crate::server::AgentLink::set_layout(self, layout);
     }
 
     fn id_and_key(&self) -> Option<(SessionId, Option<SessionKey>)> {
-        crate::remote::AgentLink::id_and_key(self)
+        crate::server::AgentLink::id_and_key(self)
     }
 
     fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::restart(self, request)
+        crate::server::AgentLink::restart(self, request)
     }
 
     fn login(&self, method: &str) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::login(self, method)
+        crate::server::AgentLink::login(self, method)
     }
 
     fn fetch(&self, before: u64, max_bytes: u32) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::fetch(self, before, max_bytes)
+        crate::server::AgentLink::fetch(self, before, max_bytes)
     }
 
     fn list(&self, cursor: Option<String>) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::list(self, cursor)
+        crate::server::AgentLink::list(self, cursor)
     }
 
     fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::choose(self, conversation)
+        crate::server::AgentLink::choose(self, conversation)
     }
 
     fn set_option(&self, option: &str, value: OptionValue) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::set_option(self, option, value)
+        crate::server::AgentLink::set_option(self, option, value)
     }
 
     fn set_title(&self, title: &str) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::set_title(self, title)
+        crate::server::AgentLink::set_title(self, title)
     }
 
     fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent> {
-        crate::remote::AgentLink::dismiss_plan(self, plan)
+        crate::server::AgentLink::dismiss_plan(self, plan)
     }
 }
 

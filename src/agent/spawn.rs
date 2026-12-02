@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use crate::agent::transcript::Conversation;
 use crate::config::{Config, Profile, ProfileKind};
-use crate::remote::Host;
-pub use crate::remote::agent::{AgentRestartRequest, AgentSpawnRequest, Keeping};
-use crate::remote::protocol::client::{AgentConversation, StartingOption};
+use crate::server::Host;
+pub use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, Keeping};
+use brindle_remote_protocol::client::{AgentConversation, StartingOption};
 
 /// The variables that describe a terminal, which an agent (on plain pipes,
 /// with no grid) doesn't get from Brindle: those Brindle sets for its
@@ -331,7 +331,7 @@ mod tests {
         let start = request(&profile, &Host::Local, None, &OpenedBy::Window);
         assert_eq!(start.start, None, "a new zone's start starts a conversation");
         let choosing = start.clone().choosing();
-        assert_eq!(choosing.start, Some(crate::remote::protocol::client::SpawnStart::Choose));
+        assert_eq!(choosing.start, Some(brindle_remote_protocol::client::SpawnStart::Choose));
         assert_eq!((choosing.cwd.as_deref(), choosing.conversation.as_ref()), (Some("/srv"), None));
         let listed = choosing.continuing_listed("s7", "/home/u/api");
         assert_eq!(listed.start, None, "a continue never also chooses");
@@ -344,7 +344,7 @@ mod tests {
     /// a continue sends none.
     #[test]
     fn a_new_start_carries_the_starting_values_and_a_continue_none() {
-        use crate::remote::protocol::client::StartingValue;
+        use brindle_remote_protocol::client::StartingValue;
         let profile = agent("options = { mode = \"plan\", fast = true, model = \"Sonnet\" }\n");
         let start = request(&profile, &Host::Local, None, &OpenedBy::Window);
         let value = |option: &str, value: StartingValue| StartingOption { option: option.into(), value };

@@ -25,7 +25,7 @@ use crate::zone_feed::SINK_PANIC;
 use super::{ChannelEvent, GridSize, Listener};
 use alacritty_terminal::grid::Dimensions as _;
 use crate::notify::osc::{Found, Scanner};
-use crate::remote::local::SessionSink;
+use crate::server::SessionSink;
 
 pub struct Sink {
     term: Arc<FairMutex<Term<Listener>>>,

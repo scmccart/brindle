@@ -27,7 +27,7 @@
 //! relay (`relay.rs`) instead of the local socket or pipe. The endpoints of
 //! profiles that connect at launch are kept connected ([`keep_connected`]),
 //! and each remote connection tells [`watch_hosts`]' callback how it
-//! stands, for `remote::hosts::Hosts`.
+//! stands, for `server::hosts::Hosts`.
 
 mod connection;
 mod endpoint_env;
@@ -37,10 +37,10 @@ mod pipe;
 mod relay;
 mod session;
 #[cfg(unix)]
-#[path = "local/unix.rs"]
+#[path = "client/unix.rs"]
 mod sys;
 #[cfg(windows)]
-#[path = "local/windows.rs"]
+#[path = "client/windows.rs"]
 mod sys;
 mod upgrade;
 mod upload;
@@ -50,7 +50,7 @@ pub use connection::{
 };
 pub use super::SessionSink;
 pub use super::Host;
-/// What `remote::client`'s tests of the relay's launch against real
+/// What `server::transport`'s tests of the relay's launch against real
 /// endpoints start for themselves.
 #[cfg(test)]
 pub(super) use {
@@ -69,10 +69,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use parking_lot::Mutex;
 
-use super::client::{HelperLookup, default_helper};
+use brindle_remote_protocol::client::{self, Hello, ToClient, ToCore, Welcome};
+use brindle_remote_protocol::{Frame, server_dir};
+
 use super::hosts::LinkState;
-use super::protocol::client::{self, Hello, ToClient, ToCore, Welcome};
-use super::protocol::{Frame, server_dir};
+use super::transport::{HelperLookup, default_helper};
 pub use sys::Stream;
 
 /// How long the starter waits for a new core's ready byte (design.md).
@@ -495,7 +496,7 @@ impl Endpoint {
         let dir = server_dir::resolve(named, std::env::var_os("XDG_RUNTIME_DIR"), dirs::home_dir());
         #[cfg(windows)]
         let (dir, copies, protect_copies) = {
-            use super::protocol::win;
+            use brindle_remote_protocol::win;
 
             let local = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
             let elevated = win::is_elevated().context("finding the terminal server directory")?;

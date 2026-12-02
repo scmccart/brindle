@@ -36,8 +36,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PCWSTR;
 
-use crate::remote::protocol::endpoint::Endpoints;
-use crate::remote::protocol::win;
+use brindle_remote_protocol::endpoint::Endpoints;
+use brindle_remote_protocol::win;
 
 fn raw(handle: &OwnedHandle) -> HANDLE {
     HANDLE(handle.as_raw_handle())
