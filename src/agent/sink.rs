@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use crate::agent::conversations::Page;
 use crate::agent::model::{ReplyError, StartFailure};
-use brindle_remote_protocol::client::{AgentConversations, AgentFiles, AttachmentPiece};
+use crate::server::agent::{AttachmentChunk, ConversationPage, FoundFiles};
 use crate::agent::shared::AgentShared;
 use brindle_remote_protocol::RequestId;
 use crate::zone_feed::events::{Admit, EventGate, Kind, Merge, Recovered};
@@ -278,14 +278,14 @@ impl Sink {
 
     /// `AGENT_CONVERSATIONS` answering the list `request`: the page goes to
     /// the zone in place of the request's reply.
-    pub fn conversations(&mut self, request: RequestId, listed: AgentConversations) {
+    pub fn conversations(&mut self, request: RequestId, listed: ConversationPage) {
         self.send(AgentEvent::Conversations { request, page: Page::of(listed) });
     }
 
     /// `ATTACHMENT` answering the read `request`: the piece goes to the
     /// zone in place of the request's reply.
-    pub fn attachment(&mut self, request: RequestId, piece: AttachmentPiece) {
-        let AttachmentPiece { offset, total, data, .. } = piece;
+    pub fn attachment(&mut self, request: RequestId, piece: AttachmentChunk) {
+        let AttachmentChunk { offset, total, data, .. } = piece;
         self.send(AgentEvent::Attachment { request, offset, total, data });
     }
 
@@ -296,8 +296,8 @@ impl Sink {
 
     /// `AGENT_FILES` answering the search `request`: the files go to the
     /// zone in place of the request's reply.
-    pub fn files(&mut self, request: RequestId, found: AgentFiles) {
-        let AgentFiles { query, paths, partial, .. } = found;
+    pub fn files(&mut self, request: RequestId, found: FoundFiles) {
+        let FoundFiles { query, paths, partial } = found;
         self.send(AgentEvent::Files { request, query, paths, partial });
     }
 
@@ -391,11 +391,11 @@ impl crate::server::SessionSink for Sink {
         Sink::page(self, request, events, last)
     }
 
-    fn conversations(&mut self, request: RequestId, listed: AgentConversations) {
+    fn conversations(&mut self, request: RequestId, listed: ConversationPage) {
         Sink::conversations(self, request, listed);
     }
 
-    fn attachment(&mut self, request: RequestId, piece: AttachmentPiece) {
+    fn attachment(&mut self, request: RequestId, piece: AttachmentChunk) {
         Sink::attachment(self, request, piece);
     }
 
@@ -403,7 +403,7 @@ impl crate::server::SessionSink for Sink {
         Sink::upload_progress(self, request, sent);
     }
 
-    fn files(&mut self, request: RequestId, found: AgentFiles) {
+    fn files(&mut self, request: RequestId, found: FoundFiles) {
         Sink::files(self, request, found);
     }
 
@@ -543,11 +543,9 @@ mod tests {
     #[test]
     fn a_lists_answer_reaches_the_zone_as_a_page() {
         use crate::agent::conversations::{Listed, Page};
-        use brindle_remote_protocol::client::{AgentConversations, ListedConversation};
+        use brindle_remote_protocol::client::ListedConversation;
         let (mut sink, mut feed) = Sink::with_fault(None);
-        let listed = AgentConversations {
-            req: 4,
-            session: 7,
+        let listed = ConversationPage {
             conversations: vec![
                 ListedConversation { id: "b".into(), title: Some("Fix".into()), updated: None },
                 ListedConversation { id: "a".into(), title: None, updated: Some("2026-11-01T00:00:00Z".into()) },
@@ -570,7 +568,7 @@ mod tests {
     #[test]
     fn a_reads_piece_and_an_uploads_progress_reach_the_zone() {
         let (mut sink, mut feed) = Sink::with_fault(None);
-        let piece = AttachmentPiece { req: 5, session: 7, id: 3, offset: 4, total: 7, data: b"ok\n".to_vec() };
+        let piece = AttachmentChunk { id: 3, offset: 4, total: 7, data: b"ok\n".to_vec() };
         sink.attachment(5, piece);
         sink.upload_progress(6, 1024);
         assert_eq!(
@@ -587,7 +585,7 @@ mod tests {
     #[test]
     fn a_searchs_answer_reaches_the_zone_as_its_files() {
         let (mut sink, mut feed) = Sink::with_fault(None);
-        let found = AgentFiles { req: 6, session: 7, query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true };
+        let found = FoundFiles { query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true };
         sink.files(6, found);
         assert_eq!(
             taken(&mut feed),

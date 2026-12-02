@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use brindle_remote_protocol::client::{AgentConversation, SpawnStart, StartingOption};
+use brindle_remote_protocol::client::{AgentConversation, ListedConversation, SpawnStart, StartingOption};
 
 use crate::config::{AgentConfig, Profile};
 use crate::server::Host;
@@ -216,6 +216,33 @@ pub struct AgentRestartRequest {
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
     pub terminals: bool,
+}
+
+/// One page of listed conversations delivered past [`crate::server::SessionSink`],
+/// stripped of wire routing fields (`req`, `session`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConversationPage {
+    pub conversations: Vec<ListedConversation>,
+    pub next: Option<String>,
+}
+
+/// One piece of a kept attachment delivered past [`crate::server::SessionSink`],
+/// stripped of wire routing fields (`req`, `session`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentChunk {
+    pub id: u64,
+    pub offset: u64,
+    pub total: u64,
+    pub data: Vec<u8>,
+}
+
+/// File search matches delivered past [`crate::server::SessionSink`], stripped
+/// of wire routing fields (`req`, `session`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FoundFiles {
+    pub query: String,
+    pub paths: Vec<String>,
+    pub partial: bool,
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 //! The port every session kind implements for the server client's reader
 //! and session threads.
 
-use brindle_remote_protocol::{RequestId, client};
+use brindle_remote_protocol::RequestId;
 
-use super::agent::ReplyError;
+use super::agent::{AttachmentChunk, ConversationPage, FoundFiles, ReplyError};
 
 /// Where a session delivers its program's output, replays, exits, failures
 /// and agent answers.
@@ -86,19 +86,15 @@ pub trait SessionSink: Send {
     /// `AGENT_LIST`, OpenSpec change `agents-session-list`): a page of the
     /// agent's conversations, and the cursor for the next. A terminal's sink
     /// never gets one.
-    fn conversations(&mut self, _request: RequestId, listed: client::AgentConversations) {
-        log::debug!(
-            "terminal server: {} listed conversations for session {} dropped",
-            listed.conversations.len(),
-            listed.session
-        );
+    fn conversations(&mut self, _request: RequestId, listed: ConversationPage) {
+        log::debug!("terminal server: {} listed conversations for terminal dropped", listed.conversations.len());
     }
     /// `ATTACHMENT` answering the agent request `request` (an
     /// `AGENT_READ_ATTACHMENT`, OpenSpec changes `agents-prompt-context`
     /// and `agents-prompt-images`): a piece of a kept attachment. A
     /// terminal's sink never gets one.
-    fn attachment(&mut self, _request: RequestId, piece: client::AttachmentPiece) {
-        log::debug!("terminal server: attachment {} for session {} dropped", piece.id, piece.session);
+    fn attachment(&mut self, _request: RequestId, piece: AttachmentChunk) {
+        log::debug!("terminal server: attachment {} for terminal dropped", piece.id);
     }
     /// The writer took `sent` bytes of upload `request`'s pieces (OpenSpec
     /// change `agents-prompt-images`, decision 6). A terminal's sink never
@@ -109,8 +105,8 @@ pub trait SessionSink: Send {
     /// `AGENT_FIND_FILES`, OpenSpec change `agents-file-mentions`): the
     /// files in the session's directory that match a query, best first. A
     /// terminal's sink never gets one.
-    fn files(&mut self, _request: RequestId, found: client::AgentFiles) {
-        log::debug!("terminal server: {} files found for session {} dropped", found.paths.len(), found.session);
+    fn files(&mut self, _request: RequestId, found: FoundFiles) {
+        log::debug!("terminal server: {} files found for terminal dropped", found.paths.len());
     }
     /// The link to the core went down; the session stays shown, and a
     /// reconnect's replay of it (or its loss) follows.

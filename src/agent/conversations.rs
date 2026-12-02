@@ -13,8 +13,9 @@ use crate::agent::spawn::{self, OpenedBy};
 use crate::config::{Profile, ProfileKey};
 use crate::ids::TabId;
 use crate::palette_rows::PaletteRow;
+use brindle_remote_protocol::client::ListedConversation;
 use crate::server::Host;
-use brindle_remote_protocol::client::{AgentConversations, ListedConversation};
+use crate::server::agent::ConversationPage;
 use crate::zone_tree::{ZoneId, split_target};
 
 /// One conversation an agent listed: its id, and its title and last
@@ -36,7 +37,7 @@ pub struct Page {
 
 impl Page {
     /// The page `AGENT_CONVERSATIONS` carries.
-    pub fn of(listed: AgentConversations) -> Self {
+    pub fn of(listed: ConversationPage) -> Self {
         let conversations = listed
             .conversations
             .into_iter()

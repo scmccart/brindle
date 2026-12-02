@@ -118,7 +118,10 @@ use super::link::{Link, Wire};
 use super::relay::{self, Dial, Timings};
 use super::upload::{Answered, Stopped, UploadRequest, Uploads, Written};
 use super::{Connected, Endpoint, Refused, SessionSink};
-use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, LINK_DOWN, NotSent, ReplyError, StartFailure, agent_start};
+use crate::server::agent::{
+    AgentRestartRequest, AgentSpawnRequest, AttachmentChunk, ConversationPage, FoundFiles, LINK_DOWN, NotSent, ReplyError,
+    StartFailure, agent_start,
+};
 use crate::server::budget::{Delivery, InputBudget, Offer};
 use brindle_remote_protocol::client::{
     self, AgentPermission, AgentPrompt, AgentRequest, AgentRestart, Data, Kill, KillTarget, Policy, Reparent, ReplayStart, Request,
@@ -2057,7 +2060,8 @@ impl Connection {
                     log::debug!("terminal server: conversations for session {session} answering no list, dropped");
                     return;
                 };
-                self.deliver(session, &sink, |sink| sink.conversations(req, listed));
+                let page = ConversationPage { conversations: listed.conversations, next: listed.next };
+                self.deliver(session, &sink, |sink| sink.conversations(req, page));
             }
             ToClient::Attachment(piece) => {
                 let (req, session) = (piece.req, piece.session);
@@ -2081,7 +2085,8 @@ impl Connection {
                     log::debug!("terminal server: an attachment for session {session} answering no read, dropped");
                     return;
                 };
-                self.deliver(session, &sink, |sink| sink.attachment(req, piece));
+                let chunk = AttachmentChunk { id: piece.id, offset: piece.offset, total: piece.total, data: piece.data };
+                self.deliver(session, &sink, |sink| sink.attachment(req, chunk));
             }
             ToClient::AgentFiles(found) => {
                 let (req, session) = (found.req, found.session);
@@ -2105,6 +2110,7 @@ impl Connection {
                     log::debug!("terminal server: files for session {session} answering no search, dropped");
                     return;
                 };
+                let found = FoundFiles { query: found.query, paths: found.paths, partial: found.partial };
                 self.deliver(session, &sink, |sink| sink.files(req, found));
             }
             ToClient::AgentPage(client::AgentPage { req, session, events, last }) => {
@@ -3717,7 +3723,7 @@ pub(super) mod fake {
         fn reply(&mut self, request: RequestId, outcome: std::result::Result<(), ReplyError>) {
             self.0.send(format!("reply {request} {outcome:?}")).ok();
         }
-        fn files(&mut self, request: RequestId, found: client::AgentFiles) {
+        fn files(&mut self, request: RequestId, found: FoundFiles) {
             self.0.send(format!("files {request} {:?} {:?} {}", found.query, found.paths, found.partial)).ok();
         }
     }

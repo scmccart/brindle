@@ -816,7 +816,7 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
 fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
     use crate::agent::commands::CompletionKey;
     use crate::agent::model::Draft;
-    use brindle_remote_protocol::client::AgentFiles;
+    use crate::server::agent::FoundFiles;
     let mut cx = app();
     let mut zone = Zone::new(None, &mut cx);
     let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
@@ -826,17 +826,15 @@ fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
     assert_eq!(zone.take_calls(), [Call::FindFiles("m".into())]);
     zone.agent.update(&mut cx, |agent, cx| agent.typed("fix @ma", 7, false, cx));
     assert!(zone.take_calls().is_empty(), "one search at a time");
-    let found = |req, query: &str, paths: &[&str]| AgentFiles {
-        req,
-        session: 1,
+    let found = |query: &str, paths: &[&str]| FoundFiles {
         query: query.into(),
         paths: paths.iter().map(|path| path.to_string()).collect(),
         partial: false,
     };
-    zone.sink.files(1, found(1, "m", &["src/main.rs", "Cargo.toml"]));
+    zone.sink.files(1, found("m", &["src/main.rs", "Cargo.toml"]));
     settle(&cx);
     assert_eq!(zone.take_calls(), [Call::FindFiles("ma".into())], "the query behind it");
-    zone.sink.files(2, found(2, "ma", &["src/main.rs", "docs/main.md"]));
+    zone.sink.files(2, found("ma", &["src/main.rs", "docs/main.md"]));
     settle(&cx);
     zone.agent.read_with(&cx, |agent, _| {
         let rows: Vec<&str> = agent.model().completion().unwrap().items.iter().map(|item| item.label.as_str()).collect();

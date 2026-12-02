@@ -126,7 +126,7 @@ flowchart TB
 
 ## Layering
 
-The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (with `arch-palette-rows`, `arch-workspace-shared-items`, `arch-notify-handles`, `arch-client-port-types`, `arch-session-plumbing` and `arch-remote-module-names` retired), the top-level modules sort into the seven bands with no reference pointing up and no cycle between components (`arch-module-order` makes the order a rule with a check, and `arch-wire-types-boundary` takes up the protocol's types below).
+The bands are an order the code keeps, not one a rule sets. `docs/architecture/` constrains the crates, the pure code and the platform seams; it says nothing of which module of `src/` may name which, and no test checks it. Read from the `use` items and `crate::` paths of `src/`'s production code (with `arch-palette-rows`, `arch-workspace-shared-items`, `arch-notify-handles`, `arch-client-port-types`, `arch-session-plumbing`, `arch-remote-module-names` and `arch-wire-types-boundary` retired), the top-level modules sort into the seven bands with no reference pointing up and no cycle between components (`arch-module-order` makes the order a rule with a check).
 
 - **Inside a band:** `agent/view.rs` names `terminal_view::LinkFailed`; `session.rs` and `layout.rs` name the zone tree's types; `terminal_view.rs`, `terminal_element.rs` and `find_bar.rs` name each other, as one component.
 - **Not counted, being a shared crate's items under a module's name:** `terminal::{context, progress, shell_integration, status}`, `terminal::pointer`'s types and `notify::osc` are `brindle-term-core`'s; `zone_view` re-exports `zone_tree`'s types. So `theme.rs` naming `terminal::status::State` is a reference to a crate.
@@ -137,7 +137,7 @@ The shared crates, by who names them:
 | --- | --- |
 | `brindle-ui` | every module that draws: `workspace.rs`, `zone_view.rs`, the overlays, `terminal_view.rs`, `find_bar.rs`, `agent/` (8 files), and `actions.rs`, `settings.rs`, `theme.rs`, `motion.rs`, `main.rs` |
 | `brindle-term-core` | `terminal/` (`mod.rs`, `pointer.rs`), `links.rs`, `tab_note.rs`, `grid_size.rs`, `agent/` (`status::State`), `server/{host,identity}.rs`, `terminal_element.rs`, `notify/{osc,kitty}.rs`; the rest reach its types through the re-exports above |
-| `brindle-remote-protocol` | named directly by `server/` (`mod.rs`, `agent.rs`, `sink.rs`, `identity.rs`, `transport.rs`, `client.rs`, `client/`), `config.rs`, `terminal/{mod,process}.rs`, `agent/` (10 files, the chat model's `OptionValue`, `PromptAttachment` and `UploadKind` among them), `instance.rs`, `layout.rs`, `reattach.rs`, `picker/`, `win.rs`, `workspace.rs`, `zone_view.rs` and `main.rs` |
+| `brindle-remote-protocol` | wire message envelopes stop in `server/` (`mod.rs`, `agent.rs`, `sink.rs`, `identity.rs`, `transport.rs`, `client.rs`, `client/`), checked by `only_the_server_client_names_wire_envelopes`; current-version plain value types and shared bounds reach `config.rs`, `terminal/{mod,process}.rs`, `agent/` (the chat model's `OptionValue`, `PromptAttachment` and `UploadKind` among them), `instance.rs`, `layout.rs`, `reattach.rs`, `picker/`, `win.rs`, `workspace.rs`, `zone_view.rs` and `main.rs` |
 | `brindle-transcript` | `agent/transcript.rs` alone, which re-exports what the zone uses |
 
 ## The terminal pipeline

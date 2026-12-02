@@ -922,6 +922,87 @@ fn only_the_diff_module_names_similar() {
     );
 }
 
+/// Wire message envelopes from `brindle_remote_protocol` that carry
+/// protocol framing (`Frame`, `ToCore`, `ToClient`, `RelayHost`,
+/// `RelayMessage`) or `req`/`session`-routed messages and therefore stop at
+/// `src/server/` (`types R9`).
+const WIRE_ENVELOPES: [&str; 30] = [
+    "brindle_remote_protocol::Frame",
+    "brindle_remote_protocol::client::ToCore",
+    "brindle_remote_protocol::client::ToClient",
+    "brindle_remote_protocol::client::AgentConversations",
+    "brindle_remote_protocol::client::AgentFiles",
+    "brindle_remote_protocol::client::AttachmentPiece",
+    "brindle_remote_protocol::client::AgentPrompt",
+    "brindle_remote_protocol::client::AgentPage",
+    "brindle_remote_protocol::client::AgentFetch",
+    "brindle_remote_protocol::client::AgentPermission",
+    "brindle_remote_protocol::client::AgentList",
+    "brindle_remote_protocol::client::AgentChoose",
+    "brindle_remote_protocol::client::AgentRestart",
+    "brindle_remote_protocol::client::AgentLogin",
+    "brindle_remote_protocol::client::AgentSetOption",
+    "brindle_remote_protocol::client::AgentSetTitle",
+    "brindle_remote_protocol::client::AgentDismissPlan",
+    "brindle_remote_protocol::client::AgentFindFiles",
+    "brindle_remote_protocol::client::AgentUploadBegin",
+    "brindle_remote_protocol::client::AgentUploadChunk",
+    "brindle_remote_protocol::client::AgentUploadEnd",
+    "brindle_remote_protocol::client::AgentReadAttachment",
+    "brindle_remote_protocol::client::SpawnAgent",
+    "brindle_remote_protocol::client::Spawn",
+    "brindle_remote_protocol::client::Attach",
+    "brindle_remote_protocol::client::Detach",
+    "brindle_remote_protocol::client::Hello",
+    "brindle_remote_protocol::client::Welcome",
+    "brindle_remote_protocol::relay::RelayHost",
+    "brindle_remote_protocol::relay::RelayMessage",
+];
+
+/// The production lines of `text` that name a wire message envelope
+/// (`WIRE_ENVELOPES`).
+fn wire_envelope_lines(text: &str) -> Vec<usize> {
+    needle_lines(&production_lines(text), &WIRE_ENVELOPES)
+}
+
+/// types R9: wire message envelopes stop at `src/server/`.
+#[test]
+fn only_the_server_client_names_wire_envelopes() {
+    let mut found = Vec::new();
+    for (file, text) in production_texts() {
+        if !file.starts_with("src/") || file.starts_with("src/server/") {
+            continue;
+        }
+        let original: Vec<&str> = text.lines().collect();
+        for number in wire_envelope_lines(&text) {
+            found.push(format!("{file}:{number}: {}", original[number - 1].trim()));
+        }
+    }
+    assert_none(
+        found,
+        "wire message envelopes stop at src/server/ (docs/architecture/illegal-states-unrepresentable.md R9); \
+         pass current-version plain value types instead",
+    );
+}
+
+/// The wire-envelope check catches imported and full-path envelopes in
+/// production code while allowing plain value types and test code.
+#[test]
+fn a_wire_envelope_outside_the_server_client_is_found() {
+    let code = "\
+use brindle_remote_protocol::client::{self, AgentFiles, OptionValue};
+fn ok(v: OptionValue) -> OptionValue { v }
+fn via_alias(f: client::AgentPrompt) -> client::AgentPrompt { f }
+fn full() { let _ = std::mem::size_of::<brindle_remote_protocol::client::ToCore>(); }
+#[cfg(test)]
+mod tests {
+    use brindle_remote_protocol::client::AgentConversations;
+    fn check(_: AgentConversations) {}
+}
+";
+    assert_eq!(wire_envelope_lines(code), vec![1, 3, 4]);
+}
+
 /// ports R2: components reach the system only through gpui.
 #[test]
 fn brindle_ui_does_no_io_of_its_own() {
