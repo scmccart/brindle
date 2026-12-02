@@ -19,7 +19,7 @@ pub const FADE_FOR: Duration = Duration::from_millis(200);
 
 /// How often the fade redraws: about 60 Hz. The view's timer waits this
 /// long between frames, which leaves the UI thread's queue idle in between
-/// (see `terminal/pace.rs` on Windows wakes).
+/// (see `zone_feed/pace.rs` on Windows wakes).
 pub const FADE_FRAME: Duration = Duration::from_millis(16);
 
 /// What a mouse copy or paste did.

@@ -3,7 +3,7 @@
 //!
 //! The code says "note" because [`brindle_term_core::Notice`] already names
 //! a program-status desktop notice. Both pieces are pure: the sink and
-//! [`Terminal::note`](super::Terminal::note) write what they give.
+//! `Terminal::note` write what they give.
 
 /// `text` as a dim line of terminal output: `\r\n`, the text in the dim
 /// style, `\r\n`.

@@ -359,6 +359,6 @@ flowchart TB
     style start fill:none,stroke:#888,stroke-dasharray:5 5
 ```
 
-Four processes start server roles: Brindle's client and a relay start a core, the core starts holders, and a holder starts a core when its own is gone. The relay, the core and a holder use the detached start drawn here. Brindle can't, since the app never depends on the helper crate: its starter is its own (`src/remote/local/unix.rs`, `windows.rs`). Both sides share the scope rules and the ready pipe, which live in `brindle-remote-protocol`.
+Four processes start server roles: Brindle's client and a relay start a core, the core starts holders, and a holder starts a core when its own is gone. The relay, the core and a holder use the detached start drawn here. Brindle can't, since the app never depends on the helper crate: its starter is its own (`src/server/client/unix.rs`, `windows.rs`). Both sides share the scope rules and the ready pipe, which live in `brindle-remote-protocol`.
 
 `check` connects to no core. It answers from its arguments whether this build's core speaks the H1 versions named.

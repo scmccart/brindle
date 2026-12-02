@@ -119,9 +119,9 @@ flowchart TB
     style b7 fill:none,stroke:#bbb,stroke-dasharray:2 4
 ```
 
-- **An arrow here is a reference in the code:** the component at its tail names an item of the one at its head, in production code (a file's `#[cfg(test)]` module doesn't count). The thin arrows are a selection of the references that point down the bands: every component also names Configuration, and `main.rs` names nearly all of them. The thick red lines, labelled ↑, are every reference that points up: the lower component names the item on the label, which the higher one owns. [Layering](#layering) lists them.
+- **An arrow here is a reference in the code:** the component at its tail names an item of the one at its head, in production code (a file's `#[cfg(test)]` module doesn't count). The thin arrows are a selection of the references that point down the bands: every component also names Configuration, and `main.rs` names nearly all of them. [Layering](#layering) describes the enforced rules.
 - **Ownership runs one way:** `Workspace` → `Tab` → `ZoneTreeView` → `Zone` → `ZoneContent::{Terminal(TerminalView), Agent(AgentView)}` → `Terminal` or `Agent` → a `Session` of the server client.
-- **Platform seams** aren't drawn: `desktop.rs` (launcher registration), `primary.rs` (the primary selection), `cursor.rs`, `win.rs`, and the per-platform modules inside `notify/`, `terminal/` and `remote/local/`.
+- **Platform seams** aren't drawn: `desktop.rs` (launcher registration), `links.rs` (opening URLs and Explorer reveal), `primary.rs` (the primary selection), `session_env/platform.rs` (env case sensitivity), `cursor.rs`, `win.rs`, and the per-platform modules inside `notify/`, `terminal/` and `server/client/`.
 - **Debug hooks** (`--send`, `--dump-screen-after`, `latency.rs`) live in `main.rs` and `workspace.rs` and drive the same components.
 
 ## Layering
@@ -136,8 +136,8 @@ The shared crates, by who names them:
 | Crate | Named by |
 | --- | --- |
 | `brindle-ui` | every module that draws: `workspace.rs`, `zone_view.rs`, the overlays, `terminal_view.rs`, `find_bar.rs`, `agent/` (8 files), and `actions.rs`, `settings.rs`, `theme.rs`, `motion.rs`, `main.rs` |
-| `brindle-term-core` | `terminal/` (`mod.rs`, `pointer.rs`), `links.rs`, `tab_note.rs`, `grid_size.rs`, `agent/` (`status::State`), `server/{host,identity}.rs`, `terminal_element.rs`, `notify/{osc,kitty}.rs`; the rest reach its types through the re-exports above |
-| `brindle-remote-protocol` | wire message envelopes stop in `server/` (`mod.rs`, `agent.rs`, `sink.rs`, `identity.rs`, `transport.rs`, `client.rs`, `client/`), checked by `only_the_server_client_names_wire_envelopes`; current-version plain value types and shared bounds reach `config.rs`, `terminal/{mod,process}.rs`, `agent/` (the chat model's `OptionValue`, `PromptAttachment` and `UploadKind` among them), `instance.rs`, `layout.rs`, `reattach.rs`, `picker/`, `win.rs`, `workspace.rs`, `zone_view.rs` and `main.rs` |
+| `brindle-term-core` | `terminal/` (`mod.rs`, `pointer.rs`, `cmdline.rs`), `links.rs`, `grid_size.rs`, `mark.rs`, `session.rs`, `theme.rs`, `agent/` (`status::State`), `server/{host,identity}.rs`, `terminal_element.rs`, `notify/{osc,kitty}.rs`; the rest reach its types through the re-exports above |
+| `brindle-remote-protocol` | wire message envelopes stop in `server/client.rs` and `server/client/`, checked by `only_the_server_client_names_wire_envelopes`; current-version plain value types and shared bounds reach `server/{mod,agent,sink,identity}.rs`, `config.rs`, `terminal/mod.rs`, `agent/` (the chat model's `OptionValue`, `PromptAttachment` and `UploadKind` among them), `instance.rs`, `layout.rs`, `reattach.rs`, `picker/`, `win.rs`, `workspace.rs`, `zone_view.rs` and `main.rs` |
 | `brindle-transcript` | `agent/transcript.rs` alone, which re-exports what the zone uses |
 
 ## The terminal pipeline

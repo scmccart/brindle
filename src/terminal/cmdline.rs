@@ -1,5 +1,5 @@
 //! What Brindle asks the terminal server to run on Windows: the default
-//! program, the config editor's command and the merged environment, plus
+//! program and the config editor's command, plus
 //! program names and console titles. The holder builds the command line
 //! itself (`remote-agent/src/conpty/cmdline.rs`). It also builds the Unix
 //! config editor's command and the Unix default program.

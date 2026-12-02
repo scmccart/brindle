@@ -419,7 +419,7 @@ fn launch_command(target: &RemoteTarget, helper: &Helper) -> Result<Command> {
 }
 
 /// Starts the relay at `target`, where `start` runs a launch command up to
-/// the relay's frame marker (`local::relay::start`). The warm path is that
+/// the relay's frame marker (`client::relay::start`). The warm path is that
 /// one command. When it exits [`NOT_CACHED`], the helper `helper` finds now
 /// is deployed and the launch run once more. Any other failure is the
 /// endpoint's or the transport's own (ssh's 255 among them), which deploying

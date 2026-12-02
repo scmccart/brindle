@@ -153,9 +153,9 @@ flowchart TB
     style endpoint fill:none,stroke:#888,stroke-dasharray:5 5
 ```
 
-- **The link is a relay process's stdio from its frame marker on.** What a login shell printed before the marker is dropped. `RELAY_HOST` comes first, then the client protocol (`src/remote/local/{link,relay}.rs`, `remote-agent/src/server/relay.rs`).
+- **The link is a relay process's stdio from its frame marker on.** What a login shell printed before the marker is dropped. `RELAY_HOST` comes first, then the client protocol (`src/server/client/{link,relay}.rs`, `remote-agent/src/server/relay.rs`).
 - **Sessions outlive a dropped link.** Brindle's `HELLO` asks the remote core to keep, for 300 s after the connection ends, the sessions that would otherwise end with their client (`RELAY_LINGER_SECS`); the others stay detached as local ones do. Brindle ends a link that read nothing for 30 s and the relay one that read nothing for 60 s; a dropped link reconnects with backoff.
-- **The cache** is `~/.cache/brindle/<version>-<digest>/` on an SSH host and `/tmp/brindle-helper-<version>-<digest>/`, owned by root, in a container (`src/remote/client.rs`).
+- **The cache** is `~/.cache/brindle/<version>-<digest>/` on an SSH host and `/tmp/brindle-helper-<version>-<digest>/`, owned by root, in a container (`src/server/transport.rs`).
 
 ## Build view: which crate builds which container
 

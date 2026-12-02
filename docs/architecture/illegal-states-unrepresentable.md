@@ -13,7 +13,7 @@ Brindle's bugs of this kind have a pattern. Session ids restart at 1 in a fresh 
 - Text and bytes are parsed once into a typed value. Code past the boundary never looks at the raw form again.
 
 ```rust
-// src/remote/host.rs: where a session runs. Everything that assumes "here" matches on Local.
+// src/server/host.rs: where a session runs. Everything that assumes "here" matches on Local.
 pub enum Host { Local, Remote(RemoteTarget) }
 
 // src/terminal/mod.rs: what closing does. Not `keep_on_quit: bool` beside `ends_on_close: bool`.
@@ -26,7 +26,7 @@ pub enum Closing { Keeps, Ends }
 
 **Id plus key across servers.** A session is `{ id, key }`: the id is the core's counter, the key a random 128-bit value that tells sessions apart across cores. The state file records both, and a restored zone takes its session only when both match.
 
-**Newtypes for in-process ids.** `ZoneId(u64)` in `zone_tree.rs`, `LayerId` in `brindle-ui`.
+**Newtypes for in-process ids.** `ZoneId(u64)` in `ids.rs`, `LayerId` in `brindle-ui`.
 
 **Normalised geometry as its own type.** `UnitRect` holds a zone's rectangle in `[0, 1] x [0, 1]`; pixel rectangles are gpui's `Bounds<Pixels>`. Cell sizes come only from `cell_metrics()` and `fit_grid()`.
 
@@ -63,7 +63,7 @@ A removed config key stays as a field that is parsed, warned about and ignored (
 - **R6.** Raw input MUST be parsed once into a typed value at the boundary: config text into `Config`, a frame into its message struct, an OSC into a `Found` value, a state file into `TabState`. Code past the boundary takes the typed value and never re-checks the raw one.
 - **R7.** Absence that means something MUST be a variant, or an `Option` handled at the boundary. No sentinels: no `-1`, no `0` id, no empty string for "none". The word `none` in a dump is display only.
 - **R8.** Every code path that assumes the program runs on this machine MUST be inside a `Host::Local` arm. A tab records its own `Host`, and its splits stay on it whatever the profile targets later.
-- **R9.** Persisted representations (`session.toml` types, `layout::Layout`'s JSON) and wire message envelopes (`brindle_remote_protocol::{Frame, client::{ToCore, ToClient, …}, relay::{RelayHost, RelayMessage}}`, and frame-routed message structs carrying `req` or `session`) MUST live at the serialization / server-client boundary (`src/server/`). An old form, compatibility field, or wire sentinel maps at that boundary and never enters the in-memory model. Current-version plain value types and shared protocol bounds carrying no old form or sentinel (such as `RequestId`, `SessionId`, `OptionValue`, `PromptAttachment`, `UploadKind`, `StartingOption`, `StartingValue`, `SpawnStart`, `AgentConversation`, `ListedConversation`, `AgentActivity`, `Policy`, `SessionInfo`, `AgentInfo`, `LIST_NOT_OFFERED`, `MAX_STARTING_OPTIONS`, and `MAX_STARTING_TEXT`) MAY travel past `src/server/` into the model.
+- **R9.** Persisted representations (`session.toml` types, `layout::Layout`'s JSON) and wire message envelopes (`brindle_remote_protocol::{Frame, holder::*, client::{ToCore, ToClient, …}, relay::{RelayHost, RelayError, RelayMessage}}`, and frame-routed message structs carrying `req` or `session`) MUST live at the serialization / server-client boundary (`src/server/client`). An old form, compatibility field, or wire sentinel maps at that boundary and never enters the in-memory model. Current-version plain value types and shared protocol bounds carrying no old form or sentinel (such as `RequestId`, `SessionId`, `OptionValue`, `PromptAttachment`, `UploadKind`, `StartingOption`, `StartingValue`, `SpawnStart`, `AgentConversation`, `ListedConversation`, `AgentActivity`, `Policy`, `AgentInfo`, `LIST_NOT_OFFERED`, `MAX_STARTING_OPTIONS`, and `MAX_STARTING_TEXT`) MAY travel past `src/server/` into the model. `SessionInfo` may travel to session listing/reattach callers only alongside boundary decoding of its wire sentinels (empty `key`, zero `started`/`detached_secs`, and `0×0` cols/rows via `ListedSession::of`).
 - **R10.** A cached or stored derived value MUST name what refreshes it, in the code beside it. Tab titles are refreshed on `TitleChanged` and a 1 s poll; `Tab::status` is the maximum over the tab's terminals, recomputed from them when one reports a status. Prefer computing to storing when it is cheap.
 - **R11.** A type with an invariant SHOULD have private fields and constructors that enforce it, and SHOULD NOT derive `Default` when its zero value is invalid.
 - **R12.** A wrapper, variant or abstraction MUST exist for a meaning the code has today. Don't keep one "for a future kind": add the variant when the kind exists, and let R2 show every place that must handle it.

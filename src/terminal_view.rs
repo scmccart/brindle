@@ -765,7 +765,7 @@ impl TerminalView {
     /// Shows the label for a mouse copy or paste at `at` (window
     /// coordinates), replacing any label already showing, and starts the
     /// one task that redraws its fade. The task waits on a timer between
-    /// frames, so the UI thread's queue stays idle (`terminal/pace.rs`), and
+    /// frames, so the UI thread's queue stays idle (`zone_feed/pace.rs`), and
     /// ends once the label is gone.
     fn show_feedback(&mut self, kind: FeedbackKind, at: Point<Pixels>, cx: &mut Context<Self>) {
         let now = Instant::now();

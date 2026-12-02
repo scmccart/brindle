@@ -43,7 +43,7 @@ sequenceDiagram
     View->>View: TerminalElement reads the grid and paints
 ```
 
-The reader thread does the parsing, so a flood of output never runs on the UI thread. The gate merges wakeups, so at most one waits. The task waits out 4 ms between updates once four came close together (`terminal/pace.rs`).
+The reader thread does the parsing, so a flood of output never runs on the UI thread. The gate merges wakeups, so at most one waits. The task waits out 4 ms between updates once four came close together (`zone_feed/pace.rs`).
 
 ## 2. A launch: hand-off or restore
 

@@ -1,6 +1,6 @@
 # Process architecture
 
-How Brindle splits into processes and threads, how they talk, and how they survive crashes, upgrades and version skew. It governs the terminal server (`remote-agent/`), its protocols (`remote-protocol/`), Brindle's client (`src/remote/`), the relay to remote endpoints, the single-instance lock (`src/instance.rs`), the event path into GPUI (`src/terminal/`), and the config and state files. Code review enforces the **Rules** section; reviewers cite rules by number (`process R5`).
+How Brindle splits into processes and threads, how they talk, and how they survive crashes, upgrades and version skew. It governs the terminal server (`remote-agent/`), its protocols (`remote-protocol/`), Brindle's client (`src/server/`), the relay to remote endpoints, the single-instance lock (`src/instance.rs`), the event path into GPUI (`src/terminal/`), and the config and state files. Code review enforces the **Rules** section; reviewers cite rules by number (`process R5`).
 
 ## Why
 

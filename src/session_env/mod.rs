@@ -28,7 +28,7 @@ pub fn child_env(profile: &Profile) -> HashMap<String, String> {
     env
 }
 
-/// `vars` with `set` over them; see [`crate::terminal::server_env`]. An
+/// `vars` with `set` over them; see `terminal::server_env`. An
 /// agent's environment is merged the same way (`agent::spawn`).
 pub(crate) fn merged_env(
     vars: impl IntoIterator<Item = (OsString, OsString)>,
