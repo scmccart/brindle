@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use brindle_ui::{
     ActiveTheme as _, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, ContextMenuTarget as _, EdgeBar,
-    Icon, Loader, Modality, ThemeScope, Tokens, Tooltip, TooltipFor as _, modality, shows_ring,
+    Icon, Modality, Spinner, ThemeScope, Tokens, Tooltip, TooltipFor as _, modality, shows_ring,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -1828,7 +1828,7 @@ impl ZoneTreeView {
             }
             Mark::Spinner => {
                 let color = Settings::chrome_theme(cx).status_color(State::Working, tokens.muted_foreground);
-                Some(Loader::new().step(motion::loader_step(Motion::step(cx))).color(color).into_any_element())
+                Some(Spinner::new().step(motion::spinner_step(Motion::step(cx))).color(color).into_any_element())
             }
         };
         // Its progress bar, drawn as the tab's is, from the same colours.

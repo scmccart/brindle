@@ -36,8 +36,8 @@ use brindle_ui::{
 };
 use brindle_ui::{
     Alert, AlertVariant, BubblePart, Confirmation, ConfirmationAction, ConfirmationState, ConfirmationTone,
-    LOADER_STEPS, Loader, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus, PromptInput, PromptInputEvent,
-    PromptStatus, Reasoning, Shimmer, Tool, ToolStatus,
+    Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus, PromptInput, PromptInputEvent,
+    PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool, ToolStatus,
 };
 use brindle_ui::{Diff, DiffRowData, DiffSign};
 use brindle_ui::{
@@ -656,7 +656,7 @@ fn render_demo_top_row(cx: &App) -> gpui::AnyElement {
         .gap_2()
         .text_size(px(12.))
         .text_color(t.muted_foreground)
-        .child(Loader::new().color(t.muted_foreground))
+        .child(Spinner::new().color(t.muted_foreground))
         .child("Earlier messages")
         .into_any_element()
 }
@@ -2046,7 +2046,7 @@ impl Gallery {
             .items_center()
             .gap_2()
             .child(recorded(
-                Loader::new().step(self.motion_step % LOADER_STEPS).color(t.primary),
+                Spinner::new().step(self.motion_step % SPINNER_STEPS).color(t.primary),
                 "loader",
                 &self.records,
             ))

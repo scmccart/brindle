@@ -80,6 +80,10 @@ pub enum Icon {
     CircleDot,
     CircleCheck,
     CircleMinus,
+    /// A notice's, an answered permission's and a plan's lines.
+    Info,
+    ShieldX,
+    Route,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -414,9 +418,60 @@ const CIRCLE_MINUS: &[Stroke] = &[
     Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
     Stroke::Polyline(&[p(8., 12.), p(16., 12.)]),
 ];
+// lucide `info`: circle cx=12 cy=12 r=10, M12 16v-4, M12 8h.01 (a notice)
+const INFO: &[Stroke] = &[
+    Stroke::Circle {
+        center: p(12., 12.),
+        radius: 10. / GRID,
+    },
+    Stroke::Polyline(&[p(12., 16.), p(12., 12.)]),
+    Stroke::Polyline(&[p(12., 8.), p(12.01, 8.)]),
+];
+// lucide `shield-x`: the shield of `shield-check`, m14.5 9.5-5 5, m9.5 9.5 5 5
+// (a rejected or cancelled permission's line)
+const SHIELD_X: &[Stroke] = &[
+    SHIELD_CHECK[0],
+    Stroke::Polyline(&[p(14.5, 9.5), p(9.5, 14.5)]),
+    Stroke::Polyline(&[p(9.5, 9.5), p(14.5, 14.5)]),
+];
+// lucide `route`: circle cx=6 cy=19 r=3, M9 19h8.5a3.5 3.5 0 0 0 0-7h-11
+// a3.5 3.5 0 0 1 0-7H15, circle cx=18 cy=5 r=3 (a plan's line), its arcs
+// in eighths of a turn
+const ROUTE: &[Stroke] = &[
+    Stroke::Circle {
+        center: p(6., 19.),
+        radius: 3. / GRID,
+    },
+    Stroke::Polyline(&[
+        p(9., 19.),
+        p(17.5, 19.),
+        p(18.84, 18.73),
+        p(19.97, 17.97),
+        p(20.73, 16.84),
+        p(21., 15.5),
+        p(20.73, 14.16),
+        p(19.97, 13.03),
+        p(18.84, 12.27),
+        p(17.5, 12.),
+        p(6.5, 12.),
+        p(5.16, 11.73),
+        p(4.03, 10.97),
+        p(3.27, 9.84),
+        p(3., 8.5),
+        p(3.27, 7.16),
+        p(4.03, 6.03),
+        p(5.16, 5.27),
+        p(6.5, 5.),
+        p(15., 5.),
+    ]),
+    Stroke::Circle {
+        center: p(18., 5.),
+        radius: 3. / GRID,
+    },
+];
 
 impl Icon {
-    pub const ALL: [Icon; 35] = [
+    pub const ALL: [Icon; 38] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -452,6 +507,9 @@ impl Icon {
         Icon::CircleDot,
         Icon::CircleCheck,
         Icon::CircleMinus,
+        Icon::Info,
+        Icon::ShieldX,
+        Icon::Route,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -491,6 +549,9 @@ impl Icon {
             Icon::CircleDot => CIRCLE_DOT,
             Icon::CircleCheck => CIRCLE_CHECK,
             Icon::CircleMinus => CIRCLE_MINUS,
+            Icon::Info => INFO,
+            Icon::ShieldX => SHIELD_X,
+            Icon::Route => ROUTE,
         }
     }
 

@@ -292,7 +292,7 @@ rule, not a convenience.
   `Lock`, `TriangleAlert`, `ClipboardPaste`, `Ban`, and for the AI elements
   `Send`, `Brain`, `FileText`, `Pencil`, `Trash`, `Move`, `Terminal`,
   `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle`, `ShieldCheck`, `Image`,
-  `Circle`, `CircleDot`, `CircleCheck` and `CircleMinus` (lucide's arcs and
+  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX` and `Route` (lucide's arcs and
   curves flattened into chords once, the path data quoted beside each).
   `IconElement::turn` (and `Button::icon_turn`) draws one turned about its
   centre, a spinner's frame under gpui's `with_animation`. Strokes have butt caps and miter joins, since
@@ -460,14 +460,24 @@ rule, not a convenience.
     (lucide `triangle-alert`) before the title, the `destructive_tint`
     background and a `destructive` border; once answered it draws as the
     default tone (`confirmation_frame` decides).
-  - `Loader` (`components/loader.rs`): a small spinner, lucide
+  - `Spinner` (`components/spinner.rs`, shadcn's Spinner): a small spinner, lucide
     `loader-circle` turned a twelfth of a turn per `step` (of
-    `LOADER_STEPS`), at `rems(0.5)` by default. It asks for no animation
+    `SPINNER_STEPS`), at `rems(0.5)` by default. It asks for no animation
     frame: the owner moves `step` from a clock of its own and re-renders.
   - `Shimmer` (`components/shimmer.rs`): one line of muted text with a
     brighter band at `position` (in characters, `shimmer::levels`), cut
-    with an ellipsis. Like `Loader`, the owner moves the position; no run
+    with an ellipsis. Like `Spinner`, the owner moves the position; no run
     is dimmer than `muted_foreground`.
+  - `TraceLine`, `TraceContent` and `TraceText` (`components/trace.rs`,
+    shadcn's Trace): the line the Reasoning, Tool, Terminal and Plan
+    patterns draw a step on. An icon (or a `Spinner`), a one-line title cut
+    with an ellipsis, a muted description kept whole, and a
+    `TraceStatus` (`Plain`, `Running` with a shimmering title, `Pending`
+    at half strength, `Error` in `destructive`; `trace_colors` decides).
+    With an `open` state it is a collapsible's trigger: a chevron, a press
+    asks the owner to flip it, and `action`s sit beside it, outside the
+    part a press flips. `TraceContent` is the open content (indented after
+    a border line, muted). Nothing takes focus (gap G9).
   - `Alert`: shadcn's alert (`AlertVariant::{Default, Destructive}`,
     `alert_style`), lucide `circle-alert` by default, with the children as
     the description.
@@ -1053,7 +1063,7 @@ code comes from there.
   keeps 4.5:1 and `destructive` 3:1 on it, where shadcn's destructive
   alert keeps the card background. A tint tells the row apart in a long
   conversation; answered, it is plain again.
-- **Loader and Shimmer step from the owner's clock** (shadcn's `Spinner`
+- **Spinner and Shimmer step from the owner's clock** (shadcn's `Spinner`
   and AI Elements' `Shimmer` animate in CSS): gpui 0.2.2's repeating
   animation asks for a frame per display frame, and with no view caching
   each is a whole-window render, so the owner steps them 10 times a

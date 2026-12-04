@@ -51,7 +51,6 @@ pub mod dropdown_menu;
 pub mod edge_bar;
 pub mod input;
 pub mod kbd;
-pub mod loader;
 pub mod menu;
 pub mod message;
 pub mod message_scroller;
@@ -63,12 +62,14 @@ pub mod response;
 pub mod select;
 pub mod separator;
 pub mod shimmer;
+pub mod spinner;
 pub mod switch;
 pub mod tabs;
 pub mod textarea;
 pub mod toggle;
 pub mod tool;
 pub mod tooltip;
+pub mod trace;
 
 use std::rc::Rc;
 
@@ -85,8 +86,8 @@ pub use badge::{Badge, BadgeContent, TITLE_KEEPS, kept_title};
 pub use confirmation::{
     Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone, confirmation_frame,
 };
-pub use loader::{LOADER_STEPS, Loader};
 pub use shimmer::Shimmer;
+pub use spinner::{SPINNER_STEPS, Spinner};
 pub use reasoning::Reasoning;
 pub use response::{
     Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
@@ -136,6 +137,7 @@ pub use tabs::{
 pub use textarea::Textarea;
 pub use toggle::Toggle;
 pub use tooltip::{Tooltip, TooltipFor, TooltipView};
+pub use trace::{TraceColors, TraceContent, TraceIcon, TraceLine, TraceStatus, TraceText, trace_colors};
 
 /// shadcn's `disabled:opacity-50`.
 pub const DISABLED_OPACITY: f32 = 0.5;

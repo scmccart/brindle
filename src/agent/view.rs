@@ -28,9 +28,9 @@ use gpui::{
 
 use brindle_ui::{
     ActiveTheme as _, Alert as UiAlert, AlertVariant, BubblePart, Button, ButtonSize, ButtonVariant, Confirmation, ConfirmationAction,
-    ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Loader, Message, MessageFrom, MessageScroller,
+    ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Message, MessageFrom, MessageScroller,
     PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued, Reasoning,
-    Resend as UiResend, Response, RichBlock, Shimmer, TextAreaEvent, Tool, ToolStatus as UiToolStatus, TooltipFor as _,
+    Resend as UiResend, Response, RichBlock, Shimmer, Spinner, TextAreaEvent, Tool, ToolStatus as UiToolStatus, TooltipFor as _,
 };
 use brindle_ui::{
     AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
@@ -1392,7 +1392,7 @@ fn earlier_row(view: &WeakEntity<AgentView>, cx: &mut App) -> gpui::AnyElement {
         Earlier::None => row.into_any_element(),
         Earlier::Available { .. } => row.child(EARLIER_MESSAGES).into_any_element(),
         Earlier::Loading { .. } => row
-            .child(Loader::new().step(motion::loader_step(Motion::step(cx))).color(tokens.muted_foreground))
+            .child(Spinner::new().step(motion::spinner_step(Motion::step(cx))).color(tokens.muted_foreground))
             .child(EARLIER_MESSAGES)
             .into_any_element(),
         Earlier::Failed { why, .. } => row

@@ -49,8 +49,8 @@ use crate::picker::{
 use crate::settings::Zoom;
 use crate::motion::Motion;
 use brindle_ui::{
-    ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, EdgeBar, Icon, ItemKey, Loader, MenuEntry, MenuEvent, MenuItem,
-    LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger,
+    ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, EdgeBar, Icon, ItemKey, MenuEntry, MenuEvent, MenuItem,
+    LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger,
     TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
 };
 use crate::server::Host;
@@ -3085,8 +3085,8 @@ impl Workspace {
                     mark::Mark::None => {}
                     mark::Mark::Dot(state) => trigger = trigger.leading(dot(status_color(state))),
                     mark::Mark::Spinner => {
-                        let step = crate::motion::loader_step(Motion::step(cx));
-                        trigger = trigger.leading(Loader::new().step(step).color(status_color(State::Working)));
+                        let step = crate::motion::spinner_step(Motion::step(cx));
+                        trigger = trigger.leading(Spinner::new().step(step).color(status_color(State::Working)));
                     }
                 }
                 if tab.bell {
