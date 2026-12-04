@@ -3446,25 +3446,165 @@ fn canonicalize_super(path: &str, segments: &[&str]) -> Vec<String> {
     out
 }
 
-/// Crate-root names imported into `main.rs` from modules in bands above `from_band`
-/// (`band < from_band`), which child modules could otherwise reach as `crate::<Name>`.
-fn root_higher_imports(main_text: &str, bands: &[(&str, usize)], from_band: usize) -> Vec<String> {
-    let code: String = production_lines(main_text)
+/// The band of the module an import's path starts in, if it is one of `bands`.
+fn import_band(import: &Import, bands: &[(&str, usize)]) -> Option<usize> {
+    let rel = import.path.strip_prefix("crate::").unwrap_or(&import.path);
+    let top = rel.split("::").next().unwrap_or(rel);
+    bands.iter().find(|(module, _)| *module == top).map(|(_, band)| *band)
+}
+
+/// The name a top-level line of `main.rs` defines (`fn`, `struct`, `enum`,
+/// `union`, `trait`, `type`, `static`, `const`), or the type an `impl` block
+/// at the top level is for, whose code counts as that type's.
+fn root_item_name(line: &str) -> Option<String> {
+    let mut rest = line.trim_start();
+    for prefix in ["pub(crate) ", "pub(super) ", "pub ", "const ", "async ", "unsafe ", "extern \"C\" "] {
+        // `const` is a prefix only of `const fn`; else it is the item.
+        if let Some(tail) = rest.strip_prefix(prefix)
+            && (prefix != "const " || tail.starts_with("fn ") || tail.starts_with("unsafe "))
+        {
+            rest = tail;
+        }
+    }
+    let word = |text: &str| -> Option<String> {
+        let name: String = text.trim_start().chars().take_while(|c| is_word(*c)).collect();
+        (!name.is_empty()).then_some(name)
+    };
+    if let Some(tail) = rest.strip_prefix("impl") {
+        let tail = tail.trim_start();
+        // Skip `impl<…>`'s generics, then take the type after any `Trait for`.
+        let tail = if tail.starts_with('<') {
+            let mut depth = 0usize;
+            let end = tail
+                .char_indices()
+                .find(|(_, c)| {
+                    match c {
+                        '<' => depth += 1,
+                        '>' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .map_or(tail.len(), |(at, _)| at + 1);
+            &tail[end..]
+        } else {
+            tail
+        };
+        let head = tail.split('{').next().unwrap_or(tail);
+        let ty = head.rsplit_once(" for ").map_or(head, |(_, ty)| ty);
+        let ty = ty.split('<').next().unwrap_or(ty).trim();
+        return word(ty.rsplit("::").next().unwrap_or(ty));
+    }
+    ["fn ", "struct ", "enum ", "union ", "trait ", "type ", "static mut ", "static ", "const "]
+        .iter()
+        .find_map(|keyword| rest.strip_prefix(keyword))
+        .and_then(word)
+}
+
+/// The band each top-level item of `main.rs` (`main_text`) depends on: the
+/// highest band (lowest number) among the modules its code (an `impl`
+/// block's included) names through `crate::`, a bare `module::` path, a name
+/// `main.rs` imports from a module, or another such item, to a fixed point.
+/// An item that names no module of `bands` is neutral and absent (ports R15).
+fn root_item_bands(main_text: &str, bands: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    let code = production(main_text).code;
+    let imports: Vec<Import> = use_items(&code)
         .into_iter()
-        .map(|(_, line)| line)
-        .collect::<Vec<_>>()
-        .join("\n");
+        .flat_map(|(_, imports)| imports)
+        .filter(|import| import.local != "*")
+        .collect();
+    // Each top-level item's code, by the name it defines: a line at column 0
+    // starts a span, which runs to the next one (closing brackets excepted).
+    let mut bodies: BTreeMap<String, String> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in code.lines() {
+        let starts_span = line.starts_with(|c: char| !c.is_whitespace() && !matches!(c, '}' | ')' | ']'));
+        if starts_span {
+            current = root_item_name(line);
+        }
+        if let Some(name) = &current {
+            let body = bodies.entry(name.clone()).or_default();
+            body.push_str(&line.replace("crate::", ""));
+            body.push('\n');
+        }
+    }
+    // The names each body uses at the head of a path or alone, with whether
+    // a `::` follows (a module's name counts only as a path's head).
+    let words = |body: &str| -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < body.len() {
+            let rest = &body[at..];
+            let Some(first) = rest.chars().next() else { break };
+            if !is_word(first) {
+                at += first.len_utf8();
+                continue;
+            }
+            let len: usize = rest.chars().take_while(|c| is_word(*c)).map(char::len_utf8).sum();
+            let before = &body[..at];
+            let after = &body[at + len..];
+            if !before.ends_with("::") && !before.ends_with('.') {
+                out.push((rest[..len].to_string(), after.starts_with("::")));
+            }
+            at += len;
+        }
+        out
+    };
+    let uses: BTreeMap<&String, Vec<(String, bool)>> =
+        bodies.iter().map(|(name, body)| (name, words(body))).collect();
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    loop {
+        let mut changed = false;
+        for (name, used) in &uses {
+            let band = used
+                .iter()
+                .filter_map(|(word, path_head)| {
+                    let module = bands
+                        .iter()
+                        .find(|(module, _)| *path_head && *module == word.as_str())
+                        .map(|(_, band)| *band);
+                    let imported = imports
+                        .iter()
+                        .filter(|import| import.local == *word)
+                        .filter_map(|import| import_band(import, bands))
+                        .min();
+                    let item = (word != *name).then(|| found.get(word).copied()).flatten();
+                    [module, imported, item].into_iter().flatten().min()
+                })
+                .min();
+            if let Some(band) = band
+                && found.get(*name).is_none_or(|old| band < *old)
+            {
+                found.insert((*name).clone(), band);
+                changed = true;
+            }
+        }
+        if !changed {
+            return found;
+        }
+    }
+}
+
+/// Crate-root names `main.rs` makes depend on a band above `from_band`
+/// (`band < from_band`), which child modules could otherwise reach as
+/// `crate::<Name>`: names it imports from such a module, and items it
+/// defines whose code depends on one ([`root_item_bands`]).
+fn root_higher_names(main_text: &str, bands: &[(&str, usize)], from_band: usize) -> Vec<String> {
+    let code = production(main_text).code;
     let mut extra = Vec::new();
     for (_, imports) in use_items(&code) {
         for import in imports {
             if import.local == "*" {
                 continue;
             }
-            let rel = import.path.strip_prefix("crate::").unwrap_or(&import.path);
-            let top = rel.split("::").next().unwrap_or(rel);
-            if bands.iter().any(|(m, band)| *m == top && *band < from_band) {
+            if import_band(&import, bands).is_some_and(|band| band < from_band) {
                 extra.push(format!("crate::{}", import.local));
             }
+        }
+    }
+    for (name, band) in root_item_bands(main_text, bands) {
+        if band < from_band {
+            extra.push(format!("crate::{name}"));
         }
     }
     extra
@@ -3540,7 +3680,7 @@ fn upward_module_refs(
     if higher.is_empty() {
         return Vec::new();
     }
-    higher.extend(root_higher_imports(main_text, bands, from_band));
+    higher.extend(root_higher_names(main_text, bands, from_band));
     let needles: Vec<&str> = higher.iter().map(String::as_str).collect();
     let segments = module_segments(file, prefix);
     let original: Vec<&str> = text.lines().collect();
@@ -3808,4 +3948,57 @@ mod tests {
         &["crate::server::holder"],
     );
     assert_eq!(deep_role.len(), 1, "{deep_role:?}");
+}
+
+/// An item `main.rs` defines takes the highest band its code depends on
+/// (through `crate::`, a bare module path, an import, or another such item,
+/// its `impl` blocks included), so a lower band naming it is found; an item
+/// that names no band module stays neutral.
+#[test]
+fn a_higher_root_item_is_found() {
+    let main_text = "\
+use crate::workspace::{Launch, Workspace};
+pub fn open_window(launch: Launch) -> Option<Workspace> { None }
+pub(crate) fn request_reload(cx: &mut App) {
+    // workspace::Workspace in a comment is no dependency.
+    let _ = \"crate::workspace::Workspace\";
+    cx.refresh();
+}
+fn reopen() { let _ = open_window(todo!()); }
+pub struct FirstPrompt(String);
+pub enum TabKind { Terminal, Agent }
+impl TabKind {
+    pub fn of(kind: config::ProfileKind) -> Self { todo!() }
+}
+pub const LIMIT: usize = 4;
+static PICK: fn() = || { let _ = crate::terminal::Terminal::new; };
+#[cfg(test)]
+fn test_only() -> Workspace { todo!() }
+";
+    let bands = root_item_bands(main_text, APP_BANDS);
+    let expected: BTreeMap<String, usize> = [
+        ("open_window", 2),
+        ("reopen", 2),
+        ("TabKind", 7),
+        ("PICK", 5),
+    ]
+    .into_iter()
+    .map(|(name, band)| (name.to_string(), band))
+    .collect();
+    assert_eq!(bands, expected);
+
+    let text = "\
+use crate::FirstPrompt;
+fn a() { crate::open_window(todo!()); }
+fn b() { crate::reopen(); }
+fn c(_: crate::TabKind) { crate::request_reload(todo!()); let _ = crate::LIMIT; }
+fn d() { let _ = crate::PICK; }
+";
+    // From Band 6 (`notify`): `open_window`, `reopen` (Band 2) and `PICK`
+    // (Band 5) are upward; `TabKind` (Band 7) and the neutral items are not.
+    let found = upward_module_refs("src/notify/example.rs", "src/", text, main_text, APP_BANDS, 6);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(found[0].starts_with("src/notify/example.rs:2:"));
+    assert!(found[1].starts_with("src/notify/example.rs:3:"));
+    assert!(found[2].starts_with("src/notify/example.rs:5:"));
 }
