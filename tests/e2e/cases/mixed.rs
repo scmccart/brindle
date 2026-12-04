@@ -226,7 +226,7 @@ pub fn split_ask(ctx: &Ctx) -> Result<Outcome> {
         .send("Work")
         .action("list_confirm")
         .send("echo work-$((6*7))\r")
-        .wait_for("work-42")
+        .dump_when("work-42")
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
@@ -454,7 +454,7 @@ pub fn agent_beside_shell(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(READY)
         .send("hi")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(7.0)
         .run()?;
     waited(&out)?;

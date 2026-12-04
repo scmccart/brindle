@@ -245,7 +245,7 @@ pub fn copy_line_633(ctx: &Ctx) -> Result<Outcome> {
         .send("PS1='$ '; HISTFILE=; clear\\r")
         .send(&fake_633_command(r"echo copied-$((6*7))\\x3b echo \\\\done"))
         .wait_for("fake-done");
-    let out = clip.copy(run).dump_at(12.0).run()?;
+    let out = clip.copy(run).dump_when("clip-saved").dump_at(12.0).run()?;
     clip.expect(r"echo copied-$((6*7)); echo \done", &out)?;
     Ok(Outcome::Pass)
 }
@@ -263,7 +263,7 @@ pub fn cwd_633(ctx: &Ctx) -> Result<Outcome> {
             .action("new_tab")
             .wait_for(CONTAINER_PROMPT)
             .send(r"printf 'pwd-%s:' is; pwd\r")
-            .wait_for("pwd-is:/")
+            .dump_when("pwd-is:/tmp/a;b")
             .dump_at(20.0)
             .run()?;
         ensure!(out.dump.wait_timeouts.is_empty(), "waits {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
@@ -294,7 +294,7 @@ pub fn script_line_bash(ctx: &Ctx) -> Result<Outcome> {
         .send(&format!("HISTFILE=; {}", setup(ctx)))
         .send(r#"echo "a;b" 'c\d'\r"#);
     let run = first.copy(run).send("HISTCONTROL=ignoreboth\\r").send("echo make\\r").send(" ls -d /\\r");
-    let out = second.copy(run).dump_at(20.0).run()?;
+    let out = second.copy(run).dump_when("second-saved").dump_at(20.0).run()?;
     first.expect(r#"echo "a;b" 'c\d'"#, &out)?;
     second.expect("ls -d /", &out)?;
     Ok(Outcome::Pass)
@@ -402,7 +402,7 @@ pub fn palette_output_hidden_without_integration(ctx: &Ctx) -> Result<Outcome> {
     let clip = Clip::new(ctx, "clip")?;
     let set = r"PS1='$ '; clear; printf '\033]52;c;%s\007' $(printf '%s' unchanged-42 | base64); printf '%s-%s\012' set done\r";
     let run = Run::new(ctx, "inert").profile("Shell").send(set).wait_for("set-done").action("copy_last_output");
-    let out = clip.paste(run).dump_at(14.0).run()?;
+    let out = clip.paste(run).dump_when("clip-saved").dump_at(14.0).run()?;
     clip.expect("unchanged-42", &out)?;
 
     let rows = last_command_rows(ctx, "integrated", &format!("{}; ", setup(ctx).trim_end_matches("\\r")))?;
