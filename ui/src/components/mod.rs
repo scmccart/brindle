@@ -111,7 +111,8 @@ pub use menu::{
     entry_keyed, menu_item_release, menu_overlay, page_key, release_over, render_menu,
 };
 pub use message::{
-    Bubble, BubbleEdges, BubblePart, BubbleStyle, From as MessageFrom, Message, bubble_style,
+    Bubble, BubbleEdges, BubblePart, BubbleStyle, BubbleVariant, From as MessageFrom, Message,
+    bubble_style,
 };
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use plan::{DISMISS_PLAN, Plan, PlanItem, PlanStatus};
