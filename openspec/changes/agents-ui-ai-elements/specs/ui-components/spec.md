@@ -129,7 +129,7 @@ A diff block SHALL be a code block at the small size showing the file change it 
 - **THEN** the owner is asked to copy, and the block changes nothing itself
 
 ### Requirement: Diff block lines
-Each line of a diff block SHALL show a sign column, the old and the new line number, and its text in the owner's code family: context lines as default code block lines, added lines as added ones and removed lines as removed ones. Its colours SHALL come from the active token set, so it follows a zone's theme scope. Each line SHALL be a whole number of device pixels tall, so consecutive lines meet with no gap or overlap, wrapped or not, at any scale and offset.
+Each line of a diff block SHALL show a sign column, one line number the owner gives (the new file's, a removed line's the old file's), and its text in the owner's code family: context lines as default code block lines, added lines as added ones and removed lines as removed ones. Its colours SHALL come from the active token set, so it follows a zone's theme scope. Each line SHALL be a whole number of device pixels tall, so consecutive lines meet with no gap or overlap, wrapped or not, at any scale and offset.
 
 #### Scenario: Signs as well as colours
 - **WHEN** a diff block draws one added and one removed line
@@ -137,14 +137,14 @@ Each line of a diff block SHALL show a sign column, the old and the new line num
 
 #### Scenario: Line numbers
 - **WHEN** a diff block draws a hunk starting at old line 10 and new line 12
-- **THEN** its first context line shows 10 and 12
+- **THEN** its first context line shows 12, and a removed line after it shows 11
 
 #### Scenario: Wrapped lines meet
 - **WHEN** a diff block draws 13 added lines, two of them wrapping, at a fractional offset from the window's top
 - **THEN** each line's bottom is the next line's top, and no background shows between them
 
 ### Requirement: Prompt input footer items
-Given footer items, a prompt input SHALL show them in its bottom addon, after its add button, as small outline buttons each reading its value and a chevron, the first pushed to the addon's end side so the items sit beside the submit button. A primary press on an item SHALL ask the owner, with its key, anchored to the item, so the owner can open its menu there. They SHALL NOT be keyboard stops.
+Given footer items, a prompt input SHALL show them in its bottom addon, after its add button, as small outline buttons each reading its value and a chevron, or, for an item given as on/off, a small outline toggle reading its name, pressed while on, the first pushed to the addon's end side so the items sit beside the submit button. A primary press on an item SHALL ask the owner, with its key, anchored to the item, so the owner can open its menu there. They SHALL NOT be keyboard stops.
 
 #### Scenario: Items
 - **WHEN** the owner gives footer items `Auto`, `Opus` and `Medium`
@@ -309,23 +309,156 @@ A context usage SHALL be a hover card whose trigger is a small outline button re
 - **WHEN** the owner gives 9449 tokens of a window of size 0
 - **THEN** the trigger reads `9.4k context`, and the card has no progress bar
 
-### Requirement: Context usage notes
-A context usage SHALL show a note its owner gives on the trigger after the share and ` · `, or alone on the trigger, opening no card, when there is no usage. Given the warning look, it SHALL draw the trigger in the warning colour.
+### Requirement: Context usage additions
+A context usage SHALL take, as Brindle additions, a cost, limit sections and a warning look. A cost SHALL be the card's last row, `Cost` and the owner's text. Each limit section SHALL show the owner's line over a progress bar of its share, muted or, when the owner marks it, in the warning colour, between the counts and the cost. With no usage, the trigger SHALL read the owner's fallback text. Given the warning look, the trigger SHALL be drawn in the warning colour.
 
-#### Scenario: A note beside the share
-- **WHEN** the owner gives 29754 tokens of 400000 and the note `$0.20`
-- **THEN** the trigger reads `7% context · $0.20`
+#### Scenario: A cost
+- **WHEN** the owner gives 29754 tokens of 400000 and the cost `$0.20`
+- **THEN** the trigger reads `7% context`, and the card ends with `Cost` and `$0.20`
 
-#### Scenario: A note alone
-- **WHEN** the owner gives the note `$0.25` and no usage
-- **THEN** the trigger reads `$0.25`, and resting the pointer on it opens no card
+#### Scenario: A cost alone
+- **WHEN** the owner gives the cost `$0.25` and no usage
+- **THEN** the trigger reads `$0.25`, and the card shows only the cost row
+
+#### Scenario: A limit section
+- **WHEN** the owner gives a limit `Week 81% · resets 2d` at 81%, marked
+- **THEN** the card shows that line in the warning colour over a bar 81% full
 
 #### Scenario: Warning
 - **WHEN** the owner gives the warning look
 - **THEN** the trigger is drawn in the warning colour
 
+### Requirement: Brindle additions are marked and listed
+A variant, part or option a component has that its counterpart at the pinned reference lacks SHALL be a Brindle addition: named in its component's documentation with the approved gap it comes from, and listed with that gap in the crate's documentation. A component's closed enums SHALL hold only the reference's variants and its listed additions.
+
+#### Scenario: An unlisted variant
+- **WHEN** a variant is added to a component's closed enum that the reference lacks and no listed addition names
+- **THEN** the architecture test fails, naming it
+
+### Requirement: Radio groups
+A radio group SHALL show its owner's items, each a round indicator, a label and an optional description, at most one chosen, the owner holding which. It SHALL be one keyboard stop: focus entering it goes to the chosen item, else the first enabled one; up and left SHALL choose the previous enabled item, down and right the next, wrapping; space SHALL choose the focused item. A disabled item SHALL be dimmed and never chosen. Choosing, by key or press, SHALL ask the owner with the key.
+
+#### Scenario: Arrows choose
+- **WHEN** a radio group of `Google`, a disabled `Terminal` and `API Key` has focus on `Google` and the user presses down
+- **THEN** the owner is asked to choose `API Key`, which has focus
+
+#### Scenario: Nothing chosen
+- **WHEN** a radio group with nothing chosen takes focus from tab
+- **THEN** its first enabled item has focus, and nothing is chosen until space or an arrow
+
+### Requirement: Sheets
+A sheet SHALL be a modal panel at the end side of its owner's area, as tall as it, over an overlay, with a title, an optional description, a close button and the owner's content, which scrolls within. Escape, the close button and a press on the overlay SHALL ask the owner to close it. It SHALL keep focus inside while open and give focus back, once closed, to what had it before it opened.
+
+#### Scenario: Escape closes
+- **WHEN** a sheet is open and the user presses escape
+- **THEN** the owner is asked to close it, and once it does focus is back where it was
+
+### Requirement: Empty states
+An empty state SHALL show, centred in its area, an optional media icon, a title, an optional description and the owner's content (its buttons) under them.
+
+#### Scenario: Title and buttons
+- **WHEN** an empty state titled `Choose a conversation` holds two buttons
+- **THEN** the title shows above its description, and the buttons under both
+
+### Requirement: Code block show all
+As a Brindle addition, a code block SHALL be able to end in a footer holding a small ghost `Show all` button, which asks the owner when pressed and takes no focus.
+
+#### Scenario: Pressed
+- **WHEN** the user presses a code block's `Show all`
+- **THEN** the owner is asked, and the block changes nothing itself
+
+### Requirement: Marker tones
+As Brindle additions, a marker SHALL be able to show an icon before its text and take the destructive tone, which draws its icon and text in the destructive colour, and its content SHALL be able to be a link-style button that asks the owner when pressed and takes no focus.
+
+#### Scenario: Destructive
+- **WHEN** a marker with the `circle-alert` icon has the destructive tone
+- **THEN** its icon and text are in the destructive colour
+
+## MODIFIED Requirements
+
+### Requirement: Prompt input queue row
+Given a queued text, a prompt input SHALL show it above its input group as a small muted item: the text as its title and, as its description, `queued`, or `not sent` and the owner's reason; then its actions as small ghost icon buttons with tooltips: remove while waiting, send again and discard once not sent. Each button SHALL be a keyboard stop and SHALL ask the owner; the row SHALL never change the textarea's text.
+
+#### Scenario: Queued row
+- **WHEN** the owner gives a prompt input queued text `next`
+- **THEN** an item above the input group shows `next` and `queued` with a remove button, and pressing the button asks the owner to remove it
+
+#### Scenario: Held row
+- **WHEN** the owner gives a prompt input the text `next` as not sent, with the reason `the turn was stopped`
+- **THEN** the item shows `next`, `not sent · the turn was stopped`, and send-again and discard buttons, each asking the owner, and the textarea's text is unchanged
+
+### Requirement: Prompt input reason action
+Given a reason, a prompt input SHALL show it as text at the start of its bottom addon, wrapping at the addon's width, and given action labels, a small outline button for each after it. Each button SHALL be a keyboard stop right after the textarea and SHALL ask the owner when pressed; it SHALL never change the textarea's text. Without a label, no button SHALL show and it SHALL be no stop.
+
+#### Scenario: Action after the reason
+- **WHEN** the owner gives a disabled prompt input the reason `the agent has exited` and the action `Continue conversation`, and the user presses Tab in the textarea, then enter
+- **THEN** the button has focus after the Tab, the enter asks the owner for the action, and the textarea's text is unchanged
+
+#### Scenario: Action taken away
+- **WHEN** the owner takes the action away
+- **THEN** no button shows after the reason, and Tab from the textarea doesn't reach one
+
+### Requirement: Prompt input suggestions
+Given suggestions, a prompt input SHALL show them as a command list in a popover anchored above its input group: each row a label, an optional hint and an optional description cut to one line, with the row the owner names highlighted. The list SHALL take no focus, so typing goes on in the textarea. A primary press on a row SHALL ask the owner to accept it. The owner SHALL hold the rows and the highlight; the prompt input SHALL change neither, nor its text.
+
+#### Scenario: Shown above the text
+- **WHEN** the owner gives a prompt input three suggestions with the second highlighted
+- **THEN** three rows show in a popover above the input group, the second highlighted, and the textarea keeps focus
+
+#### Scenario: A press asks the owner
+- **WHEN** the user presses the third row
+- **THEN** the owner is asked to accept the third suggestion, and the text is unchanged until the owner changes it
+
+#### Scenario: Taken away
+- **WHEN** the owner gives no suggestions
+- **THEN** no list shows
+
+### Requirement: Plan items
+A plan block's step SHALL be a trace line: `circle-check` when completed, `circle-dot` and running while in progress, `circle` and pending otherwise; and, as Brindle additions, a cancelled step SHALL show `circle-minus` with its text struck through at pending's strength, and a high-priority step an `arrow-up` icon as its description.
+
+#### Scenario: Four statuses
+- **WHEN** a plan block draws a pending, an in-progress, a completed and a cancelled step
+- **THEN** the four icons differ in shape, not only in colour
+
+#### Scenario: High priority
+- **WHEN** a step is given as high priority
+- **THEN** an `arrow-up` icon shows after its text, and a step of another priority has none
+
+### Requirement: Alerts
+An alert SHALL be a bordered block with an icon, an optional title and a description, in the default colours or, for the destructive variant, with its title and icon in the destructive colour. It SHALL take no focus.
+
+#### Scenario: Destructive alert
+- **WHEN** an alert of the destructive variant is shown
+- **THEN** its title and icon are drawn in the destructive colour
+
+#### Scenario: No title
+- **WHEN** an alert is given only a description
+- **THEN** it shows its icon and the description, with no title line
+
+## RENAMED Requirements
+
+- FROM: `### Requirement: Loaders`
+- TO: `### Requirement: Spinners`
+
+## MODIFIED Requirements
+
+### Requirement: Spinners
+A spinner SHALL be a `loader-circle` icon sized like the status dots it stands in for, turned to the step its owner gives, one of 12 steps a turn, so the owner's clock and not the component decides when it moves. It SHALL take no focus and SHALL NOT ask for animation frames itself.
+
+#### Scenario: Owner's step
+- **WHEN** an owner draws a spinner at step 3 and then at step 4
+- **THEN** the icon is turned a quarter of a turn, then a twelfth of a turn further
+
+#### Scenario: No frames of its own
+- **WHEN** a spinner is drawn and its owner gives no new step
+- **THEN** nothing redraws the window for it
+
 ## REMOVED Requirements
 
 ### Requirement: Prompt input footer note
 **Reason**: AI Elements' Prompt Input shows context usage through the Context pattern, a hover card trigger beside the options, not a text note at the footer's end.
-**Migration**: Owners give the prompt input a context usage (the Context usage requirement); the note's warning look and the cost move onto its trigger (Context usage notes).
+**Migration**: Owners give the prompt input a context usage (the Context usage requirement); the cost and the limits move into its card and the warning look onto its trigger (Context usage additions).
+
+### Requirement: Confirmation action descriptions
+**Reason**: The login row, the only owner of described and stacked actions, is a questionnaire (a radio group and a submit button, gap G1 of `agents-ui-ai-elements`).
+**Migration**: Owners list choices with descriptions in a Radio group and follow it with one button.
