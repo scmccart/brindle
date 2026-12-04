@@ -1934,13 +1934,14 @@ const LONG_PARAGRAPH: &str = "This paragraph is much longer than the zone is wid
     straight from that short line down to the code block under it, as one bubble across the conversation's \
     width should, however long each of its parts happens to be.";
 
-/// A message's parts are one bubble and a code block's label one line
-/// (OpenSpec change `agents-markdown-layout-fixes`): the agent answers
-/// `Hi.`, a paragraph longer than the zone and a `rust` block; in the
-/// capture, the bubble's right border is at one column on every row its
-/// left border spans, one `px_3` inside the card's content edge, with
-/// nothing of the border's colour right of it, and the code block's header
-/// is at most two of the label's lines tall.
+/// A message's parts fill the row and a code block's label is one line
+/// (OpenSpec changes `agents-markdown-layout-fixes` and
+/// `agents-ui-ai-elements`, whose agent messages are on no surface): the
+/// agent answers `Hi.`, a paragraph longer than the zone and a `rust`
+/// block; in the capture, the code block's right border is at one column
+/// on every row its left border spans, each one `px_3` inside the card's
+/// content edges, with nothing of the border's colour right of it, and its
+/// header is at most two of the label's lines tall.
 pub fn markdown_layout(ctx: &Ctx) -> Result<Outcome> {
     use crate::brindle::theme;
     let answer = format!("Hi.\n\n{LONG_PARAGRAPH}\n\n```rust\nlet x = 1;\n```\n");
@@ -1987,10 +1988,10 @@ pub(super) struct Layout {
     scale: f32,
     /// The card's content edges: the ends of its left and right borders.
     content: (u32, u32),
-    /// The bubble's rows: its left border's run down the column `px_3`
+    /// The code block's rows: its left border's run down the column `px_3`
     /// inside the card, between its rounded corners.
     rows: (u32, u32),
-    /// The column of the bubble's right border on every one of `rows`.
+    /// The column of the code block's right border on every one of `rows`.
     right: u32,
     /// A code block's header: from the end of its top border to the first
     /// row of its `muted` surface.
@@ -2003,14 +2004,14 @@ pub(super) struct Layout {
 ///
 /// The card's borders are the first and last runs of `border` along the
 /// middle row, and the scale is the gap right of the card over
-/// `ZONE_GAP`. The bubble's left border is the longest run of `border` down
-/// the column `px_3` (0.75rem) inside the card (give or take a pixel); its
-/// right border must be one run over the same rows, `px_3` inside the
-/// card's right edge (give or take a pixel), with no `border` right of it
-/// on those rows. The code block's header runs from the last `border` run
-/// above the longest `muted` run, down the column inside the block's left
-/// border by 6px (past its rounded corner, short of the label's `pl_3`), to
-/// that `muted` run.
+/// `ZONE_GAP`. The code block's left border is the topmost run of `border`
+/// down the column `px_3` (0.75rem) inside the card (give or take a pixel)
+/// with a `muted` run down the column inside it by 6px (past its rounded
+/// corner, short of the label's `pl_3`): the prompt input below is bordered
+/// too. Its right border must be one run over the same rows, `px_3` inside
+/// the card's right edge (give or take a pixel), with no `border` right of
+/// it on those rows. Its header runs from the last `border` run above the
+/// longest `muted` run down that inner column to that `muted` run.
 pub(super) fn measure_layout(
     image: &crate::capture::Image,
     border: crate::capture::Rgb,
@@ -2018,7 +2019,7 @@ pub(super) fn measure_layout(
     rem: f32,
 ) -> Result<Layout> {
     const NEAR: u8 = 2;
-    let (px_3, px_4) = (0.75 * rem, rem);
+    let px_3 = 0.75 * rem;
     let longest = |runs: Vec<(u32, u32)>| runs.into_iter().max_by_key(|&(a, b)| b - a);
     let mid = image.height / 2;
     let card = image.runs_in_row(mid, (0, image.width), border, NEAR);
@@ -2039,14 +2040,20 @@ pub(super) fn measure_layout(
     let near = |x: u32| x.saturating_sub(1)..=x + 1;
 
     let at = left + dev(px_3);
+    // The block's border, then 6px.
+    let column = at + dev(1.0 + 6.0);
+    let has_surface =
+        |rows: (u32, u32)| !image.runs_in_column(column, rows, muted, NEAR).is_empty();
     let rows = near(at)
-        .filter_map(|x| longest(image.runs_in_column(x, (0, image.height), border, NEAR)))
-        .max_by_key(|&(a, b)| b - a)
-        .ok_or_else(|| format!("no bubble border down the columns round {at}"))?;
-    ensure!(
-        rows.1 - rows.0 > dev(40.0),
-        "the bubble's left border {rows:?} is too short to be a message's"
-    );
+        .filter_map(|x| {
+            image
+                .runs_in_column(x, (0, image.height), border, NEAR)
+                .into_iter()
+                .filter(|&(a, b)| b - a > dev(20.0) && has_surface((a, b)))
+                .min_by_key(|&(a, _)| a)
+        })
+        .min_by_key(|&(a, b)| (a, u32::MAX - (b - a)))
+        .ok_or_else(|| format!("no code block border down the columns round {at}"))?;
 
     let expected = right_border - dev(px_3) - dev(1.0);
     let right = near(expected)
@@ -2056,22 +2063,20 @@ pub(super) fn measure_layout(
         })
         .ok_or_else(|| {
             let found: Vec<_> = near(expected).map(|x| (x, image.runs_in_column(x, rows, border, NEAR))).collect();
-            format!("the bubble's right border isn't one run over its rows {rows:?} round column {expected}: {found:?}")
+            format!("the code block's right border isn't one run over its rows {rows:?} round column {expected}: {found:?}")
         })?;
     for y in rows.0..rows.1 {
         let past = image.runs_in_row(y, (right + 2, right_border), border, NEAR);
         ensure!(
             past.is_empty(),
-            "row {y} has the border's colour right of the bubble (column {right}): {past:?}"
+            "row {y} has the border's colour right of the code block (column {right}): {past:?}"
         );
     }
 
-    // The bubble's border, its px_4, the block's border, then 6px.
-    let column = left + dev(px_3 + 1.0 + px_4 + 1.0 + 6.0);
     let surface = longest(image.runs_in_column(column, rows, muted, NEAR))
         .ok_or_else(|| format!("no code surface down column {column} over {rows:?}"))?;
     let top = image
-        .runs_in_column(column, (rows.0, surface.0), border, NEAR)
+        .runs_in_column(column, (0, surface.0), border, NEAR)
         .last()
         .copied()
         .ok_or_else(|| {
@@ -2086,8 +2091,8 @@ pub(super) fn measure_layout(
     })
 }
 
-/// [`measure_layout`] on painted captures: one bubble with straight edges
-/// and a code block, and a jagged one.
+/// [`measure_layout`] on painted captures: a code block filling the row
+/// above a bordered prompt input, and a jagged one.
 pub fn self_test_layout() -> Result {
     use crate::capture::{Image, Rgb};
     const BG: Rgb = Rgb(0x10, 0x14, 0x18);
@@ -2095,38 +2100,41 @@ pub fn self_test_layout() -> Result {
     const LINE: Rgb = Rgb(0x25, 0x29, 0x2c);
     const MUTED: Rgb = Rgb(0x19, 0x1b, 0x1e);
     // A 200 × 120 window: the card's borders at columns 6 and 193 (a 6px
-    // gap each side), the bubble's at 19 and 180 over rows 20..100, a code
-    // block's top border at row 60 over columns 36..170 and its surface
-    // over rows 70..90.
+    // gap each side); a code block's side borders at 19 and 180 over rows
+    // 52..100, its top border at row 50 over columns 22..178 (its rounded
+    // corners left out) and its surface over rows 70..90; and a prompt
+    // input's side borders, no surface inside, over rows 104..118.
     let paint = |jagged: bool| {
         move |x: u32, y: u32| {
-            let right = if jagged && y < 50 { 100 } else { 180 };
+            let right = if jagged && y < 70 { 100 } else { 180 };
             let card = x == 6 || x == 193;
-            let bubble = (20..100).contains(&y) && (x == 19 || x == right);
-            let code_top = y == 60 && (36..170).contains(&x);
+            let block = (52..100).contains(&y) && (x == 19 || x == right);
+            let prompt = (104..118).contains(&y) && (x == 19 || x == 180);
+            let code_top = y == 50 && (22..178).contains(&x);
             if !(6..=193).contains(&x) {
                 GAP
-            } else if card || bubble || code_top {
+            } else if card || block || prompt || code_top {
                 LINE
-            } else if (70..90).contains(&y) && (36..170).contains(&x) {
+            } else if (70..90).contains(&y) && (20..180).contains(&x) {
                 MUTED
             } else {
                 BG
             }
         }
     };
-    // At a 16px rem, px_3 is 12px: the borders at 7 + 12 and 193 - 12 - 1.
+    // At a 16px rem, px_3 is 12px: the borders at 7 + 12 and 193 - 12 - 1;
+    // the header from row 51 to the surface at 70.
     let got = measure_layout(&Image::painted(200, 120, paint(false)), LINE, MUTED, 16.0)?;
     let want = Layout {
         scale: 1.0,
         content: (7, 193),
-        rows: (20, 100),
+        rows: (52, 100),
         right: 180,
-        header: 9,
+        header: 19,
     };
-    ensure!(got == want, "one bubble: {got:?}, want {want:?}");
+    ensure!(got == want, "one code block: {got:?}, want {want:?}");
     let jagged = measure_layout(&Image::painted(200, 120, paint(true)), LINE, MUTED, 16.0);
-    ensure!(jagged.is_err(), "a jagged bubble measured {jagged:?}");
+    ensure!(jagged.is_err(), "a jagged code block measured {jagged:?}");
     Ok(())
 }
 
