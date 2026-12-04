@@ -1758,3 +1758,11 @@ fn the_dismiss_mark_and_the_action_ask_the_server() {
     assert!(!f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().plans().open()), "the mark didn't open it");
     assert!(f.cx.debug_bounds("agent-plans").is_some(), "still shown until the server says");
 }
+
+/// Gap G4: each notice level's marker icon, the error one destructive.
+#[test]
+fn notices_are_markers_with_an_icon_per_level() {
+    assert_eq!(notice_marker(NoticeLevel::Info), (Icon::Info, false));
+    assert_eq!(notice_marker(NoticeLevel::Warning), (Icon::TriangleAlert, false));
+    assert_eq!(notice_marker(NoticeLevel::Error), (Icon::CircleAlert, true));
+}
