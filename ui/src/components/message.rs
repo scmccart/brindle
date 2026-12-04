@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/message
+//!
 //! `Message` and `Bubble`: AI Elements' message, one turn's text in a
 //! bubble.
 //!

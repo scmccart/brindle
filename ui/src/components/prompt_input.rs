@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/ai-elements/radix/prompt-input
+//!
 //! `PromptInput`: AI Elements' prompt input, a [`Textarea`] with a submit
 //! button, a queue row above it and a reason line beside the button, which
 //! may end with an owner's action button.

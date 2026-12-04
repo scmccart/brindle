@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/ai-elements (the `shimmer` utility)
+//!
 //! `Shimmer`: AI Elements' shimmering text, a muted line with a lighter
 //! band at the position its owner gives.
 //!

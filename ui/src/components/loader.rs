@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/spinner
+//!
 //! `Loader`: AI Elements' loader, lucide's `loader-circle` turned to the
 //! step its owner gives.
 //!

@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/command
+//!
 //! `Command`: shadcn's command, a filterable list of items under group
 //! headings, for palettes.
 //!

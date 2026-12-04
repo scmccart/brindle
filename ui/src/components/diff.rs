@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/code-block (its added and removed lines, as the Tool pattern draws a diff)
+//!
 //! `Diff`: one file's change, as plain lines the owner gives: a header
 //! with the operation's word, the path (and the path it came from, for a
 //! move or copy) and a copy button, then the lines.

@@ -51,6 +51,7 @@ Normative rule documents live in `docs/architecture/` (check `docs/architecture/
 - `ports-and-adapters.md` (`ports`): closed crate dependencies, one platform seam per concern (`R4`/`R5`), strict top-down module bands (`R15`).
 - `process-architecture.md` (`process`): holder/core split, additive versioned protocols (`R4`–`R7`), non-blocking UI thread (`R13`/`R14`), explicit quit (`R16`).
 - `testing-architecture.md` (`testing`): unit vs e2e placement, no sleeps or `std::env::set_var` in tests (`R7`/`R9`), root-cause flake fixes.
+- `design-system.md` (`design`): follow the pinned shadcn/ui reference; views compose components, never style; gaps go to the user first.
 
 `cargo test -p brindle --test architecture` enforces crate deps, `fcis` pure modules, `ports R4`/`R15` (module bands & `core`/`holder` isolation), `types R9` (wire envelopes), `testing R7`/`R9`, and ACP version isolation. Never loosen `tests/architecture.rs` without fixing the code or updating the corresponding rule doc in the same commit.
 

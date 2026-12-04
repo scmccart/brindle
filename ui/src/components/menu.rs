@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/dropdown-menu (the content it shares with the context menu)
+//!
 //! `Menu`: the content shadcn's DropdownMenu and ContextMenu share (Radix's
 //! Menu), and the pieces its two openers, [`ContextMenu`] and
 //! [`DropdownMenu`], are built from.

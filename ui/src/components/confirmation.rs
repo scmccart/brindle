@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/ai-elements/radix/confirmation
+//!
 //! `Confirmation`: AI Elements' confirmation, an inline row asking the
 //! person to approve something (a tool call's permission).
 //!

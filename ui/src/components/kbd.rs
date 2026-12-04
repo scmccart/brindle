@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/kbd
+//!
 //! `Kbd`: shadcn's keycaps, drawn from a keymap string.
 //!
 //! `Kbd::new("ctrl-shift-t")` shows one keycap per key (`ctrl`, `shift`,

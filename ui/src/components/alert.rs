@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/alert
+//!
 //! `Alert`: shadcn's alert, a bordered block with an icon, a title and a
 //! description.
 //!

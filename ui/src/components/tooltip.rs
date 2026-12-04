@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/tooltip
+//!
 //! `Tooltip`: shadcn's tooltip, a short label and an optional shortcut
 //! shown beside a control while the pointer rests on it.
 //!

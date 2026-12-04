@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/dropdown-menu
+//!
 //! `DropdownMenu`: shadcn's DropdownMenu, a [`Menu`] opened below a trigger.
 //!
 //! The owner keeps the entity, renders it where the trigger goes and
