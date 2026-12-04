@@ -448,19 +448,25 @@ rule, not a convenience.
     line above a hunk's first line. `.joined(above, below)` drops the frame's
     edge where the owner continues it in another block. No focus, no
     diffing.
-  - `Confirmation`: a title and, while `ConfirmationState::Requested`, one
-    small button per `ConfirmationAction` (keyed by `ItemKey`, a focus stop
-    through the owner's handle), `on_action(key)`; once `Accepted`,
-    `Rejected` or `Cancelled`, the outcome (`check` or `x` and the label,
-    `ConfirmationState::outcome`) and no buttons. An action may have a
-    `description` (plain text under its button, wrapping at the
-    confirmation's width; any description stacks the actions,
-    `actions_stack`, each button at its own width) and be `disabled`
-    (muted, no stop, asking nothing). `.tone(ConfirmationTone::Destructive)`
-    marks a request as a risk: while `Requested` it draws a warning icon
-    (lucide `triangle-alert`) before the title, the `destructive_tint`
-    background and a `destructive` border; once answered it draws as the
-    default tone (`confirmation_frame` decides).
+  - `Item` (`components/item.rs`, shadcn's Item): optional media (an icon
+    in a small bordered square on `muted`), a title, a muted description
+    and the owner's children in its content, and actions at the row's end
+    or, with `.footer(true)`, in a footer under the content;
+    `ItemVariant::{Default, Outline, Muted}` and `ItemSize::{Default, Sm,
+    Xs}`. It takes no focus; its actions are the owner's buttons.
+  - `Confirmation`: while `ConfirmationState::Requested`, an outline `sm`
+    `Item` (`shield-check`, the title, an optional `.description`, the
+    owner's children as a detail) with one small button per
+    `ConfirmationAction` (keyed by `ItemKey`, a focus stop through the
+    owner's handle), `on_action(key)`; a detail moves the actions to the
+    item's footer (G3). Once `Accepted`, `Rejected` or `Cancelled`, a
+    `TraceLine`: `shield-check` or `shield-x`, the title and the label as
+    its description (`ConfirmationState::outcome`).
+    `.tone(ConfirmationTone::Destructive)` marks a request as a risk: while
+    `Requested` its media is `triangle-alert` in `destructive`, over the
+    `destructive_tint` with a `destructive` border (`confirmation_frame`
+    decides). An action may still have a `description` and be `disabled`
+    (the login row's, until it is a questionnaire, a defect).
   - `Spinner` (`components/spinner.rs`, shadcn's Spinner): a small spinner, lucide
     `loader-circle` turned a twelfth of a turn per `step` (of
     `SPINNER_STEPS`), at `rems(0.5)` by default. It asks for no animation
@@ -989,81 +995,27 @@ the editing is the crate's own, so these are differences from a browser's:
 **AI elements.** Anatomy and behaviour after shadcn/ui's AI Elements; no
 code comes from there.
 
+*Reference* (`design R1`, `docs/architecture/design-system.md`):
+
+- Docs: https://ui.shadcn.com/docs/components and
+  https://ui.shadcn.com/docs/ai-elements.
+- Source: https://github.com/shadcn-ui/ui at
+  `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a7`, the Radix base, the Vega
+  style (`apps/v4/registry/styles/style-vega.css`).
+
+Each component's module doc names its counterpart (`//! Follows:`). Every
+difference below is a *constraint* (naming the gpui fact or rule that
+forces it), an *approved gap* (naming the change and gap id), or a
+*defect*, listed until it is fixed (`design R2`–`R4`).
+
+*Constraints:*
+
 - **The scroll button is outline**, not ghost: it floats over the
   messages, which a ghost button's transparent face would show through.
   It takes no focus; the owner's keyboard path is `scroll_to_end`.
 - **A change that contains the list's top item resets the offset to that
   item's start** (gpui's `ListState::splice`). An owner splices only the
   items that changed, so a growing last item moves nothing above it.
-- **The other side's message keeps a bubble and fills the row.** AI
-  Elements gives the assistant's content the full width with no bubble
-  around it, and caps only the person's bubble (`max-w-[80%]`), as here.
-  Brindle keeps a bordered bubble on the card behind the other side's
-  content, so a conversation's turns read apart on a zone's card, and
-  makes it fill the row: a message drawn in parts (one list item per
-  block) then has straight edges whatever each part's text.
-- **Hover actions are drawn only while the pointer is over the message**,
-  so they take no focus; the owner gives each a keyboard path (an action).
-- **The prompt input's toolbar is under the frame**, not inside it, with
-  the reason line at its start. Reason: the frame is `Textarea`'s, and the
-  key context that makes enter submit wraps the text area alone, so the
-  row's and the toolbar's buttons keep their own enter.
-- **Enter submits while streaming too.** AI Elements' button is a stop
-  then; enter in the text asks the owner to submit, which queues it.
-- **The submit button is a focus stop only while streaming** (as a stop
-  button); ready, enter in the text area does what it would.
-- **The spinner turns `loader-circle`** with gpui's `with_animation`.
-- **The held label's colour is the owner's** (`set_held_color`): the
-  tokens have no warning colour; it defaults to destructive.
-- **The queue row** has no AI Elements counterpart (an addition): a text
-  queued apart from the draft, which none of its buttons touch.
-- **The attachments' chips are no focus stops.** AI Elements'
-  `PromptInputAttachment` remove buttons are tab stops. Reason: a prompt
-  may take eight, and Tab from the text area would walk them all before
-  the next control; the owner removes the last with backspace at the
-  text's start and all with a command.
-- **The footer note** (`set_footer_note(Some(FooterNote { parts }))`, each
-  `FooterPart { label, tone }`) has no AI Elements counterpart (an
-  addition): plain text at the end of the row of footer items, its parts
-  in order with a muted `·` between them, each muted or
-  (`FooterTone::Warning`) in the held label's colour on its own, neither
-  pressable nor a stop. An agent zone shows how full its context is there,
-  then the account's nearest limit; the row shows with items, a note or
-  both.
-- **The reason line's action** has no AI Elements counterpart (an
-  addition): one labelled button after the reason, for what to do while
-  the input can't send (an agent zone's Continue conversation). It is a
-  focus stop right after the text area, so it is one Tab away.
-- **Reasoning's trigger is pointer-only** (AI Elements' is a button): a
-  conversation holds many, and Tab through each would bury the prompt. The
-  owner holds `open`; no auto-close timer.
-- **Tool is one row** with no collapsible of its own, and takes no
-  focus; its badge says pending, running, done or failed. The owner holds
-  whether its content is open and draws it below the row (an agent zone
-  lays a long detail out as separate list items), so the row is only the
-  trigger, pointer-only as Reasoning's.
-- **Plan is a trigger line, not a card** (AI Elements' plan is a card
-  with a collapsible body and its own streaming shimmer): it sits above
-  an agent zone's prompt input, so closed it is one line, and the owner
-  holds whether it is open and draws the content, as with Reasoning and
-  Tool; its trigger and dismiss mark are pointer-only, with actions for
-  the keyboard. The in-progress mark is lucide `circle-dot`, a still
-  shape, since icons are strokes and a plan never moves on its own.
-- **Diff** has no AI Elements counterpart; its line tints are tokens
-  (`diff_added`, `diff_removed`), not Tailwind's greens and reds, so a
-  theme scope's set draws them.
-- **Confirmation's outcome shows the chosen action's label**, and
-  `Cancelled` shows "Cancelled"; the actions are keyed (`ItemKey`). An
-  action can carry a description under its button (AI Elements' has
-  none), which stacks the actions: an agent's login methods are chosen
-  by what each does.
-- **Confirmation's destructive tone** has no AI Elements counterpart: a
-  pending request takes shadcn's destructive Alert look (the icon in the
-  destructive colour, a destructive border) but over `destructive_tint`,
-  the card mixed at most 12 % toward `destructive` while `card_foreground`
-  keeps 4.5:1 and `destructive` 3:1 on it, where shadcn's destructive
-  alert keeps the card background. A tint tells the row apart in a long
-  conversation; answered, it is plain again.
 - **Spinner and Shimmer step from the owner's clock** (shadcn's `Spinner`
   and AI Elements' `Shimmer` animate in CSS): gpui 0.2.2's repeating
   animation asks for a frame per display frame, and with no view caching
@@ -1073,21 +1025,58 @@ code comes from there.
   name a failure and its cause and are read whole.
 - **Response reads no markup** (AI Elements' renders Markdown through
   Streamdown): it draws blocks the owner parsed, so the crate keeps its
-  closed dependency list and knows no Markdown. It renders **no HTML**
-  (the owner hands raw HTML over as text) and **loads no images** (the
-  owner hands an image over as a muted text with a link).
-- **No syntax highlighting** in code blocks or inline code; no Mermaid
-  diagrams and no math.
+  closed dependency list (`ports R3`) and knows no Markdown. It renders
+  **no HTML** and **loads no images** (the owner hands an image over as a
+  muted text with a link).
+- **Table columns are equal-width** (a browser sizes them to their
+  content), and cells wrap; gpui 0.2.2 has no table layout.
+- **A trace line's in-progress plan step is lucide `circle-dot`**, a still
+  shape: icons are strokes, and the owner's clock moves only spinners and
+  shimmers.
 - **The link gesture is the owner's:** a press on a link is reported with
   its modifiers and the owner decides (Brindle opens on ctrl-click, as in
   its terminals); the pointing hand shows only while the owner's modifiers
-  are held, and links are no focus stops.
-- **The code block's copy button is always shown** (not on hover) and is
-  **pointer-only**: a conversation holds many, and the owner gives the
-  keyboard one path (an action that copies the last code block). It
-  reports the text and never writes the clipboard.
-- **Table columns are equal-width** (a browser sizes them to their
-  content), and cells wrap; there is no horizontal scroll.
+  are held.
+
+*Approved gaps* (OpenSpec change `agents-ui-ai-elements` unless named):
+
+- **G9, keyboard stops.** Trace lines (Reasoning, Tool, Plan and its
+  dismiss button), the code block's copy button, the attachments' remove
+  buttons, links, the footer items and the scroll button take no focus: a
+  conversation holds many, and Tab through each would bury the prompt.
+  The owner gives each a keyboard path (an action).
+- **G12, no syntax highlighting** in code blocks or inline code, and no
+  Mermaid diagrams or math: plain code until `agents-code-highlighting`.
+- **G2, the reason line's action**: one labelled button after the reason,
+  for what to do while the input can't send (an agent zone's Continue
+  conversation), a focus stop right after the text area.
+- **G6, the queue row**: a text queued apart from the draft, which none of
+  its buttons touch.
+- **G7, no thought duration**: a thought's line reads `Thought` alone.
+- **The confirmation's destructive tone** (`agents-zone-attention`): a
+  pending request takes shadcn's destructive Alert look (the icon in the
+  destructive colour, a destructive border) over `destructive_tint`, the
+  card mixed at most 12 % toward `destructive` while `card_foreground`
+  keeps 4.5:1 and `destructive` 3:1 on it; answered, it is plain again.
+- **The plan above the prompt input, starting closed** (`agents-plans`).
+
+*Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
+
+- **The prompt input's toolbar is under the frame**, not inside an Input
+  Group with its addons (3.8); its suggestions are not yet a Popover above
+  it (G13, 3.8), and the footer note stands where the Context hover card
+  goes (3.7).
+- **Enter submits while streaming, and the submit button is a stop only
+  while streaming** (3.8).
+- **The held label's colour is the owner's** (`set_held_color`): the
+  tokens have no warning colour (3.7, with Context's warning look).
+- **The login row is a Confirmation with described, stacked actions**,
+  not a questionnaire of a Radio Group and one `Log in` button
+  (G1, 3.9, 4.6).
+- **Diff draws two line numbers on `diff_added` and `diff_removed`**, not
+  Code Block lines with one number (G11, 3.5).
+- **Code Block has no `sm` size, line variants or `Show all`** (G8, 3.5,
+  3.10).
 
 Not verified against the upstream source here, so worth a check before
 relying on them:
@@ -1110,6 +1099,25 @@ relying on them:
 - The tabs' dark look (shadcn's active pill on `input` at 30% with an
   `input` border) has unit tests of its colours but hasn't been looked at in
   a capture; only the light tokens have.
+
+## Brindle additions
+
+A variant, part or option a component has that its counterpart at the
+pinned reference lacks (`design R8`). Each is named in its component's
+module doc on a line `//! Brindle addition (GAP): \`NAME\`…`, and listed
+here as `` `NAME` (GAP) ``; `tests/architecture.rs`
+(`brindle_additions_are_listed`) checks both lists against each other, and
+that each component enum it names holds only the reference's variants and
+the additions listed for it.
+
+- `PlanStatus::Cancelled` (G14): a cancelled plan step, `circle-minus`, its
+  text struck through at pending's strength.
+- `PlanItem::high` (G14): a high-priority step's `arrow-up` as its
+  description.
+- `TraceLine::struck` (G14): a trace line's title struck through, for a
+  cancelled step.
+- `ConfirmationTone::Destructive` (agents-zone-attention): a pending
+  request's warning icon, tint and destructive border.
 
 ## Notes for component authors
 

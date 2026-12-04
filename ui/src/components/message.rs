@@ -136,7 +136,7 @@ impl RenderOnce for Bubble {
         let t = &cx.ui_theme();
         let style = bubble_style(self.variant, t);
         let edges = self.part.edges();
-        let radius = t.radius_lg();
+        let radius = t.radius_xl();
         let bubble = div()
             .debug_selector(|| "bubble".into())
             .flex()
@@ -146,11 +146,11 @@ impl RenderOnce for Bubble {
             .text_color(style.foreground)
             .children(self.children);
         match (self.variant, style.background) {
-            // rounded-lg px-4 py-3, its outer edges only.
+            // Vega: rounded-xl px-3 py-2, its outer edges only.
             (BubbleVariant::Muted, Some(background)) => bubble
-                .px_4()
-                .when(edges.top, |d| d.pt_3().rounded_t(radius))
-                .when(edges.bottom, |d| d.pb_3().rounded_b(radius))
+                .px_3()
+                .when(edges.top, |d| d.pt_2().rounded_t(radius))
+                .when(edges.bottom, |d| d.pb_2().rounded_b(radius))
                 .bg(background),
             (BubbleVariant::Muted, None) | (BubbleVariant::Ghost, _) => bubble,
         }
@@ -328,7 +328,7 @@ mod tests {
         let user = cx.debug_bounds("user").expect("drawn");
         assert_eq!((agent.left(), agent.size.width), (px(0.), px(ROW)), "no padding: {agent:?}");
         assert!(user.size.width < px(ROW / 2.), "{user:?}");
-        assert_eq!(user.right(), px(ROW - 16.), "inside px-4: {user:?}");
+        assert_eq!(user.right(), px(ROW - 12.), "inside px-3: {user:?}");
     }
 
     /// The spec's "Actions in the footer": shown under the content with

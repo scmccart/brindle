@@ -4128,3 +4128,189 @@ mod tests { fn g() { div().bg(c) } }
 ";
     assert_eq!(styling_lines(text), [2, 3, 5, 6, 7]);
 }
+
+/// The component enums `design R8` closes: each with the variants its
+/// counterpart at the pinned reference has. A variant outside its list is a
+/// Brindle addition, which must be listed.
+const REFERENCE_VARIANTS: &[(&str, &[&str])] = &[
+    ("TraceStatus", &["Plain", "Running", "Pending", "Error"]),
+    ("BubbleVariant", &["Muted", "Ghost"]),
+    ("PlanStatus", &["Pending", "InProgress", "Completed"]),
+    ("ConfirmationTone", &["Default"]),
+    ("MarkerVariant", &["Default", "Separator"]),
+    ("AttachmentState", &["Done", "Uploading", "Error"]),
+    ("CodeLineVariant", &["Default", "Added", "Removed"]),
+];
+
+/// The additions a text names: `` `NAME` (GAP) `` in the README's list,
+/// `Brindle addition (GAP): `NAME`` in a module doc. Each as `NAME (GAP)`.
+fn named_additions(text: &str, readme: bool) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let (name, gap) = if readme {
+            let Some(rest) = line.strip_prefix("- `") else {
+                continue;
+            };
+            let Some((name, rest)) = rest.split_once("` (") else {
+                continue;
+            };
+            let Some((gap, _)) = rest.split_once(')') else {
+                continue;
+            };
+            (name, gap)
+        } else {
+            let Some(rest) = line.strip_prefix("//! Brindle addition (") else {
+                continue;
+            };
+            let Some((gap, rest)) = rest.split_once("): `") else {
+                continue;
+            };
+            let Some((name, _)) = rest.split_once('`') else {
+                continue;
+            };
+            (name, gap)
+        };
+        found.insert(format!("{name} ({gap})"));
+    }
+    found
+}
+
+/// The variants of each `pub enum NAME {` in `text`, by name.
+fn enum_variants(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut found = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(name) = line
+            .trim()
+            .strip_prefix("pub enum ")
+            .and_then(|rest| rest.strip_suffix(" {"))
+        else {
+            continue;
+        };
+        let mut variants = Vec::new();
+        for line in lines.by_ref() {
+            let line = line.trim();
+            if line == "}" {
+                break;
+            }
+            let ident: String = line
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if line.starts_with(|c: char| c.is_ascii_uppercase()) && !ident.is_empty() {
+                variants.push(ident);
+            }
+        }
+        found.push((name.to_string(), variants));
+    }
+    found
+}
+
+/// What breaks `design R8` among `components` (module docs and sources by
+/// file name) and the README's "Brindle additions" `section`.
+fn additions_problems(components: &[(String, String)], section: &str) -> Vec<String> {
+    let listed = named_additions(section, true);
+    let mut marked = BTreeSet::new();
+    let mut problems = Vec::new();
+    for (file, text) in components {
+        marked.extend(named_additions(text, false));
+        for (name, variants) in enum_variants(text) {
+            let Some((_, reference)) = REFERENCE_VARIANTS
+                .iter()
+                .find(|(enum_name, _)| *enum_name == name)
+            else {
+                continue;
+            };
+            for variant in variants
+                .iter()
+                .filter(|variant| !reference.contains(&variant.as_str()))
+            {
+                let path = format!("{name}::{variant}");
+                if !listed
+                    .iter()
+                    .any(|addition| addition.starts_with(&format!("{path} (")))
+                {
+                    problems.push(format!(
+                        "{file}: `{path}` is no reference variant and no listed Brindle addition"
+                    ));
+                }
+            }
+        }
+    }
+    for addition in marked.difference(&listed) {
+        problems.push(format!(
+            "marked in a component but not listed in ui/README.md: {addition}"
+        ));
+    }
+    for addition in listed.difference(&marked) {
+        problems.push(format!(
+            "listed in ui/README.md but marked in no component: {addition}"
+        ));
+    }
+    problems
+}
+
+/// `design R8`: every Brindle addition is marked in its component and
+/// listed in `ui/README.md`, and the closed component enums hold only the
+/// reference's variants and listed additions.
+#[test]
+fn brindle_additions_are_listed() {
+    let readme = fs::read_to_string(root().join("ui/README.md")).expect("ui/README.md");
+    let section = readme
+        .split_once("\n## Brindle additions\n")
+        .map(|(_, rest)| rest.split("\n## ").next().unwrap_or(rest))
+        .expect("ui/README.md's Brindle additions section");
+    let components: Vec<(String, String)> = sources("ui/src/components")
+        .into_iter()
+        .map(|file| {
+            let text = fs::read_to_string(root().join(&file)).expect("a component");
+            (file.display().to_string(), text)
+        })
+        .collect();
+    assert_none(
+        additions_problems(&components, section),
+        "design R8: Brindle additions are marked and listed",
+    );
+}
+
+/// The check behind [`brindle_additions_are_listed`] finds a planted
+/// unlisted variant, an unlisted mark and a listing with no mark.
+#[test]
+fn an_unlisted_brindle_addition_is_found() {
+    let listed = "- `TraceStatus::Waiting` (G1): waiting.\n";
+    let component = |text: &str| vec![("trace.rs".to_string(), text.to_string())];
+    let good = "//! Brindle addition (G1): `TraceStatus::Waiting`, waiting.\npub enum TraceStatus {\n    Plain,\n    Waiting,\n}\n";
+    assert_eq!(
+        additions_problems(&component(good), listed),
+        Vec::<String>::new()
+    );
+    let unlisted = "pub enum TraceStatus {\n    Plain,\n    Sleeping,\n}\n";
+    let problems = additions_problems(&component(unlisted), "");
+    assert!(
+        problems.iter().any(|p| p.contains("TraceStatus::Sleeping")),
+        "{problems:?}"
+    );
+    let unmarked = "pub enum TraceStatus {\n    Plain,\n    Waiting,\n}\n";
+    let problems = additions_problems(&component(unmarked), listed);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("marked in no component")),
+        "{problems:?}"
+    );
+    let not_listed = additions_problems(&component(good), "");
+    assert!(
+        not_listed.iter().any(|p| p.contains("not listed")),
+        "{not_listed:?}"
+    );
+    assert_eq!(
+        enum_variants(
+            "pub enum A {\n    /// doc\n    B,\n    C { x: u8 },\n    #[default]\n    D,\n}\n"
+        ),
+        [(
+            "A".to_string(),
+            vec!["B".to_string(), "C".to_string(), "D".to_string()]
+        )]
+    );
+}
