@@ -1,16 +1,22 @@
 //! Follows: https://ui.shadcn.com/docs/ai-elements/radix/confirmation
 //!
-//! `Confirmation`: AI Elements' confirmation, an inline row asking the
+//! `Confirmation`: AI Elements' confirmation, an inline request asking the
 //! person to approve something (a tool call's permission).
 //!
-//! A title and, while [`ConfirmationState::Requested`], one small button
-//! per action the owner gives, in its order, each a keyboard stop through
-//! the focus handle the owner passes (enter, space or a primary click
-//! activates it) and asking the owner for its action by key
-//! (`on_action`). Once the owner marks it answered it shows the outcome:
-//! lucide `check` and the chosen action's label when accepted, `x` and the
-//! label when rejected, `x` and "Cancelled" when it was withdrawn; and no
-//! buttons.
+//! While [`ConfirmationState::Requested`] it is an outline [`Item`] at the
+//! small size: a `shield-check` media icon, the title, an optional
+//! description, the owner's children (a detail) in its content, and one
+//! small button per action the owner gives, in its order, each a keyboard
+//! stop through the focus handle the owner passes (enter, space or a
+//! primary click activates it) and asking the owner for its action by key
+//! (`on_action`). With a detail the actions sit in the item's footer under
+//! it (gap G3). Once the owner marks it answered it is a
+//! [`TraceLine`](crate::TraceLine): `shield-check` and the chosen action's
+//! label as its description when accepted, `shield-x` and the label when
+//! rejected, `shield-x` and "Cancelled" when it was withdrawn.
+//!
+//! Brindle addition (agents-zone-attention): `ConfirmationTone::Destructive`,
+//! a pending request's warning icon, tint and destructive border.
 //!
 //! The owner keys each action ([`ItemKey`]), so a press names the action
 //! the person saw even when the list is rebuilt.
@@ -27,6 +33,8 @@ use gpui::{
     RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, rems,
 };
 
+use crate::components::item::{Item, ItemSize, ItemVariant};
+use crate::components::trace::{TraceIcon, TraceLine};
 use crate::components::{Button, ItemKey};
 use crate::icon::Icon;
 use crate::style::{ButtonSize, ButtonVariant};
@@ -97,9 +105,9 @@ impl ConfirmationState {
     pub fn outcome(&self) -> Option<(Icon, SharedString)> {
         match self {
             ConfirmationState::Requested => None,
-            ConfirmationState::Accepted { label } => Some((Icon::Check, label.clone())),
-            ConfirmationState::Rejected { label } => Some((Icon::X, label.clone())),
-            ConfirmationState::Cancelled => Some((Icon::X, "Cancelled".into())),
+            ConfirmationState::Accepted { label } => Some((Icon::ShieldCheck, label.clone())),
+            ConfirmationState::Rejected { label } => Some((Icon::ShieldX, label.clone())),
+            ConfirmationState::Cancelled => Some((Icon::ShieldX, "Cancelled".into())),
         }
     }
 }
@@ -170,6 +178,7 @@ pub fn actions_stack(actions: &[ConfirmationAction]) -> bool {
 pub struct Confirmation {
     id: ElementId,
     title: SharedString,
+    description: Option<SharedString>,
     state: ConfirmationState,
     tone: ConfirmationTone,
     actions: Vec<ConfirmationAction>,
@@ -187,6 +196,7 @@ impl Confirmation {
         Self {
             id: id.into(),
             title: title.into(),
+            description: None,
             state,
             tone: ConfirmationTone::Default,
             actions: Vec::new(),
@@ -199,6 +209,12 @@ impl Confirmation {
     /// keep the variants the owner gives them.
     pub fn tone(mut self, tone: ConfirmationTone) -> Self {
         self.tone = tone;
+        self
+    }
+
+    /// Muted words under the title, saying what is asked.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
 
@@ -228,114 +244,105 @@ impl RenderOnce for Confirmation {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
         let frame = confirmation_frame(self.tone, &self.state, &t);
+        // Answered: a trace line, the shield and the outcome.
+        if let Some((icon, label)) = self.state.outcome() {
+            return div()
+                .id(self.id)
+                .debug_selector(|| "confirmation-outcome".into())
+                .w_full()
+                .min_w_0()
+                .child(TraceLine::new(TraceIcon::Icon(icon), self.title).description(label))
+                .into_any_element();
+        }
         let stacked = actions_stack(&self.actions);
         let muted = t.muted_foreground;
-        let footer: AnyElement = match self.state.outcome() {
-            None => div()
-                .debug_selector(|| "confirmation-actions".into())
+        let on_action = self.on_action;
+        let buttons = self.actions.into_iter().enumerate().map(|(ix, action)| {
+            let id = ElementId::NamedInteger("confirmation-action".into(), ix as u64);
+            let mut button = Button::new(id, action.label)
+                .variant(action.variant)
+                .size(ButtonSize::Sm)
+                .disabled(action.disabled);
+            if let Some(handle) = action.focus.as_ref().filter(|_| !action.disabled) {
+                button = button.focus(handle);
+            }
+            if let Some(on_action) = on_action.clone().filter(|_| !action.disabled) {
+                let key = action.key;
+                button = button.on_click(move |_, window, cx| on_action(&key, window, cx));
+            }
+            // Stacked, each action is as wide as the item (a definite
+            // width), its button at the button's own width and its
+            // description wrapping at the action's (the wrapping text
+            // pitfall: never at a measure of its own).
+            div()
+                .debug_selector(move || format!("confirmation-action-{ix}"))
                 .flex()
-                .gap_2()
-                .when(stacked, |d| d.flex_col().items_start())
-                .when(!stacked, |d| d.flex_wrap().justify_end())
-                .children(self.actions.into_iter().enumerate().map(|(ix, action)| {
-                    let id = ElementId::NamedInteger("confirmation-action".into(), ix as u64);
-                    let mut button = Button::new(id, action.label)
-                        .variant(action.variant)
-                        .size(ButtonSize::Sm)
-                        .disabled(action.disabled);
-                    if let Some(handle) = action.focus.as_ref().filter(|_| !action.disabled) {
-                        button = button.focus(handle);
-                    }
-                    if let Some(on_action) = self.on_action.clone().filter(|_| !action.disabled) {
-                        let key = action.key;
-                        button = button.on_click(move |_, window, cx| on_action(&key, window, cx));
-                    }
-                    // Stacked, each action is as wide as the confirmation
-                    // (a definite width), its button at the button's own
-                    // width and its description wrapping at the action's
-                    // (the wrapping text pitfall: never at a measure of its
-                    // own).
+                .flex_col()
+                .gap_1()
+                .min_w_0()
+                .when(stacked, |d| d.w_full().items_start())
+                .child(
                     div()
-                        .debug_selector(move || format!("confirmation-action-{ix}"))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .min_w_0()
-                        .when(stacked, |d| d.w_full().items_start())
-                        .child(
-                            div()
-                                .debug_selector(move || format!("confirmation-button-{ix}"))
-                                .child(button),
-                        )
-                        .when_some(action.description, |d, description| {
-                            d.child(
-                                div()
-                                    .debug_selector(move || {
-                                        format!("confirmation-description-{ix}")
-                                    })
-                                    .w_full()
-                                    .text_size(rems(0.75))
-                                    .text_color(muted)
-                                    .whitespace_normal()
-                                    .child(description),
-                            )
-                        })
-                }))
-                .into_any_element(),
-            Some((icon, label)) => div()
-                .debug_selector(|| "confirmation-outcome".into())
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_color(t.muted_foreground)
-                .child(icon.size(rems(1.)))
-                .child(label)
-                .into_any_element(),
-        };
-        // An alert's frame: rounded-lg border bg-card px-4 py-3 text-sm;
-        // the destructive tone tints it and puts a warning icon before the
-        // title. Its id scopes the buttons'.
-        let title = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_w_0()
-            .when(frame.warning, |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| "confirmation-warning".into())
-                        .flex_none()
-                        .child(Icon::TriangleAlert.size(rems(1.)).color(t.destructive)),
+                        .debug_selector(move || format!("confirmation-button-{ix}"))
+                        .child(button),
                 )
+                .when_some(action.description, |d, description| {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("confirmation-description-{ix}"))
+                            .w_full()
+                            .text_size(rems(0.75))
+                            .text_color(muted)
+                            .whitespace_normal()
+                            .child(description),
+                    )
+                })
+        });
+        let (icon, color) = if frame.warning {
+            (Icon::TriangleAlert, Some(t.destructive))
+        } else {
+            (Icon::ShieldCheck, None)
+        };
+        let has_detail = !self.children.is_empty();
+        let mut item = Item::new()
+            .variant(ItemVariant::Outline)
+            .size(ItemSize::Sm)
+            .media(icon, color)
+            .title(self.title)
+            .surface(
+                frame.warning.then_some(frame.background),
+                frame.warning.then_some(frame.border),
+            )
+            .debug_selector(if frame.warning {
+                "confirmation-destructive"
+            } else {
+                "confirmation"
             })
-            .child(
+            .children(self.children);
+        if let Some(description) = self.description {
+            item = item.description(description);
+        }
+        // Described actions stack in the footer, each with its words; a
+        // detail puts the actions in the footer under it (G3).
+        let item = if stacked {
+            item.footer(true).action(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(self.title),
-            );
+                    .debug_selector(|| "confirmation-actions".into())
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .children(buttons),
+            )
+        } else {
+            buttons.fold(item.footer(has_detail), |item, button| item.action(button))
+        };
         div()
             .id(self.id)
-            .when(frame.warning, |d| {
-                d.debug_selector(|| "confirmation-destructive".into())
-            })
-            .flex()
-            .flex_col()
-            .gap_2()
             .w_full()
             .min_w_0()
-            .px_4()
-            .py_3()
-            .rounded(t.radius_lg())
-            .border_1()
-            .border_color(frame.border)
-            .bg(frame.background)
-            .text_color(t.card_foreground)
-            .text_size(rems(0.875))
-            .child(title)
-            .children(self.children)
-            .child(footer)
+            .child(item)
+            .into_any_element()
     }
 }
 
@@ -356,18 +363,18 @@ mod tests {
                 label: "Allow once".into()
             }
             .outcome(),
-            Some((Icon::Check, "Allow once".into()))
+            Some((Icon::ShieldCheck, "Allow once".into()))
         );
         assert_eq!(
             ConfirmationState::Rejected {
                 label: "Reject".into()
             }
             .outcome(),
-            Some((Icon::X, "Reject".into()))
+            Some((Icon::ShieldX, "Reject".into()))
         );
         assert_eq!(
             ConfirmationState::Cancelled.outcome(),
-            Some((Icon::X, "Cancelled".into()))
+            Some((Icon::ShieldX, "Cancelled".into()))
         );
     }
 
@@ -447,15 +454,11 @@ mod tests {
         let frame = cx
             .debug_bounds("confirmation-destructive")
             .expect("the tinted frame");
-        let icon = cx
-            .debug_bounds("confirmation-warning")
-            .expect("the warning icon");
-        let actions = cx
-            .debug_bounds("confirmation-actions")
-            .expect("the buttons");
+        let icon = cx.debug_bounds("item-media").expect("the warning icon");
+        let actions = cx.debug_bounds("item-actions").expect("the buttons");
         assert!(
-            icon.left() > frame.left() && icon.bottom() <= actions.top(),
-            "{icon:?} in {frame:?}, above {actions:?}"
+            icon.left() > frame.left() && icon.right() <= actions.left(),
+            "{icon:?} in {frame:?}, before {actions:?}"
         );
         cx.update(|_, cx| {
             host.update(cx, |host, cx| {
@@ -471,7 +474,7 @@ mod tests {
             "the outcome shows"
         );
         assert_eq!(
-            cx.debug_bounds("confirmation-warning"),
+            cx.debug_bounds("confirmation-destructive"),
             None,
             "no icon once answered"
         );
@@ -724,8 +727,7 @@ mod tests {
             footer_drawn: drawn2,
         });
         cx.run_until_parked();
-        cx.debug_bounds("confirmation-actions")
-            .expect("the buttons show");
+        cx.debug_bounds("item-actions").expect("the buttons show");
         let allow = cx
             .debug_bounds("confirmation-action-0")
             .expect("Allow once shows");
@@ -756,7 +758,10 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        assert_eq!(*drawn.borrow(), ["answered"]);
+        assert!(
+            drawn.borrow().is_empty(),
+            "answered, one trace line: the detail goes"
+        );
         let outcome = cx
             .debug_bounds("confirmation-outcome")
             .expect("the outcome shows");
