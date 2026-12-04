@@ -1,10 +1,12 @@
 //! What Brindle asks the terminal server to run on Windows: the default
-//! program, the config editor's command and the merged environment, plus
+//! program and the config editor's command, plus
 //! program names and console titles. The holder builds the command line
 //! itself (`remote-agent/src/conpty/cmdline.rs`). It also builds the Unix
 //! config editor's command and the Unix default program.
 //!
 //! Pure, so they are tested on every platform.
+
+use brindle_term_core::shell_integration::PathStyle;
 
 /// `/bin/sh -c "<editor> '<path>'"`: the editor command (from `$VISUAL`,
 /// else `$EDITOR`, else nano) run through the shell so values like
@@ -80,19 +82,34 @@ pub fn unix_default_program(shell: Option<String>, args: &[String]) -> (String, 
     (shell.unwrap_or_else(|| "/bin/sh".into()), args.to_vec())
 }
 
-/// The variables for a child: `overrides` (the profile's, which win) and
-/// then `inherited`, with names compared case-insensitively as Windows does,
-/// sorted case-insensitively as `CreateProcessW` requires. Each name keeps
-/// the case of the entry that won.
-pub fn merge_environment<V>(inherited: Vec<(String, V)>, overrides: Vec<(String, V)>) -> Vec<(String, V)> {
-    let mut merged: Vec<(String, V)> = Vec::new();
-    for (name, value) in overrides.into_iter().chain(inherited) {
-        if !merged.iter().any(|(seen, _)| seen.eq_ignore_ascii_case(&name)) {
-            merged.push((name, value));
-        }
+/// The program's own title: its OSC title, unless that is empty or blank,
+/// or, where programs' paths are Windows paths (`style`), a title the
+/// console built from a program's path (`is_console_title`). When
+/// there is none, a zone's title needs the foreground process's name
+/// ([`terminal_automatic_title`]). Callers pass
+/// [`LOCAL_PATH_STYLE`](crate::terminal::process::LOCAL_PATH_STYLE).
+pub fn program_title(osc_title: Option<&str>, style: PathStyle) -> Option<&str> {
+    // A console host's default title is a Windows program's path.
+    let console_titles = match style {
+        PathStyle::Windows => true,
+        PathStyle::Posix => false,
+    };
+    osc_title.filter(|t| !t.trim().is_empty() && !(console_titles && is_console_title(t)))
+}
+
+/// Automatic title for a zone: the program's own title ([`program_title`]),
+/// else the foreground process's name (`process_name`, which the caller
+/// looks up only when there is no program title), else the profile name.
+pub fn terminal_automatic_title(
+    osc_title: Option<&str>,
+    profile_name: &str,
+    style: PathStyle,
+    process_name: Option<String>,
+) -> String {
+    match program_title(osc_title, style) {
+        Some(title) => title.to_string(),
+        None => process_name.unwrap_or_else(|| profile_name.to_string()),
     }
-    merged.sort_by_cached_key(|(name, _)| name.to_uppercase());
-    merged
 }
 
 #[cfg(test)]
@@ -210,22 +227,44 @@ mod tests {
         assert_eq!(unix_default_program(Some(String::new()), &[]), (String::new(), Vec::new()));
     }
 
+    /// The program's own title is its OSC title when that has text, with
+    /// either path style.
     #[test]
-    fn profile_entries_win_whatever_their_case() {
-        let inherited = vec![("Path".to_string(), "C:\\Windows"), ("TEMP".to_string(), "C:\\t")];
-        let overrides = vec![("path".to_string(), "C:\\tools")];
-        assert_eq!(merge_environment(inherited, overrides), [("path".to_string(), "C:\\tools"), ("TEMP".to_string(), "C:\\t")]);
+    fn a_programs_own_title_is_not_empty_or_blank() {
+        for style in [PathStyle::Posix, PathStyle::Windows] {
+            assert_eq!(program_title(Some("vim: Cargo.toml"), style), Some("vim: Cargo.toml"), "{style:?}");
+            assert_eq!(program_title(Some("  padded  "), style), Some("  padded  "), "{style:?}");
+            assert_eq!(program_title(Some(""), style), None, "{style:?}");
+            assert_eq!(program_title(Some(" \t "), style), None, "{style:?}");
+            assert_eq!(program_title(None, style), None, "{style:?}");
+        }
+    }
+
+    /// A zone's automatic title: the program's own title, else the
+    /// foreground process's name, else the profile's name.
+    #[test]
+    fn the_automatic_title_is_the_programs_then_the_process_then_the_profile() {
+        let htop = || Some("htop".to_string());
+        for style in [PathStyle::Posix, PathStyle::Windows] {
+            assert_eq!(terminal_automatic_title(Some("vim: Cargo.toml"), "Shell", style, htop()), "vim: Cargo.toml");
+            assert_eq!(terminal_automatic_title(None, "Shell", style, htop()), "htop");
+            assert_eq!(terminal_automatic_title(Some("  "), "Shell", style, htop()), "htop");
+            assert_eq!(terminal_automatic_title(None, "Shell", style, None), "Shell");
+            assert_eq!(terminal_automatic_title(Some(""), "Shell", style, None), "Shell");
+        }
     }
 
     #[test]
-    fn environment_is_sorted_case_insensitively() {
-        let inherited = vec![
-            ("windir".to_string(), 1),
-            ("ALLUSERSPROFILE".to_string(), 2),
-            ("=C:".to_string(), 3),
-            ("Path".to_string(), 4),
-        ];
-        let names: Vec<String> = merge_environment(inherited, vec![("TERM".to_string(), 5)]).into_iter().map(|(n, _)| n).collect();
-        assert_eq!(names, ["=C:", "ALLUSERSPROFILE", "Path", "TERM", "windir"]);
+    fn a_console_title_is_dropped_only_for_windows_paths() {
+        let console = r"C:\WINDOWS\system32\cmd.exe - python";
+        // A console host's title names no program: the foreground process
+        // stands in for it, else the profile.
+        assert_eq!(program_title(Some(console), PathStyle::Windows), None);
+        assert_eq!(terminal_automatic_title(Some(console), "Shell", PathStyle::Windows, Some("python".into())), "python");
+        assert_eq!(terminal_automatic_title(Some(console), "Shell", PathStyle::Windows, None), "Shell");
+        // Where programs' paths aren't Windows paths, the same text is the
+        // program's own title.
+        assert_eq!(program_title(Some(console), PathStyle::Posix), Some(console));
+        assert_eq!(terminal_automatic_title(Some(console), "Shell", PathStyle::Posix, Some("python".into())), console);
     }
 }

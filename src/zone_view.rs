@@ -26,19 +26,22 @@ use crate::agent::view::{AgentView, ConfirmLink};
 use brindle_ui::FocusStops as _;
 use gpui::Focusable as _;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
-use crate::remote::Host;
+use crate::ids::TabId;
+use crate::server::Host;
 use crate::settings::Settings;
+use crate::links;
 use crate::terminal::MIN_COLS;
 use crate::terminal::context::{Badge, BadgeKind};
 use crate::terminal::process::LOCAL_PATH_STYLE;
 use crate::terminal::progress::{self, Progress};
 use crate::terminal::status::State;
 use crate::terminal::{Terminal, TerminalEvent};
+use crate::zone_feed::ZoneEvent;
 use crate::terminal_element::cell_metrics;
 use crate::terminal_view::{GridLayout, LinkFailed, SendOutput, TerminalView};
 use crate::theme::Theme;
-use crate::workspace::{program_title, shortcut, terminal_automatic_title};
-use crate::workspace::mark::{Mark, mark};
+use crate::mark::{Mark, mark};
+use crate::terminal::cmdline::{program_title, terminal_automatic_title};
 use crate::motion::{self, Motion};
 pub use crate::zone_tree::{Direction, SplitAxis, ZoneId, ZoneTree, split_target};
 
@@ -479,7 +482,7 @@ impl ZoneContent {
     pub fn server_session(
         &self,
         cx: &App,
-    ) -> Option<(crate::remote::protocol::SessionId, Option<crate::remote::SessionKey>)> {
+    ) -> Option<(brindle_remote_protocol::SessionId, Option<crate::server::SessionKey>)> {
         match self {
             Self::Terminal(view) => view.read(cx).terminal.read(cx).server_session(),
             Self::Agent(view) => view.read(cx).agent().read(cx).server_session(),
@@ -582,7 +585,7 @@ impl ZoneContent {
                 let at_end = view.scroller().read(cx).follow() == brindle_ui::Follow::AtEnd;
                 let agent = view.agent().read(cx);
                 let now = crate::agent::view::wall_now();
-                Some(agent.model().describe(zone.0, at_end, &agent.offer(cx), &crate::terminal::links::plan_here, now))
+                Some(agent.model().describe(zone.0, at_end, &agent.offer(cx), &links::plan_here, now))
             }
         }
     }
@@ -594,7 +597,7 @@ impl ZoneContent {
             Self::Terminal(view) => view.read(cx).terminal.read(cx).screen_text(),
             Self::Agent(view) => {
                 let agent = view.read(cx).agent().read(cx);
-                agent.model().wait_text(&agent.offer(cx), &crate::terminal::links::plan_here, crate::agent::view::wall_now())
+                agent.model().wait_text(&agent.offer(cx), &links::plan_here, crate::agent::view::wall_now())
             }
         }
     }
@@ -703,6 +706,9 @@ pub struct ZoneTreeView {
     /// The zone whose bell or notification the tree passed on last, which
     /// the window's notification names ([`ZoneTreeView::notifying_profile`]).
     notifying: Option<ZoneId>,
+    /// The tab strip's height in logical pixels, supplied by `Workspace`
+    /// for estimating content bounds before a terminal's first paint.
+    strip_height: f32,
     /// Where the tree and each zone's header were laid out in the last
     /// frame, in window coordinates, for placing a menu opened from a key.
     /// Recorded while the frame is drawn, so without a notify.
@@ -757,8 +763,15 @@ impl ZoneTreeView {
             shutting_down: false,
             focus_handle: cx.focus_handle(),
             notifying: None,
+            strip_height: 0.0,
             laid_out: Rc::default(),
         }
+    }
+
+    /// Records the tab strip's height for pre-paint split-size estimates.
+    pub fn with_strip_height(mut self, height: f32) -> Self {
+        self.strip_height = height;
+        self
     }
 
     /// A closed tab can't keep the motion clock running.
@@ -818,8 +831,12 @@ impl ZoneTreeView {
                 let view = cx.new(|cx| AgentView::new(agent.clone(), theme, font_size, window, cx));
                 // The agent emits the terminals' status and title events,
                 // never `Exited`: its zone stays until the user closes it.
-                let events = cx.subscribe_in(&agent, window, move |this, _, event, window, cx| {
-                    this.on_zone_terminal_event(id, event, window, cx);
+                let events = cx.subscribe_in(&agent, window, move |this, _, event: &ZoneEvent, window, cx| {
+                    let event = match event {
+                        ZoneEvent::TitleChanged => TerminalEvent::TitleChanged,
+                        ZoneEvent::Status(notice) => TerminalEvent::Status(notice.clone()),
+                    };
+                    this.on_zone_terminal_event(id, &event, window, cx);
                 });
                 // Its links, as a terminal's: a failure for the config line,
                 // and a link that asks first for the window's confirmation.
@@ -1034,7 +1051,7 @@ impl ZoneTreeView {
             let zone = self.zones.get(&id)?;
             let (id, key) = zone.content.server_session(cx)?;
             // The state file's form: an empty key for none.
-            let key = key.map(crate::remote::SessionKey::into_string).unwrap_or_default();
+            let key = key.map(crate::server::SessionKey::into_string).unwrap_or_default();
             Some(crate::session::ServerSession { id, key })
         }
         #[cfg(not(any(target_os = "linux", windows)))]
@@ -1278,7 +1295,7 @@ impl ZoneTreeView {
         let (_, rect) = self.tree.rects().into_iter().find(|(zid, _)| *zid == id)?;
         let win_size = window.inner_window_bounds().get_bounds().size;
         let content_w = (f32::from(win_size.width) - ZONE_GAP * 2.0).max(0.0);
-        let content_h = (f32::from(win_size.height) - crate::workspace::tab_bar_height() - ZONE_GAP * 2.0).max(0.0);
+        let content_h = (f32::from(win_size.height) - self.strip_height - ZONE_GAP * 2.0).max(0.0);
         Some(size(px(content_w * rect.w as f32), px(content_h * rect.h as f32)))
     }
 
@@ -1528,7 +1545,7 @@ impl ZoneTreeView {
     /// (OpenSpec change `agents-session-list`): its profile, host,
     /// directory, what runs in it and its agent's conversation, and how
     /// recently it had focus, `base` added (larger for the active tab).
-    pub fn zone_facts(&self, tab: crate::workspace::TabId, base: u64, cx: &App) -> Vec<ZoneFacts> {
+    pub fn zone_facts(&self, tab: TabId, base: u64, cx: &App) -> Vec<ZoneFacts> {
         self.zones
             .iter()
             .filter(|(_, zone)| zone.login_for.is_none())

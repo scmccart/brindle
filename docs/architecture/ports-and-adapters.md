@@ -38,14 +38,15 @@ use crate::server::platform::{Loop, Source, Listener, Pty};
 | the terminal server's OS layer (loop, pipes and sockets, locks, detached start, PTYs, and pipe sessions: `piped`'s `Piped`, `PipeCommand` and `spawn_piped`, re-exported at `platform::`'s top, with `agent_directory` for an agent session's directory; the pure `platform/piped.rs` beside them decides the Windows flags, handle list and job, the launch, the batch-file hint, the hang-up steps and that directory) | `remote-agent/src/server/platform/` (`mod.rs` and its `unix` and `windows` sets) |
 | PTYs and pseudoconsoles | `remote-agent/src/pty.rs`, `remote-agent/src/pty/`, `remote-agent/src/conpty/` |
 | the server directory, endpoint names, access checks, scopes | `remote-protocol/src/{server_dir,endpoint,access,scope,win}.rs` |
-| the app's connection to a server | `src/remote/local/{unix,windows,pipe}.rs` |
-| a remote endpoint's transport (OpenSSH, Docker and Podman exec) | `src/remote/client.rs` |
+| the app's connection to a server | `src/server/client/{unix,windows,pipe}.rs` |
+| a remote endpoint's transport (OpenSSH, Docker and Podman exec) | `src/server/transport.rs` |
 | a local program's name and directory, the path style its directory reports use (`LOCAL_PATH_STYLE`) and whether its directory is read from the system or taken from those reports (`LOCAL_DIRECTORY`) | `src/terminal/process.rs` |
+| local environment variable name case sensitivity (`LOCAL_ENV_IGNORES_CASE`) | `src/session_env/platform.rs` |
 | the primary selection | `src/primary.rs` |
 | showing the pointer a frame sets at once, not at the mouse's next move | `src/cursor.rs` |
 | desktop notifications and window activation | `src/notify/{dbus,toast,activation}.rs` |
 | launcher registration | `src/desktop.rs` |
-| opening links | `src/terminal/links.rs` |
+| opening links | `src/links.rs` |
 | small Windows helpers | `src/win.rs` |
 | the relay, which runs on Linux only (declared under `target_os = "linux"`; every other platform refuses `relay`) | `remote-agent/src/server/relay.rs`, `remote-agent/src/liveness.rs` |
 | resources compiled into the Windows executables (icon, version, manifest; `embed-resource` exists only on a Windows build host; the helper's version resource goes into `brindle-remote` only, not the test binary `brindle-fake-acp-agent`) | `build.rs`, `remote-agent/build.rs` |
@@ -76,6 +77,19 @@ The composition root is `src/main.rs`: it takes the instance lock and handles `-
 - **R12.** Zed's `terminal` and `terminal_view` crates are GPL-3.0 and MUST NOT become dependencies, and no code is copied from them. They may be read for the shape of GPUI's API only.
 - **R13.** Inside a crate, code SHOULD be organised by concern, one module per feature with its tests. No `utils`, `helpers`, `services` or `managers` modules.
 - **R14.** Each ACP protocol version Brindle speaks MUST have one module under `remote-agent/src/acp/` (`acp/v1/`, later `acp/v2/`), and only that module names its `agent_client_protocol_schema` version module, its method names and its field names. The version a session speaks is a closed `Dialect`, chosen once from `initialize`'s answer and kept in the checkpoint; its variants are matched only in `acp/dialect.rs`, one exhaustive `match` per method, each calling the same-named item of its version's module (as R5's module sets do). Everything else in the crate reads `acp/forms.rs` and the JSON-RPC envelope (`acp/envelope.rs`), never a version: no `if v1`, no version check at a use (OpenSpec change `agents-tool-content`, decision 2). A version's error codes are read only in its module; the shared code matches `forms::Failure`.
+- **R15.** Inside `brindle` (`src/`) and `brindle-remote-agent` (`remote-agent/src/`), production code in a module MUST name only modules of its own band or a lower band (`main.rs` is the composition root and unconstrained; `fake_acp/` is a separate test binary). A name a module reaches at the crate root counts as the band it depends on: one `main.rs` imports, the band of its module; an item `main.rs` defines (a `fn`, type, `static` or `const`, with its `impl` blocks), the highest band its code names, directly or through another such item, so `crate::open_window`, which builds a `Workspace`, is Band 2. An item that names no banded module, such as `FirstPrompt`, is neutral and open to every band. Inside `remote-agent/src/server/`, `core` and `holder` MUST NOT name each other.
+  - **`brindle` bands (1 = top, 7 = bottom):**
+    - Band 1 (Composition): `instance`
+    - Band 2 (Window): `workspace`
+    - Band 3 (Window contents): `zone_view`, `picker`, `settings_dialog`, `close_confirm`, `link_confirm`
+    - Band 4 (Zone content): `agent`, `terminal_view`, `terminal_element`, `find_bar`
+    - Band 5 (Sessions and state): `terminal`, `session`, `reattach`, `layout`, `zone_tree`, `actions`, `motion`, `latency`
+    - Band 6 (Server access, shared plumbing and services): `server`, `notify`, `zone_feed`, `links`, `session_env`, `grid_size`, `tab_note`, `palette_rows`, `mark`, `ids`, `queue_marks`, `cursor`, `desktop`, `primary`
+    - Band 7 (Configuration, theme and low-level helpers): `config`, `config_edit`, `settings`, `theme`, `win`
+  - **`brindle-remote-agent` bands (1 = top, 3 = bottom):**
+    - Band 1 (Server roles and shared server plumbing): `server`
+    - Band 2 (ACP client, ConPTY, relay liveness): `acp`, `conpty`, `liveness`
+    - Band 3 (PTY): `pty`
 
 ## Anti-patterns
 
@@ -97,6 +111,7 @@ The composition root is `src/main.rs`: it takes the instance lock and handles `-
 - R5: `the_server_core_and_holder_name_no_platform_type`. CI compiles both platforms, which holds the "same item names" half.
 - R12: `no_crate_names_a_forbidden_dependency` (the dependency half; copying is a review matter).
 - R14: `acp_versions_stay_in_their_modules` (`agent_client_protocol_schema::v1` only under `acp/v1/`, and `::v2` only under `acp/v2/`; `Dialect::V` only in `acp/dialect.rs`; no `v1::` or `v2::` in `acp/reduce/`, `acp/rpc.rs` or `acp/checkpoint/`) and `acp_error_codes_stay_in_their_version` (outside `acp/v1/` and `acp/v2/`, no production line of `acp/` names `AUTH_REQUIRED` or `UNSUPPORTED_VERSION`, compares an error's `.code`, or writes a `-320…` code; `the_error_code_check_finds_a_planted_code` keeps the scan honest). Method and field names outside a version's module are review's.
+- R15: `app_modules_stay_in_their_bands` and `helper_modules_stay_in_their_bands` check every non-test top-level module's references (`crate::`, `super::` relative paths, higher-band items imported into `main.rs`, and `main.rs`'s own items that depend on a higher band) against the band tables above and check that `server/core` and `server/holder` never name each other; `the_band_tables_match_ports_r15` keeps the test tables in sync with this doc, and `an_upward_module_reference_is_found` and `a_higher_root_item_is_found` keep the scanner honest.
 
 - R10: `tests_set_no_process_environment` (no test sets or removes a process-wide environment variable: `tests/**`, `remote-agent/tests/**` and the test code of every crate's `src/`; production code is review's).
 
@@ -111,6 +126,7 @@ R6–R9, R11 and R13 rely on review.
 - [ ] Seam code decides nothing; its decisions are pure helpers with tests.
 - [ ] No platform type leaves a seam; expected failures come back as values.
 - [ ] Nothing in `brindle-ui` knows about terminals, config or `ACTIONS`.
+- [ ] Every module reference in production code points within or down its crate's bands (R15).
 
 ## References
 

@@ -16,15 +16,12 @@ use gpui::{
 
 mod conversations;
 mod launch;
-pub mod mark;
 mod notices;
 mod overlays;
 mod previews;
 mod send_output;
 pub mod tabs;
 mod targets;
-
-pub use tabs::{TabId, TabTarget};
 
 use self::conversations::ConversationsPalette;
 pub use self::launch::LaunchWith;
@@ -39,12 +36,15 @@ use crate::agent::commands::OptionPick;
 use crate::agent::{Agent, AttachRefused, OptionRefused};
 use crate::agent::spawn::OpenedBy;
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
+use crate::ids::TabId;
+use crate::mark;
 use crate::TabKind;
 use crate::config_edit;
 use crate::notify::osc::Source;
 use crate::notify::{self, Notifier};
+use crate::palette_rows::PaletteRow;
 use crate::picker::{
-    KillOutcome, Listing, Palette, PaletteEvent, PaletteRow, PromptRequest, SessionRef, SessionRow, SessionsModel, SubmitFn,
+    KillOutcome, Listing, Palette, PaletteEvent, PromptRequest, SessionRef, SessionRow, SessionsModel, SubmitFn,
 };
 use crate::settings::Zoom;
 use crate::motion::Motion;
@@ -53,14 +53,13 @@ use brindle_ui::{
     LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger,
     TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
 };
-use crate::remote::Host;
-use crate::remote::hosts::{HostState, Hosts};
-use crate::remote::protocol::client::SessionInfo;
+use crate::server::Host;
+use crate::server::hosts::{HostState, Hosts};
+use brindle_remote_protocol::client::SessionInfo;
 use crate::session::{self, RestoredTab, RestoredZoneNode, SessionStore, SnapshotTab, WindowState};
 use crate::settings::{FontPreview, Settings};
 use crate::settings_dialog::{self, SettingsDialog, SettingsEvent};
 use crate::terminal::process::{self, ElevationCache};
-use crate::terminal::shell_integration::PathStyle;
 use crate::terminal::context::Badge;
 use crate::terminal::progress::Progress;
 use crate::terminal::status::State;
@@ -74,7 +73,7 @@ use crate::zone_view::{
 use crate::agent::close::{BusyAgent, ClosePlan, close_plan, close_text, describe_busy};
 use crate::agent::view::ConfirmLink;
 use crate::link_confirm::{self, LinkConfirm, OpenLink};
-use crate::terminal::links;
+use crate::links;
 use crate::close_confirm::{CloseConfirm, Confirmed};
 
 /// The tab strip's height in logical pixels: the pill tab list's
@@ -85,7 +84,7 @@ use crate::close_confirm::{CloseConfirm, Confirmed};
 /// under it: the strip's background runs on into the margin round the cards
 /// below. (A function, not a constant: gpui reads a `Pixels` value only
 /// outside a constant.)
-pub(crate) fn tab_bar_height() -> f32 {
+fn tab_bar_height() -> f32 {
     f32::from(brindle_ui::style::rems_at_default(brindle_ui::style::TAB_LIST_HEIGHT)) + ZONE_GAP
 }
 /// The room between two tab faces, in logical pixels.
@@ -154,7 +153,7 @@ impl Tab {
     /// Recomputes the zones' titles, then the tab's: its manual title, else
     /// its active zone's title (the program's own title, else the
     /// foreground process name, else the profile name; see
-    /// [`terminal_automatic_title`]). Returns whether either changed. The
+    /// [`crate::terminal::cmdline::terminal_automatic_title`]). Returns whether either changed. The
     /// foreground name is read only when a title needs it (a program's own
     /// title, which can change thousands of times a second, never does),
     /// and on Windows is what the title tick last found off the UI thread
@@ -572,11 +571,11 @@ fn list_sessions(host: &Host, kill: Option<&SessionRef>) -> Listed {
     let kill = kill.map(|target| target.session);
     #[cfg(any(target_os = "linux", windows))]
     {
-        use crate::remote::local;
+        use crate::server::client;
 
         let connection = match host {
-            Host::Local => local::shared(host).map_err(|why| format!("{why:#}")),
-            Host::Remote(_) => local::existing(host).ok_or_else(|| format!("the connection to {} ended", host.name())),
+            Host::Local => client::shared(host).map_err(|why| format!("{why:#}")),
+            Host::Remote(_) => client::existing(host).ok_or_else(|| format!("the connection to {} ended", host.name())),
         };
         let connection = match connection {
             Ok(connection) => connection,
@@ -669,6 +668,8 @@ pub struct Workspace {
     /// Waits for the next notice's deadline, then drops what is due and
     /// waits for the one after. One at a time: a new one replaces it.
     notice_expiry: Task<()>,
+    /// Receives notification click and OSC 99 close-report outcomes.
+    _notify_subscription: Option<Subscription>,
 }
 
 impl Workspace {
@@ -699,6 +700,8 @@ impl Workspace {
                 let MenuEvent::Selected(key) = event;
                 this.context_menu_selected(key, window, cx);
             });
+        let notify_subscription =
+            Notifier::events(cx).map(|events| cx.subscribe_in(&events, window, Self::on_notify_outcome));
         // A closed window can't keep the motion clock running.
         let motion_id = cx.entity_id();
         cx.on_release(move |_, cx| Motion::want(motion_id, false, cx)).detach();
@@ -732,6 +735,7 @@ impl Workspace {
             origin,
             notices: Notices::default(),
             notice_expiry: Task::ready(()),
+            _notify_subscription: notify_subscription,
         };
         // A close the window manager or Windows asks for (its close button,
         // alt-F4, the taskbar) quits too.
@@ -912,7 +916,7 @@ impl Workspace {
             let (profile, start) = self.restored_zone(&profile, &zone.host, zone.cwd, zone.session.as_ref(), gone, &config, cx);
             started.push((id, ZoneSpec::of(profile, zone.host, &config), start));
         }
-        let view = cx.new(|cx| ZoneTreeView::from_restored(tree, started, active_id, window, cx));
+        let view = cx.new(|cx| ZoneTreeView::from_restored(tree, started, active_id, window, cx).with_strip_height(tab_bar_height()));
         for (id, note) in notes {
             view.update(cx, |zones, cx| zones.note_zone(id, &note, cx));
         }
@@ -1125,7 +1129,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> TabId {
         let spec = ZoneSpec::of(profile, host, Self::settings(cx));
-        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx));
+        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height()));
         let subscriptions = Self::zone_tab_subscriptions(&view, window, cx);
         let tab = Tab::new(view, TabOrigin::Local, subscriptions, cx);
         let id = tab.id;
@@ -1172,7 +1176,7 @@ impl Workspace {
                         (id, ZoneSpec::of(profile, host.clone(), &config), start)
                     })
                     .collect();
-                let view = cx.new(|cx| ZoneTreeView::from_restored(tree, zones, active, window, cx));
+                let view = cx.new(|cx| ZoneTreeView::from_restored(tree, zones, active, window, cx).with_strip_height(tab_bar_height()));
                 let subscriptions = Self::zone_tab_subscriptions(&view, window, cx);
                 let tab = Tab::new(view, TabOrigin::Local, subscriptions, cx);
                 let id = tab.id;
@@ -1214,7 +1218,7 @@ impl Workspace {
         match crate::reattach::session_kind(info) {
             TabKind::Terminal => ZoneStart::Terminal(Self::attached_terminal(host, info, profile, config, cx)),
             TabKind::Agent => {
-                let listed = crate::remote::ListedSession::of(info);
+                let listed = crate::server::ListedSession::of(info);
                 let directory = info.cwd.as_ref().map(PathBuf::from);
                 let started_with = info.profile.clone();
                 ZoneStart::Agent(cx.new(|cx| {
@@ -1236,12 +1240,12 @@ impl Workspace {
     ) -> Entity<Terminal> {
         // At the session's own size, so attaching resizes nothing; one
         // listed with no usable size starts at the default grid.
-        let listed = crate::remote::ListedSession::of(info);
+        let listed = crate::server::ListedSession::of(info);
         let size = crate::terminal::GridSize::listed(listed.size);
-        let request = crate::remote::local::AttachRequest {
+        let request = crate::server::client::AttachRequest {
             session: listed.session,
             key: listed.key,
-            when: crate::remote::local::Attaching::Now { cols: size.cols, rows: size.rows },
+            when: crate::server::client::Attaching::Now { cols: size.cols, rows: size.rows },
         };
         let what = crate::reattach::label(info);
         cx.new(|cx| Terminal::attach(host, request, what, profile, config, cx))
@@ -1273,13 +1277,13 @@ impl Workspace {
         match recorded {
             Some(recorded) if !host.is_local() => {
                 self.restored_sessions.push((host.clone(), recorded.clone()));
-                let key = crate::remote::SessionKey::from_wire(&recorded.key);
+                let key = crate::server::SessionKey::from_wire(&recorded.key);
                 let start = match kind {
                     TabKind::Terminal => {
-                        let request = crate::remote::local::AttachRequest {
+                        let request = crate::server::client::AttachRequest {
                             session: recorded.id,
                             key,
-                            when: crate::remote::local::Attaching::Recorded,
+                            when: crate::server::client::Attaching::Recorded,
                         };
                         let what = host.name();
                         ZoneStart::Terminal(cx.new(|cx| Terminal::attach(host, request, what, profile, config, cx)))
@@ -1560,8 +1564,15 @@ impl Workspace {
             }
             TerminalEvent::Notify99(notify) => match &notify.request {
                 Request99::Show(_) => self.on_attention(ix, event, window, cx),
-                Request99::Close(id) => Notifier::close_program(&notify.terminal, id, cx),
-                Request99::Alive(id) => Notifier::answer_alive(&notify.terminal, id, cx),
+                Request99::Close(id) => {
+                    if let Some(report) = Notifier::close_program(notify.terminal.entity_id(), id, cx) {
+                        Self::write_osc99_report(&notify.terminal, report, cx);
+                    }
+                }
+                Request99::Alive(id) => {
+                    let reply = Notifier::answer_alive(notify.terminal.entity_id(), id, cx);
+                    Self::write_osc99_report(&notify.terminal, reply, cx);
+                }
             },
             TerminalEvent::TitleChanged => {
                 // The tree says so when another zone becomes active, whose
@@ -1608,7 +1619,7 @@ impl Workspace {
             TerminalEvent::Notify(notice) => (notice.source, notice.title.as_str(), notice.body.as_str(), always, None),
             TerminalEvent::Notify99(notify) => {
                 let Request99::Show(notice) = &notify.request else { return };
-                let program = notify::ProgramNotice { terminal: notify.terminal.clone(), program: notice.program.clone() };
+                let program = notify::ProgramNotice { source: notify.terminal.entity_id(), program: notice.program.clone() };
                 (Source::Osc99, notice.title.as_str(), notice.body.as_str(), notice.occasion, Some(program))
             }
             TerminalEvent::Status(notice) => {
@@ -1621,14 +1632,62 @@ impl Workspace {
         if !notify::policy::wanted(&Self::settings(cx).notifications, source, occasion, visible, active) {
             return;
         }
-        let Some(handle) = window.window_handle().downcast::<Workspace>() else { return };
         let tab = &self.tabs[ix];
         let tab_title = notify::policy::TabTitle::of(tab.manual_title.as_deref(), &tab.title);
         // The zone it is about names its own profile.
         let profile = tab.zones.read(cx).notifying_profile();
         let (summary, body) = notify::policy::layout(source, title, body, tab_title, &profile);
-        let request = notify::Request { source, summary, body, window: handle, tab: tab.id.0, program };
+        let request = notify::Request {
+            source,
+            summary,
+            body,
+            window: window.window_handle().window_id(),
+            tab: tab.id,
+            program,
+        };
         Notifier::send(request, cx);
+    }
+
+    fn write_osc99_report(terminal: &WeakEntity<Terminal>, text: String, cx: &mut App) {
+        if terminal.update(cx, |terminal, _| terminal.write(text.into_bytes())).is_err() {
+            log::debug!("an OSC 99 reply found its terminal closed");
+        }
+    }
+
+    fn terminal_by_id(&self, source: gpui::EntityId, cx: &App) -> Option<Entity<Terminal>> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.zones.read(cx).terminals(cx))
+            .find(|terminal| terminal.entity_id() == source)
+    }
+
+    fn on_notify_outcome(
+        &mut self,
+        _: &Entity<notify::NotifyEvents>,
+        outcome: &notify::Outcome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this_window = window.window_handle().window_id();
+        match outcome {
+            notify::Outcome::Show { window: target, tab, token } => {
+                if *target == this_window {
+                    self.show_tab(*tab, window, cx);
+                    notify::activation::raise(window, token.as_deref(), cx);
+                }
+            }
+            notify::Outcome::Report { window: target, source, text } => {
+                if *target != this_window {
+                    return;
+                }
+                match self.terminal_by_id(*source, cx) {
+                    Some(terminal) => {
+                        terminal.update(cx, |terminal, _| terminal.write(text.as_bytes().to_vec()));
+                    }
+                    None => log::debug!("an OSC 99 reply found its terminal closed"),
+                }
+            }
+        }
     }
 
     /// Recomputes tab `ix`'s status dot from its terminals' records. Unlike
@@ -1661,8 +1720,8 @@ impl Workspace {
 
     /// Activates the tab with this id, if it is still open (a notification
     /// for it was clicked).
-    pub fn show_tab(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.activate(Pick::Tab(TabId(tab_id)), window, cx);
+    fn show_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(Pick::Tab(tab_id), window, cx);
     }
 
     /// Makes the tab `pick` names the active one and, unless an overlay is
@@ -1737,7 +1796,7 @@ impl Workspace {
     /// Removes the tab `id`, ending its terminals' programs. When it was the
     /// last tab on a remote endpoint that no profile connects to at launch,
     /// the launch stops waiting for that endpoint's first listing
-    /// ([`crate::remote::local::stop_listing`]), so it doesn't sweep it.
+    /// ([`crate::server::client::stop_listing`]), so it doesn't sweep it.
     fn remove_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.tab_ix(id) else { return };
         #[cfg(any(target_os = "linux", windows))]
@@ -1752,7 +1811,7 @@ impl Workspace {
             let after: Vec<Host> = self.tabs.iter().flat_map(|tab| tab.hosts(cx)).collect();
             let eager = crate::reattach::eager_hosts(Self::settings(cx));
             for host in crate::reattach::endpoints_without_tabs(&before, &after, &eager) {
-                crate::remote::local::stop_listing(&host);
+                crate::server::client::stop_listing(&host);
             }
         }
         match removed {
@@ -1776,7 +1835,7 @@ impl Workspace {
         let host = Host::of(&profile);
         let start = ZoneStart::Terminal(terminal);
         let spec = ZoneSpec::of(profile, host, &config);
-        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx));
+        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height()));
         let tab = Tab::new(view, TabOrigin::Message, Vec::new(), cx);
         self.insert_tab(tab, None, window, cx);
     }
@@ -3305,36 +3364,6 @@ fn parse_manual_title(text: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// The program's own title: its OSC title, unless that is empty or blank,
-/// or, where programs' paths are Windows paths (`style`), a title the
-/// console built from a program's path (`cmdline::is_console_title`). When
-/// there is none, a zone's title needs the foreground process's name
-/// ([`terminal_automatic_title`]). Callers pass
-/// [`process::LOCAL_PATH_STYLE`](crate::terminal::process::LOCAL_PATH_STYLE).
-pub(crate) fn program_title(osc_title: Option<&str>, style: PathStyle) -> Option<&str> {
-    // A console host's default title is a Windows program's path.
-    let console_titles = match style {
-        PathStyle::Windows => true,
-        PathStyle::Posix => false,
-    };
-    osc_title.filter(|t| !t.trim().is_empty() && !(console_titles && crate::terminal::cmdline::is_console_title(t)))
-}
-
-/// Automatic title for a zone: the program's own title ([`program_title`]),
-/// else the foreground process's name (`process_name`, which the caller
-/// looks up only when there is no program title), else the profile name.
-pub(crate) fn terminal_automatic_title(
-    osc_title: Option<&str>,
-    profile_name: &str,
-    style: PathStyle,
-    process_name: Option<String>,
-) -> String {
-    match program_title(osc_title, style) {
-        Some(title) => title.to_string(),
-        None => process_name.unwrap_or_else(|| profile_name.to_string()),
-    }
-}
-
 /// Updates `displayed` to `manual_title` when set, else to `automatic_title`.
 /// Returns whether `displayed` changed.
 fn refresh_displayed_title(displayed: &mut SharedString, manual_title: Option<&str>, automatic_title: &str) -> bool {
@@ -3677,18 +3706,6 @@ fn describe_menu(entries: &[MenuEntry], highlighted: Option<usize>) -> String {
         out.push('\n');
     }
     out
-}
-
-/// The keys that run `action` in the element `focus`, as the palettes show them.
-pub(crate) fn shortcut(action: &dyn Action, focus: &FocusHandle, window: &Window) -> Option<SharedString> {
-    let binding = window.highest_precedence_binding_for_action_in(action, focus)?;
-    Some(keys_text(&binding))
-}
-
-/// A binding's keystrokes as the keymap prints them (`ctrl-alt-1`), with a
-/// space between strokes.
-fn keys_text(binding: &gpui::KeyBinding) -> SharedString {
-    binding.keystrokes().iter().map(|k| k.unparse()).collect::<Vec<_>>().join(" ").into()
 }
 
 /// The command that opens `path` in `$VISUAL`, else `$EDITOR`, else nano,
@@ -4697,33 +4714,6 @@ mod tests {
         assert_eq!(renamed("Work", &[]), None);
     }
 
-    /// The program's own title is its OSC title when that has text, with
-    /// either path style.
-    #[test]
-    fn a_programs_own_title_is_not_empty_or_blank() {
-        for style in [PathStyle::Posix, PathStyle::Windows] {
-            assert_eq!(program_title(Some("vim: Cargo.toml"), style), Some("vim: Cargo.toml"), "{style:?}");
-            assert_eq!(program_title(Some("  padded  "), style), Some("  padded  "), "{style:?}");
-            assert_eq!(program_title(Some(""), style), None, "{style:?}");
-            assert_eq!(program_title(Some(" \t "), style), None, "{style:?}");
-            assert_eq!(program_title(None, style), None, "{style:?}");
-        }
-    }
-
-    /// A zone's automatic title: the program's own title, else the
-    /// foreground process's name, else the profile's name.
-    #[test]
-    fn the_automatic_title_is_the_programs_then_the_process_then_the_profile() {
-        let htop = || Some("htop".to_string());
-        for style in [PathStyle::Posix, PathStyle::Windows] {
-            assert_eq!(terminal_automatic_title(Some("vim: Cargo.toml"), "Shell", style, htop()), "vim: Cargo.toml");
-            assert_eq!(terminal_automatic_title(None, "Shell", style, htop()), "htop");
-            assert_eq!(terminal_automatic_title(Some("  "), "Shell", style, htop()), "htop");
-            assert_eq!(terminal_automatic_title(None, "Shell", style, None), "Shell");
-            assert_eq!(terminal_automatic_title(Some(""), "Shell", style, None), "Shell");
-        }
-    }
-
     #[test]
     fn title_refresh_automatic_manual_and_clear() {
         let mut displayed = SharedString::default();
@@ -4751,17 +4741,106 @@ mod tests {
         assert_eq!(displayed.as_ref(), "bash");
     }
 
-    #[test]
-    fn a_console_title_is_dropped_only_for_windows_paths() {
-        let console = r"C:\WINDOWS\system32\cmd.exe - python";
-        // A console host's title names no program: the foreground process
-        // stands in for it, else the profile.
-        assert_eq!(program_title(Some(console), PathStyle::Windows), None);
-        assert_eq!(terminal_automatic_title(Some(console), "Shell", PathStyle::Windows, Some("python".into())), "python");
-        assert_eq!(terminal_automatic_title(Some(console), "Shell", PathStyle::Windows, None), "Shell");
-        // Where programs' paths aren't Windows paths, the same text is the
-        // program's own title.
-        assert_eq!(program_title(Some(console), PathStyle::Posix), Some(console));
-        assert_eq!(terminal_automatic_title(Some(console), "Shell", PathStyle::Posix, Some("python".into())), console);
+    #[gpui::test]
+    fn notify_outcomes_activate_matching_tabs_and_route_reports(cx: &mut gpui::TestAppContext) {
+        let events = cx.update(|cx| {
+            brindle_ui::init(cx);
+            cx.bind_keys(crate::actions::default_bindings());
+            Settings::set_ui_theme(&Theme::default(), cx);
+            cx.set_global(Settings::new(
+                shell_and_work(),
+                crate::config::ConfigReport::default(),
+                Vec::new(),
+            ));
+            notify::Notifier::init_for_test(cx)
+        });
+
+        let (workspace, cx) = cx.add_window_view(|window, cx| {
+            Workspace::new(
+                Launch::Attach { session: 1, target: Box::new(Err("first".into())) },
+                "test".into(),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+
+        let (this_window, tab1_id, tab2_id, t1_id, t2_id) = workspace.update_in(cx, |ws, window, cx| {
+            ws.launch_attach(2, Err("second".into()), window, cx);
+            assert_eq!(ws.tabs.len(), 2);
+            ws.tabs[0].bell = true;
+            let tab1_id = ws.tabs[0].id;
+            let tab2_id = ws.tabs[1].id;
+            assert_eq!(ws.strip.active(), Some(tab2_id));
+            let t1_id = ws.tabs[0].zones.read(cx).terminals(cx)[0].entity_id();
+            let t2_id = ws.tabs[1].zones.read(cx).terminals(cx)[0].entity_id();
+            assert!(ws.terminal_by_id(t1_id, cx).is_some());
+            assert!(ws.terminal_by_id(t2_id, cx).is_some());
+            assert!(ws.terminal_by_id(gpui::EntityId::from(999_999u64), cx).is_none());
+            (window.window_handle().window_id(), tab1_id, tab2_id, t1_id, t2_id)
+        });
+        cx.run_until_parked();
+
+        let other_window = gpui::WindowId::from(this_window.as_u64() + 100);
+        // Outcome for another window does not switch tabs or clear bell.
+        cx.update(|_, cx| {
+            events.update(cx, |_, cx| {
+                cx.emit(notify::Outcome::Show { window: other_window, tab: tab1_id, token: None });
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.strip.active(), Some(tab2_id));
+            assert!(ws.tabs[0].bell);
+        });
+
+        // Unknown tab id in this window is a no-op.
+        cx.update(|_, cx| {
+            events.update(cx, |_, cx| {
+                cx.emit(notify::Outcome::Show { window: this_window, tab: TabId(999_999), token: None });
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.strip.active(), Some(tab2_id));
+            assert!(ws.tabs[0].bell);
+        });
+
+        // Matching window + tab activates the tab and clears its bell.
+        cx.update(|_, cx| {
+            events.update(cx, |_, cx| {
+                cx.emit(notify::Outcome::Show { window: this_window, tab: tab1_id, token: None });
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, _| {
+            assert_eq!(ws.strip.active(), Some(tab1_id));
+            assert!(!ws.tabs[0].bell);
+        });
+
+        // A report reaches its terminal only in its own window; one for a
+        // closed terminal or another window writes nothing anywhere.
+        cx.update(|_, cx| {
+            events.update(cx, |_, cx| {
+                cx.emit(notify::Outcome::Report { window: this_window, source: t1_id, text: "\x1b]99;i=1;\x1b\\".into() });
+                cx.emit(notify::Outcome::Report {
+                    window: this_window,
+                    source: gpui::EntityId::from(999_999u64),
+                    text: "\x1b]99;i=2;\x1b\\".into(),
+                });
+                cx.emit(notify::Outcome::Report {
+                    window: other_window,
+                    source: t2_id,
+                    text: "\x1b]99;i=3;\x1b\\".into(),
+                });
+            });
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |ws, cx| {
+            let t1 = ws.terminal_by_id(t1_id, cx).expect("tab 1's terminal");
+            let t2 = ws.terminal_by_id(t2_id, cx).expect("tab 2's terminal");
+            assert_eq!(t1.read(cx).written(), b"\x1b]99;i=1;\x1b\\".to_vec());
+            assert_eq!(t2.read(cx).written(), Vec::<u8>::new());
+        });
     }
 }

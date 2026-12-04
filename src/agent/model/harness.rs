@@ -8,7 +8,7 @@ use crate::agent::transcript::{
     DiffLine, Event, FileChange, FileOp, HoldReason, Hunk, OptionCategory, OptionControl, PAGE_BYTES, PermissionKind,
     PermissionOption, StopReason, ToolItem, ToolKind, ToolStatus,
 };
-use crate::terminal::links::Plan;
+use crate::links::Plan;
 
 /// The continue offer of `model` with its profile found, as the dump
 /// takes it.
@@ -206,7 +206,7 @@ pub(super) fn texts(model: &ChatModel) -> Vec<String> {
 
 /// The plan Brindle would make on a Linux machine named `thishost`.
 pub(super) fn linux(uri: &str) -> Plan {
-    crate::terminal::links::plan(uri, "thishost", false)
+    crate::links::plan(uri, "thishost", false)
 }
 
 /// An entry's blocks, rendered as the model renders them.

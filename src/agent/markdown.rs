@@ -21,7 +21,7 @@ use brindle_ui::{
 use gpui::SharedString;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::terminal::links::{self, Plan, Refusal};
+use crate::links::{self, Plan, Refusal};
 
 /// How deep lists and quotes nest before deeper ones are kept as the
 /// paragraphs of their text at this depth.
@@ -948,7 +948,7 @@ pub fn last_code(block: &RichBlock) -> Option<&Code> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::terminal::links::plan;
+    use crate::links::plan;
 
     /// Each part's kind and shown text.
     fn kinds(source: &str) -> Vec<(String, String)> {

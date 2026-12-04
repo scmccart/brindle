@@ -13,7 +13,7 @@ Brindle's shell is expensive to test: a view needs a window, a server role needs
 - The boundary is plain data, never a GPUI handle, a socket or a callback into the world.
 
 ```rust
-// src/terminal/pace.rs: the pacing decision is pure, and `now` is a parameter.
+// src/zone_feed/pace.rs: the pacing decision is pure, and `now` is a parameter.
 pub fn step(last_update: Option<Instant>, quick: u32, now: Instant) -> (u32, Option<Duration>) { … }
 
 // The event task around it only reads the clock and waits:
@@ -74,17 +74,22 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `term-core/src/pointer.rs` | a terminal's OSC 22 pointer shape stacks after each set, push or pop, the names Brindle shows, and the reply each query gets |
 | `term-core/src/kitty.rs` | what one OSC 99 chunk says: its id, payload type, metadata and checked payload, or that it is ignored |
 | `src/notify/kitty.rs` | how a terminal's OSC 99 chunks come together into notifications, the replies and reports written back byte for byte, what a click or a close writes, and which notifications are open, replaced or closed |
+| `src/grid_size.rs` | grid cell dimensions, limits (`clamped`), and attach sizes (`listed`) shared by terminals and relay requests |
+| `src/tab_note.rs` | terminal notice-line formatting (`line`, stripping C0/C1 controls) and repeat suppression (`NoteGate`) |
+| `src/session_env/mod.rs` | child and merged session environments (`child_env`, `merged_env`, `merge_environment`) for terminals, agents, and relay spawns |
+| `src/zone_feed/events.rs` | the shared event gate (`EventGate`, `EVENT_MARKS`), admitting, merging, and dropping side events at high/low marks |
 | `src/terminal/{keys,mouse}.rs` | xterm key and mouse encodings |
 | `src/terminal/pointer.rs` | the platform pointer each OSC 22 shape shows as, and which pointer the grid shows (link, selection, program, Brindle's own) |
-| `src/terminal/cmdline.rs` | the Windows default program, the Unix and Windows editor commands, the merged environment, the Unix default program |
+| `src/terminal/cmdline.rs` | the Windows default program, the Unix and Windows editor commands, the Unix default program, and the terminal title rules (`program_title`, `terminal_automatic_title`) |
 | `src/terminal/feedback.rs` | the label a mouse copy or paste shows at the pointer: its text, whether it shows, fades or is gone at a moment, when it must next be drawn, and that a new one replaces the old |
 | `src/terminal/dir_check.rs` | whether the directory a local program last reported exists, from checks the terminal runs off the UI thread: which directory to check next, one at a time, and which answer still counts |
 | `src/notify/policy.rs` | whether to notify, the notification's text, rate limits |
 | `src/agent/transcript.rs` | the app's one door to `brindle-transcript` (its re-exports), and the status a live or listed agent session's activity shows |
 | `src/agent/spawn.rs` | what an agent session's start asks for: its command, directory and environment, local or remote |
 | `src/agent/close.rs` | whether closing zones asks first (a working or blocked agent among them), and the question's words |
-| `src/remote/local/endpoint_env.rs` | which environment a remote start runs in: the messages that start a program, the endpoint's environments from `RELAY_HOST`, the login shell's or the SSH session's for each start, the request's over it, and the fallback line's words |
-| `src/remote/local/upload.rs` | a connection's uploads: one at a time, the others waiting their turn; an upload's begin, then its pieces one at a time as the writer takes each, then its end; what a stop and a lost link do |
+| `src/server/agent.rs` | client-side agent session outcomes (`NotSent`, `ReplyError`, `StartFailure`), decoded sink payloads (`ConversationPage`, `AttachmentChunk`, `FoundFiles`), the protocol 4 gate (`agent_start`), and `SPAWN_AGENT`/`AGENT_RESTART` request structs (`Keeping`, `AgentSpawnRequest`, `AgentRestartRequest`) |
+| `src/server/client/endpoint_env.rs` | which environment a remote start runs in: the messages that start a program, the endpoint's environments from `RELAY_HOST`, the login shell's or the SSH session's for each start, the request's over it, and the fallback line's words |
+| `src/server/client/upload.rs` | a connection's uploads: one at a time, the others waiting their turn; an upload's begin, then its pieces one at a time as the writer takes each, then its end; what a stop and a lost link do |
 | `src/agent/login.rs` | what an agent's terminal login runs: its command and arguments, the variables it applies and the ones it leaves out (`DENIED_ENV`), whether the profile's command re-parses its arguments (a batch file, `cmd /c`, `ssh`) and withholds it, and the environment the login's zone gets |
 | `src/agent/shared.rs` | the fold an agent session's reader and its zone share: the transcript from the server's events, and what changed since the zone last looked |
 | `src/agent/markdown.rs` | the app's one door to `pulldown-cmark` (`only_the_markdown_module_names_the_parser`): an agent message's or thought's Markdown as `brindle-ui`'s rich-text blocks, one part per top-level block, with bare URLs, tooltips and the nesting and table-width bounds; what a press on a link an agent wrote does; and the dump's words for a part |
@@ -96,7 +101,10 @@ Every line of production code in these is pure. `the_pure_modules_read_nothing_a
 | `src/layout.rs` | the layout a tab is detached with (`record`), and which tabs and splits a launch rebuilds from them (`group`) |
 | `src/zone_tree.rs` | a local tab's split tree of zones (`ZoneTree`, `ZoneId`): a split, a removal, each zone's rectangle and which zone a directional move focuses; and where a split's new zone runs and starts (`split_target`) |
 | `src/reattach.rs` | which profile a session takes, which sessions are swept into tabs, which endpoints stay connected |
-| `src/workspace/{tabs,launch,overlays,previews,notices,mark,targets}.rs` | which agent zone takes a terminal's output; which tab is active once one is added, removed, switched to or moved, and where a new one goes; the directory a new tab starts in; what asking for an overlay does while another shows; the theme and profile a tab shows while the settings dialog previews them; which transient notices the config line shows, and when the next one goes; whether a tab's face or a zone's header leads with a dot or a spinner |
+| `src/ids.rs` | stable window identities (`TabId`, `TabTarget`, `ZoneId`) |
+| `src/mark.rs` | whether a tab's face or a zone's header leads with a dot or a spinner (`Mark`, `mark`) |
+| `src/workspace/{tabs,launch,overlays,previews,notices,targets}.rs` | which agent zone takes a terminal's output; which tab is active once one is added, removed, switched to or moved, and where a new one goes; the directory a new tab starts in; what asking for an overlay does while another shows; the theme and profile a tab shows while the settings dialog previews them; which transient notices the config line shows, and when the next one goes |
+| `src/palette_rows.rs` | plain palette rows and groups (`PaletteRow`, `PaletteGroup`) |
 | `src/picker/sessions.rs` | the sessions palette's state and rows: what each endpoint listed, the sessions killed from it and the failed kills, the highlighted row, whether every endpoint has answered |
 | `src/settings_dialog/themes.rs` | the settings dialog's Theme section (`ThemesState`): the theme list and its selection by name, the theme editor and its fields (`FieldId`), what deleting a theme refuses, and the `ConfigEdit` each operation writes |
 | `ui/src/filter.rs`, `ui/src/primitives/placement.rs` | filtering, where an overlay goes |
@@ -125,12 +133,11 @@ These modules mix pure items with shell code, which a text search can't tell apa
 
 | Pure code | What it decides |
 | --- | --- |
-| `src/terminal/pace.rs` (`step`, `draw_wait`) | when the event task waits; when an agent zone draws its growing messages |
+| `src/zone_feed/pace.rs` (`step`, `draw_wait`) | when the event task waits; when an agent zone draws its growing messages |
 | `src/session.rs` (`merge_windows`, `drop_lost_zones`, `record_zones`, `resolve_tab`) | which windows, tabs and zones a launch restores, and the zones a tab is saved with |
 | `src/settings.rs` (`Settings::new`, `Settings::zoomed`) | the fonts and sizes a config and a preview resolve to, and the zoom a key leaves |
 | `src/settings_dialog.rs` (`Model`, `focus_target`), `src/settings_dialog/profiles.rs` (`ProfilesState`, `ProfileEditor`), `src/settings_dialog/fonts.rs` (`FontsState`), `src/settings_dialog/clipboard.rs` (`ClipboardState`) | overlay state and rows, which buttons are enabled, where focus goes, and the `ConfigEdit` each operation writes |
 | `ui/src/text_input.rs` (`EditState`) | editing |
-| `src/workspace.rs` (`program_title`) | whether an OSC title is the program's own, by the path style of the programs' paths |
 | `src/desktop.rs` (`without_verbatim_prefix`) | a Windows path without its verbatim `\\?\` prefix |
 | `src/notify/mod.rs` (`escape_markup`) | a notification's text as D-Bus markup |
 | `src/notify/toast.rs` (`xml`, `action_key`) | a toast's XML, with its buttons and silence, and the action a toast's activation arguments stand for |
@@ -168,7 +175,7 @@ The shell is the GPUI entities (`Workspace`, `ZoneTreeView`, `TerminalView`, `Pa
 - `platform_cfgs_stay_in_their_seams` (`ports R4`) holds R7's `cfg` half in production code: outside the seams and `ports R4`'s excepted files nothing is platform-gated, and `brindle-term-core` has no platform `cfg` at all.
 - `the_neutral_code_is_never_gated` holds R7's `cfg` half inside the seams too, for the code every platform calls, wherever it sits:
   - **Modules:** the whole pure modules (`PURE_MODULES`, the first table) and `NEUTRAL_MODULES` (`remote-protocol/src/server_dir.rs`, which reads the working directory, so it isn't a whole pure module). A lint-only `cfg_attr` aside, their production code and their own `mod` declaration have no platform `cfg`, and each ancestor's declaration has none or exactly `cfg(any(target_os = "linux", windows))`, Brindle's two platforms.
-  - **Items:** `NEUTRAL_ITEMS`, the second table's items in files that have platform `cfg`s, a seam or a file on `ports R4`'s exception (`desktop::without_verbatim_prefix`, `notify::escape_markup`, `instance::{socket_path_in, pipe_name_for}`, `workspace::program_title`). Each `fn` is at column 0, so not inside an inline module, with no platform `cfg` among its attributes.
+  - **Items:** `NEUTRAL_ITEMS`, the second table's items in files that have platform `cfg`s, a seam or a file on `ports R4`'s exception (`desktop::without_verbatim_prefix`, `notify::escape_markup`, `notify::toast::{xml, action_key}`, `instance::{socket_path_in, pipe_name_for}`). Each `fn` is at column 0, so not inside an inline module, with no platform `cfg` among its attributes.
   - `every_neutral_module_and_item_exists` keeps both lists real, and `a_gated_neutral_module_is_found`, `a_gated_neutral_item_is_found` and `a_lint_only_cfg_attr_and_test_code_do_not_count` plant each case.
 - Testing on every platform, keeping `Path` off another platform's paths, and keeping the other pure items in shell modules ungated are review matters.
 - R1 and R5–R10 otherwise rely on review, as do R2 and R3 for the pure items in shell modules (the second table). Only the reviewer stops an item row, such as `pace::step` or `session::resolve_tab`, from calling `Instant::now()`; the check stops a whole module.

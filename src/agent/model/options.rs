@@ -3,7 +3,7 @@
 
 use crate::agent::commands::{self, Completion, CompletionAction, CompletionKey, Local, OptionItem, Pick, Stage};
 use crate::agent::transcript::{OptionControl, SessionOption};
-use crate::remote::protocol::client::OptionValue;
+use brindle_remote_protocol::client::OptionValue;
 
 use super::ChatModel;
 

@@ -7,19 +7,7 @@
 //! change (`types R3`). An index a method returns is valid only within the
 //! call that asked for it.
 
-/// A tab's identity for the life of the window: what the strip's triggers,
-/// a tab menu and a notification name it by, wherever it moves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct TabId(pub u64);
-
-/// The tab `ActivateTab` goes to: the nth from the left (from 0; alt-1 to
-/// alt-8, `activate_tab_N`), or the last whatever its number (`last_tab`,
-/// alt-9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TabTarget {
-    Nth(usize),
-    Last,
-}
+use crate::ids::{TabId, TabTarget};
 
 /// The tab [`Tabs::pick`] makes active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -12,7 +12,7 @@
 //! are always queued, and are bounded by the session's one lifetime and the
 //! requests its zone sent.
 //!
-//! The connection calls it through [`crate::remote::local`]'s
+//! The connection calls it through [`crate::server::client`]'s
 //! `SessionSink`, under `Connection::deliver`'s `catch_unwind`: an event it
 //! can't decode or fold, or a panic, breaks the session (it is detached,
 //! still running), as an emulator failure breaks a terminal's.
@@ -26,10 +26,10 @@ use serde_json::Value;
 
 use crate::agent::conversations::Page;
 use crate::agent::model::{ReplyError, StartFailure};
-use crate::remote::protocol::client::{AgentConversations, AgentFiles, AttachmentPiece};
+use crate::server::agent::{AttachmentChunk, ConversationPage, FoundFiles};
 use crate::agent::shared::AgentShared;
-use crate::remote::protocol::RequestId;
-use crate::terminal::events::{Admit, EventGate, Kind, Merge, Recovered};
+use brindle_remote_protocol::RequestId;
+use crate::zone_feed::events::{Admit, EventGate, Kind, Merge, Recovered};
 
 /// What an agent session's sink tells its zone, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,7 +215,7 @@ impl Sink {
         for event in events {
             let text = event.to_string();
             if text.as_bytes().windows(marker.len()).any(|window| window == marker) {
-                panic!("{}: a transcript event held its marker", crate::terminal::SINK_PANIC);
+                panic!("{}: a transcript event held its marker", crate::zone_feed::SINK_PANIC);
             }
         }
     }
@@ -278,14 +278,14 @@ impl Sink {
 
     /// `AGENT_CONVERSATIONS` answering the list `request`: the page goes to
     /// the zone in place of the request's reply.
-    pub fn conversations(&mut self, request: RequestId, listed: AgentConversations) {
+    pub fn conversations(&mut self, request: RequestId, listed: ConversationPage) {
         self.send(AgentEvent::Conversations { request, page: Page::of(listed) });
     }
 
     /// `ATTACHMENT` answering the read `request`: the piece goes to the
     /// zone in place of the request's reply.
-    pub fn attachment(&mut self, request: RequestId, piece: AttachmentPiece) {
-        let AttachmentPiece { offset, total, data, .. } = piece;
+    pub fn attachment(&mut self, request: RequestId, piece: AttachmentChunk) {
+        let AttachmentChunk { offset, total, data, .. } = piece;
         self.send(AgentEvent::Attachment { request, offset, total, data });
     }
 
@@ -296,8 +296,8 @@ impl Sink {
 
     /// `AGENT_FILES` answering the search `request`: the files go to the
     /// zone in place of the request's reply.
-    pub fn files(&mut self, request: RequestId, found: AgentFiles) {
-        let AgentFiles { query, paths, partial, .. } = found;
+    pub fn files(&mut self, request: RequestId, found: FoundFiles) {
+        let FoundFiles { query, paths, partial } = found;
         self.send(AgentEvent::Files { request, query, paths, partial });
     }
 
@@ -337,11 +337,86 @@ impl Sink {
     }
 }
 
+/// How the server client's reader thread (`Connection::deliver`, under
+/// `catch_unwind`) and session thread (`Session::running`) deliver events
+/// into an agent zone's sink. Output (a relay's lost-link line, an
+/// attach's retry line) is a terminal's: an agent session has none, so it
+/// is logged and dropped.
+impl crate::server::SessionSink for Sink {
+    fn output(&mut self, bytes: &[u8]) {
+        log::debug!("agent session: {} bytes of terminal output dropped", bytes.len());
+    }
+
+    fn note(&mut self, text: &str) {
+        Sink::note(self, text);
+    }
+
+    fn endpoint_note(&mut self, text: &str) {
+        Sink::endpoint_note(self, text);
+    }
+
+    fn replay(&mut self, active: bool) {
+        Sink::replay(self, active);
+    }
+
+    fn exited(&mut self, code: Option<i32>) {
+        Sink::exited(self, code);
+    }
+
+    fn lost(&mut self, reason: &str) {
+        Sink::lost(self, reason);
+    }
+
+    fn failed(&mut self, error: &anyhow::Error) {
+        Sink::failed(self, error);
+    }
+
+    fn broken(&mut self, reason: &str) {
+        Sink::broken(self, reason);
+    }
+
+    fn transcript(&mut self, events: Vec<Value>) -> Result<(), String> {
+        Sink::transcript(self, events)
+    }
+
+    fn reply(&mut self, request: RequestId, outcome: Result<(), ReplyError>) {
+        Sink::reply(self, request, outcome);
+    }
+
+    fn running(&mut self) {
+        Sink::running(self);
+    }
+
+    fn page(&mut self, request: RequestId, events: Vec<Value>, last: Option<bool>) -> Result<(), String> {
+        Sink::page(self, request, events, last)
+    }
+
+    fn conversations(&mut self, request: RequestId, listed: ConversationPage) {
+        Sink::conversations(self, request, listed);
+    }
+
+    fn attachment(&mut self, request: RequestId, piece: AttachmentChunk) {
+        Sink::attachment(self, request, piece);
+    }
+
+    fn upload_progress(&mut self, request: RequestId, sent: u64) {
+        Sink::upload_progress(self, request, sent);
+    }
+
+    fn files(&mut self, request: RequestId, found: FoundFiles) {
+        Sink::files(self, request, found);
+    }
+
+    fn link_down(&mut self) {
+        Sink::link_down(self);
+    }
+}
+
 /// The fault switch's marker, read when a sink is made: only a debug build
 /// has the switch.
 #[cfg(debug_assertions)]
 fn fault_marker() -> Option<Vec<u8>> {
-    std::env::var_os(crate::terminal::SINK_PANIC).filter(|value| !value.is_empty()).map(|value| value.into_encoded_bytes())
+    std::env::var_os(crate::zone_feed::SINK_PANIC).filter(|value| !value.is_empty()).map(|value| value.into_encoded_bytes())
 }
 
 /// A release build has no fault switch.
@@ -468,11 +543,9 @@ mod tests {
     #[test]
     fn a_lists_answer_reaches_the_zone_as_a_page() {
         use crate::agent::conversations::{Listed, Page};
-        use crate::remote::protocol::client::{AgentConversations, ListedConversation};
+        use brindle_remote_protocol::client::ListedConversation;
         let (mut sink, mut feed) = Sink::with_fault(None);
-        let listed = AgentConversations {
-            req: 4,
-            session: 7,
+        let listed = ConversationPage {
             conversations: vec![
                 ListedConversation { id: "b".into(), title: Some("Fix".into()), updated: None },
                 ListedConversation { id: "a".into(), title: None, updated: Some("2026-11-01T00:00:00Z".into()) },
@@ -495,7 +568,7 @@ mod tests {
     #[test]
     fn a_reads_piece_and_an_uploads_progress_reach_the_zone() {
         let (mut sink, mut feed) = Sink::with_fault(None);
-        let piece = AttachmentPiece { req: 5, session: 7, id: 3, offset: 4, total: 7, data: b"ok\n".to_vec() };
+        let piece = AttachmentChunk { id: 3, offset: 4, total: 7, data: b"ok\n".to_vec() };
         sink.attachment(5, piece);
         sink.upload_progress(6, 1024);
         assert_eq!(
@@ -512,7 +585,7 @@ mod tests {
     #[test]
     fn a_searchs_answer_reaches_the_zone_as_its_files() {
         let (mut sink, mut feed) = Sink::with_fault(None);
-        let found = AgentFiles { req: 6, session: 7, query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true };
+        let found = FoundFiles { query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true };
         sink.files(6, found);
         assert_eq!(
             taken(&mut feed),

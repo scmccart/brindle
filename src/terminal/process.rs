@@ -21,26 +21,14 @@ use super::context::Elevation;
 use super::shell_integration::PathStyle;
 
 /// How a program on this machine spells the directories it reports (OSC 7,
-/// 9;9). [`crate::remote::Host::path_style`] picks it for a local session.
+/// 9;9). [`crate::server::Host::path_style`] picks it for a local session.
 #[cfg(windows)]
 pub const LOCAL_PATH_STYLE: PathStyle = PathStyle::Windows;
 
 /// How a program on this machine spells the directories it reports (OSC 7,
-/// 9;9). [`crate::remote::Host::path_style`] picks it for a local session.
+/// 9;9). [`crate::server::Host::path_style`] picks it for a local session.
 #[cfg(not(windows))]
 pub const LOCAL_PATH_STYLE: PathStyle = PathStyle::Posix;
-
-/// Whether a program's environment on this machine names its variables
-/// case-insensitively, as Windows does: an agent's environment is merged
-/// that way (`agent::spawn`).
-#[cfg(windows)]
-pub const LOCAL_ENV_IGNORES_CASE: bool = true;
-
-/// Whether a program's environment on this machine names its variables
-/// case-insensitively, as Windows does: an agent's environment is merged
-/// that way (`agent::spawn`).
-#[cfg(not(windows))]
-pub const LOCAL_ENV_IGNORES_CASE: bool = false;
 
 /// The line end of text copied from a grid on this machine.
 #[cfg(windows)]

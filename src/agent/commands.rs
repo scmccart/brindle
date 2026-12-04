@@ -17,8 +17,8 @@ use std::ops::Range;
 use brindle_ui::filter::fuzzy_match;
 
 use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, SessionOption, SlashCommand};
-use crate::picker::{PaletteGroup, PaletteRow};
-use crate::remote::protocol::client::OptionValue;
+use crate::palette_rows::{PaletteGroup, PaletteRow};
+use brindle_remote_protocol::client::OptionValue;
 
 /// What every option command's long name starts with: `/brindle:model` is
 /// always Brindle's, whatever the agent offers (the server leaves out an

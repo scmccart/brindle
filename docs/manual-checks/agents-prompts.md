@@ -156,7 +156,7 @@ scripts/run-throwaway.ps1 -Config C:/Temp/agents-check.toml -Log
   - Covered by `agent::model::attach::tests::a_send_goes_upload_by_upload_with_its_progress_then_prompts`: the progress counts the bytes taken of the total.
   - Covered by `progress_and_the_long_text_line_read_as_sizes`: the text reads "sending attachments: 1 MiB of 5 MiB".
   - Covered by `a_stop_mid_upload_ends_the_send_and_keeps_the_draft`: a stop mid-piece ends the send and keeps the draft.
-  - Covered by `remote::local::upload::tests::a_stop_ends_an_upload_at_any_point`.
+  - Covered by `server::client::upload::tests::a_stop_ends_an_upload_at_any_point`.
   - Covered by the helper's upload tests in `server/core/attachments.rs` and `remote-agent/tests/agents.rs`: pieces, ends, abandoned uploads and a core restart.
   - Covered by `agent-image-bounds`: an image over 5 MiB, and a prompt over 8 MiB, are refused.
 - [ ] **A slow send over a real slow link.** Over SSH on a slow link, send about 8 MiB of images.

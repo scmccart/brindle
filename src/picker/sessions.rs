@@ -6,11 +6,11 @@
 
 use gpui::SharedString;
 
-use super::{PaletteGroup, PaletteRow};
 use crate::config::Config;
-use crate::remote::protocol::SessionId;
-use crate::remote::protocol::client::SessionInfo;
-use crate::remote::{Host, SessionKey};
+use crate::palette_rows::{PaletteGroup, PaletteRow};
+use brindle_remote_protocol::SessionId;
+use brindle_remote_protocol::client::SessionInfo;
+use crate::server::{Host, SessionKey};
 
 /// How an endpoint answered the sessions palette's listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -698,7 +698,7 @@ mod tests {
     /// session for enter and `picker_kill` as a terminal's does.
     #[test]
     fn agent_sessions_are_listed_with_their_status() {
-        use crate::remote::protocol::client::{AgentActivity, AgentInfo};
+        use brindle_remote_protocol::client::{AgentActivity, AgentInfo};
         let agent = SessionInfo {
             command: "claude-code-acp".into(),
             cwd: Some("/src".into()),
@@ -719,7 +719,7 @@ mod tests {
     /// and the filter matches the title.
     #[test]
     fn an_agent_row_reads_its_conversations_title() {
-        use crate::remote::protocol::client::{AgentActivity, AgentInfo};
+        use brindle_remote_protocol::client::{AgentActivity, AgentInfo};
         let agent = |session, title: Option<&str>| SessionInfo {
             command: "claude-code-acp".into(),
             agent: Some(AgentInfo { activity: AgentActivity::Done, name: None, title: title.map(Into::into), updated_at: None }),
@@ -741,7 +741,7 @@ mod tests {
     /// palette reads a time; a time that doesn't parse shows nothing.
     #[test]
     fn an_agent_row_reads_when_its_conversation_was_updated() {
-        use crate::remote::protocol::client::{AgentActivity, AgentInfo};
+        use brindle_remote_protocol::client::{AgentActivity, AgentInfo};
         let now = crate::agent::conversations::rfc3339("2026-11-28T19:10:00Z").unwrap() as u64;
         let agent = |session, title: Option<&str>, updated: &str| SessionInfo {
             command: "claude-agent-acp".into(),

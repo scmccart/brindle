@@ -3,12 +3,11 @@
 
 use std::fmt;
 
+use brindle_term_core::context::BadgeKind;
+use brindle_term_core::progress::Progress;
+use brindle_term_core::status::State;
 use gpui::{Hsla, Rgba};
 use serde::{Deserialize, Deserializer};
-
-use crate::terminal::context::BadgeKind;
-use crate::terminal::progress::Progress;
-use crate::terminal::status::State;
 
 /// How opaque an indeterminate progress bar is: it is faint, and doesn't
 /// move.
@@ -678,7 +677,7 @@ mod tests {
     /// whole width for indeterminate.
     #[test]
     fn progress_bars_take_their_length_from_the_percent_and_colour_from_the_palette() {
-        use crate::terminal::progress::Percent;
+        use brindle_term_core::progress::Percent;
         let theme = builtin_theme("tokyo-night").unwrap();
         let muted = Color::hex(0x123456).hsla();
         let pct = |n| Percent::clamped(n);

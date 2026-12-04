@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::agent::transcript::{
     Attachment, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, clean, image_type,
 };
-use crate::remote::protocol::client::{PromptAttachment, UploadKind};
+use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
 use super::change::Mark;
 use super::{ChatModel, RequestId};

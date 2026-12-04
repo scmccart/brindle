@@ -58,7 +58,7 @@ flowchart TB
 - **Between the crate's modules nothing points up.** `server/` names `acp/`, `pty`, `conpty/` and `liveness.rs`; `conpty/` names `pty`; none of them names `server/`. The core and the holder name the same shared pieces and never each other.
 - **Inside a role, files name each other both ways.** A policy file is pure, and takes what it decides over from its role: `core/policy.rs` names `clients::ClientToken`, `sessions::{Life, Ownership, CHECKPOINT_AFTER}` and the core's limits, and `attachments.rs` and `files.rs` re-export the seam's plain listing types (`Listed`, `DirEntry`).
 - **One two-way pair, by design.** `event_loop.rs` and `daemon.rs` re-export their platform's items, and the platform modules name the types those two files define for both platforms (`Interest`, `timestamp`).
-- **`tests/architecture.rs` holds part of this:** the schema crate stays in `acp/`, and a platform `cfg` stays in its seam. The order between the modules is kept by review.
+- **`tests/architecture.rs` holds part of this:** the schema crate stays in `acp/`, a platform `cfg` stays in its seam, and `helper_modules_stay_in_their_bands` enforces module band order and keeps `server/core` and `server/holder` separated (`ports R15`).
 
 ## The core (`serve`)
 
@@ -359,6 +359,6 @@ flowchart TB
     style start fill:none,stroke:#888,stroke-dasharray:5 5
 ```
 
-Four processes start server roles: Brindle's client and a relay start a core, the core starts holders, and a holder starts a core when its own is gone. The relay, the core and a holder use the detached start drawn here. Brindle can't, since the app never depends on the helper crate: its starter is its own (`src/remote/local/unix.rs`, `windows.rs`). Both sides share the scope rules and the ready pipe, which live in `brindle-remote-protocol`.
+Four processes start server roles: Brindle's client and a relay start a core, the core starts holders, and a holder starts a core when its own is gone. The relay, the core and a holder use the detached start drawn here. Brindle can't, since the app never depends on the helper crate: its starter is its own (`src/server/client/unix.rs`, `windows.rs`). Both sides share the scope rules and the ready pipe, which live in `brindle-remote-protocol`.
 
 `check` connects to no core. It answers from its arguments whether this build's core speaks the H1 versions named.

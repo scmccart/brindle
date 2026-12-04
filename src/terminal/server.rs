@@ -19,13 +19,13 @@ use parking_lot::Mutex;
 
 use super::pointer::Screen;
 use super::shell_integration::{Marks, Parser};
-use super::tab_note::{self, NoteGate};
+use crate::tab_note::{self, NoteGate};
 #[cfg(debug_assertions)]
-use super::SINK_PANIC;
+use crate::zone_feed::SINK_PANIC;
 use super::{ChannelEvent, GridSize, Listener};
 use alacritty_terminal::grid::Dimensions as _;
 use crate::notify::osc::{Found, Scanner};
-use crate::remote::local::SessionSink;
+use crate::server::SessionSink;
 
 pub struct Sink {
     term: Arc<FairMutex<Term<Listener>>>,

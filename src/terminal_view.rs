@@ -22,7 +22,8 @@ use crate::find_bar::{FindBar, LastFind};
 use crate::latency::Latency;
 use crate::terminal::feedback::{FeedbackKind, FeedbackSlot, Phase};
 use crate::terminal::mouse::{self, Button};
-use crate::terminal::{Link, NoOutput, Terminal, keys, links, pointer, report_focus};
+use crate::links;
+use crate::terminal::{Link, NoOutput, Terminal, keys, pointer, report_focus};
 use crate::terminal_element::TerminalElement;
 
 /// Geometry of the last painted frame, used for hit-testing.
@@ -764,7 +765,7 @@ impl TerminalView {
     /// Shows the label for a mouse copy or paste at `at` (window
     /// coordinates), replacing any label already showing, and starts the
     /// one task that redraws its fade. The task waits on a timer between
-    /// frames, so the UI thread's queue stays idle (`terminal/pace.rs`), and
+    /// frames, so the UI thread's queue stays idle (`zone_feed/pace.rs`), and
     /// ends once the label is gone.
     fn show_feedback(&mut self, kind: FeedbackKind, at: Point<Pixels>, cx: &mut Context<Self>) {
         let now = Instant::now();

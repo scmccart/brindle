@@ -20,7 +20,7 @@ use crate::agent::tool::{Shown, ToolPolicy};
 use crate::agent::transcript::{
     Activity, AgentState, Conversation, Entry, EntryId, SessionOption, Slot, SlashCommand, TurnState, Window,
 };
-use crate::terminal::status::State;
+use brindle_term_core::status::State;
 
 use attention::AgentNotice;
 use blocks::Rich;
@@ -70,11 +70,12 @@ pub use change::Due;
 #[cfg(test)]
 pub(crate) use change::RENDER_PROBE;
 pub use choosing::{Choose, LaunchChoice, Leaving, ListDone, ListFor, ListerState, OnChoosing, ZoneChoice};
-pub use ledger::{LINK_DOWN, NotSent, Replied, ReplyError, Sent};
+pub use crate::server::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
+pub use ledger::{Replied, Sent};
 pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, MethodChoice};
 pub use options::KeyOutcome;
 pub use paging::{Earlier, Fetch};
-pub use phase::{AgentPhase, Link, PromptStatus, StartFailure, agent_start};
+pub use phase::{AgentPhase, Link, PromptStatus};
 pub use plan::{PlanParts, Plans, Summary, left_out, plan_status};
 pub use prompt::{First, Submit};
 #[cfg(test)]
@@ -85,9 +86,6 @@ pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
 pub use limits::{EpochSeconds, ShownLimit};
 pub use usage::{UsageLevel, UsageNote};
-
-/// The client protocol version that carries agent sessions.
-pub const AGENT_PROTOCOL: u32 = 4;
 
 /// A request's id on the session's connection (the client protocol's
 /// `req`), which its `OK` or `ERROR` names.
@@ -618,7 +616,7 @@ mod tests {
             Replied::PlanRefused("the plan wasn't dismissed: the session has no plan \"design\"".into())
         );
         assert_eq!(zone.model.refusal(), None, "not beside the input");
-        for (why, text) in [(NotSent::Gone, UNSENT), (NotSent::LinkDown, ledger::LINK_DOWN)] {
+        for (why, text) in [(NotSent::Gone, UNSENT), (NotSent::LinkDown, LINK_DOWN)] {
             let refused = Replied::PlanRefused(format!("the plan wasn't dismissed: {text}"));
             assert_eq!(zone.model.not_sent(Sent::DismissPlan, why), refused, "{why:?}");
             assert_eq!(zone.model.refusal(), None, "{why:?}");

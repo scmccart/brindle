@@ -67,7 +67,7 @@ impl ZoneTreeView {
         let axis = login_axis(self.fits(agent_zone, SplitAxis::Horizontal, window, cx));
         let cwd = self.zone_working_directory(agent_zone, cx);
         let config: Config = Settings::get(cx).config.clone();
-        let ignore_case = spec.host.is_local() && crate::terminal::process::LOCAL_ENV_IGNORES_CASE;
+        let ignore_case = spec.host.is_local() && crate::session_env::LOCAL_ENV_IGNORES_CASE;
         let mut profile = spec.profile.clone();
         profile.env = login::overlay(&profile.env, &plan.env, ignore_case);
         let new_id = ZoneId(self.next_id);

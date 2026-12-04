@@ -5,7 +5,7 @@
 use crate::FirstPrompt;
 use crate::agent::transcript::{AgentState, Entry, EntryId, Slot, Window};
 
-use super::{ChatModel, RequestId};
+use super::{ChatModel, LINK_DOWN, NotSent, ReplyError, RequestId};
 use super::attach::{Draft, SendStep, same_attachments};
 use super::choosing::{LaunchChoice, ListDone, ListFor};
 use super::paging::Paging;
@@ -15,10 +15,6 @@ use super::queue::{queue_row, without_session};
 
 /// Why a list couldn't go while the zone's session is still being set up.
 pub const STARTING: &str = "the agent session is still starting";
-
-/// What a fetch, or another request that never waits for the next link,
-/// fails with while the link is down.
-pub const LINK_DOWN: &str = "the connection to the terminal server is down";
 
 /// What a refused or unsent dismissal's notice starts with (OpenSpec
 /// change `agents-plans`).
@@ -32,53 +28,6 @@ pub const PROMPT_NOT_TAKEN: &str = "the connection to the terminal server droppe
 /// whether it arrived.
 pub const PROMPT_MAYBE_TAKEN: &str =
     "the connection to the terminal server dropped as the prompt was sent; it may have reached the agent";
-
-/// Why a request wasn't sent (OpenSpec change `agents-client-state-fixes`,
-/// decision 1): what the model does with it is [`ChatModel::not_sent`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotSent {
-    /// The session isn't handed to the zone yet: nothing was sent, and the
-    /// zone can send once it runs.
-    Starting,
-    /// The zone let it go, it never started, or the connection no longer
-    /// shows it (exited, lost, broken): nothing was sent, and nothing will
-    /// be.
-    Gone,
-    /// The link is down, for a request that never waits for the next link
-    /// (a fetch).
-    LinkDown,
-    /// The link's core doesn't take the request: a file search on a core
-    /// whose `WELCOME` didn't offer it (OpenSpec change
-    /// `agents-file-mentions`, decision 8). Nothing was sent.
-    NotOffered,
-}
-
-/// How a request the zone sent failed (decision 5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReplyError {
-    /// The core refused it, or it never went out: nothing happened.
-    Failed(String),
-    /// It was written on a link that went down before its answer: the core
-    /// may have taken it.
-    Unanswered(String),
-}
-
-/// The tests' refusals: the core's.
-#[cfg(test)]
-impl From<&str> for ReplyError {
-    fn from(why: &str) -> Self {
-        Self::Failed(why.to_string())
-    }
-}
-
-impl ReplyError {
-    /// What it says.
-    pub fn text(&self) -> &str {
-        match self {
-            Self::Failed(why) | Self::Unanswered(why) => why,
-        }
-    }
-}
 
 /// A prompt as the zone sent it: its text, and the newest entry the zone
 /// held then, which the replay is searched after when its answer is lost

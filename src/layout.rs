@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::remote::protocol::client::SessionInfo;
-use crate::zone_view::{SplitAxis, ZoneId, ZoneTree};
+use brindle_remote_protocol::client::SessionInfo;
+use crate::zone_tree::{SplitAxis, ZoneId, ZoneTree};
 
 /// The blob format this build writes and reads; another is ignored.
 pub const VERSION: u32 = 1;
@@ -497,7 +497,7 @@ mod tests {
     }
 
     fn agent(info: SessionInfo) -> SessionInfo {
-        use crate::remote::protocol::client::{AgentActivity, AgentInfo};
+        use brindle_remote_protocol::client::{AgentActivity, AgentInfo};
         SessionInfo { agent: Some(AgentInfo { activity: AgentActivity::Done, name: None, title: None, updated_at: None }), ..info }
     }
 

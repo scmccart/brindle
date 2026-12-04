@@ -65,8 +65,7 @@ pub fn target_plan(mut zones: Vec<AgentTarget>) -> Target {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace::tabs::TabId;
-    use crate::zone_tree::ZoneId;
+    use crate::ids::{TabId, ZoneId};
 
     fn zone(tab: u64, zone: u64, recency: u64) -> AgentTarget {
         AgentTarget {

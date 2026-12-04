@@ -922,6 +922,135 @@ fn only_the_diff_module_names_similar() {
     );
 }
 
+/// Wire message envelopes from `brindle_remote_protocol` that carry
+/// protocol framing (`Frame`, `ToCore`, `ToClient`, `RelayHost`,
+/// `RelayMessage`, `holder`) or `req`/`session`-routed messages and therefore
+/// stop at `src/server/client` (`types R9`).
+const WIRE_ENVELOPES: [&str; 48] = [
+    "brindle_remote_protocol::Frame",
+    "brindle_remote_protocol::holder",
+    "brindle_remote_protocol::client::ToCore",
+    "brindle_remote_protocol::client::ToClient",
+    "brindle_remote_protocol::client::Data",
+    "brindle_remote_protocol::client::Spawned",
+    "brindle_remote_protocol::client::Resize",
+    "brindle_remote_protocol::client::SessionRef",
+    "brindle_remote_protocol::client::SetLayout",
+    "brindle_remote_protocol::client::Exit",
+    "brindle_remote_protocol::client::ReplayStart",
+    "brindle_remote_protocol::client::Request",
+    "brindle_remote_protocol::client::Kill",
+    "brindle_remote_protocol::client::Reparent",
+    "brindle_remote_protocol::client::ErrorMessage",
+    "brindle_remote_protocol::client::AgentRequest",
+    "brindle_remote_protocol::client::Transcript",
+    "brindle_remote_protocol::client::Process",
+    "brindle_remote_protocol::client::Sessions",
+    "brindle_remote_protocol::client::ServerStatus",
+    "brindle_remote_protocol::client::AgentConversations",
+    "brindle_remote_protocol::client::AgentFiles",
+    "brindle_remote_protocol::client::AttachmentPiece",
+    "brindle_remote_protocol::client::AgentPrompt",
+    "brindle_remote_protocol::client::AgentPage",
+    "brindle_remote_protocol::client::AgentFetch",
+    "brindle_remote_protocol::client::AgentPermission",
+    "brindle_remote_protocol::client::AgentList",
+    "brindle_remote_protocol::client::AgentChoose",
+    "brindle_remote_protocol::client::AgentRestart",
+    "brindle_remote_protocol::client::AgentLogin",
+    "brindle_remote_protocol::client::AgentSetOption",
+    "brindle_remote_protocol::client::AgentSetTitle",
+    "brindle_remote_protocol::client::AgentDismissPlan",
+    "brindle_remote_protocol::client::AgentFindFiles",
+    "brindle_remote_protocol::client::AgentUploadBegin",
+    "brindle_remote_protocol::client::AgentUploadChunk",
+    "brindle_remote_protocol::client::AgentUploadEnd",
+    "brindle_remote_protocol::client::AgentReadAttachment",
+    "brindle_remote_protocol::client::SpawnAgent",
+    "brindle_remote_protocol::client::Spawn",
+    "brindle_remote_protocol::client::Attach",
+    "brindle_remote_protocol::client::Detach",
+    "brindle_remote_protocol::client::Hello",
+    "brindle_remote_protocol::client::Welcome",
+    "brindle_remote_protocol::relay::RelayHost",
+    "brindle_remote_protocol::relay::RelayError",
+    "brindle_remote_protocol::relay::RelayMessage",
+];
+
+/// The production lines of `text` that name a wire message envelope
+/// (`WIRE_ENVELOPES`), including glob imports that pull one into scope.
+fn wire_envelope_lines(text: &str) -> Vec<usize> {
+    let lines = production_lines(text);
+    let mut found: BTreeSet<usize> = needle_lines(&lines, &WIRE_ENVELOPES).into_iter().collect();
+    let code = lines
+        .iter()
+        .map(|(_, line)| line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (at, imports) in use_items(&code) {
+        let glob_hits = imports.iter().any(|import| {
+            import.local == "*"
+                && WIRE_ENVELOPES.iter().any(|needle| {
+                    names_path(&import.path, needle)
+                        || needle
+                            .strip_prefix(&import.path)
+                            .is_some_and(|tail| tail.starts_with("::"))
+                })
+        });
+        if glob_hits {
+            let index = code[..at].matches('\n').count();
+            found.insert(lines[index].0);
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// types R9: wire message envelopes stop at `src/server/client`.
+#[test]
+fn only_the_server_client_names_wire_envelopes() {
+    let (_, test_modules) = scan_production();
+    let mut found = Vec::new();
+    for (file, text) in production_texts() {
+        if !file.starts_with("src/")
+            || file == "src/server/client.rs"
+            || file.starts_with("src/server/client/")
+            || in_test_module(&file, &test_modules)
+        {
+            continue;
+        }
+        let original: Vec<&str> = text.lines().collect();
+        for number in wire_envelope_lines(&text) {
+            found.push(format!("{file}:{number}: {}", original[number - 1].trim()));
+        }
+    }
+    assert_none(
+        found,
+        "wire message envelopes stop at src/server/client (docs/architecture/illegal-states-unrepresentable.md R9); \
+         pass current-version plain value types instead",
+    );
+}
+
+/// The wire-envelope check catches imported, glob-imported, and full-path
+/// envelopes in production code while allowing plain value types and test code.
+#[test]
+fn a_wire_envelope_outside_the_server_client_is_found() {
+    let code = "\
+use brindle_remote_protocol::client::{self, AgentFiles, OptionValue};
+use brindle_remote_protocol::client::*;
+fn ok(v: OptionValue) -> OptionValue { v }
+fn via_alias(f: client::AgentPrompt) -> client::AgentPrompt { f }
+fn full() { let _ = std::mem::size_of::<brindle_remote_protocol::client::ToCore>(); }
+fn transcript(_: brindle_remote_protocol::client::Transcript) {}
+fn holder(_: brindle_remote_protocol::holder::ToHolder) {}
+#[cfg(test)]
+mod tests {
+    use brindle_remote_protocol::client::AgentConversations;
+    fn check(_: AgentConversations) {}
+}
+";
+    assert_eq!(wire_envelope_lines(code), vec![1, 2, 4, 5, 6, 7]);
+}
+
 /// ports R2: components reach the system only through gpui.
 #[test]
 fn brindle_ui_does_no_io_of_its_own() {
@@ -1222,12 +1351,16 @@ fn f() {
 ///
 /// A directory module joins file by file, so a file added to it can't skip
 /// the check; its test-only `harness.rs` is test code and stays out.
-const PURE_MODULES: [&str; 112] = [
+const PURE_MODULES: [&str; 119] = [
     "term-core/src/progress.rs",
     "term-core/src/context.rs",
     "term-core/src/pointer.rs",
     "term-core/src/kitty.rs",
     "src/notify/kitty.rs",
+    "src/grid_size.rs",
+    "src/tab_note.rs",
+    "src/session_env/mod.rs",
+    "src/zone_feed/events.rs",
     "src/terminal/keys.rs",
     "src/terminal/mouse.rs",
     "src/terminal/pointer.rs",
@@ -1238,8 +1371,9 @@ const PURE_MODULES: [&str; 112] = [
     "src/agent/transcript.rs",
     "src/agent/spawn.rs",
     "src/agent/close.rs",
-    "src/remote/local/endpoint_env.rs",
-    "src/remote/local/upload.rs",
+    "src/server/agent.rs",
+    "src/server/client/endpoint_env.rs",
+    "src/server/client/upload.rs",
     "src/agent/login.rs",
     "src/agent/shared.rs",
     "src/agent/markdown.rs",
@@ -1273,8 +1407,10 @@ const PURE_MODULES: [&str; 112] = [
     "src/workspace/overlays.rs",
     "src/workspace/previews.rs",
     "src/workspace/notices.rs",
-    "src/workspace/mark.rs",
+    "src/ids.rs",
+    "src/mark.rs",
     "src/workspace/targets.rs",
+    "src/palette_rows.rs",
     "src/picker/sessions.rs",
     "src/settings_dialog/themes.rs",
     "ui/src/filter.rs",
@@ -1547,13 +1683,15 @@ const SEAMS: &[&str] = &[
     "remote-protocol/src/scope.rs",
     "remote-protocol/src/win.rs",
     // the app's connection to a server
-    "src/remote/local/unix.rs",
-    "src/remote/local/windows.rs",
-    "src/remote/local/pipe.rs",
+    "src/server/client/unix.rs",
+    "src/server/client/windows.rs",
+    "src/server/client/pipe.rs",
     // a remote endpoint's transport
-    "src/remote/client.rs",
+    "src/server/transport.rs",
     // a local program's name and directory, and its directory reports' path style
     "src/terminal/process.rs",
+    // local environment case sensitivity
+    "src/session_env/platform.rs",
     // the primary selection
     "src/primary.rs",
     // showing a frame's pointer at once
@@ -1565,7 +1703,7 @@ const SEAMS: &[&str] = &[
     // launcher registration
     "src/desktop.rs",
     // opening links
-    "src/terminal/links.rs",
+    "src/links.rs",
     // small Windows helpers
     "src/win.rs",
     // the relay, which runs on Linux only
@@ -1583,8 +1721,8 @@ const R4_EXCEPTION: [&str; 15] = [
     "src/instance.rs",
     "src/main.rs",
     "src/notify/mod.rs",
-    "src/remote/local.rs",
-    "src/remote/mod.rs",
+    "src/server/client.rs",
+    "src/server/mod.rs",
     "src/session.rs",
     "src/settings.rs",
     "src/terminal/mod.rs",
@@ -2538,14 +2676,13 @@ const NEUTRAL_MODULES: [&str; 1] = ["remote-protocol/src/server_dir.rs"];
 /// Pure items in seam and shell files that one platform's code calls, as
 /// (file, `fn` name), from `fcis`'s "Pure items in shell modules" table:
 /// each is a `fn` at the top of its file with no platform `cfg` on it.
-const NEUTRAL_ITEMS: [(&str, &str); 7] = [
+const NEUTRAL_ITEMS: [(&str, &str); 6] = [
     ("src/desktop.rs", "without_verbatim_prefix"),
     ("src/notify/mod.rs", "escape_markup"),
     ("src/notify/toast.rs", "xml"),
     ("src/notify/toast.rs", "action_key"),
     ("src/instance.rs", "socket_path_in"),
     ("src/instance.rs", "pipe_name_for"),
-    ("src/workspace.rs", "program_title"),
 ];
 
 /// The one gate a neutral module's ancestor may carry, as written without
@@ -3201,4 +3338,667 @@ mod tests {
     assert_eq!(test_env_writes("fn f() { std::env::set_var(\"A\", \"1\"); }\n", true), [1]);
     assert_eq!(test_env_writes("fn f() { std::env::set_var(\"A\", \"1\"); }\n", false), Vec::<usize>::new());
     assert_eq!(test_env_writes("fn f() { std::env::var(\"A\"); }\n", true), Vec::<usize>::new());
+}
+
+// ports R15: inside `brindle` and `brindle-remote-agent`, production code in a
+// module names only modules of its own band or a lower band.
+
+/// `docs/architecture/ports-and-adapters.md` R15's band assignment for `brindle`
+/// (`src/`): `(top-level module, band)` from 1 (top) to 7 (bottom).
+const APP_BANDS: &[(&str, usize)] = &[
+    ("instance", 1),
+    ("workspace", 2),
+    ("zone_view", 3),
+    ("picker", 3),
+    ("settings_dialog", 3),
+    ("close_confirm", 3),
+    ("link_confirm", 3),
+    ("agent", 4),
+    ("terminal_view", 4),
+    ("terminal_element", 4),
+    ("find_bar", 4),
+    ("terminal", 5),
+    ("session", 5),
+    ("reattach", 5),
+    ("layout", 5),
+    ("zone_tree", 5),
+    ("actions", 5),
+    ("motion", 5),
+    ("latency", 5),
+    ("server", 6),
+    ("notify", 6),
+    ("zone_feed", 6),
+    ("links", 6),
+    ("session_env", 6),
+    ("grid_size", 6),
+    ("tab_note", 6),
+    ("palette_rows", 6),
+    ("mark", 6),
+    ("ids", 6),
+    ("queue_marks", 6),
+    ("cursor", 6),
+    ("desktop", 6),
+    ("primary", 6),
+    ("config", 7),
+    ("config_edit", 7),
+    ("settings", 7),
+    ("theme", 7),
+    ("win", 7),
+];
+
+/// `docs/architecture/ports-and-adapters.md` R15's band assignment for
+/// `brindle-remote-agent` (`remote-agent/src/`): `(top-level module, band)`
+/// from 1 (top) to 3 (bottom).
+const HELPER_BANDS: &[(&str, usize)] = &[
+    ("server", 1),
+    ("acp", 2),
+    ("conpty", 2),
+    ("liveness", 2),
+    ("pty", 3),
+];
+
+/// Module path segments of `file` under `prefix`
+/// (`"src/server/client/connection.rs"` -> `["server", "client", "connection"]`,
+/// `"src/server/mod.rs"` -> `["server"]`).
+fn module_segments<'a>(file: &'a str, prefix: &str) -> Vec<&'a str> {
+    let rest = file.strip_prefix(prefix).unwrap_or(file);
+    let rest = rest.strip_suffix(".rs").unwrap_or(rest);
+    let mut segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.last() == Some(&"mod") {
+        segments.pop();
+    }
+    segments
+}
+
+/// Resolves leading `super::` segments in `path` against `segments`, returning
+/// candidate `crate::...` paths. Non-`super::` paths are returned as-is.
+fn canonicalize_super(path: &str, segments: &[&str]) -> Vec<String> {
+    let mut supers = 0usize;
+    let mut rest = path;
+    while let Some(tail) = rest.strip_prefix("super::") {
+        supers += 1;
+        rest = tail;
+    }
+    if rest == "super" {
+        supers += 1;
+        rest = "";
+    }
+    if supers == 0 {
+        return vec![path.to_string()];
+    }
+    let join = |base: &[&str], tail: &str| match (base.is_empty(), tail.is_empty()) {
+        (true, true) => "crate".to_string(),
+        (true, false) => format!("crate::{tail}"),
+        (false, true) => format!("crate::{}", base.join("::")),
+        (false, false) => format!("crate::{}::{tail}", base.join("::")),
+    };
+    let mut out = Vec::new();
+    if supers <= segments.len() {
+        out.push(join(&segments[..segments.len() - supers], rest));
+    } else {
+        out.push(join(&[], rest));
+    }
+    // Inline `mod`s inside `server/{core,holder}.rs` add nesting levels beyond
+    // file segments, so also check `crate::server::<rest>` when crossing past `server`.
+    if segments.first() == Some(&"server") && supers >= segments.len() {
+        out.push(join(&["server"], rest));
+    }
+    out
+}
+
+/// The band of the module an import's path starts in, if it is one of `bands`.
+fn import_band(import: &Import, bands: &[(&str, usize)]) -> Option<usize> {
+    let rel = import.path.strip_prefix("crate::").unwrap_or(&import.path);
+    let top = rel.split("::").next().unwrap_or(rel);
+    bands.iter().find(|(module, _)| *module == top).map(|(_, band)| *band)
+}
+
+/// The name a top-level line of `main.rs` defines (`fn`, `struct`, `enum`,
+/// `union`, `trait`, `type`, `static`, `const`), or the type an `impl` block
+/// at the top level is for, whose code counts as that type's.
+fn root_item_name(line: &str) -> Option<String> {
+    let mut rest = line.trim_start();
+    for prefix in ["pub(crate) ", "pub(super) ", "pub ", "const ", "async ", "unsafe ", "extern \"C\" "] {
+        // `const` is a prefix only of `const fn`; else it is the item.
+        if let Some(tail) = rest.strip_prefix(prefix)
+            && (prefix != "const " || tail.starts_with("fn ") || tail.starts_with("unsafe "))
+        {
+            rest = tail;
+        }
+    }
+    let word = |text: &str| -> Option<String> {
+        let name: String = text.trim_start().chars().take_while(|c| is_word(*c)).collect();
+        (!name.is_empty()).then_some(name)
+    };
+    if let Some(tail) = rest.strip_prefix("impl") {
+        let tail = tail.trim_start();
+        // Skip `impl<…>`'s generics, then take the type after any `Trait for`.
+        let tail = if tail.starts_with('<') {
+            let mut depth = 0usize;
+            let end = tail
+                .char_indices()
+                .find(|(_, c)| {
+                    match c {
+                        '<' => depth += 1,
+                        '>' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .map_or(tail.len(), |(at, _)| at + 1);
+            &tail[end..]
+        } else {
+            tail
+        };
+        let head = tail.split('{').next().unwrap_or(tail);
+        let ty = head.rsplit_once(" for ").map_or(head, |(_, ty)| ty);
+        let ty = ty.split('<').next().unwrap_or(ty).trim();
+        return word(ty.rsplit("::").next().unwrap_or(ty));
+    }
+    ["fn ", "struct ", "enum ", "union ", "trait ", "type ", "static mut ", "static ", "const "]
+        .iter()
+        .find_map(|keyword| rest.strip_prefix(keyword))
+        .and_then(word)
+}
+
+/// The band each top-level item of `main.rs` (`main_text`) depends on: the
+/// highest band (lowest number) among the modules its code (an `impl`
+/// block's included) names through `crate::`, a bare `module::` path, a name
+/// `main.rs` imports from a module, or another such item, to a fixed point.
+/// An item that names no module of `bands` is neutral and absent (ports R15).
+fn root_item_bands(main_text: &str, bands: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    let code = production(main_text).code;
+    let imports: Vec<Import> = use_items(&code)
+        .into_iter()
+        .flat_map(|(_, imports)| imports)
+        .filter(|import| import.local != "*")
+        .collect();
+    // Each top-level item's code, by the name it defines: a line at column 0
+    // starts a span, which runs to the next one (closing brackets excepted).
+    let mut bodies: BTreeMap<String, String> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for line in code.lines() {
+        let starts_span = line.starts_with(|c: char| !c.is_whitespace() && !matches!(c, '}' | ')' | ']'));
+        if starts_span {
+            current = root_item_name(line);
+        }
+        if let Some(name) = &current {
+            let body = bodies.entry(name.clone()).or_default();
+            body.push_str(&line.replace("crate::", ""));
+            body.push('\n');
+        }
+    }
+    // The names each body uses at the head of a path or alone, with whether
+    // a `::` follows (a module's name counts only as a path's head).
+    let words = |body: &str| -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < body.len() {
+            let rest = &body[at..];
+            let Some(first) = rest.chars().next() else { break };
+            if !is_word(first) {
+                at += first.len_utf8();
+                continue;
+            }
+            let len: usize = rest.chars().take_while(|c| is_word(*c)).map(char::len_utf8).sum();
+            let before = &body[..at];
+            let after = &body[at + len..];
+            if !before.ends_with("::") && !before.ends_with('.') {
+                out.push((rest[..len].to_string(), after.starts_with("::")));
+            }
+            at += len;
+        }
+        out
+    };
+    let uses: BTreeMap<&String, Vec<(String, bool)>> =
+        bodies.iter().map(|(name, body)| (name, words(body))).collect();
+    let mut found: BTreeMap<String, usize> = BTreeMap::new();
+    loop {
+        let mut changed = false;
+        for (name, used) in &uses {
+            let band = used
+                .iter()
+                .filter_map(|(word, path_head)| {
+                    let module = bands
+                        .iter()
+                        .find(|(module, _)| *path_head && *module == word.as_str())
+                        .map(|(_, band)| *band);
+                    let imported = imports
+                        .iter()
+                        .filter(|import| import.local == *word)
+                        .filter_map(|import| import_band(import, bands))
+                        .min();
+                    let item = (word != *name).then(|| found.get(word).copied()).flatten();
+                    [module, imported, item].into_iter().flatten().min()
+                })
+                .min();
+            if let Some(band) = band
+                && found.get(*name).is_none_or(|old| band < *old)
+            {
+                found.insert((*name).clone(), band);
+                changed = true;
+            }
+        }
+        if !changed {
+            return found;
+        }
+    }
+}
+
+/// Crate-root names `main.rs` makes depend on a band above `from_band`
+/// (`band < from_band`), which child modules could otherwise reach as
+/// `crate::<Name>`: names it imports from such a module, and items it
+/// defines whose code depends on one ([`root_item_bands`]).
+fn root_higher_names(main_text: &str, bands: &[(&str, usize)], from_band: usize) -> Vec<String> {
+    let code = production(main_text).code;
+    let mut extra = Vec::new();
+    for (_, imports) in use_items(&code) {
+        for import in imports {
+            if import.local == "*" {
+                continue;
+            }
+            if import_band(&import, bands).is_some_and(|band| band < from_band) {
+                extra.push(format!("crate::{}", import.local));
+            }
+        }
+    }
+    for (name, band) in root_item_bands(main_text, bands) {
+        if band < from_band {
+            extra.push(format!("crate::{name}"));
+        }
+    }
+    extra
+}
+
+/// Production line numbers in `lines` matching `needles`, resolving `super::`
+/// relative paths from `segments` as well as `use` aliases and globs.
+fn module_needle_lines(lines: &[(usize, String)], segments: &[&str], needles: &[&str]) -> Vec<usize> {
+    let code = lines
+        .iter()
+        .map(|(_, line)| line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let names = |path: &str| needles.iter().any(|needle| names_path(path, needle));
+    let names_glob = |path: &str| {
+        needles.iter().any(|needle| {
+            names_path(path, needle)
+                || needle
+                    .strip_prefix(path)
+                    .is_some_and(|tail| tail.starts_with("::"))
+        })
+    };
+    let items = use_items(&code);
+    let mut expanded_imports = Vec::new();
+    let mut importing: BTreeSet<usize> = BTreeSet::new();
+    for (at, imports) in &items {
+        let mut hit = false;
+        for import in imports {
+            for canon in canonicalize_super(&import.path, segments) {
+                if names(&canon) || (import.local == "*" && names_glob(&canon)) {
+                    hit = true;
+                }
+                expanded_imports.push(Import {
+                    local: import.local.clone(),
+                    path: canon,
+                });
+            }
+        }
+        if hit {
+            importing.insert(code[..*at].matches('\n').count());
+        }
+    }
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(index, (_, line))| {
+            importing.contains(index)
+                || names(line)
+                || resolved_paths(line, &expanded_imports)
+                    .iter()
+                    .flat_map(|path| canonicalize_super(path, segments))
+                    .any(|path| names(&path))
+        })
+        .map(|(_, (number, _))| *number)
+        .collect()
+}
+
+/// Production lines of `text` that name any module in a higher band (`band < from_band`),
+/// whether via `crate::<module>`, `super::...`, or a higher-band item imported into `main.rs`.
+fn upward_module_refs(
+    file: &str,
+    prefix: &str,
+    text: &str,
+    main_text: &str,
+    bands: &[(&str, usize)],
+    from_band: usize,
+) -> Vec<String> {
+    let mut higher: Vec<String> = bands
+        .iter()
+        .filter(|(_, band)| *band < from_band)
+        .map(|(module, _)| format!("crate::{module}"))
+        .collect();
+    if higher.is_empty() {
+        return Vec::new();
+    }
+    higher.extend(root_higher_names(main_text, bands, from_band));
+    let needles: Vec<&str> = higher.iter().map(String::as_str).collect();
+    let segments = module_segments(file, prefix);
+    let original: Vec<&str> = text.lines().collect();
+    module_needle_lines(&production_lines(text), &segments, &needles)
+        .into_iter()
+        .map(|number| format!("{file}:{number}: {}", original[number - 1].trim()))
+        .collect()
+}
+
+/// Production lines of `text` that name any of `needles`, resolving `super::`
+/// relative paths from `segments`.
+fn forbidden_role_refs(file: &str, prefix: &str, text: &str, needles: &[&str]) -> Vec<String> {
+    let segments = module_segments(file, prefix);
+    let original: Vec<&str> = text.lines().collect();
+    module_needle_lines(&production_lines(text), &segments, needles)
+        .into_iter()
+        .map(|number| format!("{file}:{number}: {}", original[number - 1].trim()))
+        .collect()
+}
+
+/// Top-level module name of `file` under `prefix` (e.g. `"src/workspace/tabs.rs"` -> `"workspace"`).
+fn top_module<'a>(file: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = file.strip_prefix(prefix)?;
+    let head = rest.split('/').next()?;
+    Some(head.strip_suffix(".rs").unwrap_or(head))
+}
+
+/// ports R15: `brindle`'s top-level modules stay in their bands (`APP_BANDS`).
+#[test]
+fn app_modules_stay_in_their_bands() {
+    let (_, test_modules) = scan_production();
+    let texts = production_texts();
+    let main_text = texts
+        .iter()
+        .find(|(file, _)| *file == "src/main.rs")
+        .map(|(_, text)| text.as_str())
+        .expect("src/main.rs must exist");
+    let band_map: BTreeMap<&str, usize> = APP_BANDS.iter().copied().collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut upward: Vec<String> = Vec::new();
+    for (file, text) in &texts {
+        if !file.starts_with("src/") || file == "src/main.rs" || in_test_module(file, &test_modules) {
+            continue;
+        }
+        let Some(module) = top_module(file, "src/") else { continue };
+        seen.insert(module.to_string());
+        let Some(&from_band) = band_map.get(module) else {
+            missing.push(format!("{file} (module `{module}`)"));
+            continue;
+        };
+        upward.extend(upward_module_refs(file, "src/", text, main_text, APP_BANDS, from_band));
+    }
+    assert!(
+        missing.is_empty(),
+        "every production module in src/ belongs to a band in APP_BANDS and ports-and-adapters.md R15:\n{}",
+        missing.join("\n")
+    );
+    let expected: BTreeSet<String> = band_map.keys().map(|m| (*m).to_string()).collect();
+    assert_eq!(seen, expected, "APP_BANDS and src/ top-level modules must match");
+    assert_none(
+        upward,
+        "modules in src/ may name only modules of their own band or a lower band \
+         (docs/architecture/ports-and-adapters.md R15)",
+    );
+}
+
+/// ports R15: `brindle-remote-agent`'s modules stay in their bands (`HELPER_BANDS`),
+/// and `server/core` and `server/holder` never name each other.
+#[test]
+fn helper_modules_stay_in_their_bands() {
+    let (_, test_modules) = scan_production();
+    let texts = production_texts();
+    let main_text = texts
+        .iter()
+        .find(|(file, _)| *file == "remote-agent/src/main.rs")
+        .map(|(_, text)| text.as_str())
+        .expect("remote-agent/src/main.rs must exist");
+    let band_map: BTreeMap<&str, usize> = HELPER_BANDS.iter().copied().collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut violations: Vec<String> = Vec::new();
+    for (file, text) in &texts {
+        if !file.starts_with("remote-agent/src/")
+            || file == "remote-agent/src/main.rs"
+            || file.starts_with("remote-agent/src/fake_acp/")
+            || in_test_module(file, &test_modules)
+        {
+            continue;
+        }
+        let Some(module) = top_module(file, "remote-agent/src/") else { continue };
+        seen.insert(module.to_string());
+        let Some(&from_band) = band_map.get(module) else {
+            missing.push(format!("{file} (module `{module}`)"));
+            continue;
+        };
+        violations.extend(upward_module_refs(
+            file,
+            "remote-agent/src/",
+            text,
+            main_text,
+            HELPER_BANDS,
+            from_band,
+        ));
+        if file == "remote-agent/src/server/core.rs" || file.starts_with("remote-agent/src/server/core/") {
+            violations.extend(forbidden_role_refs(
+                file,
+                "remote-agent/src/",
+                text,
+                &["crate::server::holder"],
+            ));
+        }
+        if file == "remote-agent/src/server/holder.rs" || file.starts_with("remote-agent/src/server/holder/") {
+            violations.extend(forbidden_role_refs(
+                file,
+                "remote-agent/src/",
+                text,
+                &["crate::server::core"],
+            ));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "every production module in remote-agent/src/ belongs to a band in HELPER_BANDS and ports-and-adapters.md R15:\n{}",
+        missing.join("\n")
+    );
+    let expected: BTreeSet<String> = band_map.keys().map(|m| (*m).to_string()).collect();
+    assert_eq!(seen, expected, "HELPER_BANDS and remote-agent/src/ top-level modules must match");
+    assert_none(
+        violations,
+        "modules in remote-agent/src/ may name only modules of their own band or a lower band, and \
+         core/holder never name each other (docs/architecture/ports-and-adapters.md R15)",
+    );
+}
+
+fn parse_r15_bands(doc: &str, heading: &str) -> BTreeMap<String, usize> {
+    let mut found = BTreeMap::new();
+    let mut in_section = false;
+    for line in doc.lines() {
+        let trimmed = line.trim();
+        if !in_section {
+            if trimmed.contains(heading) {
+                in_section = true;
+            }
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("- Band ") else {
+            break;
+        };
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let band: usize = digits.parse().unwrap_or_else(|e| panic!("bad band line {trimmed:?}: {e}"));
+        let (_, modules_part) = rest.split_once(':').unwrap_or_else(|| panic!("missing `:` in {trimmed:?}"));
+        for chunk in modules_part.split('`').skip(1).step_by(2) {
+            let prev = found.insert(chunk.to_string(), band);
+            assert!(prev.is_none(), "duplicate band module `{chunk}` in ports-and-adapters.md R15");
+        }
+    }
+    assert!(!found.is_empty(), "missing `{heading}` section in ports-and-adapters.md");
+    found
+}
+
+/// ports R15: `APP_BANDS` and `HELPER_BANDS` match the band tables in
+/// `docs/architecture/ports-and-adapters.md`.
+#[test]
+fn the_band_tables_match_ports_r15() {
+    let path = root().join("docs/architecture/ports-and-adapters.md");
+    let doc = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let expected_app: BTreeMap<String, usize> =
+        APP_BANDS.iter().map(|&(m, b)| (m.to_string(), b)).collect();
+    let expected_helper: BTreeMap<String, usize> =
+        HELPER_BANDS.iter().map(|&(m, b)| (m.to_string(), b)).collect();
+    assert_eq!(
+        parse_r15_bands(&doc, "**`brindle` bands"),
+        expected_app,
+        "ports-and-adapters.md R15 `brindle` bands and APP_BANDS must match"
+    );
+    assert_eq!(
+        parse_r15_bands(&doc, "**`brindle-remote-agent` bands"),
+        expected_helper,
+        "ports-and-adapters.md R15 `brindle-remote-agent` bands and HELPER_BANDS must match"
+    );
+}
+
+/// The band-order scanner catches upward references (`crate::`, `super::`, and
+/// higher-band items imported at crate root) and `core`/`holder` cross-references
+/// in production code while ignoring same-band, lower-band, comment, string, and
+/// test-only references.
+#[test]
+fn an_upward_module_reference_is_found() {
+    let main_text = "use crate::workspace::Workspace;\nuse crate::config::Config;\n";
+    let text = "\
+use crate::workspace::Workspace;
+use crate::config::Config;
+use crate::server::Host;
+fn ok(c: &Config, h: &Host) -> usize { c.profiles.len() + usize::from(h.is_local()) }
+fn bad() -> usize { std::mem::size_of::<crate::terminal::Terminal>() }
+// use crate::workspace::Tab;
+const NOTE: &str = \"crate::workspace::Workspace\";
+#[cfg(test)]
+mod tests {
+    use crate::workspace::Workspace;
+    fn in_test() { let _ = std::mem::size_of::<Workspace>(); }
+}
+";
+    // From Band 6 (`server`): Band 2 (`workspace`) and Band 5 (`terminal`) are upward;
+    // Band 6 (`server`) and Band 7 (`config`) are allowed.
+    let found = upward_module_refs("src/server/example.rs", "src/", text, main_text, APP_BANDS, 6);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].starts_with("src/server/example.rs:1:"));
+    assert!(found[1].starts_with("src/server/example.rs:5:"));
+
+    // Depth-1 `super::` and crate-root import bypass in Band 7 (`config.rs`).
+    let config_super = "\
+use super::workspace::Workspace;
+use crate::Workspace as RootWorkspace;
+use super::Workspace as SuperRootWorkspace;
+fn inline(_: super::terminal::Terminal) {}
+";
+    let super_found = upward_module_refs("src/config.rs", "src/", config_super, main_text, APP_BANDS, 7);
+    assert_eq!(super_found.len(), 4, "{super_found:?}");
+
+    // Depth-3 `super::super::super::` in `src/server/client/connection.rs` (Band 6 -> Band 4 `agent`).
+    let deep_super = "use super::super::super::agent::Agent;\n";
+    let deep_found = upward_module_refs(
+        "src/server/client/connection.rs",
+        "src/",
+        deep_super,
+        main_text,
+        APP_BANDS,
+        6,
+    );
+    assert_eq!(deep_found.len(), 1, "{deep_found:?}");
+
+    let role_text = "\
+use super::holder::Slot;
+fn inline(_: super::super::server::holder::Slot) {}
+#[cfg(test)]
+mod tests {
+    use super::holder::Slot as TestSlot;
+}
+";
+    let role_found = forbidden_role_refs(
+        "remote-agent/src/server/core.rs",
+        "remote-agent/src/",
+        role_text,
+        &["crate::server::holder"],
+    );
+    assert_eq!(role_found.len(), 2, "{role_found:?}");
+    assert!(role_found[0].starts_with("remote-agent/src/server/core.rs:1:"));
+    assert!(role_found[1].starts_with("remote-agent/src/server/core.rs:2:"));
+
+    let sub_role = forbidden_role_refs(
+        "remote-agent/src/server/core/example.rs",
+        "remote-agent/src/",
+        "use super::super::holder::Slot;\nuse super::holder::LocalCoreHelper;\n",
+        &["crate::server::holder"],
+    );
+    assert_eq!(sub_role.len(), 1, "{sub_role:?}");
+    assert!(sub_role[0].starts_with("remote-agent/src/server/core/example.rs:1:"));
+
+    let deep_role = forbidden_role_refs(
+        "remote-agent/src/server/core/a/b.rs",
+        "remote-agent/src/",
+        "use super::super::super::holder::Slot;\n",
+        &["crate::server::holder"],
+    );
+    assert_eq!(deep_role.len(), 1, "{deep_role:?}");
+}
+
+/// An item `main.rs` defines takes the highest band its code depends on
+/// (through `crate::`, a bare module path, an import, or another such item,
+/// its `impl` blocks included), so a lower band naming it is found; an item
+/// that names no band module stays neutral.
+#[test]
+fn a_higher_root_item_is_found() {
+    let main_text = "\
+use crate::workspace::{Launch, Workspace};
+pub fn open_window(launch: Launch) -> Option<Workspace> { None }
+pub(crate) fn request_reload(cx: &mut App) {
+    // workspace::Workspace in a comment is no dependency.
+    let _ = \"crate::workspace::Workspace\";
+    cx.refresh();
+}
+fn reopen() { let _ = open_window(todo!()); }
+pub struct FirstPrompt(String);
+pub enum TabKind { Terminal, Agent }
+impl TabKind {
+    pub fn of(kind: config::ProfileKind) -> Self { todo!() }
+}
+pub const LIMIT: usize = 4;
+static PICK: fn() = || { let _ = crate::terminal::Terminal::new; };
+#[cfg(test)]
+fn test_only() -> Workspace { todo!() }
+";
+    let bands = root_item_bands(main_text, APP_BANDS);
+    let expected: BTreeMap<String, usize> = [
+        ("open_window", 2),
+        ("reopen", 2),
+        ("TabKind", 7),
+        ("PICK", 5),
+    ]
+    .into_iter()
+    .map(|(name, band)| (name.to_string(), band))
+    .collect();
+    assert_eq!(bands, expected);
+
+    let text = "\
+use crate::FirstPrompt;
+fn a() { crate::open_window(todo!()); }
+fn b() { crate::reopen(); }
+fn c(_: crate::TabKind) { crate::request_reload(todo!()); let _ = crate::LIMIT; }
+fn d() { let _ = crate::PICK; }
+";
+    // From Band 6 (`notify`): `open_window`, `reopen` (Band 2) and `PICK`
+    // (Band 5) are upward; `TabKind` (Band 7) and the neutral items are not.
+    let found = upward_module_refs("src/notify/example.rs", "src/", text, main_text, APP_BANDS, 6);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(found[0].starts_with("src/notify/example.rs:2:"));
+    assert!(found[1].starts_with("src/notify/example.rs:3:"));
+    assert!(found[2].starts_with("src/notify/example.rs:5:"));
 }

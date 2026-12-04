@@ -16,13 +16,13 @@ fn drained<T>(rx: &mut futures::channel::mpsc::UnboundedReceiver<T>) -> Vec<T> {
 fn events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once() {
     let mut cx = app();
     let mut zone = Zone::new(Some("hello there"), &mut cx);
-    let mut terminal_events = cx.events::<TerminalEvent, _>(&zone.agent);
+    let mut terminal_events = cx.events::<ZoneEvent, _>(&zone.agent);
     let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
 
     zone.feed(&[Event::Agent { state: AgentState::Starting }]);
     settle(&cx);
     assert!(zone.take_calls().is_empty(), "not sent while starting");
-    assert_eq!(drained(&mut terminal_events), [TerminalEvent::Status(None)], "live: idle");
+    assert_eq!(drained(&mut terminal_events), [ZoneEvent::Status(None)], "live: idle");
     zone.agent.read_with(&cx, |agent, _| {
         assert_eq!(agent.model().phase(), &AgentPhase::Live(AgentState::Starting));
         assert_eq!(agent.title(), "Fake");
@@ -33,7 +33,7 @@ fn events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once() {
     assert_eq!(zone.take_calls(), [Call::Prompt("hello there".into())]);
     assert_eq!(
         drained(&mut terminal_events),
-        [TerminalEvent::Status(None)],
+        [ZoneEvent::Status(None)],
         "ready; the agent's own name doesn't retitle the zone"
     );
     zone.agent.read_with(&cx, |agent, _| {
@@ -61,11 +61,11 @@ fn events_through_the_sink_reach_the_model_and_the_first_prompt_goes_once() {
         .find_map(|update| if let AgentUpdate::Splices(splices) = update { splices.last().cloned() } else { None });
     assert_eq!(last, Some(model::Splice { range: blocks..blocks, count: 1 }), "the working row, last");
     assert_eq!(zone.agent.read_with(&cx, |agent, _| agent.model().working_row()), Some(model::WorkingRow::Working));
-    assert_eq!(drained(&mut terminal_events), [TerminalEvent::Status(None)], "working");
+    assert_eq!(drained(&mut terminal_events), [ZoneEvent::Status(None)], "working");
     zone.feed(&[Event::Turn { state: TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn } }]);
     settle(&cx);
     let events = drained(&mut terminal_events);
-    let [TerminalEvent::Status(Some(notice))] = events.as_slice() else { panic!("a done notice: {events:?}") };
+    let [ZoneEvent::Status(Some(notice))] = events.as_slice() else { panic!("a done notice: {events:?}") };
     assert_eq!((notice.source, notice.title.as_str(), notice.body.as_str()), (Source::Agent, "Fake", "Done"));
     zone.agent.read_with(&cx, |agent, _| {
         assert_eq!(agent.model().blocks().len(), 2);
@@ -334,7 +334,7 @@ fn a_respawn_starts_a_new_session_continuing_the_conversation() {
     let [Start::Spawn(request)] = starts.as_slice() else { panic!("one spawn: {starts:?}") };
     assert_eq!(
         request.conversation,
-        Some(crate::remote::protocol::client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() })
+        Some(brindle_remote_protocol::client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() })
     );
     assert_eq!((request.cwd.as_deref(), request.command.as_str()), (Some("/home/u/src"), "fake-acp"));
     zone.agent.read_with(&cx, |agent, _| {
@@ -629,8 +629,8 @@ fn emitted(zone: &Zone, cx: &mut gpui::TestAppContext) -> (std::rc::Rc<std::cell
     let subscriptions = cx.update(|cx| {
         let (statuses, updates) = (log.clone(), log.clone());
         [
-            cx.subscribe(&zone.agent, move |_, event: &TerminalEvent, _| {
-                if let TerminalEvent::Status(_) = event {
+            cx.subscribe(&zone.agent, move |_, event: &ZoneEvent, _| {
+                if let ZoneEvent::Status(_) = event {
                     statuses.borrow_mut().push("status".to_string());
                 }
             }),
@@ -717,7 +717,7 @@ fn a_growing_message_is_drawn_once_per_frame() {
     }
     assert_eq!(renders(&cx), before + 1, "within the frame");
     assert_eq!(blocks(&cx), drawn, "drawn as it was");
-    executor.advance_clock(crate::terminal::pace::FRAME);
+    executor.advance_clock(crate::zone_feed::pace::FRAME);
     executor.run_until_parked();
     assert_eq!(renders(&cx), before + 2, "once, at the frame's end");
     zone.agent.read_with(&cx, |agent, _| {
@@ -736,7 +736,7 @@ fn a_growing_message_is_drawn_once_per_frame() {
 #[test]
 fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
     use crate::agent::model::{Draft, PromptStatus, ReplyError};
-    use crate::remote::protocol::client::{PromptAttachment, UploadKind};
+    use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
     use gpui::TestAppContext;
     let mut cx = app();
     let mut zone = Zone::new(None, &mut cx);
@@ -816,7 +816,7 @@ fn a_prompt_uploads_its_attachments_in_turn_and_names_them() {
 fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
     use crate::agent::commands::CompletionKey;
     use crate::agent::model::Draft;
-    use crate::remote::protocol::client::AgentFiles;
+    use crate::server::agent::FoundFiles;
     let mut cx = app();
     let mut zone = Zone::new(None, &mut cx);
     let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
@@ -826,17 +826,15 @@ fn a_mention_searches_through_the_sink_and_a_choice_attaches_the_file() {
     assert_eq!(zone.take_calls(), [Call::FindFiles("m".into())]);
     zone.agent.update(&mut cx, |agent, cx| agent.typed("fix @ma", 7, false, cx));
     assert!(zone.take_calls().is_empty(), "one search at a time");
-    let found = |req, query: &str, paths: &[&str]| AgentFiles {
-        req,
-        session: 1,
+    let found = |query: &str, paths: &[&str]| FoundFiles {
         query: query.into(),
         paths: paths.iter().map(|path| path.to_string()).collect(),
         partial: false,
     };
-    zone.sink.files(1, found(1, "m", &["src/main.rs", "Cargo.toml"]));
+    zone.sink.files(1, found("m", &["src/main.rs", "Cargo.toml"]));
     settle(&cx);
     assert_eq!(zone.take_calls(), [Call::FindFiles("ma".into())], "the query behind it");
-    zone.sink.files(2, found(2, "ma", &["src/main.rs", "docs/main.md"]));
+    zone.sink.files(2, found("ma", &["src/main.rs", "docs/main.md"]));
     settle(&cx);
     zone.agent.read_with(&cx, |agent, _| {
         let rows: Vec<&str> = agent.model().completion().unwrap().items.iter().map(|item| item.label.as_str()).collect();

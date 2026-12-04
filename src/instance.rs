@@ -503,7 +503,7 @@ mod imp {
     use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
     use windows::core::HSTRING;
 
-    use crate::remote::protocol::win;
+    use brindle_remote_protocol::win;
 
     /// `\\.\pipe\<name>-<user>` ([`pipe_name_for`]). The pipe's default
     /// security lets only its owner (and administrators) write to it.

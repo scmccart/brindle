@@ -17,10 +17,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
+
 use crate::config::{Config, Profile};
-use crate::remote::Host;
-use crate::terminal::shell_integration::{PathStyle, is_absolute_path};
-use crate::zone_view::{SplitAxis, ZoneId, ZoneTree};
+use crate::server::Host;
+use crate::zone_tree::{SplitAxis, ZoneId, ZoneTree};
 
 /// The state file format this build reads and writes.
 pub const VERSION: u32 = 1;

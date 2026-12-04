@@ -3,7 +3,7 @@
 //! The backends:
 //! - `Server` (Linux and Windows): a session of a terminal server, on this
 //!   machine or at a remote endpoint (its [`Host`], through
-//!   [`crate::remote::local`]), whose output the connection's reader thread
+//!   [`crate::server::client`]), whose output the connection's reader thread
 //!   parses. Every tab with a program uses it. What assumes the program
 //!   runs here (its pid, its directory checked on disk, its console window)
 //!   is for [`Host::Local`] only; a remote session's program is what its
@@ -16,29 +16,23 @@ mod dir_check;
 pub mod events;
 pub mod feedback;
 pub mod keys;
-pub mod links;
 pub mod mouse;
-pub mod pace;
 pub mod pointer;
 pub mod process;
 pub mod search;
-pub mod tab_note;
 #[cfg(any(target_os = "linux", windows))]
 mod server;
-/// The fault switch the server sink reads (`server`'s `inject_fault`), named
-/// here so `--list-fault-switches` and the reader share one constant.
-pub const SINK_PANIC: &str = "BRINDLE_TEST_SINK_PANIC";
+pub use crate::grid_size::GridSize;
 // Moved to `brindle-term-core`, which the server core shares.
 pub use brindle_term_core::emulator::MIN_COLS;
 pub use brindle_term_core::{context, progress, shell_integration, status};
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{Event as AlacEvent, EventListener, WindowSize};
+use alacritty_terminal::event::{Event as AlacEvent, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -52,17 +46,19 @@ use parking_lot::Mutex;
 
 use self::events::{EventGate, Merge, Recovered};
 use self::context::{Badge, Contexts, Elevation};
-use self::pace::Pace;
 use self::progress::Progress;
 use self::shell_integration::{Marks, Parser};
 
 use crate::config::{Config, CursorShapeConfig, Profile};
 use crate::latency::Latency;
+use crate::links;
 use crate::notify::osc::{Found, Notice};
 use crate::notify::{Notifier, kitty};
+use crate::server::Host;
 use crate::settings::Settings;
-use crate::remote::Host;
+use crate::tab_note;
 use crate::theme::{Color, Theme};
+use crate::zone_feed::pace::{self, Pace};
 
 /// What reaches the UI thread from the emulator and output scanner.
 pub enum ChannelEvent {
@@ -131,7 +127,7 @@ impl Listener {
     /// marks. The channel is unbounded; the gate is what bounds it.
     pub fn send(&self, event: ChannelEvent) {
         let mut gate = self.gate.lock();
-        if let Some(event) = gate.pass(event) {
+        if let Some(event) = events::pass(&mut gate, event) {
             // Under the gate's lock, so the channel's order is the gate's.
             self.tx.unbounded_send(event).ok();
         }
@@ -180,65 +176,6 @@ impl OutputMarker {
     }
 }
 
-/// Grid dimensions in cells, plus the cell size in pixels (reported to apps
-/// through `TIOCGWINSZ`, used by image protocols and some TUIs).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GridSize {
-    pub cols: u16,
-    pub rows: u16,
-    pub cell_width: u16,
-    pub cell_height: u16,
-}
-
-impl Default for GridSize {
-    fn default() -> Self {
-        Self { cols: 80, rows: 24, cell_width: 8, cell_height: 16 }
-    }
-}
-
-impl GridSize {
-    /// This size within the limits every grid keeps, on the client and in
-    /// the server's emulators alike (`emulator::clamped`): [`MIN_COLS`] to
-    /// 2048 columns and 1 to 1024 rows. Where a size comes from outside the
-    /// term (a layout, a listing), it goes through here before a grid is
-    /// made or resized with it.
-    pub fn clamped(self) -> Self {
-        let (cols, rows) = brindle_term_core::emulator::clamped(self.cols, self.rows);
-        Self { cols, rows, ..self }
-    }
-
-    /// The grid a session listed at `size` is attached at: its own size,
-    /// so attaching resizes nothing, or the default grid when its listing
-    /// gave none (`ListedSession::size`: a core that predates sizes, or a
-    /// size outside the grid limits).
-    pub fn listed(size: Option<(u16, u16)>) -> Self {
-        size.map_or_else(Self::default, |(cols, rows)| Self { cols, rows, ..Self::default() }.clamped())
-    }
-}
-
-impl Dimensions for GridSize {
-    fn total_lines(&self) -> usize {
-        self.rows as usize
-    }
-    fn screen_lines(&self) -> usize {
-        self.rows as usize
-    }
-    fn columns(&self) -> usize {
-        self.cols as usize
-    }
-}
-
-impl From<GridSize> for WindowSize {
-    fn from(s: GridSize) -> Self {
-        WindowSize {
-            num_lines: s.rows,
-            num_cols: s.cols,
-            cell_width: s.cell_width,
-            cell_height: s.cell_height,
-        }
-    }
-}
-
 /// An OSC 99 request that needs `Notifier`, with the terminal its replies
 /// and reports go to. Shows, closes and alives travel as one event kind, so
 /// they reach `Notifier` in stream order: a close right after its show
@@ -279,7 +216,7 @@ enum Backend {
     /// A session of `host`'s terminal server.
     #[cfg(any(target_os = "linux", windows))]
     Server {
-        session: crate::remote::local::Session,
+        session: crate::server::client::Session,
         closing: Closing,
         host: Host,
         /// Whether a layout has sized the term, which the session's sink
@@ -310,10 +247,10 @@ impl Closing {
     }
 
     #[cfg(any(target_os = "linux", windows))]
-    fn policy(self) -> crate::remote::protocol::client::Policy {
+    fn policy(self) -> brindle_remote_protocol::client::Policy {
         match self {
-            Self::Ends => crate::remote::protocol::client::Policy::Kill,
-            Self::Keeps => crate::remote::protocol::client::Policy::Detach,
+            Self::Ends => brindle_remote_protocol::client::Policy::Kill,
+            Self::Keeps => brindle_remote_protocol::client::Policy::Detach,
         }
     }
 }
@@ -383,6 +320,11 @@ pub struct Terminal {
     pub last_activity: Instant,
     /// Pending flush of a synchronized update (mode 2026).
     sync_flush: Option<Task<()>>,
+    /// What [`Terminal::write`] gave a message terminal, which has no
+    /// program to take it: the stand-in a unit test reads in place of a
+    /// session's input ([`Terminal::written`]).
+    #[cfg(test)]
+    written: Mutex<Vec<u8>>,
     _events: Task<()>,
 }
 
@@ -563,6 +505,8 @@ impl Terminal {
             theme,
             last_activity: Instant::now(),
             sync_flush: None,
+            #[cfg(test)]
+            written: Mutex::default(),
         }
     }
 
@@ -601,7 +545,7 @@ impl Terminal {
     }
 
     /// A terminal whose session `request` starts on `host`, in the
-    /// background ([`crate::remote::local::Session::start`]). The directory
+    /// background ([`crate::server::client::Session::start`]). The directory
     /// of a request for this machine is checked there, on the thread that
     /// starts the session and not on this one, which a path that takes long
     /// to answer would hold up ([`with_checked_dir`]). A remote host's is a
@@ -613,7 +557,7 @@ impl Terminal {
     )]
     fn start_session(
         host: &Host,
-        request: crate::remote::local::SpawnRequest,
+        request: crate::server::client::SpawnRequest,
         doing: String,
         closing: Closing,
         theme: Theme,
@@ -628,7 +572,7 @@ impl Terminal {
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
         let session = match host {
-            Host::Local => crate::remote::local::Session::start(
+            Host::Local => crate::server::client::Session::start(
                 host.clone(),
                 move || {
                     let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
@@ -636,7 +580,7 @@ impl Terminal {
                 },
                 Box::new(sink),
             ),
-            Host::Remote(_) => crate::remote::local::Session::start(host.clone(), move || request, Box::new(sink)),
+            Host::Remote(_) => crate::server::client::Session::start(host.clone(), move || request, Box::new(sink)),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
@@ -653,7 +597,7 @@ impl Terminal {
     #[cfg(any(target_os = "linux", windows))]
     pub fn attach(
         host: &Host,
-        request: crate::remote::local::AttachRequest,
+        request: crate::server::client::AttachRequest,
         what: String,
         profile: &Profile,
         config: &Config,
@@ -680,7 +624,7 @@ impl Terminal {
         if !recorded {
             sink = sink.replayed_at(size);
         }
-        let session = crate::remote::local::Session::attach(host.clone(), request, Box::new(sink));
+        let session = crate::server::client::Session::attach(host.clone(), request, Box::new(sink));
         let backend = Backend::Server { session, closing: Closing::Keeps, host: host.clone(), laid_out };
         let theme = config.profile_theme(profile);
         let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
@@ -1086,14 +1030,23 @@ impl Terminal {
         match &self.backend {
             #[cfg(any(target_os = "linux", windows))]
             Backend::Server { session, .. } => {
-                use crate::remote::budget::{Delivery, Refusal};
+                use crate::server::budget::{Delivery, Refusal};
                 match session.input(&bytes) {
                     Delivery::Refused(Refusal::First) => self.listener.send(ChannelEvent::InputRefused),
                     Delivery::Queued | Delivery::Refused(Refusal::Again) | Delivery::Discarded => {}
                 }
             }
-            Backend::Remote => {}
+            Backend::Remote => {
+                #[cfg(test)]
+                self.written.lock().extend_from_slice(&bytes);
+            }
         }
+    }
+
+    /// The bytes [`Terminal::write`] has given this message terminal.
+    #[cfg(test)]
+    pub fn written(&self) -> Vec<u8> {
+        self.written.lock().clone()
     }
 
     /// Writes user input: snaps the view back to the prompt and drops the
@@ -1550,7 +1503,7 @@ impl Terminal {
     #[cfg(any(target_os = "linux", windows))]
     pub fn server_session(
         &self,
-    ) -> Option<(crate::remote::protocol::SessionId, Option<crate::remote::SessionKey>)> {
+    ) -> Option<(brindle_remote_protocol::SessionId, Option<crate::server::SessionKey>)> {
         match &self.backend {
             Backend::Server { session, .. } if self.life == Life::Running => session.id_and_key(),
             Backend::Server { .. } | Backend::Remote => None,
@@ -1854,7 +1807,7 @@ fn quiet(event: TerminalEvent) -> Option<TerminalEvent> {
 pub const DIM_FACTOR: f32 = 0.4;
 
 /// What a tab says, once per crossing of its input budget, when input is
-/// refused ([`crate::remote::budget`]).
+/// refused ([`crate::server::budget`]).
 const INPUT_REFUSED: &str =
     "\r\n\x1b[2minput not sent: 4 MiB of earlier input is still waiting to reach this session\x1b[22m\r\n";
 
@@ -1872,7 +1825,7 @@ fn broken_line(reason: &str) -> String {
 /// session is left to it: its login shell when the profile names no
 /// command, a directory as given (its holder expands `~` and falls back to
 /// home), and its own environment under the profile's
-/// ([`SpawnRequest::remote`](crate::remote::local::SpawnRequest::remote)).
+/// ([`SpawnRequest::remote`](crate::server::client::SpawnRequest::remote)).
 /// This machine's is resolved here: the program, the directory it is to
 /// start in (the asked one, else the profile's with `~` as `home`, else
 /// `home`), and Brindle's own environment under the profile's. Which one
@@ -1889,13 +1842,13 @@ pub(crate) fn spawn_request(
     cwd_override: Option<std::path::PathBuf>,
     config: &Config,
     home: Option<std::path::PathBuf>,
-) -> (crate::remote::local::SpawnRequest, String) {
+) -> (crate::server::client::SpawnRequest, String) {
     let policy = Closing::new(command_override.is_some()).policy();
     let size = GridSize::default();
     let scrollback = u32::try_from(config.scrollback_lines).unwrap_or(u32::MAX);
     if !host.is_local() {
         let request =
-            crate::remote::local::SpawnRequest::remote(profile, command_override, cwd_override, size, scrollback, policy);
+            crate::server::client::SpawnRequest::remote(profile, command_override, cwd_override, size, scrollback, policy);
         let doing = match &request.command {
             None => format!("open a shell on {}", host.name()),
             Some(command) => format!("start {command:?} on {}", host.name()),
@@ -1910,7 +1863,7 @@ pub(crate) fn spawn_request(
     });
     let working_directory = cwd_override.or_else(|| profile.working_directory(home.as_deref())).or(home);
     let doing = format!("start {program:?}");
-    let request = crate::remote::local::SpawnRequest {
+    let request = crate::server::client::SpawnRequest {
         // A profile's empty `command` is none.
         command: Some(program).filter(|program| !program.is_empty()),
         args,
@@ -1934,9 +1887,9 @@ pub(crate) fn spawn_request(
 /// place.
 #[cfg(any(target_os = "linux", windows))]
 pub(crate) fn with_checked_dir(
-    mut request: crate::remote::local::SpawnRequest,
+    mut request: crate::server::client::SpawnRequest,
     is_dir: bool,
-) -> crate::remote::local::SpawnRequest {
+) -> crate::server::client::SpawnRequest {
     if !is_dir {
         request.cwd = None;
     }
@@ -1958,12 +1911,12 @@ fn resize_due(asked: GridSize, last: GridSize, grid: (u16, u16)) -> bool {
 /// window's grid differs. The size is the caller's (`GridSize::listed`),
 /// taken within the limits every grid keeps whatever it says.
 #[cfg(any(target_os = "linux", windows))]
-fn attach_size(when: crate::remote::local::Attaching) -> (GridSize, bool) {
+fn attach_size(when: crate::server::client::Attaching) -> (GridSize, bool) {
     match when {
-        crate::remote::local::Attaching::Now { cols, rows } => {
+        crate::server::client::Attaching::Now { cols, rows } => {
             (GridSize { cols, rows, ..GridSize::default() }.clamped(), false)
         }
-        crate::remote::local::Attaching::Recorded => (GridSize::default(), true),
+        crate::server::client::Attaching::Recorded => (GridSize::default(), true),
     }
 }
 
@@ -1997,26 +1950,11 @@ fn default_program(args: &[String]) -> (String, Vec<String>) {
     (program, own)
 }
 
-/// Environment for programs started by Brindle.
-pub fn child_env(profile: &Profile) -> HashMap<String, String> {
-    let mut env: HashMap<String, String> = [
-        ("TERM", "xterm-256color"),
-        ("COLORTERM", "truecolor"),
-        ("TERM_PROGRAM", "Brindle"),
-        ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect();
-    env.extend(profile.env.iter().map(|(k, v)| (k.clone(), v.clone())));
-    env
-}
-
 /// The whole environment of a local server session's program: `vars`
-/// (Brindle's own environment) with [`child_env`] applied over it. The
-/// server adds nothing, so this is what the program sees. Variables that
-/// aren't UTF-8 can't travel in `SPAWN` and are left out, as are the
-/// startup-notification tokens that were for Brindle's own launch.
+/// (Brindle's own environment) with [`crate::session_env::child_env`] applied
+/// over it. The server adds nothing, so this is what the program sees.
+/// Variables that aren't UTF-8 can't travel in `SPAWN` and are left out, as
+/// are the startup-notification tokens that were for Brindle's own launch.
 ///
 /// On Windows names are compared case-insensitively, as Windows does: a
 /// profile's `path` replaces Brindle's `Path`, under the profile's spelling.
@@ -2025,28 +1963,11 @@ pub fn server_env(
     vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     profile: &Profile,
 ) -> std::collections::BTreeMap<String, String> {
-    merged_env(vars, child_env(profile), cfg!(windows))
-}
-
-/// `vars` with `set` over them; see [`server_env`]. An agent's environment
-/// is merged the same way (`agent::spawn`).
-pub(crate) fn merged_env(
-    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-    set: HashMap<String, String>,
-    ignore_case: bool,
-) -> std::collections::BTreeMap<String, String> {
-    let mut env: std::collections::BTreeMap<String, String> = vars
-        .into_iter()
-        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .collect();
-    for key in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
-        env.remove(key);
-    }
-    if ignore_case {
-        return cmdline::merge_environment(env.into_iter().collect(), set.into_iter().collect()).into_iter().collect();
-    }
-    env.extend(set);
-    env
+    crate::session_env::merged_env(
+        vars,
+        crate::session_env::child_env(profile),
+        crate::session_env::LOCAL_ENV_IGNORES_CASE,
+    )
 }
 
 /// How lines are joined in text copied from the grid: what the platform's
@@ -2192,28 +2113,15 @@ mod tests {
         assert!(resize_due(last, last, (120, 30)), "the term's grid at a replay's size");
     }
 
-    #[test]
-    fn a_grid_size_is_clamped_to_the_grid_limits_and_its_cells_kept() {
-        let narrow = GridSize { cols: 1, rows: 7, cell_width: 9, cell_height: 18 };
-        assert_eq!(narrow.clamped(), GridSize { cols: MIN_COLS, rows: 7, cell_width: 9, cell_height: 18 });
-        let wide = GridSize { cols: 120, ..narrow };
-        assert_eq!(wide.clamped(), wide);
-        let huge = GridSize { cols: u16::MAX, rows: u16::MAX, ..narrow };
-        assert_eq!(huge.clamped(), GridSize { cols: 2048, rows: 1024, cell_width: 9, cell_height: 18 });
-        let largest = GridSize { cols: 2048, rows: 1024, ..narrow };
-        assert_eq!(largest.clamped(), largest);
-        assert_eq!(GridSize { rows: 0, ..wide }.clamped(), GridSize { rows: 1, ..wide });
-    }
-
     /// A session an endpoint lists at 65535×65535 has no usable size: its
     /// tab starts at the default grid, as a session listed with no size
     /// does. One listed within the limits is attached at its own size.
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn a_session_listed_past_the_grid_limits_attaches_at_the_default_size() {
-        use crate::remote::ListedSession;
-        use crate::remote::local::Attaching;
-        use crate::remote::protocol::client::SessionInfo;
+        use crate::server::ListedSession;
+        use crate::server::client::Attaching;
+        use brindle_remote_protocol::client::SessionInfo;
 
         // As `Workspace::attached_terminal` asks for the attach.
         let attach = |cols, rows| {
@@ -2236,7 +2144,7 @@ mod tests {
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn an_attach_never_starts_past_the_grid_limits() {
-        use crate::remote::local::Attaching;
+        use crate::server::client::Attaching;
 
         let default = GridSize::default();
         assert_eq!(
@@ -2255,7 +2163,7 @@ mod tests {
     #[test]
     fn a_spawn_request_follows_its_host() {
         use crate::config::RemoteTarget;
-        use crate::remote::protocol::client::Policy;
+        use brindle_remote_protocol::client::Policy;
 
         use std::path::{Path, PathBuf};
 
@@ -2509,7 +2417,7 @@ mod tests {
         assert_eq!(Closing::new(true), Closing::Ends);
         #[cfg(any(target_os = "linux", windows))]
         {
-            use crate::remote::protocol::client::Policy;
+            use brindle_remote_protocol::client::Policy;
             assert_eq!(Closing::Keeps.policy(), Policy::Detach);
             assert_eq!(Closing::Ends.policy(), Policy::Kill);
         }
@@ -2596,22 +2504,6 @@ mod tests {
         // Without profile entries, Brindle's own value is what the program sees.
         let env = server_env([(OsString::from("FOO"), OsString::from("2"))], &Profile::default_shell());
         assert_eq!(env.get("FOO").map(String::as_str), Some("2"));
-    }
-
-    /// Windows compares names case-insensitively, so a profile's `path`
-    /// replaces Brindle's `Path` instead of joining it.
-    #[test]
-    fn windows_sessions_get_one_value_per_name_whatever_its_case() {
-        use std::ffi::OsString;
-        let own = [("Path", "C:\\Windows"), ("TEMP", "C:\\t"), ("term", "dumb")]
-            .map(|(key, value)| (OsString::from(key), OsString::from(value)));
-        let set: HashMap<String, String> =
-            [("path".to_string(), "C:\\tools".to_string()), ("TERM".to_string(), "xterm-256color".to_string())].into();
-        let env = merged_env(own.clone(), set.clone(), true);
-        let pairs: Vec<(&str, &str)> = env.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-        assert_eq!(pairs, [("TEMP", "C:\\t"), ("TERM", "xterm-256color"), ("path", "C:\\tools")]);
-        // Elsewhere they are different variables.
-        assert_eq!(merged_env(own, set, false).len(), 5);
     }
 
     #[test]

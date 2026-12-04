@@ -5,8 +5,8 @@ use gpui::SharedString;
 
 use crate::agent::transcript::{EntryId, PAGE_BYTES, Window};
 
-use super::{ChatModel, RequestId, SessionHandle};
-use super::ledger::{ReplyError, Sent};
+use super::{ChatModel, ReplyError, RequestId, SessionHandle};
+use super::ledger::Sent;
 use super::phase::{AgentPhase, Link};
 
 /// The entries before the ones the zone holds, as stored (decision 7):
