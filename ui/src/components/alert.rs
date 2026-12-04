@@ -61,7 +61,7 @@ pub fn alert_style(variant: AlertVariant, t: &Tokens) -> AlertStyle {
 
 #[derive(IntoElement)]
 pub struct Alert {
-    title: SharedString,
+    title: Option<SharedString>,
     icon: Icon,
     variant: AlertVariant,
     children: Vec<AnyElement>,
@@ -71,7 +71,18 @@ impl Alert {
     /// An alert with lucide `circle-alert`.
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
-            title: title.into(),
+            title: Some(title.into()),
+            icon: Icon::CircleAlert,
+            variant: AlertVariant::Default,
+            children: Vec::new(),
+        }
+    }
+
+    /// An alert with no title: its icon and the description alone
+    /// (shadcn's `AlertTitle` is optional).
+    pub fn untitled() -> Self {
+        Self {
+            title: None,
             icon: Icon::CircleAlert,
             variant: AlertVariant::Default,
             children: Vec::new(),
@@ -133,12 +144,13 @@ impl RenderOnce for Alert {
                     .gap_0p5()
                     .flex_1()
                     .min_w_0()
-                    .child(
+                    .children(self.title.map(|title| {
                         div()
+                            .debug_selector(|| "alert-title".into())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(style.title)
-                            .child(self.title),
-                    )
+                            .child(title)
+                    }))
                     .child(
                         div()
                             .flex()
@@ -176,5 +188,27 @@ mod tests {
                 (t.card, t.card)
             );
         }
+    }
+
+    struct Host;
+
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(gpui::px(300.)).child(
+                Alert::untitled()
+                    .icon(Icon::Info)
+                    .description("Reconnecting…"),
+            )
+        }
+    }
+
+    /// The spec's "No title": the icon and the description, no title line.
+    #[test]
+    fn an_alert_without_a_title_shows_its_description() {
+        let mut app = crate::test_support::app();
+        let (_, cx) = app.add_window_view(|_, _| Host);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("alert").is_some());
+        assert!(cx.debug_bounds("alert-title").is_none());
     }
 }
