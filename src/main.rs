@@ -148,8 +148,14 @@ DEBUGGING:
                                  TEXT (\\n = a line break), for at most 30 step
                                  intervals (30s by default)
                                  Steps run in order, 1s apart
+        --wait-for-dump <TEXT>   As --wait-for, until the dump --dump-screen-after
+                                 would print now holds TEXT (focus, palette, menus…)
         --step-interval <S>      Run the steps S seconds apart instead (default 1)
         --dump-screen-after <S>  Print the active tab's screen after S seconds and exit
+        --dump-when <TEXT>       Dump as soon as, after the last steps, the dump holds
+                                 TEXT (repeatable: every TEXT), --dump-screen-after
+                                 becoming the latest time; a wait, and the step after
+                                 one, then run at once
         --list-fault-switches    Print the BRINDLE_TEST_* fault switches this build
                                  honours (none in a release build) and exit
         --latency-log <FILE>     Time each keystroke (key to output, paint and next
@@ -176,9 +182,10 @@ enum Step {
     /// `--hover` / `--click` / `--right-click` / `--press` / `--release`.
     Pointer(terminal_view::PointerStep),
     Find(String),
-    /// `--wait-for`: the text the active terminal must show before the
+    /// `--wait-for` (the active zone's screen must show the text) or
+    /// `--wait-for-dump` (the dump must): the text that must show before the
     /// steps after it run.
-    WaitFor(String),
+    Wait(WaitTarget, String),
     /// `--key`: a keystroke through gpui's own key dispatch (bindings, key
     /// listeners, keystroke observers), as a real key press reaches them.
     Key(Keystroke),
@@ -191,6 +198,215 @@ enum Step {
     /// the debug hooks can't paste or drop. Checked readable when the
     /// arguments were parsed.
     AttachFile(PathBuf),
+}
+
+impl Step {
+    /// A wait step's target and text; `None` for a plain step.
+    fn wait(&self) -> Option<(WaitTarget, &str)> {
+        match self {
+            Self::Wait(target, text) => Some((*target, text)),
+            Self::Send(_)
+            | Self::Action(_)
+            | Self::Pointer(_)
+            | Self::Find(_)
+            | Self::Key(_)
+            | Self::Modality(_)
+            | Self::AttachFile(_) => None,
+        }
+    }
+}
+
+/// What a wait step reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitTarget {
+    /// `--wait-for`: the active zone's screen text, or an agent zone's
+    /// lines ([`Workspace::active_screen_text`]).
+    Screen,
+    /// `--wait-for-dump`: the dump as `--dump-screen-after` would print it
+    /// now, without its wait lines.
+    Dump,
+}
+
+impl WaitTarget {
+    /// The option's name, which is also its dump lines' name.
+    fn option(self) -> &'static str {
+        match self {
+            Self::Screen => "wait-for",
+            Self::Dump => "wait-for-dump",
+        }
+    }
+}
+
+/// How the steps are spaced (OpenSpec change `e2e-wait-backoff` decision 3).
+/// Not stored: it follows from the run's [`DumpTrigger`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pacing {
+    /// Every step a step interval after the one before it, the first one
+    /// and a half intervals after the window opens.
+    Fixed,
+    /// As `Fixed`, except that a wait, and the step after a wait, run at
+    /// once.
+    Ready,
+}
+
+/// How long before `step` runs, after `previous` (none: the window just
+/// opened).
+fn step_delay(pacing: Pacing, previous: Option<&Step>, step: &Step, interval: Duration) -> Duration {
+    let fixed = match previous {
+        None => interval + interval / 2,
+        Some(_) => interval,
+    };
+    match pacing {
+        Pacing::Fixed => fixed,
+        Pacing::Ready if step.wait().is_some() || previous.is_some_and(|p| p.wait().is_some()) => Duration::ZERO,
+        Pacing::Ready => fixed,
+    }
+}
+
+/// The longest gap between two checks of a condition: the poll period
+/// every wait had before the backoff.
+const POLL_CAP: Duration = Duration::from_millis(100);
+
+/// The gap before a condition's next check, after a gap of `previous`
+/// (none: the first check, made at once, found nothing): 10 ms, doubling
+/// to at most [`POLL_CAP`].
+fn next_poll(previous: Option<Duration>) -> Duration {
+    match previous {
+        None => Duration::from_millis(10),
+        Some(gap) => (gap * 2).min(POLL_CAP),
+    }
+}
+
+/// When the dump is taken, parsed once from the arguments.
+#[derive(Debug, Clone, PartialEq)]
+enum DumpTrigger {
+    /// `--dump-screen-after` alone: at this time after the window opens.
+    At(Duration),
+    /// With `--dump-when`: once every text shows after the last step, at
+    /// `deadline` after the window opens at the latest. Built only with at
+    /// least one text.
+    When { texts: Vec<String>, deadline: Duration },
+}
+
+impl DumpTrigger {
+    /// The steps' pacing this dump calls for.
+    fn pacing(&self) -> Pacing {
+        match self {
+            Self::At(_) => Pacing::Fixed,
+            Self::When { .. } => Pacing::Ready,
+        }
+    }
+
+    /// The latest the dump comes, after the window opens.
+    fn deadline(&self) -> Duration {
+        match self {
+            Self::At(at) => *at,
+            Self::When { deadline, .. } => *deadline,
+        }
+    }
+
+    /// The `--dump-when` texts (none for a fixed dump).
+    fn texts(&self) -> &[String] {
+        match self {
+            Self::At(_) => &[],
+            Self::When { texts, .. } => texts,
+        }
+    }
+}
+
+/// Why a `--dump-when` run dumped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DumpCause {
+    /// Every text showed after the last step.
+    Matched,
+    /// The deadline came first.
+    Deadline,
+}
+
+/// The `--dump-when` texts `dump` doesn't contain, in their order.
+fn missing_texts<'a>(dump: &str, texts: &'a [String]) -> Vec<&'a str> {
+    texts.iter().map(String::as_str).filter(|text| !dump.contains(text)).collect()
+}
+
+/// The dump's lines for the `--dump-when` texts that didn't show by the
+/// deadline: `--- dump-when timeout "TEXT"`, escaped onto one line as the
+/// wait lines are.
+fn dump_when_lines(missing: &[&str]) -> String {
+    missing.iter().map(|text| format!("--- dump-when timeout {text:?}\n")).collect()
+}
+
+/// The info line saying when a `--dump-when` run dumped and why.
+fn dump_when_note(elapsed: Duration, deadline: Duration, cause: DumpCause) -> String {
+    let cause = match cause {
+        DumpCause::Matched => "matched",
+        DumpCause::Deadline => "deadline",
+    };
+    format!(
+        "--dump-when: dumped {:.1} s after the window opened (deadline {:.1} s): {cause}",
+        elapsed.as_secs_f64(),
+        deadline.as_secs_f64()
+    )
+}
+
+/// A text a ready-paced run expects a plain step to bring about: a wait
+/// step's, or a `--dump-when` text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expected<'a> {
+    Wait(WaitTarget, &'a str),
+    DumpWhen(&'a str),
+}
+
+impl Expected<'_> {
+    /// Whether checking this text needs the whole dump, not only the
+    /// screen text.
+    fn reads_dump(&self) -> bool {
+        match self {
+            Self::Wait(WaitTarget::Screen, _) => false,
+            Self::Wait(WaitTarget::Dump, _) | Self::DumpWhen(_) => true,
+        }
+    }
+
+    /// The warning for this text, which already showed before the step
+    /// meant to bring it about ran.
+    fn stale_warning(&self) -> String {
+        let (option, text) = match self {
+            Self::Wait(target, text) => (target.option(), text),
+            Self::DumpWhen(text) => ("dump-when", text),
+        };
+        format!(
+            "--{option} {text:?} already showed before the step it follows ran: it can't tell that step's effect, \
+             and with no interval the next step may run too early"
+        )
+    }
+}
+
+/// What the plain step `steps[index]` is expected to bring about: the
+/// waits after it up to the next plain step, and when no plain step
+/// follows it, the `--dump-when` texts. Nothing for a wait step.
+fn expected_after<'a>(steps: &'a [Step], index: usize, dump_texts: &'a [String]) -> Vec<Expected<'a>> {
+    let Some(step) = steps.get(index) else { return Vec::new() };
+    if step.wait().is_some() {
+        return Vec::new();
+    }
+    let rest = &steps[index + 1..];
+    let waits = rest.iter().map_while(Step::wait).map(|(target, text)| Expected::Wait(target, text));
+    let last_plain = rest.iter().all(|step| step.wait().is_some());
+    let dump = dump_texts.iter().filter(|_| last_plain).map(|text| Expected::DumpWhen(text));
+    waits.chain(dump).collect()
+}
+
+/// The expected texts that already show, `screen` and `dump` being what
+/// the waits read just before the step runs: those that can't tell the
+/// step's effect.
+fn stale_texts<'a>(expected: &[Expected<'a>], screen: &str, dump: &str) -> Vec<Expected<'a>> {
+    expected
+        .iter()
+        .copied()
+        .filter(|expected| match expected {
+            Expected::Wait(WaitTarget::Screen, text) => screen.contains(text),
+            Expected::Wait(WaitTarget::Dump, text) | Expected::DumpWhen(text) => dump.contains(text),
+        })
+        .collect()
 }
 
 /// Why `--attach-file`'s file can't be attached, or nothing: it must be a
@@ -236,7 +452,7 @@ struct WaitLog {
 #[derive(Debug, Default)]
 struct Waits {
     next: u64,
-    entries: Vec<(u64, String, WaitState)>,
+    entries: Vec<(u64, WaitTarget, String, WaitState)>,
 }
 
 impl WaitLog {
@@ -246,17 +462,17 @@ impl WaitLog {
 
     /// Records a wait as pending, and returns its handle for [`Self::set`]
     /// and [`Self::clear`].
-    fn begin(&self, text: &str) -> u64 {
+    fn begin(&self, target: WaitTarget, text: &str) -> u64 {
         let mut waits = self.lock();
         let id = waits.next;
         waits.next += 1;
-        waits.entries.push((id, text.to_string(), WaitState::Pending));
+        waits.entries.push((id, target, text.to_string(), WaitState::Pending));
         id
     }
 
     fn set(&self, id: u64, state: WaitState) {
         if let Some(entry) = self.lock().entries.iter_mut().find(|(i, ..)| *i == id) {
-            entry.2 = state;
+            entry.3 = state;
         }
     }
 
@@ -265,18 +481,19 @@ impl WaitLog {
     }
 
     /// The dump's lines: `--- wait-for timeout "TEXT"` for each wait that
-    /// timed out and `--- wait-for pending "TEXT"` for one still waiting,
+    /// timed out and `--- wait-for pending "TEXT"` for one still waiting
+    /// (`--- wait-for-dump …` for a `--wait-for-dump`),
     /// the text escaped onto one line as the selection line is.
     fn describe(&self) -> String {
         self.lock()
             .entries
             .iter()
-            .map(|(_, text, state)| {
+            .map(|(_, target, text, state)| {
                 let state = match state {
                     WaitState::Pending => "pending",
                     WaitState::TimedOut => "timeout",
                 };
-                format!("--- wait-for {state} {text:?}\n")
+                format!("--- {} {state} {text:?}\n", target.option())
             })
             .collect()
     }
@@ -501,7 +718,8 @@ struct Args {
     steps: Vec<Step>,
     /// `--step-interval`: the steps' spacing in seconds, when not one.
     step_interval: Option<f64>,
-    dump_after: Option<f64>,
+    /// `--dump-screen-after`, with `--dump-when`'s texts when given.
+    dump: Option<DumpTrigger>,
     latency_log: Option<PathBuf>,
     latency_bench: Option<usize>,
     desktop: Option<desktop::Request>,
@@ -545,7 +763,7 @@ impl Args {
     /// A run driven by debug options, which runs on its own beside a
     /// running Brindle instead of handing it the request.
     fn is_debug_run(&self) -> bool {
-        !self.steps.is_empty() || self.dump_after.is_some() || self.latency_log.is_some() || self.latency_bench.is_some()
+        !self.steps.is_empty() || self.dump.is_some() || self.latency_log.is_some() || self.latency_bench.is_some()
     }
 
     /// This launch as a request to the running Brindle, made where the
@@ -684,6 +902,7 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
     let mut terminal = TerminalLaunch::default();
     let mut agent = AgentLaunch::default();
     let mut attach = None;
+    let (mut dump_after, mut dump_when) = (None, Vec::new());
     while let Some(arg) = it.next() {
         let it = &mut it;
         match arg.as_str() {
@@ -800,7 +1019,11 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 args.steps.push(Step::Pointer(step));
             }
             "--find" => args.steps.push(Step::Find(value_of(it, &arg, "text to find")?)),
-            "--wait-for" => args.steps.push(Step::WaitFor(unescape(&value_of(it, &arg, "text to wait for")?))),
+            "--wait-for" => args.steps.push(Step::Wait(WaitTarget::Screen, unescape(&value_of(it, &arg, "text to wait for")?))),
+            "--wait-for-dump" => {
+                args.steps.push(Step::Wait(WaitTarget::Dump, unescape(&value_of(it, &arg, "text to wait for")?)));
+            }
+            "--dump-when" => dump_when.push(unescape(&value_of(it, &arg, "text the dump must show")?)),
             "--key" => {
                 let key = value_of(it, &arg, "a keystroke (e.g. shift-tab)")?;
                 let keystroke = Keystroke::parse(&key).map_err(|why| format!("{arg}: {why}"))?;
@@ -823,7 +1046,7 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 _ => return Err("--step-interval needs a positive number of seconds".into()),
             },
             "--dump-screen-after" => match it.next().and_then(|s| s.parse::<f64>().ok()) {
-                Some(secs) if secs >= 0.0 && secs.is_finite() => args.dump_after = Some(secs),
+                Some(secs) if secs >= 0.0 && secs.is_finite() => dump_after = Some(Duration::from_secs_f64(secs)),
                 _ => return Err("--dump-screen-after needs a number of seconds".into()),
             },
             "--latency-log" => args.latency_log = Some(config::expand_tilde(&value_of(it, &arg, "a file")?, home)),
@@ -867,8 +1090,24 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
         (None, Some(session)) => Asked::Attach(session),
         (None, None) => Asked::Window,
     };
+    args.dump = dump_trigger(dump_after, dump_when, args.latency_bench.is_some())?;
     args.desktop = desktop::request(install_desktop, uninstall_desktop, prefix).map_err(str::to_string)?;
     Ok(Parsed::Run(Box::new(args)))
+}
+
+/// The dump's trigger from `--dump-screen-after` and the `--dump-when`
+/// texts: refused for texts with no deadline, or beside `--latency-bench`,
+/// whose own quit would race the dump.
+fn dump_trigger(after: Option<Duration>, texts: Vec<String>, latency_bench: bool) -> Result<Option<DumpTrigger>, String> {
+    match (after, texts.is_empty()) {
+        (_, false) if latency_bench => {
+            Err("--dump-when can't be given with --latency-bench, which ends the run itself".into())
+        }
+        (None, false) => Err("--dump-when needs --dump-screen-after, the latest time for the dump".into()),
+        (Some(deadline), false) => Ok(Some(DumpTrigger::When { texts, deadline })),
+        (Some(at), true) => Ok(Some(DumpTrigger::At(at))),
+        (None, true) => Ok(None),
+    }
 }
 
 /// Prints `message` with the help and exits 2. On Windows a launch with no
@@ -1880,22 +2119,40 @@ fn main() {
 }
 
 /// The debug steps (`--send`, `--action`, `--key`, …, `--latency-bench`)
-/// and the `--dump-screen-after` timer, counted from the window's opening.
+/// and the dump, counted from the window's opening: at its time, or with
+/// `--dump-when` as soon as its texts show after the last step, its time
+/// then the deadline (OpenSpec change `e2e-wait-backoff`).
 fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut App) {
+    let opened = Instant::now();
     let steps = args.steps.clone();
     let latency_bench = args.latency_bench;
     let interval = Duration::from_secs_f64(args.step_interval.unwrap_or(1.0));
+    let dump = args.dump.clone();
+    let pacing = dump.as_ref().map_or(Pacing::Fixed, DumpTrigger::pacing);
+    let dump_texts: Vec<String> = dump.as_ref().map(|d| d.texts().to_vec()).unwrap_or_default();
     let waits = WaitLog::default();
     let step_waits = waits.clone();
+    // Set by whichever dump prints first: the ready one or the deadline's.
+    let dumped = std::rc::Rc::new(std::cell::Cell::new(false));
+    let ready_dumped = dumped.clone();
+    let deadline = dump.as_ref().map_or(Duration::ZERO, DumpTrigger::deadline);
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(interval / 2).await;
-        for step in steps {
-            cx.background_executor().timer(interval).await;
-            if let Step::WaitFor(text) = &step {
-                wait_for_text(window, text, wait_for_limit(interval), &step_waits, cx).await;
+        let mut previous: Option<&Step> = None;
+        for (index, step) in steps.iter().enumerate() {
+            let delay = step_delay(pacing, previous, step, interval);
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            previous = Some(step);
+            match pacing {
+                Pacing::Ready => warn_stale(window, &expected_after(&steps, index, &dump_texts), cx),
+                Pacing::Fixed => {}
+            }
+            if let Some((target, text)) = step.wait() {
+                wait_for_text(window, target, text, wait_for_limit(interval), &step_waits, cx).await;
                 continue;
             }
-            if let Step::Key(keystroke) = &step {
+            if let Step::Key(keystroke) = step {
                 // Not inside the workspace's update: the key's actions
                 // update it themselves.
                 let keystroke = keystroke.clone();
@@ -1906,7 +2163,7 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
                 .ok();
                 continue;
             }
-            if let Step::Action(name) = &step {
+            if let Step::Action(name) = step {
                 // Not inside the workspace's update either: the draw
                 // renders the workspace, which that update leases.
                 let action = actions::action_by_name(name).expect("checked when the arguments were parsed");
@@ -1914,13 +2171,13 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
                 continue;
             }
             window
-                .update(cx, |ws, window, cx| match &step {
+                .update(cx, |ws, window, cx| match step {
                     Step::Send(text) => ws.send_to_active(text.as_bytes(), window, cx),
                     Step::Find(text) => ws.find_in_active(text, window, cx),
                     Step::Pointer(step) => ws.debug_pointer(step, window, cx),
                     Step::Modality(modality) => brindle_ui::set_modality(window, *modality, cx),
                     Step::AttachFile(path) => ws.attach_file_to_active(path, cx),
-                    Step::WaitFor(_) | Step::Key(_) | Step::Action(_) => {}
+                    Step::Wait(..) | Step::Key(_) | Step::Action(_) => {}
                 })
                 .ok();
         }
@@ -1933,24 +2190,99 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
             })
             .ok();
         }
+        if !dump_texts.is_empty() {
+            dump_when_ready(window, &dump_texts, (opened, deadline), &step_waits, &ready_dumped, cx).await;
+        }
     })
     .detach();
-    if let Some(secs) = args.dump_after {
+    if let Some(trigger) = dump {
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(Duration::from_secs_f64(secs)).await;
+            cx.background_executor().timer(trigger.deadline()).await;
+            if dumped.replace(true) {
+                return;
+            }
             console_output();
             window
                 .update(cx, |ws, window, cx| {
                     // The wait lines come last, after the focus line, so
                     // a dump that shows an unexpected screen says which
-                    // wait failed.
-                    print!("{}{}", ws.dump_active_screen(window, cx), waits.describe());
+                    // wait failed; the texts that didn't show after them.
+                    let screen = ws.dump_active_screen(window, cx);
+                    let missing = missing_texts(&screen, trigger.texts());
+                    print!("{screen}{}{}", waits.describe(), dump_when_lines(&missing));
                 })
                 .ok();
+            match trigger.pacing() {
+                Pacing::Ready => log::info!("{}", dump_when_note(opened.elapsed(), deadline, DumpCause::Deadline)),
+                Pacing::Fixed => {}
+            }
             cx.update(|cx| cx.quit()).ok();
         })
         .detach();
     }
+}
+
+/// `--dump-when`, once the last step has run: checks the dump on the
+/// backoff ([`next_poll`]) until it holds every text, then prints that
+/// dump and quits, unless the deadline's dump (`dumped`) came first.
+async fn dump_when_ready(
+    window: gpui::WindowHandle<Workspace>,
+    texts: &[String],
+    (opened, deadline): (Instant, Duration),
+    waits: &WaitLog,
+    dumped: &std::cell::Cell<bool>,
+    cx: &mut gpui::AsyncApp,
+) {
+    let mut gap = None;
+    loop {
+        if dumped.get() {
+            return;
+        }
+        // The check and the print are one update, so the dump printed is
+        // the one that matched.
+        let printed = window.update(cx, |ws, window, cx| {
+            let screen = ws.dump_active_screen(window, cx);
+            if !missing_texts(&screen, texts).is_empty() {
+                return false;
+            }
+            dumped.set(true);
+            console_output();
+            print!("{screen}{}", waits.describe());
+            true
+        });
+        match printed {
+            Ok(true) => {
+                log::info!("{}", dump_when_note(opened.elapsed(), deadline, DumpCause::Matched));
+                cx.update(|cx| cx.quit()).ok();
+                return;
+            }
+            Ok(false) => {
+                let next = next_poll(gap);
+                gap = Some(next);
+                cx.background_executor().timer(next).await;
+            }
+            // A closed window has nothing to dump.
+            Err(_) => return,
+        }
+    }
+}
+
+/// In a ready-paced run, just before a plain step: logs a warning for
+/// each text expected after it that already shows ([`stale_texts`]).
+fn warn_stale(window: gpui::WindowHandle<Workspace>, expected: &[Expected<'_>], cx: &mut gpui::AsyncApp) {
+    if expected.is_empty() {
+        return;
+    }
+    let reads_dump = expected.iter().any(Expected::reads_dump);
+    window
+        .update(cx, |ws, window, cx| {
+            let screen = ws.active_screen_text(cx).unwrap_or_default();
+            let dump = if reads_dump { ws.dump_active_screen(window, cx) } else { String::new() };
+            for stale in stale_texts(expected, &screen, &dump) {
+                log::warn!("{}", stale.stale_warning());
+            }
+        })
+        .ok();
 }
 
 /// An `--action` step: [`draw_for_dispatch`], then the action.
@@ -1971,20 +2303,26 @@ fn draw_for_dispatch(window: &mut gpui::Window, cx: &mut App) {
     window.draw(cx).clear();
 }
 
-/// `--wait-for`: polls the active terminal's screen until it shows `text`,
-/// for at most `limit` ([`wait_for_limit`]). `waits` shows it as pending
-/// while it waits, and as timed out if it gives up.
+/// `--wait-for` and `--wait-for-dump`: checks `target` until it shows
+/// `text`, at once and then on the backoff ([`next_poll`]), for at most
+/// `limit` ([`wait_for_limit`]). `waits` shows it as pending while it
+/// waits, and as timed out if it gives up.
 async fn wait_for_text(
     window: gpui::WindowHandle<Workspace>,
+    target: WaitTarget,
     text: &str,
     limit: Duration,
     waits: &WaitLog,
     cx: &mut gpui::AsyncApp,
 ) {
     let deadline = std::time::Instant::now() + limit;
-    let id = waits.begin(text);
+    let id = waits.begin(target, text);
+    let mut gap = None;
     loop {
-        let shown = window.update(cx, |ws, _, cx| ws.active_screen_text(cx).is_some_and(|screen| screen.contains(text)));
+        let shown = window.update(cx, |ws, window, cx| match target {
+            WaitTarget::Screen => ws.active_screen_text(cx).is_some_and(|screen| screen.contains(text)),
+            WaitTarget::Dump => ws.dump_active_screen(window, cx).contains(text),
+        });
         match shown {
             // A closed window has nothing to wait for.
             Ok(true) | Err(_) => {
@@ -1992,11 +2330,15 @@ async fn wait_for_text(
                 return;
             }
             Ok(false) if std::time::Instant::now() >= deadline => {
-                log::warn!("--wait-for: {text:?} didn't appear within {limit:?}");
+                log::warn!("--{}: {text:?} didn't appear within {limit:?}", target.option());
                 waits.set(id, WaitState::TimedOut);
                 return;
             }
-            Ok(false) => cx.background_executor().timer(Duration::from_millis(100)).await,
+            Ok(false) => {
+                let next = next_poll(gap);
+                gap = Some(next);
+                cx.background_executor().timer(next).await;
+            }
         }
     }
 }
@@ -2115,7 +2457,7 @@ mod tests {
         }
         assert_eq!(refused(&["--dump-screen-after", "soon"]), "--dump-screen-after needs a number of seconds");
         assert_eq!(refused(&["--dump-screen-after", "-1"]), "--dump-screen-after needs a number of seconds");
-        assert_eq!(parse(&["--dump-screen-after", "2.5"]).dump_after, Some(2.5));
+        assert_eq!(parse(&["--dump-screen-after", "2.5"]).dump, Some(DumpTrigger::At(Duration::from_secs_f64(2.5))));
     }
 
     #[test]
@@ -2528,13 +2870,13 @@ mod tests {
     fn the_wait_log_describes_pending_and_timed_out_waits() {
         let waits = WaitLog::default();
         assert_eq!(waits.describe(), "", "no wait step, no line");
-        let found = waits.begin("found");
+        let found = waits.begin(WaitTarget::Screen, "found");
         waits.clear(found);
         assert_eq!(waits.describe(), "", "a wait that found its text leaves nothing");
-        let first = waits.begin("NEVER");
+        let first = waits.begin(WaitTarget::Screen, "NEVER");
         assert_eq!(waits.describe(), "--- wait-for pending \"NEVER\"\n");
         waits.set(first, WaitState::TimedOut);
-        waits.begin("two\nlines \"q\"");
+        waits.begin(WaitTarget::Screen, "two\nlines \"q\"");
         assert_eq!(
             waits.describe(),
             "--- wait-for timeout \"NEVER\"\n--- wait-for pending \"two\\nlines \\\"q\\\"\"\n",
@@ -2547,18 +2889,172 @@ mod tests {
     #[test]
     fn the_wait_log_never_reuses_a_handle() {
         let waits = WaitLog::default();
-        let first = waits.begin("one");
+        let first = waits.begin(WaitTarget::Screen, "one");
         waits.clear(first);
-        let second = waits.begin("two");
+        let second = waits.begin(WaitTarget::Screen, "two");
         assert_ne!(first, second);
         waits.set(first, WaitState::TimedOut);
         waits.clear(first);
         assert_eq!(waits.describe(), "--- wait-for pending \"two\"\n");
         waits.clear(second);
-        let third = waits.begin("three");
+        let third = waits.begin(WaitTarget::Screen, "three");
         assert!(third != first && third != second);
         waits.set(third, WaitState::TimedOut);
         assert_eq!(waits.describe(), "--- wait-for timeout \"three\"\n");
+    }
+
+    #[test]
+    fn a_dump_wait_has_lines_of_its_own() {
+        let waits = WaitLog::default();
+        let first = waits.begin(WaitTarget::Dump, "--- focus palette");
+        waits.begin(WaitTarget::Screen, "x");
+        waits.begin(WaitTarget::Dump, "two\nlines");
+        waits.set(first, WaitState::TimedOut);
+        assert_eq!(
+            waits.describe(),
+            "--- wait-for-dump timeout \"--- focus palette\"\n--- wait-for pending \"x\"\n\
+             --- wait-for-dump pending \"two\\nlines\"\n"
+        );
+    }
+
+    #[test]
+    fn polls_back_off_from_ten_milliseconds_to_a_hundred() {
+        let ms = Duration::from_millis;
+        let mut gap = None;
+        let mut gaps = Vec::new();
+        for _ in 0..6 {
+            let next = next_poll(gap);
+            gaps.push(next);
+            gap = Some(next);
+        }
+        assert_eq!(gaps, [ms(10), ms(20), ms(40), ms(80), ms(100), ms(100)]);
+        for previous in [None, Some(ms(1)), Some(ms(60)), Some(ms(100)), Some(Duration::from_secs(5))] {
+            assert!(next_poll(previous) <= POLL_CAP, "{previous:?}");
+        }
+    }
+
+    fn send(text: &str) -> Step {
+        Step::Send(text.into())
+    }
+
+    fn wait(text: &str) -> Step {
+        Step::Wait(WaitTarget::Screen, text.into())
+    }
+
+    #[test]
+    fn fixed_pacing_keeps_the_interval_before_every_step() {
+        let i = Duration::from_secs(2);
+        let fixed = |previous: Option<&Step>, step: &Step| step_delay(Pacing::Fixed, previous, step, i);
+        assert_eq!(fixed(None, &send("a")), Duration::from_secs(3), "one and a half intervals first");
+        assert_eq!(fixed(None, &wait("a")), Duration::from_secs(3));
+        assert_eq!(fixed(Some(&send("a")), &wait("a")), i, "a wait too");
+        assert_eq!(fixed(Some(&wait("a")), &send("a")), i, "the step after a wait too");
+        assert_eq!(fixed(Some(&send("a")), &send("b")), i);
+    }
+
+    #[test]
+    fn ready_pacing_runs_a_wait_and_the_step_after_it_at_once() {
+        let i = Duration::from_secs(2);
+        let ready = |previous: Option<&Step>, step: &Step| step_delay(Pacing::Ready, previous, step, i);
+        let dump_wait = Step::Wait(WaitTarget::Dump, "x".into());
+        assert_eq!(ready(None, &wait("a")), Duration::ZERO, "a first wait");
+        assert_eq!(ready(Some(&send("a")), &wait("a")), Duration::ZERO);
+        assert_eq!(ready(Some(&send("a")), &dump_wait), Duration::ZERO);
+        assert_eq!(ready(Some(&wait("a")), &send("a")), Duration::ZERO, "the step after a wait");
+        assert_eq!(ready(Some(&dump_wait), &wait("b")), Duration::ZERO);
+        assert_eq!(ready(None, &send("a")), Duration::from_secs(3), "a plain first step as before");
+        assert_eq!(ready(Some(&send("a")), &send("b")), i, "plain steps keep the interval");
+    }
+
+    #[test]
+    fn missing_texts_are_those_the_dump_lacks_in_order() {
+        let texts = vec!["b-4".to_string(), "a-2".to_string(), "NEVER".to_string()];
+        assert_eq!(missing_texts("a-2\nb-4\n", &texts), ["NEVER"]);
+        assert_eq!(missing_texts("", &texts), ["b-4", "a-2", "NEVER"]);
+        assert!(missing_texts("a-2 b-4 NEVER", &texts).is_empty());
+    }
+
+    #[test]
+    fn dump_when_timeouts_are_escaped_onto_one_line() {
+        assert_eq!(dump_when_lines(&[]), "");
+        assert_eq!(
+            dump_when_lines(&["NEVER", "two\nlines \"q\""]),
+            "--- dump-when timeout \"NEVER\"\n--- dump-when timeout \"two\\nlines \\\"q\\\"\"\n"
+        );
+    }
+
+    #[test]
+    fn the_dump_note_says_when_and_why() {
+        let note = dump_when_note(Duration::from_millis(3240), Duration::from_secs(10), DumpCause::Matched);
+        assert_eq!(note, "--dump-when: dumped 3.2 s after the window opened (deadline 10.0 s): matched");
+        assert!(dump_when_note(Duration::from_secs(10), Duration::from_secs(10), DumpCause::Deadline).ends_with(": deadline"));
+    }
+
+    #[test]
+    fn a_plain_step_expects_the_waits_up_to_the_next_plain_step() {
+        let dump_texts = vec!["done".to_string()];
+        let steps = [send("one"), wait("a"), Step::Wait(WaitTarget::Dump, "b".into()), send("two"), wait("c")];
+        assert_eq!(
+            expected_after(&steps, 0, &dump_texts),
+            [Expected::Wait(WaitTarget::Screen, "a"), Expected::Wait(WaitTarget::Dump, "b")],
+            "not the --dump-when texts while a plain step follows"
+        );
+        assert!(expected_after(&steps, 1, &dump_texts).is_empty(), "a wait expects nothing");
+        assert_eq!(
+            expected_after(&steps, 3, &dump_texts),
+            [Expected::Wait(WaitTarget::Screen, "c"), Expected::DumpWhen("done")],
+            "the last plain step expects the --dump-when texts too"
+        );
+        assert_eq!(expected_after(&[send("x")], 0, &dump_texts), [Expected::DumpWhen("done")]);
+        assert!(expected_after(&steps, 9, &dump_texts).is_empty());
+    }
+
+    #[test]
+    fn stale_texts_are_only_those_already_showing() {
+        let expected = [
+            Expected::Wait(WaitTarget::Screen, "mark-6"),
+            Expected::Wait(WaitTarget::Screen, "fresh"),
+            Expected::Wait(WaitTarget::Dump, "--- focus terminal"),
+            Expected::DumpWhen("mark-6"),
+        ];
+        let screen = "$ echo mark-6\nmark-6\n";
+        let dump = "--- screen\nmark-6\n--- focus terminal modality=keyboard\n";
+        assert_eq!(
+            stale_texts(&expected, screen, dump),
+            [expected[0], expected[2], expected[3]],
+            "screen waits read the screen, the others the dump"
+        );
+        assert_eq!(stale_texts(&expected[..1], "", "mark-6"), [], "a screen wait doesn't read the dump");
+        let warning = Expected::DumpWhen("mark-6").stale_warning();
+        assert!(warning.starts_with("--dump-when \"mark-6\" already showed"), "{warning}");
+        let warning = Expected::Wait(WaitTarget::Dump, "x").stale_warning();
+        assert!(warning.starts_with("--wait-for-dump \"x\" already showed"), "{warning}");
+    }
+
+    #[test]
+    fn dump_when_and_wait_for_dump_are_parsed() {
+        let args = parse(&["--wait-for-dump", r"a\nb", "--dump-when", r"x\r", "--dump-when", "y", "--dump-screen-after", "4"]);
+        assert!(matches!(&args.steps[..], [Step::Wait(WaitTarget::Dump, text)] if text == "a\nb"));
+        let deadline = Duration::from_secs(4);
+        assert_eq!(args.dump, Some(DumpTrigger::When { texts: vec!["x\r".into(), "y".into()], deadline }));
+        assert_eq!(args.dump.as_ref().map(DumpTrigger::pacing), Some(Pacing::Ready));
+        assert!(args.is_debug_run());
+        let fixed = parse(&["--dump-screen-after", "4"]).dump;
+        assert_eq!(fixed.as_ref().map(DumpTrigger::pacing), Some(Pacing::Fixed));
+        assert!(parse(&["--wait-for-dump", "x"]).is_debug_run());
+        assert!(refused(&["--wait-for-dump"]).starts_with("--wait-for-dump needs "));
+        assert!(refused(&["--dump-when"]).starts_with("--dump-when needs "));
+    }
+
+    #[test]
+    fn dump_when_needs_a_deadline_and_no_latency_bench() {
+        let why = refused(&["--dump-when", "ready"]);
+        assert!(why.starts_with("--dump-when needs --dump-screen-after"), "{why}");
+        let why = refused(&["--latency-bench", "10", "--dump-when", "ready", "--dump-screen-after", "5"]);
+        assert!(why.starts_with("--dump-when can't be given with --latency-bench"), "{why}");
+        let why = refused(&["--dump-when", "ready", "--dump-screen-after", "5", "--latency-bench", "10"]);
+        assert!(why.starts_with("--dump-when can't"), "in any order: {why}");
+        assert!(parse(&["--latency-bench", "10", "--dump-screen-after", "5"]).dump.is_some());
     }
 
     /// `--send` and `--wait-for` text: `\r`, `\n`, `\e` and `\t` become
