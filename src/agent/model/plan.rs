@@ -52,6 +52,29 @@ fn items_summary(plan: &Plan) -> Summary {
     }
 }
 
+impl Summary {
+    /// The plan's trace line (`agents-ui-ai-elements` decision 5): its
+    /// title, `Plan: ` and the current step, `Plan` alone without one, or
+    /// a Markdown plan's title (`Plan` for an empty one); and a checklist's
+    /// count, `3 of 7 done`.
+    pub fn line(&self) -> (String, Option<String>) {
+        match self {
+            Summary::Items {
+                done,
+                total,
+                current,
+            } => {
+                let title = current
+                    .as_ref()
+                    .map_or_else(|| "Plan".to_string(), |step| format!("Plan: {step}"));
+                (title, Some(format!("{done} of {total} done")))
+            }
+            Summary::Markdown { title } if title.is_empty() => ("Plan".to_string(), None),
+            Summary::Markdown { title } => (title.clone(), None),
+        }
+    }
+}
+
 /// The first heading's text among `parts`, else `text`'s first line that
 /// isn't blank, trimmed; empty for a text of blank lines.
 fn title_of(text: &str, parts: &[Part]) -> String {
@@ -401,6 +424,35 @@ mod tests {
             total,
             current: current.map(str::to_owned),
         }
+    }
+
+    /// Decision 5's plan line: `Plan: Run the tests` and `3 of 7 done`.
+    #[test]
+    fn a_plans_line_reads_its_step_and_count() {
+        let line = |summary: Summary| summary.line();
+        assert_eq!(
+            line(summary(3, 7, Some("Run the tests"))),
+            (
+                "Plan: Run the tests".to_string(),
+                Some("3 of 7 done".to_string())
+            )
+        );
+        assert_eq!(
+            line(summary(7, 7, None)),
+            ("Plan".to_string(), Some("7 of 7 done".to_string()))
+        );
+        assert_eq!(
+            line(Summary::Markdown {
+                title: "Fix it".into()
+            }),
+            ("Fix it".to_string(), None)
+        );
+        assert_eq!(
+            line(Summary::Markdown {
+                title: String::new()
+            }),
+            ("Plan".to_string(), None)
+        );
     }
 
     #[test]

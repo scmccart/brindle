@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use brindle_ui::Code;
+use brindle_ui::{Code, Icon, TraceStatus};
 use gpui::SharedString;
 
 use crate::agent::transcript::{
@@ -639,6 +639,59 @@ pub fn summary(entry: &Entry) -> Option<SharedString> {
     (!words.is_empty()).then(|| words.join(" · ").into())
 }
 
+/// Whether a tool call's last command that ended failed: a non-zero exit
+/// or a signal.
+pub fn last_exit_failed(entry: &Entry) -> bool {
+    let Entry::Tool { content, .. } = entry else {
+        return false;
+    };
+    let last = content.iter().rev().find_map(|item| match item {
+        ToolItem::Output(Output {
+            exit: Some(exit), ..
+        }) => Some(exit),
+        ToolItem::Output(_) | ToolItem::Diff(_) | ToolItem::Text { .. } => None,
+    });
+    match last {
+        Some(Exit::Code { code }) => *code != 0,
+        Some(Exit::Signal { .. }) => true,
+        None => false,
+    }
+}
+
+/// The icon a tool call's line shows: a review's shield (OpenSpec change
+/// `agents-zone-review-fixes`), else its kind's.
+pub fn tool_icon(kind: ToolKind, review: bool) -> Icon {
+    if review {
+        return Icon::ShieldCheck;
+    }
+    match kind {
+        ToolKind::Read => Icon::FileText,
+        ToolKind::Edit => Icon::Pencil,
+        ToolKind::Delete => Icon::Trash,
+        ToolKind::Move => Icon::Move,
+        ToolKind::Search => Icon::Search,
+        ToolKind::Execute => Icon::Terminal,
+        ToolKind::Think => Icon::Brain,
+        ToolKind::Fetch => Icon::Globe,
+        ToolKind::SwitchMode | ToolKind::Other => Icon::Wrench,
+    }
+}
+
+/// A tool call's trace status (`agents-ui-ai-elements` decision 5):
+/// pending stays pending; in progress runs while the turn works, else
+/// waits as pending; completed is plain, or an error when its last command
+/// failed; failed is an error.
+pub fn trace_status(status: ToolStatus, exit_failed: bool, working: bool) -> TraceStatus {
+    match status {
+        ToolStatus::Pending => TraceStatus::Pending,
+        ToolStatus::InProgress if working => TraceStatus::Running,
+        ToolStatus::InProgress => TraceStatus::Pending,
+        ToolStatus::Completed if exit_failed => TraceStatus::Error,
+        ToolStatus::Completed => TraceStatus::Plain,
+        ToolStatus::Failed => TraceStatus::Error,
+    }
+}
+
 /// What a content item's copy button copies: a diff as unified diff text,
 /// an output as its text, a text item as its source.
 pub fn copy_text(item: &ToolItem) -> String {
@@ -685,6 +738,65 @@ pub fn copy_text(item: &ToolItem) -> String {
 mod tests {
     use super::*;
     use crate::agent::transcript::{Hunk, Location};
+
+    /// Decision 5's table, row by row.
+    #[test]
+    fn a_tool_calls_trace_status_follows_its_status_exit_and_turn() {
+        use ToolStatus::{Completed, Failed, InProgress, Pending};
+        let rows = [
+            (Pending, false, true, TraceStatus::Pending),
+            (InProgress, false, true, TraceStatus::Running),
+            (InProgress, false, false, TraceStatus::Pending),
+            (Completed, false, false, TraceStatus::Plain),
+            (Completed, true, false, TraceStatus::Error),
+            (Failed, false, true, TraceStatus::Error),
+        ];
+        for (status, failed, working, want) in rows {
+            assert_eq!(
+                trace_status(status, failed, working),
+                want,
+                "{status:?} {failed} {working}"
+            );
+        }
+        assert_eq!(tool_icon(ToolKind::Execute, false), Icon::Terminal);
+        assert_eq!(tool_icon(ToolKind::Execute, true), Icon::ShieldCheck);
+        assert_eq!(tool_icon(ToolKind::Other, false), Icon::Wrench);
+    }
+
+    #[test]
+    fn the_last_ended_command_decides_a_failed_exit() {
+        let out = |exit| {
+            ToolItem::Output(Output {
+                exit,
+                ..output_item()
+            })
+        };
+        assert!(!last_exit_failed(&tool(Vec::new())));
+        assert!(!last_exit_failed(&tool(vec![out(Some(Exit::Code {
+            code: 0
+        }))])));
+        assert!(last_exit_failed(&tool(vec![out(Some(Exit::Code {
+            code: 1
+        }))])));
+        assert!(last_exit_failed(&tool(vec![out(Some(Exit::Signal {
+            name: "SIGKILL".into()
+        }))])));
+        assert!(!last_exit_failed(&tool(vec![
+            out(Some(Exit::Code { code: 1 })),
+            out(Some(Exit::Code { code: 0 }))
+        ])));
+        assert!(
+            last_exit_failed(&tool(vec![out(Some(Exit::Code { code: 2 })), out(None)])),
+            "a running one hasn't ended"
+        );
+    }
+
+    fn output_item() -> Output {
+        let ToolItem::Output(output) = output("x", None) else {
+            unreachable!()
+        };
+        output
+    }
 
     fn tool(content: Vec<ToolItem>) -> Entry {
         let Entry::Tool {

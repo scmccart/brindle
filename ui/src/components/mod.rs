@@ -114,7 +114,7 @@ pub use message::{
     Bubble, BubbleEdges, BubblePart, BubbleStyle, From as MessageFrom, Message, bubble_style,
 };
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
-pub use plan::{Plan, PlanItem, PlanStatus};
+pub use plan::{DISMISS_PLAN, Plan, PlanItem, PlanStatus};
 pub use popover::{
     Popover, PopoverContent, PopoverTrigger, TriggerAction, follows_trigger, trigger_action,
 };
@@ -123,7 +123,7 @@ pub use prompt_input::{
     PromptInput, PromptInputEvent, PromptRequest, PromptStatus, Queued, Resend, Suggestion,
     SuggestionKey, Suggestions, button_request, enter_submits, escape_stops, first_line, is_blank,
 };
-pub use reasoning::Reasoning;
+pub use reasoning::{Reasoning, THINKING, THOUGHT};
 pub use response::{
     Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Piece,
     PieceEdges, Response, RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers,
@@ -145,7 +145,7 @@ pub use tabs::{
 };
 pub use textarea::Textarea;
 pub use toggle::Toggle;
-pub use tool::{Tool, ToolStatus, tool_status_colors};
+pub use tool::Tool;
 pub use tooltip::{Tooltip, TooltipFor, TooltipView};
 pub use trace::{
     TraceColors, TraceContent, TraceIcon, TraceLine, TraceStatus, TraceText, trace_colors,

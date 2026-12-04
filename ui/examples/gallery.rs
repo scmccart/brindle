@@ -38,7 +38,7 @@ use brindle_ui::{
     Alert, AlertVariant, BubblePart, Confirmation, ConfirmationAction, ConfirmationState,
     ConfirmationTone, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus,
     PromptInput, PromptInputEvent, PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool,
-    ToolStatus,
+    TraceIcon, TraceStatus,
 };
 use brindle_ui::{
     Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind,
@@ -721,7 +721,7 @@ pub struct Gallery {
 #[derive(Clone)]
 enum DemoItem {
     Message(MessageFrom, BubblePart, SharedString),
-    Tool(Icon, &'static str, ToolStatus),
+    Tool(Icon, &'static str, TraceStatus),
 }
 
 fn demo_conversation() -> Vec<DemoItem> {
@@ -732,11 +732,11 @@ fn demo_conversation() -> Vec<DemoItem> {
             BubblePart::Whole,
             "Why does the build fail on Windows?".into(),
         ),
-        Tool(Icon::FileText, "Read build-windows.yml", ToolStatus::Done),
+        Tool(Icon::FileText, "Read build-windows.yml", TraceStatus::Plain),
         Tool(
             Icon::Terminal,
             "cargo build --release --locked --target x86_64-pc-windows-msvc",
-            ToolStatus::Failed,
+            TraceStatus::Error,
         ),
         Message(
             MessageFrom::Assistant,
@@ -788,7 +788,7 @@ fn render_demo_item(item: &DemoItem, ix: usize) -> gpui::AnyElement {
         }
         DemoItem::Tool(icon, title, status) => div()
             .py_1()
-            .child(Tool::new(*icon, *title, *status))
+            .child(Tool::new(TraceIcon::Icon(*icon), *title, *status))
             .into_any_element(),
     };
     div().px_4().child(item).into_any_element()
@@ -2454,10 +2454,11 @@ impl Gallery {
                 .ok();
         });
         let thought = Reasoning::new("demo-thought", self.thought_open)
-            .label(if self.thought_open {
-                "Thought for 4s"
-            } else {
-                "Thinking…"
+            .when(!self.thought_open, |thought| {
+                thought.running(
+                    self.motion_step % SPINNER_STEPS,
+                    (self.motion_step % 40) as f32,
+                )
             })
             .on_toggle(move |open, _, cx| {
                 toggled
@@ -2470,18 +2471,22 @@ impl Gallery {
             .child("The workflow names fxc.exe; the SDK path moved with 10.0.26100.0.");
         // A tool row that opens, and its diff below it while open.
         let flipped = cx.weak_entity();
-        let edit = Tool::new(Icon::Pencil, "Edit build-windows.yml", ToolStatus::Done)
-            .id("demo-tool-edit")
-            .summary("+1 \u{2212}1")
-            .open(Some(self.tool_open))
-            .on_toggle(move |open, _, cx| {
-                flipped
-                    .update(cx, |gallery, cx| {
-                        gallery.tool_open = open;
-                        cx.notify();
-                    })
-                    .ok();
-            });
+        let edit = Tool::new(
+            TraceIcon::Icon(Icon::Pencil),
+            "Edit build-windows.yml",
+            TraceStatus::Plain,
+        )
+        .id("demo-tool-edit")
+        .summary("+1 \u{2212}1")
+        .open(Some(self.tool_open))
+        .on_toggle(move |open, _, cx| {
+            flipped
+                .update(cx, |gallery, cx| {
+                    gallery.tool_open = open;
+                    cx.notify();
+                })
+                .ok();
+        });
         let row = |sign, old, new, text: &str, hunk_start| DiffRowData {
             sign,
             old,
@@ -2546,8 +2551,8 @@ impl Gallery {
         ];
         let plan = (!self.plan_dismissed).then(|| {
             Plan::new("demo-plan", self.plan_open)
-                .progress("2 of 5")
-                .current(Some("Point GPUI_FXC_PATH at fxc.exe".into()))
+                .progress("2 of 5 done")
+                .title("Plan: Point GPUI_FXC_PATH at fxc.exe")
                 .on_toggle(move |open, _, cx| {
                     plan_flip
                         .update(cx, |gallery, cx| {
@@ -2639,19 +2644,19 @@ impl Gallery {
                             .child(thought)
                             .children(plan)
                             .child(Tool::new(
-                                Icon::Search,
+                                TraceIcon::Icon(Icon::Search),
                                 "Search for fxc.exe",
-                                ToolStatus::Pending,
+                                TraceStatus::Pending,
                             ))
                             .child(Tool::new(
-                                Icon::Globe,
+                                TraceIcon::Icon(Icon::Globe),
                                 "Fetch the Windows SDK release notes",
-                                ToolStatus::Running,
+                                TraceStatus::Running,
                             ))
                             .child(Tool::new(
-                                Icon::Pencil,
+                                TraceIcon::Icon(Icon::Pencil),
                                 "Edit .github/workflows/build-windows.yml",
-                                ToolStatus::Failed,
+                                TraceStatus::Error,
                             ))
                             .child(edit)
                             .child(motion)

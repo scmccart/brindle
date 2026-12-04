@@ -82,7 +82,7 @@ pub use paging::{Earlier, Fetch};
 #[cfg(test)]
 pub use phase::DisabledWhy;
 pub use phase::{AgentPhase, Link, PromptStatus};
-pub use plan::{PlanParts, Plans, Summary, left_out, plan_status};
+pub use plan::{PlanParts, Plans, left_out, plan_status};
 #[cfg(test)]
 pub use prompt::{ALREADY_QUEUED, UNSENT};
 pub use prompt::{First, Submit};

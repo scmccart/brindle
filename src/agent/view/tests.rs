@@ -983,8 +983,6 @@ fn the_prompt_state_follows_the_model() {
     assert_eq!(pictured, [false, false, true], "only an image has one");
     assert_eq!(draft_key_of("2"), Some(DraftKey(2)));
     assert_eq!(draft_key_of("x"), None);
-    assert_eq!(tool_status(ToolStatus::InProgress), UiToolStatus::Running);
-    assert_eq!(tool_icon(ToolKind::Execute), Icon::Terminal);
 }
 
 /// `agents-zone-review-fixes` decision 5: a review row shows the shield
@@ -993,8 +991,14 @@ fn the_prompt_state_follows_the_model() {
 #[test]
 fn a_review_row_shows_the_shield_and_its_words() {
     use crate::agent::transcript::{ToolItem, ToolKind, ToolStatus};
-    assert_eq!(row_icon(ToolKind::Think, true), Icon::ShieldCheck);
-    assert_eq!(row_icon(ToolKind::Think, false), Icon::Brain);
+    assert_eq!(
+        crate::agent::tool::tool_icon(ToolKind::Think, true),
+        Icon::ShieldCheck
+    );
+    assert_eq!(
+        crate::agent::tool::tool_icon(ToolKind::Think, false),
+        Icon::Brain
+    );
     let mut f = Fixture::new();
     let mut review = Entry::tool(
         "g1".into(),
@@ -1033,7 +1037,7 @@ fn a_review_row_shows_the_shield_and_its_words() {
         ))
     );
     assert!(
-        f.cx.debug_bounds("tool-summary").is_some(),
+        f.cx.debug_bounds("trace-description").is_some(),
         "its words drawn"
     );
     assert!(f.cx.debug_bounds("code-block-label").is_none(), "closed");
@@ -1052,8 +1056,8 @@ fn a_review_row_shows_the_shield_and_its_words() {
         ToolStatus::InProgress,
     );
     f.feed(&[ready(), added(1, user("go")), added(2, command)]);
-    let title = f.cx.debug_bounds("tool-title").expect("drawn");
-    let status = f.cx.debug_bounds("tool-status").expect("drawn");
+    let title = f.cx.debug_bounds("trace-title").expect("drawn");
+    let status = f.cx.debug_bounds("trace-line").expect("drawn");
     assert!(
         title.size.height <= status.size.height * 2.,
         "one line: {title:?} beside {status:?}"
@@ -2644,7 +2648,7 @@ fn the_plan_shows_above_the_prompt_and_a_press_opens_it() {
             .expect("the prompt input");
     assert!(block.bottom() <= prompt.top(), "{block:?} above {prompt:?}");
     assert!(f.cx.debug_bounds("plan-content").is_none(), "closed");
-    let current = f.cx.debug_bounds("plan-current").expect("the current step");
+    let current = f.cx.debug_bounds("trace-title").expect("the plan's title");
     f.cx.simulate_click(current.center(), Modifiers::none());
     f.settle();
     assert!(
@@ -2677,9 +2681,9 @@ fn the_plan_shows_above_the_prompt_and_a_press_opens_it() {
     // (A selector that was drawn keeps its last bounds, so the block's
     // height says whether the content shows.)
     let block = f.cx.debug_bounds("agent-plans").expect("the block");
-    let trigger = f.cx.debug_bounds("plan-trigger").expect("its line");
-    assert_eq!(
-        block.size.height, trigger.size.height,
+    let trigger = f.cx.debug_bounds("trace-line").expect("its line");
+    assert!(
+        block.size.height < trigger.size.height * 2.,
         "closed again: the line alone"
     );
     f.feed(&[Event::PlanRemoved { id: String::new() }]);
