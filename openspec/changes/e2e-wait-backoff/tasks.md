@@ -75,16 +75,59 @@ Each group is its own commit, under design.md decision 9's rules. For each: on t
     - `agent-earlier-reattach`: its last page-ups find the start already loaded.
     - `agent-tool-settings` "reloaded": the config watcher applies the copied file before `reload_config` runs.
   - Loops 1–5 had no failure, no stale-wait warning, and every `--dump-when` matched before its deadline.
+  - On Windows (2026-12-04, the Windows desktop, run as CI runs it: `BRINDLE_E2E_SLOW=2`, `BRINDLE_E2E_SWITCHES_REQUIRED=1`), the whole Windows group on this group's commit plus `windows-dump-when`'s config fix: 76 passed, 0 failed, 5 skipped for the machine (not elevated, Docker not running). Against main's CI `windows-e2e` at the same `BRINDLE_E2E_SLOW`: the 7 ready-paced agent cases saved 117.8 s together (`windows-agent-tool-diff` 63.9 → 20.4 s), and the 68 fixed-schedule cases were each 0.3–3.2 s slower, a uniform overhead of the other machine. `windows-dump-when` took 4.6 s, dumping 2.9 s after its window opened.
   - Runs left on the fixed schedule, by reason:
     - absence checks: notices that must not show, an empty login list, no `exited`;
     - notice and session counts;
     - `call_at`: launches from outside and killed holders or cores;
     - captures;
     - the two runs above.
-- [ ] 7.2 Checkpoint: report 7.1's numbers to the user (before and after, the share of the group's time saved, the loops) and ask whether to continue (design.md open question 1). Verify: the answer is recorded here; if it is to stop, skip to group 8.
-- [ ] 7.3 `local_server.rs` and `remote.rs` (the `remote-*` cases need Docker and the static helpers; `BRINDLE_REMOTE_E2E_REQUIRED=1`). Verify as 7.1.
-- [ ] 7.4 `settings.rs`, `fonts.rs`, `zones.rs`, `mixed.rs`, `clipboard.rs`, `shell.rs`, `palette.rs`. Verify as 7.1.
-- [ ] 7.5 The remaining Linux case files. Verify as 7.1, and `grep -c dump_when tests/e2e/cases/*.rs` against the runs left fixed, each with its reason (an absence check, a capture, a timeline event, an app-limit offset) in a comment or this file.
+- [x] 7.2 Checkpoint: report 7.1's numbers to the user (before and after, the share of the group's time saved, the loops) and ask whether to continue (design.md open question 1). Verify: the answer is recorded here; if it is to stop, skip to group 8.
+  - Reported 2026-12-04; the user's answer: "Yes, continue".
+- [x] 7.3 `local_server.rs` and `remote.rs` (the `remote-*` cases need Docker and the static helpers; `BRINDLE_REMOTE_E2E_REQUIRED=1`). Verify as 7.1.
+
+  Measured 2026-12-04 on the Linux machine, headless, `BRINDLE_E2E_SLOW=2`, `BRINDLE_REMOTE_E2E_REQUIRED=1`, with the static fake agent built, over the group's 51 cases (`local-server-` and `remote-`). The before run is the group's commit's parent; the runs overlapped with the next groups' runs, as the after runs did.
+
+  | Run | Passed | Summed case time |
+  | --- | --- | --- |
+  | Before (fixed schedule) | 51 | 1,887.6 s |
+  | First run after moving | 50 (1 failed) | 1,322.0 s |
+  | Loops 1–5 after the first run's fixes | 51, 51, 51, 51, 50 | 1,317.4, 1,317.0, 1,316.6, 1,316.7, 1,317.6 s |
+  | `local-server-reattach-failed-listing` alone, after loop 5's fix | 5 of 5 | 15.7 s each (35.8 s before) |
+
+  About 570 s (30%) of the group's time is saved; no case got slower. The largest gains are `remote-agent-attach` (183.2 → 19.2 s), `remote-mixed-tab` (117.5 → 15.0 s), `remote-ssh-reattach-size` (38.3 → 4.4 s) and `local-server-attach-flag` (31.6 → 8.6 s).
+  - The first run failed `local-server-manage`: its `dump_when(" attached ")` never matched, since the dump keeps the list's tabs; it now matches `\tattached\t`. It logged one stale-wait warning, `remote-mixed-tab`'s zone line, which the split already showed before the last `--send`; the zone line was dropped from that run's `dump_when` (its check still reads it).
+  - Loop 5 failed `local-server-reattach-failed-listing`: its first run quit as soon as `first=` showed, before the tab's `cd /tmp` was recorded, so the next launch's new shell started in the home directory. That first run is back on the fixed schedule, with a comment saying why.
+  - Loops 1–5 had no stale-wait warning, and every `--dump-when` matched before its deadline except loop 5's failure above.
+  - Runs left on the fixed schedule, by reason:
+    - `call_at`, `expect_exit` or `expect_killed`: the crash, close-window, close-command, core-restart, holder-lost, upgrade and no-core-back runs, and remote's relaunch and timeline checks;
+    - absence checks: `reattach-quit`'s replay notifying nothing, `reattach-killed`'s old screen not coming back, `reattach-closed-tab`'s closed tab, `context-attach`'s ended context, `palette` and `palette-unlisted`'s rows, `palette-highlight`'s killed rows, `remote-offline`'s stopped container, `remote-container-exec`'s planted helper;
+    - a count: `session-error`'s notice;
+    - two Brindles side by side: `env`, `reattach-second`;
+    - timing that is the check: `reattach-slow-listing`;
+    - a quit whose recorded state is sampled: `reattach-failed-listing`'s first run;
+    - no text of the last step's own: `close-zone`, `reattach-closed-tab`'s first run, `palette`'s first run, `remote-ssh-reattach-background`'s first run.
+- [x] 7.4 `settings.rs`, `fonts.rs`, `zones.rs`, `mixed.rs`, `clipboard.rs`, `shell.rs`, `palette.rs`. Verify as 7.1.
+- [x] 7.5 The remaining Linux case files. Verify as 7.1, and `grep -c dump_when tests/e2e/cases/*.rs` against the runs left fixed, each with its reason (an absence check, a capture, a timeline event, an app-limit offset) in a comment or this file.
+
+  Groups 7.4 and 7.5 were measured together on 2026-12-04, as 7.3 was, over their 67 and 86 cases (`dump-*`, group 5's own, left out). Nine of group 7.4's cases skip on this machine (seven `clipboard-*` without `xclip`, `shell-script-line-zsh`, `shell-script-line-fish`), so their runs stay fixed: a run that can't be looped here doesn't move. Group 7.5's before run had one failure that isn't this change's: `restore-forget-on-exit` ("a window is still recorded") failed on the parent commit and passed in every loop after.
+
+  | Run | 7.4 passed | 7.4 time | 7.5 passed | 7.5 time |
+  | --- | --- | --- | --- | --- |
+  | Before (fixed schedule) | 58 | 1,872.2 s | 85 (1 failed) | 1,552.8 s |
+  | Loops 1–5 after the fixes | 58 each | 1,745.7, 1,745.3, 1,745.2, 1,745.5, 1,745.1 s | 86 each | 1,500.5, 1,499.8, 1,499.8, 1,499.9, 1,499.9 s |
+
+  About 127 s (7%) of group 7.4's time and 52 s (3%) of group 7.5's are saved: most of these runs end within one interval of their last step, so the dump has little to save. The largest gains are `shell-633-cwd` (41.6 → 2.3 s), `palette-output-hidden-without-integration` (49.6 → 28.6 s), `shell-script-line-bash` (41.3 → 22.3 s), `shell-633-copy-line` (25.2 → 10.3 s), `pointer-dump` (31.6 → 21.5 s) and `reload-config-editor-local` (13.2 → 4.2 s). No case got slower.
+  - A first loop failed `zones-split-and-focus`: its `dump_when("work-sub\n")` never matched, since `pwd`'s output wraps anywhere in the half-width zone; it and `zones-restore` now match the path's last letter and the next prompt (`b\nbash-`). That loop also logged three stale-wait warnings, each a zones line that held before the last `--send` (`zones-split-and-focus`, `zones-restore`, `zones-split-ask`'s Work split); those lines were dropped from the runs' `dump_when` (their checks still read them).
+  - Loops 1–5 had no failure, every `--dump-when` matched before its deadline, and each logged one stale-wait warning, explained: `shell-633-cwd`'s wait for the container prompt after `new_tab` sees the first tab's prompt before the step, and the new tab's after it (design.md's risk "wrong across a tab or zone change").
+  - `grep -c dump_when tests/e2e/cases/*.rs` after this group: agent 70, local_server 32, remote 15, dump 14, attach 12, conversations 11, agent_options 10, agent_plans 7, pointer 7, images 5, zones 5, mod 5, context 4, shell 4, win 4, mixed 2, and one each in instance, launch, progress, reload and restore.
+  - Runs left on the fixed schedule in groups 7.4 and 7.5, by reason:
+    - a capture (`capture_at`, `Shots`): the settings theme and ring cases, `zones-header-colors`, `zones-mixed-themes`, `cards-*`, `search-*`'s captures, `context-badge`, `context-zones`, `progress-zones`, `progress-bar-colour`, `status-local`'s blocked run, `palette-fits-window`;
+    - a timeline event or an app-limit offset (`call_at`, `theme_at`, `dump_after_last_step`): `progress-report`, `colors-reload`, `colors-palette-reload`, `clipboard-select-label`, `clipboard-right-click-mouse-mode`, `clipboard-right-click-reload`, `shell-633-palette`'s rows, the `links-*` notices, `instance-*`'s forwarded launches;
+    - an absence check or a count: "nothing changed the config" in the settings and clipboard dialog runs, `zones-close`'s single zone, the started sessions of `zones-split-kinds`, `zones-split-ask`, `zones-split-directory` and `zones-mixed-restore`, `zones-login-no-split`, `context-*`'s other-user and ended runs, `pointer-current`'s empty stack, `pointer-dump`'s reset, `progress-clears-at-prompt`'s killed run, `notify-*` and `status-*`'s notification counts, `commands-rename-tab`'s ignored title;
+    - a dump within about one interval of the last step (`step_time(N) + 0.8`, as most menu, palette, settings and tab-strip runs are), where `dump_when` saves under one interval and a state already true before the last key would end the run early: `settings-*` (`settings-fonts` included), `ui-font-config`, `palette-*`, `profile-menu-*`, `tab-menu-*`, `zone-menu-*`, `tabs-*`, `input-*`, `search-*`;
+    - no text of the last step's own: `zones-restore`'s recording run, `shell`'s jump runs, `colors-*`, `restore-*`'s plain relaunches, `pointer-drag`;
+    - not run on this machine: the `xclip`, `zsh` and `fish` cases above.
 - [ ] 7.6 `win.rs`. Verify: `windows-e2e` passes on CI, and on the Windows desktop (ask first) 3 loops of the moved cases with no failure.
 
 ## 8. After
