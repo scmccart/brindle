@@ -328,6 +328,7 @@ fn self_test() -> i32 {
     type Test = (&'static str, fn() -> Result);
     let tests: &[Test] = &[
         ("shards", common::self_test_shard),
+        ("backoff", common::self_test_backoff),
         ("latency parsing", report::self_test_latency),
         ("dat parsing", report::self_test_dat),
         ("report rendering", report::self_test_render),

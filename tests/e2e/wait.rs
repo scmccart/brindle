@@ -4,9 +4,11 @@
 
 use std::time::{Duration, Instant};
 
+use crate::common::Backoff;
 use crate::{Result, ensure};
 
-/// How often [`Scale::poll`] and [`Scale::observe_for`] look again.
+/// How often [`Scale::observe_for`] samples. [`Scale::poll`] backs off
+/// to this instead ([`Backoff`]).
 const POLL: Duration = Duration::from_millis(100);
 
 /// The suite's factor (`BRINDLE_E2E_SLOW`), as a `Copy` value that a
@@ -26,11 +28,13 @@ impl Scale {
         secs * self.factor
     }
 
-    /// Polls `probe` every 100 ms until it gives a value, for at most `secs`
-    /// stretched. The last error it gave says why it failed.
+    /// Polls `probe` until it gives a value, for at most `secs` stretched:
+    /// at once, then on the backoff (10 ms doubling to 100 ms). The last
+    /// error it gave says why it failed.
     pub fn poll<T>(self, secs: f64, what: &str, mut probe: impl FnMut() -> Result<Option<T>>) -> Result<T> {
         let deadline = Instant::now() + Duration::from_secs_f64(self.secs(secs));
         let mut last = String::new();
+        let mut backoff = Backoff::default();
         loop {
             match probe() {
                 Ok(Some(value)) => return Ok(value),
@@ -41,7 +45,7 @@ impl Scale {
                 let why = if last.is_empty() { String::new() } else { format!(" (last: {last})") };
                 return Err(format!("{what}: not within {secs} s{why}"));
             }
-            std::thread::sleep(POLL);
+            backoff.wait();
         }
     }
 

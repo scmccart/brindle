@@ -16,6 +16,7 @@ You are editing a test harness or its cases. Read `docs/architecture/testing-arc
 - A case that sets a fault switch declares it (`Case::needs`); `Run::env` refuses an undeclared `BRINDLE_TEST_*` variable. An agent case gates the fake agent's steps on files the case creates, never on time.
 - Windows on the user's desktop need asking first; headless runs use `scripts/with-xvfb` (`testing R5`).
 - No fixed sleeps or padding: wait for the condition, within a limit scaled by `BRINDLE_TEST_SLOW` (unit and real-process tests) or `BRINDLE_E2E_SLOW` (e2e, through `Scale`). `tests/architecture.rs` rejects `std::thread::sleep` in `remote-agent/tests/**` outside `support/wait.rs` and in `tests/e2e/cases/**`, and any process-wide `set_var` in a test (`testing R7`, `ports R10`).
+- A run whose checks are all of a state that stays ends on `Run::dump_when` with its `dump_at` as the deadline, and its waits name texts only their step produces; absence checks, captures and timeline events keep the fixed `dump_at` (`docs/reference/e2e.md`, "Ready-paced runs").
 - Assert the rule, not a count that depends on timing; expected colours come from the `e2e` theme (`testing R6`, `R8`).
 - A flake is fixed at its cause, with failures over N runs before and after. No retry, skip or longer wait on passing runs (`testing R9`, `R10`).
 - A GUI check is a named case in `tests/e2e/cases/`, never a one-off script (`testing R13`). What no case can reach goes on `docs/manual-checks/README.md` (`testing R16`). The perf suite reports numbers and never fails (`testing R14`).
