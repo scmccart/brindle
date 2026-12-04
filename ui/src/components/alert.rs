@@ -11,10 +11,11 @@
 //! focus. shadcn clamps the title to one line; here it wraps, since an
 //! app's titles name a failure and its cause and are read whole.
 
-use gpui::{
-    AnyElement, App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, rems,
-};
 use gpui::InteractiveElement;
+use gpui::{
+    AnyElement, App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled, Window, div, rems,
+};
 
 use crate::icon::Icon;
 use crate::theme::{ActiveTheme, Tokens};
@@ -69,7 +70,12 @@ pub struct Alert {
 impl Alert {
     /// An alert with lucide `circle-alert`.
     pub fn new(title: impl Into<SharedString>) -> Self {
-        Self { title: title.into(), icon: Icon::CircleAlert, variant: AlertVariant::Default, children: Vec::new() }
+        Self {
+            title: title.into(),
+            icon: Icon::CircleAlert,
+            variant: AlertVariant::Default,
+            children: Vec::new(),
+        }
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
@@ -115,7 +121,11 @@ impl RenderOnce for Alert {
             .bg(style.background)
             .text_size(rems(0.875))
             // translate-y-0.5: the icon on the title's first line.
-            .child(div().pt_0p5().child(self.icon.size(rems(1.)).color(style.icon)))
+            .child(
+                div()
+                    .pt_0p5()
+                    .child(self.icon.size(rems(1.)).color(style.icon)),
+            )
             .child(
                 div()
                     .flex()
@@ -123,8 +133,20 @@ impl RenderOnce for Alert {
                     .gap_0p5()
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_weight(FontWeight::MEDIUM).text_color(style.title).child(self.title))
-                    .child(div().flex().flex_col().gap_1().text_color(style.description).children(self.children)),
+                    .child(
+                        div()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(style.title)
+                            .child(self.title),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_color(style.description)
+                            .children(self.children),
+                    ),
             )
     }
 }
@@ -139,11 +161,20 @@ mod tests {
     fn the_destructive_variant_draws_in_the_destructive_colour() {
         for t in [Tokens::neutral_light(), Tokens::neutral_dark()] {
             let destructive = alert_style(AlertVariant::Destructive, &t);
-            assert_eq!((destructive.title, destructive.icon), (t.destructive, t.destructive));
+            assert_eq!(
+                (destructive.title, destructive.icon),
+                (t.destructive, t.destructive)
+            );
             assert_eq!(destructive.description, t.destructive.opacity(0.9));
             let default = alert_style(AlertVariant::Default, &t);
-            assert_eq!((default.title, default.icon, default.description), (t.card_foreground, t.card_foreground, t.muted_foreground));
-            assert_eq!((default.background, destructive.background), (t.card, t.card));
+            assert_eq!(
+                (default.title, default.icon, default.description),
+                (t.card_foreground, t.card_foreground, t.muted_foreground)
+            );
+            assert_eq!(
+                (default.background, destructive.background),
+                (t.card, t.card)
+            );
         }
     }
 }

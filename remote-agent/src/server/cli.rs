@@ -67,7 +67,9 @@ pub fn run(command: &str, args: &[String]) -> Option<Result<(), String>> {
         "kill" => kill(args),
         "status" => json_flag("status", args).and_then(status),
         "stop" => no_args("stop", args).and_then(|()| stop()),
-        "--list-fault-switches" => no_args("--list-fault-switches", args).map(|()| list_fault_switches()),
+        "--list-fault-switches" => {
+            no_args("--list-fault-switches", args).map(|()| list_fault_switches())
+        }
         _ => return None,
     })
 }
@@ -312,8 +314,9 @@ impl Connection {
             .map_err(|error| format!("can't find the server directory: {error}"))?;
         // Nothing there is no server; something there that can't be read as
         // a directory (a file) is an error, with the system's words for it.
-        let unreadable =
-            |error: io::Error| format!("can't read the server directory {}: {error}", dir.display());
+        let unreadable = |error: io::Error| {
+            format!("can't read the server directory {}: {error}", dir.display())
+        };
         match std::fs::metadata(&dir) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -494,7 +497,11 @@ mod tests {
             let line = list_line(&session, 1005);
             let title = line.split('\t').nth(7).unwrap();
             let json = serde_json::to_value(activity).unwrap();
-            assert_eq!(title, format!("agent: {}", json.as_str().unwrap()), "{activity:?}");
+            assert_eq!(
+                title,
+                format!("agent: {}", json.as_str().unwrap()),
+                "{activity:?}"
+            );
         }
         // A titled conversation follows its activity (`agents-session-info`
         // decision 7).

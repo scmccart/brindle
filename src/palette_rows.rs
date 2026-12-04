@@ -24,11 +24,17 @@ pub struct PaletteGroup {
 
 impl PaletteGroup {
     pub fn unnamed(rows: Vec<PaletteRow>) -> Self {
-        Self { heading: None, rows }
+        Self {
+            heading: None,
+            rows,
+        }
     }
 
     pub fn named(heading: impl Into<SharedString>, rows: Vec<PaletteRow>) -> Self {
-        Self { heading: Some(heading.into()), rows }
+        Self {
+            heading: Some(heading.into()),
+            rows,
+        }
     }
 }
 
@@ -49,7 +55,10 @@ mod tests {
         assert_eq!(unnamed.rows, vec![row.clone()]);
 
         let named = PaletteGroup::named("This machine", vec![row.clone()]);
-        assert_eq!(named.heading.as_ref().map(SharedString::as_str), Some("This machine"));
+        assert_eq!(
+            named.heading.as_ref().map(SharedString::as_str),
+            Some("This machine")
+        );
         assert_eq!(named.rows, vec![row]);
     }
 }

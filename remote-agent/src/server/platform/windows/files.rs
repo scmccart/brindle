@@ -70,7 +70,11 @@ mod tests {
         fs::create_dir(root.join("src")).unwrap();
         fs::write(root.join(".env"), "x").unwrap();
         fs::write(root.join("secret.txt"), "x").unwrap();
-        let attrib = Command::new("attrib").arg("+h").arg(root.join("secret.txt")).status().unwrap();
+        let attrib = Command::new("attrib")
+            .arg("+h")
+            .arg(root.join("secret.txt"))
+            .status()
+            .unwrap();
         assert!(attrib.success());
         let junction = Command::new("cmd")
             .args(["/c", "mklink", "/J"])
@@ -81,7 +85,11 @@ mod tests {
         assert!(junction.success());
         let mut found = read_dir(root).unwrap();
         found.sort_by(|a, b| a.name.cmp(&b.name));
-        let entry = |name: &str, kind, hidden| DirEntry { name: name.into(), kind, hidden };
+        let entry = |name: &str, kind, hidden| DirEntry {
+            name: name.into(),
+            kind,
+            hidden,
+        };
         assert_eq!(
             found,
             [

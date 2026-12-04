@@ -103,7 +103,9 @@ impl Shape {
     /// The shape named `name`, or `None` for a name Brindle doesn't show
     /// (another CSS name, a typo, or bytes that are no name at all).
     pub fn from_name(name: &[u8]) -> Option<Shape> {
-        Shape::ALL.into_iter().find(|shape| shape.name().as_bytes() == name)
+        Shape::ALL
+            .into_iter()
+            .find(|shape| shape.name().as_bytes() == name)
     }
 }
 
@@ -145,7 +147,11 @@ impl Screen {
     /// The alternate screen when `alternate` (the term's `ALT_SCREEN`
     /// mode), else the primary one.
     pub fn of(alternate: bool) -> Screen {
-        if alternate { Screen::Alternate } else { Screen::Primary }
+        if alternate {
+            Screen::Alternate
+        } else {
+            Screen::Primary
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -179,7 +185,13 @@ pub fn parse(body: &[u8]) -> Option<Op> {
         // Each set replaces the top, so only the last one counts.
         _ => names
             .rev()
-            .find_map(|name| if name.is_empty() { Some(None) } else { Shape::from_name(name).map(Some) })
+            .find_map(|name| {
+                if name.is_empty() {
+                    Some(None)
+                } else {
+                    Shape::from_name(name).map(Some)
+                }
+            })
             .map(Op::Set),
     }
 }
@@ -286,7 +298,11 @@ impl Stacks {
     /// empty when it has none.
     pub fn describe(&self, screen: Screen) -> String {
         match self.top(screen) {
-            Some(shape) => format!("--- pointer shape={} screen={}\n", shape.name(), screen.name()),
+            Some(shape) => format!(
+                "--- pointer shape={} screen={}\n",
+                shape.name(),
+                screen.name()
+            ),
             None => String::new(),
         }
     }
@@ -318,7 +334,12 @@ mod tests {
         let mut names: Vec<&str> = Shape::ALL.iter().map(|shape| shape.name()).collect();
         for shape in Shape::ALL {
             assert_eq!(Shape::from_name(shape.name().as_bytes()), Some(shape));
-            assert!(shape.name().bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-')));
+            assert!(
+                shape
+                    .name()
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+            );
         }
         names.sort_unstable();
         names.dedup();
@@ -333,11 +354,30 @@ mod tests {
 
     #[test]
     fn names_brindle_does_not_show_are_unknown() {
-        for name in ["wait", "progress", "help", "cell", "move", "zoom-in", "zoom-out", "ne-resize", "sw-resize"] {
+        for name in [
+            "wait",
+            "progress",
+            "help",
+            "cell",
+            "move",
+            "zoom-in",
+            "zoom-out",
+            "ne-resize",
+            "sw-resize",
+        ] {
             assert_eq!(Shape::from_name(name.as_bytes()), None, "{name}");
         }
         // kitty's X11 aliases, other cases, other characters.
-        for name in ["hand", "xterm", "left_ptr", "Pointer", "pointer ", "poin\u{fc}ter", "", "pointer\0"] {
+        for name in [
+            "hand",
+            "xterm",
+            "left_ptr",
+            "Pointer",
+            "pointer ",
+            "poin\u{fc}ter",
+            "",
+            "pointer\0",
+        ] {
             assert_eq!(Shape::from_name(name.as_bytes()), None, "{name:?}");
         }
     }
@@ -377,13 +417,25 @@ mod tests {
 
     #[test]
     fn the_fallback_list_and_a_list_with_nothing_shown() {
-        assert_eq!(after(&["zoom-in,pointer"]).top(Primary), Some(Shape::Pointer));
+        assert_eq!(
+            after(&["zoom-in,pointer"]).top(Primary),
+            Some(Shape::Pointer)
+        );
         // Nothing Brindle shows: no find, and the stack stays.
         assert_eq!(parse(b"zoom-in"), None);
-        assert_eq!(after(&["crosshair", "zoom-in"]).top(Primary), Some(Shape::Crosshair));
+        assert_eq!(
+            after(&["crosshair", "zoom-in"]).top(Primary),
+            Some(Shape::Crosshair)
+        );
         // A name with other characters is skipped like any unknown name.
-        assert_eq!(after(&["crosshair", "no such,ew-resize"]).top(Primary), Some(Shape::EwResize));
-        assert_eq!(after(&["crosshair", "\u{e9}t\u{e9}"]).top(Primary), Some(Shape::Crosshair));
+        assert_eq!(
+            after(&["crosshair", "no such,ew-resize"]).top(Primary),
+            Some(Shape::EwResize)
+        );
+        assert_eq!(
+            after(&["crosshair", "\u{e9}t\u{e9}"]).top(Primary),
+            Some(Shape::Crosshair)
+        );
     }
 
     #[test]
@@ -410,7 +462,9 @@ mod tests {
     #[test]
     fn seventeen_pushes_drop_the_bottom_entry() {
         let mut stacks = Stacks::default();
-        let pushes: Vec<String> = (0..17).map(|i| format!(">{}", Shape::ALL[i].name())).collect();
+        let pushes: Vec<String> = (0..17)
+            .map(|i| format!(">{}", Shape::ALL[i].name()))
+            .collect();
         let pushes: Vec<&str> = pushes.iter().map(String::as_str).collect();
         feed(&mut stacks, Primary, &pushes);
         assert_eq!(stacks.top(Primary), Some(Shape::ALL[16]));
@@ -421,7 +475,11 @@ mod tests {
         assert_eq!(stacks, Stacks::default());
         assert_eq!(stacks.top(Primary), None);
         // One long push list keeps its last 16, the same as 17 pushes.
-        let list = Shape::ALL[..17].iter().map(|shape| shape.name()).collect::<Vec<_>>().join(",");
+        let list = Shape::ALL[..17]
+            .iter()
+            .map(|shape| shape.name())
+            .collect::<Vec<_>>()
+            .join(",");
         match parse(format!(">{list}").as_bytes()) {
             Some(Op::Push(shapes)) => assert_eq!(shapes, Shape::ALL[1..17]),
             other => panic!("not a push: {other:?}"),
@@ -435,8 +493,14 @@ mod tests {
         feed(&mut stacks, Alternate, &[">crosshair"]);
         assert_eq!(stacks.top(Alternate), Some(Shape::Crosshair));
         assert_eq!(stacks.top(Primary), Some(Shape::Pointer));
-        assert_eq!(stacks.describe(Primary), "--- pointer shape=pointer screen=primary\n");
-        assert_eq!(stacks.describe(Alternate), "--- pointer shape=crosshair screen=alternate\n");
+        assert_eq!(
+            stacks.describe(Primary),
+            "--- pointer shape=pointer screen=primary\n"
+        );
+        assert_eq!(
+            stacks.describe(Alternate),
+            "--- pointer shape=crosshair screen=alternate\n"
+        );
         // A pop on one leaves the other.
         feed(&mut stacks, Alternate, &["<"]);
         assert_eq!(stacks.top(Alternate), None);
@@ -452,23 +516,53 @@ mod tests {
     fn queries_reply_byte_for_byte() {
         let mut stacks = Stacks::default();
         let reply = |stacks: &mut Stacks, screen, body: &str| feed(stacks, screen, &[body]);
-        assert_eq!(reply(&mut stacks, Primary, "?pointer,crosshair,no-such-name,wait"), ["\x1b]22;1,1,0,0\x1b\\"]);
-        assert_eq!(reply(&mut stacks, Primary, "?__current__"), ["\x1b]22;0\x1b\\"]);
-        assert_eq!(reply(&mut stacks, Primary, "?__default__"), ["\x1b]22;text\x1b\\"]);
-        assert_eq!(reply(&mut stacks, Primary, "?__grabbed__"), ["\x1b]22;default\x1b\\"]);
+        assert_eq!(
+            reply(&mut stacks, Primary, "?pointer,crosshair,no-such-name,wait"),
+            ["\x1b]22;1,1,0,0\x1b\\"]
+        );
+        assert_eq!(
+            reply(&mut stacks, Primary, "?__current__"),
+            ["\x1b]22;0\x1b\\"]
+        );
+        assert_eq!(
+            reply(&mut stacks, Primary, "?__default__"),
+            ["\x1b]22;text\x1b\\"]
+        );
+        assert_eq!(
+            reply(&mut stacks, Primary, "?__grabbed__"),
+            ["\x1b]22;default\x1b\\"]
+        );
         // Mixed, in order.
-        assert_eq!(reply(&mut stacks, Primary, "?__current__,pointer,__default__"), ["\x1b]22;0,1,text\x1b\\"]);
+        assert_eq!(
+            reply(&mut stacks, Primary, "?__current__,pointer,__default__"),
+            ["\x1b]22;0,1,text\x1b\\"]
+        );
         // The spec's current, on the screen it was asked on.
         feed(&mut stacks, Primary, &[">pointer", ">grab"]);
-        assert_eq!(reply(&mut stacks, Primary, "?__current__"), ["\x1b]22;grab\x1b\\"]);
-        assert_eq!(reply(&mut stacks, Alternate, "?__current__"), ["\x1b]22;0\x1b\\"]);
+        assert_eq!(
+            reply(&mut stacks, Primary, "?__current__"),
+            ["\x1b]22;grab\x1b\\"]
+        );
+        assert_eq!(
+            reply(&mut stacks, Alternate, "?__current__"),
+            ["\x1b]22;0\x1b\\"]
+        );
         // "No shape" on top reads as none.
         feed(&mut stacks, Primary, &[""]);
-        assert_eq!(reply(&mut stacks, Primary, "?__current__"), ["\x1b]22;0\x1b\\"]);
+        assert_eq!(
+            reply(&mut stacks, Primary, "?__current__"),
+            ["\x1b]22;0\x1b\\"]
+        );
         // An empty query, empty items and other characters answer 0.
         assert_eq!(reply(&mut stacks, Primary, "?"), ["\x1b]22;0\x1b\\"]);
-        assert_eq!(reply(&mut stacks, Primary, "?,text,"), ["\x1b]22;0,1,0\x1b\\"]);
-        assert_eq!(reply(&mut stacks, Primary, "?\u{1b}x,__CURRENT__"), ["\x1b]22;0,0\x1b\\"]);
+        assert_eq!(
+            reply(&mut stacks, Primary, "?,text,"),
+            ["\x1b]22;0,1,0\x1b\\"]
+        );
+        assert_eq!(
+            reply(&mut stacks, Primary, "?\u{1b}x,__CURRENT__"),
+            ["\x1b]22;0,0\x1b\\"]
+        );
         // A query changes no stack.
         assert_eq!(stacks.top(Primary), None);
         feed(&mut stacks, Primary, &["<"]);
@@ -482,7 +576,17 @@ mod tests {
             parse(&[first]);
             parse(&[first, b',', first]);
         }
-        let pieces: [&[u8]; 9] = [b"=", b">", b"<", b"?", b",", b"pointer", b"__current__", b"\xff", b""];
+        let pieces: [&[u8]; 9] = [
+            b"=",
+            b">",
+            b"<",
+            b"?",
+            b",",
+            b"pointer",
+            b"__current__",
+            b"\xff",
+            b"",
+        ];
         for a in pieces {
             for b in pieces {
                 for c in pieces {

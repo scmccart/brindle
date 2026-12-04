@@ -570,7 +570,11 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
     for quad in bytes.chunks(4) {
-        let pad = quad.iter().rev().take_while(|symbol| **symbol == b'=').count();
+        let pad = quad
+            .iter()
+            .rev()
+            .take_while(|symbol| **symbol == b'=')
+            .count();
         if pad > 2 {
             return None;
         }
@@ -619,7 +623,9 @@ pub fn prompt_summary(line: &[u8]) -> Option<String> {
                         "hash": hash(body.as_bytes()),
                     })
                 }
-                "resource_link" => json!({"type": "resource_link", "uri": block["uri"], "name": block["name"]}),
+                "resource_link" => {
+                    json!({"type": "resource_link", "uri": block["uri"], "name": block["name"]})
+                }
                 other => json!({"type": other}),
             }
         })
@@ -727,11 +733,27 @@ mod tests {
         assert_eq!(hash(b""), "cbf29ce484222325");
         assert_eq!(hash(b"a"), "af63dc4c8601ec8c");
         assert_eq!(hash(b"foobar"), "85944171f73967e8");
-        for (text, bytes) in [("", ""), ("Zg==", "f"), ("Zm8=", "fo"), ("Zm9v", "foo"), ("Zm9vYmFy", "foobar")] {
-            assert_eq!(base64_decode(text).as_deref(), Some(bytes.as_bytes()), "{text}");
+        for (text, bytes) in [
+            ("", ""),
+            ("Zg==", "f"),
+            ("Zm8=", "fo"),
+            ("Zm9v", "foo"),
+            ("Zm9vYmFy", "foobar"),
+        ] {
+            assert_eq!(
+                base64_decode(text).as_deref(),
+                Some(bytes.as_bytes()),
+                "{text}"
+            );
         }
-        assert_eq!(base64_decode("iVBORw0KGgo=").as_deref(), Some(&b"\x89PNG\r\n\x1a\n"[..]));
-        assert_eq!(base64_decode("+/+/").as_deref(), Some(&[0xfb, 0xff, 0xbf][..]));
+        assert_eq!(
+            base64_decode("iVBORw0KGgo=").as_deref(),
+            Some(&b"\x89PNG\r\n\x1a\n"[..])
+        );
+        assert_eq!(
+            base64_decode("+/+/").as_deref(),
+            Some(&[0xfb, 0xff, 0xbf][..])
+        );
         for bad in ["Zg=", "Z===", "Zm9*", "Zg==Zg"] {
             assert_eq!(base64_decode(bad), None, "{bad}");
         }
@@ -748,7 +770,8 @@ mod tests {
             {"type": "audio"},
         ]}})
         .to_string();
-        let summary: Value = serde_json::from_str(&prompt_summary(line.as_bytes()).unwrap()).unwrap();
+        let summary: Value =
+            serde_json::from_str(&prompt_summary(line.as_bytes()).unwrap()).unwrap();
         assert_eq!(
             summary,
             json!({"parts": [
@@ -759,7 +782,10 @@ mod tests {
                 {"type": "audio"},
             ]})
         );
-        assert_eq!(prompt_summary(br#"{"jsonrpc":"2.0","id":1,"method":"session/new"}"#), None);
+        assert_eq!(
+            prompt_summary(br#"{"jsonrpc":"2.0","id":1,"method":"session/new"}"#),
+            None
+        );
         assert_eq!(prompt_summary(b"not json"), None);
     }
 
@@ -777,9 +803,14 @@ mod tests {
     fn expect_response_names_the_agents_request_id_as_json() {
         assert_eq!(
             one(r#"expect-response "perm-1""#),
-            Step::ExpectResponse { id: json!("perm-1") }
+            Step::ExpectResponse {
+                id: json!("perm-1")
+            }
         );
-        assert_eq!(one("expect-response 7"), Step::ExpectResponse { id: json!(7) });
+        assert_eq!(
+            one("expect-response 7"),
+            Step::ExpectResponse { id: json!(7) }
+        );
         assert_eq!(
             problem("expect-response").problem,
             Problem::Missing {
@@ -949,10 +980,7 @@ mod tests {
                 },
                 "{text}"
             );
-            assert!(
-                bad.to_string().contains("milliseconds"),
-                "{bad}"
-            );
+            assert!(bad.to_string().contains("milliseconds"), "{bad}");
         }
     }
 
@@ -1094,7 +1122,12 @@ mod tests {
              args login --device\n  stderr device\nexit 1\n",
         )
         .expect("a script");
-        let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let words = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| word.to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
             script.steps_for(&[]),
             Some(
@@ -1196,12 +1229,7 @@ mod tests {
         let script = parse(&text).unwrap_or_else(|bad| panic!("{bad}"));
         let steps = script.steps_for(&[]).expect("the agent's steps");
         assert_eq!(steps.len(), 14, "{steps:?}");
-        assert_eq!(
-            steps[2],
-            Step::Respond {
-                result: initialize
-            }
-        );
+        assert_eq!(steps[2], Step::Respond { result: initialize });
         assert_eq!(
             steps[6],
             Step::Expect {

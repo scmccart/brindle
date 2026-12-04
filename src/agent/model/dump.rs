@@ -4,22 +4,22 @@ use crate::agent::login::MethodOffer;
 use crate::agent::markdown;
 use crate::agent::tool;
 use crate::agent::transcript::{
-    AgentState, Attachment, Conversation, DiffLine, Entry, EntryId, Exit, FileOp, ItemStatus, NoticeLevel, OptionCategory,
-    OptionControl, PermissionOutcome, PlanBody, Priority, SessionDetails, ToolItem, ToolKind, ToolStatus, TurnState,
-    status_of,
+    AgentState, Attachment, Conversation, DiffLine, Entry, EntryId, Exit, FileOp, ItemStatus,
+    NoticeLevel, OptionCategory, OptionControl, PermissionOutcome, PlanBody, Priority,
+    SessionDetails, ToolItem, ToolKind, ToolStatus, TurnState, status_of,
 };
-use brindle_term_core::status::State;
 use crate::links::Plan;
+use brindle_term_core::status::State;
 
 use super::ChatModel;
 use super::attach::{AttachedState, Draft};
-use super::limits::EpochSeconds;
-use super::usage::UsageLevel;
 use super::blocks::BlockBody;
+use super::limits::EpochSeconds;
 use super::login::LoginRow;
 use super::paging::Earlier;
 use super::phase::{AgentPhase, Link, PromptStatus, SessionLife};
 use super::plan::{Plans, Summary};
+use super::usage::UsageLevel;
 
 /// What an `--- attached` line adds for its row's state: how much has
 /// arrived while it loads; a text shown, with its whole length when only
@@ -45,13 +45,25 @@ use super::recovery::Offer;
 /// diff's, a `--- location` line per location, and a `--- raw` line for
 /// each raw value its detail shows. Nothing for the other entries.
 fn tool_lines(id: EntryId, entry: &Entry) -> String {
-    let Entry::Tool { content, locations, input, result, .. } = entry else { return String::new() };
+    let Entry::Tool {
+        content,
+        locations,
+        input,
+        result,
+        ..
+    } = entry
+    else {
+        return String::new();
+    };
     let mut out = String::new();
     for (index, item) in content.iter().enumerate() {
         out.push_str(&format!("--- item entry={id} index={index} kind="));
         match item {
             ToolItem::Text { text, cut } => {
-                out.push_str(&format!("text cut={} {text:?}\n", if *cut { "yes" } else { "no" }));
+                out.push_str(&format!(
+                    "text cut={} {text:?}\n",
+                    if *cut { "yes" } else { "no" }
+                ));
             }
             ToolItem::Diff(change) => {
                 let op = match &change.op {
@@ -63,8 +75,13 @@ fn tool_lines(id: EntryId, entry: &Entry) -> String {
                     FileOp::Other { name } => format!("other:{name}"),
                 };
                 let lines = change.hunks.iter().flat_map(|hunk| &hunk.lines);
-                let added = lines.clone().filter(|line| matches!(line, DiffLine::Added(_))).count();
-                let removed = lines.filter(|line| matches!(line, DiffLine::Removed(_))).count();
+                let added = lines
+                    .clone()
+                    .filter(|line| matches!(line, DiffLine::Added(_)))
+                    .count();
+                let removed = lines
+                    .filter(|line| matches!(line, DiffLine::Removed(_)))
+                    .count();
                 out.push_str(&format!(
                     "diff op={op} path={:?} added={added} removed={removed} omitted={}\n",
                     change.path, change.omitted
@@ -100,7 +117,10 @@ fn tool_lines(id: EntryId, entry: &Entry) -> String {
                     Some(Exit::Signal { name }) => format!("signal:{name}"),
                     None => "none".to_string(),
                 };
-                out.push_str(&format!(" exit={exit} omitted={} {:?}\n", output.omitted, output.text));
+                out.push_str(&format!(
+                    " exit={exit} omitted={} {:?}\n",
+                    output.omitted, output.text
+                ));
             }
         }
     }
@@ -115,7 +135,10 @@ fn tool_lines(id: EntryId, entry: &Entry) -> String {
     if content.is_empty() {
         for (which, value) in [(tool::Raw::Input, input), (tool::Raw::Result, result)] {
             if let Some(text) = value {
-                out.push_str(&format!("--- raw entry={id} which={} {text:?}\n", which.word()));
+                out.push_str(&format!(
+                    "--- raw entry={id} which={} {text:?}\n",
+                    which.word()
+                ));
             }
         }
     }
@@ -132,13 +155,25 @@ fn usage_line(conversation: &Conversation) -> String {
     };
     let mut line = String::from("--- usage");
     if let Some(usage) = conversation.usage {
-        let percent = note.percent.map_or_else(|| "none".to_string(), |percent| percent.to_string());
-        line.push_str(&format!(" used={} size={} percent={percent}", usage.used, usage.size));
+        let percent = note
+            .percent
+            .map_or_else(|| "none".to_string(), |percent| percent.to_string());
+        line.push_str(&format!(
+            " used={} size={} percent={percent}",
+            usage.used, usage.size
+        ));
     }
     if let Some(cost) = cost {
-        line.push_str(&format!(" cost={} currency={:?}", cost.amount, cost.currency));
+        line.push_str(&format!(
+            " cost={} currency={:?}",
+            cost.amount, cost.currency
+        ));
     }
-    line.push_str(&format!(" level={} label={:?}\n", note.level.name(), note.label));
+    line.push_str(&format!(
+        " level={} label={:?}\n",
+        note.level.name(),
+        note.label
+    ));
     line
 }
 
@@ -152,7 +187,10 @@ fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
         return String::new();
     };
     let view = super::limits::limits_note(&limits, now);
-    let level = view.shown.as_ref().map_or(UsageLevel::Normal, |shown| shown.level);
+    let level = view
+        .shown
+        .as_ref()
+        .map_or(UsageLevel::Normal, |shown| shown.level);
     let mut out = format!("--- limits level={}", level.name());
     if let Some(shown) = &view.shown {
         out.push_str(&format!(" label={:?}", shown.label));
@@ -162,7 +200,10 @@ fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
             out.push_str(&format!(" overage={status}"));
         }
         if let Some(using) = overage.using {
-            out.push_str(&format!(" using-overage={}", if using { "yes" } else { "no" }));
+            out.push_str(&format!(
+                " using-overage={}",
+                if using { "yes" } else { "no" }
+            ));
         }
         if let Some(reason) = &overage.reason {
             out.push_str(&format!(" overage-reason={reason:?}"));
@@ -170,14 +211,22 @@ fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
     }
     out.push('\n');
     for (index, window) in limits.windows.iter().enumerate() {
-        let percent = window.used.map_or_else(|| "none".to_string(), |used| used.percent().to_string());
-        let resets = window.resets_at.map_or_else(|| "none".to_string(), |at| at.0.to_string());
+        let percent = window
+            .used
+            .map_or_else(|| "none".to_string(), |used| used.percent().to_string());
+        let resets = window
+            .resets_at
+            .map_or_else(|| "none".to_string(), |at| at.0.to_string());
         out.push_str(&format!(
             "--- limit window={} percent={percent} resets={resets} status={}",
             window.name.0,
             window.status.word()
         ));
-        if view.shown.as_ref().is_some_and(|shown| shown.index == index) {
+        if view
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.index == index)
+        {
             out.push_str(" shown");
         }
         if view.expired.get(index).copied().unwrap_or(false) {
@@ -194,7 +243,13 @@ fn limits_lines(conversation: &Conversation, now: EpochSeconds) -> String {
 /// in order (`info=` from `session_info_update`, `usage=` from
 /// `usage_update`), then how many keys the bound left out.
 fn session_info_line(details: &SessionDetails) -> String {
-    let SessionDetails { updated_at, cost: _, info, usage, omitted } = details;
+    let SessionDetails {
+        updated_at,
+        cost: _,
+        info,
+        usage,
+        omitted,
+    } = details;
     if updated_at.is_none() && info.is_empty() && usage.is_empty() && *omitted == 0 {
         return String::new();
     }
@@ -204,7 +259,10 @@ fn session_info_line(details: &SessionDetails) -> String {
     }
     for (name, map) in [("info", info), ("usage", usage)] {
         if !map.is_empty() {
-            line.push_str(&format!(" {name}={}", sorted_json(&serde_json::Value::Object(map.clone()))));
+            line.push_str(&format!(
+                " {name}={}",
+                sorted_json(&serde_json::Value::Object(map.clone()))
+            ));
         }
     }
     if *omitted > 0 {
@@ -247,8 +305,17 @@ fn plan_lines(plans: &Plans) -> String {
     for shown in plans.plans() {
         let id = shown.id();
         match (&shown.plan.body, &shown.summary) {
-            (PlanBody::Items { items, omitted }, Summary::Items { done, total, current }) => {
-                out.push_str(&format!("--- plan id={id:?} kind=items done={done} total={total} open={open}"));
+            (
+                PlanBody::Items { items, omitted },
+                Summary::Items {
+                    done,
+                    total,
+                    current,
+                },
+            ) => {
+                out.push_str(&format!(
+                    "--- plan id={id:?} kind=items done={done} total={total} open={open}"
+                ));
                 if let Some(current) = current {
                     out.push_str(&format!(" current={current:?}"));
                 }
@@ -266,7 +333,9 @@ fn plan_lines(plans: &Plans) -> String {
                 }
             }
             (PlanBody::Markdown { text, path, cut }, Summary::Markdown { title }) => {
-                out.push_str(&format!("--- plan id={id:?} kind=markdown open={open} title={title:?}"));
+                out.push_str(&format!(
+                    "--- plan id={id:?} kind=markdown open={open} title={title:?}"
+                ));
                 if let Some(path) = path {
                     out.push_str(&format!(" path={path:?}"));
                 }
@@ -276,7 +345,8 @@ fn plan_lines(plans: &Plans) -> String {
                 out.push_str(&format!(" {text:?}\n"));
             }
             // A summary is built from its own plan's body.
-            (PlanBody::Items { .. }, Summary::Markdown { .. }) | (PlanBody::Markdown { .. }, Summary::Items { .. }) => {}
+            (PlanBody::Items { .. }, Summary::Markdown { .. })
+            | (PlanBody::Markdown { .. }, Summary::Items { .. }) => {}
         }
     }
     out
@@ -291,16 +361,26 @@ fn sorted_json(value: &serde_json::Value) -> String {
             keys.sort();
             let fields: Vec<String> = keys
                 .into_iter()
-                .map(|key| format!("{}:{}", serde_json::Value::String(key.clone()), sorted_json(&map[key])))
+                .map(|key| {
+                    format!(
+                        "{}:{}",
+                        serde_json::Value::String(key.clone()),
+                        sorted_json(&map[key])
+                    )
+                })
                 .collect();
             format!("{{{}}}", fields.join(","))
         }
         serde_json::Value::Array(items) => {
-            format!("[{}]", items.iter().map(sorted_json).collect::<Vec<_>>().join(","))
+            format!(
+                "[{}]",
+                items.iter().map(sorted_json).collect::<Vec<_>>().join(",")
+            )
         }
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) | serde_json::Value::String(_) => {
-            value.to_string()
-        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => value.to_string(),
     }
 }
 
@@ -314,7 +394,9 @@ fn state_word(phase: &AgentPhase) -> String {
         AgentPhase::Live(AgentState::LoginRequired { .. }) => "login-required".into(),
         AgentPhase::Live(AgentState::LoggingIn { .. }) => "logging-in".into(),
         AgentPhase::Live(AgentState::Failed { .. }) => "failed".into(),
-        AgentPhase::Live(AgentState::Exited { code: Some(code), .. }) => format!("exited:{code}"),
+        AgentPhase::Live(AgentState::Exited {
+            code: Some(code), ..
+        }) => format!("exited:{code}"),
         AgentPhase::Live(AgentState::Exited { code: None, .. }) => "exited:signal".into(),
         AgentPhase::Live(AgentState::Lost { .. }) => "holder-lost".into(),
         AgentPhase::Lost { .. } => "lost".into(),
@@ -364,13 +446,25 @@ impl ChatModel {
     /// action from what `plan` says of its target (`links::plan_here` in
     /// Brindle); the limits as they read at `now`, the wall clock
     /// (OpenSpec change `agents-usage-claude`, decision 6).
-    pub fn describe(&self, zone: u64, at_end: bool, offer: &Offer, plan: &dyn Fn(&str) -> Plan, now: EpochSeconds) -> String {
+    pub fn describe(
+        &self,
+        zone: u64,
+        at_end: bool,
+        offer: &Offer,
+        plan: &dyn Fn(&str) -> Plan,
+        now: EpochSeconds,
+    ) -> String {
         self.lines(Some(zone), Some(at_end), offer, plan, now)
     }
 
     /// What `--wait-for` matches in an agent zone: the dump's lines,
     /// without the zone's id and the scroll position.
-    pub fn wait_text(&self, offer: &Offer, plan: &dyn Fn(&str) -> Plan, now: EpochSeconds) -> String {
+    pub fn wait_text(
+        &self,
+        offer: &Offer,
+        plan: &dyn Fn(&str) -> Plan,
+        now: EpochSeconds,
+    ) -> String {
         self.lines(None, None, offer, plan, now)
     }
 
@@ -390,9 +484,18 @@ impl ChatModel {
         }
         for (index, group) in groups.iter().enumerate() {
             let kind = markdown::kind_word(&group[0].block);
-            let text = group.iter().map(|part| markdown::shown_text(&part.block)).collect::<Vec<_>>().join("\n");
-            out.push_str(&format!("--- block entry={id} part={index} kind={kind} {text:?}\n"));
-            for (link, text) in group.iter().flat_map(|part| markdown::block_links(&part.block)) {
+            let text = group
+                .iter()
+                .map(|part| markdown::shown_text(&part.block))
+                .collect::<Vec<_>>()
+                .join("\n");
+            out.push_str(&format!(
+                "--- block entry={id} part={index} kind={kind} {text:?}\n"
+            ));
+            for (link, text) in group
+                .iter()
+                .flat_map(|part| markdown::block_links(&part.block))
+            {
                 let action = markdown::link_action(&link.target, plan(&link.target));
                 out.push_str(&format!(
                     "--- link entry={id} part={index} target={:?} text={text:?} action={}\n",
@@ -421,13 +524,17 @@ impl ChatModel {
             AgentPhase::Live(
                 AgentState::LoginRequired { message, .. }
                 | AgentState::Failed { message }
-                | AgentState::Choosing { message: Some(message) },
+                | AgentState::Choosing {
+                    message: Some(message),
+                },
             ) => {
                 out.push_str(&format!(" message={message:?}"));
             }
             // The failure as logged, the server's cause verbatim (on
             // Windows a batch file's `cmd /c` form included).
-            AgentPhase::NotStarted(failure) => out.push_str(&format!(" message={:?}", failure.to_string())),
+            AgentPhase::NotStarted(failure) => {
+                out.push_str(&format!(" message={:?}", failure.to_string()))
+            }
             AgentPhase::Live(
                 AgentState::Starting
                 | AgentState::Ready { .. }
@@ -440,11 +547,18 @@ impl ChatModel {
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. } => {}
         }
-        if let AgentPhase::Live(AgentState::Ready { name: Some(name), .. }) = &self.phase {
+        if let AgentPhase::Live(AgentState::Ready {
+            name: Some(name), ..
+        }) = &self.phase
+        {
             out.push_str(&format!(" name={name:?}"));
         }
         let live = matches!(self.phase, AgentPhase::Live(_));
-        let activity = if live { status_of(self.activity).name() } else { "none" };
+        let activity = if live {
+            status_of(self.activity).name()
+        } else {
+            "none"
+        };
         let status = self.shown_status().map_or("none", State::name);
         let link = match self.link {
             Link::Up => "up",
@@ -476,13 +590,29 @@ impl ChatModel {
         }
         // A queued prompt's attachments counted only when it has some, so
         // the line without them reads as before.
-        let counted = |count: usize| if count > 0 { format!(" attachments={count}") } else { String::new() };
+        let counted = |count: usize| {
+            if count > 0 {
+                format!(" attachments={count}")
+            } else {
+                String::new()
+            }
+        };
         match &self.queue {
             QueueRow::None => {}
             QueueRow::Waiting { text, attachments } => {
-                out.push_str(&format!("--- queued waiting{} {:?}\n", counted(*attachments), text.as_ref()));
+                out.push_str(&format!(
+                    "--- queued waiting{} {:?}\n",
+                    counted(*attachments),
+                    text.as_ref()
+                ));
             }
-            QueueRow::Held { text, attachments, reason, resend, .. } => {
+            QueueRow::Held {
+                text,
+                attachments,
+                reason,
+                resend,
+                ..
+            } => {
                 let resend = match resend {
                     Resend::Available => "yes",
                     Resend::Unavailable(_) => "no",
@@ -503,7 +633,9 @@ impl ChatModel {
             Earlier::None => out.push_str(" earlier=none"),
             Earlier::Available { count } => out.push_str(&format!(" earlier={count}")),
             Earlier::Loading { .. } => out.push_str(" earlier=loading"),
-            Earlier::Failed { count, why } => out.push_str(&format!(" earlier={count} fetch-error={:?}", why.as_ref())),
+            Earlier::Failed { count, why } => {
+                out.push_str(&format!(" earlier={count} fetch-error={:?}", why.as_ref()))
+            }
         }
         out.push('\n');
         out.push_str(&self.draft_lines());
@@ -537,17 +669,32 @@ impl ChatModel {
     /// `agents-prompt-context`, decision 10): a kept text's id, size and
     /// row state, and its text only while shown; a link's path and name.
     fn attached_lines(&self, id: EntryId, entry: &Entry) -> String {
-        let Entry::User { attachments, .. } = entry else { return String::new() };
+        let Entry::User { attachments, .. } = entry else {
+            return String::new();
+        };
         let mut out = String::new();
         for (index, attachment) in attachments.iter().enumerate() {
             out.push_str(&format!("--- attached entry={id} index={index} "));
             match attachment {
-                Attachment::Text { id: kept, name, bytes } => {
+                Attachment::Text {
+                    id: kept,
+                    name,
+                    bytes,
+                } => {
                     let state = self.row_state(id, index);
-                    out.push_str(&format!("kind=text id={} name={name:?} bytes={bytes} state={}", kept.0, state.name()));
+                    out.push_str(&format!(
+                        "kind=text id={} name={name:?} bytes={bytes} state={}",
+                        kept.0,
+                        state.name()
+                    ));
                     attached_state(&mut out, state);
                 }
-                Attachment::Image { id: kept, name, kind, bytes } => {
+                Attachment::Image {
+                    id: kept,
+                    name,
+                    kind,
+                    bytes,
+                } => {
                     let state = self.row_state(id, index);
                     out.push_str(&format!(
                         "kind=image id={} type={} name={name:?} bytes={bytes} state={}",
@@ -557,7 +704,9 @@ impl ChatModel {
                     ));
                     attached_state(&mut out, state);
                 }
-                Attachment::Link { path, name } => out.push_str(&format!("kind=link path={path:?} name={name:?}")),
+                Attachment::Link { path, name } => {
+                    out.push_str(&format!("kind=link path={path:?} name={name:?}"))
+                }
             }
             out.push('\n');
         }
@@ -575,7 +724,9 @@ impl ChatModel {
                     text.len()
                 )),
                 Draft::Link { path, name } => {
-                    out.push_str(&format!("--- draft index={index} kind=link path={path:?} name={name:?}\n"));
+                    out.push_str(&format!(
+                        "--- draft index={index} kind=link path={path:?} name={name:?}\n"
+                    ));
                 }
                 // Its type and size, never its bytes (`agents-prompt-images`,
                 // decision 8).
@@ -598,7 +749,9 @@ impl ChatModel {
             out.push_str(&format!("--- commands count={}\n", self.commands.len()));
         }
         for item in self.option_items() {
-            let Some(option) = self.options.iter().find(|option| option.id == item.id) else { continue };
+            let Some(option) = self.options.iter().find(|option| option.id == item.id) else {
+                continue;
+            };
             let category = match &option.category {
                 OptionCategory::Mode => "mode".to_string(),
                 OptionCategory::Model => "model".to_string(),
@@ -607,10 +760,16 @@ impl ChatModel {
                 OptionCategory::Other { name } => format!("other:{name}"),
             };
             let (kind, current, choices) = match &option.kind {
-                OptionControl::Select { current, choices } => {
-                    ("select", format!("{current:?}"), format!(" choices={}", choices.len()))
-                }
-                OptionControl::Toggle { on } => ("toggle", if *on { "on" } else { "off" }.to_string(), String::new()),
+                OptionControl::Select { current, choices } => (
+                    "select",
+                    format!("{current:?}"),
+                    format!(" choices={}", choices.len()),
+                ),
+                OptionControl::Toggle { on } => (
+                    "toggle",
+                    if *on { "on" } else { "off" }.to_string(),
+                    String::new(),
+                ),
             };
             out.push_str(&format!(
                 "--- option id={:?} category={category} kind={kind} current={current} name={:?}{choices}\n",
@@ -636,8 +795,16 @@ impl ChatModel {
     fn login_lines(&self) -> String {
         let mut lines: Vec<String> = match self.login_row() {
             LoginRow::None => return String::new(),
-            LoginRow::Running { method, name, terminal: _ } => {
-                vec![format!("--- login running method={:?} {:?}", method.as_ref(), name.as_ref())]
+            LoginRow::Running {
+                method,
+                name,
+                terminal: _,
+            } => {
+                vec![format!(
+                    "--- login running method={:?} {:?}",
+                    method.as_ref(),
+                    name.as_ref()
+                )]
             }
             LoginRow::Choose { methods, .. } => methods
                 .iter()
@@ -646,20 +813,29 @@ impl ChatModel {
                         MethodOffer::Agent => "agent",
                         MethodOffer::Terminal(_) | MethodOffer::Withheld(_) => "terminal",
                     };
-                    let mut line =
-                        format!("--- login choice method={:?} kind={kind} {:?}", choice.id.as_ref(), choice.name.as_ref());
+                    let mut line = format!(
+                        "--- login choice method={:?} kind={kind} {:?}",
+                        choice.id.as_ref(),
+                        choice.name.as_ref()
+                    );
                     if let Some(description) = &choice.description {
                         line.push_str(&format!(" description={:?}", description.as_ref()));
                     }
                     match &choice.offer {
                         MethodOffer::Agent => {}
                         MethodOffer::Terminal(plan) => {
-                            line.push_str(&format!(" args={:?} env={:?}", plan.appended.join(" "), plan.env_text()));
+                            line.push_str(&format!(
+                                " args={:?} env={:?}",
+                                plan.appended.join(" "),
+                                plan.env_text()
+                            ));
                             if !plan.dropped.is_empty() {
                                 line.push_str(&format!(" dropped={:?}", plan.dropped.join(",")));
                             }
                         }
-                        MethodOffer::Withheld(withheld) => line.push_str(&format!(" withheld={:?}", withheld.why)),
+                        MethodOffer::Withheld(withheld) => {
+                            line.push_str(&format!(" withheld={:?}", withheld.why))
+                        }
                     }
                     line
                 })
@@ -674,16 +850,30 @@ impl ChatModel {
     pub(super) fn entry_line(&self, id: EntryId, entry: &Entry) -> String {
         match entry {
             Entry::User { text, attachments } if attachments.is_empty() => format!("user {text:?}"),
-            Entry::User { text, attachments } => format!("user attachments={} {text:?}", attachments.len()),
+            Entry::User { text, attachments } => {
+                format!("user attachments={} {text:?}", attachments.len())
+            }
             Entry::Agent { text } => format!("agent {text:?}"),
             Entry::Thought { text } => format!("thought open={} {text:?}", self.thought_open(id)),
-            Entry::Tool { call, title, kind, status, content, more, .. } => {
+            Entry::Tool {
+                call,
+                title,
+                kind,
+                status,
+                content,
+                more,
+                ..
+            } => {
                 // The items left out and the row's summary, each only when
                 // there is one (flags 31 and 33), after `items=` so the
                 // `open=… items=N` prefixes still match.
                 // A review's words are its summary, then its status and
                 // risk (`agents-zone-review-fixes`), before the title.
-                let more = if *more > 0 { format!(" more={more}") } else { String::new() };
+                let more = if *more > 0 {
+                    format!(" more={more}")
+                } else {
+                    String::new()
+                };
                 let review = tool::review(entry);
                 let summary = review
                     .as_ref()
@@ -693,7 +883,11 @@ impl ChatModel {
                     .unwrap_or_default();
                 let review = review
                     .map(|review| {
-                        let risk = review.risk.as_ref().map(|risk| format!(" risk={risk}")).unwrap_or_default();
+                        let risk = review
+                            .risk
+                            .as_ref()
+                            .map(|risk| format!(" risk={risk}"))
+                            .unwrap_or_default();
                         format!(" review={}{risk}", review.status.word())
                     })
                     .unwrap_or_default();
@@ -705,11 +899,22 @@ impl ChatModel {
                     content.len()
                 )
             }
-            Entry::Permission { call, title, options, outcome } => {
-                let call = call.as_ref().map(|call| format!(" call={call:?}")).unwrap_or_default();
+            Entry::Permission {
+                call,
+                title,
+                options,
+                outcome,
+            } => {
+                let call = call
+                    .as_ref()
+                    .map(|call| format!(" call={call:?}"))
+                    .unwrap_or_default();
                 // The agent's order, not the row's (the spec's "Debug hooks
                 // in an agent zone").
-                let options: Vec<String> = options.iter().map(|o| format!("{}:{:?}", o.id, o.name)).collect();
+                let options: Vec<String> = options
+                    .iter()
+                    .map(|o| format!("{}:{:?}", o.id, o.name))
+                    .collect();
                 let outcome = match outcome {
                     None => "pending".to_string(),
                     Some(PermissionOutcome::Selected { option }) => format!("selected:{option}"),
@@ -717,11 +922,20 @@ impl ChatModel {
                 };
                 // The parts of its tool call's detail shown with it, only
                 // when there are some (decision 12).
-                let shown = match self.blocks.get(self.entry_blocks(id).start).map(|block| &block.body) {
-                    Some(BlockBody::Permission { detail, .. }) if !detail.is_empty() => format!(" detail={}", detail.len()),
+                let shown = match self
+                    .blocks
+                    .get(self.entry_blocks(id).start)
+                    .map(|block| &block.body)
+                {
+                    Some(BlockBody::Permission { detail, .. }) if !detail.is_empty() => {
+                        format!(" detail={}", detail.len())
+                    }
                     Some(_) | None => String::new(),
                 };
-                format!("permission{call} options={} outcome={outcome}{shown} {title:?}", options.join("|"))
+                format!(
+                    "permission{call} options={} outcome={outcome}{shown} {title:?}",
+                    options.join("|")
+                )
             }
             Entry::Notice { level, text } => {
                 let level = match level {
@@ -751,10 +965,24 @@ mod tests {
             turn(TurnState::Working),
             added(2, agent("Hello!")),
             added(3, thought("Considering")),
-            added(4, Entry::tool("call_1".into(), "Read main.rs".into(), ToolKind::Read, ToolStatus::Pending)),
+            added(
+                4,
+                Entry::tool(
+                    "call_1".into(),
+                    "Read main.rs".into(),
+                    ToolKind::Read,
+                    ToolStatus::Pending,
+                ),
+            ),
             tool_completed(4),
             added(5, permission("Run cargo test?")),
-            added(6, Entry::Notice { level: NoticeLevel::Warning, text: "1 line was not an ACP message".into() }),
+            added(
+                6,
+                Entry::Notice {
+                    level: NoticeLevel::Warning,
+                    text: "1 line was not an ACP message".into(),
+                },
+            ),
             queue(waiting()),
         ]);
         let expected = "\
@@ -772,16 +1000,31 @@ mod tests {
 --- conversation entries=6 at=end earlier=none
 --- prompt status=streaming
 ";
-        assert_eq!(zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW), expected);
+        assert_eq!(
+            zone.model
+                .describe(1, true, &found(&zone.model), &linux, DUMP_NOW),
+            expected
+        );
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.starts_with("--- agent state=ready name=\"Fake Agent\" turn=working"), "{wait}");
-        assert!(wait.contains("--- conversation entries=6 earlier=none\n"), "{wait}");
+        assert!(
+            wait.starts_with("--- agent state=ready name=\"Fake Agent\" turn=working"),
+            "{wait}"
+        );
+        assert!(
+            wait.contains("--- conversation entries=6 earlier=none\n"),
+            "{wait}"
+        );
 
         let mut zone = Zone::new(None);
-        zone.model.set_note("the profile \"Old\" is gone; this tab uses \"Fake\"");
-        zone.model.not_started(StartFailure::TooOld { endpoint: "A8".into() });
+        zone.model
+            .set_note("the profile \"Old\" is gone; this tab uses \"Fake\"");
+        zone.model.not_started(StartFailure::TooOld {
+            endpoint: "A8".into(),
+        });
         zone.model.submit("x", false);
-        let dump = zone.model.describe(2, false, &found(&zone.model), &linux, DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(2, false, &found(&zone.model), &linux, DUMP_NOW);
         assert_eq!(
             dump,
             "--- agent zone=2 state=not-started message=\"the terminal server on A8 is too old for agent sessions; \
@@ -791,29 +1034,60 @@ mod tests {
              --- conversation entries=0 at=away earlier=none\n\
              --- prompt status=disabled\n"
         );
-        assert_eq!(zone.model.note(), Some("the profile \"Old\" is gone; this tab uses \"Fake\""));
+        assert_eq!(
+            zone.model.note(),
+            Some("the profile \"Old\" is gone; this tab uses \"Fake\"")
+        );
         let mut held = Zone::ready();
         held.feed(&[queue(held_slot())]);
         held.model.sent(1, held.model.sent_prompt("next", false));
         held.model.replied(1, Err("the agent isn't ready".into()));
-        let dump = held.model.describe(1, true, &found(&held.model), &linux, DUMP_NOW);
-        assert!(dump.contains("--- queued held reason=stopped:max_tokens resend=yes \"next\"\n"), "{dump}");
-        assert!(dump.ends_with("--- prompt status=ready refusal=\"the agent isn't ready\"\n"), "{dump}");
+        let dump = held
+            .model
+            .describe(1, true, &found(&held.model), &linux, DUMP_NOW);
+        assert!(
+            dump.contains("--- queued held reason=stopped:max_tokens resend=yes \"next\"\n"),
+            "{dump}"
+        );
+        assert!(
+            dump.ends_with("--- prompt status=ready refusal=\"the agent isn't ready\"\n"),
+            "{dump}"
+        );
         assert_eq!(held.model.banner("A8"), None);
         held.model.set_link(Link::Reconnecting);
         assert_eq!(held.model.link(), Link::Reconnecting);
-        assert_eq!(held.model.banner("A8").as_deref(), Some("reconnecting to A8…"));
-        assert!(held.model.describe(1, true, &found(&held.model), &linux, DUMP_NOW).contains("link=reconnecting"));
+        assert_eq!(
+            held.model.banner("A8").as_deref(),
+            Some("reconnecting to A8…")
+        );
+        assert!(
+            held.model
+                .describe(1, true, &found(&held.model), &linux, DUMP_NOW)
+                .contains("link=reconnecting")
+        );
     }
 
     // agents-plans 4.4: the `--- plan` and `--- plan-item` lines.
 
-    fn plan_item(text: &str, status: ItemStatus, priority: Priority) -> crate::agent::transcript::PlanItem {
-        crate::agent::transcript::PlanItem { text: text.into(), status, priority }
+    fn plan_item(
+        text: &str,
+        status: ItemStatus,
+        priority: Priority,
+    ) -> crate::agent::transcript::PlanItem {
+        crate::agent::transcript::PlanItem {
+            text: text.into(),
+            status,
+            priority,
+        }
     }
 
     fn plan_event(id: &str, body: PlanBody) -> Event {
-        Event::Plan { plan: crate::agent::transcript::Plan { id: id.into(), body } }
+        Event::Plan {
+            plan: crate::agent::transcript::Plan {
+                id: id.into(),
+                body,
+            },
+        }
     }
 
     #[test]
@@ -821,20 +1095,28 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[
             added(1, user("go")),
-            plan_event("", PlanBody::Items {
-                items: vec![
-                    plan_item("Read the test", ItemStatus::Completed, Priority::Medium),
-                    plan_item("Fix it", ItemStatus::InProgress, Priority::Medium),
-                ],
-                omitted: 0,
-            }),
-            plan_event("design", PlanBody::Markdown {
-                text: "# Migration\nMove the \"store\".".into(),
-                path: Some("/p/PLAN.md".into()),
-                cut: false,
-            }),
+            plan_event(
+                "",
+                PlanBody::Items {
+                    items: vec![
+                        plan_item("Read the test", ItemStatus::Completed, Priority::Medium),
+                        plan_item("Fix it", ItemStatus::InProgress, Priority::Medium),
+                    ],
+                    omitted: 0,
+                },
+            ),
+            plan_event(
+                "design",
+                PlanBody::Markdown {
+                    text: "# Migration\nMove the \"store\".".into(),
+                    path: Some("/p/PLAN.md".into()),
+                    cut: false,
+                },
+            ),
         ]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = "\
 --- plan id=\"\" kind=items done=1 total=2 open=no current=\"Fix it\"
 --- plan-item plan=\"\" index=0 status=completed priority=medium \"Read the test\"
@@ -844,16 +1126,41 @@ mod tests {
 ";
         assert!(dump.contains(expected), "{dump}");
         // `--wait-for` matches them, and a toggle shows on every plan.
-        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("done=1 total=2"));
+        assert!(
+            zone.model
+                .wait_text(&found(&zone.model), &linux, DUMP_NOW)
+                .contains("done=1 total=2")
+        );
         assert!(zone.model.toggle_plan());
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
-        assert!(dump.contains("--- plan id=\"\" kind=items done=1 total=2 open=yes"), "{dump}");
-        assert!(dump.contains("--- plan id=\"design\" kind=markdown open=yes"), "{dump}");
-        let ids: Vec<&str> = zone.model.plans().plans().iter().map(|shown| shown.id()).collect();
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(
+            dump.contains("--- plan id=\"\" kind=items done=1 total=2 open=yes"),
+            "{dump}"
+        );
+        assert!(
+            dump.contains("--- plan id=\"design\" kind=markdown open=yes"),
+            "{dump}"
+        );
+        let ids: Vec<&str> = zone
+            .model
+            .plans()
+            .plans()
+            .iter()
+            .map(|shown| shown.id())
+            .collect();
         assert_eq!(ids, ["", "design"]);
         // Removed, the lines go.
-        zone.feed(&[Event::PlanRemoved { id: String::new() }, Event::PlanRemoved { id: "design".into() }]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        zone.feed(&[
+            Event::PlanRemoved { id: String::new() },
+            Event::PlanRemoved {
+                id: "design".into(),
+            },
+        ]);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(!dump.contains("--- plan"), "{dump}");
     }
 
@@ -864,13 +1171,23 @@ mod tests {
             (ItemStatus::InProgress, "in-progress"),
             (ItemStatus::Completed, "completed"),
             (ItemStatus::Cancelled, "cancelled"),
-            (ItemStatus::Other { name: "blocked".into() }, "other:blocked"),
+            (
+                ItemStatus::Other {
+                    name: "blocked".into(),
+                },
+                "other:blocked",
+            ),
         ];
         let priorities = [
             (Priority::High, "high"),
             (Priority::Medium, "medium"),
             (Priority::Low, "low"),
-            (Priority::Other { name: "urgent".into() }, "other:urgent"),
+            (
+                Priority::Other {
+                    name: "urgent".into(),
+                },
+                "other:urgent",
+            ),
         ];
         for (status, word) in &statuses {
             assert_eq!(item_status_word(status), *word);
@@ -880,16 +1197,34 @@ mod tests {
         }
         let mut zone = Zone::ready();
         zone.feed(&[
-            plan_event("steps", PlanBody::Items {
-                items: vec![
-                    plan_item("a\nb\t\"c\"", ItemStatus::Completed, Priority::High),
-                    plan_item("d", ItemStatus::Cancelled, Priority::Other { name: "urgent".into() }),
-                ],
-                omitted: 44,
-            }),
-            plan_event("notes", PlanBody::Markdown { text: "no heading\nhere".into(), path: None, cut: true }),
+            plan_event(
+                "steps",
+                PlanBody::Items {
+                    items: vec![
+                        plan_item("a\nb\t\"c\"", ItemStatus::Completed, Priority::High),
+                        plan_item(
+                            "d",
+                            ItemStatus::Cancelled,
+                            Priority::Other {
+                                name: "urgent".into(),
+                            },
+                        ),
+                    ],
+                    omitted: 44,
+                },
+            ),
+            plan_event(
+                "notes",
+                PlanBody::Markdown {
+                    text: "no heading\nhere".into(),
+                    path: None,
+                    cut: true,
+                },
+            ),
         ]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = "\
 --- plan id=\"steps\" kind=items done=1 total=2 open=no omitted=44
 --- plan-item plan=\"steps\" index=0 status=completed priority=high \"a\\nb\\t\\\"c\\\"\"
@@ -910,10 +1245,16 @@ mod tests {
         zone.model.set_endpoint_note(FELL_BACK);
         assert_eq!(zone.model.notes().collect::<Vec<_>>(), [FELL_BACK]);
         assert_eq!(zone.model.note(), None);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
-        assert!(dump.contains(&format!("--- note {FELL_BACK:?}\n")), "{dump}");
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(
+            dump.contains(&format!("--- note {FELL_BACK:?}\n")),
+            "{dump}"
+        );
 
-        zone.model.set_note("the profile \"Old\" is gone; this tab uses \"Fake\"");
+        zone.model
+            .set_note("the profile \"Old\" is gone; this tab uses \"Fake\"");
         let again = "the login shell's environment on A8 wasn't read (no login shell is set), \
                      so this program has the SSH session's environment";
         zone.model.set_endpoint_note(again);
@@ -921,12 +1262,18 @@ mod tests {
             zone.model.notes().collect::<Vec<_>>(),
             ["the profile \"Old\" is gone; this tab uses \"Fake\"", again]
         );
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
-        let notes: Vec<&str> = dump.lines().filter(|line| line.starts_with("--- note ")).collect();
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let notes: Vec<&str> = dump
+            .lines()
+            .filter(|line| line.starts_with("--- note "))
+            .collect();
         assert_eq!(
             notes,
             [
-                "--- note \"the profile \\\"Old\\\" is gone; this tab uses \\\"Fake\\\"\"".to_string(),
+                "--- note \"the profile \\\"Old\\\" is gone; this tab uses \\\"Fake\\\"\""
+                    .to_string(),
                 format!("--- note {again:?}"),
             ]
         );
@@ -937,13 +1284,25 @@ mod tests {
     /// `--wait-for` sees them too; an agent with neither has no line.
     #[test]
     fn the_dump_shows_the_commands_the_options_and_the_completion() {
-        assert!(!Zone::ready().model.describe(1, true, &found(&Zone::ready().model), &linux, DUMP_NOW).contains("--- option"));
+        assert!(
+            !Zone::ready()
+                .model
+                .describe(1, true, &found(&Zone::ready().model), &linux, DUMP_NOW)
+                .contains("--- option")
+        );
         let mut zone = with_lists();
         zone.feed(&[added(1, user("hi"))]);
         zone.model.typed("/co", 3, false);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let lines: Vec<&str> = dump.lines().collect();
-        let at = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {dump}"));
+        let at = |prefix: &str| {
+            lines
+                .iter()
+                .position(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix}: {dump}"))
+        };
         assert_eq!(lines[at("--- commands")], "--- commands count=2");
         assert_eq!(
             lines[at("--- option")..at("--- option") + 3],
@@ -954,11 +1313,20 @@ mod tests {
             ]
         );
         assert!(at("--- commands") < at("--- entry"), "{dump}");
-        assert_eq!(lines[at("--- completion")], "--- completion query=\"co\" highlighted=0");
+        assert_eq!(
+            lines[at("--- completion")],
+            "--- completion query=\"co\" highlighted=0"
+        );
         assert!(at("--- prompt") < at("--- completion"), "{dump}");
-        assert_eq!(lines[at("--- completion") + 1], "/compact  <how>  about compact");
+        assert_eq!(
+            lines[at("--- completion") + 1],
+            "/compact  <how>  about compact"
+        );
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains("--- commands count=2\n") && wait.contains("--- completion query=\"co\""), "{wait}");
+        assert!(
+            wait.contains("--- commands count=2\n") && wait.contains("--- completion query=\"co\""),
+            "{wait}"
+        );
     }
 
     /// Decision 11: block and link lines follow each agent message's and
@@ -971,7 +1339,9 @@ mod tests {
             added(2, agent("Try:\n\n```rust\nfn main() {}\n```\nSee [docs](https://example.com) or <mailto:a@example.com> [x](javascript:void).")),
             added(3, thought("- [ ] check `x`\n- see https://t.example")),
         ]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = "\
 --- entry 1 user \"**hi**\"
 --- entry 2 agent \"Try:\\n\\n```rust\\nfn main() {}\\n```\\nSee [docs](https://example.com) or <mailto:a@example.com> [x](javascript:void).\"
@@ -989,12 +1359,24 @@ mod tests {
         assert!(dump.contains(expected), "{dump}");
         assert!(!dump.contains("--- block entry=1"), "{dump}");
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains("--- block entry=2 part=1 kind=code:rust \"fn main() {}\\n\"\n"), "{wait}");
-        assert!(wait.contains("--- link entry=2 part=2 target=\"https://example.com\" text=\"docs\" action=open\n"), "{wait}");
+        assert!(
+            wait.contains("--- block entry=2 part=1 kind=code:rust \"fn main() {}\\n\"\n"),
+            "{wait}"
+        );
+        assert!(
+            wait.contains(
+                "--- link entry=2 part=2 target=\"https://example.com\" text=\"docs\" action=open\n"
+            ),
+            "{wait}"
+        );
         // The plan is the caller's: Windows refuses a file link with no drive.
         zone.feed(&[added(4, agent("[f](file:///etc/hosts)"))]);
         let windows = |uri: &str| crate::links::plan(uri, "thishost", true);
-        assert!(zone.model.wait_text(&found(&zone.model), &windows, DUMP_NOW).contains("action=refuse:no-drive\n"));
+        assert!(
+            zone.model
+                .wait_text(&found(&zone.model), &windows, DUMP_NOW)
+                .contains("action=refuse:no-drive\n")
+        );
     }
 
     /// `agents-markdown-long-blocks` decision 5: a table split into parts
@@ -1005,12 +1387,27 @@ mod tests {
         let mut zone = Zone::ready();
         let mut table = String::from("| [h](https://h.example) | b |\n| - | - |\n");
         for n in 1..=120 {
-            table.push_str(&format!("| {n} | {} |\n", if n == 75 { "[r](https://r.example)" } else { "x" }));
+            table.push_str(&format!(
+                "| {n} | {} |\n",
+                if n == 75 {
+                    "[r](https://r.example)"
+                } else {
+                    "x"
+                }
+            ));
         }
         zone.feed(&[added(1, agent(&format!("Rows:\n\n{table}\nDone.")))]);
-        assert_eq!(zone.model.rendered[&EntryId(1)].len(), 5, "rendered as five parts");
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
-        let rows: Vec<String> = (1..=120).map(|n| format!("{n} | {}", if n == 75 { "r" } else { "x" })).collect();
+        assert_eq!(
+            zone.model.rendered[&EntryId(1)].len(),
+            5,
+            "rendered as five parts"
+        );
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let rows: Vec<String> = (1..=120)
+            .map(|n| format!("{n} | {}", if n == 75 { "r" } else { "x" }))
+            .collect();
         let expected = format!(
             "--- block entry=1 part=0 kind=paragraph \"Rows:\"\n\
              --- block entry=1 part=1 kind=table {:?}\n\
@@ -1028,10 +1425,19 @@ mod tests {
         let mut zone = Zone::ready();
         let list: String = (1..=120).map(|n| format!("{n}. item {n}\n")).collect();
         zone.feed(&[added(1, agent(&list))]);
-        assert_eq!(zone.model.rendered[&EntryId(1)].len(), 3, "rendered as three parts");
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert_eq!(
+            zone.model.rendered[&EntryId(1)].len(),
+            3,
+            "rendered as three parts"
+        );
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let items: Vec<String> = (1..=120).map(|n| format!("{n}. item {n}")).collect();
-        let expected = format!("--- block entry=1 part=0 kind=list {:?}\n", items.join("\n"));
+        let expected = format!(
+            "--- block entry=1 part=0 kind=list {:?}\n",
+            items.join("\n")
+        );
         assert!(dump.contains(&expected), "{dump}");
         assert_eq!(dump.matches("--- block entry=1").count(), 1, "{dump}");
     }
@@ -1043,15 +1449,32 @@ mod tests {
     fn the_dump_shows_attachments_the_draft_and_the_queued_count() {
         use crate::agent::transcript::{Attachment, AttachmentId, Slot};
         let mut zone = Zone::ready();
-        let kept = Attachment::Text { id: AttachmentId(5), name: "cargo \"test\"".into(), bytes: 262_144 };
-        let link = Attachment::Link { path: "src/main.rs".into(), name: "main.rs".into() };
+        let kept = Attachment::Text {
+            id: AttachmentId(5),
+            name: "cargo \"test\"".into(),
+            bytes: 262_144,
+        };
+        let link = Attachment::Link {
+            path: "src/main.rs".into(),
+            name: "main.rs".into(),
+        };
         zone.feed(&[
-            added(1, user_with("why does this fail?", vec![kept.clone(), link])),
-            queue(Slot::Waiting { text: "next".into(), attachments: vec![kept] }),
+            added(
+                1,
+                user_with("why does this fail?", vec![kept.clone(), link]),
+            ),
+            queue(Slot::Waiting {
+                text: "next".into(),
+                attachments: vec![kept],
+            }),
         ]);
-        zone.model.attach(Draft::text("output from zsh", "a\tb\n")).unwrap();
+        zone.model
+            .attach(Draft::text("output from zsh", "a\tb\n"))
+            .unwrap();
         zone.model.attach(Draft::link("C:\\w\\a.rs")).unwrap();
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = "\
 --- entry 1 user attachments=2 \"why does this fail?\"
 --- attached entry=1 index=0 kind=text id=5 name=\"cargo \\\"test\\\"\" bytes=262144 state=closed
@@ -1064,27 +1487,60 @@ mod tests {
 ";
         assert!(dump.ends_with(expected), "{dump}");
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains("--- draft index=0 kind=text name=\"output from zsh\" bytes=4 \"a\\tb\\n\"\n"), "{wait}");
+        assert!(
+            wait.contains(
+                "--- draft index=0 kind=text name=\"output from zsh\" bytes=4 \"a\\tb\\n\"\n"
+            ),
+            "{wait}"
+        );
 
         let entry = EntryId(1);
         zone.model.press_row(entry, 0);
         zone.model.sent(7, Sent::Read { entry, index: 0 });
-        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("state=loading got=0 total=262144\n"));
+        assert!(
+            zone.model
+                .wait_text(&found(&zone.model), &linux, DUMP_NOW)
+                .contains("state=loading got=0 total=262144\n")
+        );
         let first = vec![b'x'; 1024];
-        assert_eq!(zone.model.attachment_piece(7, 0, 262144, &first), RowPress::Read { id: 5, offset: 1024 });
+        assert_eq!(
+            zone.model.attachment_piece(7, 0, 262144, &first),
+            RowPress::Read {
+                id: 5,
+                offset: 1024
+            }
+        );
         zone.model.sent(9, Sent::Read { entry, index: 0 });
         let loading = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(loading.contains("state=loading got=1024 total=262144\n"), "{loading}");
-        zone.model.attachment_piece(9, 1024, 262144, &vec![b'y'; 262144 - 1024]);
+        assert!(
+            loading.contains("state=loading got=1024 total=262144\n"),
+            "{loading}"
+        );
+        zone.model
+            .attachment_piece(9, 1024, 262144, &vec![b'y'; 262144 - 1024]);
         let shown = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(shown.contains("state=shown \"xxx"), "{shown}");
         zone.model.press_row(entry, 0);
-        assert!(zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW).contains("state=closed\n"), "closed, its text dropped");
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 });
+        assert!(
+            zone.model
+                .wait_text(&found(&zone.model), &linux, DUMP_NOW)
+                .contains("state=closed\n"),
+            "closed, its text dropped"
+        );
+        assert_eq!(
+            zone.model.press_row(entry, 0),
+            RowPress::Read { id: 5, offset: 0 }
+        );
         zone.model.sent(8, Sent::Read { entry, index: 0 });
-        zone.model.replied(8, Err(ReplyError::Failed("attachment 5 is no longer kept".into())));
+        zone.model.replied(
+            8,
+            Err(ReplyError::Failed("attachment 5 is no longer kept".into())),
+        );
         let gone = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(gone.contains("state=gone why=\"the attachment is no longer kept\"\n"), "{gone}");
+        assert!(
+            gone.contains("state=gone why=\"the attachment is no longer kept\"\n"),
+            "{gone}"
+        );
     }
 
     /// `agents-prompt-images` 4.5: an image's `--- attached` line in each
@@ -1101,8 +1557,17 @@ mod tests {
             bytes.resize(len, 7);
             bytes
         };
-        let shot = Attachment::Image { id: AttachmentId(3), name: "shot.png".into(), kind: ImageType::Png, bytes: 10 };
-        let long = Attachment::Text { id: AttachmentId(4), name: "log".into(), bytes: 3 * 1024 * 1024 };
+        let shot = Attachment::Image {
+            id: AttachmentId(3),
+            name: "shot.png".into(),
+            kind: ImageType::Png,
+            bytes: 10,
+        };
+        let long = Attachment::Text {
+            id: AttachmentId(4),
+            name: "log".into(),
+            bytes: 3 * 1024 * 1024,
+        };
         zone.feed(&[added(1, user_with("look", vec![shot, long]))]);
         let entry = EntryId(1);
         let line = |zone: &Zone| zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
@@ -1111,7 +1576,10 @@ mod tests {
         ));
         zone.model.press_row(entry, 0);
         zone.model.sent(7, Sent::Read { entry, index: 0 });
-        assert!(line(&zone).contains("type=png name=\"shot.png\" bytes=10 state=loading got=0 total=10\n"));
+        assert!(
+            line(&zone)
+                .contains("type=png name=\"shot.png\" bytes=10 state=loading got=0 total=10\n")
+        );
         zone.model.attachment_piece(7, 0, 10, &png(10));
         let shown = line(&zone);
         assert!(shown.contains("bytes=10 state=shown\n"), "{shown}");
@@ -1120,22 +1588,40 @@ mod tests {
         zone.model.press_row(entry, 0);
         zone.model.sent(8, Sent::Read { entry, index: 0 });
         zone.model.attachment_piece(8, 0, 10, b"GIF89a\0\0\0\0");
-        assert!(line(&zone).contains("bytes=10 state=undrawable\n"), "its bytes aren't its type");
+        assert!(
+            line(&zone).contains("bytes=10 state=undrawable\n"),
+            "its bytes aren't its type"
+        );
 
         zone.model.press_row(entry, 1);
         zone.model.sent(9, Sent::Read { entry, index: 1 });
-        zone.model.attachment_piece(9, 0, 3 * 1024 * 1024, &[b'z'; 256 * 1024]);
+        zone.model
+            .attachment_piece(9, 0, 3 * 1024 * 1024, &[b'z'; 256 * 1024]);
         let view = line(&zone);
         assert!(view.contains("kind=text id=4 name=\"log\" bytes=3145728 state=shown shown=262144 total=3145728 \"zzz"), "{view}");
 
-        zone.model.attach(Draft::image("pasted image", png(2150)).unwrap()).unwrap();
+        zone.model
+            .attach(Draft::image("pasted image", png(2150)).unwrap())
+            .unwrap();
         let drafted = line(&zone);
-        assert!(drafted.contains("--- draft index=0 kind=image type=png name=\"pasted image\" bytes=2150\n"), "{drafted}");
-        let SendStep::Upload(_) = zone.model.start_send("what is it?") else { panic!("an upload first") };
+        assert!(
+            drafted.contains(
+                "--- draft index=0 kind=image type=png name=\"pasted image\" bytes=2150\n"
+            ),
+            "{drafted}"
+        );
+        let SendStep::Upload(_) = zone.model.start_send("what is it?") else {
+            panic!("an upload first")
+        };
         zone.model.uploading(10);
         zone.model.upload_progress(10, 1024);
-        let sending = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
-        assert!(sending.ends_with("--- prompt status=sending sent=1024 total=2150\n"), "{sending}");
+        let sending = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(
+            sending.ends_with("--- prompt status=sending sent=1024 total=2150\n"),
+            "{sending}"
+        );
         assert!(line(&zone).contains("--- prompt status=sending sent=1024 total=2150\n"));
     }
 
@@ -1146,45 +1632,82 @@ mod tests {
     fn the_dump_shows_the_contexts_usage_after_the_options() {
         let mut zone = with_lists();
         zone.feed(&[added(1, user("hi")), session_info(None, None, false)]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         assert!(!dump.contains("--- usage"), "no usage, no line: {dump}");
 
         zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let lines: Vec<&str> = dump.lines().collect();
-        let at = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {dump}"));
+        let at = |prefix: &str| {
+            lines
+                .iter()
+                .position(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix}: {dump}"))
+        };
         let line = "--- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"";
         assert_eq!(lines[at("--- usage")], line);
-        assert_eq!(at("--- usage"), at("--- option") + 3, "right after the options: {dump}");
+        assert_eq!(
+            at("--- usage"),
+            at("--- option") + 3,
+            "right after the options: {dump}"
+        );
         assert!(at("--- usage") < at("--- entry"), "{dump}");
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.contains(&format!("{line}\n")), "{wait}");
 
         zone.feed(&[session_info(None, Some((340_000, 400_000)), false)]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains("percent=85 level=high label=\"Context 85% · 340k/400k\"\n"), "{wait}");
+        assert!(
+            wait.contains("percent=85 level=high label=\"Context 85% · 340k/400k\"\n"),
+            "{wait}"
+        );
         zone.feed(&[session_info(None, Some((950, 0)), false)]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains("--- usage used=950 size=0 percent=none level=normal label=\"Context 950\"\n"), "{wait}");
+        assert!(
+            wait.contains(
+                "--- usage used=950 size=0 percent=none level=normal label=\"Context 950\"\n"
+            ),
+            "{wait}"
+        );
 
         // The session's cost (decision 15) before the level, alone when
         // the agent gave no usage; then everything else it said
         // (decision 14) on its own line, its JSON's keys in order.
-        let cost = Cost { amount: serde_json::Number::from_f64(0.2040919).unwrap(), currency: "USD".into() };
+        let cost = Cost {
+            amount: serde_json::Number::from_f64(0.2040919).unwrap(),
+            currency: "USD".into(),
+        };
         let mut details = SessionDetails {
             updated_at: Some("2026-11-28T19:06:34.589Z".into()),
             cost: Some(cost),
             ..SessionDetails::default()
         };
-        details.info.insert("_meta".into(), serde_json::json!({"codex": {"threadStatus": {"type": "idle"}}}));
+        details.info.insert(
+            "_meta".into(),
+            serde_json::json!({"codex": {"threadStatus": {"type": "idle"}}}),
+        );
         details.usage.insert(
             "_meta".into(),
             serde_json::json!({"_claude/rateLimit": {"utilization": 0.59, "status": "allowed"}, "_claude/model": "m"}),
         );
         let with = |usage: Option<ContextUsage>, details: &SessionDetails| Event::Conversation {
-            conversation: Conversation { usage, details: Box::new(details.clone()), ..conversation(Continuation::Resume) },
+            conversation: Conversation {
+                usage,
+                details: Box::new(details.clone()),
+                ..conversation(Continuation::Resume)
+            },
         };
-        zone.feed(&[with(Some(ContextUsage { used: 43_983, size: 1_000_000 }), &details)]);
+        zone.feed(&[with(
+            Some(ContextUsage {
+                used: 43_983,
+                size: 1_000_000,
+            }),
+            &details,
+        )]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         let usage = "--- usage used=43983 size=1000000 percent=4 cost=0.2040919 currency=\"USD\" level=normal label=\"Context 4% · 44k/1M · $0.20\"\n";
         let info = "--- session-info updated=\"2026-11-28T19:06:34.589Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} usage={\"_meta\":{\"_claude/model\":\"m\",\"_claude/rateLimit\":{\"status\":\"allowed\",\"utilization\":0.59}}}\n";
@@ -1192,17 +1715,32 @@ mod tests {
         details.omitted = 2;
         zone.feed(&[with(None, &details)]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains("--- usage cost=0.2040919 currency=\"USD\" level=normal label=\"$0.20\"\n"), "{wait}");
+        assert!(
+            wait.contains(
+                "--- usage cost=0.2040919 currency=\"USD\" level=normal label=\"$0.20\"\n"
+            ),
+            "{wait}"
+        );
         assert!(wait.contains(" omitted=2\n"), "{wait}");
         zone.feed(&[with(None, &SessionDetails::default())]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(!wait.contains("--- usage") && !wait.contains("--- session-info"), "{wait}");
+        assert!(
+            !wait.contains("--- usage") && !wait.contains("--- session-info"),
+            "{wait}"
+        );
 
         // An agent with no options has the line alone.
         let mut plain = Zone::ready();
         plain.feed(&[session_info(None, Some((1, 1_048_576)), false)]);
-        let dump = plain.model.describe(1, true, &found(&plain.model), &linux, DUMP_NOW);
-        assert!(dump.contains("--- usage used=1 size=1048576 percent=0 level=normal label=\"Context 0% · 1/1M\"\n"), "{dump}");
+        let dump = plain
+            .model
+            .describe(1, true, &found(&plain.model), &linux, DUMP_NOW);
+        assert!(
+            dump.contains(
+                "--- usage used=1 size=1048576 percent=0 level=normal label=\"Context 0% · 1/1M\"\n"
+            ),
+            "{dump}"
+        );
     }
 
     /// OpenSpec change `agents-usage-claude` decision 6: the `--- limits`
@@ -1214,9 +1752,15 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(!wait.contains("--- limits") && !wait.contains("--- limit "), "no limits, no lines: {wait}");
+        assert!(
+            !wait.contains("--- limits") && !wait.contains("--- limit "),
+            "no limits, no lines: {wait}"
+        );
 
-        let (five, week) = (DUMP_NOW.0 + 3 * 3_600 + 20 * 60, DUMP_NOW.0 + 2 * 86_400 + 5 * 3_600);
+        let (five, week) = (
+            DUMP_NOW.0 + 3 * 3_600 + 20 * 60,
+            DUMP_NOW.0 + 2 * 86_400 + 5 * 3_600,
+        );
         let rate_limit = serde_json::json!({
             "status": "allowed_warning", "resetsAt": week, "rateLimitType": "seven_day", "utilization": 0.81,
             "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled", "isUsingOverage": false,
@@ -1226,12 +1770,24 @@ mod tests {
             }
         });
         let mut details = SessionDetails::default();
-        details.usage.insert("_meta".into(), serde_json::json!({ "_claude/rateLimit": rate_limit }));
-        let usage = Some(ContextUsage { used: 29_754, size: 400_000 });
+        details.usage.insert(
+            "_meta".into(),
+            serde_json::json!({ "_claude/rateLimit": rate_limit }),
+        );
+        let usage = Some(ContextUsage {
+            used: 29_754,
+            size: 400_000,
+        });
         zone.feed(&[Event::Conversation {
-            conversation: Conversation { usage, details: Box::new(details), ..conversation(Continuation::Resume) },
+            conversation: Conversation {
+                usage,
+                details: Box::new(details),
+                ..conversation(Continuation::Resume)
+            },
         }]);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = format!(
             "--- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"\n\
              --- limits level=high label=\"Week 81% · resets 2d\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"\n\
@@ -1241,11 +1797,16 @@ mod tests {
         );
         assert!(dump.contains(&expected), "{dump}");
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains("--- limits level=high label=\"Week 81% · resets 2d\" "), "--wait-for matches it: {wait}");
+        assert!(
+            wait.contains("--- limits level=high label=\"Week 81% · resets 2d\" "),
+            "--wait-for matches it: {wait}"
+        );
 
         // Every reset passed: no label, each window expired.
         let later = EpochSeconds(week);
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, later);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, later);
         let expected = format!(
             "--- limits level=normal overage=rejected using-overage=no overage-reason=\"org_level_disabled\"\n\
              --- limit window=five_hour percent=17 resets={five} status=allowed expired\n\

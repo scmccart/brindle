@@ -37,10 +37,10 @@
 //! [`filter`]: crate::filter::filter
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ListAlignment, ListSizingBehavior, ListState, MouseButton, MouseMoveEvent, ParentElement, Pixels,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, list, prelude::FluentBuilder,
-    px, rems,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ListAlignment, ListSizingBehavior, ListState, MouseButton,
+    MouseMoveEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, list, prelude::FluentBuilder, px, rems,
 };
 
 use crate::actions::{Dismiss, ListConfirm, ListDown, ListFirst, ListLast, ListUp};
@@ -50,7 +50,8 @@ use crate::icon::Icon;
 use crate::primitives::focus_visible::{Modality, set_modality};
 use crate::primitives::nav::ListNav;
 use crate::style::{
-    COMMAND_LIST_MAX_HEIGHT, COMMAND_SEPARATOR_HEIGHT, MUTED_ICON_OPACITY, command_row_insets, command_style,
+    COMMAND_LIST_MAX_HEIGHT, COMMAND_SEPARATOR_HEIGHT, MUTED_ICON_OPACITY, command_row_insets,
+    command_style,
 };
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::ActiveTheme;
@@ -80,7 +81,14 @@ impl CommandItem {
     /// An item labelled, and keyed, `label`.
     pub fn new(label: impl Into<SharedString>) -> Self {
         let label = label.into();
-        Self { key: ItemKey::new(label.clone()), label, detail: None, shortcut: None, disabled: false, checked: false }
+        Self {
+            key: ItemKey::new(label.clone()),
+            label,
+            detail: None,
+            shortcut: None,
+            disabled: false,
+            checked: false,
+        }
     }
 
     /// Keys the item by `key` instead of its label.
@@ -142,13 +150,24 @@ pub struct CommandGroup {
 
 impl CommandGroup {
     /// A group under `heading`.
-    pub fn new(heading: impl Into<SharedString>, items: impl IntoIterator<Item = impl Into<CommandItem>>) -> Self {
-        Self { heading: Some(heading.into()), items: items.into_iter().map(Into::into).collect(), separator: false }
+    pub fn new(
+        heading: impl Into<SharedString>,
+        items: impl IntoIterator<Item = impl Into<CommandItem>>,
+    ) -> Self {
+        Self {
+            heading: Some(heading.into()),
+            items: items.into_iter().map(Into::into).collect(),
+            separator: false,
+        }
     }
 
     /// A group with no heading.
     pub fn unnamed(items: impl IntoIterator<Item = impl Into<CommandItem>>) -> Self {
-        Self { heading: None, items: items.into_iter().map(Into::into).collect(), separator: false }
+        Self {
+            heading: None,
+            items: items.into_iter().map(Into::into).collect(),
+            separator: false,
+        }
     }
 
     /// Whether a separator sits above the group.
@@ -162,7 +181,10 @@ impl CommandGroup {
 /// `key`: how a kept item is found in groups that replaced the ones it was
 /// chosen from.
 pub fn item_keyed(groups: &[CommandGroup], key: &ItemKey) -> Option<usize> {
-    groups.iter().flat_map(|group| &group.items).position(|item| item.key == *key)
+    groups
+        .iter()
+        .flat_map(|group| &group.items)
+        .position(|item| item.key == *key)
 }
 
 /// Where a command list's scroll goes after its groups are replaced.
@@ -243,7 +265,10 @@ impl CommandRows {
                 }
                 for hit in hits {
                     let item = first + hit;
-                    rows.push(CommandRow::Item { item, rank: matches.len() });
+                    rows.push(CommandRow::Item {
+                        item,
+                        rank: matches.len(),
+                    });
                     row_groups.push(Some(group_ix));
                     matches.push(item);
                     enabled.push(!group.items[hit].disabled);
@@ -254,10 +279,19 @@ impl CommandRows {
         }
         let mut nav = ListNav::new(matches.len(), true);
         nav.first(|rank| enabled[rank]);
-        if let Some(rank) = keep.and_then(|item| matches.iter().position(|&m| m == item)).filter(|&rank| enabled[rank]) {
+        if let Some(rank) = keep
+            .and_then(|item| matches.iter().position(|&m| m == item))
+            .filter(|&rank| enabled[rank])
+        {
             nav.highlight = Some(rank);
         }
-        Self { rows, row_groups, matches, enabled, nav }
+        Self {
+            rows,
+            row_groups,
+            matches,
+            enabled,
+            nav,
+        }
     }
 
     pub fn rows(&self) -> &[CommandRow] {
@@ -281,7 +315,10 @@ impl CommandRows {
     pub fn group_edges(&self, row: usize) -> Option<(bool, bool)> {
         let group = (*self.row_groups.get(row)?)?;
         let first = row == 0 || self.row_groups[row - 1] != Some(group);
-        let last = self.row_groups.get(row + 1).is_none_or(|&next| next != Some(group));
+        let last = self
+            .row_groups
+            .get(row + 1)
+            .is_none_or(|&next| next != Some(group));
         Some((first, last))
     }
 
@@ -303,7 +340,9 @@ impl CommandRows {
 
     /// The row of the match ranked `rank`: what to scroll into view.
     pub fn row_of(&self, rank: usize) -> Option<usize> {
-        self.rows.iter().position(|row| matches!(row, CommandRow::Item { rank: r, .. } if *r == rank))
+        self.rows
+            .iter()
+            .position(|row| matches!(row, CommandRow::Item { rank: r, .. } if *r == rank))
     }
 
     /// The highlighted row, to scroll into view.
@@ -316,7 +355,13 @@ impl CommandRows {
     /// new groups have it. Then the user keeps their place, and the
     /// highlighted row is revealed; otherwise the list starts at the top.
     pub fn scroll_after(&self, keep_found: bool) -> Scroll {
-        if keep_found { Scroll::Keep { reveal: self.highlighted_row() } } else { Scroll::Top }
+        if keep_found {
+            Scroll::Keep {
+                reveal: self.highlighted_row(),
+            }
+        } else {
+            Scroll::Top
+        }
     }
 
     /// Highlights the match ranked `rank`, as the pointer does. Returns
@@ -330,7 +375,10 @@ impl CommandRows {
     }
 
     /// Moves the highlight with `step`; returns the row to scroll into view.
-    fn step(&mut self, step: impl FnOnce(&mut ListNav, &dyn Fn(usize) -> bool) -> Option<usize>) -> Option<usize> {
+    fn step(
+        &mut self,
+        step: impl FnOnce(&mut ListNav, &dyn Fn(usize) -> bool) -> Option<usize>,
+    ) -> Option<usize> {
         let enabled = &self.enabled;
         let rank = step(&mut self.nav, &|rank| enabled[rank])?;
         self.row_of(rank)
@@ -402,16 +450,30 @@ impl Focusable for Command {
 impl Command {
     pub fn new(groups: Vec<CommandGroup>, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| TextInput::new("", cx).with_placeholder(PLACEHOLDER));
-        let subscription = cx.subscribe(&filter, |this, _, _: &TextInputEvent, cx| this.refilter(cx));
+        let subscription =
+            cx.subscribe(&filter, |this, _, _: &TextInputEvent, cx| this.refilter(cx));
         let rows = CommandRows::build(&groups, "", None);
         let list = ListState::new(rows.len(), ListAlignment::Top, LIST_OVERDRAW).measure_all();
-        Self { groups, filter, rows, list, reveal_pending: None, empty_message: EMPTY_MESSAGE.into(), _filter_changes: subscription }
+        Self {
+            groups,
+            filter,
+            rows,
+            list,
+            reveal_pending: None,
+            empty_message: EMPTY_MESSAGE.into(),
+            _filter_changes: subscription,
+        }
     }
 
     /// The filter input's placeholder.
-    pub fn with_placeholder(self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+    pub fn with_placeholder(
+        self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let placeholder = placeholder.into();
-        self.filter.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        self.filter
+            .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
         self
     }
 
@@ -450,7 +512,12 @@ impl Command {
     /// in view ([`CommandRows::scroll_after`]); a key the new groups don't
     /// have is as `None`. An owner that refreshes a list the user is moving
     /// through uses it to keep their place.
-    pub fn set_groups(&mut self, groups: Vec<CommandGroup>, keep: Option<ItemKey>, cx: &mut Context<Self>) {
+    pub fn set_groups(
+        &mut self,
+        groups: Vec<CommandGroup>,
+        keep: Option<ItemKey>,
+        cx: &mut Context<Self>,
+    ) {
         self.groups = groups;
         let keep = keep.and_then(|key| item_keyed(&self.groups, &key));
         let offset = self.list.logical_scroll_top();
@@ -479,7 +546,8 @@ impl Command {
 
     /// Sets the filter from the owner, as typing would.
     pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
-        self.filter.update(cx, |input, cx| input.set_text(query, cx));
+        self.filter
+            .update(cx, |input, cx| input.set_text(query, cx));
         self.refilter(cx);
     }
 
@@ -562,10 +630,19 @@ impl Command {
     /// A separator is in no group and takes no padding: CommandSeparator's
     /// `-mx-1 h-px bg-border` spans the list past the groups' `p-1`, and the
     /// groups beside it bring the space above and below.
-    fn render_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(
+        &mut self,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if let Some(CommandRow::Separator(_)) = self.rows.rows().get(row) {
             let style = command_style(&cx.ui_theme());
-            return div().w_full().h(COMMAND_SEPARATOR_HEIGHT).bg(style.separator).into_any_element();
+            return div()
+                .w_full()
+                .h(COMMAND_SEPARATOR_HEIGHT)
+                .bg(style.separator)
+                .into_any_element();
         }
         let Some((first, last)) = self.rows.group_edges(row) else {
             // The list asks for a row the filter has since removed.
@@ -582,7 +659,12 @@ impl Command {
     }
 
     /// A row's heading or item, filling the group's inner width.
-    fn render_row_content(&mut self, row: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row_content(
+        &mut self,
+        row: usize,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let style = command_style(&cx.ui_theme());
         match self.rows.rows().get(row) {
             // `render_row` draws separators.
@@ -598,21 +680,32 @@ impl Command {
                 .text_color(style.muted)
                 .whitespace_nowrap()
                 .truncate()
-                .children(self.groups.get(*group).and_then(|group| group.heading.clone()))
+                .children(
+                    self.groups
+                        .get(*group)
+                        .and_then(|group| group.heading.clone()),
+                )
                 .into_any_element(),
             // CommandItem: flex items-center gap-2 rounded-sm px-2 py-1.5
             // text-sm, data-[selected=true]:bg-accent
             // data-[selected=true]:text-accent-foreground,
             // data-[disabled=true]:opacity-50; CommandShortcut ml-auto
             // text-xs text-muted-foreground.
-            Some(CommandRow::Item { item: item_ix, rank }) => {
+            Some(CommandRow::Item {
+                item: item_ix,
+                rank,
+            }) => {
                 let (item_ix, rank) = (*item_ix, *rank);
                 let Some(item) = self.item(item_ix) else {
                     return div().into_any_element();
                 };
                 let highlighted = self.rows.highlight() == Some(rank);
                 let (disabled, checked) = (item.disabled, item.checked);
-                let (label, detail, shortcut) = (item.label.clone(), item.detail.clone(), item.shortcut.clone());
+                let (label, detail, shortcut) = (
+                    item.label.clone(),
+                    item.detail.clone(),
+                    item.shortcut.clone(),
+                );
                 div()
                     .id(("ui-command-item", item_ix))
                     .w_full()
@@ -624,20 +717,30 @@ impl Command {
                     .rounded(style.item_radius)
                     .text_size(rems(0.875))
                     .whitespace_nowrap()
-                    .when(highlighted, |d| d.bg(style.highlight).text_color(style.highlight_foreground))
+                    .when(highlighted, |d| {
+                        d.bg(style.highlight).text_color(style.highlight_foreground)
+                    })
                     // A press keeps focus in the filter, rather than letting
                     // it bubble to an ancestor that tracks focus.
                     .when(disabled, |d| inert_press(d.opacity(DISABLED_OPACITY)))
                     .when(!disabled, |d| {
-                        d.on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| this.hover(rank, cx)))
-                            // A press is pointer input, so whatever a host
-                            // gives focus back to after the confirmation
-                            // shows no ring.
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                set_modality(window, Modality::Pointer, cx);
-                                window.prevent_default();
-                            })
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(CommandEvent::Confirmed(item_ix))))
+                        d.on_mouse_move(
+                            cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
+                                this.hover(rank, cx)
+                            }),
+                        )
+                        // A press is pointer input, so whatever a host
+                        // gives focus back to after the confirmation
+                        // shows no ring.
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            set_modality(window, Modality::Pointer, cx);
+                            window.prevent_default();
+                        })
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                cx.emit(CommandEvent::Confirmed(item_ix))
+                            }),
+                        )
                     })
                     .child(
                         div()
@@ -647,14 +750,30 @@ impl Command {
                             .min_w_0()
                             .child(div().truncate().child(label))
                             .children(detail.map(|detail| {
-                                div().text_size(rems(0.75)).text_color(style.muted).truncate().child(detail)
+                                div()
+                                    .text_size(rems(0.75))
+                                    .text_color(style.muted)
+                                    .truncate()
+                                    .child(detail)
                             })),
                     )
                     .children(shortcut.map(|shortcut| {
-                        div().flex_none().ml_auto().text_size(rems(0.75)).text_color(style.muted).child(shortcut)
+                        div()
+                            .flex_none()
+                            .ml_auto()
+                            .text_size(rems(0.75))
+                            .text_color(style.muted)
+                            .child(shortcut)
                     }))
                     // The combobox's `<Check className="ml-auto" />`.
-                    .when(checked, |d| d.child(div().flex_none().ml_auto().child(Icon::Check.size(rems(1.)))))
+                    .when(checked, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .ml_auto()
+                                .child(Icon::Check.size(rems(1.))),
+                        )
+                    })
                     .into_any_element()
             }
         }
@@ -688,12 +807,17 @@ impl Render for Command {
         // row's height, far past the window. A wrapper that doesn't scroll
         // contributes its capped height.
         let rows = (!empty).then(|| {
-            div().flex().flex_col().w_full().max_h(COMMAND_LIST_MAX_HEIGHT).child(
-                list(self.list.clone(), cx.processor(Self::render_row))
-                    .w_full()
-                    .with_sizing_behavior(ListSizingBehavior::Infer)
-                    .max_h(COMMAND_LIST_MAX_HEIGHT),
-            )
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_h(COMMAND_LIST_MAX_HEIGHT)
+                .child(
+                    list(self.list.clone(), cx.processor(Self::render_row))
+                        .w_full()
+                        .with_sizing_behavior(ListSizingBehavior::Infer)
+                        .max_h(COMMAND_LIST_MAX_HEIGHT),
+                )
         });
 
         // Command: bg-popover text-popover-foreground flex flex-col
@@ -730,8 +854,19 @@ impl Render for Command {
                             .px_3()
                             .border_b_1()
                             .border_color(style.border)
-                            .child(div().flex_none().opacity(MUTED_ICON_OPACITY).child(Icon::Search.size(rems(1.))))
-                            .child(div().flex_1().min_w_0().text_size(rems(0.875)).child(self.filter.clone())),
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .opacity(MUTED_ICON_OPACITY)
+                                    .child(Icon::Search.size(rems(1.))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(rems(0.875))
+                                    .child(self.filter.clone()),
+                            ),
                     )
                     .children(rows)
                     .when(empty, |d| {
@@ -801,7 +936,14 @@ mod tests {
         assert_eq!(rows.highlight(), Some(0));
         // A match in several groups keeps each group's heading.
         let rows = CommandRows::build(&groups(), "ta", None);
-        assert_eq!(rows.rows(), [Heading(0), Item { item: 0, rank: 0 }, Item { item: 1, rank: 1 }]);
+        assert_eq!(
+            rows.rows(),
+            [
+                Heading(0),
+                Item { item: 0, rank: 0 },
+                Item { item: 1, rank: 1 }
+            ]
+        );
     }
 
     /// Each row knows whether it opens or closes its group, headings
@@ -895,7 +1037,9 @@ mod tests {
         assert!(!rows.set_highlight(7));
         assert_eq!(rows.highlighted_item(), Some(3));
         // All disabled: nothing is highlighted.
-        let all = [CommandGroup::unnamed([CommandItem::new("Attach").disabled(true)])];
+        let all = [CommandGroup::unnamed([
+            CommandItem::new("Attach").disabled(true)
+        ])];
         let rows = CommandRows::build(&all, "", None);
         assert_eq!(rows.highlight(), None);
         assert!(!rows.is_empty());
@@ -951,7 +1095,12 @@ mod tests {
             ]
         );
         // Without the flags, nothing changes from before.
-        assert!(!CommandRows::build(&groups(), "", None).rows().iter().any(|row| matches!(row, Separator(_))));
+        assert!(
+            !CommandRows::build(&groups(), "", None)
+                .rows()
+                .iter()
+                .any(|row| matches!(row, Separator(_)))
+        );
     }
 
     /// The spec's scenario: a separator shows only while the groups on both
@@ -968,7 +1117,12 @@ mod tests {
         let rows = CommandRows::build(&separated(), "e", None);
         assert_eq!(
             rows.rows(),
-            [Heading(0), Item { item: 0, rank: 0 }, Item { item: 1, rank: 1 }, Item { item: 4, rank: 2 }]
+            [
+                Heading(0),
+                Item { item: 0, rank: 0 },
+                Item { item: 1, rank: 1 },
+                Item { item: 4, rank: 2 }
+            ]
         );
         // Tabs and Panes: one separator, and none last.
         let rows = CommandRows::build(&separated(), "t", None);
@@ -988,10 +1142,17 @@ mod tests {
         let rows = CommandRows::build(&separated(), "rel", None);
         assert_eq!(rows.rows(), [Item { item: 4, rank: 0 }]);
         // Nothing matches: nothing, separators included, is listed.
-        assert!(CommandRows::build(&separated(), "zzz", None).rows().is_empty());
+        assert!(
+            CommandRows::build(&separated(), "zzz", None)
+                .rows()
+                .is_empty()
+        );
         // A separator on the first group has nothing above it.
         let first = [CommandGroup::new("Tabs", ["New Tab"]).separator(true)];
-        assert_eq!(CommandRows::build(&first, "", None).rows(), [Heading(0), Item { item: 0, rank: 0 }]);
+        assert_eq!(
+            CommandRows::build(&first, "", None).rows(),
+            [Heading(0), Item { item: 0, rank: 0 }]
+        );
         // A group with no items lists nothing, and neither does the
         // separator above it or the one below.
         let empty = [
@@ -1001,7 +1162,11 @@ mod tests {
         ];
         assert_eq!(
             CommandRows::build(&empty, "", None).rows(),
-            [Heading(0), Item { item: 0, rank: 0 }, Item { item: 1, rank: 1 }]
+            [
+                Heading(0),
+                Item { item: 0, rank: 0 },
+                Item { item: 1, rank: 1 }
+            ]
         );
     }
 
@@ -1033,20 +1198,37 @@ mod tests {
             }
             Separator(_) => None,
         };
-        let queries = ["", "e", "t", "s", "spr", "rel", "a", "c", "d", "w", "o", "zzz", "ta", "cl"];
+        let queries = [
+            "", "e", "t", "s", "spr", "rel", "a", "c", "d", "w", "o", "zzz", "ta", "cl",
+        ];
         for query in queries {
             let rows = CommandRows::build(&groups, query, None);
             let list = rows.rows();
             for (row, kind) in list.iter().enumerate() {
                 let Separator(group) = *kind else { continue };
-                assert!(row > 0 && row + 1 < list.len(), "{query:?}: a separator at the end, {list:?}");
-                assert_eq!(group_of(&rows, row - 1), Some(group - 1), "{query:?}: {list:?}");
+                assert!(
+                    row > 0 && row + 1 < list.len(),
+                    "{query:?}: a separator at the end, {list:?}"
+                );
+                assert_eq!(
+                    group_of(&rows, row - 1),
+                    Some(group - 1),
+                    "{query:?}: {list:?}"
+                );
                 assert_eq!(group_of(&rows, row + 1), Some(group), "{query:?}: {list:?}");
             }
             // Every pair of adjacent listed groups has its separator.
-            let separators = list.iter().filter(|row| matches!(row, Separator(_))).count();
-            let listed: Vec<_> = (0..list.len()).filter_map(|row| group_of(&rows, row)).collect();
-            let adjacent = listed.windows(2).filter(|pair| pair[1] == pair[0] + 1).count();
+            let separators = list
+                .iter()
+                .filter(|row| matches!(row, Separator(_)))
+                .count();
+            let listed: Vec<_> = (0..list.len())
+                .filter_map(|row| group_of(&rows, row))
+                .collect();
+            let adjacent = listed
+                .windows(2)
+                .filter(|pair| pair[1] == pair[0] + 1)
+                .count();
             assert_eq!(separators, adjacent, "{query:?}: {list:?}");
         }
     }
@@ -1075,13 +1257,28 @@ mod tests {
         assert_eq!(rows.first(), Some(1));
         for rank in 0..rows.matches().len() {
             let row = rows.row_of(rank).expect("every match has a row");
-            assert!(matches!(rows.rows()[row], Item { rank: r, .. } if r == rank), "rank {rank} names row {row}");
+            assert!(
+                matches!(rows.rows()[row], Item { rank: r, .. } if r == rank),
+                "rank {rank} names row {row}"
+            );
         }
         // Disabled items beside a separator are skipped too.
         let groups = [
-            CommandGroup::new("Tabs", [CommandItem::new("New Tab"), CommandItem::new("Close Tab").disabled(true)]),
-            CommandGroup::new("Panes", [CommandItem::new("Split Right").disabled(true), CommandItem::new("Split Down")])
-                .separator(true),
+            CommandGroup::new(
+                "Tabs",
+                [
+                    CommandItem::new("New Tab"),
+                    CommandItem::new("Close Tab").disabled(true),
+                ],
+            ),
+            CommandGroup::new(
+                "Panes",
+                [
+                    CommandItem::new("Split Right").disabled(true),
+                    CommandItem::new("Split Down"),
+                ],
+            )
+            .separator(true),
         ];
         let mut rows = CommandRows::build(&groups, "", None);
         assert_eq!(rows.rows()[3], Separator(1));
@@ -1095,14 +1292,20 @@ mod tests {
     #[test]
     fn a_named_item_keeps_the_highlight() {
         let old = [CommandGroup::unnamed(["alpha", "beta", "gamma"])];
-        assert_eq!(CommandRows::build(&old, "", Some(1)).highlighted_item(), Some(1));
+        assert_eq!(
+            CommandRows::build(&old, "", Some(1)).highlighted_item(),
+            Some(1)
+        );
         let new = [CommandGroup::unnamed(["alpha", "beta", "delta", "gamma"])];
         let rows = CommandRows::build(&new, "", Some(1));
         assert_eq!(rows.highlighted_item(), Some(1));
         assert_eq!(rows.highlight(), Some(1));
         assert_eq!(rows.highlighted_row(), Some(1));
         // Naming nothing is the first match, as before.
-        assert_eq!(CommandRows::build(&new, "", None).highlighted_item(), Some(0));
+        assert_eq!(
+            CommandRows::build(&new, "", None).highlighted_item(),
+            Some(0)
+        );
         // Across groups, under a filter: ranks count the matches only.
         let rows = CommandRows::build(&groups(), "p", Some(3));
         assert_eq!(rows.matches(), [2, 3]);
@@ -1120,13 +1323,30 @@ mod tests {
         assert_eq!(rows.matches(), [2, 3]);
         assert_eq!(rows.highlighted_item(), Some(2));
         // Disabled.
-        let disabled = [CommandGroup::new("a", [CommandItem::new("alpha"), CommandItem::new("beta").disabled(true)])];
-        assert_eq!(CommandRows::build(&disabled, "", Some(1)).highlighted_item(), Some(0));
+        let disabled = [CommandGroup::new(
+            "a",
+            [
+                CommandItem::new("alpha"),
+                CommandItem::new("beta").disabled(true),
+            ],
+        )];
+        assert_eq!(
+            CommandRows::build(&disabled, "", Some(1)).highlighted_item(),
+            Some(0)
+        );
         // Past the end.
-        assert_eq!(CommandRows::build(&items, "", Some(9)).highlighted_item(), Some(0));
+        assert_eq!(
+            CommandRows::build(&items, "", Some(9)).highlighted_item(),
+            Some(0)
+        );
         // Nothing enabled to fall back to.
-        let none = [CommandGroup::unnamed([CommandItem::new("alpha").disabled(true)])];
-        assert_eq!(CommandRows::build(&none, "", Some(0)).highlighted_item(), None);
+        let none = [CommandGroup::unnamed([
+            CommandItem::new("alpha").disabled(true)
+        ])];
+        assert_eq!(
+            CommandRows::build(&none, "", Some(0)).highlighted_item(),
+            None
+        );
     }
 
     /// b39 #2, #4: a replacement keeps the highlighted item by its key,
@@ -1171,19 +1391,35 @@ mod tests {
         let rows = CommandRows::build(&groups(), "spr", Some(3));
         assert_eq!(rows.scroll_after(true), Scroll::Keep { reveal: Some(1) });
         // Nothing enabled to highlight, or nothing listed.
-        let none = [CommandGroup::unnamed([CommandItem::new("alpha").disabled(true)])];
-        assert_eq!(CommandRows::build(&none, "", Some(0)).scroll_after(true), Scroll::Keep { reveal: None });
-        assert_eq!(CommandRows::build(&groups(), "zzz", None).scroll_after(true), Scroll::Keep { reveal: None });
-        assert_eq!(CommandRows::build(&groups(), "zzz", None).scroll_after(false), Scroll::Top);
+        let none = [CommandGroup::unnamed([
+            CommandItem::new("alpha").disabled(true)
+        ])];
+        assert_eq!(
+            CommandRows::build(&none, "", Some(0)).scroll_after(true),
+            Scroll::Keep { reveal: None }
+        );
+        assert_eq!(
+            CommandRows::build(&groups(), "zzz", None).scroll_after(true),
+            Scroll::Keep { reveal: None }
+        );
+        assert_eq!(
+            CommandRows::build(&groups(), "zzz", None).scroll_after(false),
+            Scroll::Top
+        );
     }
 
     #[test]
     fn items_and_groups_from_labels() {
         let item: CommandItem = "Close Tab".into();
         assert_eq!(item, CommandItem::new("Close Tab"));
-        let item = CommandItem::new("Split Right").detail("zones").shortcut("ctrl-shift-r");
+        let item = CommandItem::new("Split Right")
+            .detail("zones")
+            .shortcut("ctrl-shift-r");
         assert_eq!(item.detail.as_ref().map(|s| s.as_ref()), Some("zones"));
-        assert_eq!(item.shortcut.as_ref().map(|s| s.as_ref()), Some("ctrl-shift-r"));
+        assert_eq!(
+            item.shortcut.as_ref().map(|s| s.as_ref()),
+            Some("ctrl-shift-r")
+        );
         assert!(!item.disabled);
         assert!(!item.checked);
         assert!(CommandItem::new("Consolas").checked(true).checked);

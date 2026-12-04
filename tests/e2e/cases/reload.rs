@@ -19,19 +19,43 @@ pub fn theme_attached(ctx: &Ctx) -> Result<Outcome> {
         .capture_at(6.0)
         .dump_at(6.5)
         .run()?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones {:?}",
+        out.dump.zones
+    );
     let image = out.image.as_ref().unwrap();
     let right = cells(&out)?;
     let right_text = right.rect(0, 0, 10, 1);
     let right_background = right.rect(2, 8, 20, 10);
     // The left zone's cells lie on the same rows, left of the window's middle.
     let middle = image.width / 2;
-    let left_text = PxRect { x0: 0, x1: middle, ..right_text };
-    let left_background = PxRect { x0: middle / 8, x1: middle * 3 / 4, ..right_background };
-    for (zone, text, background) in [("left", left_text, left_background), ("right", right_text, right_background)] {
+    let left_text = PxRect {
+        x0: 0,
+        x1: middle,
+        ..right_text
+    };
+    let left_background = PxRect {
+        x0: middle / 8,
+        x1: middle * 3 / 4,
+        ..right_background
+    };
+    for (zone, text, background) in [
+        ("left", left_text, left_background),
+        ("right", right_text, right_background),
+    ] {
         let got = image.dominant(background);
-        ensure!(got == Some(theme::ALT_BACKGROUND), "{zone} zone background {:?}", got.map(|c| c.hex()));
-        image.expect(&format!("{zone} zone text"), text, theme::ALT_FOREGROUND, 10)?;
+        ensure!(
+            got == Some(theme::ALT_BACKGROUND),
+            "{zone} zone background {:?}",
+            got.map(|c| c.hex())
+        );
+        image.expect(
+            &format!("{zone} zone text"),
+            text,
+            theme::ALT_FOREGROUND,
+            10,
+        )?;
         image.expect_none(&format!("{zone} zone text"), text, theme::FOREGROUND)?;
     }
 
@@ -44,10 +68,18 @@ pub fn theme_attached(ctx: &Ctx) -> Result<Outcome> {
         .capture_at(5.0)
         .dump_at(6.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[0].1, "tabs {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[0].1,
+        "tabs {:?}",
+        out.dump.tabs
+    );
     let image = out.image.as_ref().unwrap();
     let background = image.dominant(cells(&out)?.rect(2, 8, 20, 10));
-    ensure!(background == Some(theme::ALT_BACKGROUND), "tab background {:?}", background.map(|c| c.hex()));
+    ensure!(
+        background == Some(theme::ALT_BACKGROUND),
+        "tab background {:?}",
+        background.map(|c| c.hex())
+    );
     Ok(Outcome::Pass)
 }
 
@@ -69,7 +101,11 @@ pub fn config_editor_local(ctx: &Ctx) -> Result<Outcome> {
     ensure!(out.dump.tabs.len() == 2, "tabs: {:?}", out.dump.tabs);
     // A long path can wrap onto the next row, which the dump keeps apart.
     let want = format!("editing {}", config.display());
-    ensure!(out.dump.screen.concat().contains(&want), "no {want:?} on the screen: {:?}", out.dump.screen);
+    ensure!(
+        out.dump.screen.concat().contains(&want),
+        "no {want:?} on the screen: {:?}",
+        out.dump.screen
+    );
     Ok(Outcome::Pass)
 }
 
@@ -79,17 +115,33 @@ pub fn config_editor_local(ctx: &Ctx) -> Result<Outcome> {
 /// the built-in `brindle-dark` theme, and fixing the file while Brindle runs
 /// takes the line away.
 pub fn config_findings(ctx: &Ctx) -> Result<Outcome> {
-    const BAD: &str = "\n[font]\nsize = 200\n\n[keybindings]\n\"ctrl-shift-y\" = \"split_zone_rihgt\"\n";
-    let out = Run::new(ctx, "findings").initial_theme("tokyonight").config(BAD).capture_at(5.0).dump_at(6.0).run()?;
-    let line = out.dump.config.as_deref().ok_or("no --- config line in the dump")?;
+    const BAD: &str =
+        "\n[font]\nsize = 200\n\n[keybindings]\n\"ctrl-shift-y\" = \"split_zone_rihgt\"\n";
+    let out = Run::new(ctx, "findings")
+        .initial_theme("tokyonight")
+        .config(BAD)
+        .capture_at(5.0)
+        .dump_at(6.0)
+        .run()?;
+    let line = out
+        .dump
+        .config
+        .as_deref()
+        .ok_or("no --- config line in the dump")?;
     for (what, text) in [
         ("the unknown theme", "tokyonight"),
         ("the theme used instead", "brindle-dark"),
-        ("the clamped size", "font.size 200 is out of range, using 96"),
+        (
+            "the clamped size",
+            "font.size 200 is out of range, using 96",
+        ),
         ("the binding's keys", "ctrl-shift-y"),
         ("the binding's action", "split_zone_rihgt"),
     ] {
-        ensure!(line.contains(text), "the config line doesn't name {what} ({text:?}): {line:?}");
+        ensure!(
+            line.contains(text),
+            "the config line doesn't name {what} ({text:?}): {line:?}"
+        );
     }
     // The grid is of 96 px text: sample the last row, left of the prompt's
     // reach, rather than the middle of the window.
@@ -111,9 +163,17 @@ pub fn config_findings(ctx: &Ctx) -> Result<Outcome> {
         .capture_at(5.0)
         .dump_at(6.0)
         .run()?;
-    ensure!(out.dump.config.is_none(), "the config line stayed after the fix: {:?}", out.dump.config);
+    ensure!(
+        out.dump.config.is_none(),
+        "the config line stayed after the fix: {:?}",
+        out.dump.config
+    );
     let image = out.image.as_ref().ok_or("no capture")?;
     let background = image.dominant(cells(&out)?.rect(2, 8, 20, 10));
-    ensure!(background == Some(theme::BACKGROUND), "background after the fix {:?}", background.map(|c| c.hex()));
+    ensure!(
+        background == Some(theme::BACKGROUND),
+        "background after the fix {:?}",
+        background.map(|c| c.hex())
+    );
     Ok(Outcome::Pass)
 }

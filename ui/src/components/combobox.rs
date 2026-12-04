@@ -38,9 +38,9 @@
 //! [`Anchored`]: crate::primitives::placement::Anchored
 
 use gpui::{
-    App, AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString,
-    Styled, Subscription, Window, div, prelude::FluentBuilder, rems,
+    App, AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Render, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder, rems,
 };
 
 use crate::actions::{ListConfirm, ListDown, ListFirst, ListLast, ListUp};
@@ -50,7 +50,9 @@ use crate::components::select::{ListKey, Selection, TypedKey, closed_trigger_key
 use crate::components::{DISABLED_OPACITY, FocusRing, ItemKey, inert_press};
 use crate::icon::Icon;
 use crate::primitives::focus_scope::FocusStops;
-use crate::primitives::focus_visible::{Modality, focus_from_pointer, modality, set_modality, shows_ring};
+use crate::primitives::focus_visible::{
+    Modality, focus_from_pointer, modality, set_modality, shows_ring,
+};
 use crate::primitives::overlay::{Overlay, OverlayKind};
 use crate::primitives::placement::{Align, Anchored, Side, anchor_trigger};
 use crate::style::{MUTED_ICON_OPACITY, SELECT_MENU_MIN_WIDTH, focus_ring, select_style};
@@ -163,7 +165,9 @@ impl Combobox {
             empty_message: None,
             disabled: false,
             focus: cx.focus_handle(),
-            panel: Overlay::new(OverlayKind::NonModal { blocks_outside: true }),
+            panel: Overlay::new(OverlayKind::NonModal {
+                blocks_outside: true,
+            }),
             trigger: None,
             _picks: None,
         }
@@ -209,7 +213,9 @@ impl Combobox {
 
     /// The chosen option's label, or `None` while the placeholder shows.
     pub fn selected_label(&self) -> Option<&SharedString> {
-        self.selected().and_then(|ix| self.option(ix)).map(|item| &item.label)
+        self.selected()
+            .and_then(|ix| self.option(ix))
+            .map(|item| &item.label)
     }
 
     /// Chooses option `selected` of the groups of now, from the owner (an
@@ -223,7 +229,12 @@ impl Combobox {
     /// Replaces the options, with option `selected` of them the choice. An
     /// open panel lists the new options, keeping its search and the
     /// highlighted option (by its key). No change is reported.
-    pub fn set_groups(&mut self, groups: Vec<CommandGroup>, selected: Option<usize>, cx: &mut Context<Self>) {
+    pub fn set_groups(
+        &mut self,
+        groups: Vec<CommandGroup>,
+        selected: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         self.groups = groups;
         self.selection.set(key_at(&self.groups, selected));
         self.sync_panel(cx);
@@ -233,10 +244,15 @@ impl Combobox {
     /// Gives an open panel the current options and their check, keeping
     /// its highlighted option by its key.
     fn sync_panel(&mut self, cx: &mut Context<Self>) {
-        let Some(command) = self.command(cx) else { return };
+        let Some(command) = self.command(cx) else {
+            return;
+        };
         let groups = checked_groups(&self.groups, self.selected());
         command.update(cx, |command, cx| {
-            let keep = command.highlighted().and_then(|ix| command.item(ix)).map(|item| item.key.clone());
+            let keep = command
+                .highlighted()
+                .and_then(|ix| command.item(ix))
+                .map(|item| item.key.clone());
             command.set_groups(groups, keep, cx);
         });
     }
@@ -262,12 +278,15 @@ impl Combobox {
     /// The open panel's command list, for an owner that reads its search
     /// or highlight; `None` while closed.
     pub fn command(&self, cx: &App) -> Option<Entity<Command>> {
-        self.panel.view().map(|panel| panel.read(cx).command.clone())
+        self.panel
+            .view()
+            .map(|panel| panel.read(cx).command.clone())
     }
 
     /// The open panel's highlighted option, by its index across the groups.
     pub fn highlighted(&self, cx: &App) -> Option<usize> {
-        self.command(cx).and_then(|command| command.read(cx).highlighted())
+        self.command(cx)
+            .and_then(|command| command.read(cx).highlighted())
     }
 
     /// Opens the panel with the chosen option highlighted and the search
@@ -304,14 +323,18 @@ impl Combobox {
             SELECT_MENU_MIN_WIDTH.to_pixels(window.rem_size()),
         );
         let panel = cx.new(|cx| ComboboxPanel::new(command, width, cx));
-        self._picks = Some(cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
-            let PanelEvent::Picked(key) = event;
-            // Close first, so focus is back on the trigger when the owner
-            // hears of the change.
-            this.panel.close(window, cx);
-            this.choose(key, cx);
-        }));
-        self.panel.open(panel, |combobox| &mut combobox.panel, window, cx);
+        self._picks =
+            Some(
+                cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
+                    let PanelEvent::Picked(key) = event;
+                    // Close first, so focus is back on the trigger when the owner
+                    // hears of the change.
+                    this.panel.close(window, cx);
+                    this.choose(key, cx);
+                }),
+            );
+        self.panel
+            .open(panel, |combobox| &mut combobox.panel, window, cx);
     }
 
     /// Closes the panel without changing the choice; focus returns to the
@@ -375,7 +398,12 @@ impl Combobox {
     /// recorded here.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
-        let typed = typed_key(&keystroke.key, keystroke.key_char.as_deref(), keystroke.modifiers, false);
+        let typed = typed_key(
+            &keystroke.key,
+            keystroke.key_char.as_deref(),
+            keystroke.modifiers,
+            false,
+        );
         match trigger_key(typed) {
             TriggerKey::Search(ch) => {
                 set_modality(window, Modality::Keyboard, cx);
@@ -401,7 +429,11 @@ impl Render for Combobox {
         let focused = !disabled && self.focus.is_focused(window);
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         let label = self.selected_label().cloned();
-        let text_color = if label.is_some() { style.foreground } else { style.placeholder };
+        let text_color = if label.is_some() {
+            style.foreground
+        } else {
+            style.placeholder
+        };
         let text = label.unwrap_or_else(|| self.placeholder.clone());
 
         // shadcn's combobox trigger is an outline button with
@@ -427,7 +459,9 @@ impl Render for Combobox {
             .text_color(text_color)
             .when(ring_shown, |d| d.border_color(ring))
             .focus_ring(ring_shown, ring_color, window)
-            .when(disabled, |d| inert_press(d.opacity(DISABLED_OPACITY).cursor_not_allowed()))
+            .when(disabled, |d| {
+                inert_press(d.opacity(DISABLED_OPACITY).cursor_not_allowed())
+            })
             .when(!disabled, |d| {
                 d.cursor_pointer()
                     .key_context("UiList")
@@ -442,7 +476,12 @@ impl Render for Combobox {
                     .on_key_down(cx.listener(Self::key_down))
             })
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(div().flex_none().opacity(MUTED_ICON_OPACITY).child(Icon::ChevronDown.size(rems(1.))));
+            .child(
+                div()
+                    .flex_none()
+                    .opacity(MUTED_ICON_OPACITY)
+                    .child(Icon::ChevronDown.size(rems(1.))),
+            );
 
         // The trigger's bounds each frame, for placing and sizing the panel.
         // Recorded without a notify, since this runs while the frame is
@@ -465,7 +504,13 @@ impl Render for Combobox {
         // which asks for the next (`follows_trigger`).
         let panel = self.trigger.and_then(|at| {
             self.panel.render_with(
-                move |panel| Anchored::new(at).side(Side::Bottom).align(Align::Start).child(panel).into_any_element(),
+                move |panel| {
+                    Anchored::new(at)
+                        .side(Side::Bottom)
+                        .align(Align::Start)
+                        .child(panel)
+                        .into_any_element()
+                },
                 window,
                 cx,
             )
@@ -508,25 +553,35 @@ impl FocusStops for ComboboxPanel {
 
 impl ComboboxPanel {
     fn new(command: Entity<Command>, width: Pixels, cx: &mut Context<Self>) -> Self {
-        let events = cx.subscribe(&command, |_, command, event: &CommandEvent, cx| match *event {
-            // The index is the command list's, valid in this update only.
-            CommandEvent::Confirmed(ix) => {
-                if let Some(key) = command.read(cx).item(ix).map(|item| item.key.clone()) {
-                    cx.emit(PanelEvent::Picked(key));
+        let events = cx.subscribe(
+            &command,
+            |_, command, event: &CommandEvent, cx| match *event {
+                // The index is the command list's, valid in this update only.
+                CommandEvent::Confirmed(ix) => {
+                    if let Some(key) = command.read(cx).item(ix).map(|item| item.key.clone()) {
+                        cx.emit(PanelEvent::Picked(key));
+                    }
                 }
-            }
-            // Escape, or an outside press (which asks the focused search
-            // to dismiss): close without a change.
-            CommandEvent::Cancelled => cx.emit(DismissEvent),
-        });
-        Self { command, width, _events: events }
+                // Escape, or an outside press (which asks the focused search
+                // to dismiss): close without a change.
+                CommandEvent::Cancelled => cx.emit(DismissEvent),
+            },
+        );
+        Self {
+            command,
+            width,
+            _events: events,
+        }
     }
 }
 
 impl Render for ComboboxPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         // <PopoverContent className="w-[--trigger-width] p-0"><Command>…
-        PopoverContent::new().p_0().w(self.width).child(self.command.clone())
+        PopoverContent::new()
+            .p_0()
+            .w(self.width)
+            .child(self.command.clone())
     }
 }
 
@@ -545,8 +600,14 @@ mod tests {
     #[test]
     fn options_are_counted_across_the_groups() {
         let groups = groups();
-        assert_eq!(option_at(&groups, 0).map(|i| i.label.as_ref()), Some("Cascadia Mono"));
-        assert_eq!(option_at(&groups, 2).map(|i| i.label.as_ref()), Some("Arial"));
+        assert_eq!(
+            option_at(&groups, 0).map(|i| i.label.as_ref()),
+            Some("Cascadia Mono")
+        );
+        assert_eq!(
+            option_at(&groups, 2).map(|i| i.label.as_ref()),
+            Some("Arial")
+        );
         assert_eq!(option_at(&groups, 4), None);
         assert_eq!(item_keyed(&groups, &ItemKey::from("Segoe UI")), Some(3));
         assert_eq!(item_keyed(&groups, &ItemKey::from("Inter")), None);
@@ -571,18 +632,30 @@ mod tests {
             CommandItem::new("Default").key("default"),
             CommandItem::new("Default").key("family:Default"),
         ])];
-        assert_eq!(key_at(&keyed, Some(1)), Some(ItemKey::from("family:Default")));
-        assert_eq!(item_keyed(&keyed, &ItemKey::from("family:Default")), Some(1));
+        assert_eq!(
+            key_at(&keyed, Some(1)),
+            Some(ItemKey::from("family:Default"))
+        );
+        assert_eq!(
+            item_keyed(&keyed, &ItemKey::from("family:Default")),
+            Some(1)
+        );
     }
 
     /// The chosen option, and only it, is checked; nothing is without one.
     #[test]
     fn only_the_chosen_option_is_checked() {
         let checked = checked_groups(&groups(), Some(2));
-        let flags: Vec<bool> = checked.iter().flat_map(|g| g.items.iter().map(|i| i.checked)).collect();
+        let flags: Vec<bool> = checked
+            .iter()
+            .flat_map(|g| g.items.iter().map(|i| i.checked))
+            .collect();
         assert_eq!(flags, [false, false, true, false]);
         // Headings and labels are kept.
-        assert_eq!(checked[1].heading.as_ref().map(|h| h.as_ref()), Some("Other"));
+        assert_eq!(
+            checked[1].heading.as_ref().map(|h| h.as_ref()),
+            Some("Other")
+        );
         let none = checked_groups(&checked, None);
         assert!(none.iter().all(|g| g.items.iter().all(|i| !i.checked)));
     }
@@ -600,8 +673,13 @@ mod tests {
     #[test]
     fn typing_on_the_trigger_opens_the_search() {
         let none = Modifiers::default();
-        let ctrl = Modifiers { control: true, ..Modifiers::default() };
-        let key = |key: &str, ch: Option<&str>, modifiers| trigger_key(typed_key(key, ch, modifiers, false));
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        let key = |key: &str, ch: Option<&str>, modifiers| {
+            trigger_key(typed_key(key, ch, modifiers, false))
+        };
         assert_eq!(key("c", Some("c"), none), TriggerKey::Search('c'));
         assert_eq!(key("space", None, none), TriggerKey::Open);
         assert_eq!(key("space", Some(" "), none), TriggerKey::Open);

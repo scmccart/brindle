@@ -307,12 +307,25 @@ mod tests {
     fn an_agents_directory_is_absolute_with_home_expanded() {
         let dirs = ["/home/u", "/home/u/src", "/srv"];
         let home = Some("/home/u");
-        assert_eq!(agent(Some("~/src"), home, &dirs), Some(PathBuf::from("/home/u/src")));
-        assert_eq!(agent(Some("~"), home, &dirs), Some(PathBuf::from("/home/u")));
-        assert_eq!(agent(Some("/srv"), home, &dirs), Some(PathBuf::from("/srv")));
+        assert_eq!(
+            agent(Some("~/src"), home, &dirs),
+            Some(PathBuf::from("/home/u/src"))
+        );
+        assert_eq!(
+            agent(Some("~"), home, &dirs),
+            Some(PathBuf::from("/home/u"))
+        );
+        assert_eq!(
+            agent(Some("/srv"), home, &dirs),
+            Some(PathBuf::from("/srv"))
+        );
         // Relative, missing, empty or not a directory here: home.
         for cwd in [Some("src"), None, Some(""), Some("/gone"), Some("~/gone")] {
-            assert_eq!(agent(cwd, home, &dirs), Some(PathBuf::from("/home/u")), "{cwd:?}");
+            assert_eq!(
+                agent(cwd, home, &dirs),
+                Some(PathBuf::from("/home/u")),
+                "{cwd:?}"
+            );
         }
         // No usable home: the seam decides.
         assert_eq!(agent(Some("src"), None, &dirs), None);

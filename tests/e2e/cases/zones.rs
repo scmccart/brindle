@@ -32,7 +32,11 @@ pub fn split_and_focus(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(8.5)
         .run()?;
 
-    ensure!(out.dump.zones.as_deref() == Some("count=3 active=1"), "zones header: {:?}", out.dump.zones);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=3 active=1"),
+        "zones header: {:?}",
+        out.dump.zones
+    );
     ensure!(
         out.dump.zone_list
             == [
@@ -61,9 +65,16 @@ pub fn split_and_focus(ctx: &Ctx) -> Result<Outcome> {
         .action("focus_zone_right")
         .dump_at(8.5)
         .run()?;
-    ensure!(out2.dump.zones.as_deref() == Some("count=3 active=2"), "zones header: {:?}", out2.dump.zones);
     ensure!(
-        out2.dump.screen.concat().contains(&sub.display().to_string()),
+        out2.dump.zones.as_deref() == Some("count=3 active=2"),
+        "zones header: {:?}",
+        out2.dump.zones
+    );
+    ensure!(
+        out2.dump
+            .screen
+            .concat()
+            .contains(&sub.display().to_string()),
         "zone 2 didn't inherit working directory {:?}: {:?}",
         sub,
         out2.dump.screen
@@ -75,7 +86,6 @@ pub fn split_and_focus(ctx: &Ctx) -> Result<Outcome> {
 /// hides the zone lines when back to a single zone; `close_tab` closes all
 /// zones and the tab together.
 pub fn close(ctx: &Ctx) -> Result<Outcome> {
-
     // Split right, type in zone 1 first, then close zone 2 with `close_zone`:
     // zone 1 remains and is back to a single unsplit zone (no `--- zones` line).
     let out = Run::new(ctx, "close-zone")
@@ -85,8 +95,16 @@ pub fn close(ctx: &Ctx) -> Result<Outcome> {
         .action("close_zone")
         .dump_at(6.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 1, "tabs after close_zone: {:?}", out.dump.tabs);
-    ensure!(out.dump.zones.is_none(), "single zone should not emit --- zones: {:?}", out.dump.zones);
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "tabs after close_zone: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump.zones.is_none(),
+        "single zone should not emit --- zones: {:?}",
+        out.dump.zones
+    );
     ensure!(
         out.dump.screen.iter().any(|l| l.contains("kept-zone1")),
         "zone 1 screen after zone 2 closed: {:?}",
@@ -101,8 +119,16 @@ pub fn close(ctx: &Ctx) -> Result<Outcome> {
         .send("exit\r")
         .dump_at(6.0)
         .run()?;
-    ensure!(out_exit.dump.tabs.len() == 1, "tabs after exit in zone 2: {:?}", out_exit.dump.tabs);
-    ensure!(out_exit.dump.zones.is_none(), "zones after exit in zone 2: {:?}", out_exit.dump.zones);
+    ensure!(
+        out_exit.dump.tabs.len() == 1,
+        "tabs after exit in zone 2: {:?}",
+        out_exit.dump.tabs
+    );
+    ensure!(
+        out_exit.dump.zones.is_none(),
+        "zones after exit in zone 2: {:?}",
+        out_exit.dump.zones
+    );
     ensure!(
         out_exit.dump.screen.iter().any(|l| l.contains("survivor")),
         "survivor screen after zone 2 exited: {:?}",
@@ -119,7 +145,11 @@ pub fn close(ctx: &Ctx) -> Result<Outcome> {
         .action("close_tab")
         .dump_at(8.0)
         .run()?;
-    ensure!(out_tab.dump.tabs.len() == 1, "tabs after close_tab on split tab: {:?}", out_tab.dump.tabs);
+    ensure!(
+        out_tab.dump.tabs.len() == 1,
+        "tabs after close_tab on split tab: {:?}",
+        out_tab.dump.tabs
+    );
     ensure!(
         out_tab.dump.screen.iter().any(|l| l.contains("second-tab")),
         "remaining tab screen: {:?}",
@@ -171,40 +201,81 @@ pub fn header_colors(ctx: &Ctx) -> Result<Outcome> {
         .capture_at(3.5)
         .dump_at(4.0)
         .run()?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones {:?}",
+        out.dump.zones
+    );
     let image = out.image.as_ref().ok_or("no capture")?;
     // The dump's grid is the active zone's (the right one): its terminal's
     // top-left plus the padding, right under its header, inside its card's
     // border. The left card is as wide, a gap to its left.
     let grid = out.dump.grid()?;
     let scale = grid.scale;
-    let (left, top) = (grid.x - PADDING - CARD_BORDER, grid.y - PADDING - HEADER_HEIGHT);
+    let (left, top) = (
+        grid.x - PADDING - CARD_BORDER,
+        grid.y - PADDING - HEADER_HEIGHT,
+    );
     let width = image.width as f32 / scale - ZONE_GAP - left;
     let other_left = left - ZONE_GAP - width;
     let rect = |x: f32, y: f32, w: f32, h: f32| {
         let px = |v: f32| (v * scale).round().max(0.0) as u32;
-        PxRect { x0: px(x), y0: px(y), x1: px(x + w), y1: px(y + h) }
+        PxRect {
+            x0: px(x),
+            y0: px(y),
+            x1: px(x + w),
+            y1: px(y + h),
+        }
     };
-    ensure!(left > 260.0 && width > 260.0, "zone 2 at x={left}, {width} wide: too narrow to sample");
+    ensure!(
+        left > 260.0 && width > 260.0,
+        "zone 2 at x={left}, {width} wide: too narrow to sample"
+    );
 
     for (what, x) in [("active header", left), ("inactive header", other_left)] {
         // Between the title and the buttons: the zone terminal's background.
         let header = rect(x + 60.0, top + 4.0, width - 160.0, 20.0);
         expect_dominant(image, what, header, theme::ALT_BACKGROUND)?;
-        image.expect_none(&format!("{what} on the chrome's background"), header, theme::CHROME_BACKGROUND)?;
+        image.expect_none(
+            &format!("{what} on the chrome's background"),
+            header,
+            theme::CHROME_BACKGROUND,
+        )?;
         // Along its top, under the card's border: no line.
         let line = rect(x + 12.0, top, width - 24.0, 2.0);
-        image.expect_none(&format!("a primary line on the {what}"), line, theme::ACCENT)?;
+        image.expect_none(
+            &format!("a primary line on the {what}"),
+            line,
+            theme::ACCENT,
+        )?;
         image.expect_none(&format!("an accent line on the {what}"), line, ZONE_ACCENT)?;
-        expect_dominant(image, &format!("top of the {what}"), line, theme::ALT_BACKGROUND)?;
+        expect_dominant(
+            image,
+            &format!("top of the {what}"),
+            line,
+            theme::ALT_BACKGROUND,
+        )?;
     }
 
     // The titles, past the header's 10px of padding.
     let title = |x: f32| rect(x + CARD_BORDER + 8.0, top + 6.0, 100.0, 16.0);
     image.expect("active title", title(left), theme::ALT_FOREGROUND, 5)?;
-    image.expect_none("active title in the global foreground", title(left), theme::FOREGROUND)?;
-    image.expect("inactive title", title(other_left), theme::ALT_CARD_MUTED, 5)?;
-    image.expect_none("inactive title in the foreground", title(other_left), theme::ALT_FOREGROUND)?;
+    image.expect_none(
+        "active title in the global foreground",
+        title(left),
+        theme::FOREGROUND,
+    )?;
+    image.expect(
+        "inactive title",
+        title(other_left),
+        theme::ALT_CARD_MUTED,
+        5,
+    )?;
+    image.expect_none(
+        "inactive title in the foreground",
+        title(other_left),
+        theme::ALT_FOREGROUND,
+    )?;
     Ok(Outcome::Pass)
 }
 
@@ -223,9 +294,13 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(6.5)
         .run()?;
 
-    let state = std::fs::read_to_string(state_dir(ctx).join("session.toml")).map_err(|e| e.to_string())?;
+    let state =
+        std::fs::read_to_string(state_dir(ctx).join("session.toml")).map_err(|e| e.to_string())?;
     ctx.save("recorded-zones.toml", &state);
-    ensure!(state.contains("split = \"horizontal\""), "recorded state lacks split:\n{state}");
+    ensure!(
+        state.contains("split = \"horizontal\""),
+        "recorded state lacks split:\n{state}"
+    );
 
     let out = Run::new(ctx, "restore")
         .restore()
@@ -233,7 +308,11 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
         .send("pwd\r")
         .dump_at(4.5)
         .run()?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "restored zones: {:?}", out.dump.zones);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "restored zones: {:?}",
+        out.dump.zones
+    );
     ensure!(
         out.dump.zone_list
             == [

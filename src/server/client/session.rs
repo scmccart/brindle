@@ -68,7 +68,11 @@ impl Queued {
     /// What the running session is handed, in order: its size, its window,
     /// then the input as typed.
     fn into_ops(self) -> Vec<Op> {
-        let Self { input, resize, parent } = self;
+        let Self {
+            input,
+            resize,
+            parent,
+        } = self;
         resize
             .map(Op::Resize)
             .into_iter()
@@ -102,7 +106,9 @@ impl Phase {
         match std::mem::replace(self, Self::Gone) {
             Self::Starting(queued) => {
                 *self = Self::Left(how);
-                Departure::Withdraw { held: queued.held() }
+                Departure::Withdraw {
+                    held: queued.held(),
+                }
             }
             Self::Left(_) => {
                 *self = Self::Left(how);
@@ -195,7 +201,11 @@ impl Session {
         request: impl FnOnce() -> AgentSpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(move || super::shared(&host), Start::SpawnAgent(Box::new(request)), sink)
+        Self::begin(
+            move || super::shared(&host),
+            Start::SpawnAgent(Box::new(request)),
+            sink,
+        )
     }
 
     /// [`Session::start_agent`] in the connection `connect` gives: the
@@ -245,9 +255,16 @@ impl Session {
             .spawn(move || run(connect, start, sink, &starting, &abandoning, counting));
         if let Err(error) = spawned {
             *phase.lock() = Phase::Gone;
-            failing.lock().failed(&anyhow::Error::from(error).context("starting a thread"));
+            failing
+                .lock()
+                .failed(&anyhow::Error::from(error).context("starting a thread"));
         }
-        Self { phase, abandon, requested, budget }
+        Self {
+            phase,
+            abandon,
+            requested,
+            budget,
+        }
     }
 
     /// The program's pid, once the session exists. It is a process of the
@@ -308,7 +325,14 @@ impl Session {
 
     pub fn resize(&self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
         match &mut *self.phase.lock() {
-            Phase::Starting(queued) => queued.resize = Some(Size { cols, rows, cell_w, cell_h }),
+            Phase::Starting(queued) => {
+                queued.resize = Some(Size {
+                    cols,
+                    rows,
+                    cell_w,
+                    cell_h,
+                })
+            }
             Phase::Running(running) => running.resize(cols, rows, cell_w, cell_h),
             Phase::Left(_) | Phase::Gone => {}
         }
@@ -522,13 +546,19 @@ fn run(
     budget: Budget,
 ) {
     #[cfg(debug_assertions)]
-    let delay = start_delay(std::env::var(crate::server::SESSION_START_DELAY).ok().as_deref());
+    let delay = start_delay(
+        std::env::var(crate::server::SESSION_START_DELAY)
+            .ok()
+            .as_deref(),
+    );
     let left = || matches!(&*phase.lock(), Phase::Left(_));
     let started = match connect() {
         // An agent zone tells a server it couldn't reach from one that
         // refused the spawn.
         Err(error) => match start {
-            Start::SpawnAgent(_) => Err(anyhow::Error::new(StartFailure::NoServer(format!("{error:#}")))),
+            Start::SpawnAgent(_) => Err(anyhow::Error::new(StartFailure::NoServer(format!(
+                "{error:#}"
+            )))),
             Start::Spawn(_) | Start::Attach(_) => Err(error),
         },
         // A tab closed while connecting needs no session: a spawn doesn't
@@ -539,7 +569,9 @@ fn run(
             Start::SpawnAgent(request) => {
                 let request = request();
                 let command = request.command.clone();
-                connection.spawn_agent(request, sink.clone(), Some(abandon)).map_err(|error| agent_refused(error, command))
+                connection
+                    .spawn_agent(request, sink.clone(), Some(abandon))
+                    .map_err(|error| agent_refused(error, command))
             }
             Start::Attach(request) => connection.attach(request, sink.clone(), Some(abandon)),
         },
@@ -593,7 +625,8 @@ fn run(
 /// nothing, delays nothing.
 #[cfg(debug_assertions)]
 fn start_delay(value: Option<&str>) -> Option<std::time::Duration> {
-    let millis = value.filter(|millis| !millis.is_empty() && millis.bytes().all(|b| b.is_ascii_digit()))?;
+    let millis =
+        value.filter(|millis| !millis.is_empty() && millis.bytes().all(|b| b.is_ascii_digit()))?;
     millis.parse().ok().map(std::time::Duration::from_millis)
 }
 
@@ -603,7 +636,10 @@ fn start_delay(value: Option<&str>) -> Option<std::time::Duration> {
 fn agent_refused(error: anyhow::Error, command: String) -> anyhow::Error {
     match error.downcast::<StartFailure>() {
         Ok(failure) => anyhow::Error::new(failure),
-        Err(error) => anyhow::Error::new(StartFailure::Refused { command, cause: format!("{error:#}") }),
+        Err(error) => anyhow::Error::new(StartFailure::Refused {
+            command,
+            cause: format!("{error:#}"),
+        }),
     }
 }
 
@@ -617,22 +653,30 @@ mod tests {
     use crate::agent::model::ReplyError;
     use crate::agent::sink::{AgentEvent, Feed, Sink as AgentSink};
     use crate::agent::transcript::{
-        AgentState, Entry, EntryId, Event, HoldReason, PermissionOutcome, Slot, StopReason, Transcript, TurnState,
+        AgentState, Entry, EntryId, Event, HoldReason, PermissionOutcome, Slot, StopReason,
+        Transcript, TurnState,
     };
+    use crate::server::budget::Refusal;
     use crate::server::client::sys::Listener;
     use crate::server::client::{Attaching, Endpoint, Stream, connect};
-    use brindle_remote_protocol::Frame;
-    use crate::server::budget::Refusal;
-    use brindle_remote_protocol::client::{self, KillTarget, Spawned, ToClient, ToCore, Welcome};
     use crate::test_support::TempDir;
     use crate::test_support::wait::{limit, until};
+    use brindle_remote_protocol::Frame;
+    use brindle_remote_protocol::client::{self, KillTarget, Spawned, ToClient, ToCore, Welcome};
 
     #[cfg(debug_assertions)]
     #[test]
     fn the_session_start_delay_switch_reads_whole_milliseconds() {
         assert_eq!(start_delay(Some("1500")), Some(Duration::from_millis(1500)));
         assert_eq!(start_delay(Some("0")), Some(Duration::ZERO));
-        for value in [None, Some(""), Some("1.5"), Some("-3"), Some("2s"), Some("99999999999999999999999")] {
+        for value in [
+            None,
+            Some(""),
+            Some("1.5"),
+            Some("-3"),
+            Some("2s"),
+            Some("99999999999999999999999"),
+        ] {
             assert_eq!(start_delay(value), None, "{value:?}");
         }
     }
@@ -642,7 +686,9 @@ mod tests {
 
     impl SessionSink for Recorder {
         fn output(&mut self, bytes: &[u8]) {
-            self.0.send(format!("output {}", String::from_utf8_lossy(bytes))).ok();
+            self.0
+                .send(format!("output {}", String::from_utf8_lossy(bytes)))
+                .ok();
         }
         fn note(&mut self, text: &str) {
             self.0.send(format!("note {text}")).ok();
@@ -697,7 +743,8 @@ mod tests {
         let (open, gate) = mpsc::channel::<()>();
         std::thread::spawn(move || {
             let mut stream = listener.accept();
-            let ToCore::Hello(_) = ToCore::decode(&Frame::read_from(&mut stream).unwrap()).unwrap() else {
+            let ToCore::Hello(_) = ToCore::decode(&Frame::read_from(&mut stream).unwrap()).unwrap()
+            else {
                 panic!("not HELLO")
             };
             gate.recv().ok();
@@ -709,14 +756,34 @@ mod tests {
                 holder_protocols: vec![1],
                 find_files: false,
             };
-            ToClient::Welcome(welcome).encode().unwrap().write_to(&mut stream).unwrap();
+            ToClient::Welcome(welcome)
+                .encode()
+                .unwrap()
+                .write_to(&mut stream)
+                .unwrap();
             while let Ok(frame) = Frame::read_from(&mut stream) {
                 let message = ToCore::decode(&frame).unwrap();
                 if let ToCore::Spawn(spawn) = &message {
-                    let spawned = Spawned { req: spawn.req, session: 7, pid: 4242, key: "k7".into() };
-                    ToClient::Spawned(spawned).encode().unwrap().write_to(&mut stream).unwrap();
-                    let output = client::Data { session: 7, bytes: b"$ ".to_vec() };
-                    ToClient::Data(output).encode().unwrap().write_to(&mut stream).unwrap();
+                    let spawned = Spawned {
+                        req: spawn.req,
+                        session: 7,
+                        pid: 4242,
+                        key: "k7".into(),
+                    };
+                    ToClient::Spawned(spawned)
+                        .encode()
+                        .unwrap()
+                        .write_to(&mut stream)
+                        .unwrap();
+                    let output = client::Data {
+                        session: 7,
+                        bytes: b"$ ".to_vec(),
+                    };
+                    ToClient::Data(output)
+                        .encode()
+                        .unwrap()
+                        .write_to(&mut stream)
+                        .unwrap();
                 }
                 if tx.send(message).is_err() {
                     break;
@@ -749,7 +816,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let mut stream = listener.accept();
-            let ToCore::Hello(_) = ToCore::decode(&Frame::read_from(&mut stream).unwrap()).unwrap() else {
+            let ToCore::Hello(_) = ToCore::decode(&Frame::read_from(&mut stream).unwrap()).unwrap()
+            else {
                 panic!("not HELLO")
             };
             let welcome = Welcome {
@@ -767,7 +835,14 @@ mod tests {
                     // [`settled`]'s round trip, which it answers itself.
                     ToCore::Kill(kill) if kill.target == KillTarget::Session(SETTLE) => {
                         let message = "no such session".to_string();
-                        send(&mut stream, ToClient::Error(client::ErrorMessage { req: Some(kill.req), session: None, message }));
+                        send(
+                            &mut stream,
+                            ToClient::Error(client::ErrorMessage {
+                                req: Some(kill.req),
+                                session: None,
+                                message,
+                            }),
+                        );
                     }
                     _ => answer(&message, &mut stream),
                 }
@@ -810,10 +885,14 @@ mod tests {
 
     /// Waits, within a scaled 10 s, until `done` holds.
     fn eventually(mut done: impl FnMut() -> bool) {
-        until("the condition", Duration::from_secs(10), || done().then_some(()));
+        until("the condition", Duration::from_secs(10), || {
+            done().then_some(())
+        });
     }
 
-    fn connector(dir: &std::path::Path) -> impl FnOnce() -> Result<Arc<Connection>> + Send + 'static {
+    fn connector(
+        dir: &std::path::Path,
+    ) -> impl FnOnce() -> Result<Arc<Connection>> + Send + 'static {
         let endpoint = Endpoint::at(dir.join("unused"), dir.to_path_buf());
         move || {
             let connected = connect(&endpoint, "tok")?;
@@ -825,7 +904,10 @@ mod tests {
         AttachRequest {
             session,
             key: SessionKey::from_wire(&format!("k{session}")),
-            when: Attaching::Now { cols: 120, rows: 40 },
+            when: Attaching::Now {
+                cols: 120,
+                rows: 40,
+            },
         }
     }
 
@@ -833,10 +915,29 @@ mod tests {
     fn replaying(message: &ToCore, stream: &mut Stream) {
         if let ToCore::Attach(attach) = message {
             let session = attach.session;
-            send(stream, ToClient::ReplayStart(client::ReplayStart { req: Some(attach.req), session, pid: 99 }));
-            send(stream, ToClient::Data(client::Data { session, bytes: b"screen".to_vec() }));
+            send(
+                stream,
+                ToClient::ReplayStart(client::ReplayStart {
+                    req: Some(attach.req),
+                    session,
+                    pid: 99,
+                }),
+            );
+            send(
+                stream,
+                ToClient::Data(client::Data {
+                    session,
+                    bytes: b"screen".to_vec(),
+                }),
+            );
             send(stream, ToClient::ReplayEnd(client::SessionRef { session }));
-            send(stream, ToClient::Data(client::Data { session, bytes: b"live".to_vec() }));
+            send(
+                stream,
+                ToClient::Data(client::Data {
+                    session,
+                    bytes: b"live".to_vec(),
+                }),
+            );
         }
     }
 
@@ -857,14 +958,35 @@ mod tests {
         let mut replayed = false;
         let core = scripted_core(&dir, move |message, stream| match message {
             ToCore::Spawn(spawn) => {
-                send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: 7, pid: 4242, key: "k7".into() }));
+                send(
+                    stream,
+                    ToClient::Spawned(Spawned {
+                        req: spawn.req,
+                        session: 7,
+                        pid: 4242,
+                        key: "k7".into(),
+                    }),
+                );
             }
             ToCore::Reparent(_) if !replayed => {
                 replayed = true;
-                send(stream, ToClient::ReplayStart(client::ReplayStart { req: None, session: 7, pid: 4242 }));
-                send(stream, ToClient::ReplayEnd(client::SessionRef { session: 7 }));
+                send(
+                    stream,
+                    ToClient::ReplayStart(client::ReplayStart {
+                        req: None,
+                        session: 7,
+                        pid: 4242,
+                    }),
+                );
+                send(
+                    stream,
+                    ToClient::ReplayEnd(client::SessionRef { session: 7 }),
+                );
             }
-            ToCore::Close(_) => send(stream, ToClient::ReplayEnd(client::SessionRef { session: 7 })),
+            ToCore::Close(_) => send(
+                stream,
+                ToClient::ReplayEnd(client::SessionRef { session: 7 }),
+            ),
             _ => {}
         });
         let (tx, tab) = mpsc::channel();
@@ -873,14 +995,23 @@ mod tests {
         let session = Session::start_with(move || Ok(starting), request(), Box::new(Recorder(tx)));
         session.reparent(0x1234);
         assert!(matches!(recv(&core), ToCore::Spawn(_)));
-        let reparent = client::Reparent { session: 7, hwnd: 0x1234 };
+        let reparent = client::Reparent {
+            session: 7,
+            hwnd: 0x1234,
+        };
         assert_eq!(recv(&core), ToCore::Reparent(reparent.clone()));
         assert_eq!(seen(&tab), "replay true");
         assert_eq!(seen(&tab), "replay false");
         assert_eq!(recv(&core), ToCore::Reparent(reparent));
         // Once running it goes straight out.
         session.reparent(0x5678);
-        assert_eq!(recv(&core), ToCore::Reparent(client::Reparent { session: 7, hwnd: 0x5678 }));
+        assert_eq!(
+            recv(&core),
+            ToCore::Reparent(client::Reparent {
+                session: 7,
+                hwnd: 0x5678
+            })
+        );
         session.close();
         assert!(matches!(recv(&core), ToCore::Close(_)));
         // The replay end after the close brings nothing more.
@@ -898,7 +1029,8 @@ mod tests {
         let (tx, core) = mpsc::channel();
         std::thread::spawn(move || {
             let welcome = |stream: &mut Stream| {
-                let ToCore::Hello(_) = ToCore::decode(&Frame::read_from(stream).unwrap()).unwrap() else {
+                let ToCore::Hello(_) = ToCore::decode(&Frame::read_from(stream).unwrap()).unwrap()
+                else {
                     panic!("not HELLO")
                 };
                 let welcome = Welcome {
@@ -917,7 +1049,15 @@ mod tests {
             loop {
                 let message = ToCore::decode(&Frame::read_from(&mut stream).unwrap()).unwrap();
                 if let ToCore::Spawn(spawn) = &message {
-                    send(&mut stream, ToClient::Spawned(Spawned { req: spawn.req, session: 7, pid: 4242, key: "k7".into() }));
+                    send(
+                        &mut stream,
+                        ToClient::Spawned(Spawned {
+                            req: spawn.req,
+                            session: 7,
+                            pid: 4242,
+                            key: "k7".into(),
+                        }),
+                    );
                 }
                 let done = matches!(message, ToCore::Reparent(_));
                 tx.send((1, message)).unwrap();
@@ -932,10 +1072,31 @@ mod tests {
             while let Ok(frame) = Frame::read_from(&mut stream) {
                 let message = ToCore::decode(&frame).unwrap();
                 if let ToCore::List(list) = &message {
-                    send(&mut stream, ToClient::ReplayStart(client::ReplayStart { req: None, session: 7, pid: 4242 }));
-                    send(&mut stream, ToClient::ReplayEnd(client::SessionRef { session: 7 }));
-                    let info = client::SessionInfo { session: 7, key: "k7".into(), attached: true, ..Default::default() };
-                    send(&mut stream, ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![info] }));
+                    send(
+                        &mut stream,
+                        ToClient::ReplayStart(client::ReplayStart {
+                            req: None,
+                            session: 7,
+                            pid: 4242,
+                        }),
+                    );
+                    send(
+                        &mut stream,
+                        ToClient::ReplayEnd(client::SessionRef { session: 7 }),
+                    );
+                    let info = client::SessionInfo {
+                        session: 7,
+                        key: "k7".into(),
+                        attached: true,
+                        ..Default::default()
+                    };
+                    send(
+                        &mut stream,
+                        ToClient::Sessions(client::Sessions {
+                            req: list.req,
+                            sessions: vec![info],
+                        }),
+                    );
                 }
                 if tx.send((2, message)).is_err() {
                     break;
@@ -947,7 +1108,10 @@ mod tests {
         session.reparent(0x1234);
         let next = || core.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(matches!(next(), (1, ToCore::Spawn(_))));
-        let reparent = client::Reparent { session: 7, hwnd: 0x1234 };
+        let reparent = client::Reparent {
+            session: 7,
+            hwnd: 0x1234,
+        };
         assert_eq!(next(), (1, ToCore::Reparent(reparent.clone())));
         assert!(matches!(next(), (2, ToCore::List(_))));
         assert_eq!(seen(&tab), "replay true");
@@ -963,20 +1127,33 @@ mod tests {
         let (tx, tab) = mpsc::channel();
         let connection = connected(&dir);
         let attaching = connection.clone();
-        let session = Session::attach_with(move || Ok(attaching), attach_request(5), Box::new(Recorder(tx)));
+        let session = Session::attach_with(
+            move || Ok(attaching),
+            attach_request(5),
+            Box::new(Recorder(tx)),
+        );
         session.resize(100, 30, 9, 18);
         session.input(b"typed early");
-        let ToCore::Attach(attach) = recv(&core) else { panic!("not ATTACH") };
+        let ToCore::Attach(attach) = recv(&core) else {
+            panic!("not ATTACH")
+        };
         assert_eq!((attach.session, attach.cols, attach.rows), (5, 120, 40));
         // The sink was in place before the replay's first DATA.
         assert_eq!(seen(&tab), "replay true");
         assert_eq!(seen(&tab), "output screen");
         assert_eq!(seen(&tab), "replay false");
         assert_eq!(seen(&tab), "output live");
-        let ToCore::Resize(resize) = recv(&core) else { panic!("not RESIZE") };
+        let ToCore::Resize(resize) = recv(&core) else {
+            panic!("not RESIZE")
+        };
         assert_eq!((resize.session, resize.cols, resize.rows), (5, 100, 30));
-        let ToCore::Data(data) = recv(&core) else { panic!("not DATA") };
-        assert_eq!((data.session, data.bytes.as_slice()), (5, &b"typed early"[..]));
+        let ToCore::Data(data) = recv(&core) else {
+            panic!("not DATA")
+        };
+        assert_eq!(
+            (data.session, data.bytes.as_slice()),
+            (5, &b"typed early"[..])
+        );
         assert_eq!(session.pid(), Some(99));
         assert_eq!(session.id_and_key(), Some((5, SessionKey::from_wire("k5"))));
 
@@ -995,7 +1172,8 @@ mod tests {
         let dir = temp_dir("detach-layout");
         let core = scripted_core(&dir, replaying);
         let (tx, _tab) = mpsc::channel();
-        let session = Session::attach_with(connector(&dir), attach_request(5), Box::new(Recorder(tx)));
+        let session =
+            Session::attach_with(connector(&dir), attach_request(5), Box::new(Recorder(tx)));
         assert!(matches!(recv(&core), ToCore::Attach(_)));
         let layout = serde_json::json!({"v": 1, "quit": "q", "index": 0, "zones": {"key": "k5", "active": true}});
         // Once the attach is answered: a session still starting has no key.
@@ -1021,11 +1199,14 @@ mod tests {
             let dir = temp_dir(&format!("set-layout-{protocol}"));
             let core = scripted_core_at(&dir, protocol, replaying);
             let (tx, _tab) = mpsc::channel();
-            let session = Session::attach_with(connector(&dir), attach_request(5), Box::new(Recorder(tx)));
+            let session =
+                Session::attach_with(connector(&dir), attach_request(5), Box::new(Recorder(tx)));
             assert!(matches!(recv(&core), ToCore::Attach(_)));
             eventually(|| session.pid().is_some());
-            let one = serde_json::json!({"v": 1, "origin": "o", "index": 0, "zones": {"key": "k5"}});
-            let two = serde_json::json!({"v": 1, "origin": "o", "index": 1, "zones": {"key": "k5"}});
+            let one =
+                serde_json::json!({"v": 1, "origin": "o", "index": 0, "zones": {"key": "k5"}});
+            let two =
+                serde_json::json!({"v": 1, "origin": "o", "index": 1, "zones": {"key": "k5"}});
             for layout in [&one, &one, &two, &two] {
                 session.set_layout(Some(layout.clone()));
             }
@@ -1039,7 +1220,11 @@ mod tests {
                     _ => {}
                 }
             }
-            let expected = if protocol >= 3 { vec![Some(one), Some(two)] } else { Vec::new() };
+            let expected = if protocol >= 3 {
+                vec![Some(one), Some(two)]
+            } else {
+                Vec::new()
+            };
             assert_eq!(sent, expected, "protocol {protocol}");
         }
     }
@@ -1050,12 +1235,17 @@ mod tests {
         let _core = scripted_core(&dir, |message, stream| {
             if let ToCore::Attach(attach) = message {
                 let message = format!("session {} is attached to another client", attach.session);
-                let error = client::ErrorMessage { req: Some(attach.req), session: Some(attach.session), message };
+                let error = client::ErrorMessage {
+                    req: Some(attach.req),
+                    session: Some(attach.session),
+                    message,
+                };
                 send(stream, ToClient::Error(error));
             }
         });
         let (tx, tab) = mpsc::channel();
-        let session = Session::attach_with(connector(&dir), attach_request(3), Box::new(Recorder(tx)));
+        let session =
+            Session::attach_with(connector(&dir), attach_request(3), Box::new(Recorder(tx)));
         assert_eq!(seen(&tab), "failed session 3 is attached to another client");
         assert_eq!(session.pid(), None);
     }
@@ -1076,11 +1266,17 @@ mod tests {
         let (tx, _tab) = mpsc::channel();
         let connection = connected(&dir);
         let attaching = connection.clone();
-        let session = Session::attach_with(move || Ok(attaching), attach_request(5), Box::new(Recorder(tx)));
+        let session = Session::attach_with(
+            move || Ok(attaching),
+            attach_request(5),
+            Box::new(Recorder(tx)),
+        );
         got.recv_timeout(limit(Duration::from_secs(10))).unwrap();
         session.detach_with(None);
         release.send(()).unwrap();
-        let ToCore::Attach(_) = recv(&core) else { panic!("not ATTACH") };
+        let ToCore::Attach(_) = recv(&core) else {
+            panic!("not ATTACH")
+        };
         assert!(matches!(recv(&core), ToCore::Detach(detach) if detach.session == 5));
         assert_eq!(settled(&connection, &core), [], "no CLOSE");
     }
@@ -1091,10 +1287,22 @@ mod tests {
         let core = scripted_core(&dir, |message, stream| {
             if let ToCore::Spawn(spawn) = message {
                 let session = 10 + spawn.req as u32;
-                let spawned = Spawned { req: spawn.req, session, pid: 4000 + spawn.req as u32, key: String::new() };
+                let spawned = Spawned {
+                    req: spawn.req,
+                    session,
+                    pid: 4000 + spawn.req as u32,
+                    key: String::new(),
+                };
                 send(stream, ToClient::Spawned(spawned));
                 if spawn.cwd.as_deref() == Some("/exits") {
-                    send(stream, ToClient::Exit(client::Exit { session, code: Some(0), lost: None }));
+                    send(
+                        stream,
+                        ToClient::Exit(client::Exit {
+                            session,
+                            code: Some(0),
+                            lost: None,
+                        }),
+                    );
                 }
             }
         });
@@ -1104,8 +1312,11 @@ mod tests {
             let mut spawn = request();
             spawn.cwd = Some(cwd.into());
             let connection = connection.clone();
-            let session = Session::start_with(move || Ok(connection), spawn, Box::new(Recorder(tx)));
-            let ToCore::Spawn(spawn) = recv(&core) else { panic!("not SPAWN") };
+            let session =
+                Session::start_with(move || Ok(connection), spawn, Box::new(Recorder(tx)));
+            let ToCore::Spawn(spawn) = recv(&core) else {
+                panic!("not SPAWN")
+            };
             (session, tab, 10 + spawn.req as u32)
         };
 
@@ -1121,7 +1332,11 @@ mod tests {
         assert_eq!(seen(&tab), "exited Some(0)");
         exited.close();
         exited.detach_with(None);
-        assert_eq!(settled(&connection, &core), [], "nothing for an exited session");
+        assert_eq!(
+            settled(&connection, &core),
+            [],
+            "nothing for an exited session"
+        );
     }
 
     /// What quitting does to a window's tabs: each terminal leaves its
@@ -1134,15 +1349,26 @@ mod tests {
         let dir = temp_dir("quit");
         let core = scripted_core(&dir, |message, stream| {
             if let ToCore::Spawn(spawn) = message {
-                let spawned = Spawned { req: spawn.req, session: 30 + spawn.req as u32, pid: 1, key: "k".into() };
+                let spawned = Spawned {
+                    req: spawn.req,
+                    session: 30 + spawn.req as u32,
+                    pid: 1,
+                    key: "k".into(),
+                };
                 send(stream, ToClient::Spawned(spawned));
             }
         });
         let connection = connector(&dir)().unwrap();
         let start = || {
             let connection = connection.clone();
-            let session = Session::start_with(move || Ok(connection), request(), Box::new(Recorder(mpsc::channel().0)));
-            let ToCore::Spawn(spawn) = recv(&core) else { panic!("not SPAWN") };
+            let session = Session::start_with(
+                move || Ok(connection),
+                request(),
+                Box::new(Recorder(mpsc::channel().0)),
+            );
+            let ToCore::Spawn(spawn) = recv(&core) else {
+                panic!("not SPAWN")
+            };
             eventually(|| session.pid().is_some());
             (session, 30 + spawn.req as u32)
         };
@@ -1154,7 +1380,10 @@ mod tests {
         ended.close();
         kept.detach_with(None);
         ended.close();
-        assert!(connection.flush(Instant::now() + Duration::from_secs(10)), "not written");
+        assert!(
+            connection.flush(Instant::now() + Duration::from_secs(10)),
+            "not written"
+        );
         assert!(matches!(recv(&core), ToCore::Detach(detach) if detach.session == kept_id));
         assert!(matches!(recv(&core), ToCore::Close(close) if close.session == ended_id));
         assert_eq!(settled(&connection, &core), [], "a session was left twice");
@@ -1173,17 +1402,34 @@ mod tests {
                     profile: Some("Shell".into()),
                     ..Default::default()
                 };
-                send(stream, ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![info] }));
+                send(
+                    stream,
+                    ToClient::Sessions(client::Sessions {
+                        req: list.req,
+                        sessions: vec![info],
+                    }),
+                );
             }
             ToCore::Kill(kill) => match kill.target {
-                client::KillTarget::Session(4) => send(stream, ToClient::Ok(client::Request { req: kill.req })),
+                client::KillTarget::Session(4) => {
+                    send(stream, ToClient::Ok(client::Request { req: kill.req }))
+                }
                 _ => {
-                    let error = client::ErrorMessage { req: Some(kill.req), session: None, message: "no session 9".into() };
+                    let error = client::ErrorMessage {
+                        req: Some(kill.req),
+                        session: None,
+                        message: "no session 9".into(),
+                    };
                     send(stream, ToClient::Error(error));
                 }
             },
             ToCore::Spawn(spawn) => {
-                let spawned = Spawned { req: spawn.req, session: 20 + spawn.req as u32, pid: 1, key: "k".into() };
+                let spawned = Spawned {
+                    req: spawn.req,
+                    session: 20 + spawn.req as u32,
+                    pid: 1,
+                    key: "k".into(),
+                };
                 send(stream, ToClient::Spawned(spawned));
             }
             _ => {}
@@ -1191,7 +1437,14 @@ mod tests {
         let connection = connector(&dir)().unwrap();
         let listed = connection.list().unwrap();
         assert_eq!(listed.len(), 1);
-        assert_eq!((listed[0].session, listed[0].key.as_str(), listed[0].title.as_str()), (4, "k4", "vim"));
+        assert_eq!(
+            (
+                listed[0].session,
+                listed[0].key.as_str(),
+                listed[0].title.as_str()
+            ),
+            (4, "k4", "vim")
+        );
         assert!(matches!(recv(&core), ToCore::List(_)));
         connection.kill(4).unwrap();
         assert!(matches!(recv(&core), ToCore::Kill(_)));
@@ -1246,20 +1499,33 @@ mod tests {
         welcome.send(()).unwrap();
 
         let next = || recv(&core);
-        let ToCore::Spawn(spawn) = next() else { panic!("not SPAWN") };
+        let ToCore::Spawn(spawn) = next() else {
+            panic!("not SPAWN")
+        };
         assert_eq!(spawn.command.as_deref(), Some("sh"));
-        let ToCore::Resize(resize) = next() else { panic!("not RESIZE") };
+        let ToCore::Resize(resize) = next() else {
+            panic!("not RESIZE")
+        };
         assert_eq!((resize.session, resize.cols, resize.rows), (7, 100, 30));
-        let ToCore::Data(one) = next() else { panic!("not DATA") };
-        let ToCore::Data(two) = next() else { panic!("not DATA") };
+        let ToCore::Data(one) = next() else {
+            panic!("not DATA")
+        };
+        let ToCore::Data(two) = next() else {
+            panic!("not DATA")
+        };
         assert_eq!((one.session, one.bytes.as_slice()), (7, &b"echo one\r"[..]));
         assert_eq!(two.bytes, b"echo two\r");
         assert_eq!(session.pid(), Some(4242));
-        assert_eq!(seen.recv_timeout(limit(Duration::from_secs(5))).unwrap(), "output $ ");
+        assert_eq!(
+            seen.recv_timeout(limit(Duration::from_secs(5))).unwrap(),
+            "output $ "
+        );
 
         // Running now: input goes straight out.
         session.input(b"x");
-        let ToCore::Data(x) = next() else { panic!("not DATA") };
+        let ToCore::Data(x) = next() else {
+            panic!("not DATA")
+        };
         assert_eq!(x.bytes, b"x");
         session.close();
         assert!(matches!(next(), ToCore::Close(close) if close.session == 7));
@@ -1282,7 +1548,10 @@ mod tests {
             },
             move || {
                 said_on.send(std::thread::current().id()).unwrap();
-                SpawnRequest { cwd: Some("/checked/there".into()), ..request() }
+                SpawnRequest {
+                    cwd: Some("/checked/there".into()),
+                    ..request()
+                }
             },
             Box::new(Recorder(tx)),
         );
@@ -1291,7 +1560,9 @@ mod tests {
         assert!(said.try_recv().is_err());
         welcome.send(()).unwrap();
 
-        let ToCore::Spawn(spawn) = recv(&core) else { panic!("not SPAWN") };
+        let ToCore::Spawn(spawn) = recv(&core) else {
+            panic!("not SPAWN")
+        };
         assert_eq!(spawn.cwd.as_deref(), Some("/checked/there"));
         let thread = said.recv_timeout(limit(Duration::from_secs(10))).unwrap();
         assert_ne!(thread, std::thread::current().id());
@@ -1305,27 +1576,57 @@ mod tests {
     fn a_session_keeps_the_last_process_its_core_reported() {
         let dir = temp_dir("process");
         let process = |session: SessionId, name: &str, cwd: &str| {
-            ToClient::Process(client::Process { session, name: Some(name.into()), cwd: Some(cwd.into()) })
+            ToClient::Process(client::Process {
+                session,
+                name: Some(name.into()),
+                cwd: Some(cwd.into()),
+            })
         };
         let core = scripted_core(&dir, move |message, stream| match message {
             ToCore::Spawn(spawn) => {
-                send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: 7, pid: 4242, key: "k7".into() }));
+                send(
+                    stream,
+                    ToClient::Spawned(Spawned {
+                        req: spawn.req,
+                        session: 7,
+                        pid: 4242,
+                        key: "k7".into(),
+                    }),
+                );
                 send(stream, process(7, "bash", "/home/u"));
                 send(stream, process(8, "other", "/elsewhere"));
             }
-            ToCore::Data(data) if data.bytes == b"cd /tmp\r" => send(stream, process(7, "bash", "/tmp")),
-            ToCore::Data(data) if data.bytes == b"htop\r" => send(stream, process(7, "htop", "/tmp")),
-            ToCore::Data(data) if data.bytes == b"exit\r" => {
-                send(stream, ToClient::Exit(client::Exit { session: 7, code: Some(0), lost: None }))
+            ToCore::Data(data) if data.bytes == b"cd /tmp\r" => {
+                send(stream, process(7, "bash", "/tmp"))
             }
+            ToCore::Data(data) if data.bytes == b"htop\r" => {
+                send(stream, process(7, "htop", "/tmp"))
+            }
+            ToCore::Data(data) if data.bytes == b"exit\r" => send(
+                stream,
+                ToClient::Exit(client::Exit {
+                    session: 7,
+                    code: Some(0),
+                    lost: None,
+                }),
+            ),
             _ => {}
         });
         let (tx, tab) = mpsc::channel();
         let session = Session::start_with(connector(&dir), request(), Box::new(Recorder(tx)));
-        assert_eq!(session.foreground(), None, "nothing before the session runs");
+        assert_eq!(
+            session.foreground(),
+            None,
+            "nothing before the session runs"
+        );
         assert!(matches!(recv(&core), ToCore::Spawn(_)));
         assert_eq!(seen(&tab), "foreground");
-        let reported = |name: &str, cwd: &str| Some(Foreground { name: Some(name.into()), cwd: Some(cwd.into()) });
+        let reported = |name: &str, cwd: &str| {
+            Some(Foreground {
+                name: Some(name.into()),
+                cwd: Some(cwd.into()),
+            })
+        };
         eventually(|| session.foreground() == reported("bash", "/home/u"));
 
         // A new directory with the same program changes no title.
@@ -1346,11 +1647,27 @@ mod tests {
     /// A session starting on a core that answers `SPAWN` with session 7,
     /// held in `Starting` until `release` is sent to. The connection is
     /// the one it starts on, for [`settled`].
-    fn held_start(tag: &str) -> (TempDir, Arc<Connection>, mpsc::Receiver<ToCore>, Session, mpsc::Sender<()>) {
+    fn held_start(
+        tag: &str,
+    ) -> (
+        TempDir,
+        Arc<Connection>,
+        mpsc::Receiver<ToCore>,
+        Session,
+        mpsc::Sender<()>,
+    ) {
         let dir = temp_dir(tag);
         let core = scripted_core(&dir, |message, stream| {
             if let ToCore::Spawn(spawn) = message {
-                send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: 7, pid: 4242, key: "k7".into() }));
+                send(
+                    stream,
+                    ToClient::Spawned(Spawned {
+                        req: spawn.req,
+                        session: 7,
+                        pid: 4242,
+                        key: "k7".into(),
+                    }),
+                );
             }
         });
         let (release, wait) = mpsc::channel::<()>();
@@ -1372,7 +1689,9 @@ mod tests {
     fn input_received(core: &mpsc::Receiver<ToCore>, total: usize) -> Vec<u8> {
         let mut bytes = Vec::new();
         while bytes.len() < total {
-            let ToCore::Data(data) = recv(core) else { panic!("not DATA") };
+            let ToCore::Data(data) = recv(core) else {
+                panic!("not DATA")
+            };
             bytes.extend(data.bytes);
         }
         bytes
@@ -1406,7 +1725,11 @@ mod tests {
         release.send(()).unwrap();
         assert!(matches!(recv(&core), ToCore::Spawn(_)));
         assert_eq!(input_received(&core, held.len()), held);
-        assert_eq!(settled(&connection, &core), [], "nothing refused is written");
+        assert_eq!(
+            settled(&connection, &core),
+            [],
+            "nothing refused is written"
+        );
         session.close();
     }
 
@@ -1414,17 +1737,44 @@ mod tests {
     /// input as typed; whatever wasn't asked for is left out.
     #[test]
     fn a_started_session_is_handed_its_size_then_its_window_then_its_input() {
-        let size = Size { cols: 120, rows: 40, cell_w: 9, cell_h: 18 };
+        let size = Size {
+            cols: 120,
+            rows: 40,
+            cell_w: 9,
+            cell_h: 18,
+        };
         let input = vec![b"one".to_vec(), b"two".to_vec()];
-        let all = Queued { input: input.clone(), resize: Some(size), parent: Some(0x1234) };
+        let all = Queued {
+            input: input.clone(),
+            resize: Some(size),
+            parent: Some(0x1234),
+        };
         assert_eq!(all.held(), 6);
         assert_eq!(
             all.into_ops(),
-            [Op::Resize(size), Op::Reparent(0x1234), Op::Input(b"one".to_vec()), Op::Input(b"two".to_vec())]
+            [
+                Op::Resize(size),
+                Op::Reparent(0x1234),
+                Op::Input(b"one".to_vec()),
+                Op::Input(b"two".to_vec())
+            ]
         );
-        let input_only = Queued { input, ..Queued::default() };
-        assert_eq!(input_only.into_ops(), [Op::Input(b"one".to_vec()), Op::Input(b"two".to_vec())]);
-        assert_eq!(Queued { parent: Some(7), ..Queued::default() }.into_ops(), [Op::Reparent(7)]);
+        let input_only = Queued {
+            input,
+            ..Queued::default()
+        };
+        assert_eq!(
+            input_only.into_ops(),
+            [Op::Input(b"one".to_vec()), Op::Input(b"two".to_vec())]
+        );
+        assert_eq!(
+            Queued {
+                parent: Some(7),
+                ..Queued::default()
+            }
+            .into_ops(),
+            [Op::Reparent(7)]
+        );
         assert_eq!(Queued::default().into_ops(), []);
     }
 
@@ -1433,10 +1783,19 @@ mod tests {
     /// and frees nothing more; a session gone already needs nothing.
     #[test]
     fn a_session_let_go_while_starting_is_left_and_frees_its_input() {
-        let mut phase = Phase::Starting(Queued { input: vec![vec![b'a'; 1024], b"x".to_vec()], ..Queued::default() });
-        assert!(matches!(phase.leave(Leaving::Keep), Departure::Withdraw { held: 1025 }));
+        let mut phase = Phase::Starting(Queued {
+            input: vec![vec![b'a'; 1024], b"x".to_vec()],
+            ..Queued::default()
+        });
+        assert!(matches!(
+            phase.leave(Leaving::Keep),
+            Departure::Withdraw { held: 1025 }
+        ));
         assert!(matches!(phase, Phase::Left(Leaving::Keep)));
-        assert!(matches!(phase.leave(Leaving::End), Departure::Withdraw { held: 0 }));
+        assert!(matches!(
+            phase.leave(Leaving::End),
+            Departure::Withdraw { held: 0 }
+        ));
         assert!(matches!(phase, Phase::Left(Leaving::End)));
 
         let mut gone = Phase::Gone;
@@ -1457,9 +1816,26 @@ mod tests {
         session.resize(120, 40, 9, 18);
         release.send(()).unwrap();
         assert!(matches!(recv(&core), ToCore::Spawn(_)));
-        let ToCore::Resize(resize) = recv(&core) else { panic!("not RESIZE") };
-        assert_eq!((resize.session, resize.cols, resize.rows, resize.cell_w, resize.cell_h), (7, 120, 40, 9, 18));
-        assert_eq!(recv(&core), ToCore::Reparent(client::Reparent { session: 7, hwnd: 0x1234 }));
+        let ToCore::Resize(resize) = recv(&core) else {
+            panic!("not RESIZE")
+        };
+        assert_eq!(
+            (
+                resize.session,
+                resize.cols,
+                resize.rows,
+                resize.cell_w,
+                resize.cell_h
+            ),
+            (7, 120, 40, 9, 18)
+        );
+        assert_eq!(
+            recv(&core),
+            ToCore::Reparent(client::Reparent {
+                session: 7,
+                hwnd: 0x1234
+            })
+        );
         assert_eq!(input_received(&core, 6), b"onetwo");
         assert_eq!(settled(&connection, &core), []);
         session.close();
@@ -1503,19 +1879,29 @@ mod tests {
         plan.next_dial();
         let (tx, tab) = mpsc::channel();
         let attaching = connection.clone();
-        let session = Session::attach_with(move || Ok(attaching), attach_request(5), Box::new(Recorder(tx)));
+        let session = Session::attach_with(
+            move || Ok(attaching),
+            attach_request(5),
+            Box::new(Recorder(tx)),
+        );
         session.input(b"x");
         // The request reaches the connection before the tab closes.
         eventually(|| connection.requests_waiting() == 1);
         session.detach_with(None);
         let (link, far) = fake::link(&[], |message, out| {
             if let ToCore::List(list) = message {
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: Vec::new() }));
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions: Vec::new(),
+                }));
             }
         });
         plan.link(link);
         assert!(connection.list().unwrap().is_empty());
-        assert!(matches!(far.next(), ToCore::List(_)), "no ATTACH before the LIST");
+        assert!(
+            matches!(far.next(), ToCore::List(_)),
+            "no ATTACH before the LIST"
+        );
         // A round trip the far end answers itself: nothing went out before
         // its LIST, and the tab heard nothing before its answer.
         let round_trip = far.round_trip(&connection);
@@ -1540,7 +1926,10 @@ mod tests {
                 wait.recv().ok();
                 anyhow::bail!("can't connect to A8: offline")
             },
-            AttachRequest { when: Attaching::Recorded, ..attach_request(5) },
+            AttachRequest {
+                when: Attaching::Recorded,
+                ..attach_request(5)
+            },
             Box::new(Recorder(tx)),
         );
         assert_eq!(session.id_and_key(), Some((5, SessionKey::from_wire("k5"))));
@@ -1612,16 +2001,33 @@ mod tests {
 
     /// The starting value `mode` `plan`.
     fn plan() -> client::StartingOption {
-        client::StartingOption { option: "mode".into(), value: client::StartingValue::Text { text: "plan".into() } }
+        client::StartingOption {
+            option: "mode".into(),
+            value: client::StartingValue::Text {
+                text: "plan".into(),
+            },
+        }
     }
 
     fn transcript(stream: &mut Stream, events: &[Event]) {
         let events = events.iter().map(Event::to_value).collect();
-        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, events }));
+        send(
+            stream,
+            ToClient::Transcript(client::Transcript {
+                session: AGENT,
+                events,
+            }),
+        );
     }
 
     fn values(stream: &mut Stream, events: Vec<serde_json::Value>) {
-        send(stream, ToClient::Transcript(client::Transcript { session: AGENT, events }));
+        send(
+            stream,
+            ToClient::Transcript(client::Transcript {
+                session: AGENT,
+                events,
+            }),
+        );
     }
 
     fn ok(stream: &mut Stream, req: RequestId) {
@@ -1629,7 +2035,11 @@ mod tests {
     }
 
     fn refuse(stream: &mut Stream, req: RequestId, message: &str) {
-        let error = client::ErrorMessage { req: Some(req), session: Some(AGENT), message: message.into() };
+        let error = client::ErrorMessage {
+            req: Some(req),
+            session: Some(AGENT),
+            message: message.into(),
+        };
         send(stream, ToClient::Error(error));
     }
 
@@ -1649,23 +2059,44 @@ mod tests {
     impl MiniAgent {
         fn added(&mut self, entry: Entry) -> Event {
             self.next += 1;
-            Event::Added { id: EntryId(self.next), entry }
+            Event::Added {
+                id: EntryId(self.next),
+                entry,
+            }
         }
 
         fn start_turn(&mut self, text: &str) -> Vec<Event> {
             self.running = true;
-            let mut events = vec![self.added(Entry::user(text)), Event::Turn { state: TurnState::Working }];
+            let mut events = vec![
+                self.added(Entry::user(text)),
+                Event::Turn {
+                    state: TurnState::Working,
+                },
+            ];
             match text {
                 "hi" => {
-                    events.push(self.added(Entry::Agent { text: "hello back".into() }));
-                    events.push(Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } });
+                    events.push(self.added(Entry::Agent {
+                        text: "hello back".into(),
+                    }));
+                    events.push(Event::Turn {
+                        state: TurnState::Ended {
+                            stop: StopReason::EndTurn,
+                        },
+                    });
                     self.running = false;
                 }
                 "ask" => {
                     let title = "Write a file".to_string();
-                    let permission = Entry::Permission { call: Some("call_1".into()), title, options: Vec::new(), outcome: None };
+                    let permission = Entry::Permission {
+                        call: Some("call_1".into()),
+                        title,
+                        options: Vec::new(),
+                        outcome: None,
+                    };
                     events.push(self.added(permission));
-                    events.push(Event::Turn { state: TurnState::Blocked });
+                    events.push(Event::Turn {
+                        state: TurnState::Blocked,
+                    });
                 }
                 _ => {}
             }
@@ -1680,8 +2111,19 @@ mod tests {
         fn answer(&mut self, message: &ToCore, stream: &mut Stream) {
             match message {
                 ToCore::SpawnAgent(spawn) => {
-                    send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                    let ready = AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) };
+                    send(
+                        stream,
+                        ToClient::Spawned(Spawned {
+                            req: spawn.req,
+                            session: AGENT,
+                            pid: 4242,
+                            key: "k7".into(),
+                        }),
+                    );
+                    let ready = AgentState::Ready {
+                        name: Some("fake".into()),
+                        version: Some("1.0".into()),
+                    };
                     transcript(stream, &[Event::Agent { state: ready }]);
                 }
                 ToCore::AgentPrompt(prompt) if !self.running => {
@@ -1694,17 +2136,29 @@ mod tests {
                     let event = self.set_slot(Slot::waiting(prompt.text.clone()));
                     transcript(stream, &[event]);
                 }
-                ToCore::AgentPrompt(prompt) => refuse(stream, prompt.req, "a prompt is already queued"),
+                ToCore::AgentPrompt(prompt) => {
+                    refuse(stream, prompt.req, "a prompt is already queued")
+                }
                 ToCore::AgentCancel(_) if self.running => {
                     self.running = false;
-                    let mut events = vec![Event::Turn { state: TurnState::Ended { stop: StopReason::Cancelled } }];
+                    let mut events = vec![Event::Turn {
+                        state: TurnState::Ended {
+                            stop: StopReason::Cancelled,
+                        },
+                    }];
                     if let Slot::Waiting { text, attachments } = self.slot.clone() {
-                        events.push(self.set_slot(Slot::Held { text, reason: HoldReason::Cancelled, attachments }));
+                        events.push(self.set_slot(Slot::Held {
+                            text,
+                            reason: HoldReason::Cancelled,
+                            attachments,
+                        }));
                     }
                     transcript(stream, &events);
                 }
                 ToCore::AgentResend(request) => match self.slot.clone() {
-                    Slot::Held { text, attachments, .. } if self.running => {
+                    Slot::Held {
+                        text, attachments, ..
+                    } if self.running => {
                         ok(stream, request.req);
                         let event = self.set_slot(Slot::Waiting { text, attachments });
                         transcript(stream, &[event]);
@@ -1715,7 +2169,9 @@ mod tests {
                         events.extend(self.start_turn(&text));
                         transcript(stream, &events);
                     }
-                    Slot::Empty | Slot::Waiting { .. } => refuse(stream, request.req, "no prompt is held"),
+                    Slot::Empty | Slot::Waiting { .. } => {
+                        refuse(stream, request.req, "no prompt is held")
+                    }
                 },
                 ToCore::AgentUnqueue(request) => {
                     ok(stream, request.req);
@@ -1724,11 +2180,25 @@ mod tests {
                 }
                 ToCore::AgentPermission(answer) => {
                     ok(stream, answer.req);
-                    let outcome = answer.option.clone().map_or(PermissionOutcome::Cancelled, |option| {
-                        PermissionOutcome::Selected { option }
-                    });
-                    let answered = Event::Answered { id: EntryId(answer.entry), outcome };
-                    transcript(stream, &[answered, Event::Turn { state: TurnState::Working }]);
+                    let outcome = answer
+                        .option
+                        .clone()
+                        .map_or(PermissionOutcome::Cancelled, |option| {
+                            PermissionOutcome::Selected { option }
+                        });
+                    let answered = Event::Answered {
+                        id: EntryId(answer.entry),
+                        outcome,
+                    };
+                    transcript(
+                        stream,
+                        &[
+                            answered,
+                            Event::Turn {
+                                state: TurnState::Working,
+                            },
+                        ],
+                    );
                 }
                 _ => {}
             }
@@ -1737,7 +2207,11 @@ mod tests {
 
     /// Takes the feed's events until `done` holds for the shared fold;
     /// gives the life events (all but `Changed`) taken on the way.
-    fn shows(feed: &mut Feed, what: &str, mut done: impl FnMut(&Transcript) -> bool) -> Vec<AgentEvent> {
+    fn shows(
+        feed: &mut Feed,
+        what: &str,
+        mut done: impl FnMut(&Transcript) -> bool,
+    ) -> Vec<AgentEvent> {
         let mut life = Vec::new();
         until(what, Duration::from_secs(10), || {
             while let Ok(Some(event)) = feed.events.try_next() {
@@ -1770,13 +2244,19 @@ mod tests {
             .filter_map(|(_, entry)| match entry {
                 Entry::User { text, .. } => Some(format!("user: {text}")),
                 Entry::Agent { text } => Some(format!("agent: {text}")),
-                Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+                Entry::Thought { .. }
+                | Entry::Tool { .. }
+                | Entry::Permission { .. }
+                | Entry::Notice { .. } => None,
             })
             .collect()
     }
 
     fn reply(request: RequestId) -> AgentEvent {
-        AgentEvent::Reply { request, outcome: Ok(()) }
+        AgentEvent::Reply {
+            request,
+            outcome: Ok(()),
+        }
     }
 
     /// What a test drives: the session, its zone's end, the connection and
@@ -1802,8 +2282,11 @@ mod tests {
         let connection = connected(&dir);
         let starting = connection.clone();
         let (sink, mut feed) = AgentSink::with_fault(fault);
-        let session = Session::start_agent_with(move || Ok(starting), agent_request(), Box::new(sink));
-        let ToCore::SpawnAgent(spawn) = recv(&core) else { panic!("not SPAWN_AGENT") };
+        let session =
+            Session::start_agent_with(move || Ok(starting), agent_request(), Box::new(sink));
+        let ToCore::SpawnAgent(spawn) = recv(&core) else {
+            panic!("not SPAWN_AGENT")
+        };
         let expected = client::SpawnAgent {
             req: spawn.req,
             command: "fake-agent".into(),
@@ -1817,19 +2300,32 @@ mod tests {
             ..client::SpawnAgent::default()
         };
         assert_eq!(spawn, expected);
-        let life = shows(&mut feed, "the agent ready", |log| matches!(log.agent(), AgentState::Ready { .. }));
+        let life = shows(&mut feed, "the agent ready", |log| {
+            matches!(log.agent(), AgentState::Ready { .. })
+        });
         match life.as_slice() {
             [] => assert_eq!(next_life(&mut feed), AgentEvent::SessionRunning),
             [AgentEvent::SessionRunning] => {}
             other => panic!("unexpected life events: {other:?}"),
         }
-        assert_eq!(session.id_and_key(), Some((AGENT, SessionKey::from_wire("k7"))));
-        Agent { _dir: dir, session, feed, connection, core }
+        assert_eq!(
+            session.id_and_key(),
+            Some((AGENT, SessionKey::from_wire("k7")))
+        );
+        Agent {
+            _dir: dir,
+            session,
+            feed,
+            connection,
+            core,
+        }
     }
 
     fn agent_session(tag: &str) -> Agent {
         let mut agent = MiniAgent::default();
-        agent_session_with(tag, None, move |message, stream| agent.answer(message, stream))
+        agent_session_with(tag, None, move |message, stream| {
+            agent.answer(message, stream)
+        })
     }
 
     /// 4.1 and 4.2: a protocol 4 core is sent `SPAWN_AGENT` with the
@@ -1839,12 +2335,29 @@ mod tests {
     fn an_agent_session_starts_and_runs_a_turn() {
         let mut agent = agent_session("agent-turn");
         let req = agent.session.prompt("hi").unwrap();
-        assert_eq!(recv(&agent.core), ToCore::AgentPrompt(client::AgentPrompt::text(req, AGENT, "hi")));
-        let ended = |log: &Transcript| *log.turn() == TurnState::Ended { stop: StopReason::EndTurn };
-        assert_eq!(shows(&mut agent.feed, "the turn's end", ended), [reply(req)]);
-        assert_eq!(says(agent.feed.shared.lock().transcript()), ["user: hi", "agent: hello back"]);
+        assert_eq!(
+            recv(&agent.core),
+            ToCore::AgentPrompt(client::AgentPrompt::text(req, AGENT, "hi"))
+        );
+        let ended = |log: &Transcript| {
+            *log.turn()
+                == TurnState::Ended {
+                    stop: StopReason::EndTurn,
+                }
+        };
+        assert_eq!(
+            shows(&mut agent.feed, "the turn's end", ended),
+            [reply(req)]
+        );
+        assert_eq!(
+            says(agent.feed.shared.lock().transcript()),
+            ["user: hi", "agent: hello back"]
+        );
         agent.session.close();
-        assert_eq!(recv(&agent.core), ToCore::Close(client::SessionRef { session: AGENT }));
+        assert_eq!(
+            recv(&agent.core),
+            ToCore::Close(client::SessionRef { session: AGENT })
+        );
     }
 
     /// `agents-prompt-images` 4.1: a text goes out as an upload numbered by
@@ -1857,35 +2370,55 @@ mod tests {
     fn an_uploaded_text_and_its_read_go_out_and_their_answers_come_back() {
         use crate::agent::transcript::{Attachment, AttachmentId};
         use client::PromptAttachment;
-        let kept = Attachment::Text { id: AttachmentId(1), name: "cargo test".into(), bytes: 3 };
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-        let entry = Entry::User { text: "why?".into(), attachments: vec![kept.clone(), link.clone()] };
+        let kept = Attachment::Text {
+            id: AttachmentId(1),
+            name: "cargo test".into(),
+            bytes: 3,
+        };
+        let link = Attachment::Link {
+            path: "src/a.rs".into(),
+            name: "a.rs".into(),
+        };
+        let entry = Entry::User {
+            text: "why?".into(),
+            attachments: vec![kept.clone(), link.clone()],
+        };
         let mut mini = MiniAgent::default();
-        let mut agent = agent_session_with("agent-attach", None, move |message, stream| match message {
-            ToCore::AgentUploadBegin(begin) => ok(stream, begin.req),
-            ToCore::AgentUploadChunk(_) => {}
-            ToCore::AgentUploadEnd(end) => ok(stream, end.req),
-            ToCore::AgentPrompt(prompt) if !prompt.attachments.is_empty() => {
-                ok(stream, prompt.req);
-                let added = mini.added(entry.clone());
-                let ended = Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } };
-                transcript(stream, &[added, ended]);
-            }
-            ToCore::AgentReadAttachment(read) if read.id == 1 => send(
-                stream,
-                ToClient::Attachment(client::AttachmentPiece {
-                    req: read.req,
-                    session: read.session,
-                    id: 1,
-                    offset: read.offset,
-                    total: 3,
-                    data: b"ok\n".to_vec(),
-                }),
-            ),
-            ToCore::AgentReadAttachment(read) => refuse(stream, read.req, "attachment 9 is no longer kept"),
-            other => mini.answer(other, stream),
-        });
-        let upload = agent.session.upload(client::UploadKind::Text, "cargo test", b"ok\n"[..].into()).unwrap();
+        let mut agent =
+            agent_session_with("agent-attach", None, move |message, stream| match message {
+                ToCore::AgentUploadBegin(begin) => ok(stream, begin.req),
+                ToCore::AgentUploadChunk(_) => {}
+                ToCore::AgentUploadEnd(end) => ok(stream, end.req),
+                ToCore::AgentPrompt(prompt) if !prompt.attachments.is_empty() => {
+                    ok(stream, prompt.req);
+                    let added = mini.added(entry.clone());
+                    let ended = Event::Turn {
+                        state: TurnState::Ended {
+                            stop: StopReason::EndTurn,
+                        },
+                    };
+                    transcript(stream, &[added, ended]);
+                }
+                ToCore::AgentReadAttachment(read) if read.id == 1 => send(
+                    stream,
+                    ToClient::Attachment(client::AttachmentPiece {
+                        req: read.req,
+                        session: read.session,
+                        id: 1,
+                        offset: read.offset,
+                        total: 3,
+                        data: b"ok\n".to_vec(),
+                    }),
+                ),
+                ToCore::AgentReadAttachment(read) => {
+                    refuse(stream, read.req, "attachment 9 is no longer kept")
+                }
+                other => mini.answer(other, stream),
+            });
+        let upload = agent
+            .session
+            .upload(client::UploadKind::Text, "cargo test", b"ok\n"[..].into())
+            .unwrap();
         let begin = client::AgentUploadBegin {
             req: upload,
             session: AGENT,
@@ -1895,27 +2428,87 @@ mod tests {
             bytes: 3,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentUploadBegin(begin));
-        let piece = client::AgentUploadChunk { session: AGENT, upload, data: b"ok\n".to_vec() };
+        let piece = client::AgentUploadChunk {
+            session: AGENT,
+            upload,
+            data: b"ok\n".to_vec(),
+        };
         assert_eq!(recv(&agent.core), ToCore::AgentUploadChunk(piece));
-        assert_eq!(recv(&agent.core), ToCore::AgentUploadEnd(client::AgentUploadEnd { req: upload, session: AGENT, upload }));
-        assert_eq!(next_life(&mut agent.feed), AgentEvent::UploadProgress { request: upload, sent: 3 });
-        let parts = vec![PromptAttachment::Upload { upload }, PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() }];
+        assert_eq!(
+            recv(&agent.core),
+            ToCore::AgentUploadEnd(client::AgentUploadEnd {
+                req: upload,
+                session: AGENT,
+                upload
+            })
+        );
+        assert_eq!(
+            next_life(&mut agent.feed),
+            AgentEvent::UploadProgress {
+                request: upload,
+                sent: 3
+            }
+        );
+        let parts = vec![
+            PromptAttachment::Upload { upload },
+            PromptAttachment::Link {
+                path: "src/a.rs".into(),
+                name: "a.rs".into(),
+            },
+        ];
         let prompt = agent.session.prompt_with("why?", parts.clone()).unwrap();
-        let sent = client::AgentPrompt { attachments: parts, ..client::AgentPrompt::text(prompt, AGENT, "why?") };
+        let sent = client::AgentPrompt {
+            attachments: parts,
+            ..client::AgentPrompt::text(prompt, AGENT, "why?")
+        };
         assert_eq!(recv(&agent.core), ToCore::AgentPrompt(sent));
-        let ended = |log: &Transcript| *log.turn() == TurnState::Ended { stop: StopReason::EndTurn };
-        assert_eq!(shows(&mut agent.feed, "the turn's end", ended), [reply(upload), reply(prompt)]);
-        let held: Vec<Entry> = agent.feed.shared.lock().transcript().entries().map(|(_, entry)| entry.clone()).collect();
-        assert_eq!(held, [Entry::User { text: "why?".into(), attachments: vec![kept, link] }]);
+        let ended = |log: &Transcript| {
+            *log.turn()
+                == TurnState::Ended {
+                    stop: StopReason::EndTurn,
+                }
+        };
+        assert_eq!(
+            shows(&mut agent.feed, "the turn's end", ended),
+            [reply(upload), reply(prompt)]
+        );
+        let held: Vec<Entry> = agent
+            .feed
+            .shared
+            .lock()
+            .transcript()
+            .entries()
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        assert_eq!(
+            held,
+            [Entry::User {
+                text: "why?".into(),
+                attachments: vec![kept, link]
+            }]
+        );
 
         let read = agent.session.read_attachment(1, 0).unwrap();
-        let asked = client::AgentReadAttachment { req: read, session: AGENT, id: 1, offset: 0 };
+        let asked = client::AgentReadAttachment {
+            req: read,
+            session: AGENT,
+            id: 1,
+            offset: 0,
+        };
         assert_eq!(recv(&agent.core), ToCore::AgentReadAttachment(asked));
-        let piece = AgentEvent::Attachment { request: read, offset: 0, total: 3, data: b"ok\n".to_vec() };
+        let piece = AgentEvent::Attachment {
+            request: read,
+            offset: 0,
+            total: 3,
+            data: b"ok\n".to_vec(),
+        };
         assert_eq!(next_life(&mut agent.feed), piece);
         let gone = agent.session.read_attachment(9, 0).unwrap();
         recv(&agent.core);
-        let refused = AgentEvent::Reply { request: gone, outcome: Err(ReplyError::Failed("attachment 9 is no longer kept".into())) };
+        let refused = AgentEvent::Reply {
+            request: gone,
+            outcome: Err(ReplyError::Failed("attachment 9 is no longer kept".into())),
+        };
         assert_eq!(next_life(&mut agent.feed), refused);
     }
 
@@ -1926,43 +2519,75 @@ mod tests {
     #[test]
     fn a_restart_goes_out_as_agent_restart_and_its_answers_come_back() {
         let mut restarts = 0;
-        let mut agent = agent_session_with("agent-restart", None, move |message, stream| match message {
-            ToCore::SpawnAgent(spawn) => {
-                send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
-                transcript(stream, &[Event::Agent { state: ready }]);
-            }
-            // The agent exits on its first prompt; the core keeps the
-            // session for a continue (no `EXIT`).
-            ToCore::AgentPrompt(prompt) => {
-                ok(stream, prompt.req);
-                let exited = AgentState::Exited { code: Some(1), stderr: "boom".into() };
-                transcript(stream, &[Event::Agent { state: exited }]);
-            }
-            ToCore::AgentRestart(restart) if restarts == 0 => {
-                restarts += 1;
-                ok(stream, restart.req);
-                let notice = Entry::Notice {
-                    level: crate::agent::transcript::NoticeLevel::Info,
-                    text: "the agent was started again to continue the conversation".into(),
-                };
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
-                transcript(
-                    stream,
-                    &[
-                        Event::Added { id: EntryId(1), entry: notice },
-                        Event::Agent { state: AgentState::Starting },
-                        Event::Agent { state: ready },
-                    ],
-                );
-            }
-            ToCore::AgentRestart(restart) => refuse(stream, restart.req, "session 7: the agent hasn't ended"),
-            _ => {}
-        });
+        let mut agent =
+            agent_session_with(
+                "agent-restart",
+                None,
+                move |message, stream| match message {
+                    ToCore::SpawnAgent(spawn) => {
+                        send(
+                            stream,
+                            ToClient::Spawned(Spawned {
+                                req: spawn.req,
+                                session: AGENT,
+                                pid: 4242,
+                                key: "k7".into(),
+                            }),
+                        );
+                        let ready = AgentState::Ready {
+                            name: Some("fake".into()),
+                            version: None,
+                        };
+                        transcript(stream, &[Event::Agent { state: ready }]);
+                    }
+                    // The agent exits on its first prompt; the core keeps the
+                    // session for a continue (no `EXIT`).
+                    ToCore::AgentPrompt(prompt) => {
+                        ok(stream, prompt.req);
+                        let exited = AgentState::Exited {
+                            code: Some(1),
+                            stderr: "boom".into(),
+                        };
+                        transcript(stream, &[Event::Agent { state: exited }]);
+                    }
+                    ToCore::AgentRestart(restart) if restarts == 0 => {
+                        restarts += 1;
+                        ok(stream, restart.req);
+                        let notice = Entry::Notice {
+                            level: crate::agent::transcript::NoticeLevel::Info,
+                            text: "the agent was started again to continue the conversation".into(),
+                        };
+                        let ready = AgentState::Ready {
+                            name: Some("fake".into()),
+                            version: None,
+                        };
+                        transcript(
+                            stream,
+                            &[
+                                Event::Added {
+                                    id: EntryId(1),
+                                    entry: notice,
+                                },
+                                Event::Agent {
+                                    state: AgentState::Starting,
+                                },
+                                Event::Agent { state: ready },
+                            ],
+                        );
+                    }
+                    ToCore::AgentRestart(restart) => {
+                        refuse(stream, restart.req, "session 7: the agent hasn't ended")
+                    }
+                    _ => {}
+                },
+            );
         let prompt = agent.session.prompt("crash").unwrap();
         recv(&agent.core);
         let exited = |log: &Transcript| matches!(log.agent(), AgentState::Exited { .. });
-        assert_eq!(shows(&mut agent.feed, "the agent exited", exited), [reply(prompt)]);
+        assert_eq!(
+            shows(&mut agent.feed, "the agent exited", exited),
+            [reply(prompt)]
+        );
         let request = AgentRestartRequest {
             command: "fake-agent".into(),
             args: vec!["--second".into()],
@@ -1979,10 +2604,18 @@ mod tests {
             terminals: true,
         };
         assert_eq!(recv(&agent.core), ToCore::AgentRestart(sent));
-        let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1;
-        assert_eq!(shows(&mut agent.feed, "the continued agent ready", ready), [reply(req)]);
+        let ready = |log: &Transcript| {
+            matches!(log.agent(), AgentState::Ready { .. }) && log.entries().count() == 1
+        };
+        assert_eq!(
+            shows(&mut agent.feed, "the continued agent ready", ready),
+            [reply(req)]
+        );
         let again = agent.session.restart(request).unwrap();
-        let refused = AgentEvent::Reply { request: again, outcome: Err("session 7: the agent hasn't ended".into()) };
+        let refused = AgentEvent::Reply {
+            request: again,
+            outcome: Err("session 7: the agent hasn't ended".into()),
+        };
         assert_eq!(next_life(&mut agent.feed), refused);
     }
 
@@ -1991,32 +2624,73 @@ mod tests {
     /// a choice goes out as `AGENT_CHOOSE`, its refusal under its id.
     #[test]
     fn a_list_and_a_choice_go_out_and_their_answers_come_back() {
-        let mut agent = agent_session_with("agent-list", None, move |message, stream| match message {
-            ToCore::SpawnAgent(spawn) => {
-                send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
-                transcript(stream, &[Event::Agent { state: ready }]);
-            }
-            ToCore::AgentList(list) => {
-                let conversations = vec![client::ListedConversation { id: "s1".into(), title: None, updated: None }];
-                let listed = client::AgentConversations { req: list.req, session: AGENT, conversations, next: None };
-                send(stream, ToClient::AgentConversations(listed));
-            }
-            ToCore::AgentChoose(choose) => refuse(stream, choose.req, "session 7: the agent isn't choosing"),
-            _ => {}
-        });
+        let mut agent =
+            agent_session_with("agent-list", None, move |message, stream| match message {
+                ToCore::SpawnAgent(spawn) => {
+                    send(
+                        stream,
+                        ToClient::Spawned(Spawned {
+                            req: spawn.req,
+                            session: AGENT,
+                            pid: 4242,
+                            key: "k7".into(),
+                        }),
+                    );
+                    let ready = AgentState::Ready {
+                        name: Some("fake".into()),
+                        version: None,
+                    };
+                    transcript(stream, &[Event::Agent { state: ready }]);
+                }
+                ToCore::AgentList(list) => {
+                    let conversations = vec![client::ListedConversation {
+                        id: "s1".into(),
+                        title: None,
+                        updated: None,
+                    }];
+                    let listed = client::AgentConversations {
+                        req: list.req,
+                        session: AGENT,
+                        conversations,
+                        next: None,
+                    };
+                    send(stream, ToClient::AgentConversations(listed));
+                }
+                ToCore::AgentChoose(choose) => {
+                    refuse(stream, choose.req, "session 7: the agent isn't choosing")
+                }
+                _ => {}
+            });
         let req = agent.session.list(Some("c1".into())).unwrap();
-        let sent = client::AgentList { req, session: AGENT, cursor: Some("c1".into()) };
+        let sent = client::AgentList {
+            req,
+            session: AGENT,
+            cursor: Some("c1".into()),
+        };
         assert_eq!(recv(&agent.core), ToCore::AgentList(sent));
         let page = crate::agent::conversations::Page {
-            conversations: vec![crate::agent::conversations::Listed { id: "s1".into(), title: None, updated: None }],
+            conversations: vec![crate::agent::conversations::Listed {
+                id: "s1".into(),
+                title: None,
+                updated: None,
+            }],
             next: None,
         };
-        assert_eq!(next_life(&mut agent.feed), AgentEvent::Conversations { request: req, page });
+        assert_eq!(
+            next_life(&mut agent.feed),
+            AgentEvent::Conversations { request: req, page }
+        );
         let chose = agent.session.choose(Some("s1".into())).unwrap();
-        let sent = client::AgentChoose { req: chose, session: AGENT, conversation: Some("s1".into()) };
+        let sent = client::AgentChoose {
+            req: chose,
+            session: AGENT,
+            conversation: Some("s1".into()),
+        };
         assert_eq!(recv(&agent.core), ToCore::AgentChoose(sent));
-        let refused = AgentEvent::Reply { request: chose, outcome: Err("session 7: the agent isn't choosing".into()) };
+        let refused = AgentEvent::Reply {
+            request: chose,
+            outcome: Err("session 7: the agent isn't choosing".into()),
+        };
         assert_eq!(next_life(&mut agent.feed), refused);
     }
 
@@ -2026,27 +2700,65 @@ mod tests {
     #[test]
     fn a_set_option_goes_out_and_its_answer_comes_back() {
         use client::OptionValue;
-        let mut agent = agent_session_with("agent-set-option", None, move |message, stream| match message {
-            ToCore::SpawnAgent(spawn) => {
-                send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
-                transcript(stream, &[Event::Agent { state: ready }]);
-            }
-            ToCore::AgentSetOption(set) if set.option == "mode" => ok(stream, set.req),
-            ToCore::AgentSetOption(set) => refuse(stream, set.req, "session 7: the agent offers no option \"nope\""),
-            _ => {}
-        });
-        let choice = OptionValue::Choice { value: "plan".into() };
+        let mut agent =
+            agent_session_with(
+                "agent-set-option",
+                None,
+                move |message, stream| match message {
+                    ToCore::SpawnAgent(spawn) => {
+                        send(
+                            stream,
+                            ToClient::Spawned(Spawned {
+                                req: spawn.req,
+                                session: AGENT,
+                                pid: 4242,
+                                key: "k7".into(),
+                            }),
+                        );
+                        let ready = AgentState::Ready {
+                            name: Some("fake".into()),
+                            version: None,
+                        };
+                        transcript(stream, &[Event::Agent { state: ready }]);
+                    }
+                    ToCore::AgentSetOption(set) if set.option == "mode" => ok(stream, set.req),
+                    ToCore::AgentSetOption(set) => refuse(
+                        stream,
+                        set.req,
+                        "session 7: the agent offers no option \"nope\"",
+                    ),
+                    _ => {}
+                },
+            );
+        let choice = OptionValue::Choice {
+            value: "plan".into(),
+        };
         let req = agent.session.set_option("mode", choice.clone()).unwrap();
-        let sent = client::AgentSetOption { req, session: AGENT, option: "mode".into(), value: choice };
+        let sent = client::AgentSetOption {
+            req,
+            session: AGENT,
+            option: "mode".into(),
+            value: choice,
+        };
         assert_eq!(recv(&agent.core), ToCore::AgentSetOption(sent));
         assert_eq!(next_life(&mut agent.feed), reply(req));
         let toggle = OptionValue::Toggle { on: true };
         let refused = agent.session.set_option("nope", toggle.clone()).unwrap();
-        let sent = client::AgentSetOption { req: refused, session: AGENT, option: "nope".into(), value: toggle };
+        let sent = client::AgentSetOption {
+            req: refused,
+            session: AGENT,
+            option: "nope".into(),
+            value: toggle,
+        };
         assert_eq!(recv(&agent.core), ToCore::AgentSetOption(sent));
         let outcome = Err("session 7: the agent offers no option \"nope\"".into());
-        assert_eq!(next_life(&mut agent.feed), AgentEvent::Reply { request: refused, outcome });
+        assert_eq!(
+            next_life(&mut agent.feed),
+            AgentEvent::Reply {
+                request: refused,
+                outcome
+            }
+        );
     }
 
     /// `agents-login` 7.1: a login choice goes out as `AGENT_LOGIN` on the
@@ -2055,33 +2767,61 @@ mod tests {
     #[test]
     fn a_login_goes_out_as_agent_login_and_its_answers_come_back() {
         let mut logins = 0;
-        let mut agent = agent_session_with("agent-login", None, move |message, stream| match message {
-            ToCore::SpawnAgent(spawn) => {
-                // The scripted core takes the login whatever the agent's
-                // state; the fold of `LoginRequired` is the transcript's.
-                send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
-                let ready = AgentState::Ready { name: Some("fake".into()), version: None };
-                transcript(stream, &[Event::Agent { state: ready }]);
-            }
-            ToCore::AgentLogin(login) if logins == 0 => {
-                logins += 1;
-                ok(stream, login.req);
-                let logging_in = AgentState::LoggingIn { method: login.method.clone(), name: "Log in with Google".into() };
-                transcript(stream, &[Event::Agent { state: logging_in }]);
-            }
-            ToCore::AgentLogin(login) => refuse(stream, login.req, "session 7: the agent isn't waiting for a login"),
-            _ => {}
-        });
+        let mut agent =
+            agent_session_with("agent-login", None, move |message, stream| match message {
+                ToCore::SpawnAgent(spawn) => {
+                    // The scripted core takes the login whatever the agent's
+                    // state; the fold of `LoginRequired` is the transcript's.
+                    send(
+                        stream,
+                        ToClient::Spawned(Spawned {
+                            req: spawn.req,
+                            session: AGENT,
+                            pid: 4242,
+                            key: "k7".into(),
+                        }),
+                    );
+                    let ready = AgentState::Ready {
+                        name: Some("fake".into()),
+                        version: None,
+                    };
+                    transcript(stream, &[Event::Agent { state: ready }]);
+                }
+                ToCore::AgentLogin(login) if logins == 0 => {
+                    logins += 1;
+                    ok(stream, login.req);
+                    let logging_in = AgentState::LoggingIn {
+                        method: login.method.clone(),
+                        name: "Log in with Google".into(),
+                    };
+                    transcript(stream, &[Event::Agent { state: logging_in }]);
+                }
+                ToCore::AgentLogin(login) => refuse(
+                    stream,
+                    login.req,
+                    "session 7: the agent isn't waiting for a login",
+                ),
+                _ => {}
+            });
         let req = agent.session.login("google").unwrap();
         assert_eq!(
             recv(&agent.core),
-            ToCore::AgentLogin(client::AgentLogin { req, session: AGENT, method: "google".into() })
+            ToCore::AgentLogin(client::AgentLogin {
+                req,
+                session: AGENT,
+                method: "google".into()
+            })
         );
         let logging_in = |log: &Transcript| matches!(log.agent(), AgentState::LoggingIn { method, .. } if method == "google");
-        assert_eq!(shows(&mut agent.feed, "the agent logging in", logging_in), [reply(req)]);
+        assert_eq!(
+            shows(&mut agent.feed, "the agent logging in", logging_in),
+            [reply(req)]
+        );
         let again = agent.session.login("google").unwrap();
-        let refused =
-            AgentEvent::Reply { request: again, outcome: Err("session 7: the agent isn't waiting for a login".into()) };
+        let refused = AgentEvent::Reply {
+            request: again,
+            outcome: Err("session 7: the agent isn't waiting for a login".into()),
+        };
         assert_eq!(next_life(&mut agent.feed), refused);
     }
 
@@ -2092,7 +2832,15 @@ mod tests {
         let dir = temp_dir("agent-continuing");
         let core = scripted_core_at(&dir, 4, |message, stream| {
             if let ToCore::SpawnAgent(spawn) = message {
-                send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
+                send(
+                    stream,
+                    ToClient::Spawned(Spawned {
+                        req: spawn.req,
+                        session: AGENT,
+                        pid: 4242,
+                        key: "k7".into(),
+                    }),
+                );
             }
         });
         let connection = connected(&dir);
@@ -2109,14 +2857,25 @@ mod tests {
         let request = crate::agent::spawn::continuing(agent_request(), &conversation);
         let (sink, _feed) = AgentSink::with_fault(None);
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
-        let ToCore::SpawnAgent(spawn) = recv(&core) else { panic!("not SPAWN_AGENT") };
+        let ToCore::SpawnAgent(spawn) = recv(&core) else {
+            panic!("not SPAWN_AGENT")
+        };
         assert_eq!(spawn.cwd.as_deref(), Some("/home/u/src"));
         assert_eq!(
             spawn.conversation,
-            Some(client::AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() })
+            Some(client::AgentConversation {
+                id: "sess-1".into(),
+                cwd: "/home/u/src".into()
+            })
         );
-        assert_eq!((spawn.command.as_str(), spawn.profile.as_deref()), ("fake-agent", Some("Claude")));
-        assert!(spawn.options.is_empty(), "a continue sends no starting values");
+        assert_eq!(
+            (spawn.command.as_str(), spawn.profile.as_deref()),
+            ("fake-agent", Some("Claude"))
+        );
+        assert!(
+            spawn.options.is_empty(),
+            "a continue sends no starting values"
+        );
         eventually(|| session.id_and_key() == Some((AGENT, SessionKey::from_wire("k7"))));
     }
 
@@ -2131,13 +2890,22 @@ mod tests {
         assert_eq!(shows(&mut agent.feed, "the turn", working), [reply(first)]);
         let second = agent.session.prompt("next").unwrap();
         let waiting = |log: &Transcript| *log.slot() == Slot::waiting("next");
-        assert_eq!(shows(&mut agent.feed, "the queued prompt", waiting), [reply(second)]);
+        assert_eq!(
+            shows(&mut agent.feed, "the queued prompt", waiting),
+            [reply(second)]
+        );
         let third = agent.session.prompt("third").unwrap();
-        let refused = AgentEvent::Reply { request: third, outcome: Err("a prompt is already queued".into()) };
+        let refused = AgentEvent::Reply {
+            request: third,
+            outcome: Err("a prompt is already queued".into()),
+        };
         assert_eq!(next_life(&mut agent.feed), refused);
         let removed = agent.session.unqueue().unwrap();
         let empty = |log: &Transcript| *log.slot() == Slot::Empty;
-        assert_eq!(shows(&mut agent.feed, "the slot emptied", empty), [reply(removed)]);
+        assert_eq!(
+            shows(&mut agent.feed, "the slot emptied", empty),
+            [reply(removed)]
+        );
         let sent: Vec<ToCore> = settled(&agent.connection, &agent.core);
         assert_eq!(
             sent,
@@ -2145,7 +2913,10 @@ mod tests {
                 ToCore::AgentPrompt(client::AgentPrompt::text(first, AGENT, "long")),
                 ToCore::AgentPrompt(client::AgentPrompt::text(second, AGENT, "next")),
                 ToCore::AgentPrompt(client::AgentPrompt::text(third, AGENT, "third")),
-                ToCore::AgentUnqueue(client::AgentRequest { req: removed, session: AGENT }),
+                ToCore::AgentUnqueue(client::AgentRequest {
+                    req: removed,
+                    session: AGENT
+                }),
             ]
         );
     }
@@ -2161,53 +2932,92 @@ mod tests {
         let first = agent.session.prompt("long").unwrap();
         let second = agent.session.prompt("next").unwrap();
         let waiting = |log: &Transcript| *log.slot() == Slot::waiting("next");
-        assert_eq!(shows(&mut agent.feed, "the queued prompt", waiting), [reply(first), reply(second)]);
+        assert_eq!(
+            shows(&mut agent.feed, "the queued prompt", waiting),
+            [reply(first), reply(second)]
+        );
 
         assert_eq!(agent.session.cancel(), Ok(()));
         let cancelled = |log: &Transcript| {
-            *log.turn() == TurnState::Ended { stop: StopReason::Cancelled } && *log.slot() == held("next")
+            *log.turn()
+                == TurnState::Ended {
+                    stop: StopReason::Cancelled,
+                }
+                && *log.slot() == held("next")
         };
         assert_eq!(shows(&mut agent.feed, "the prompt held", cancelled), []);
 
         // A new prompt beside the held one starts a turn; the held one stays.
         let beside = agent.session.prompt("beside").unwrap();
         let working = |log: &Transcript| *log.turn() == TurnState::Working;
-        assert_eq!(shows(&mut agent.feed, "the new turn", working), [reply(beside)]);
+        assert_eq!(
+            shows(&mut agent.feed, "the new turn", working),
+            [reply(beside)]
+        );
         assert_eq!(*agent.feed.shared.lock().transcript().slot(), held("next"));
 
         // Sent again during a turn, it waits for that turn.
         let during = agent.session.resend().unwrap();
-        assert_eq!(shows(&mut agent.feed, "the held prompt queued", waiting), [reply(during)]);
+        assert_eq!(
+            shows(&mut agent.feed, "the held prompt queued", waiting),
+            [reply(during)]
+        );
 
         // Held again, and sent again when idle: a turn of its own.
         assert_eq!(agent.session.cancel(), Ok(()));
         let held_again = |log: &Transcript| *log.slot() == held("next");
         shows(&mut agent.feed, "the prompt held again", held_again);
         let idle = agent.session.resend().unwrap();
-        let resent = |log: &Transcript| *log.slot() == Slot::Empty && *log.turn() == TurnState::Working;
-        assert_eq!(shows(&mut agent.feed, "the held prompt's turn", resent), [reply(idle)]);
-        assert_eq!(says(agent.feed.shared.lock().transcript()), ["user: long", "user: beside", "user: next"]);
+        let resent =
+            |log: &Transcript| *log.slot() == Slot::Empty && *log.turn() == TurnState::Working;
+        assert_eq!(
+            shows(&mut agent.feed, "the held prompt's turn", resent),
+            [reply(idle)]
+        );
+        assert_eq!(
+            says(agent.feed.shared.lock().transcript()),
+            ["user: long", "user: beside", "user: next"]
+        );
 
         // A held prompt discarded.
         let more = agent.session.prompt("more").unwrap();
         let queued = |log: &Transcript| *log.slot() == Slot::waiting("more");
-        assert_eq!(shows(&mut agent.feed, "another queued", queued), [reply(more)]);
+        assert_eq!(
+            shows(&mut agent.feed, "another queued", queued),
+            [reply(more)]
+        );
         assert_eq!(agent.session.cancel(), Ok(()));
-        shows(&mut agent.feed, "it held", |log| *log.slot() == held("more"));
+        shows(&mut agent.feed, "it held", |log| {
+            *log.slot() == held("more")
+        });
         let discard = agent.session.unqueue().unwrap();
-        assert_eq!(shows(&mut agent.feed, "the held prompt discarded", |log| *log.slot() == Slot::Empty), [
-            reply(discard)
-        ]);
+        assert_eq!(
+            shows(&mut agent.feed, "the held prompt discarded", |log| *log
+                .slot()
+                == Slot::Empty),
+            [reply(discard)]
+        );
 
         let sent = settled(&agent.connection, &agent.core);
-        let cancels = sent.iter().filter(|message| **message == ToCore::AgentCancel(client::SessionRef { session: AGENT }));
+        let cancels = sent.iter().filter(|message| {
+            **message == ToCore::AgentCancel(client::SessionRef { session: AGENT })
+        });
         assert_eq!(cancels.count(), 3);
-        let resends: Vec<&ToCore> = sent.iter().filter(|message| matches!(message, ToCore::AgentResend(_))).collect();
+        let resends: Vec<&ToCore> = sent
+            .iter()
+            .filter(|message| matches!(message, ToCore::AgentResend(_)))
+            .collect();
         assert_eq!(
             resends,
             [
-                &ToCore::AgentResend(client::AgentRequest { req: during, session: AGENT }),
-                &ToCore::AgentResend(client::AgentRequest { req: idle, session: AGENT }),
+                &ToCore::AgentResend(client::AgentRequest {
+                    req: during,
+                    session: AGENT
+                }),
+                &ToCore::AgentResend(client::AgentRequest {
+                    req: idle,
+                    session: AGENT
+                }),
             ]
         );
     }
@@ -2219,18 +3029,32 @@ mod tests {
         let mut agent = agent_session("agent-permission");
         let asked = agent.session.prompt("ask").unwrap();
         let blocked = |log: &Transcript| *log.turn() == TurnState::Blocked;
-        assert_eq!(shows(&mut agent.feed, "the permission request", blocked), [reply(asked)]);
+        assert_eq!(
+            shows(&mut agent.feed, "the permission request", blocked),
+            [reply(asked)]
+        );
         let entry = 2;
-        let answer = agent.session.answer(entry, Some("allow-once".into())).unwrap();
+        let answer = agent
+            .session
+            .answer(entry, Some("allow-once".into()))
+            .unwrap();
         let answered = |log: &Transcript| {
             log.entries().any(|(id, entry)| {
                 id == EntryId(2)
                     && matches!(entry, Entry::Permission { outcome: Some(PermissionOutcome::Selected { option }), .. } if option == "allow-once")
             })
         };
-        assert_eq!(shows(&mut agent.feed, "the answer", answered), [reply(answer)]);
+        assert_eq!(
+            shows(&mut agent.feed, "the answer", answered),
+            [reply(answer)]
+        );
         let sent = settled(&agent.connection, &agent.core);
-        let permission = client::AgentPermission { req: answer, session: AGENT, entry, option: Some("allow-once".into()) };
+        let permission = client::AgentPermission {
+            req: answer,
+            session: AGENT,
+            entry,
+            option: Some("allow-once".into()),
+        };
         assert_eq!(sent.last(), Some(&ToCore::AgentPermission(permission)));
     }
 
@@ -2246,7 +3070,9 @@ mod tests {
     #[test]
     #[ignore = "needs BRINDLE_TEST_SERVER_HELPER and BRINDLE_FAKE_ACP_AGENT, built helpers"]
     fn a_real_core_runs_an_agent_session_and_a_broken_one_stays_listed() {
-        let helper = std::path::PathBuf::from(std::env::var_os("BRINDLE_TEST_SERVER_HELPER").expect("the helper"));
+        let helper = std::path::PathBuf::from(
+            std::env::var_os("BRINDLE_TEST_SERVER_HELPER").expect("the helper"),
+        );
         let fake = std::env::var("BRINDLE_FAKE_ACP_AGENT").expect("the fake agent");
         let temp = temp_dir("agent-real");
         let script = temp.join("agent.script");
@@ -2273,7 +3099,9 @@ mod tests {
         // isn't private.
         let dir = temp.join("server");
         let endpoint = Endpoint::at(helper.clone(), dir.clone());
-        let connected = crate::server::client::connect_offering(&endpoint, "agent-real", client::PROTOCOLS).unwrap();
+        let connected =
+            crate::server::client::connect_offering(&endpoint, "agent-real", client::PROTOCOLS)
+                .unwrap();
         assert_eq!(connected.welcome.protocol, 4);
         let connection = Connection::start(endpoint, "agent-real", connected).unwrap();
         let starting = connection.clone();
@@ -2293,14 +3121,28 @@ mod tests {
         let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. });
         shows(&mut feed, "the agent ready", ready);
-        let (id, _) = until("the session running", Duration::from_secs(10), || session.id_and_key());
+        let (id, _) = until("the session running", Duration::from_secs(10), || {
+            session.id_and_key()
+        });
 
         let req = session.prompt("hi").unwrap();
-        let ended = |log: &Transcript| says(log).len() == 2 && *log.turn() == TurnState::Ended { stop: StopReason::EndTurn };
+        let ended = |log: &Transcript| {
+            says(log).len() == 2
+                && *log.turn()
+                    == TurnState::Ended {
+                        stop: StopReason::EndTurn,
+                    }
+        };
         assert_eq!(shows(&mut feed, "the turn's end", ended), [reply(req)]);
-        assert_eq!(says(feed.shared.lock().transcript()), ["user: hi", "agent: hello back"]);
+        assert_eq!(
+            says(feed.shared.lock().transcript()),
+            ["user: hi", "agent: hello back"]
+        );
         let listed = connection.list().unwrap();
-        let info = listed.iter().find(|info| info.session == id).expect("listed");
+        let info = listed
+            .iter()
+            .find(|info| info.session == id)
+            .expect("listed");
         assert_eq!(info.profile.as_deref(), Some("Fake"));
 
         // The marker in the next answer panics the sink: broken, detached.
@@ -2316,12 +3158,23 @@ mod tests {
         });
         assert!(why.contains(crate::zone_feed::SINK_PANIC), "{why}");
         assert!(heard.contains(&reply(req)), "{heard:?}");
-        assert_eq!(session.prompt("more"), Err(NotSent::Gone), "no longer shown");
+        assert_eq!(
+            session.prompt("more"),
+            Err(NotSent::Gone),
+            "no longer shown"
+        );
         let detached = || {
             let listed = connection.list().ok()?;
-            listed.into_iter().find(|info| info.session == id).filter(|info| !info.attached)
+            listed
+                .into_iter()
+                .find(|info| info.session == id)
+                .filter(|info| !info.attached)
         };
-        until("the session listed, detached", Duration::from_secs(10), detached);
+        until(
+            "the session listed, detached",
+            Duration::from_secs(10),
+            detached,
+        );
 
         let stop = crate::server::hide_window(&mut std::process::Command::new(&helper))
             .arg("stop")
@@ -2341,12 +3194,22 @@ mod tests {
             ToCore::AgentPrompt(_) => {}
             _ => agent.answer(message, stream),
         };
-        let Agent { _dir, session, mut feed, connection, core } = agent_session_with("agent-link", None, answer);
+        let Agent {
+            _dir,
+            session,
+            mut feed,
+            connection,
+            core,
+        } = agent_session_with("agent-link", None, answer);
         // The scripted core goes once its report channel is gone: after
         // reading the next message, which it never answers.
         drop(core);
         let req = session.prompt("unanswered").unwrap();
-        let AgentEvent::Reply { request, outcome: Err(ReplyError::Unanswered(why)) } = next_life(&mut feed) else {
+        let AgentEvent::Reply {
+            request,
+            outcome: Err(ReplyError::Unanswered(why)),
+        } = next_life(&mut feed)
+        else {
             panic!("not unanswered")
         };
         assert_eq!(request, req);
@@ -2371,12 +3234,25 @@ mod tests {
         );
         let starting = Err(NotSent::Starting);
         assert_eq!(session.prompt("hi"), starting);
-        assert_eq!((session.resend(), session.unqueue(), session.answer(1, None)), (starting, starting, starting));
-        assert_eq!((session.fetch(1, 1024), session.list(None), session.choose(None)), (starting, starting, starting));
+        assert_eq!(
+            (session.resend(), session.unqueue(), session.answer(1, None)),
+            (starting, starting, starting)
+        );
+        assert_eq!(
+            (
+                session.fetch(1, 1024),
+                session.list(None),
+                session.choose(None)
+            ),
+            (starting, starting, starting)
+        );
         assert_eq!(session.cancel(), Err(NotSent::Starting));
         release.send(()).unwrap();
         // A connection that fails is no server.
-        assert_eq!(next_life(&mut feed), AgentEvent::Failed(StartFailure::NoServer("offline".into())));
+        assert_eq!(
+            next_life(&mut feed),
+            AgentEvent::Failed(StartFailure::NoServer("offline".into()))
+        );
         assert_eq!(session.prompt("hi"), Err(NotSent::Gone));
         assert_eq!(session.cancel(), Err(NotSent::Gone));
     }
@@ -2393,11 +3269,19 @@ mod tests {
         let connection = connected(&dir);
         let starting = connection.clone();
         let (sink, mut feed) = AgentSink::with_fault(None);
-        let session = Session::start_agent_with(move || Ok(starting), agent_request(), Box::new(sink));
+        let session =
+            Session::start_agent_with(move || Ok(starting), agent_request(), Box::new(sink));
         assert!(matches!(recv(&core), ToCore::SpawnAgent(_)));
-        assert_eq!(next_life(&mut feed), AgentEvent::SessionRunning, "the only life event of a start");
+        assert_eq!(
+            next_life(&mut feed),
+            AgentEvent::SessionRunning,
+            "the only life event of a start"
+        );
         let req = session.prompt("hi").expect("sent once the session runs");
-        assert_eq!(recv(&core), ToCore::AgentPrompt(client::AgentPrompt::text(req, AGENT, "hi")));
+        assert_eq!(
+            recv(&core),
+            ToCore::AgentPrompt(client::AgentPrompt::text(req, AGENT, "hi"))
+        );
         drop(connection);
     }
 
@@ -2409,21 +3293,37 @@ mod tests {
         let dir = temp_dir("agent-attach-running");
         let _core = scripted_core_at(&dir, 4, |message, stream| {
             if let ToCore::Attach(attach) = message {
-                let start = client::ReplayStart { req: Some(attach.req), session: AGENT, pid: 4242 };
+                let start = client::ReplayStart {
+                    req: Some(attach.req),
+                    session: AGENT,
+                    pid: 4242,
+                };
                 send(stream, ToClient::ReplayStart(start));
-                send(stream, ToClient::ReplayEnd(client::SessionRef { session: AGENT }));
+                send(
+                    stream,
+                    ToClient::ReplayEnd(client::SessionRef { session: AGENT }),
+                );
             }
         });
         let connection = connected(&dir);
         let (sink, mut feed) = AgentSink::with_fault(None);
-        let request = AttachRequest { session: AGENT, key: SessionKey::from_wire("k7"), when: Attaching::Now { cols: 0, rows: 0 } };
+        let request = AttachRequest {
+            session: AGENT,
+            key: SessionKey::from_wire("k7"),
+            when: Attaching::Now { cols: 0, rows: 0 },
+        };
         let session = Session::attach_with(move || Ok(connection), request, Box::new(sink));
         let mut life = Vec::new();
-        while !(life.contains(&AgentEvent::SessionRunning) && life.contains(&AgentEvent::Replay(false))) {
+        while !(life.contains(&AgentEvent::SessionRunning)
+            && life.contains(&AgentEvent::Replay(false)))
+        {
             life.push(next_life(&mut feed));
         }
         let at = |event: &AgentEvent| life.iter().position(|seen| seen == event).expect("taken");
-        assert!(at(&AgentEvent::Replay(true)) < at(&AgentEvent::SessionRunning), "{life:?}");
+        assert!(
+            at(&AgentEvent::Replay(true)) < at(&AgentEvent::SessionRunning),
+            "{life:?}"
+        );
         assert_eq!(life.len(), 3, "{life:?}");
         assert!(session.prompt("hi").is_ok());
     }
@@ -2437,7 +3337,8 @@ mod tests {
         let connection = connected(&dir);
         let starting = connection.clone();
         let (sink, mut feed) = AgentSink::with_fault(None);
-        let session = Session::start_agent_with(move || Ok(starting), agent_request(), Box::new(sink));
+        let session =
+            Session::start_agent_with(move || Ok(starting), agent_request(), Box::new(sink));
         let AgentEvent::Failed(StartFailure::TooOld { endpoint }) = next_life(&mut feed) else {
             panic!("not refused as too old")
         };
@@ -2453,27 +3354,52 @@ mod tests {
         let dir = temp_dir("agent-replay");
         let core = scripted_core_at(&dir, 4, |message, stream| {
             if let ToCore::Attach(attach) = message {
-                let start = client::ReplayStart { req: Some(attach.req), session: AGENT, pid: 4242 };
+                let start = client::ReplayStart {
+                    req: Some(attach.req),
+                    session: AGENT,
+                    pid: 4242,
+                };
                 send(stream, ToClient::ReplayStart(start));
-                let said = Event::Added { id: EntryId(1), entry: Entry::Agent { text: "earlier".into() } };
+                let said = Event::Added {
+                    id: EntryId(1),
+                    entry: Entry::Agent {
+                        text: "earlier".into(),
+                    },
+                };
                 transcript(stream, &[said]);
-                send(stream, ToClient::ReplayEnd(client::SessionRef { session: AGENT }));
-                let live = Event::Added { id: EntryId(2), entry: Entry::Agent { text: "now".into() } };
+                send(
+                    stream,
+                    ToClient::ReplayEnd(client::SessionRef { session: AGENT }),
+                );
+                let live = Event::Added {
+                    id: EntryId(2),
+                    entry: Entry::Agent { text: "now".into() },
+                };
                 transcript(stream, &[live]);
             }
         });
         let connection = connected(&dir);
         let (sink, mut feed) = AgentSink::with_fault(None);
-        let request = AttachRequest { session: AGENT, key: SessionKey::from_wire("k7"), when: Attaching::Now { cols: 0, rows: 0 } };
+        let request = AttachRequest {
+            session: AGENT,
+            key: SessionKey::from_wire("k7"),
+            when: Attaching::Now { cols: 0, rows: 0 },
+        };
         let _session = Session::attach_with(move || Ok(connection), request, Box::new(sink));
         let both = |log: &Transcript| log.entries().count() == 2;
         let mut life = shows(&mut feed, "the replay and the live event", both);
         // Its place is `an_attached_sessions_running_event_follows_its_replay_start`'s.
         life.retain(|event| *event != AgentEvent::SessionRunning);
         assert_eq!(life, [AgentEvent::Replay(true), AgentEvent::Replay(false)]);
-        assert_eq!(says(feed.shared.lock().transcript()), ["agent: earlier", "agent: now"]);
+        assert_eq!(
+            says(feed.shared.lock().transcript()),
+            ["agent: earlier", "agent: now"]
+        );
         let changes = feed.shared.lock().take_changes();
-        assert!(changes.reset && changes.status_from == crate::agent::shared::StatusFrom::Replay, "{changes:?}");
+        assert!(
+            changes.reset && changes.status_from == crate::agent::shared::StatusFrom::Replay,
+            "{changes:?}"
+        );
         assert!(matches!(recv(&core), ToCore::Attach(_)));
     }
 
@@ -2483,30 +3409,67 @@ mod tests {
     #[test]
     fn a_fetchs_frames_are_folded_in_front_before_its_reply() {
         let dir = temp_dir("agent-fetch");
-        let added = |id: u64, text: &str| Event::Added { id: EntryId(id), entry: Entry::Agent { text: text.into() } };
+        let added = |id: u64, text: &str| Event::Added {
+            id: EntryId(id),
+            entry: Entry::Agent { text: text.into() },
+        };
         let core = scripted_core_at(&dir, 4, move |message, stream| match message {
             ToCore::Attach(attach) => {
-                let start = client::ReplayStart { req: Some(attach.req), session: AGENT, pid: 4242 };
+                let start = client::ReplayStart {
+                    req: Some(attach.req),
+                    session: AGENT,
+                    pid: 4242,
+                };
                 send(stream, ToClient::ReplayStart(start));
-                transcript(stream, &[Event::Window { from: EntryId(3), earlier: 2 }, added(3, "three"), added(4, "four")]);
-                send(stream, ToClient::ReplayEnd(client::SessionRef { session: AGENT }));
+                transcript(
+                    stream,
+                    &[
+                        Event::Window {
+                            from: EntryId(3),
+                            earlier: 2,
+                        },
+                        added(3, "three"),
+                        added(4, "four"),
+                    ],
+                );
+                send(
+                    stream,
+                    ToClient::ReplayEnd(client::SessionRef { session: AGENT }),
+                );
             }
             ToCore::AgentFetch(fetch) => {
-                assert_eq!((fetch.session, fetch.before, fetch.max_bytes), (AGENT, 3, 1024));
+                assert_eq!(
+                    (fetch.session, fetch.before, fetch.max_bytes),
+                    (AGENT, 3, 1024)
+                );
                 let frame = |events: Vec<Event>, last| {
                     let events = events.iter().map(Event::to_value).collect();
-                    ToClient::AgentPage(client::AgentPage { req: fetch.req, session: AGENT, events, last })
+                    ToClient::AgentPage(client::AgentPage {
+                        req: fetch.req,
+                        session: AGENT,
+                        events,
+                        last,
+                    })
                 };
                 send(stream, frame(vec![added(1, "one")], None));
-                send(stream, frame(vec![added(2, "two")], Some(client::PageEnd { more: false })));
+                send(
+                    stream,
+                    frame(vec![added(2, "two")], Some(client::PageEnd { more: false })),
+                );
             }
             _ => {}
         });
         let connection = connected(&dir);
         let (sink, mut feed) = AgentSink::with_fault(None);
-        let request = AttachRequest { session: AGENT, key: SessionKey::from_wire("k7"), when: Attaching::Now { cols: 0, rows: 0 } };
+        let request = AttachRequest {
+            session: AGENT,
+            key: SessionKey::from_wire("k7"),
+            when: Attaching::Now { cols: 0, rows: 0 },
+        };
         let session = Session::attach_with(move || Ok(connection), request, Box::new(sink));
-        shows(&mut feed, "the page", |log| log.entries().count() == 2 && log.window().is_some());
+        shows(&mut feed, "the page", |log| {
+            log.entries().count() == 2 && log.window().is_some()
+        });
         assert!(matches!(recv(&core), ToCore::Attach(_)));
         feed.shared.lock().take_changes();
 
@@ -2522,13 +3485,26 @@ mod tests {
             }
             None
         });
-        assert_eq!(reply, (req, Ok(()), ["agent: one", "agent: two", "agent: three", "agent: four"].map(String::from).to_vec()));
+        assert_eq!(
+            reply,
+            (
+                req,
+                Ok(()),
+                ["agent: one", "agent: two", "agent: three", "agent: four"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
         let shared = feed.shared.lock();
         assert!(shared.transcript().window().is_none());
         drop(shared);
         let changes = feed.shared.lock().take_changes();
         assert_eq!(changes.prepended, Some(2));
-        assert_eq!(changes.status_from, crate::agent::shared::StatusFrom::Unchanged, "a page carries no status");
+        assert_eq!(
+            changes.status_from,
+            crate::agent::shared::StatusFrom::Unchanged,
+            "a page carries no status"
+        );
     }
 
     /// `agents-log-paging` 4.1: a fetch written when the link drops is
@@ -2536,12 +3512,23 @@ mod tests {
     #[test]
     fn a_fetch_in_flight_fails_with_the_link() {
         let mut agent = MiniAgent::default();
-        let Agent { _dir, session, mut feed, connection, core } =
-            agent_session_with("agent-fetch-lost", None, move |message, stream| agent.answer(message, stream));
+        let Agent {
+            _dir,
+            session,
+            mut feed,
+            connection,
+            core,
+        } = agent_session_with("agent-fetch-lost", None, move |message, stream| {
+            agent.answer(message, stream)
+        });
         // The core goes after reading the fetch, never answering it.
         drop(core);
         let req = session.fetch(1, 1024).unwrap();
-        let AgentEvent::Reply { request, outcome: Err(ReplyError::Unanswered(why)) } = next_life(&mut feed) else {
+        let AgentEvent::Reply {
+            request,
+            outcome: Err(ReplyError::Unanswered(why)),
+        } = next_life(&mut feed)
+        else {
             panic!("not unanswered")
         };
         assert_eq!(request, req);
@@ -2556,8 +3543,15 @@ mod tests {
     #[test]
     fn a_fetch_while_the_link_is_down_fails_at_once() {
         let mut agent = MiniAgent::default();
-        let Agent { _dir, session, mut feed, connection, core } =
-            agent_session_with("agent-fetch-down", None, move |message, stream| agent.answer(message, stream));
+        let Agent {
+            _dir,
+            session,
+            mut feed,
+            connection,
+            core,
+        } = agent_session_with("agent-fetch-down", None, move |message, stream| {
+            agent.answer(message, stream)
+        });
         drop(core);
         // The core goes after reading the next message, never answering it.
         session.prompt("unanswered").unwrap();
@@ -2570,7 +3564,11 @@ mod tests {
             }
             None
         });
-        assert_eq!(session.fetch(1, 1024), Err(NotSent::LinkDown), "the session is still shown");
+        assert_eq!(
+            session.fetch(1, 1024),
+            Err(NotSent::LinkDown),
+            "the session is still shown"
+        );
         // The old synthetic reply was queued before `fetch` returned.
         let after: Vec<AgentEvent> = std::iter::from_fn(|| feed.events.try_next().ok().flatten())
             .filter(|event| matches!(event, AgentEvent::Reply { .. }))
@@ -2585,29 +3583,57 @@ mod tests {
     fn broken_by(tag: &str, fault: Option<Vec<u8>>, bad: serde_json::Value) -> String {
         let mut agent = MiniAgent::default();
         let mut agent = agent_session_with(tag, fault, move |message, stream| match message {
-            ToCore::AgentPrompt(prompt) if prompt.text == "break" => values(stream, vec![bad.clone()]),
+            ToCore::AgentPrompt(prompt) if prompt.text == "break" => {
+                values(stream, vec![bad.clone()])
+            }
             _ => agent.answer(message, stream),
         });
         agent.session.prompt("break").unwrap();
         assert!(matches!(recv(&agent.core), ToCore::AgentPrompt(_)));
-        let AgentEvent::Broken(why) = next_life(&mut agent.feed) else { panic!("not broken") };
-        assert_eq!(recv(&agent.core), ToCore::Detach(client::Detach { session: AGENT, layout: None }));
-        assert_eq!(agent.session.prompt("again"), Err(NotSent::Gone), "no longer shown");
+        let AgentEvent::Broken(why) = next_life(&mut agent.feed) else {
+            panic!("not broken")
+        };
+        assert_eq!(
+            recv(&agent.core),
+            ToCore::Detach(client::Detach {
+                session: AGENT,
+                layout: None
+            })
+        );
+        assert_eq!(
+            agent.session.prompt("again"),
+            Err(NotSent::Gone),
+            "no longer shown"
+        );
         assert_eq!(settled(&agent.connection, &agent.core), []);
         why
     }
 
     #[test]
     fn an_undecodable_event_breaks_the_agent_session() {
-        let why = broken_by("agent-undecodable", None, serde_json::json!({"event": "no_such_kind"}));
-        assert!(why.starts_with("an event from the terminal server couldn't be read"), "{why}");
+        let why = broken_by(
+            "agent-undecodable",
+            None,
+            serde_json::json!({"event": "no_such_kind"}),
+        );
+        assert!(
+            why.starts_with("an event from the terminal server couldn't be read"),
+            "{why}"
+        );
     }
 
     #[test]
     fn an_event_that_does_not_fold_breaks_the_agent_session() {
-        let bad = Event::Appended { id: EntryId(99), text: "more".into() }.to_value();
+        let bad = Event::Appended {
+            id: EntryId(99),
+            text: "more".into(),
+        }
+        .to_value();
         let why = broken_by("agent-fold", None, bad);
-        assert_eq!(why, "an event from the terminal server couldn't be applied: there is no entry 99");
+        assert_eq!(
+            why,
+            "an event from the terminal server couldn't be applied: there is no entry 99"
+        );
     }
 
     /// The fault switch (`TestSwitch::SinkPanic`'s marker, given to the
@@ -2616,7 +3642,13 @@ mod tests {
     #[test]
     fn a_panic_in_the_agent_sink_breaks_the_agent_session() {
         let marker = b"BRINDLE-FAULT-7".to_vec();
-        let bad = Event::Added { id: EntryId(1), entry: Entry::Agent { text: "says BRINDLE-FAULT-7".into() } }.to_value();
+        let bad = Event::Added {
+            id: EntryId(1),
+            entry: Entry::Agent {
+                text: "says BRINDLE-FAULT-7".into(),
+            },
+        }
+        .to_value();
         let why = broken_by("agent-panic", Some(marker), bad);
         assert!(why.contains(crate::zone_feed::SINK_PANIC), "{why}");
     }

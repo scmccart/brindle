@@ -414,7 +414,10 @@ mod tests {
         assert_eq!(receiver.next_frame().unwrap().as_ref(), Some(&frames[0]));
         assert_eq!(receiver.next_frame().unwrap(), None);
         assert!(receiver.input.is_empty(), "read past the limit");
-        assert!(receiver.input_waiting().unwrap(), "the rest is in the socket");
+        assert!(
+            receiver.input_waiting().unwrap(),
+            "the rest is in the socket"
+        );
         // A limit past what the socket holds takes all of it, and stops
         // there: the peer is still connected.
         assert!(!receiver.read_up_to(usize::MAX).unwrap());
@@ -434,7 +437,10 @@ mod tests {
         a.write_all(&frame).unwrap();
         assert!(receiver.input_waiting().unwrap(), "unread in the socket");
         receiver.read_available().unwrap();
-        assert!(receiver.input_waiting().unwrap(), "read, but not taken as a frame");
+        assert!(
+            receiver.input_waiting().unwrap(),
+            "read, but not taken as a frame"
+        );
         assert!(receiver.next_frame().unwrap().is_some());
         assert!(!receiver.input_waiting().unwrap());
         a.write_all(&frame[..3]).unwrap();

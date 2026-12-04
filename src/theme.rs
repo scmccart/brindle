@@ -22,7 +22,11 @@ pub struct Color {
 
 impl Color {
     pub const fn hex(v: u32) -> Self {
-        Self { r: (v >> 16) as u8, g: (v >> 8) as u8, b: v as u8 }
+        Self {
+            r: (v >> 16) as u8,
+            g: (v >> 8) as u8,
+            b: v as u8,
+        }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -32,7 +36,11 @@ impl Color {
             3 => {
                 let v = u32::from_str_radix(s, 16).ok()?;
                 let expand = |n: u32| ((n & 0xf) * 0x11) as u8;
-                Some(Self { r: expand(v >> 8), g: expand(v >> 4), b: expand(v) })
+                Some(Self {
+                    r: expand(v >> 8),
+                    g: expand(v >> 4),
+                    b: expand(v),
+                })
             }
             _ => None,
         }
@@ -54,14 +62,22 @@ impl Color {
     /// Linear blend towards `other` by `t` in `[0, 1]`.
     pub fn mix(self, other: Color, t: f32) -> Color {
         let lerp = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-        Color { r: lerp(self.r, other.r), g: lerp(self.g, other.g), b: lerp(self.b, other.b) }
+        Color {
+            r: lerp(self.r, other.r),
+            g: lerp(self.g, other.g),
+            b: lerp(self.b, other.b),
+        }
     }
 
     /// WCAG relative luminance (linearised sRGB), for contrast ratios.
     pub fn relative_luminance(self) -> f32 {
         let lin = |v: u8| {
             let c = v as f32 / 255.0;
-            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
         };
         0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
     }
@@ -75,7 +91,11 @@ impl Color {
     /// Black or white, whichever reads better on `self`.
     pub fn on_color(self) -> Color {
         let (black, white) = (Color::hex(0x000000), Color::hex(0xffffff));
-        if self.contrast(black) >= self.contrast(white) { black } else { white }
+        if self.contrast(black) >= self.contrast(white) {
+            black
+        } else {
+            white
+        }
     }
 
     /// `self` as text on `bg`: unchanged when it reaches `min` contrast,
@@ -98,13 +118,21 @@ impl Color {
 
 impl From<Color> for alacritty_terminal::vte::ansi::Rgb {
     fn from(c: Color) -> Self {
-        Self { r: c.r, g: c.g, b: c.b }
+        Self {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+        }
     }
 }
 
 impl From<alacritty_terminal::vte::ansi::Rgb> for Color {
     fn from(c: alacritty_terminal::vte::ansi::Rgb) -> Self {
-        Self { r: c.r, g: c.g, b: c.b }
+        Self {
+            r: c.r,
+            g: c.g,
+            b: c.b,
+        }
     }
 }
 
@@ -162,7 +190,11 @@ impl Theme {
             16..=231 => {
                 let i = i - 16;
                 let step = |v: usize| if v == 0 { 0 } else { (v * 40 + 55) as u8 };
-                Color { r: step(i / 36), g: step((i / 6) % 6), b: step(i % 6) }
+                Color {
+                    r: step(i / 36),
+                    g: step((i / 6) % 6),
+                    b: step(i % 6),
+                }
             }
             _ => {
                 let v = ((i - 232) * 10 + 8) as u8;
@@ -175,7 +207,8 @@ impl Theme {
     /// colors: yellow halfway towards the background, in the foreground.
     pub fn search_match(&self) -> (Color, Color) {
         (
-            self.search_match_background.unwrap_or(self.ansi[3].mix(self.background, 0.5)),
+            self.search_match_background
+                .unwrap_or(self.ansi[3].mix(self.background, 0.5)),
             self.search_match_foreground.unwrap_or(self.foreground),
         )
     }
@@ -185,7 +218,8 @@ impl Theme {
     pub fn search_focused_match(&self) -> (Color, Color) {
         (
             self.search_focused_match_background.unwrap_or(self.ansi[3]),
-            self.search_focused_match_foreground.unwrap_or(self.background),
+            self.search_focused_match_foreground
+                .unwrap_or(self.background),
         )
     }
 
@@ -255,7 +289,11 @@ impl Theme {
     /// The chrome's background (the `background` token): the terminal
     /// background mixed 35% towards black, or white for a light theme.
     fn chrome_background(&self) -> Color {
-        let target = if self.is_dark() { Color::hex(0x000000) } else { Color::hex(0xffffff) };
+        let target = if self.is_dark() {
+            Color::hex(0x000000)
+        } else {
+            Color::hex(0xffffff)
+        };
         self.background.mix(target, 0.35)
     }
 
@@ -353,7 +391,11 @@ impl Theme {
         tokens.muted = surface.hsla();
         // On the card too (an agent message's labels), pushed only when the
         // background's push leaves it short there.
-        tokens.muted_foreground = self.muted_foreground().legible_on(bg, 3.0).legible_on(raised, 3.0).hsla();
+        tokens.muted_foreground = self
+            .muted_foreground()
+            .legible_on(bg, 3.0)
+            .legible_on(raised, 3.0)
+            .hsla();
         tokens.accent = bg.mix(fg, 0.12).hsla();
         tokens.accent_foreground = fg.legible_on(bg.mix(fg, 0.12), 4.5).hsla();
         tokens.destructive = destructive.hsla();
@@ -413,8 +455,13 @@ const fn palette(colors: [u32; 16]) -> [Color; 16] {
     out
 }
 
-pub const BUILTIN_THEMES: &[&str] =
-    &["brindle-dark", "brindle-light", "tokyo-night", "gruvbox-dark", "solarized-dark"];
+pub const BUILTIN_THEMES: &[&str] = &[
+    "brindle-dark",
+    "brindle-light",
+    "tokyo-night",
+    "gruvbox-dark",
+    "solarized-dark",
+];
 
 pub fn builtin_theme(name: &str) -> Option<Theme> {
     let theme = match name {
@@ -522,9 +569,14 @@ pub fn ui_tokens_css(version: &str) -> String {
          Generated from the built-in themes: don't edit by hand. */\n"
     );
     let first = ["brindle-light", "brindle-dark"];
-    let rest = BUILTIN_THEMES.iter().copied().filter(|name| !first.contains(name));
+    let rest = BUILTIN_THEMES
+        .iter()
+        .copied()
+        .filter(|name| !first.contains(name));
     for name in first.into_iter().chain(rest) {
-        let Some(theme) = builtin_theme(name) else { continue };
+        let Some(theme) = builtin_theme(name) else {
+            continue;
+        };
         let selector = match name {
             "brindle-light" => format!(":root,\n[data-theme=\"{name}\"]"),
             "brindle-dark" => format!(".dark,\n[data-theme=\"{name}\"]"),
@@ -606,15 +658,31 @@ mod tests {
         let css = ui_tokens_css("9.9.9");
         assert!(css.starts_with("/* Brindle 9.9.9 UI tokens"));
         for name in BUILTIN_THEMES {
-            assert!(css.contains(&format!("[data-theme=\"{name}\"] {{")), "{name}");
+            assert!(
+                css.contains(&format!("[data-theme=\"{name}\"] {{")),
+                "{name}"
+            );
         }
         let root = css.find(":root,\n[data-theme=\"brindle-light\"]").unwrap();
         let dark = css.find(".dark,\n[data-theme=\"brindle-dark\"]").unwrap();
-        assert!(root < dark, ".dark must follow :root to win on the root element");
+        assert!(
+            root < dark,
+            ".dark must follow :root to win on the root element"
+        );
         let blocks = css.matches("color-scheme:").count();
         assert_eq!(blocks, BUILTIN_THEMES.len());
-        for var in ["background", "primary-foreground", "muted-foreground", "ring", "radius"] {
-            assert_eq!(css.matches(&format!("  --{var}: ")).count(), blocks, "{var}");
+        for var in [
+            "background",
+            "primary-foreground",
+            "muted-foreground",
+            "ring",
+            "radius",
+        ] {
+            assert_eq!(
+                css.matches(&format!("  --{var}: ")).count(),
+                blocks,
+                "{var}"
+            );
         }
         let dark = builtin_theme("brindle-dark").unwrap();
         let primary = css_color(dark.ui_tokens().primary);
@@ -626,7 +694,10 @@ mod tests {
     #[test]
     fn css_colors_are_hex_when_opaque_and_rgb_when_translucent() {
         assert_eq!(css_color(Color::hex(0x1b1a18).hsla()), "#1b1a18");
-        assert_eq!(css_color(gpui::hsla(0., 0., 1., 0.15)), "rgb(255 255 255 / 0.15)");
+        assert_eq!(
+            css_color(gpui::hsla(0., 0., 1., 0.15)),
+            "rgb(255 255 255 / 0.15)"
+        );
     }
 
     /// Status dots: the theme's yellow, red and green, and the muted colour
@@ -635,8 +706,14 @@ mod tests {
     fn status_colors_come_from_the_ansi_palette() {
         let theme = builtin_theme("tokyo-night").unwrap();
         let muted = Color::hex(0x123456).hsla();
-        assert_eq!(theme.status_color(State::Blocked, muted), theme.ansi[3].hsla());
-        assert_eq!(theme.status_color(State::Error, muted), theme.ansi[1].hsla());
+        assert_eq!(
+            theme.status_color(State::Blocked, muted),
+            theme.ansi[3].hsla()
+        );
+        assert_eq!(
+            theme.status_color(State::Error, muted),
+            theme.ansi[1].hsla()
+        );
         assert_eq!(theme.status_color(State::Done, muted), theme.ansi[2].hsla());
         assert_eq!(theme.status_color(State::Working, muted), muted);
         assert_eq!(theme.status_color(State::Idle, muted), muted);
@@ -651,8 +728,16 @@ mod tests {
         for name in ["tokyo-night", "brindle-light"] {
             let theme = builtin_theme(name).unwrap();
             let yellow = theme.ansi[3].legible_on(theme.background, 3.0);
-            assert_eq!(theme.badge_color(BadgeKind::Privileged), yellow.hsla(), "{name}");
-            assert_eq!(theme.badge_color(BadgeKind::Elsewhere), theme.card_muted_foreground().hsla(), "{name}");
+            assert_eq!(
+                theme.badge_color(BadgeKind::Privileged),
+                yellow.hsla(),
+                "{name}"
+            );
+            assert_eq!(
+                theme.badge_color(BadgeKind::Elsewhere),
+                theme.card_muted_foreground().hsla(),
+                "{name}"
+            );
         }
     }
 
@@ -664,10 +749,16 @@ mod tests {
         for name in BUILTIN_THEMES {
             let theme = builtin_theme(name).unwrap();
             let surface = color_of(theme.card_colors().surface.unwrap());
-            assert_eq!(surface, theme.background, "{name}: the header is drawn on the background");
+            assert_eq!(
+                surface, theme.background,
+                "{name}: the header is drawn on the background"
+            );
             for kind in [BadgeKind::Privileged, BadgeKind::Elsewhere] {
                 let ratio = color_of(theme.badge_color(kind)).contrast(theme.background);
-                assert!(ratio >= 3.0, "{name}: {kind:?} badge contrast {ratio:.2} < 3");
+                assert!(
+                    ratio >= 3.0,
+                    "{name}: {kind:?} badge contrast {ratio:.2} < 3"
+                );
             }
         }
     }
@@ -681,9 +772,18 @@ mod tests {
         let theme = builtin_theme("tokyo-night").unwrap();
         let muted = Color::hex(0x123456).hsla();
         let pct = |n| Percent::clamped(n);
-        assert_eq!(theme.progress_bar(Progress::Normal(pct(25)), muted), (0.25, muted));
-        assert_eq!(theme.progress_bar(Progress::Error(Some(pct(10))), muted), (0.1, theme.ansi[1].hsla()));
-        assert_eq!(theme.progress_bar(Progress::Paused(Some(pct(50))), muted), (0.5, theme.ansi[3].hsla()));
+        assert_eq!(
+            theme.progress_bar(Progress::Normal(pct(25)), muted),
+            (0.25, muted)
+        );
+        assert_eq!(
+            theme.progress_bar(Progress::Error(Some(pct(10))), muted),
+            (0.1, theme.ansi[1].hsla())
+        );
+        assert_eq!(
+            theme.progress_bar(Progress::Paused(Some(pct(50))), muted),
+            (0.5, theme.ansi[3].hsla())
+        );
         let (length, faint) = theme.progress_bar(Progress::Indeterminate, muted);
         assert_eq!((length, faint), (1.0, muted.opacity(0.4)));
         assert!((faint.a - 0.4).abs() < 1e-6);
@@ -691,7 +791,14 @@ mod tests {
 
     #[test]
     fn parse_colors() {
-        assert_eq!(Color::parse("#ff8000"), Some(Color { r: 255, g: 128, b: 0 }));
+        assert_eq!(
+            Color::parse("#ff8000"),
+            Some(Color {
+                r: 255,
+                g: 128,
+                b: 0
+            })
+        );
         assert_eq!(Color::parse("0f0"), Some(Color { r: 0, g: 255, b: 0 }));
         assert_eq!(Color::parse("#12345"), None);
         assert_eq!(Color::parse("zzzzzz"), None);
@@ -702,12 +809,29 @@ mod tests {
     #[test]
     fn display_round_trips_parse() {
         assert_eq!(Color::hex(0x0a0b0c).to_string(), "#0a0b0c");
-        assert_eq!(Color { r: 255, g: 128, b: 0 }.to_string(), "#ff8000");
+        assert_eq!(
+            Color {
+                r: 255,
+                g: 128,
+                b: 0
+            }
+            .to_string(),
+            "#ff8000"
+        );
         for name in BUILTIN_THEMES {
             let theme = builtin_theme(name).unwrap();
-            let colors = [theme.foreground, theme.background, theme.cursor, theme.selection_background];
+            let colors = [
+                theme.foreground,
+                theme.background,
+                theme.cursor,
+                theme.selection_background,
+            ];
             for color in colors.into_iter().chain(theme.ansi) {
-                assert_eq!(Color::parse(&color.to_string()), Some(color), "{name}: {color}");
+                assert_eq!(
+                    Color::parse(&color.to_string()),
+                    Some(color),
+                    "{name}: {color}"
+                );
             }
         }
         for color in [Color::hex(0), Color::hex(0xffffff), Color::hex(0x010203)] {
@@ -723,7 +847,11 @@ mod tests {
         for name in ["brindle-dark", "brindle-light"] {
             let theme = builtin_theme(name).unwrap();
             for index in 0..16u8 {
-                assert_eq!(theme.indexed(index), theme.ansi[usize::from(index)], "{name}: {index}");
+                assert_eq!(
+                    theme.indexed(index),
+                    theme.ansi[usize::from(index)],
+                    "{name}: {index}"
+                );
             }
             // The cube's corners: black, blue, red and white.
             assert_eq!(theme.indexed(16), Color::hex(0x000000), "{name}");
@@ -741,12 +869,37 @@ mod tests {
     /// `mix` is `self` at 0, `other` at 1, and rounds the channels between.
     #[test]
     fn mix_blends_linearly() {
-        let (a, b) = (Color { r: 0, g: 100, b: 255 }, Color { r: 255, g: 0, b: 100 });
+        let (a, b) = (
+            Color {
+                r: 0,
+                g: 100,
+                b: 255,
+            },
+            Color {
+                r: 255,
+                g: 0,
+                b: 100,
+            },
+        );
         assert_eq!(a.mix(b, 0.0), a);
         assert_eq!(a.mix(b, 1.0), b);
         // 127.5, 50 and 177.5, rounded half away from zero.
-        assert_eq!(a.mix(b, 0.5), Color { r: 128, g: 50, b: 178 });
-        assert_eq!(b.mix(a, 0.5), Color { r: 128, g: 50, b: 178 });
+        assert_eq!(
+            a.mix(b, 0.5),
+            Color {
+                r: 128,
+                g: 50,
+                b: 178
+            }
+        );
+        assert_eq!(
+            b.mix(a, 0.5),
+            Color {
+                r: 128,
+                g: 50,
+                b: 178
+            }
+        );
         assert_eq!(a.mix(a, 0.5), a);
     }
 
@@ -774,14 +927,28 @@ mod tests {
     fn search_colors_derive_from_the_theme() {
         let dark = builtin_theme("brindle-dark").unwrap();
         assert_eq!(dark.search_focused_match(), (dark.ansi[3], dark.background));
-        assert_eq!(dark.search_match(), (dark.ansi[3].mix(dark.background, 0.5), dark.foreground));
+        assert_eq!(
+            dark.search_match(),
+            (dark.ansi[3].mix(dark.background, 0.5), dark.foreground)
+        );
         // A partial custom theme derives from its own palette, not brindle-dark's.
-        let custom: Theme = toml::from_str("background = \"#000000\"\nsearch_match_foreground = \"#ff0000\"").unwrap();
+        let custom: Theme =
+            toml::from_str("background = \"#000000\"\nsearch_match_foreground = \"#ff0000\"")
+                .unwrap();
         assert_eq!(custom.search_focused_match().1, Color::hex(0));
-        assert_eq!(custom.search_match(), (custom.ansi[3].mix(Color::hex(0), 0.5), Color::hex(0xff0000)));
+        assert_eq!(
+            custom.search_match(),
+            (custom.ansi[3].mix(Color::hex(0), 0.5), Color::hex(0xff0000))
+        );
         let effective = custom.with_effective_colors();
-        assert_eq!(effective.search_match_foreground, Some(Color::hex(0xff0000)));
-        assert_eq!(effective.search_focused_match_background, Some(custom.ansi[3]));
+        assert_eq!(
+            effective.search_match_foreground,
+            Some(Color::hex(0xff0000))
+        );
+        assert_eq!(
+            effective.search_focused_match_background,
+            Some(custom.ansi[3])
+        );
         assert_eq!(effective.search_match(), custom.search_match());
     }
 
@@ -789,13 +956,20 @@ mod tests {
     fn partial_theme_inherits_defaults() {
         let theme: Theme = toml::from_str("background = \"#000000\"").unwrap();
         assert_eq!(theme.background, Color::hex(0));
-        assert_eq!(theme.foreground, builtin_theme("brindle-dark").unwrap().foreground);
+        assert_eq!(
+            theme.foreground,
+            builtin_theme("brindle-dark").unwrap().foreground
+        );
     }
 
     fn color_of(h: Hsla) -> Color {
         let c = h.to_rgb();
         let b = |v: f32| (v * 255.0).round() as u8;
-        Color { r: b(c.r), g: b(c.g), b: b(c.b) }
+        Color {
+            r: b(c.r),
+            g: b(c.g),
+            b: b(c.b),
+        }
     }
 
     #[test]
@@ -819,13 +993,26 @@ mod tests {
         for name in BUILTIN_THEMES {
             let theme = builtin_theme(name).unwrap();
             let border = theme.card_border();
-            assert_eq!(border, theme.background.mix(theme.foreground, 0.12), "{name}");
+            assert_eq!(
+                border,
+                theme.background.mix(theme.foreground, 0.12),
+                "{name}"
+            );
             assert_eq!(border.hsla(), theme.ui_tokens().border, "{name}");
-            assert_ne!(border, theme.background, "{name}: the card border vanishes into the background");
+            assert_ne!(
+                border, theme.background,
+                "{name}: the card border vanishes into the background"
+            );
             let muted = theme.card_muted_foreground();
             let ratio = muted.contrast(theme.background);
-            assert!(ratio >= 3.0, "{name}: card muted foreground contrast {ratio:.2} < 3");
-            assert_ne!(muted, theme.foreground, "{name}: the muted title is the foreground");
+            assert!(
+                ratio >= 3.0,
+                "{name}: card muted foreground contrast {ratio:.2} < 3"
+            );
+            assert_ne!(
+                muted, theme.foreground,
+                "{name}: the muted title is the foreground"
+            );
             // A mix that is already legible is kept as it is.
             let mix = theme.foreground.mix(theme.background, 0.45);
             if mix.contrast(theme.background) >= 3.0 {
@@ -853,11 +1040,26 @@ mod tests {
         let t = light.ui_tokens();
         let (accent, link, card) = (Color::hex(0xb56a12), color_of(t.link), color_of(t.card));
         assert_eq!(light.accent(), accent);
-        assert!(accent.contrast(card) < 4.5, "the case needs an accent too light on the card");
-        assert!(link.contrast(card) >= 4.5, "link contrast {:.2} < 4.5", link.contrast(card));
-        assert!(link.relative_luminance() < accent.relative_luminance(), "{link:?} is not darker than the accent");
-        let mixes: Vec<Color> = (1..=20).map(|i| accent.mix(Color::hex(0x000000), i as f32 / 20.0)).collect();
-        assert!(mixes.contains(&link), "{link:?} is not a mix of the accent towards black");
+        assert!(
+            accent.contrast(card) < 4.5,
+            "the case needs an accent too light on the card"
+        );
+        assert!(
+            link.contrast(card) >= 4.5,
+            "link contrast {:.2} < 4.5",
+            link.contrast(card)
+        );
+        assert!(
+            link.relative_luminance() < accent.relative_luminance(),
+            "{link:?} is not darker than the accent"
+        );
+        let mixes: Vec<Color> = (1..=20)
+            .map(|i| accent.mix(Color::hex(0x000000), i as f32 / 20.0))
+            .collect();
+        assert!(
+            mixes.contains(&link),
+            "{link:?} is not a mix of the accent towards black"
+        );
     }
 
     /// The window set keeps the values it had before its derivation was
@@ -865,8 +1067,18 @@ mod tests {
     #[test]
     fn ui_tokens_keep_their_values() {
         let cases = [
-            ("brindle-dark", ["#121110", "#1a1918", "#22211f", "#2a2827", "#83807b", "#32302e"]),
-            ("brindle-light", ["#faf7f3", "#f2efeb", "#eae7e3", "#e2dfdb", "#888580", "#dfdbd4"]),
+            (
+                "brindle-dark",
+                [
+                    "#121110", "#1a1918", "#22211f", "#2a2827", "#83807b", "#32302e",
+                ],
+            ),
+            (
+                "brindle-light",
+                [
+                    "#faf7f3", "#f2efeb", "#eae7e3", "#e2dfdb", "#888580", "#dfdbd4",
+                ],
+            ),
         ];
         for (name, [background, card, muted, accent, muted_foreground, border]) in cases {
             let t = builtin_theme(name).unwrap().ui_tokens();
@@ -901,9 +1113,16 @@ mod tests {
             assert_eq!(color_of(zone.primary), theme.accent(), "{name}");
             assert_eq!(color_of(zone.ring), theme.accent(), "{name}");
             let card = theme.background.mix(fg, 0.04);
-            assert_eq!(color_of(zone.destructive), theme.ansi[1].legible_on(card, 3.0), "{name}");
+            assert_eq!(
+                color_of(zone.destructive),
+                theme.ansi[1].legible_on(card, 3.0),
+                "{name}"
+            );
             assert_eq!(zone.dark, window.dark, "{name}");
-            assert_ne!(zone.background, window.background, "{name}: the zone set is on the chrome background");
+            assert_ne!(
+                zone.background, window.background,
+                "{name}: the zone set is on the chrome background"
+            );
         }
     }
 
@@ -920,7 +1139,10 @@ mod tests {
         let zone = theme.zone_tokens();
         assert_eq!(css_color(zone.background), "#282020");
         let darkened = Color::hex(0x282020).mix(Color::hex(0x000000), 0.35);
-        assert_eq!(css_color(theme.ui_tokens().background), css_color(darkened.hsla()));
+        assert_eq!(
+            css_color(theme.ui_tokens().background),
+            css_color(darkened.hsla())
+        );
         assert_eq!(css_color(zone.primary), "#7aa2f7");
         assert_eq!(css_color(zone.ring), "#7aa2f7");
     }
@@ -929,7 +1151,11 @@ mod tests {
     /// when it wouldn't, and is the card when no step is.
     #[test]
     fn the_destructive_tint_stops_where_it_stays_legible() {
-        let (white, black, red) = (Color::hex(0xffffff), Color::hex(0x0a0a0a), Color::hex(0xe7000b));
+        let (white, black, red) = (
+            Color::hex(0xffffff),
+            Color::hex(0x0a0a0a),
+            Color::hex(0xe7000b),
+        );
         assert_eq!(destructive_tint(white, black, red), white.mix(red, 0.12));
         // Mid-grey text on a mid-grey card is never legible: the card.
         let grey = Color::hex(0x777777);
@@ -938,14 +1164,20 @@ mod tests {
         let card = Color::hex(0xffffff);
         let text = Color::hex(0x737373);
         let tint = destructive_tint(card, text, red);
-        assert!(tint != card.mix(red, 0.12) && text.contrast(tint) >= 4.5, "{tint:?}");
+        assert!(
+            tint != card.mix(red, 0.12) && text.contrast(tint) >= 4.5,
+            "{tint:?}"
+        );
         for name in BUILTIN_THEMES {
             let theme = builtin_theme(name).unwrap();
             for t in [theme.ui_tokens(), theme.zone_tokens()] {
                 let (card, tint) = (color_of(t.card), color_of(t.destructive_tint));
                 let red = color_of(t.destructive);
                 let step = (0..=12).find(|step| card.mix(red, *step as f32 / 100.0) == tint);
-                assert!(step.is_some(), "{name}: {tint:?} isn't the card towards the red");
+                assert!(
+                    step.is_some(),
+                    "{name}: {tint:?} isn't the card towards the red"
+                );
             }
         }
     }
@@ -954,15 +1186,28 @@ mod tests {
     fn ui_tokens_are_legible_for_every_builtin() {
         for (name, set, t) in BUILTIN_THEMES.iter().flat_map(|name| {
             let theme = builtin_theme(name).unwrap();
-            [(*name, "window", theme.ui_tokens()), (*name, "zone", theme.zone_tokens())]
+            [
+                (*name, "window", theme.ui_tokens()),
+                (*name, "zone", theme.zone_tokens()),
+            ]
         }) {
             let pairs = [
                 ("foreground", t.foreground, t.background, 4.5),
                 ("muted_foreground", t.muted_foreground, t.background, 3.0),
                 ("primary_foreground", t.primary_foreground, t.primary, 4.5),
-                ("destructive_foreground", t.destructive_foreground, t.destructive, 4.5),
+                (
+                    "destructive_foreground",
+                    t.destructive_foreground,
+                    t.destructive,
+                    4.5,
+                ),
                 ("popover_foreground", t.popover_foreground, t.popover, 4.5),
-                ("secondary_foreground", t.secondary_foreground, t.secondary, 4.5),
+                (
+                    "secondary_foreground",
+                    t.secondary_foreground,
+                    t.secondary,
+                    4.5,
+                ),
                 ("accent_foreground", t.accent_foreground, t.accent, 4.5),
                 // An agent message's links, code and labels (agents-markdown).
                 ("link on card", t.link, t.card, 4.5),
@@ -971,15 +1216,33 @@ mod tests {
                 ("muted_foreground on card", t.muted_foreground, t.card, 3.0),
                 // A pending permission's title, icon and border
                 // (agents-zone-attention).
-                ("card_foreground on destructive_tint", t.card_foreground, t.destructive_tint, 4.5),
-                ("destructive on destructive_tint", t.destructive, t.destructive_tint, 3.0),
+                (
+                    "card_foreground on destructive_tint",
+                    t.card_foreground,
+                    t.destructive_tint,
+                    4.5,
+                ),
+                (
+                    "destructive on destructive_tint",
+                    t.destructive,
+                    t.destructive_tint,
+                    3.0,
+                ),
                 // A diff's added and removed lines (agents-tool-content).
                 ("foreground on diff_added", t.foreground, t.diff_added, 4.5),
-                ("foreground on diff_removed", t.foreground, t.diff_removed, 4.5),
+                (
+                    "foreground on diff_removed",
+                    t.foreground,
+                    t.diff_removed,
+                    4.5,
+                ),
             ];
             for (label, fg, bg, min) in pairs {
                 let ratio = color_of(fg).contrast(color_of(bg));
-                assert!(ratio >= min, "{name} ({set} set): {label} contrast {ratio:.2} < {min}");
+                assert!(
+                    ratio >= min,
+                    "{name} ({set} set): {label} contrast {ratio:.2} < {min}"
+                );
             }
         }
     }
@@ -991,13 +1254,26 @@ mod tests {
         for name in BUILTIN_THEMES {
             let theme = builtin_theme(name).unwrap();
             for (set, t) in [("window", theme.ui_tokens()), ("zone", theme.zone_tokens())] {
-                let (muted, added, removed) = (color_of(t.muted), color_of(t.diff_added), color_of(t.diff_removed));
-                assert!(added != muted && removed != muted && added != removed, "{name} ({set} set)");
+                let (muted, added, removed) = (
+                    color_of(t.muted),
+                    color_of(t.diff_added),
+                    color_of(t.diff_removed),
+                );
+                assert!(
+                    added != muted && removed != muted && added != removed,
+                    "{name} ({set} set)"
+                );
                 let towards = |colour: Color, tint: Color| {
                     (1..=20).any(|step| muted.mix(colour, step as f32 / 100.0) == tint)
                 };
-                assert!(towards(theme.ansi[2], added), "{name} ({set} set): {added:?} isn't muted towards green");
-                assert!(towards(theme.ansi[1], removed), "{name} ({set} set): {removed:?} isn't muted towards red");
+                assert!(
+                    towards(theme.ansi[2], added),
+                    "{name} ({set} set): {added:?} isn't muted towards green"
+                );
+                assert!(
+                    towards(theme.ansi[1], removed),
+                    "{name} ({set} set): {removed:?} isn't muted towards red"
+                );
             }
         }
     }

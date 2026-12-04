@@ -7,17 +7,23 @@ use std::path::Path;
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use crate::config::{Config, DEFAULT_CONFIG, Profile, ProfileKind, RemoteTarget, RightClick, write_replacing};
+use crate::config::{
+    Config, DEFAULT_CONFIG, Profile, ProfileKind, RemoteTarget, RightClick, write_replacing,
+};
 use crate::theme::{BUILTIN_THEMES, Theme};
 
 pub fn parse(text: &str) -> Result<DocumentMut, String> {
-    text.parse::<DocumentMut>().map_err(|e| format!("the config file is not valid TOML; fix it first.\n{e}"))
+    text.parse::<DocumentMut>()
+        .map_err(|e| format!("the config file is not valid TOML; fix it first.\n{e}"))
 }
 
 /// Reads the config at `path` (the default config if it doesn't exist),
 /// applies `edit` and writes it back in one step, giving what `edit` gave.
 /// Nothing is written if the file isn't valid TOML or `edit` fails.
-pub fn save<T>(path: &Path, edit: impl FnOnce(&mut DocumentMut) -> Result<T, String>) -> Result<T, String> {
+pub fn save<T>(
+    path: &Path,
+    edit: impl FnOnce(&mut DocumentMut) -> Result<T, String>,
+) -> Result<T, String> {
     // Write through symlinks (dotfile managers) rather than replacing them.
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let text = match std::fs::read_to_string(&path) {
@@ -76,17 +82,35 @@ pub fn text_from(path: &Path, read: std::io::Result<String>) -> FileText {
 )]
 pub enum ConfigEdit {
     /// The top-level `theme`.
-    SetGlobalTheme { name: String },
+    SetGlobalTheme {
+        name: String,
+    },
     /// `[themes.<name>]`, renamed from `original` (and every reference to
     /// it) first when that is another name.
-    SaveTheme { original: Option<String>, name: String, theme: Theme },
-    DeleteTheme { name: String },
+    SaveTheme {
+        original: Option<String>,
+        name: String,
+        theme: Theme,
+    },
+    DeleteTheme {
+        name: String,
+    },
     /// The profile at `at`, or a new one last, with the default changed.
-    SaveProfile { at: Option<ProfileRef>, profile: Profile, default: DefaultChange },
+    SaveProfile {
+        at: Option<ProfileRef>,
+        profile: Profile,
+        default: DefaultChange,
+    },
     /// The profile at `at`, listed as `name`.
-    DeleteProfile { at: ProfileRef, name: String },
+    DeleteProfile {
+        at: ProfileRef,
+        name: String,
+    },
     /// The profile at `at` one place up or down.
-    MoveProfile { at: ProfileRef, up: bool },
+    MoveProfile {
+        at: ProfileRef,
+        up: bool,
+    },
     /// The Fonts section's changed fields, in this order.
     SetFonts(Vec<FontChange>),
     /// The Clipboard section's changed settings, in this order.
@@ -99,7 +123,10 @@ pub enum DefaultChange {
     Keep,
     /// The profile was renamed: a `default_profile` naming `old` names
     /// `new`.
-    Rename { old: String, new: String },
+    Rename {
+        old: String,
+        new: String,
+    },
     /// The profile is made the default.
     Set(String),
 }
@@ -139,14 +166,22 @@ impl ConfigEdit {
     pub fn apply(&self, doc: &mut DocumentMut) -> Result<Applied, String> {
         match self {
             ConfigEdit::SetGlobalTheme { name } => set_global_theme(doc, name),
-            ConfigEdit::SaveTheme { original, name, theme } => {
+            ConfigEdit::SaveTheme {
+                original,
+                name,
+                theme,
+            } => {
                 if let Some(old) = original.as_deref().filter(|old| old != name) {
                     rename_theme(doc, old, name)?;
                 }
                 upsert_theme(doc, name, theme);
             }
             ConfigEdit::DeleteTheme { name } => delete_theme(doc, name)?,
-            ConfigEdit::SaveProfile { at, profile, default } => {
+            ConfigEdit::SaveProfile {
+                at,
+                profile,
+                default,
+            } => {
                 upsert_profile(doc, at.as_ref(), profile)?;
                 match default {
                     DefaultChange::Keep => {}
@@ -155,14 +190,22 @@ impl ConfigEdit {
                 }
             }
             ConfigEdit::DeleteProfile { at, name } => delete_profile(doc, at, name)?,
-            ConfigEdit::MoveProfile { at, up } => return move_profile(doc, at, *up).map(Applied::MovedTo),
+            ConfigEdit::MoveProfile { at, up } => {
+                return move_profile(doc, at, *up).map(Applied::MovedTo);
+            }
             ConfigEdit::SetFonts(changes) => {
                 for change in changes {
                     match change {
-                        FontChange::TerminalFamily(family) => set_font_family(doc, FONT_TABLE, family.as_deref()),
+                        FontChange::TerminalFamily(family) => {
+                            set_font_family(doc, FONT_TABLE, family.as_deref())
+                        }
                         FontChange::Size(size) => set_font_number(doc, "size", *size),
-                        FontChange::LineHeight(height) => set_font_number(doc, "line_height", *height),
-                        FontChange::UiFamily(family) => set_font_family(doc, UI_FONT_TABLE, family.as_deref()),
+                        FontChange::LineHeight(height) => {
+                            set_font_number(doc, "line_height", *height)
+                        }
+                        FontChange::UiFamily(family) => {
+                            set_font_family(doc, UI_FONT_TABLE, family.as_deref())
+                        }
                     }
                 }
             }
@@ -188,13 +231,24 @@ pub fn upsert_theme(doc: &mut DocumentMut, name: &str, theme: &Theme) {
     if !themes.get(name).is_some_and(|i| i.is_table_like()) {
         themes.insert(name, Item::Table(Table::new()));
     }
-    let table = themes.get_mut(name).and_then(|i| i.as_table_like_mut()).expect("theme table");
+    let table = themes
+        .get_mut(name)
+        .and_then(|i| i.as_table_like_mut())
+        .expect("theme table");
     let color = |c: crate::theme::Color| Value::from(c.to_string());
     set_value(table, "foreground", color(theme.foreground));
     set_value(table, "background", color(theme.background));
     set_value(table, "cursor", color(theme.cursor));
-    set_value(table, "cursor_text", color(theme.cursor_text.unwrap_or(theme.background)));
-    set_value(table, "selection_background", color(theme.selection_background));
+    set_value(
+        table,
+        "cursor_text",
+        color(theme.cursor_text.unwrap_or(theme.background)),
+    );
+    set_value(
+        table,
+        "selection_background",
+        color(theme.selection_background),
+    );
     match theme.selection_foreground {
         Some(c) => set_value(table, "selection_foreground", color(c)),
         None => _ = table.remove("selection_foreground"),
@@ -281,7 +335,15 @@ pub fn custom_themes(doc: &DocumentMut) -> Result<CustomThemes, Shape> {
     // toml::Table is a BTreeMap by default, so this is already sorted.
     Ok(themes
         .iter()
-        .map(|(name, value)| (name.clone(), value.clone().try_into::<Theme>().map_err(|e| e.message().to_string())))
+        .map(|(name, value)| {
+            (
+                name.clone(),
+                value
+                    .clone()
+                    .try_into::<Theme>()
+                    .map_err(|e| e.message().to_string()),
+            )
+        })
         .collect())
 }
 
@@ -309,7 +371,8 @@ impl Shape {
 }
 
 fn root_table(doc: &DocumentMut) -> Result<toml::Table, Shape> {
-    toml::from_str::<toml::Table>(&doc.to_string()).map_err(|e| Shape::Unparsable(e.message().to_string()))
+    toml::from_str::<toml::Table>(&doc.to_string())
+        .map_err(|e| Shape::Unparsable(e.message().to_string()))
 }
 
 /// The config file at `path`, read as `text`, as a document for a section
@@ -318,7 +381,9 @@ fn root_table(doc: &DocumentMut) -> Result<toml::Table, Shape> {
 /// was being done, the file and the cause.
 pub fn document_in(path: &Path, text: &FileText) -> Result<DocumentMut, String> {
     match text {
-        Ok(Some(text)) => text.parse::<DocumentMut>().map_err(|e| Shape::Unparsable(e.to_string()).describe(path)),
+        Ok(Some(text)) => text
+            .parse::<DocumentMut>()
+            .map_err(|e| Shape::Unparsable(e.to_string()).describe(path)),
         Ok(None) => Ok(DocumentMut::new()),
         Err(e) => Err(e.clone()),
     }
@@ -326,7 +391,10 @@ pub fn document_in(path: &Path, text: &FileText) -> Result<DocumentMut, String> 
 
 /// Checks a custom theme name. `others` are the other custom themes' names.
 /// Returns the trimmed name.
-pub fn validate_theme_name<'a>(name: &str, others: impl IntoIterator<Item = &'a str>) -> Result<String, String> {
+pub fn validate_theme_name<'a>(
+    name: &str,
+    others: impl IntoIterator<Item = &'a str>,
+) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("The name can't be empty".into());
@@ -350,7 +418,10 @@ pub fn unused_name<'a>(base: &str, taken: impl IntoIterator<Item = &'a str> + Cl
     if free(&first) {
         return first;
     }
-    (2..).map(|n| format!("{stem}-custom-{n}")).find(|n| free(n)).unwrap()
+    (2..)
+        .map(|n| format!("{stem}-custom-{n}"))
+        .find(|n| free(n))
+        .unwrap()
 }
 
 fn themes_table_mut(doc: &mut DocumentMut) -> &mut dyn TableLike {
@@ -399,7 +470,12 @@ pub fn profiles(doc: &DocumentMut) -> Result<ProfileReads, Shape> {
         .iter()
         .map(|v| {
             let name = named(v.get("name").and_then(|n| n.as_str()));
-            (name, v.clone().try_into::<Profile>().map_err(|e| e.message().to_string()))
+            (
+                name,
+                v.clone()
+                    .try_into::<Profile>()
+                    .map_err(|e| e.message().to_string()),
+            )
         })
         .collect())
 }
@@ -407,7 +483,8 @@ pub fn profiles(doc: &DocumentMut) -> Result<ProfileReads, Shape> {
 /// A profile's `name` key as a [`ProfileRef`] holds it: a blank one is
 /// none.
 fn named(name: Option<&str>) -> Option<String> {
-    name.filter(|name| !name.trim().is_empty()).map(str::to_string)
+    name.filter(|name| !name.trim().is_empty())
+        .map(str::to_string)
 }
 
 /// The `profiles` array in either form.
@@ -427,7 +504,10 @@ impl<'a> Profiles<'a> {
     fn entry(self, ix: usize) -> Option<&'a mut dyn TableLike> {
         match self {
             Profiles::Tables(a) => a.get_mut(ix).map(|t| t as &mut dyn TableLike),
-            Profiles::Inline(a) => a.get_mut(ix).and_then(|v| v.as_inline_table_mut()).map(|t| t as &mut dyn TableLike),
+            Profiles::Inline(a) => a
+                .get_mut(ix)
+                .and_then(|v| v.as_inline_table_mut())
+                .map(|t| t as &mut dyn TableLike),
         }
     }
 }
@@ -450,15 +530,21 @@ fn profile_count(doc: &mut DocumentMut) -> usize {
 
 /// Why an edit of a profile was refused: the file no longer has it where
 /// the dialog read it.
-pub const PROFILES_CHANGED: &str = "The config file changed since the profiles were read; reopen the Profiles section.";
+pub const PROFILES_CHANGED: &str =
+    "The config file changed since the profiles were read; reopen the Profiles section.";
 
 /// Why the settings dialog doesn't edit or duplicate an agent profile, and
 /// why a save onto one's table is refused.
 pub const AGENT_PROFILES_IN_FILE: &str = "Agent profiles are edited in the config file";
 
 /// The profile at `at`, after checking it is still the one the dialog read.
-fn profile_at<'a>(doc: &'a mut DocumentMut, at: &ProfileRef) -> Result<&'a mut dyn TableLike, String> {
-    let table = profiles_mut(doc).and_then(|p| p.entry(at.index)).ok_or(PROFILES_CHANGED)?;
+fn profile_at<'a>(
+    doc: &'a mut DocumentMut,
+    at: &ProfileRef,
+) -> Result<&'a mut dyn TableLike, String> {
+    let table = profiles_mut(doc)
+        .and_then(|p| p.entry(at.index))
+        .ok_or(PROFILES_CHANGED)?;
     if named(table.get("name").and_then(|i| i.as_str())) != at.name {
         return Err(PROFILES_CHANGED.into());
     }
@@ -482,7 +568,11 @@ pub fn materialize_implicit(doc: &mut DocumentMut) {
 /// `None`. Blank settings are removed; other keys keep their formatting.
 /// A table whose `type` is `agent` is refused: the editor knows only a
 /// terminal profile's keys.
-pub fn upsert_profile(doc: &mut DocumentMut, at: Option<&ProfileRef>, profile: &Profile) -> Result<(), String> {
+pub fn upsert_profile(
+    doc: &mut DocumentMut,
+    at: Option<&ProfileRef>,
+    profile: &Profile,
+) -> Result<(), String> {
     match profile.kind() {
         ProfileKind::Terminal => {}
         // `write_profile` writes no `type`: an agent profile would be
@@ -499,7 +589,9 @@ pub fn upsert_profile(doc: &mut DocumentMut, at: Option<&ProfileRef>, profile: &
             table
         }
         None => {
-            let Some(mut profiles) = profiles_mut(doc) else { return Err("`profiles` is not an array".into()) };
+            let Some(mut profiles) = profiles_mut(doc) else {
+                return Err("`profiles` is not an array".into());
+            };
             let ix = profiles.len();
             match &mut profiles {
                 Profiles::Tables(a) => a.push(Table::new()),
@@ -526,19 +618,43 @@ fn write_profile(table: &mut dyn TableLike, p: &Profile) {
     if let Some(remote) = &p.remote {
         let mut target = InlineTable::new();
         match remote {
-            RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch: _, attachments_dir: _ } => {
+            RemoteTarget::Ssh {
+                host,
+                user,
+                port,
+                identity_file,
+                ssh_args,
+                connect_at_launch: _,
+                attachments_dir: _,
+            } => {
                 target.insert("type", Value::from("ssh"));
                 target.insert("host", Value::from(host.as_str()));
-                if let Some(user) = user { target.insert("user", Value::from(user.as_str())); }
-                if let Some(port) = port { target.insert("port", Value::from(i64::from(*port))); }
-                if let Some(identity) = identity_file { target.insert("identity_file", Value::from(identity.as_str())); }
-                if let Some(args) = strings(ssh_args) { target.insert("ssh_args", args); }
+                if let Some(user) = user {
+                    target.insert("user", Value::from(user.as_str()));
+                }
+                if let Some(port) = port {
+                    target.insert("port", Value::from(i64::from(*port)));
+                }
+                if let Some(identity) = identity_file {
+                    target.insert("identity_file", Value::from(identity.as_str()));
+                }
+                if let Some(args) = strings(ssh_args) {
+                    target.insert("ssh_args", args);
+                }
             }
-            RemoteTarget::Container { engine, container, user, connect_at_launch: _, attachments_dir: _ } => {
+            RemoteTarget::Container {
+                engine,
+                container,
+                user,
+                connect_at_launch: _,
+                attachments_dir: _,
+            } => {
                 target.insert("type", Value::from("container"));
                 target.insert("engine", Value::from(engine.as_str()));
                 target.insert("container", Value::from(container.as_str()));
-                if let Some(user) = user { target.insert("user", Value::from(user.as_str())); }
+                if let Some(user) = user {
+                    target.insert("user", Value::from(user.as_str()));
+                }
             }
         }
         // Written only when on: off is the default.
@@ -567,7 +683,10 @@ fn write_profile(table: &mut dyn TableLike, p: &Profile) {
     set_or_remove(table, "env", env);
     set_or_remove(table, "theme", p.theme.as_deref().map(Value::from));
     // Through the shortest decimal, so 13.3 isn't written as 13.300000190734863.
-    let font_size = p.font_size.and_then(|s| s.to_string().parse::<f64>().ok()).map(Value::from);
+    let font_size = p
+        .font_size
+        .and_then(|s| s.to_string().parse::<f64>().ok())
+        .map(Value::from);
     set_or_remove(table, "font_size", font_size);
     // The removed tmux settings: saving a profile cleans them out of it.
     for key in ["tmux", "tmux_session", "tmux_args"] {
@@ -578,7 +697,11 @@ fn write_profile(table: &mut dyn TableLike, p: &Profile) {
 /// Rewrites `default_profile` when it names `old` (ignoring case, as
 /// lookups do).
 pub fn rename_default_profile(doc: &mut DocumentMut, old: &str, new: &str) {
-    if doc.get("default_profile").and_then(|i| i.as_str()).is_some_and(|d| d.eq_ignore_ascii_case(old)) {
+    if doc
+        .get("default_profile")
+        .and_then(|i| i.as_str())
+        .is_some_and(|d| d.eq_ignore_ascii_case(old))
+    {
         set_value(doc.as_table_mut(), "default_profile", Value::from(new));
     }
 }
@@ -599,7 +722,11 @@ pub fn delete_profile(doc: &mut DocumentMut, at: &ProfileRef, name: &str) -> Res
         Some(Profiles::Inline(a)) => _ = a.remove(at.index),
         None => {}
     }
-    if doc.get("default_profile").and_then(|i| i.as_str()).is_some_and(|d| d.eq_ignore_ascii_case(name)) {
+    if doc
+        .get("default_profile")
+        .and_then(|i| i.as_str())
+        .is_some_and(|d| d.eq_ignore_ascii_case(name))
+    {
         remove_top_level(doc, "default_profile");
     }
     Ok(())
@@ -609,22 +736,41 @@ pub fn delete_profile(doc: &mut DocumentMut, at: &ProfileRef, name: &str) -> Res
 /// top-level key (or the top of the file), so they aren't lost with it.
 fn remove_top_level(doc: &mut DocumentMut, key: &str) {
     let root = doc.as_table_mut();
-    let prefix = root.key(key).and_then(|k| k.leaf_decor().prefix()).and_then(|p| p.as_str()).unwrap_or("").to_string();
+    let prefix = root
+        .key(key)
+        .and_then(|k| k.leaf_decor().prefix())
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .to_string();
     let keys: Vec<String> = root.iter().map(|(k, _)| k.to_string()).collect();
-    let next = keys.iter().skip_while(|k| *k != key).nth(1).filter(|k| root.get(k).is_some_and(|i| i.is_value())).cloned();
+    let next = keys
+        .iter()
+        .skip_while(|k| *k != key)
+        .nth(1)
+        .filter(|k| root.get(k).is_some_and(|i| i.is_value()))
+        .cloned();
     root.remove(key);
     if prefix.is_empty() {
         return;
     }
     let decor = match next.and_then(|next| root.key_mut(&next)) {
         Some(mut k) => {
-            let old = k.leaf_decor().prefix().and_then(|p| p.as_str()).unwrap_or("").to_string();
+            let old = k
+                .leaf_decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .unwrap_or("")
+                .to_string();
             k.leaf_decor_mut().set_prefix(format!("{prefix}{old}"));
             return;
         }
         None => root.decor_mut(),
     };
-    let old = decor.prefix().and_then(|p| p.as_str()).unwrap_or("").to_string();
+    let old = decor
+        .prefix()
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .to_string();
     decor.set_prefix(format!("{prefix}{old}"));
 }
 
@@ -713,7 +859,10 @@ fn font_table_mut<'a>(doc: &'a mut DocumentMut, table: &str) -> &'a mut dyn Tabl
     if !doc.get(table).is_some_and(|i| i.is_table_like()) {
         let mut new = Table::new();
         if table == UI_FONT_TABLE
-            && let Some(position) = doc.get(FONT_TABLE).and_then(|i| i.as_table()).and_then(|t| t.position())
+            && let Some(position) = doc
+                .get(FONT_TABLE)
+                .and_then(|i| i.as_table())
+                .and_then(|t| t.position())
         {
             // Tables print in position order, and one of equal position
             // after the tables before it in the document.
@@ -731,8 +880,12 @@ fn font_table_mut<'a>(doc: &'a mut DocumentMut, table: &str) -> &'a mut dyn Tabl
 /// comments.
 pub fn set_font_family(doc: &mut DocumentMut, table: &str, family: Option<&str>) {
     let Some(family) = family else {
-        let Some(t) = doc.get_mut(table).and_then(|i| i.as_table_like_mut()) else { return };
-        let Some(left) = remove_keeping_comments(t, "family") else { return };
+        let Some(t) = doc.get_mut(table).and_then(|i| i.as_table_like_mut()) else {
+            return;
+        };
+        let Some(left) = remove_keeping_comments(t, "family") else {
+            return;
+        };
         let empty = t.is_empty();
         let Some(t) = doc.get_mut(table).and_then(|i| i.as_table_mut()) else {
             // Dotted keys or an inline table: no header to keep comments on.
@@ -746,7 +899,12 @@ pub fn set_font_family(doc: &mut DocumentMut, table: &str, family: Option<&str>)
         }
         // Comments with no key after them to go to are kept above the
         // header; an empty table without comments goes.
-        let header = t.decor().prefix().and_then(|p| p.as_str()).unwrap_or("").to_string();
+        let header = t
+            .decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .unwrap_or("")
+            .to_string();
         if !empty || header.contains('#') || !left.is_empty() {
             t.decor_mut().set_prefix(format!("{header}{left}"));
         } else {
@@ -757,7 +915,12 @@ pub fn set_font_family(doc: &mut DocumentMut, table: &str, family: Option<&str>)
     let t = font_table_mut(doc, table);
     let mut list = Array::new();
     list.push(family);
-    for other in t.get("family").and_then(|i| i.as_array()).into_iter().flat_map(|a| a.iter()) {
+    for other in t
+        .get("family")
+        .and_then(|i| i.as_array())
+        .into_iter()
+        .flat_map(|a| a.iter())
+    {
         if let Some(other) = other.as_str().filter(|o| !o.eq_ignore_ascii_case(family)) {
             list.push(other);
         }
@@ -795,7 +958,10 @@ pub struct ClipboardValues {
 impl ClipboardValues {
     /// The values `config` holds.
     pub fn of(config: &Config) -> Self {
-        Self { copy_on_select: config.copy_on_select, right_click: config.right_click }
+        Self {
+            copy_on_select: config.copy_on_select,
+            right_click: config.right_click,
+        }
     }
 }
 
@@ -821,20 +987,41 @@ pub fn clipboard_values(doc: &DocumentMut) -> (ClipboardValues, Vec<String>) {
         None => defaults.copy_on_select,
         Some(Some(on)) => on,
         Some(None) => {
-            wrong(COPY_ON_SELECT, "true or false", on_off(defaults.copy_on_select));
+            wrong(
+                COPY_ON_SELECT,
+                "true or false",
+                on_off(defaults.copy_on_select),
+            );
             defaults.copy_on_select
         }
     };
-    let right_click = match doc.get(RIGHT_CLICK).map(|item| item.as_str().and_then(RightClick::from_word)) {
+    let right_click = match doc
+        .get(RIGHT_CLICK)
+        .map(|item| item.as_str().and_then(RightClick::from_word))
+    {
         None => defaults.right_click,
         Some(Some(value)) => value,
         Some(None) => {
-            let want = format!("{:?} or {:?}", RightClick::Nothing.word(), RightClick::Paste.word());
-            wrong(RIGHT_CLICK, &want, on_off(defaults.right_click == RightClick::Paste));
+            let want = format!(
+                "{:?} or {:?}",
+                RightClick::Nothing.word(),
+                RightClick::Paste.word()
+            );
+            wrong(
+                RIGHT_CLICK,
+                &want,
+                on_off(defaults.right_click == RightClick::Paste),
+            );
             defaults.right_click
         }
     };
-    (ClipboardValues { copy_on_select, right_click }, notes)
+    (
+        ClipboardValues {
+            copy_on_select,
+            right_click,
+        },
+        notes,
+    )
 }
 
 /// Writes one Clipboard setting's top-level key, in its place when the file
@@ -852,17 +1039,32 @@ pub fn set_clipboard(doc: &mut DocumentMut, change: ClipboardChange) {
 /// key in the table. Returns the comments no key took (empty when there
 /// were none, or a key took them), or `None` if `key` wasn't there.
 fn remove_keeping_comments(table: &mut dyn TableLike, key: &str) -> Option<String> {
-    let prefix = table.key(key)?.leaf_decor().prefix().and_then(|p| p.as_str()).unwrap_or("").to_string();
+    let prefix = table
+        .key(key)?
+        .leaf_decor()
+        .prefix()
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .to_string();
     let keys: Vec<String> = table.iter().map(|(k, _)| k.to_string()).collect();
     let next = keys.iter().skip_while(|k| *k != key).nth(1).cloned();
     table.remove(key);
-    let comments: String = prefix.lines().filter(|l| l.trim_start().starts_with('#')).map(|l| format!("{l}\n")).collect();
+    let comments: String = prefix
+        .lines()
+        .filter(|l| l.trim_start().starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
     if comments.is_empty() {
         return Some(comments);
     }
     match next.and_then(|next| table.key_mut(&next)) {
         Some(mut next) => {
-            let old = next.leaf_decor().prefix().and_then(|p| p.as_str()).unwrap_or("").to_string();
+            let old = next
+                .leaf_decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .unwrap_or("")
+                .to_string();
             next.leaf_decor_mut().set_prefix(format!("{comments}{old}"));
             Some(String::new())
         }
@@ -919,7 +1121,9 @@ background = "nope"
     }
 
     fn reparse(doc: &DocumentMut) -> crate::config::Config {
-        crate::config::Config::parse(&doc.to_string()).unwrap_or_else(|e| panic!("{e:#}\n{doc}")).config
+        crate::config::Config::parse(&doc.to_string())
+            .unwrap_or_else(|e| panic!("{e:#}\n{doc}"))
+            .config
     }
 
     #[test]
@@ -927,7 +1131,13 @@ background = "nope"
         let mut doc = doc();
         set_global_theme(&mut doc, "tokyo-night");
         let text = doc.to_string();
-        assert_eq!(text, SAMPLE.replace(r#"theme = "mine" # the one"#, r#"theme = "tokyo-night" # the one"#));
+        assert_eq!(
+            text,
+            SAMPLE.replace(
+                r#"theme = "mine" # the one"#,
+                r#"theme = "tokyo-night" # the one"#
+            )
+        );
     }
 
     #[test]
@@ -935,7 +1145,10 @@ background = "nope"
         let mut doc = parse("# hi\n[keybindings]\n").unwrap();
         set_global_theme(&mut doc, "gruvbox-dark");
         // The comment belongs to the table header, so the key goes above it.
-        assert_eq!(doc.to_string(), "theme = \"gruvbox-dark\"\n# hi\n[keybindings]\n");
+        assert_eq!(
+            doc.to_string(),
+            "theme = \"gruvbox-dark\"\n# hi\n[keybindings]\n"
+        );
     }
 
     #[test]
@@ -944,13 +1157,22 @@ background = "nope"
         let theme = builtin_theme("tokyo-night").unwrap();
         upsert_theme(&mut doc, "mine", &theme);
         let text = doc.to_string();
-        assert!(text.contains("# A dark one.\n[themes.mine]\nbackground = \"#1a1b26\" # pure black\n"), "{text}");
+        assert!(
+            text.contains("# A dark one.\n[themes.mine]\nbackground = \"#1a1b26\" # pure black\n"),
+            "{text}"
+        );
         // Still before [themes.broken] and the keybindings, which are untouched.
         let mine = text.find("[themes.mine]").unwrap();
         assert!(mine < text.find("[themes.broken]").unwrap());
-        assert!(text.ends_with("# ---- keys ----\n[keybindings]\n\"ctrl-shift-x\" = \"none\"\n"), "{text}");
+        assert!(
+            text.ends_with("# ---- keys ----\n[keybindings]\n\"ctrl-shift-x\" = \"none\"\n"),
+            "{text}"
+        );
         assert!(text.contains("ansi = [\"#15161e\", \"#f7768e\""), "{text}");
-        assert!(text.contains("\"#a9b1d6\",\n         \"#414868\""), "{text}");
+        assert!(
+            text.contains("\"#a9b1d6\",\n         \"#414868\""),
+            "{text}"
+        );
         let mut doc = doc.clone();
         themes_table_mut(&mut doc).remove("broken");
         let config = reparse(&doc);
@@ -963,7 +1185,9 @@ background = "nope"
         let theme = builtin_theme("gruvbox-dark").unwrap();
         upsert_theme(&mut doc, "new one", &theme);
         let text = doc.to_string();
-        let new = text.find("[themes.\"new one\"]").unwrap_or_else(|| panic!("{text}"));
+        let new = text
+            .find("[themes.\"new one\"]")
+            .unwrap_or_else(|| panic!("{text}"));
         assert!(new > text.find("[themes.broken]").unwrap());
         assert!(new < text.find("[keybindings]").unwrap());
     }
@@ -997,7 +1221,10 @@ background = "nope"
         assert!(!text.contains("mine"), "{text}");
         assert!(text.contains("theme = \"ours\" # the one I like"));
         assert!(text.contains("name = \"Work\"\ntheme = \"ours\""));
-        assert!(text.contains("# A dark one.\n[themes.ours]\nbackground = \"#000000\" # pure black"), "{text}");
+        assert!(
+            text.contains("# A dark one.\n[themes.ours]\nbackground = \"#000000\" # pure black"),
+            "{text}"
+        );
         assert!(rename_theme(&mut doc, "ours", "broken").is_err());
         assert!(rename_theme(&mut doc, "nothing", "x").is_err());
     }
@@ -1005,7 +1232,10 @@ background = "nope"
     #[test]
     fn references_and_delete() {
         let mut doc = doc();
-        assert_eq!(theme_references(&mut doc, "mine"), ["the global theme", "profile \"Work\""]);
+        assert_eq!(
+            theme_references(&mut doc, "mine"),
+            ["the global theme", "profile \"Work\""]
+        );
         assert!(theme_references(&mut doc, "broken").is_empty());
         let err = delete_theme(&mut doc, "mine").unwrap_err();
         assert!(err.contains("profile \"Work\""), "{err}");
@@ -1058,7 +1288,11 @@ background = "nope"
         assert!(profiles(&doc).unwrap().is_empty());
         // A file that doesn't exist reads as an empty document.
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
-        let doc = document_in(Path::new("/c/config.toml"), &text_from(Path::new("/c/config.toml"), Err(missing))).unwrap();
+        let doc = document_in(
+            Path::new("/c/config.toml"),
+            &text_from(Path::new("/c/config.toml"), Err(missing)),
+        )
+        .unwrap();
         assert!(profiles(&doc).unwrap().is_empty());
     }
 
@@ -1067,26 +1301,51 @@ background = "nope"
         let path = Path::new("/c/config.toml");
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         let err = document_in(path, &text_from(path, Err(denied))).unwrap_err();
-        assert!(err.starts_with("reading /c/config.toml: ") && err.contains("ermission denied"), "{err}");
+        assert!(
+            err.starts_with("reading /c/config.toml: ") && err.contains("ermission denied"),
+            "{err}"
+        );
         let err = document_in(path, &text_from(path, Ok("[broken\n".into()))).unwrap_err();
-        assert!(err.starts_with("/c/config.toml isn't valid TOML: "), "{err}");
+        assert!(
+            err.starts_with("/c/config.toml isn't valid TOML: "),
+            "{err}"
+        );
     }
 
     #[test]
     fn names() {
         assert_eq!(validate_theme_name("  mine ", ["other"]).unwrap(), "mine");
         assert!(validate_theme_name("   ", []).is_err());
-        assert!(validate_theme_name("tokyo-night", []).unwrap_err().contains("built-in"));
-        assert!(validate_theme_name("other", ["other"]).unwrap_err().contains("already exists"));
+        assert!(
+            validate_theme_name("tokyo-night", [])
+                .unwrap_err()
+                .contains("built-in")
+        );
+        assert!(
+            validate_theme_name("other", ["other"])
+                .unwrap_err()
+                .contains("already exists")
+        );
         assert_eq!(unused_name("tokyo-night", ["x"]), "tokyo-night-custom");
-        assert_eq!(unused_name("tokyo-night", ["tokyo-night-custom"]), "tokyo-night-custom-2");
-        assert_eq!(unused_name("mine-custom-2", ["mine-custom", "mine-custom-2"]), "mine-custom-3");
+        assert_eq!(
+            unused_name("tokyo-night", ["tokyo-night-custom"]),
+            "tokyo-night-custom-2"
+        );
+        assert_eq!(
+            unused_name("mine-custom-2", ["mine-custom", "mine-custom-2"]),
+            "mine-custom-3"
+        );
     }
 
     #[test]
     fn copies_keep_effective_colors() {
         let tokyo = builtin_theme("tokyo-night").unwrap();
-        let copy = Theme { accent: None, cursor_text: None, ..tokyo.clone() }.with_effective_colors();
+        let copy = Theme {
+            accent: None,
+            cursor_text: None,
+            ..tokyo.clone()
+        }
+        .with_effective_colors();
         assert_eq!(copy.accent, Some(tokyo.ansi[4]));
         assert_ne!(copy.accent, builtin_theme("brindle-dark").unwrap().accent);
         assert_eq!(copy.cursor_text, Some(tokyo.background));
@@ -1123,7 +1382,10 @@ background = "nope"
         })
         .unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, DEFAULT_CONFIG.replace("theme = \"brindle-dark\"", "theme = \"gruvbox-dark\""));
+        assert_eq!(
+            text,
+            DEFAULT_CONFIG.replace("theme = \"brindle-dark\"", "theme = \"gruvbox-dark\"")
+        );
     }
 
     #[test]
@@ -1155,7 +1417,12 @@ background = "nope"
             Ok(())
         })
         .unwrap();
-        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "theme = \"b\"\n");
     }
 
@@ -1171,11 +1438,18 @@ background = "nope"
     // ---- profiles ----
 
     fn shell_ref() -> ProfileRef {
-        ProfileRef { index: 0, name: Some("Shell".into()) }
+        ProfileRef {
+            index: 0,
+            name: Some("Shell".into()),
+        }
     }
 
     fn names_of(doc: &DocumentMut) -> Vec<String> {
-        profiles(doc).unwrap().into_iter().map(|(_, p)| p.map(|p| p.name).unwrap_or_else(|e| format!("error: {e}"))).collect()
+        profiles(doc)
+            .unwrap()
+            .into_iter()
+            .map(|(_, p)| p.map(|p| p.name).unwrap_or_else(|e| format!("error: {e}")))
+            .collect()
     }
 
     #[test]
@@ -1189,7 +1463,8 @@ background = "nope"
         assert!(read[1].1.is_err());
         // A removed tmux key doesn't make the profile unreadable.
         assert_eq!(read[2].1.as_ref().unwrap().name, "C");
-        let inline = parse("profiles = [{ name = \"X\" }, { name = \"Y\", args = [\"-l\"] }]\n").unwrap();
+        let inline =
+            parse("profiles = [{ name = \"X\" }, { name = \"Y\", args = [\"-l\"] }]\n").unwrap();
         assert_eq!(names_of(&inline), ["X", "Y"]);
         assert!(profiles(&parse("").unwrap()).unwrap().is_empty());
     }
@@ -1198,36 +1473,74 @@ background = "nope"
     /// a write.
     #[test]
     fn a_blank_profile_name_is_none() {
-        let mut doc = parse("[[profiles]]\nname = \"  \"\ncwd = \"~\"\n[[profiles]]\nname = \"B\"\n").unwrap();
+        let mut doc =
+            parse("[[profiles]]\nname = \"  \"\ncwd = \"~\"\n[[profiles]]\nname = \"B\"\n")
+                .unwrap();
         let read = profiles(&doc).unwrap();
-        assert_eq!((read[0].0.as_deref(), read[1].0.as_deref()), (None, Some("B")));
-        let blank = ProfileRef { index: 0, name: None };
-        let profile = Profile { name: "A".into(), ..Default::default() };
+        assert_eq!(
+            (read[0].0.as_deref(), read[1].0.as_deref()),
+            (None, Some("B"))
+        );
+        let blank = ProfileRef {
+            index: 0,
+            name: None,
+        };
+        let profile = Profile {
+            name: "A".into(),
+            ..Default::default()
+        };
         upsert_profile(&mut doc, Some(&blank), &profile).unwrap();
         assert_eq!(names_of(&doc), ["A", "B"]);
-        let stale = ProfileRef { index: 0, name: None };
-        assert_eq!(upsert_profile(&mut doc, Some(&stale), &profile), Err(PROFILES_CHANGED.to_string()));
+        let stale = ProfileRef {
+            index: 0,
+            name: None,
+        };
+        assert_eq!(
+            upsert_profile(&mut doc, Some(&stale), &profile),
+            Err(PROFILES_CHANGED.to_string())
+        );
     }
 
     #[test]
     fn document_in_reads_a_missing_file_as_empty() {
         let path = Path::new("/c/config.toml");
         assert_eq!(document_in(path, &Ok(None)).unwrap().to_string(), "");
-        assert_eq!(document_in(path, &Ok(Some("a = 1\n".into()))).unwrap().to_string(), "a = 1\n");
+        assert_eq!(
+            document_in(path, &Ok(Some("a = 1\n".into())))
+                .unwrap()
+                .to_string(),
+            "a = 1\n"
+        );
         let broken = document_in(path, &Ok(Some("[oops\n".into()))).unwrap_err();
-        assert!(broken.starts_with("/c/config.toml isn't valid TOML: "), "{broken}");
-        assert_eq!(document_in(path, &Err("reading /c/config.toml: denied".into())).unwrap_err(), "reading /c/config.toml: denied");
+        assert!(
+            broken.starts_with("/c/config.toml isn't valid TOML: "),
+            "{broken}"
+        );
+        assert_eq!(
+            document_in(path, &Err("reading /c/config.toml: denied".into())).unwrap_err(),
+            "reading /c/config.toml: denied"
+        );
     }
 
     #[test]
     fn upsert_keeps_comments_and_removes_blanks() {
         let mut doc = parse("# top\n\n# the shell\n[[profiles]]\nname = \"Shell\"\ncwd = \"~\" # home\ntheme = \"mine\"\n\n[[profiles]]\nname = \"Work\"\n").unwrap();
-        let mut p = Profile { name: "Shell".into(), cwd: Some("~/src".into()), font_size: Some(13.3), ..Default::default() };
+        let mut p = Profile {
+            name: "Shell".into(),
+            cwd: Some("~/src".into()),
+            font_size: Some(13.3),
+            ..Default::default()
+        };
         p.args = vec!["-l".into()];
         p.env.insert("PAGER".into(), "less -R".into());
         upsert_profile(&mut doc, Some(&shell_ref()), &p).unwrap();
         let text = doc.to_string();
-        assert!(text.starts_with("# top\n\n# the shell\n[[profiles]]\nname = \"Shell\"\ncwd = \"~/src\" # home\n"), "{text}");
+        assert!(
+            text.starts_with(
+                "# top\n\n# the shell\n[[profiles]]\nname = \"Shell\"\ncwd = \"~/src\" # home\n"
+            ),
+            "{text}"
+        );
         assert!(!text.contains("theme"), "{text}");
         assert!(text.contains("font_size = 13.3\n"), "{text}");
         assert!(text.contains("args = [\"-l\"]\n"), "{text}");
@@ -1261,13 +1574,32 @@ background = "nope"
     /// when the profile is saved again, on either kind of target.
     #[test]
     fn a_remotes_attachments_dir_survives_a_save() {
-        for open in ["{ type = \"ssh\", host = \"A8\"", "{ type = \"container\", container = \"devbox\""] {
-            let text = format!("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"R\"\nremote = {open}, attachments_dir = \"~/att\" }}\n");
+        for open in [
+            "{ type = \"ssh\", host = \"A8\"",
+            "{ type = \"container\", container = \"devbox\"",
+        ] {
+            let text = format!(
+                "[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"R\"\nremote = {open}, attachments_dir = \"~/att\" }}\n"
+            );
             let mut doc = parse(&text).unwrap();
             let read = reparse(&doc).profiles[1].clone();
-            assert_eq!(read.remote.as_ref().and_then(RemoteTarget::attachments_dir), Some("~/att"));
-            upsert_profile(&mut doc, Some(&ProfileRef { index: 1, name: Some("R".into()) }), &read).unwrap();
-            assert!(doc.to_string().contains("attachments_dir = \"~/att\""), "{doc}");
+            assert_eq!(
+                read.remote.as_ref().and_then(RemoteTarget::attachments_dir),
+                Some("~/att")
+            );
+            upsert_profile(
+                &mut doc,
+                Some(&ProfileRef {
+                    index: 1,
+                    name: Some("R".into()),
+                }),
+                &read,
+            )
+            .unwrap();
+            assert!(
+                doc.to_string().contains("attachments_dir = \"~/att\""),
+                "{doc}"
+            );
             assert_eq!(reparse(&doc).profiles[1].remote, read.remote);
         }
     }
@@ -1278,22 +1610,51 @@ background = "nope"
     #[test]
     fn connect_at_launch_round_trips_and_is_written_only_when_on() {
         let kinds = [
-            ("ssh", "{ type = \"ssh\", host = \"A8\"", "type = \"ssh\", host = \"A8\""),
-            ("container", "{ type = \"container\", container = \"devbox\"", "container = \"devbox\""),
+            (
+                "ssh",
+                "{ type = \"ssh\", host = \"A8\"",
+                "type = \"ssh\", host = \"A8\"",
+            ),
+            (
+                "container",
+                "{ type = \"container\", container = \"devbox\"",
+                "container = \"devbox\"",
+            ),
         ];
         for (kind, open, written) in kinds {
-            for (setting, on) in [("", false), (", connect_at_launch = false", false), (", connect_at_launch = true", true)] {
-                let text = format!("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"R\"\nremote = {open}{setting} }}\n");
+            for (setting, on) in [
+                ("", false),
+                (", connect_at_launch = false", false),
+                (", connect_at_launch = true", true),
+            ] {
+                let text = format!(
+                    "[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"R\"\nremote = {open}{setting} }}\n"
+                );
                 let case = format!("{kind}{setting}");
                 let mut doc = parse(&text).unwrap();
                 let read = reparse(&doc).profiles[1].clone();
                 let target = read.remote.clone().expect("a remote target");
                 assert_eq!(target.connects_at_launch(), on, "{case}");
-                upsert_profile(&mut doc, Some(&ProfileRef { index: 1, name: Some("R".into()) }), &read).unwrap();
+                upsert_profile(
+                    &mut doc,
+                    Some(&ProfileRef {
+                        index: 1,
+                        name: Some("R".into()),
+                    }),
+                    &read,
+                )
+                .unwrap();
                 let saved = doc.to_string();
                 assert!(saved.contains(written), "{case}: {saved}");
-                assert_eq!(saved.contains("connect_at_launch = true"), on, "{case}: {saved}");
-                assert!(!saved.contains("connect_at_launch = false"), "{case}: {saved}");
+                assert_eq!(
+                    saved.contains("connect_at_launch = true"),
+                    on,
+                    "{case}: {saved}"
+                );
+                assert!(
+                    !saved.contains("connect_at_launch = false"),
+                    "{case}: {saved}"
+                );
                 assert_eq!(reparse(&doc).profiles[1].remote, Some(target), "{case}");
             }
         }
@@ -1312,7 +1673,10 @@ background = "nope"
         };
         upsert_profile(&mut doc, None, &profile).unwrap();
         assert_eq!(reparse(&doc).profiles[1].remote, profile.remote);
-        let at = ProfileRef { index: 1, name: Some("devbox".into()) };
+        let at = ProfileRef {
+            index: 1,
+            name: Some("devbox".into()),
+        };
         profile.remote = profile.remote.as_ref().map(RemoteTarget::endpoint);
         upsert_profile(&mut doc, Some(&at), &profile).unwrap();
         assert!(!doc.to_string().contains("connect_at_launch"), "{doc}");
@@ -1326,7 +1690,15 @@ background = "nope"
                     [[profiles]]\nname = \"U\"\ntmux = \"control\"\n";
         let mut doc = parse(text).unwrap();
         let p = reparse(&doc).profiles[0].clone();
-        upsert_profile(&mut doc, Some(&ProfileRef { index: 0, name: Some("T".into()) }), &p).unwrap();
+        upsert_profile(
+            &mut doc,
+            Some(&ProfileRef {
+                index: 0,
+                name: Some("T".into()),
+            }),
+            &p,
+        )
+        .unwrap();
         // Only the saved profile is cleaned; the top-level key is left alone.
         assert_eq!(
             doc.to_string(),
@@ -1334,8 +1706,20 @@ background = "nope"
              command = \"/bin/zsh\" # zsh\n\n[[profiles]]\nname = \"U\"\ntmux = \"control\"\n"
         );
         // The inline form too.
-        let mut inline = parse("profiles = [{ name = \"X\", tmux = \"plain\", tmux_args = [] }]\n").unwrap();
-        upsert_profile(&mut inline, Some(&ProfileRef { index: 0, name: Some("X".into()) }), &Profile { name: "X".into(), ..Default::default() }).unwrap();
+        let mut inline =
+            parse("profiles = [{ name = \"X\", tmux = \"plain\", tmux_args = [] }]\n").unwrap();
+        upsert_profile(
+            &mut inline,
+            Some(&ProfileRef {
+                index: 0,
+                name: Some("X".into()),
+            }),
+            &Profile {
+                name: "X".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(!inline.to_string().contains("tmux"), "{inline}");
         assert_eq!(names_of(&inline), ["X"]);
     }
@@ -1345,22 +1729,44 @@ background = "nope"
         let text = "theme = \"a\"\ntmux_session_end = \"new_tab\" # old\n";
         let mut doc = parse(text).unwrap();
         set_global_theme(&mut doc, "b");
-        assert_eq!(doc.to_string(), "theme = \"b\"\ntmux_session_end = \"new_tab\" # old\n");
-        upsert_profile(&mut doc, None, &Profile { name: "Work".into(), ..Default::default() }).unwrap();
-        assert!(doc.to_string().contains("tmux_session_end = \"new_tab\" # old\n"), "{doc}");
+        assert_eq!(
+            doc.to_string(),
+            "theme = \"b\"\ntmux_session_end = \"new_tab\" # old\n"
+        );
+        upsert_profile(
+            &mut doc,
+            None,
+            &Profile {
+                name: "Work".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            doc.to_string()
+                .contains("tmux_session_end = \"new_tab\" # old\n"),
+            "{doc}"
+        );
     }
 
     #[test]
     fn new_profiles_go_last() {
         let mut doc = doc();
         // Nothing writes the removed tmux settings, whatever the profile holds.
-        let p = Profile { name: "New".into(), removed_tmux: Some("control".into()), ..Default::default() };
+        let p = Profile {
+            name: "New".into(),
+            removed_tmux: Some("control".into()),
+            ..Default::default()
+        };
         upsert_profile(&mut doc, None, &p).unwrap();
         assert_eq!(names_of(&doc), ["Shell", "Work", "New"]);
         let text = doc.to_string();
         assert!(text.contains("[[profiles]]\nname = \"New\"\n"), "{text}");
         assert!(!text.contains("tmux"), "{text}");
-        assert!(text.find("name = \"New\"").unwrap() < text.find("[themes.mine]").unwrap(), "{text}");
+        assert!(
+            text.find("name = \"New\"").unwrap() < text.find("[themes.mine]").unwrap(),
+            "{text}"
+        );
         // The inline form too.
         let mut inline = parse("profiles = [{ name = \"X\" }]\n").unwrap();
         upsert_profile(&mut inline, None, &p).unwrap();
@@ -1370,41 +1776,94 @@ background = "nope"
     #[test]
     fn first_profile_on_an_empty_config_keeps_shell() {
         let mut doc = parse("# nothing yet\ntheme = \"mine\"\n").unwrap();
-        upsert_profile(&mut doc, None, &Profile { name: "Work".into(), ..Default::default() }).unwrap();
+        upsert_profile(
+            &mut doc,
+            None,
+            &Profile {
+                name: "Work".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(names_of(&doc), ["Shell", "Work"]);
         // Editing the implicit Shell writes it out.
         let mut doc = parse("").unwrap();
-        let p = Profile { name: "Shell".into(), cwd: Some("~".into()), ..Default::default() };
+        let p = Profile {
+            name: "Shell".into(),
+            cwd: Some("~".into()),
+            ..Default::default()
+        };
         upsert_profile(&mut doc, Some(&shell_ref()), &p).unwrap();
-        assert_eq!(doc.to_string(), "[[profiles]]\nname = \"Shell\"\ncwd = \"~\"\n");
+        assert_eq!(
+            doc.to_string(),
+            "[[profiles]]\nname = \"Shell\"\ncwd = \"~\"\n"
+        );
     }
 
     #[test]
     fn stale_references_are_refused() {
         let mut doc = doc();
-        let p = Profile { name: "X".into(), ..Default::default() };
-        let stale = ProfileRef { index: 1, name: Some("Shell".into()) };
+        let p = Profile {
+            name: "X".into(),
+            ..Default::default()
+        };
+        let stale = ProfileRef {
+            index: 1,
+            name: Some("Shell".into()),
+        };
         let before = doc.to_string();
-        assert!(upsert_profile(&mut doc, Some(&stale), &p).unwrap_err().contains("reopen"));
-        assert!(upsert_profile(&mut doc, Some(&ProfileRef { index: 5, name: None }), &p).is_err());
+        assert!(
+            upsert_profile(&mut doc, Some(&stale), &p)
+                .unwrap_err()
+                .contains("reopen")
+        );
+        assert!(
+            upsert_profile(
+                &mut doc,
+                Some(&ProfileRef {
+                    index: 5,
+                    name: None
+                }),
+                &p
+            )
+            .is_err()
+        );
         assert!(delete_profile(&mut doc, &stale, "Shell").is_err());
         assert!(move_profile(&mut doc, &stale, true).is_err());
         assert_eq!(doc.to_string(), before);
         // A profile without a name is matched by its missing name.
         let mut doc = parse("[[profiles]]\ncwd = \"~\"\n").unwrap();
-        upsert_profile(&mut doc, Some(&ProfileRef { index: 0, name: None }), &Profile { name: "Profile 1".into(), ..Default::default() }).unwrap();
+        upsert_profile(
+            &mut doc,
+            Some(&ProfileRef {
+                index: 0,
+                name: None,
+            }),
+            &Profile {
+                name: "Profile 1".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(names_of(&doc), ["Profile 1"]);
     }
 
     #[test]
     fn renaming_updates_the_default() {
-        let mut doc = parse("default_profile = \"work\" # mine\n[[profiles]]\nname = \"Work\"\n").unwrap();
+        let mut doc =
+            parse("default_profile = \"work\" # mine\n[[profiles]]\nname = \"Work\"\n").unwrap();
         rename_default_profile(&mut doc, "Work", "Job");
-        assert_eq!(doc.to_string(), "default_profile = \"Job\" # mine\n[[profiles]]\nname = \"Work\"\n");
+        assert_eq!(
+            doc.to_string(),
+            "default_profile = \"Job\" # mine\n[[profiles]]\nname = \"Work\"\n"
+        );
         rename_default_profile(&mut doc, "Other", "X");
         assert!(doc.to_string().contains("\"Job\""));
         set_default_profile(&mut doc, "Work");
-        assert!(doc.to_string().starts_with("default_profile = \"Work\" # mine\n"));
+        assert!(
+            doc.to_string()
+                .starts_with("default_profile = \"Work\" # mine\n")
+        );
     }
 
     #[test]
@@ -1417,38 +1876,109 @@ background = "nope"
         assert!(doc.to_string().contains("# Pick a theme."));
         assert!(doc.to_string().starts_with("# My config\n"), "{doc}");
         let mut last = parse("# top\ndefault_profile = \"b\"\n[[profiles]]\nname = \"a\"\n[[profiles]]\nname = \"b\"\n").unwrap();
-        delete_profile(&mut last, &ProfileRef { index: 1, name: Some("b".into()) }, "b").unwrap();
+        delete_profile(
+            &mut last,
+            &ProfileRef {
+                index: 1,
+                name: Some("b".into()),
+            },
+            "b",
+        )
+        .unwrap();
         assert_eq!(last.to_string(), "# top\n[[profiles]]\nname = \"a\"\n");
-        let err = delete_profile(&mut doc, &ProfileRef { index: 0, name: Some("Work".into()) }, "Work").unwrap_err();
+        let err = delete_profile(
+            &mut doc,
+            &ProfileRef {
+                index: 0,
+                name: Some("Work".into()),
+            },
+            "Work",
+        )
+        .unwrap_err();
         assert!(err.contains("last profile"), "{err}");
         assert!(delete_profile(&mut parse("").unwrap(), &shell_ref(), "Shell").is_err());
         let mut inline = parse("profiles = [{ name = \"X\" }, { name = \"Y\" }]\n").unwrap();
-        delete_profile(&mut inline, &ProfileRef { index: 0, name: Some("X".into()) }, "X").unwrap();
+        delete_profile(
+            &mut inline,
+            &ProfileRef {
+                index: 0,
+                name: Some("X".into()),
+            },
+            "X",
+        )
+        .unwrap();
         assert_eq!(names_of(&inline), ["Y"]);
     }
 
     #[test]
     fn moving_profiles_keeps_their_comments() {
         let mut doc = parse("[[profiles]]\nname = \"A\"\n\n# about B\n[[profiles]]\nname = \"B\"\n\n[keybindings]\n").unwrap();
-        let ix = move_profile(&mut doc, &ProfileRef { index: 1, name: Some("B".into()) }, true).unwrap();
+        let ix = move_profile(
+            &mut doc,
+            &ProfileRef {
+                index: 1,
+                name: Some("B".into()),
+            },
+            true,
+        )
+        .unwrap();
         assert_eq!(ix, 0);
-        assert_eq!(doc.to_string(), "\n# about B\n[[profiles]]\nname = \"B\"\n[[profiles]]\nname = \"A\"\n\n[keybindings]\n");
+        assert_eq!(
+            doc.to_string(),
+            "\n# about B\n[[profiles]]\nname = \"B\"\n[[profiles]]\nname = \"A\"\n\n[keybindings]\n"
+        );
         // At the ends nothing moves.
-        assert_eq!(move_profile(&mut doc, &ProfileRef { index: 0, name: Some("B".into()) }, true).unwrap(), 0);
+        assert_eq!(
+            move_profile(
+                &mut doc,
+                &ProfileRef {
+                    index: 0,
+                    name: Some("B".into())
+                },
+                true
+            )
+            .unwrap(),
+            0
+        );
         let mut inline = parse("profiles = [{ name = \"X\" }, { name = \"Y\" }]\n").unwrap();
-        move_profile(&mut inline, &ProfileRef { index: 0, name: Some("X".into()) }, false).unwrap();
-        assert_eq!(inline.to_string(), "profiles = [{ name = \"Y\" }, { name = \"X\" }]\n");
+        move_profile(
+            &mut inline,
+            &ProfileRef {
+                index: 0,
+                name: Some("X".into()),
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            inline.to_string(),
+            "profiles = [{ name = \"Y\" }, { name = \"X\" }]\n"
+        );
     }
 
     #[test]
     fn moving_up_and_back_round_trips_the_default_config() {
         // The default config has one profile: add a second after it.
-        let text = DEFAULT_CONFIG.replace("# font_size = 13\n", "# font_size = 13\n\n[[profiles]]\nname = \"Work\"\n");
+        let text = DEFAULT_CONFIG.replace(
+            "# font_size = 13\n",
+            "# font_size = 13\n\n[[profiles]]\nname = \"Work\"\n",
+        );
         let mut doc = parse(&text).unwrap();
-        let work = ProfileRef { index: 1, name: Some("Work".into()) };
+        let work = ProfileRef {
+            index: 1,
+            name: Some("Work".into()),
+        };
         assert_eq!(move_profile(&mut doc, &work, true).unwrap(), 0);
         assert_eq!(names_of(&doc), ["Work", "Shell"]);
-        move_profile(&mut doc, &ProfileRef { index: 0, name: Some("Work".into()) }, false).unwrap();
+        move_profile(
+            &mut doc,
+            &ProfileRef {
+                index: 0,
+                name: Some("Work".into()),
+            },
+            false,
+        )
+        .unwrap();
         assert_eq!(doc.to_string(), text);
     }
 
@@ -1459,8 +1989,17 @@ background = "nope"
         let text = doc.to_string();
         let config = reparse(&doc);
         assert_eq!(config.ui_font.family, ["Inter"]);
-        assert_eq!(config.font, crate::config::Config::parse(DEFAULT_CONFIG).unwrap().config.font);
-        assert!(text.contains("line_height = 1.25\n\n[ui_font]\nfamily = [\"Inter\"]\n"), "{text}");
+        assert_eq!(
+            config.font,
+            crate::config::Config::parse(DEFAULT_CONFIG)
+                .unwrap()
+                .config
+                .font
+        );
+        assert!(
+            text.contains("line_height = 1.25\n\n[ui_font]\nfamily = [\"Inter\"]\n"),
+            "{text}"
+        );
         // Every comment of the default config is still there.
         for line in DEFAULT_CONFIG.lines().filter(|l| l.starts_with('#')) {
             assert!(text.contains(line), "lost {line:?}");
@@ -1468,7 +2007,10 @@ background = "nope"
         // A config without [font] gets [ui_font] at its end.
         let mut doc = parse(SAMPLE).unwrap();
         set_font_family(&mut doc, UI_FONT_TABLE, Some("Inter"));
-        assert_eq!(doc.to_string(), format!("{SAMPLE}\n[ui_font]\nfamily = [\"Inter\"]\n"));
+        assert_eq!(
+            doc.to_string(),
+            format!("{SAMPLE}\n[ui_font]\nfamily = [\"Inter\"]\n")
+        );
     }
 
     #[test]
@@ -1480,11 +2022,17 @@ background = "nope"
             "[font]\n# Mine.\nfamily = [\"consolas\", \"JetBrains Mono\", \"Cascadia Mono\"] # in order\nsize = 13\n"
         );
         set_font_family(&mut doc, FONT_TABLE, Some("Cascadia Mono"));
-        assert_eq!(reparse(&doc).font.family, ["Cascadia Mono", "consolas", "JetBrains Mono"]);
+        assert_eq!(
+            reparse(&doc).font.family,
+            ["Cascadia Mono", "consolas", "JetBrains Mono"]
+        );
         // A family not in the list goes in front of all of it.
         let mut doc = parse("[font]\nfamily = [\"JetBrains Mono\", \"Cascadia Mono\"]\n").unwrap();
         set_font_family(&mut doc, FONT_TABLE, Some("Consolas"));
-        assert_eq!(reparse(&doc).font.family, ["Consolas", "JetBrains Mono", "Cascadia Mono"]);
+        assert_eq!(
+            reparse(&doc).font.family,
+            ["Consolas", "JetBrains Mono", "Cascadia Mono"]
+        );
     }
 
     #[test]
@@ -1493,8 +2041,16 @@ background = "nope"
         let mut doc = parse(DEFAULT_CONFIG).unwrap();
         set_font_family(&mut doc, FONT_TABLE, None);
         let text = doc.to_string();
-        assert!(text.contains("[font]\n# First installed family wins.\nsize = 14\nline_height = 1.25\n"), "{text}");
-        assert_eq!(reparse(&doc).font.family, crate::config::FontConfig::default().family);
+        assert!(
+            text.contains(
+                "[font]\n# First installed family wins.\nsize = 14\nline_height = 1.25\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            reparse(&doc).font.family,
+            crate::config::FontConfig::default().family
+        );
 
         // An emptied table goes, with nothing else changed.
         let mut doc = parse(SAMPLE).unwrap();
@@ -1506,9 +2062,13 @@ background = "nope"
         assert_eq!(doc.to_string(), SAMPLE);
 
         // A table with comments stays, empty, and keeps them.
-        let mut doc = parse("theme = \"x\"\n\n# My chrome font.\n[ui_font]\nfamily = [\"Inter\"]\n").unwrap();
+        let mut doc =
+            parse("theme = \"x\"\n\n# My chrome font.\n[ui_font]\nfamily = [\"Inter\"]\n").unwrap();
         set_font_family(&mut doc, UI_FONT_TABLE, None);
-        assert_eq!(doc.to_string(), "theme = \"x\"\n\n# My chrome font.\n[ui_font]\n");
+        assert_eq!(
+            doc.to_string(),
+            "theme = \"x\"\n\n# My chrome font.\n[ui_font]\n"
+        );
         // A comment above the last key, with none after it to take it, goes
         // above the header.
         let mut doc = parse("[font]\nsize = 13\n# Mine.\nfamily = [\"Iosevka\"]\n").unwrap();
@@ -1527,7 +2087,13 @@ background = "nope"
         set_font_number(&mut doc, "line_height", 1.3);
         let text = doc.to_string();
         assert!(text.contains("size = 20\nline_height = 1.3\n"), "{text}");
-        assert_eq!(text, DEFAULT_CONFIG.replace("size = 14\nline_height = 1.25\n", "size = 20\nline_height = 1.3\n"));
+        assert_eq!(
+            text,
+            DEFAULT_CONFIG.replace(
+                "size = 14\nline_height = 1.25\n",
+                "size = 20\nline_height = 1.3\n"
+            )
+        );
         let config = reparse(&doc);
         assert_eq!((config.font.size, config.font.line_height), (20.0, 1.3));
         // A trailing comment stays; a missing table is made.
@@ -1536,7 +2102,10 @@ background = "nope"
         assert_eq!(doc.to_string(), "[font]\nsize = 12.5 # big enough\n");
         let mut doc = parse("theme = \"x\"\n").unwrap();
         set_font_number(&mut doc, "line_height", 1.0);
-        assert_eq!(doc.to_string(), "theme = \"x\"\n\n[font]\nline_height = 1\n");
+        assert_eq!(
+            doc.to_string(),
+            "theme = \"x\"\n\n[font]\nline_height = 1\n"
+        );
     }
 
     // ---- ConfigEdit ----
@@ -1550,70 +2119,155 @@ background = "nope"
 
     #[test]
     fn edit_sets_the_global_theme() {
-        let (result, text) = applied(&ConfigEdit::SetGlobalTheme { name: "tokyo-night".into() });
+        let (result, text) = applied(&ConfigEdit::SetGlobalTheme {
+            name: "tokyo-night".into(),
+        });
         assert_eq!(result, Ok(Applied::Done));
-        assert_eq!(text, SAMPLE.replace(r#"theme = "mine" # the one"#, r#"theme = "tokyo-night" # the one"#));
+        assert_eq!(
+            text,
+            SAMPLE.replace(
+                r#"theme = "mine" # the one"#,
+                r#"theme = "tokyo-night" # the one"#
+            )
+        );
     }
 
     #[test]
     fn edit_saves_a_theme_renaming_it_first() {
         let theme = builtin_theme("gruvbox-dark").unwrap();
         // Under its own name: written in place.
-        let (result, text) =
-            applied(&ConfigEdit::SaveTheme { original: Some("mine".into()), name: "mine".into(), theme: theme.clone() });
+        let (result, text) = applied(&ConfigEdit::SaveTheme {
+            original: Some("mine".into()),
+            name: "mine".into(),
+            theme: theme.clone(),
+        });
         assert_eq!(result, Ok(Applied::Done));
-        assert!(text.contains("# A dark one.\n[themes.mine]\nbackground = \"#282828\" # pure black\n"), "{text}");
+        assert!(
+            text.contains("# A dark one.\n[themes.mine]\nbackground = \"#282828\" # pure black\n"),
+            "{text}"
+        );
         // Renamed: every reference follows.
-        let (result, text) =
-            applied(&ConfigEdit::SaveTheme { original: Some("mine".into()), name: "ours".into(), theme: theme.clone() });
+        let (result, text) = applied(&ConfigEdit::SaveTheme {
+            original: Some("mine".into()),
+            name: "ours".into(),
+            theme: theme.clone(),
+        });
         assert_eq!(result, Ok(Applied::Done));
-        assert!(!text.contains("mine") && text.contains("[themes.ours]"), "{text}");
+        assert!(
+            !text.contains("mine") && text.contains("[themes.ours]"),
+            "{text}"
+        );
         assert!(text.contains("name = \"Work\"\ntheme = \"ours\""), "{text}");
         // A new theme, and a rename onto a taken name refused.
-        let (_, text) = applied(&ConfigEdit::SaveTheme { original: None, name: "new".into(), theme: theme.clone() });
-        assert!(text.contains("[themes.new]") && text.contains("[themes.mine]"), "{text}");
-        let refused = ConfigEdit::SaveTheme { original: Some("mine".into()), name: "broken".into(), theme };
+        let (_, text) = applied(&ConfigEdit::SaveTheme {
+            original: None,
+            name: "new".into(),
+            theme: theme.clone(),
+        });
+        assert!(
+            text.contains("[themes.new]") && text.contains("[themes.mine]"),
+            "{text}"
+        );
+        let refused = ConfigEdit::SaveTheme {
+            original: Some("mine".into()),
+            name: "broken".into(),
+            theme,
+        };
         assert!(applied(&refused).0.unwrap_err().contains("already exists"));
     }
 
     #[test]
     fn edit_deletes_a_theme_only_when_unused() {
-        let (result, text) = applied(&ConfigEdit::DeleteTheme { name: "broken".into() });
+        let (result, text) = applied(&ConfigEdit::DeleteTheme {
+            name: "broken".into(),
+        });
         assert_eq!(result, Ok(Applied::Done));
         assert!(!text.contains("broken"), "{text}");
-        let (result, _) = applied(&ConfigEdit::DeleteTheme { name: "mine".into() });
+        let (result, _) = applied(&ConfigEdit::DeleteTheme {
+            name: "mine".into(),
+        });
         assert!(result.unwrap_err().contains("in use by"));
     }
 
     #[test]
     fn edit_saves_a_profile_and_changes_the_default() {
-        let work = ProfileRef { index: 1, name: Some("Work".into()) };
-        let profile = Profile { name: "Job".into(), cwd: Some("~".into()), ..Default::default() };
+        let work = ProfileRef {
+            index: 1,
+            name: Some("Work".into()),
+        };
+        let profile = Profile {
+            name: "Job".into(),
+            cwd: Some("~".into()),
+            ..Default::default()
+        };
         // Renamed: the default follows only when it named the old name.
-        let rename = DefaultChange::Rename { old: "Shell".into(), new: "Job".into() };
-        let edit = ConfigEdit::SaveProfile { at: Some(shell_ref()), profile: profile.clone(), default: rename };
+        let rename = DefaultChange::Rename {
+            old: "Shell".into(),
+            new: "Job".into(),
+        };
+        let edit = ConfigEdit::SaveProfile {
+            at: Some(shell_ref()),
+            profile: profile.clone(),
+            default: rename,
+        };
         let (result, text) = applied(&edit);
         assert_eq!(result, Ok(Applied::Done));
-        assert!(text.starts_with("# My config\ndefault_profile = \"Job\"\n"), "{text}");
-        let rename = DefaultChange::Rename { old: "Work".into(), new: "Job".into() };
-        let (_, text) = applied(&ConfigEdit::SaveProfile { at: Some(work.clone()), profile: profile.clone(), default: rename });
-        assert!(text.starts_with("# My config\ndefault_profile = \"Shell\"\n"), "{text}");
-        assert!(text.contains("[[profiles]]\nname = \"Job\"\ncwd = \"~\"\n"), "{text}");
+        assert!(
+            text.starts_with("# My config\ndefault_profile = \"Job\"\n"),
+            "{text}"
+        );
+        let rename = DefaultChange::Rename {
+            old: "Work".into(),
+            new: "Job".into(),
+        };
+        let (_, text) = applied(&ConfigEdit::SaveProfile {
+            at: Some(work.clone()),
+            profile: profile.clone(),
+            default: rename,
+        });
+        assert!(
+            text.starts_with("# My config\ndefault_profile = \"Shell\"\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[[profiles]]\nname = \"Job\"\ncwd = \"~\"\n"),
+            "{text}"
+        );
         // Made the default; kept; new.
         let set = DefaultChange::Set("Job".into());
-        let (_, text) = applied(&ConfigEdit::SaveProfile { at: Some(work.clone()), profile: profile.clone(), default: set });
-        assert!(text.starts_with("# My config\ndefault_profile = \"Job\"\n"), "{text}");
-        let keep = ConfigEdit::SaveProfile { at: None, profile, default: DefaultChange::Keep };
+        let (_, text) = applied(&ConfigEdit::SaveProfile {
+            at: Some(work.clone()),
+            profile: profile.clone(),
+            default: set,
+        });
+        assert!(
+            text.starts_with("# My config\ndefault_profile = \"Job\"\n"),
+            "{text}"
+        );
+        let keep = ConfigEdit::SaveProfile {
+            at: None,
+            profile,
+            default: DefaultChange::Keep,
+        };
         let (result, text) = applied(&keep);
         assert_eq!(result, Ok(Applied::Done));
-        assert!(text.starts_with("# My config\ndefault_profile = \"Shell\"\n"), "{text}");
+        assert!(
+            text.starts_with("# My config\ndefault_profile = \"Shell\"\n"),
+            "{text}"
+        );
         let mut doc = doc();
         keep.apply(&mut doc).unwrap();
         assert_eq!(names_of(&doc), ["Shell", "Work", "Job"]);
         // A stale reference is refused.
         let stale = ConfigEdit::SaveProfile {
-            at: Some(ProfileRef { index: 1, name: Some("Shell".into()) }),
-            profile: Profile { name: "X".into(), ..Default::default() },
+            at: Some(ProfileRef {
+                index: 1,
+                name: Some("Shell".into()),
+            }),
+            profile: Profile {
+                name: "X".into(),
+                ..Default::default()
+            },
             default: DefaultChange::Keep,
         };
         assert!(applied(&stale).0.unwrap_err().contains("reopen"));
@@ -1621,21 +2275,43 @@ background = "nope"
 
     #[test]
     fn edit_deletes_a_profile() {
-        let edit = ConfigEdit::DeleteProfile { at: ProfileRef { index: 1, name: Some("Work".into()) }, name: "Work".into() };
+        let edit = ConfigEdit::DeleteProfile {
+            at: ProfileRef {
+                index: 1,
+                name: Some("Work".into()),
+            },
+            name: "Work".into(),
+        };
         let mut doc = doc();
         assert_eq!(edit.apply(&mut doc), Ok(Applied::Done));
         assert_eq!(names_of(&doc), ["Shell"]);
         // The last one can't go.
-        assert!(edit.apply(&mut parse("[[profiles]]\nname = \"Work\"\n").unwrap()).unwrap_err().contains("last profile"));
+        assert!(
+            edit.apply(&mut parse("[[profiles]]\nname = \"Work\"\n").unwrap())
+                .unwrap_err()
+                .contains("last profile")
+        );
     }
 
     #[test]
     fn edit_moves_a_profile_and_says_where() {
         let mut doc = doc();
-        let up = ConfigEdit::MoveProfile { at: ProfileRef { index: 1, name: Some("Work".into()) }, up: true };
+        let up = ConfigEdit::MoveProfile {
+            at: ProfileRef {
+                index: 1,
+                name: Some("Work".into()),
+            },
+            up: true,
+        };
         assert_eq!(up.apply(&mut doc), Ok(Applied::MovedTo(0)));
         assert_eq!(names_of(&doc), ["Work", "Shell"]);
-        let edge = ConfigEdit::MoveProfile { at: ProfileRef { index: 0, name: Some("Work".into()) }, up: true };
+        let edge = ConfigEdit::MoveProfile {
+            at: ProfileRef {
+                index: 0,
+                name: Some("Work".into()),
+            },
+            up: true,
+        };
         assert_eq!(edge.apply(&mut doc), Ok(Applied::MovedTo(0)));
     }
 
@@ -1654,29 +2330,51 @@ background = "nope"
         assert_eq!((config.font.size, config.font.line_height), (20.0, 1.3));
         assert_eq!(config.ui_font.family, ["Inter"]);
         // "Default" removes the lists.
-        let back = ConfigEdit::SetFonts(vec![FontChange::TerminalFamily(None), FontChange::UiFamily(None)]);
+        let back = ConfigEdit::SetFonts(vec![
+            FontChange::TerminalFamily(None),
+            FontChange::UiFamily(None),
+        ]);
         back.apply(&mut doc).unwrap();
         let config = reparse(&doc);
-        assert_eq!(config.font.family, crate::config::FontConfig::default().family);
+        assert_eq!(
+            config.font.family,
+            crate::config::FontConfig::default().family
+        );
         assert!(config.ui_font.family.is_empty());
     }
 
     // ---- clipboard ----
 
     fn clipboard(copy_on_select: bool, right_click: RightClick) -> ClipboardValues {
-        ClipboardValues { copy_on_select, right_click }
+        ClipboardValues {
+            copy_on_select,
+            right_click,
+        }
     }
 
     /// The two keys are read from the file whatever else is wrong in it; a
     /// missing one takes its default, as a load does.
     #[test]
     fn clipboard_values_are_read_past_errors_elsewhere() {
-        let doc = parse("bogus = 1\ntheme = 7\ncopy_on_select = true\nright_click = \"paste\"\n").unwrap();
-        assert_eq!(clipboard_values(&doc), (clipboard(true, RightClick::Paste), Vec::new()));
+        let doc = parse("bogus = 1\ntheme = 7\ncopy_on_select = true\nright_click = \"paste\"\n")
+            .unwrap();
+        assert_eq!(
+            clipboard_values(&doc),
+            (clipboard(true, RightClick::Paste), Vec::new())
+        );
         let doc = parse("copy_on_select = true\n").unwrap();
-        assert_eq!(clipboard_values(&doc), (clipboard(true, RightClick::Nothing), Vec::new()));
-        assert_eq!(clipboard_values(&parse("").unwrap()).0, ClipboardValues::default());
-        assert_eq!(ClipboardValues::default(), clipboard(false, RightClick::Nothing));
+        assert_eq!(
+            clipboard_values(&doc),
+            (clipboard(true, RightClick::Nothing), Vec::new())
+        );
+        assert_eq!(
+            clipboard_values(&parse("").unwrap()).0,
+            ClipboardValues::default()
+        );
+        assert_eq!(
+            ClipboardValues::default(),
+            clipboard(false, RightClick::Nothing)
+        );
         // A key inside a table isn't the top-level one.
         let doc = parse("[font]\ncopy_on_select = true\n").unwrap();
         assert_eq!(clipboard_values(&doc).0, ClipboardValues::default());
@@ -1689,12 +2387,26 @@ background = "nope"
         let doc = parse("copy_on_select = \"yes\"\nright_click = \"paste\"\n").unwrap();
         let (values, notes) = clipboard_values(&doc);
         assert_eq!(values, clipboard(false, RightClick::Paste));
-        assert_eq!(notes, ["copy_on_select isn't true or false, so its switch shows off"]);
+        assert_eq!(
+            notes,
+            ["copy_on_select isn't true or false, so its switch shows off"]
+        );
         for right_click in ["\"menu\"", "1", "true", "[\"paste\"]"] {
-            let doc = parse(&format!("copy_on_select = true\nright_click = {right_click}\n")).unwrap();
+            let doc = parse(&format!(
+                "copy_on_select = true\nright_click = {right_click}\n"
+            ))
+            .unwrap();
             let (values, notes) = clipboard_values(&doc);
-            assert_eq!(values, clipboard(true, RightClick::Nothing), "{right_click}");
-            assert_eq!(notes, ["right_click isn't \"none\" or \"paste\", so its switch shows off"], "{right_click}");
+            assert_eq!(
+                values,
+                clipboard(true, RightClick::Nothing),
+                "{right_click}"
+            );
+            assert_eq!(
+                notes,
+                ["right_click isn't \"none\" or \"paste\", so its switch shows off"],
+                "{right_click}"
+            );
         }
         let doc = parse("[copy_on_select]\nx = 1\n").unwrap();
         assert_eq!(clipboard_values(&doc).1.len(), 1);
@@ -1704,9 +2416,17 @@ background = "nope"
     /// comments, order and tables stay as they were.
     #[test]
     fn clipboard_edits_keep_comments_and_order() {
-        let (result, text) = applied(&ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(RightClick::Paste)]));
+        let (result, text) = applied(&ConfigEdit::SetClipboard(vec![
+            ClipboardChange::RightClick(RightClick::Paste),
+        ]));
         assert_eq!(result, Ok(Applied::Done));
-        assert_eq!(text, SAMPLE.replace("# the one I like\n", "# the one I like\nright_click = \"paste\"\n"));
+        assert_eq!(
+            text,
+            SAMPLE.replace(
+                "# the one I like\n",
+                "# the one I like\nright_click = \"paste\"\n"
+            )
+        );
         // Both, in the edit's order.
         let both = ConfigEdit::SetClipboard(vec![
             ClipboardChange::CopyOnSelect(true),
@@ -1715,7 +2435,10 @@ background = "nope"
         let (_, text) = applied(&both);
         assert_eq!(
             text,
-            SAMPLE.replace("# the one I like\n", "# the one I like\ncopy_on_select = true\nright_click = \"paste\"\n")
+            SAMPLE.replace(
+                "# the one I like\n",
+                "# the one I like\ncopy_on_select = true\nright_click = \"paste\"\n"
+            )
         );
     }
 
@@ -1725,31 +2448,54 @@ background = "nope"
     fn only_the_changed_clipboard_keys_are_written() {
         let text = "# mine\ncopy_on_select = false # off for now\n\n# what a right press does\nright_click = \"none\"\npadding = 6\n\n[font]\nsize = 13\n";
         let mut doc = parse(text).unwrap();
-        ConfigEdit::SetClipboard(vec![ClipboardChange::CopyOnSelect(true)]).apply(&mut doc).unwrap();
-        assert_eq!(doc.to_string(), text.replace("copy_on_select = false", "copy_on_select = true"));
-        ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(RightClick::Paste)]).apply(&mut doc).unwrap();
+        ConfigEdit::SetClipboard(vec![ClipboardChange::CopyOnSelect(true)])
+            .apply(&mut doc)
+            .unwrap();
         assert_eq!(
             doc.to_string(),
-            text.replace("copy_on_select = false", "copy_on_select = true").replace("\"none\"", "\"paste\"")
+            text.replace("copy_on_select = false", "copy_on_select = true")
+        );
+        ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(RightClick::Paste)])
+            .apply(&mut doc)
+            .unwrap();
+        assert_eq!(
+            doc.to_string(),
+            text.replace("copy_on_select = false", "copy_on_select = true")
+                .replace("\"none\"", "\"paste\"")
         );
         // The default config has both keys: each is written where it is.
         let mut doc = parse(DEFAULT_CONFIG).unwrap();
-        ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(RightClick::Paste)]).apply(&mut doc).unwrap();
-        assert_eq!(doc.to_string(), DEFAULT_CONFIG.replace("right_click = \"none\"", "right_click = \"paste\""));
+        ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(RightClick::Paste)])
+            .apply(&mut doc)
+            .unwrap();
+        assert_eq!(
+            doc.to_string(),
+            DEFAULT_CONFIG.replace("right_click = \"none\"", "right_click = \"paste\"")
+        );
     }
 
     /// `right_click` is written as the word a load reads back.
     #[test]
     fn right_click_is_written_as_its_word() {
-        for (value, word) in [(RightClick::Paste, "\"paste\""), (RightClick::Nothing, "\"none\"")] {
+        for (value, word) in [
+            (RightClick::Paste, "\"paste\""),
+            (RightClick::Nothing, "\"none\""),
+        ] {
             let mut doc = parse("theme = \"x\"\n").unwrap();
-            ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(value)]).apply(&mut doc).unwrap();
-            assert_eq!(doc.to_string(), format!("theme = \"x\"\nright_click = {word}\n"));
+            ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(value)])
+                .apply(&mut doc)
+                .unwrap();
+            assert_eq!(
+                doc.to_string(),
+                format!("theme = \"x\"\nright_click = {word}\n")
+            );
             assert_eq!(reparse(&doc).right_click, value);
             assert_eq!(clipboard_values(&doc).0.right_click, value);
         }
         let mut doc = parse("theme = \"x\"\n").unwrap();
-        ConfigEdit::SetClipboard(vec![ClipboardChange::CopyOnSelect(true)]).apply(&mut doc).unwrap();
+        ConfigEdit::SetClipboard(vec![ClipboardChange::CopyOnSelect(true)])
+            .apply(&mut doc)
+            .unwrap();
         assert!(reparse(&doc).copy_on_select);
     }
 
@@ -1760,11 +2506,21 @@ background = "nope"
     fn a_wrongly_typed_clipboard_key_is_replaced_only_when_its_switch_changed() {
         let text = "copy_on_select = \"yes\" # typo\n";
         let mut doc = parse(text).unwrap();
-        ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(RightClick::Paste)]).apply(&mut doc).unwrap();
+        ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(RightClick::Paste)])
+            .apply(&mut doc)
+            .unwrap();
         assert_eq!(doc.to_string(), format!("{text}right_click = \"paste\"\n"));
-        ConfigEdit::SetClipboard(vec![ClipboardChange::CopyOnSelect(true)]).apply(&mut doc).unwrap();
-        assert_eq!(doc.to_string(), "copy_on_select = true # typo\nright_click = \"paste\"\n");
-        assert_eq!(clipboard_values(&doc), (clipboard(true, RightClick::Paste), Vec::new()));
+        ConfigEdit::SetClipboard(vec![ClipboardChange::CopyOnSelect(true)])
+            .apply(&mut doc)
+            .unwrap();
+        assert_eq!(
+            doc.to_string(),
+            "copy_on_select = true # typo\nright_click = \"paste\"\n"
+        );
+        assert_eq!(
+            clipboard_values(&doc),
+            (clipboard(true, RightClick::Paste), Vec::new())
+        );
     }
 
     /// What `save` writes, without a file: the default config when there is
@@ -1776,11 +2532,19 @@ background = "nope"
             Ok(())
         })
         .unwrap();
-        assert_eq!(text, DEFAULT_CONFIG.replace("theme = \"brindle-dark\"", "theme = \"gruvbox-dark\""));
-        let (text, moved) = edited(Some(SAMPLE), |doc| move_profile(doc, &shell_ref(), false)).unwrap();
+        assert_eq!(
+            text,
+            DEFAULT_CONFIG.replace("theme = \"brindle-dark\"", "theme = \"gruvbox-dark\"")
+        );
+        let (text, moved) =
+            edited(Some(SAMPLE), |doc| move_profile(doc, &shell_ref(), false)).unwrap();
         assert_eq!(moved, 1);
         assert_eq!(names_of(&parse(&text).unwrap()), ["Work", "Shell"]);
-        assert!(edited(Some("[oops\n"), |_| Ok(())).unwrap_err().contains("not valid TOML"));
+        assert!(
+            edited(Some("[oops\n"), |_| Ok(()))
+                .unwrap_err()
+                .contains("not valid TOML")
+        );
         assert!(edited(Some(SAMPLE), |doc| delete_theme(doc, "mine")).is_err());
     }
 
@@ -1824,11 +2588,17 @@ background = "nope"
     }
 
     fn agent_ref() -> ProfileRef {
-        ProfileRef { index: 1, name: Some("Agent".into()) }
+        ProfileRef {
+            index: 1,
+            name: Some("Agent".into()),
+        }
     }
 
     fn work_ref() -> ProfileRef {
-        ProfileRef { index: 2, name: Some("Work".into()) }
+        ProfileRef {
+            index: 2,
+            name: Some("Work".into()),
+        }
     }
 
     /// A profile save onto an agent profile's table is refused and changes
@@ -1837,29 +2607,66 @@ background = "nope"
     #[test]
     fn a_profile_save_onto_an_agent_table_is_refused() {
         let text = agent_sample();
-        let terminal = Profile { name: "Agent".into(), command: Some("bash".into()), ..Default::default() };
+        let terminal = Profile {
+            name: "Agent".into(),
+            command: Some("bash".into()),
+            ..Default::default()
+        };
         let mut doc = parse(&text).unwrap();
-        let onto_agent = ConfigEdit::SaveProfile { at: Some(agent_ref()), profile: terminal.clone(), default: DefaultChange::Keep };
-        assert_eq!(onto_agent.apply(&mut doc), Err(AGENT_PROFILES_IN_FILE.to_string()));
+        let onto_agent = ConfigEdit::SaveProfile {
+            at: Some(agent_ref()),
+            profile: terminal.clone(),
+            default: DefaultChange::Keep,
+        };
+        assert_eq!(
+            onto_agent.apply(&mut doc),
+            Err(AGENT_PROFILES_IN_FILE.to_string())
+        );
         assert_eq!(doc.to_string(), text, "nothing written");
-        let agent = Profile { kind: ProfileKind::Agent, ..terminal.clone() };
+        let agent = Profile {
+            kind: ProfileKind::Agent,
+            ..terminal.clone()
+        };
         for at in [None, Some(work_ref())] {
-            let edit = ConfigEdit::SaveProfile { at, profile: agent.clone(), default: DefaultChange::Keep };
-            assert_eq!(edit.apply(&mut doc), Err(AGENT_PROFILES_IN_FILE.to_string()));
+            let edit = ConfigEdit::SaveProfile {
+                at,
+                profile: agent.clone(),
+                default: DefaultChange::Keep,
+            };
+            assert_eq!(
+                edit.apply(&mut doc),
+                Err(AGENT_PROFILES_IN_FILE.to_string())
+            );
             assert_eq!(doc.to_string(), text, "nothing written");
         }
         let onto_work = ConfigEdit::SaveProfile {
             at: Some(work_ref()),
-            profile: Profile { name: "Work".into(), ..terminal },
+            profile: Profile {
+                name: "Work".into(),
+                ..terminal
+            },
             default: DefaultChange::Keep,
         };
         assert_eq!(onto_work.apply(&mut doc), Ok(Applied::Done));
         // `type = "terminal"` isn't an agent's table.
         let mut doc = parse("[[profiles]]\nname = \"T\"\ntype = \"terminal\"\n").unwrap();
-        let at = Some(ProfileRef { index: 0, name: Some("T".into()) });
-        let edit = ConfigEdit::SaveProfile { at, profile: Profile { name: "T".into(), ..Default::default() }, default: DefaultChange::Keep };
+        let at = Some(ProfileRef {
+            index: 0,
+            name: Some("T".into()),
+        });
+        let edit = ConfigEdit::SaveProfile {
+            at,
+            profile: Profile {
+                name: "T".into(),
+                ..Default::default()
+            },
+            default: DefaultChange::Keep,
+        };
         assert_eq!(edit.apply(&mut doc), Ok(Applied::Done));
-        assert_eq!(doc.to_string(), "[[profiles]]\nname = \"T\"\ntype = \"terminal\"\n");
+        assert_eq!(
+            doc.to_string(),
+            "[[profiles]]\nname = \"T\"\ntype = \"terminal\"\n"
+        );
     }
 
     /// Which variant an edit is: the match has no `_ =>` arm, so a new
@@ -1882,34 +2689,81 @@ background = "nope"
     #[test]
     fn every_edit_keeps_an_agent_table_byte_for_byte() {
         let text = agent_sample();
-        let shell = ProfileRef { index: 0, name: Some("Shell".into()) };
+        let shell = ProfileRef {
+            index: 0,
+            name: Some("Shell".into()),
+        };
         let theme = builtin_theme("gruvbox-dark").unwrap();
         let edits = [
-            ConfigEdit::SetGlobalTheme { name: "tokyo-night".into() },
-            ConfigEdit::SaveTheme { original: Some("mine".into()), name: "ours".into(), theme: theme.clone() },
-            ConfigEdit::SaveTheme { original: None, name: "new".into(), theme },
-            ConfigEdit::DeleteTheme { name: "broken".into() },
+            ConfigEdit::SetGlobalTheme {
+                name: "tokyo-night".into(),
+            },
+            ConfigEdit::SaveTheme {
+                original: Some("mine".into()),
+                name: "ours".into(),
+                theme: theme.clone(),
+            },
+            ConfigEdit::SaveTheme {
+                original: None,
+                name: "new".into(),
+                theme,
+            },
+            ConfigEdit::DeleteTheme {
+                name: "broken".into(),
+            },
             ConfigEdit::SaveProfile {
                 at: Some(shell.clone()),
-                profile: Profile { name: "Login".into(), cwd: Some("~".into()), ..Default::default() },
-                default: DefaultChange::Rename { old: "Shell".into(), new: "Login".into() },
+                profile: Profile {
+                    name: "Login".into(),
+                    cwd: Some("~".into()),
+                    ..Default::default()
+                },
+                default: DefaultChange::Rename {
+                    old: "Shell".into(),
+                    new: "Login".into(),
+                },
             },
             ConfigEdit::SaveProfile {
                 at: Some(work_ref()),
-                profile: Profile { name: "Work".into(), font_size: Some(12.0), ..Default::default() },
+                profile: Profile {
+                    name: "Work".into(),
+                    font_size: Some(12.0),
+                    ..Default::default()
+                },
                 default: DefaultChange::Set("Work".into()),
             },
             ConfigEdit::SaveProfile {
                 at: None,
-                profile: Profile { name: "New".into(), ..Default::default() },
+                profile: Profile {
+                    name: "New".into(),
+                    ..Default::default()
+                },
                 default: DefaultChange::Keep,
             },
-            ConfigEdit::DeleteProfile { at: work_ref(), name: "Work".into() },
-            ConfigEdit::DeleteProfile { at: shell.clone(), name: "Shell".into() },
-            ConfigEdit::MoveProfile { at: agent_ref(), up: true },
-            ConfigEdit::MoveProfile { at: agent_ref(), up: false },
-            ConfigEdit::MoveProfile { at: shell, up: false },
-            ConfigEdit::MoveProfile { at: work_ref(), up: true },
+            ConfigEdit::DeleteProfile {
+                at: work_ref(),
+                name: "Work".into(),
+            },
+            ConfigEdit::DeleteProfile {
+                at: shell.clone(),
+                name: "Shell".into(),
+            },
+            ConfigEdit::MoveProfile {
+                at: agent_ref(),
+                up: true,
+            },
+            ConfigEdit::MoveProfile {
+                at: agent_ref(),
+                up: false,
+            },
+            ConfigEdit::MoveProfile {
+                at: shell,
+                up: false,
+            },
+            ConfigEdit::MoveProfile {
+                at: work_ref(),
+                up: true,
+            },
             ConfigEdit::SetFonts(vec![
                 FontChange::TerminalFamily(Some("Consolas".into())),
                 FontChange::Size(20.0),
@@ -1928,11 +2782,22 @@ background = "nope"
             assert!(edit.apply(&mut doc).is_ok(), "{edit:?}");
             let written = doc.to_string();
             assert_ne!(written, text, "{edit:?} changed nothing");
-            assert_eq!(written.matches(AGENT_TABLE).count(), 1, "{edit:?}:\n{written}");
+            assert_eq!(
+                written.matches(AGENT_TABLE).count(),
+                1,
+                "{edit:?}:\n{written}"
+            );
             // Read as the dialog reads them (the sample's broken theme
             // keeps a whole load from reading).
-            let read: Vec<Profile> = profiles(&doc).unwrap().into_iter().map(|(_, p)| p.unwrap()).collect();
-            let agent = read.iter().find(|p| p.name == "Agent").expect("the agent profile");
+            let read: Vec<Profile> = profiles(&doc)
+                .unwrap()
+                .into_iter()
+                .map(|(_, p)| p.unwrap())
+                .collect();
+            let agent = read
+                .iter()
+                .find(|p| p.name == "Agent")
+                .expect("the agent profile");
             assert_eq!(agent.kind(), ProfileKind::Agent, "{edit:?}");
             let names: Vec<&str> = read.iter().map(|p| p.name.as_str()).collect();
             // Shell, Agent, Work: where Agent is after the edit.
@@ -1950,9 +2815,22 @@ background = "nope"
                 | ConfigEdit::SetFonts(_)
                 | ConfigEdit::SetClipboard(_) => 1,
             };
-            assert_eq!(names.iter().position(|n| *n == "Agent"), Some(want_at), "{edit:?}: {names:?}");
+            assert_eq!(
+                names.iter().position(|n| *n == "Agent"),
+                Some(want_at),
+                "{edit:?}: {names:?}"
+            );
         }
-        let all = ["DeleteProfile", "DeleteTheme", "MoveProfile", "SaveProfile", "SaveTheme", "SetClipboard", "SetFonts", "SetGlobalTheme"];
+        let all = [
+            "DeleteProfile",
+            "DeleteTheme",
+            "MoveProfile",
+            "SaveProfile",
+            "SaveTheme",
+            "SetClipboard",
+            "SetFonts",
+            "SetGlobalTheme",
+        ];
         assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
     }
 
@@ -1960,8 +2838,18 @@ background = "nope"
     fn file_text_reads_a_missing_file_as_none() {
         let path = Path::new("/c/config.toml");
         assert_eq!(text_from(path, Ok("x".into())), Ok(Some("x".to_string())));
-        assert_eq!(text_from(path, Err(std::io::Error::from(std::io::ErrorKind::NotFound))), Ok(None));
-        let denied = text_from(path, Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))).unwrap_err();
+        assert_eq!(
+            text_from(
+                path,
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            ),
+            Ok(None)
+        );
+        let denied = text_from(
+            path,
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        )
+        .unwrap_err();
         assert!(denied.starts_with("reading /c/config.toml: "), "{denied}");
     }
 }

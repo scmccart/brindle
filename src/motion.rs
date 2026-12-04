@@ -9,7 +9,7 @@
 //! that shows motion wants it from its own change handlers, never from
 //! `render`, and stops wanting it when the motion goes and in `on_release`.
 //!
-//! The pure items ([`next`], [`loader_step`], [`shimmer_position`]) decide;
+//! The pure items ([`next`], [`spinner_step`], [`shimmer_position`]) decide;
 //! [`Motion`], a GPUI global with its task, applies (`fcis R1`).
 
 use std::collections::BTreeSet;
@@ -49,9 +49,9 @@ pub fn next(running: bool, wanted: bool) -> Tick {
 }
 
 /// The loader's step for the clock's `step`: one of
-/// [`brindle_ui::LOADER_STEPS`] a turn.
-pub fn loader_step(step: u32) -> u32 {
-    step % brindle_ui::LOADER_STEPS
+/// [`brindle_ui::SPINNER_STEPS`] a turn.
+pub fn spinner_step(step: u32) -> u32 {
+    step % brindle_ui::SPINNER_STEPS
 }
 
 /// The shimmer band's centre, in characters from the start of a text of
@@ -75,20 +75,22 @@ impl Global for Motion {}
 
 impl Motion {
     /// The clock's step now: what `render` passes on, as
-    /// [`loader_step`] and [`shimmer_position`].
+    /// [`spinner_step`] and [`shimmer_position`].
     pub fn step(cx: &App) -> u32 {
         cx.try_global::<Motion>().map_or(0, |motion| motion.step)
     }
 
     /// Whether the clock runs (the dump's `--- motion` line).
     pub fn running(cx: &App) -> bool {
-        cx.try_global::<Motion>().is_some_and(|motion| motion.task.is_some())
+        cx.try_global::<Motion>()
+            .is_some_and(|motion| motion.task.is_some())
     }
 
     /// Whether `entity` wants the clock now.
     #[cfg(test)]
     pub fn wants(entity: EntityId, cx: &App) -> bool {
-        cx.try_global::<Motion>().is_some_and(|motion| motion.wanted.contains(&entity))
+        cx.try_global::<Motion>()
+            .is_some_and(|motion| motion.wanted.contains(&entity))
     }
 
     /// `entity` wants the clock (`want`) or no longer does; the clock
@@ -96,7 +98,11 @@ impl Motion {
     pub fn want(entity: EntityId, want: bool, cx: &mut App) {
         let tick = {
             let motion = cx.default_global::<Motion>();
-            let changed = if want { motion.wanted.insert(entity) } else { motion.wanted.remove(&entity) };
+            let changed = if want {
+                motion.wanted.insert(entity)
+            } else {
+                motion.wanted.remove(&entity)
+            };
             if !changed {
                 return;
             }
@@ -145,12 +151,12 @@ mod tests {
 
     #[test]
     fn a_loader_turns_in_twelve_steps() {
-        assert_eq!(loader_step(0), 0);
-        assert_eq!(loader_step(3), 3);
-        assert_eq!(loader_step(11), 11);
-        assert_eq!(loader_step(12), 0);
-        assert_eq!(loader_step(25), 1);
-        assert_eq!(loader_step(u32::MAX), u32::MAX % 12);
+        assert_eq!(spinner_step(0), 0);
+        assert_eq!(spinner_step(3), 3);
+        assert_eq!(spinner_step(11), 11);
+        assert_eq!(spinner_step(12), 0);
+        assert_eq!(spinner_step(25), 1);
+        assert_eq!(spinner_step(u32::MAX), u32::MAX % 12);
     }
 
     #[test]
@@ -159,7 +165,10 @@ mod tests {
         assert_eq!(shimmer_position(19, 8), 11.0);
         assert_eq!(shimmer_position(20, 8), -3.0, "the sweep starts again");
         let positions: Vec<f32> = (0..20).map(|step| shimmer_position(step, 8)).collect();
-        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{positions:?}");
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "{positions:?}"
+        );
         assert_eq!(shimmer_position(0, 0), -3.0);
         assert_eq!(shimmer_position(19, 0), 3.0);
     }
@@ -169,7 +178,11 @@ mod tests {
     }
 
     impl gpui::Render for Watcher {
-        fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut Context<Self>,
+        ) -> impl gpui::IntoElement {
             self.renders += 1;
             gpui::div()
         }
@@ -200,7 +213,10 @@ mod tests {
         cx.executor().advance_clock(STEP);
         cx.run_until_parked();
         assert_eq!(step(cx), 2);
-        assert!(watcher.read_with(cx, |w, _| w.renders) > before, "the wanting entity is notified");
+        assert!(
+            watcher.read_with(cx, |w, _| w.renders) > before,
+            "the wanting entity is notified"
+        );
 
         // A second want of the same entity changes nothing.
         cx.update(|_, cx| Motion::want(id, true, cx));
@@ -215,7 +231,8 @@ mod tests {
             let other = cx.new(|_| ());
             let id = other.entity_id();
             Motion::want(id, true, cx);
-            cx.observe_release(&other, move |_, cx| Motion::want(id, false, cx)).detach();
+            cx.observe_release(&other, move |_, cx| Motion::want(id, false, cx))
+                .detach();
             other
         });
         assert!(running(cx));

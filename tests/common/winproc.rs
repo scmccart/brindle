@@ -9,7 +9,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+    OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    TerminateProcess,
 };
 
 pub struct Process {
@@ -30,12 +31,20 @@ pub fn all() -> std::io::Result<Vec<Process>> {
     // SAFETY: a process snapshot, walked with a correctly sized entry and
     // closed afterwards.
     unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(|e| failed("CreateToolhelp32Snapshot", e))?;
-        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+            .map_err(|e| failed("CreateToolhelp32Snapshot", e))?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
         let first = Process32FirstW(snapshot, &mut entry);
         let mut more = first.is_ok();
         while more {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
             found.push(Process {
                 pid: entry.th32ProcessID,
                 parent: entry.th32ParentProcessID,
@@ -73,7 +82,13 @@ impl Drop for Opened {
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
-    fn NtQueryInformationProcess(process: HANDLE, class: u32, info: *mut c_void, len: u32, used: *mut u32) -> i32;
+    fn NtQueryInformationProcess(
+        process: HANDLE,
+        class: u32,
+        info: *mut c_void,
+        len: u32,
+        used: *mut u32,
+    ) -> i32;
 }
 
 /// `ProcessCommandLineInformation`: a `UNICODE_STRING`, then its text.
@@ -96,14 +111,24 @@ pub fn command_line(pid: u32) -> Option<String> {
     // writes at its start, whose `buffer` points into the same allocation.
     unsafe {
         let len = (info.len() * 8) as u32;
-        if NtQueryInformationProcess(process.0, COMMAND_LINE, info.as_mut_ptr().cast(), len, &mut used) < 0 {
+        if NtQueryInformationProcess(
+            process.0,
+            COMMAND_LINE,
+            info.as_mut_ptr().cast(),
+            len,
+            &mut used,
+        ) < 0
+        {
             return None;
         }
         let header = &*info.as_ptr().cast::<UnicodeString>();
         if header.buffer.is_null() {
             return None;
         }
-        Some(String::from_utf16_lossy(std::slice::from_raw_parts(header.buffer, usize::from(header.length) / 2)))
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+            header.buffer,
+            usize::from(header.length) / 2,
+        )))
     }
 }
 
@@ -130,7 +155,9 @@ pub fn kill(pid: u32) {
 pub fn alive(pid: u32) -> bool {
     use windows::Win32::Foundation::STILL_ACTIVE;
     use windows::Win32::System::Threading::GetExitCodeProcess;
-    let Some(process) = Opened::new(pid, PROCESS_QUERY_LIMITED_INFORMATION) else { return false };
+    let Some(process) = Opened::new(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
+        return false;
+    };
     let mut code = 0;
     // SAFETY: an open handle with the right to ask.
     unsafe { GetExitCodeProcess(process.0, &mut code) }.is_ok() && code == STILL_ACTIVE.0 as u32
@@ -148,7 +175,9 @@ pub type Window = isize;
 /// The visible top-level window of `pid`, if it has one.
 pub fn window_of(pid: u32) -> Option<Window> {
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
     use windows::core::BOOL;
 
     struct Found {
@@ -185,14 +214,18 @@ pub fn window_titled(title: &str) -> Option<Window> {
     use windows::core::{HSTRING, PCWSTR};
     let title = HSTRING::from(title);
     // SAFETY: a plain query with a NUL-terminated title.
-    unsafe { FindWindowW(PCWSTR::null(), &title) }.ok().map(|w| w.0 as isize)
+    unsafe { FindWindowW(PCWSTR::null(), &title) }
+        .ok()
+        .map(|w| w.0 as isize)
 }
 
 /// `window`'s owner (`GW_OWNER`), if it has one.
 pub fn owner(window: Window) -> Option<Window> {
     use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow};
     // SAFETY: any window handle may be asked about.
-    unsafe { GetWindow(hwnd(window), GW_OWNER) }.ok().map(|w| w.0 as isize)
+    unsafe { GetWindow(hwnd(window), GW_OWNER) }
+        .ok()
+        .map(|w| w.0 as isize)
 }
 
 /// Posts `WM_CLOSE` to `window`: a message, not input.
@@ -207,7 +240,9 @@ pub fn post_close(window: Window) -> crate::Result {
 /// Whether this process runs elevated (its token is the full one), or why
 /// its token couldn't be read.
 pub fn elevated() -> std::io::Result<bool> {
-    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     let mut token = HANDLE::default();
     // SAFETY: this process's own token, closed below.
@@ -257,8 +292,8 @@ fn token_elevated(token: HANDLE) -> bool {
 /// `DuplicateTokenEx` won't make a primary token (error 1346).
 fn shell_token() -> crate::Result<HANDLE> {
     use windows::Win32::Security::{
-        DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY,
-        TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
+        DuplicateTokenEx, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
+        TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary,
     };
     use windows::Win32::System::Threading::OpenProcessToken;
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
@@ -274,28 +309,47 @@ fn shell_token() -> crate::Result<HANDLE> {
     // Another user's shell would put the unelevated Brindle's pipes under
     // another SID, apart from the elevated server's for the wrong reason.
     use brindle_remote_protocol::win;
-    let shell_user = win::principal_of(pid).map_err(|e| format!("the shell's user (pid {pid}): {e}"))?.sid;
+    let shell_user = win::principal_of(pid)
+        .map_err(|e| format!("the shell's user (pid {pid}): {e}"))?
+        .sid;
     let own = win::own_sid().map_err(|e| format!("this process's user: {e}"))?;
     if shell_user != own {
-        return Err(format!("the shell (pid {pid}) runs as {shell_user}, not as this process's {own}"));
+        return Err(format!(
+            "the shell (pid {pid}) runs as {shell_user}, not as this process's {own}"
+        ));
     }
-    let process =
-        Opened::new(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok_or_else(|| format!("can't open the shell, pid {pid}"))?;
+    let process = Opened::new(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+        .ok_or_else(|| format!("can't open the shell, pid {pid}"))?;
     let mut token = HANDLE::default();
     // SAFETY: the process handle is open; the token is closed below.
     unsafe { OpenProcessToken(process.0, TOKEN_DUPLICATE | TOKEN_QUERY, &mut token) }
         .map_err(|e| format!("opening the shell's token (pid {pid}): {e}"))?;
     let mut primary = HANDLE::default();
-    let rights = TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+    let rights = TOKEN_QUERY
+        | TOKEN_ASSIGN_PRIMARY
+        | TOKEN_DUPLICATE
+        | TOKEN_ADJUST_DEFAULT
+        | TOKEN_ADJUST_SESSIONID;
     // SAFETY: the token is open; the duplicate is the caller's to close.
-    let duplicated = unsafe { DuplicateTokenEx(token, rights, None, SecurityImpersonation, TokenPrimary, &mut primary) };
+    let duplicated = unsafe {
+        DuplicateTokenEx(
+            token,
+            rights,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        )
+    };
     // SAFETY: ours and open.
     unsafe { CloseHandle(token) }.ok();
     duplicated.map_err(|e| format!("duplicating the shell's token (pid {pid}): {e}"))?;
     if token_elevated(primary) {
         // SAFETY: ours and open.
         unsafe { CloseHandle(primary) }.ok();
-        return Err(format!("the shell (pid {pid}) runs elevated too; is UAC off?"));
+        return Err(format!(
+            "the shell (pid {pid}) runs elevated too; is UAC off?"
+        ));
     }
     Ok(primary)
 }
@@ -307,12 +361,16 @@ fn shell_token() -> crate::Result<HANDLE> {
 /// environment, not this process's.
 pub fn start_unelevated(command_line: &str) -> crate::Result<u32> {
     use windows::Win32::System::Threading::{
-        CREATE_NEW_CONSOLE, CreateProcessWithTokenW, LOGON_WITH_PROFILE, PROCESS_INFORMATION, STARTUPINFOW,
+        CREATE_NEW_CONSOLE, CreateProcessWithTokenW, LOGON_WITH_PROFILE, PROCESS_INFORMATION,
+        STARTUPINFOW,
     };
     use windows::core::PWSTR;
 
     let primary = shell_token()?;
-    let startup = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
     let mut info = PROCESS_INFORMATION::default();
     let mut line: Vec<u16> = command_line.encode_utf16().chain(Some(0)).collect();
     // SAFETY: the command line is writable and NUL-terminated, and outlives
@@ -387,7 +445,11 @@ pub fn quote_argument(arg: &str) -> String {
             backslashes += 1;
             continue;
         }
-        let escaped = if c == '"' { 2 * backslashes + 1 } else { backslashes };
+        let escaped = if c == '"' {
+            2 * backslashes + 1
+        } else {
+            backslashes
+        };
         out.extend(std::iter::repeat_n('\\', escaped));
         out.push(c);
         backslashes = 0;
@@ -405,8 +467,9 @@ fn environment_block(command: &std::process::Command) -> Vec<u16> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStrExt as _;
     let key = |name: &std::ffi::OsStr| name.to_string_lossy().to_uppercase();
-    let mut vars: BTreeMap<String, (OsString, OsString)> =
-        std::env::vars_os().map(|(name, value)| (key(&name), (name, value))).collect();
+    let mut vars: BTreeMap<String, (OsString, OsString)> = std::env::vars_os()
+        .map(|(name, value)| (key(&name), (name, value)))
+        .collect();
     for (name, value) in command.get_envs() {
         match value {
             Some(value) => vars.insert(key(name), (name.to_owned(), value.to_owned())),
@@ -433,11 +496,15 @@ fn environment_block(command: &std::process::Command) -> Vec<u16> {
 /// can be: `STARTF_USESTDHANDLES` with null handles, which `std::process`
 /// can't give (its `Stdio::null` is the `NUL` device). Arguments with a
 /// quote in them aren't needed, so they are refused.
-pub fn start_without_stdin(command: &std::process::Command, stderr: &std::fs::File) -> crate::Result<Started> {
+pub fn start_without_stdin(
+    command: &std::process::Command,
+    stderr: &std::fs::File,
+) -> crate::Result<Started> {
     use std::os::windows::io::AsRawHandle as _;
     use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
     use windows::Win32::System::Threading::{
-        CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
+        STARTUPINFOW,
     };
     use windows::core::PWSTR;
 
@@ -448,11 +515,17 @@ pub fn start_without_stdin(command: &std::process::Command, stderr: &std::fs::Fi
     if let Some(word) = words.iter().find(|word| word.contains('"')) {
         return Err(format!("start_without_stdin: {word:?} has a quote in it"));
     }
-    let command_line = words.iter().map(|word| quote_argument(word)).collect::<Vec<_>>().join(" ");
+    let command_line = words
+        .iter()
+        .map(|word| quote_argument(word))
+        .collect::<Vec<_>>()
+        .join(" ");
     let mut line: Vec<u16> = command_line.encode_utf16().chain(Some(0)).collect();
     let environment = environment_block(command);
     // An inheritable copy of `stderr`'s handle, open until the child has it.
-    let stderr = stderr.try_clone().map_err(|e| format!("copying the standard error handle: {e}"))?;
+    let stderr = stderr
+        .try_clone()
+        .map_err(|e| format!("copying the standard error handle: {e}"))?;
     let stderr_handle = HANDLE(stderr.as_raw_handle());
     // SAFETY: an open handle of ours, made inheritable.
     unsafe { SetHandleInformation(stderr_handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
@@ -487,7 +560,10 @@ pub fn start_without_stdin(command: &std::process::Command, stderr: &std::fs::Fi
     drop(stderr);
     // SAFETY: the thread's handle is ours and not needed.
     unsafe { CloseHandle(info.hThread) }.ok();
-    Ok(Started { pid: info.dwProcessId, process: info.hProcess })
+    Ok(Started {
+        pid: info.dwProcessId,
+        process: info.hProcess,
+    })
 }
 
 pub fn self_test() -> crate::Result {
@@ -502,23 +578,45 @@ pub fn self_test() -> crate::Result {
         (r#"a\"b c"#, r#""a\\\"b c""#),
         (r"no\spaces", r"no\spaces"),
     ] {
-        ensure!(quote_argument(arg) == want, "{arg:?} quoted as {}, not {want}", quote_argument(arg));
+        ensure!(
+            quote_argument(arg) == want,
+            "{arg:?} quoted as {}, not {want}",
+            quote_argument(arg)
+        );
     }
     for (line, want) in [
-        (r#""C:\a b\brindle-remote.exe" hold --ready-handle 5"#, Some("hold")),
+        (
+            r#""C:\a b\brindle-remote.exe" hold --ready-handle 5"#,
+            Some("hold"),
+        ),
         (r"C:\a\brindle-remote.exe serve", Some("serve")),
         (r#""C:\a b\brindle-remote.exe""#, None),
         (r"brindle-remote.exe", None),
     ] {
-        ensure!(first_argument(line) == want, "{line:?}: {:?}", first_argument(line));
+        ensure!(
+            first_argument(line) == want,
+            "{line:?}: {:?}",
+            first_argument(line)
+        );
     }
     let own = command_line(std::process::id()).ok_or("no command line for this process")?;
     ensure!(own.contains("--self-test"), "own command line: {own:?}");
-    let me = all().map_err(|e| format!("listing processes: {e}"))?.into_iter().find(|p| p.pid == std::process::id()).ok_or("this process isn't listed")?;
-    ensure!(image(me.pid).is_some_and(|path| path.file_name().is_some_and(|n| *n == *me.name)), "image of {}", me.name);
+    let me = all()
+        .map_err(|e| format!("listing processes: {e}"))?
+        .into_iter()
+        .find(|p| p.pid == std::process::id())
+        .ok_or("this process isn't listed")?;
+    ensure!(
+        image(me.pid).is_some_and(|path| path.file_name().is_some_and(|n| *n == *me.name)),
+        "image of {}",
+        me.name
+    );
     ensure!(alive(me.pid), "this process isn't alive");
     let parent_of_me = parent(me.pid).map_err(|e| format!("parent of this process: {e}"))?;
-    ensure!(parent_of_me == Some(me.parent), "parent of this process: {parent_of_me:?}");
+    ensure!(
+        parent_of_me == Some(me.parent),
+        "parent of this process: {parent_of_me:?}"
+    );
     let mut ended = std::process::Command::new("cmd.exe")
         .args(["/d", "/c", "exit"])
         .spawn()

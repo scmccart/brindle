@@ -37,7 +37,12 @@ fn hex_reply(answer: &str) -> String {
 
 fn expect_reply(out: &Output, answer: &str, what: &str) -> Result {
     let want = hex_reply(answer);
-    ensure!(out.dump.wait_timeouts.is_empty(), "{what}: a wait gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "{what}: a wait gave up: {:?}; screen {:?}",
+        out.dump.wait_timeouts,
+        out.dump.screen
+    );
     ensure!(
         out.dump.screen.contains(&want),
         "{what}: the reply should read {answer:?} ({want}); screen {:?}",
@@ -52,7 +57,10 @@ pub fn query(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "support")
         .profile("Shell")
         .send(PLAIN)
-        .send(&read_reply(ctx, &osc22("?pointer,crosshair,no-such-name,wait")))
+        .send(&read_reply(
+            ctx,
+            &osc22("?pointer,crosshair,no-such-name,wait"),
+        ))
         .wait_for("reply:")
         .dump_at(5.0)
         .run()?;
@@ -66,14 +74,26 @@ pub fn current(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "current")
         .profile("Shell")
         .send(PLAIN)
-        .send(&read_reply(ctx, &format!("{}; {}", osc22(">grab"), osc22("?__current__"))))
+        .send(&read_reply(
+            ctx,
+            &format!("{}; {}", osc22(">grab"), osc22("?__current__")),
+        ))
         .wait_for("reply:")
         .dump_at(5.0)
         .run()?;
     expect_reply(&out, "grab", "after a push of grab")?;
-    ensure!(out.dump.pointer.as_deref() == Some("shape=grab screen=primary"), "pointer {:?}", out.dump.pointer);
+    ensure!(
+        out.dump.pointer.as_deref() == Some("shape=grab screen=primary"),
+        "pointer {:?}",
+        out.dump.pointer
+    );
 
-    let mixed = format!("{}; {}; {}", osc22(">grab"), osc22("<"), osc22("?__current__,pointer,__default__,__grabbed__"));
+    let mixed = format!(
+        "{}; {}; {}",
+        osc22(">grab"),
+        osc22("<"),
+        osc22("?__current__,pointer,__default__,__grabbed__")
+    );
     let out = Run::new(ctx, "mixed")
         .profile("Shell")
         .send(PLAIN)
@@ -82,7 +102,11 @@ pub fn current(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.0)
         .run()?;
     expect_reply(&out, "0,1,text,default", "a mixed query on an empty stack")?;
-    ensure!(out.dump.pointer.is_none(), "an empty stack has no pointer line: {:?}", out.dump.pointer);
+    ensure!(
+        out.dump.pointer.is_none(),
+        "an empty stack has no pointer line: {:?}",
+        out.dump.pointer
+    );
     Ok(Outcome::Pass)
 }
 
@@ -91,7 +115,11 @@ pub fn current(ctx: &Ctx) -> Result<Outcome> {
 /// and once it leaves, the primary screen's `pointer` is back. Then
 /// `ESC c` empties both, leaving Brindle's own (no line).
 pub fn dump(ctx: &Ctx) -> Result<Outcome> {
-    let alternate = format!(r"{}; printf '\033[?1049h'; {}; echo in-''alt; sleep 30", osc22(">pointer"), osc22(">crosshair"));
+    let alternate = format!(
+        r"{}; printf '\033[?1049h'; {}; echo in-''alt; sleep 30",
+        osc22(">pointer"),
+        osc22(">crosshair")
+    );
     let out = Run::new(ctx, "alternate")
         .profile("Shell")
         .send(PLAIN)
@@ -99,7 +127,11 @@ pub fn dump(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("in-alt")
         .dump_at(5.0)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "on the alternate screen: a wait gave up; screen {:?}", out.dump.screen);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "on the alternate screen: a wait gave up; screen {:?}",
+        out.dump.screen
+    );
     ensure!(
         out.dump.pointer.as_deref() == Some("shape=crosshair screen=alternate"),
         "on the alternate screen: pointer {:?}",
@@ -118,7 +150,11 @@ pub fn dump(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("back-home")
         .dump_at(5.0)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "back on the primary screen: a wait gave up; screen {:?}", out.dump.screen);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "back on the primary screen: a wait gave up; screen {:?}",
+        out.dump.screen
+    );
     ensure!(
         out.dump.pointer.as_deref() == Some("shape=pointer screen=primary"),
         "back on the primary screen: pointer {:?}",
@@ -133,8 +169,16 @@ pub fn dump(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("was-reset")
         .dump_at(5.0)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "after a reset: a wait gave up; screen {:?}", out.dump.screen);
-    ensure!(out.dump.pointer.is_none(), "a reset leaves Brindle's own: pointer {:?}", out.dump.pointer);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "after a reset: a wait gave up; screen {:?}",
+        out.dump.screen
+    );
+    ensure!(
+        out.dump.pointer.is_none(),
+        "a reset leaves Brindle's own: pointer {:?}",
+        out.dump.pointer
+    );
     Ok(Outcome::Pass)
 }
 
@@ -154,13 +198,21 @@ pub fn drag(ctx: &Ctx) -> Result<Outcome> {
         .press("0,0")
         .dump_at(6.5)
         .run()?;
-    ensure!(held.dump.wait_timeouts.is_empty(), "while held: a wait gave up; screen {:?}", held.dump.screen);
+    ensure!(
+        held.dump.wait_timeouts.is_empty(),
+        "while held: a wait gave up; screen {:?}",
+        held.dump.screen
+    );
     ensure!(
         held.dump.pointer.as_deref() == Some("shape=crosshair screen=primary"),
         "while held: the program's pointer {:?}",
         held.dump.pointer
     );
-    ensure!(held.dump.grid_pointer.as_deref() == Some("text"), "while held: grid pointer {:?}", held.dump.grid_pointer);
+    ensure!(
+        held.dump.grid_pointer.as_deref() == Some("text"),
+        "while held: grid pointer {:?}",
+        held.dump.grid_pointer
+    );
 
     let released = Run::new(ctx, "released")
         .profile("Shell")
@@ -172,8 +224,16 @@ pub fn drag(ctx: &Ctx) -> Result<Outcome> {
         .release("4,0")
         .dump_at(8.5)
         .run()?;
-    ensure!(released.dump.wait_timeouts.is_empty(), "after the release: a wait gave up; screen {:?}", released.dump.screen);
-    ensure!(released.dump.selection.is_some(), "the drag selected nothing; screen {:?}", released.dump.screen);
+    ensure!(
+        released.dump.wait_timeouts.is_empty(),
+        "after the release: a wait gave up; screen {:?}",
+        released.dump.screen
+    );
+    ensure!(
+        released.dump.selection.is_some(),
+        "the drag selected nothing; screen {:?}",
+        released.dump.screen
+    );
     ensure!(
         released.dump.grid_pointer.as_deref() == Some("crosshair"),
         "after the release: grid pointer {:?}",

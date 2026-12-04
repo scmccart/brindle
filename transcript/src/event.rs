@@ -704,7 +704,9 @@ impl FileChange {
                 } else {
                     LINE_FRAMING
                 };
-                let grown = len.saturating_add(line.text().len()).saturating_add(framing);
+                let grown = len
+                    .saturating_add(line.text().len())
+                    .saturating_add(framing);
                 if grown > ITEM_LIMIT {
                     full = true;
                     keep = at;
@@ -781,10 +783,14 @@ impl TryFrom<HunkForm> for Hunk {
             .count();
         for (side, start, count) in [("old", form.old_start, old), ("new", form.new_start, new)] {
             if start == 0 {
-                return Err(format!("a hunk's {side} side starts at line 0; lines count from 1"));
+                return Err(format!(
+                    "a hunk's {side} side starts at line 0; lines count from 1"
+                ));
             }
             // The last line this side numbers: `start + count - 1`.
-            let last = u64::from(start).saturating_add(count as u64).saturating_sub(1);
+            let last = u64::from(start)
+                .saturating_add(count as u64)
+                .saturating_sub(1);
             if last > u64::from(u32::MAX) {
                 return Err(format!(
                     "a hunk's {side} side starts at line {start} and numbers {count} lines, past line {}",
@@ -1519,15 +1525,23 @@ pub enum Event {
     },
     /// The agent's slash commands, the whole list, replacing the last
     /// (OpenSpec change `agents-commands`); an empty list clears them.
-    Commands { commands: Vec<SlashCommand> },
+    Commands {
+        commands: Vec<SlashCommand>,
+    },
     /// The session's options, the whole list, replacing the last; an empty
     /// list clears them.
-    Options { options: Vec<SessionOption> },
+    Options {
+        options: Vec<SessionOption>,
+    },
     /// The plan with this id, whole: added after the others, or replacing
     /// the one held in its place (OpenSpec change `agents-plans`).
-    Plan { plan: Plan },
+    Plan {
+        plan: Plan,
+    },
     /// The plan with this id is gone; nothing when none has it.
-    PlanRemoved { id: String },
+    PlanRemoved {
+        id: String,
+    },
 }
 
 impl Event {
@@ -1633,7 +1647,11 @@ pub fn cleaned_len(text: &str) -> usize {
             '\r' => chars.peek().is_none_or(|next| *next == '\n'),
             other => !other.is_control(),
         };
-        len += if keep { c.len_utf8() } else { '\u{FFFD}'.len_utf8() };
+        len += if keep {
+            c.len_utf8()
+        } else {
+            '\u{FFFD}'.len_utf8()
+        };
     }
     len
 }
@@ -1711,14 +1729,25 @@ mod tests {
                 serde_json::json!({"kind": "image", "id": 7, "name": "shot.png", "type": kind.name(), "bytes": 204_800})
             );
             assert_eq!(Event::from_value(&value), Ok(event.clone()));
-            assert_eq!(event.encoded_len(), serde_json::to_vec(&event).map_or(0, |bytes| bytes.len()));
+            assert_eq!(
+                event.encoded_len(),
+                serde_json::to_vec(&event).map_or(0, |bytes| bytes.len())
+            );
             assert_eq!(ImageType::named(kind.name()), Some(kind));
-            assert_eq!((image.kept(), image.image_bytes(), image.name()), (Some(AttachmentId(7)), 204_800, "shot.png"));
+            assert_eq!(
+                (image.kept(), image.image_bytes(), image.name()),
+                (Some(AttachmentId(7)), 204_800, "shot.png")
+            );
         }
         assert_eq!(ImageType::named("tiff"), None);
         assert_eq!(
             ImageType::ALL.map(|kind| (kind.label(), kind.mime())),
-            [("PNG", "image/png"), ("JPEG", "image/jpeg"), ("GIF", "image/gif"), ("WebP", "image/webp")]
+            [
+                ("PNG", "image/png"),
+                ("JPEG", "image/jpeg"),
+                ("GIF", "image/gif"),
+                ("WebP", "image/webp")
+            ]
         );
         let mut unknown = Event::Added {
             id: EntryId(1),
@@ -1735,7 +1764,14 @@ mod tests {
         .to_value();
         unknown["entry"]["attachments"][0]["type"] = "tiff".into();
         assert!(Event::from_value(&unknown).is_err());
-        assert_eq!(Attachment::Link { path: "a".into(), name: "a".into() }.image_bytes(), 0);
+        assert_eq!(
+            Attachment::Link {
+                path: "a".into(),
+                name: "a".into()
+            }
+            .image_bytes(),
+            0
+        );
     }
 
     #[test]
@@ -1759,7 +1795,11 @@ mod tests {
             assert_eq!(Continuation::from_offers(load, resume), continuation);
             assert_eq!(continuation.offers_load(), load, "{continuation:?}");
             assert_eq!(continuation.offers_resume(), resume, "{continuation:?}");
-            assert_eq!(continuation.continuable(), load || resume, "{continuation:?}");
+            assert_eq!(
+                continuation.continuable(),
+                load || resume,
+                "{continuation:?}"
+            );
         }
     }
 
@@ -1847,18 +1887,31 @@ mod tests {
             ])
         );
         assert_eq!(
-            Event::Added { id: EntryId(1), entry: Entry::user("why?") }.to_value(),
+            Event::Added {
+                id: EntryId(1),
+                entry: Entry::user("why?")
+            }
+            .to_value(),
             serde_json::json!({"event": "added", "id": 1, "entry": {"type": "user", "text": "why?"}})
         );
-        for slot in [Slot::held("next", HoldReason::Failed), Slot::waiting("next")] {
-            assert!(Event::Queue { slot }.to_value()["slot"].get("attachments").is_none());
+        for slot in [
+            Slot::held("next", HoldReason::Failed),
+            Slot::waiting("next"),
+        ] {
+            assert!(
+                Event::Queue { slot }.to_value()["slot"]
+                    .get("attachments")
+                    .is_none()
+            );
         }
         // An unknown kind of attachment is refused, as any unknown value.
         let mut unknown = events[0].to_value();
         unknown["entry"]["attachments"][0]["kind"] = "audio".into();
         assert!(Event::from_value(&unknown).is_err());
         assert_eq!(events[0].clone().to_value()["entry"]["type"], "user");
-        let Event::Added { entry, .. } = &events[0] else { unreachable!() };
+        let Event::Added { entry, .. } = &events[0] else {
+            unreachable!()
+        };
         assert_eq!(entry.attachments(), attachments.as_slice());
         assert_eq!(attachments[0].kept(), Some(AttachmentId(5)));
         assert_eq!(attachments[1].kept(), None);
@@ -1983,13 +2036,17 @@ mod tests {
                 },
                 diff_item(),
                 ToolItem::Diff(FileChange {
-                    op: FileOp::Move { from: "/p/a".into() },
+                    op: FileOp::Move {
+                        from: "/p/a".into(),
+                    },
                     path: "/p/b".into(),
                     hunks: Vec::new(),
                     omitted: 3,
                 }),
                 ToolItem::Diff(FileChange {
-                    op: FileOp::Other { name: "chmod".into() },
+                    op: FileOp::Other {
+                        name: "chmod".into(),
+                    },
                     path: "/p/c".into(),
                     hunks: Vec::new(),
                     omitted: 0,
@@ -2003,7 +2060,9 @@ mod tests {
                     exit: Some(Exit::Code { code: 0 }),
                 }),
                 ToolItem::Output(Output {
-                    exit: Some(Exit::Signal { name: "KILL".into() }),
+                    exit: Some(Exit::Signal {
+                        name: "KILL".into(),
+                    }),
                     ..Output::default()
                 }),
             ],
@@ -2156,10 +2215,15 @@ mod tests {
     fn plans_encode_tagged_and_round_trip() {
         let mut plan = checklist(
             "",
-            &[("Read the test", ItemStatus::Completed), ("Fix it", ItemStatus::InProgress)],
+            &[
+                ("Read the test", ItemStatus::Completed),
+                ("Fix it", ItemStatus::InProgress),
+            ],
         );
         if let PlanBody::Items { items, .. } = &mut plan.body {
-            items[1].priority = Priority::Other { name: "urgent".into() };
+            items[1].priority = Priority::Other {
+                name: "urgent".into(),
+            };
         }
         let event = Event::Plan { plan };
         assert_eq!(
@@ -2182,25 +2246,41 @@ mod tests {
         let counted = Event::Plan {
             plan: Plan {
                 id: "a".into(),
-                body: PlanBody::Items { items: vec![], omitted: 3 },
+                body: PlanBody::Items {
+                    items: vec![],
+                    omitted: 3,
+                },
             },
         };
         assert_eq!(counted.to_value()["plan"]["body"]["omitted"], 3);
         let cut = Event::Plan {
             plan: Plan {
                 id: "m".into(),
-                body: PlanBody::Markdown { text: "x".into(), path: None, cut: true },
+                body: PlanBody::Markdown {
+                    text: "x".into(),
+                    path: None,
+                    cut: true,
+                },
             },
         };
         assert_eq!(cut.to_value()["plan"]["body"]["cut"], true);
-        let removed = Event::PlanRemoved { id: "design".into() };
+        let removed = Event::PlanRemoved {
+            id: "design".into(),
+        };
         assert_eq!(
             removed.to_value(),
             serde_json::json!({"event": "plan_removed", "id": "design"})
         );
         for event in [event, markdown, counted, cut, removed] {
-            assert_eq!(Event::from_value(&event.to_value()), Ok(event.clone()), "{event:?}");
-            assert_eq!(event.encoded_len(), serde_json::to_vec(&event).unwrap().len());
+            assert_eq!(
+                Event::from_value(&event.to_value()),
+                Ok(event.clone()),
+                "{event:?}"
+            );
+            assert_eq!(
+                event.encoded_len(),
+                serde_json::to_vec(&event).unwrap().len()
+            );
         }
         // An unknown status or body type is a decode error.
         for bad in [
@@ -2221,7 +2301,10 @@ mod tests {
         let mut rng = XorShift::new(0xeb_0001);
         for _ in 0..2000 {
             let event = crate::fuzz::any_event(&mut rng);
-            assert_eq!(event.encoded_len(), serde_json::to_vec(&event).unwrap().len());
+            assert_eq!(
+                event.encoded_len(),
+                serde_json::to_vec(&event).unwrap().len()
+            );
         }
     }
 
@@ -2231,13 +2314,20 @@ mod tests {
     #[test]
     fn cleaned_text_escapes_to_at_most_twice_its_bytes_and_cleaned_len_is_cleans() {
         let mut rng = XorShift::new(0xeb_0002);
-        let chars = ['a', '"', '\\', '\n', '\t', '\r', '\u{0}', '\u{1b}', '\u{7f}', '\u{85}', 'é', '🦀'];
+        let chars = [
+            'a', '"', '\\', '\n', '\t', '\r', '\u{0}', '\u{1b}', '\u{7f}', '\u{85}', 'é', '🦀',
+        ];
         for _ in 0..5000 {
-            let text: String = (0..rng.below(40)).map(|_| chars[rng.below(chars.len())]).collect();
+            let text: String = (0..rng.below(40))
+                .map(|_| chars[rng.below(chars.len())])
+                .collect();
             let cleaned = clean(&text);
             assert_eq!(cleaned_len(&text), cleaned.len(), "{text:?}");
             assert!(escaped_len(&cleaned) <= 2 * cleaned.len(), "{cleaned:?}");
-            assert_eq!(escaped_len(&cleaned) + 2, serde_json::to_vec(&cleaned).unwrap().len());
+            assert_eq!(
+                escaped_len(&cleaned) + 2,
+                serde_json::to_vec(&cleaned).unwrap().len()
+            );
         }
     }
 
@@ -2246,15 +2336,25 @@ mod tests {
     #[test]
     fn the_wire_length_of_a_diff_counts_its_lines_and_hunks_framing() {
         assert_eq!(lines_diff(&[], 0).wire_len(), "/b/c".len() + "/a".len());
-        assert_eq!(lines_diff(&["", "", ""], 1).wire_len(), 6 + 3 * LINE_FRAMING + HUNK_FRAMING);
+        assert_eq!(
+            lines_diff(&["", "", ""], 1).wire_len(),
+            6 + 3 * LINE_FRAMING + HUNK_FRAMING
+        );
         assert_eq!(
             lines_diff(&["ab", "c"], 2).wire_len(),
             6 + 2 * (3 + 2 * LINE_FRAMING + HUNK_FRAMING)
         );
         // The framing is no less than what the encoding adds.
         let item = lines_diff(&["", ""], 3);
-        let ToolItem::Diff(change) = &item else { unreachable!() };
-        let bare = serde_json::to_vec(&FileChange { hunks: Vec::new(), ..change.clone() }).unwrap().len();
+        let ToolItem::Diff(change) = &item else {
+            unreachable!()
+        };
+        let bare = serde_json::to_vec(&FileChange {
+            hunks: Vec::new(),
+            ..change.clone()
+        })
+        .unwrap()
+        .len();
         assert!(serde_json::to_vec(change).unwrap().len() - bare <= item.wire_len() - 6);
     }
 
@@ -2270,7 +2370,9 @@ mod tests {
             text: "x".repeat(ITEM_LIMIT).into(),
             omitted: 9,
             partial: true,
-            exit: Some(Exit::Signal { name: "KILL".into() }),
+            exit: Some(Exit::Signal {
+                name: "KILL".into(),
+            }),
         });
         assert_eq!(full.wire_len(), ITEM_LIMIT + 10 + 2 + SIGNAL_RESERVE);
     }
@@ -2296,8 +2398,13 @@ mod tests {
         assert!(budget.take(&small));
         assert!(!budget.take(&text_item(&"t".repeat(CALL_LIMIT))));
         assert_eq!(budget.left_out(), 2);
-        assert!(ContentBudget::holding(&[output.clone(), output.clone(), output.clone()]).fits(&small));
-        assert!(!ContentBudget::holding(&[output.clone(), output.clone(), output.clone()]).fits(&output));
+        assert!(
+            ContentBudget::holding(&[output.clone(), output.clone(), output.clone()]).fits(&small)
+        );
+        assert!(
+            !ContentBudget::holding(&[output.clone(), output.clone(), output.clone()])
+                .fits(&output)
+        );
     }
 
     /// A hunk value that starts at 0, or whose lines would be numbered past

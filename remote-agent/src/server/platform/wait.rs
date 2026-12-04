@@ -35,7 +35,10 @@ mod tests {
         assert_eq!(millis(Duration::from_nanos(1)), 1);
         assert_eq!(millis(Duration::from_micros(999)), 1);
         assert_eq!(millis(Duration::from_millis(1)), 1);
-        assert_eq!(millis(Duration::from_millis(1) + Duration::from_nanos(1)), 2);
+        assert_eq!(
+            millis(Duration::from_millis(1) + Duration::from_nanos(1)),
+            2
+        );
         assert_eq!(millis(Duration::from_micros(1500)), 2);
         assert_eq!(millis(Duration::from_secs(10)), 10_000);
     }
@@ -45,7 +48,10 @@ mod tests {
     #[test]
     fn a_long_timeout_stops_short_of_infinite() {
         let longest = INFINITE - 1;
-        assert_eq!(millis(Duration::from_millis(u64::from(longest) - 1)), longest - 1);
+        assert_eq!(
+            millis(Duration::from_millis(u64::from(longest) - 1)),
+            longest - 1
+        );
         assert_eq!(millis(Duration::from_millis(u64::from(longest))), longest);
         assert_eq!(millis(Duration::from_millis(u64::from(INFINITE))), longest);
         assert_eq!(

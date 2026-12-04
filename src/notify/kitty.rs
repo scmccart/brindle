@@ -10,7 +10,9 @@
 
 use std::collections::{HashSet, VecDeque};
 
-pub use brindle_term_core::kitty::{Chunk, Data, Expiry, KittyId, Meta, Occasion, Payload, Sound, Urgency};
+pub use brindle_term_core::kitty::{
+    Chunk, Data, Expiry, KittyId, Meta, Occasion, Payload, Sound, Urgency,
+};
 
 use super::osc::{MAX_BODY_CHARS, MAX_TITLE_CHARS, clean};
 
@@ -146,7 +148,8 @@ impl Text {
 
     fn push(&mut self, bytes: &[u8]) {
         let room = MAX_TEXT.saturating_sub(self.bytes.len());
-        self.bytes.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        self.bytes
+            .extend_from_slice(&bytes[..bytes.len().min(room)]);
     }
 
     /// The text, read as UTF-8: a character cut off by the cap goes, and
@@ -202,7 +205,13 @@ struct Pending {
 
 impl Pending {
     fn new(id: Option<KittyId>) -> Self {
-        Self { id, meta: Meta::default(), title: Text::default(), body: Text::default(), buttons: Text::default() }
+        Self {
+            id,
+            meta: Meta::default(),
+            title: Text::default(),
+            body: Text::default(),
+            buttons: Text::default(),
+        }
     }
 
     /// The finished notification, or `None` when it has no text: a
@@ -210,12 +219,20 @@ impl Pending {
     fn finish(self) -> Option<Notice99> {
         let title = clean(&self.title.finish(), MAX_TITLE_CHARS);
         let body = clean(&self.body.finish(), MAX_BODY_CHARS);
-        let (title, body) = if title.is_empty() { (clean(&body, MAX_TITLE_CHARS), String::new()) } else { (title, body) };
+        let (title, body) = if title.is_empty() {
+            (clean(&body, MAX_TITLE_CHARS), String::new())
+        } else {
+            (title, body)
+        };
         if title.is_empty() {
             return None;
         }
         let buttons = self.buttons.finish();
-        let buttons = buttons.split(LINE_SEPARATOR).filter_map(Label::new).take(MAX_BUTTONS).collect();
+        let buttons = buttons
+            .split(LINE_SEPARATOR)
+            .filter_map(Label::new)
+            .take(MAX_BUTTONS)
+            .collect();
         let meta = self.meta;
         Some(Notice99 {
             title,
@@ -254,7 +271,13 @@ impl Assembly {
             /// doesn't.
             Skipped,
         }
-        let Chunk { id, payload, done, data, meta } = chunk;
+        let Chunk {
+            id,
+            payload,
+            done,
+            data,
+            meta,
+        } = chunk;
         let part = match payload {
             Payload::Query => return Step::Query(id),
             Payload::Alive => return id.map_or(Step::Ignored, Step::Alive),
@@ -308,7 +331,10 @@ fn reply_id(id: Option<&KittyId>) -> &str {
 
 /// The reply to `p=?`, in kitty's order of keys.
 pub fn reply_query(id: Option<&KittyId>, caps: Caps) -> String {
-    let mut reply = format!("\x1b]99;i={}:p=?;a=focus,report:o=always,unfocused,invisible", reply_id(id));
+    let mut reply = format!(
+        "\x1b]99;i={}:p=?;a=focus,report:o=always,unfocused,invisible",
+        reply_id(id)
+    );
     if caps.hints {
         reply.push_str(":u=0,1,2");
     }
@@ -357,22 +383,35 @@ pub struct Activation {
 pub fn activation(program: Option<&Program>, key: &str) -> Activation {
     let body = key == "default";
     let Some(program) = program else {
-        return Activation { raise: body, write: None };
+        return Activation {
+            raise: body,
+            write: None,
+        };
     };
     if body {
-        let write = program.report.then(|| click_report(program.id.as_ref(), None));
-        return Activation { raise: program.focus, write };
+        let write = program
+            .report
+            .then(|| click_report(program.id.as_ref(), None));
+        return Activation {
+            raise: program.focus,
+            write,
+        };
     }
     let write = Button::from_key(key)
         .filter(|b| usize::from(b.number()) <= program.buttons.len() && program.report)
         .map(|b| click_report(program.id.as_ref(), Some(b)));
-    Activation { raise: false, write }
+    Activation {
+        raise: false,
+        write,
+    }
 }
 
 /// What the close of a notification writes: its close report, when it
 /// asked for one.
 pub fn on_close(program: Option<&Program>) -> Option<String> {
-    program.filter(|p| p.close_report).map(|p| close_report(p.id.as_ref()))
+    program
+        .filter(|p| p.close_report)
+        .map(|p| close_report(p.id.as_ref()))
 }
 
 /// Where an open notification stands with its sink.
@@ -426,13 +465,19 @@ pub struct Open<K> {
 
 impl<K> Default for Open<K> {
     fn default() -> Self {
-        Self { slots: VecDeque::new(), doomed: HashSet::new(), doomed_order: VecDeque::new() }
+        Self {
+            slots: VecDeque::new(),
+            doomed: HashSet::new(),
+            doomed_order: VecDeque::new(),
+        }
     }
 }
 
 impl<K: Copy + Eq> Open<K> {
     fn find(&self, terminal: K, id: &KittyId) -> Option<usize> {
-        self.slots.iter().position(|((k, i), _)| *k == terminal && i == id)
+        self.slots
+            .iter()
+            .position(|((k, i), _)| *k == terminal && i == id)
     }
 
     fn doom(&mut self, key: u64) {
@@ -462,7 +507,8 @@ impl<K: Copy + Eq> Open<K> {
                 replace
             }
             None => {
-                self.slots.push_back(((terminal, id.clone()), Slot::Sent(key)));
+                self.slots
+                    .push_back(((terminal, id.clone()), Slot::Sent(key)));
                 while self.slots.len() > MAX_OPEN {
                     self.slots.pop_front();
                 }
@@ -477,7 +523,11 @@ impl<K: Copy + Eq> Open<K> {
             self.doomed_order.retain(|&k| k != key);
             return Arrival::Close;
         }
-        if let Some(slot) = self.slots.iter_mut().find(|(_, slot)| *slot == Slot::Sent(key)) {
+        if let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|(_, slot)| *slot == Slot::Sent(key))
+        {
             slot.1 = Slot::Shown(sink);
         }
         Arrival::Keep
@@ -485,7 +535,9 @@ impl<K: Copy + Eq> Open<K> {
 
     /// The program closes its notification `id`.
     pub fn close(&mut self, terminal: K, id: &KittyId) -> Closing {
-        let Some(at) = self.find(terminal, id) else { return Closing::Unknown };
+        let Some(at) = self.find(terminal, id) else {
+            return Closing::Unknown;
+        };
         match self.slots.remove(at).map(|(_, slot)| slot) {
             Some(Slot::Shown(sink)) => Closing::Now(sink),
             Some(Slot::Sent(key)) => {
@@ -503,7 +555,11 @@ impl<K: Copy + Eq> Open<K> {
 
     /// `terminal`'s open notifications' ids, oldest first.
     pub fn alive(&self, terminal: K) -> Vec<KittyId> {
-        self.slots.iter().filter(|((k, _), _)| *k == terminal).map(|((_, id), _)| id.clone()).collect()
+        self.slots
+            .iter()
+            .filter(|((k, _), _)| *k == terminal)
+            .map(|((_, id), _)| id.clone())
+            .collect()
     }
 }
 
@@ -513,7 +569,8 @@ mod tests {
     use std::time::Duration;
 
     fn chunk(body: &str) -> Chunk {
-        brindle_term_core::kitty::parse(body.as_bytes()).unwrap_or_else(|| panic!("{body:?} should parse"))
+        brindle_term_core::kitty::parse(body.as_bytes())
+            .unwrap_or_else(|| panic!("{body:?} should parse"))
     }
 
     fn id(text: &str) -> KittyId {
@@ -557,10 +614,20 @@ mod tests {
     #[test]
     fn title_and_body_in_chunks() {
         let mut assembly = Assembly::default();
-        let steps = feed(&mut assembly, &["i=b:d=0;Build", "i=b:d=0:p=body;3 failed", "i=b:p=body;, 9 passed"]);
+        let steps = feed(
+            &mut assembly,
+            &[
+                "i=b:d=0;Build",
+                "i=b:d=0:p=body;3 failed",
+                "i=b:p=body;, 9 passed",
+            ],
+        );
         assert_eq!(steps[..2], [Step::Pending, Step::Pending]);
         let notice = shown(&steps[2]);
-        assert_eq!((notice.title.as_str(), notice.body.as_str()), ("Build", "3 failed, 9 passed"));
+        assert_eq!(
+            (notice.title.as_str(), notice.body.as_str()),
+            ("Build", "3 failed, 9 passed")
+        );
         assert_eq!(notice.program.id, Some(id("b")));
         assert_eq!(assembly.pending(), 0);
     }
@@ -568,7 +635,13 @@ mod tests {
     #[test]
     fn metadata_from_any_chunk_applies_the_latest_winning() {
         let mut assembly = Assembly::default();
-        let steps = feed(&mut assembly, &["i=m:d=0:a=-focus:u=2:c=1;T", "i=m:a=report:u=0:o=unfocused:p=body;B"]);
+        let steps = feed(
+            &mut assembly,
+            &[
+                "i=m:d=0:a=-focus:u=2:c=1;T",
+                "i=m:a=report:u=0:o=unfocused:p=body;B",
+            ],
+        );
         let notice = shown(&steps[1]);
         assert!(!notice.program.focus && notice.program.report && notice.program.close_report);
         assert_eq!(notice.program.urgency, Urgency::Low);
@@ -577,28 +650,56 @@ mod tests {
 
     #[test]
     fn a_body_alone_is_the_title_and_no_text_shows_nothing() {
-        let steps = feed(&mut Assembly::default(), &["p=body;just a body", "p=body;", ";", "i=x:p=buttons;A"]);
+        let steps = feed(
+            &mut Assembly::default(),
+            &["p=body;just a body", "p=body;", ";", "i=x:p=buttons;A"],
+        );
         let notice = shown(&steps[0]);
-        assert_eq!((notice.title.as_str(), notice.body.as_str()), ("just a body", ""));
+        assert_eq!(
+            (notice.title.as_str(), notice.body.as_str()),
+            ("just a body", "")
+        );
         assert_eq!(steps[1..], [Step::Ignored, Step::Ignored, Step::Ignored]);
     }
 
     #[test]
     fn interleaved_notifications_keep_apart() {
         let mut assembly = Assembly::default();
-        let steps = feed(&mut assembly, &["i=a:d=0;A1", "d=0;N", "i=b:d=0;B", "i=a;A2", ";!", "i=b:p=body;b"]);
+        let steps = feed(
+            &mut assembly,
+            &[
+                "i=a:d=0;A1",
+                "d=0;N",
+                "i=b:d=0;B",
+                "i=a;A2",
+                ";!",
+                "i=b:p=body;b",
+            ],
+        );
         assert_eq!(shown(&steps[3]).title, "A1A2");
         assert_eq!(shown(&steps[4]).title, "N!");
-        assert_eq!((shown(&steps[5]).title.as_str(), shown(&steps[5]).body.as_str()), ("B", "b"));
+        assert_eq!(
+            (
+                shown(&steps[5]).title.as_str(),
+                shown(&steps[5]).body.as_str()
+            ),
+            ("B", "b")
+        );
     }
 
     #[test]
     fn base64_cut_anywhere_padded_or_not() {
         // Cut after encoding, mid-quad.
-        let steps = feed(&mut Assembly::default(), &["i=s:d=0:e=1;SGV", "i=s:e=1;sbG8="]);
+        let steps = feed(
+            &mut Assembly::default(),
+            &["i=s:d=0:e=1;SGV", "i=s:e=1;sbG8="],
+        );
         assert_eq!(shown(&steps[1]).title, "Hello");
         // Cut before encoding, each piece padded.
-        let steps = feed(&mut Assembly::default(), &["i=u:d=0:e=1;SGk=", "i=u:e=1;IQ=="]);
+        let steps = feed(
+            &mut Assembly::default(),
+            &["i=u:d=0:e=1;SGk=", "i=u:e=1;IQ=="],
+        );
         assert_eq!(shown(&steps[1]).title, "Hi!");
         // The last piece without its padding.
         let steps = feed(&mut Assembly::default(), &["e=1;SGk"]);
@@ -613,7 +714,10 @@ mod tests {
         assembly.feed(brindle_term_core::kitty::parse(&split).unwrap());
         let mut rest = b";".to_vec();
         rest.extend_from_slice(&[0xa9, b'!']);
-        assert_eq!(shown(&assembly.feed(brindle_term_core::kitty::parse(&rest).unwrap())).title, "café!");
+        assert_eq!(
+            shown(&assembly.feed(brindle_term_core::kitty::parse(&rest).unwrap())).title,
+            "café!"
+        );
     }
 
     #[test]
@@ -661,7 +765,10 @@ mod tests {
     fn the_oldest_incomplete_notification_goes_past_eight() {
         let mut assembly = Assembly::default();
         for n in 0..=MAX_PENDING {
-            assert_eq!(assembly.feed(chunk(&format!("i=n{n}:d=0;title {n}"))), Step::Pending);
+            assert_eq!(
+                assembly.feed(chunk(&format!("i=n{n}:d=0;title {n}"))),
+                Step::Pending
+            );
         }
         assert_eq!(assembly.pending(), MAX_PENDING);
         // n0 was dropped: its next chunk starts over.
@@ -672,7 +779,17 @@ mod tests {
     #[test]
     fn closes_queries_and_alives() {
         let mut assembly = Assembly::default();
-        let steps = feed(&mut assembly, &["i=n1:p=close;", "p=close;", "i=q:p=?;", "p=?;", "i=x:p=alive;", "p=alive;"]);
+        let steps = feed(
+            &mut assembly,
+            &[
+                "i=n1:p=close;",
+                "p=close;",
+                "i=q:p=?;",
+                "p=?;",
+                "i=x:p=alive;",
+                "p=alive;",
+            ],
+        );
         assert_eq!(
             steps,
             [
@@ -689,7 +806,10 @@ mod tests {
     #[test]
     fn icons_and_unknown_payloads_are_skipped() {
         let mut assembly = Assembly::default();
-        let steps = feed(&mut assembly, &["i=x:d=0:p=icon;data", "i=x:d=0:p=bogus;more", "i=x;Done"]);
+        let steps = feed(
+            &mut assembly,
+            &["i=x:d=0:p=icon;data", "i=x:d=0:p=bogus;more", "i=x;Done"],
+        );
         assert_eq!(steps[..2], [Step::Pending, Step::Pending]);
         assert_eq!(shown(&steps[2]).title, "Done");
     }
@@ -698,16 +818,41 @@ mod tests {
     fn buttons_split_on_line_separators_with_limits() {
         let labels = ["Allow", "", "Deny", "  ", "Three", "Four", "Five"].join("\u{2028}");
         let mut assembly = Assembly::default();
-        let steps = feed(&mut assembly, &[&format!("i=p:d=0:p=buttons;{labels}"), "i=p;Run cargo test?"]);
-        let buttons: Vec<&str> = shown(&steps[1]).program.buttons.iter().map(Label::as_str).collect();
+        let steps = feed(
+            &mut assembly,
+            &[
+                &format!("i=p:d=0:p=buttons;{labels}"),
+                "i=p;Run cargo test?",
+            ],
+        );
+        let buttons: Vec<&str> = shown(&steps[1])
+            .program
+            .buttons
+            .iter()
+            .map(Label::as_str)
+            .collect();
         assert_eq!(buttons, ["Allow", "Deny", "Three", "Four"]);
         // Long labels are cut; base64 labels and chunked ones join.
         let long = "L".repeat(100);
-        let steps = feed(&mut Assembly::default(), &[&format!("i=l:d=0:p=buttons;{long}"), "i=l;t"]);
-        assert_eq!(shown(&steps[1]).program.buttons[0].as_str().chars().count(), MAX_LABEL_CHARS);
+        let steps = feed(
+            &mut Assembly::default(),
+            &[&format!("i=l:d=0:p=buttons;{long}"), "i=l;t"],
+        );
+        assert_eq!(
+            shown(&steps[1]).program.buttons[0].as_str().chars().count(),
+            MAX_LABEL_CHARS
+        );
         // "Yes No" in base64.
-        let steps = feed(&mut Assembly::default(), &["i=e:d=0:p=buttons:e=1;WWVz4oCoTm8=", "i=e;t"]);
-        let buttons: Vec<&str> = shown(&steps[1]).program.buttons.iter().map(Label::as_str).collect();
+        let steps = feed(
+            &mut Assembly::default(),
+            &["i=e:d=0:p=buttons:e=1;WWVz4oCoTm8=", "i=e;t"],
+        );
+        let buttons: Vec<&str> = shown(&steps[1])
+            .program
+            .buttons
+            .iter()
+            .map(Label::as_str)
+            .collect();
         assert_eq!(buttons, ["Yes", "No"]);
     }
 
@@ -724,13 +869,25 @@ mod tests {
     fn hints_and_sounds_reach_the_notice() {
         let steps = feed(&mut Assembly::default(), &["u=2:w=0:s=c2lsZW50;Disk full"]);
         let program = &shown(&steps[0]).program;
-        assert_eq!((program.urgency, program.expiry, program.sound), (Urgency::Critical, Expiry::Never, Sound::Silent));
+        assert_eq!(
+            (program.urgency, program.expiry, program.sound),
+            (Urgency::Critical, Expiry::Never, Sound::Silent)
+        );
         let steps = feed(&mut Assembly::default(), &["w=250;x"]);
-        assert_eq!(shown(&steps[0]).program.expiry, Expiry::After(Duration::from_millis(250)));
+        assert_eq!(
+            shown(&steps[0]).program.expiry,
+            Expiry::After(Duration::from_millis(250))
+        );
     }
 
-    const LINUX: Caps = Caps { hints: true, buttons: true };
-    const WINDOWS: Caps = Caps { hints: false, buttons: true };
+    const LINUX: Caps = Caps {
+        hints: true,
+        buttons: true,
+    };
+    const WINDOWS: Caps = Caps {
+        hints: false,
+        buttons: true,
+    };
 
     #[test]
     fn query_replies_byte_for_byte() {
@@ -739,7 +896,13 @@ mod tests {
             "\x1b]99;i=q:p=?;a=focus,report:o=always,unfocused,invisible:u=0,1,2:p=title,body,?,close,alive,buttons:c=1:w=1:s=system,silent\x1b\\"
         );
         assert_eq!(
-            reply_query(Some(&id("q")), Caps { hints: true, buttons: false }),
+            reply_query(
+                Some(&id("q")),
+                Caps {
+                    hints: true,
+                    buttons: false
+                }
+            ),
             "\x1b]99;i=q:p=?;a=focus,report:o=always,unfocused,invisible:u=0,1,2:p=title,body,?,close,alive:c=1:w=1:s=system,silent\x1b\\"
         );
         assert_eq!(
@@ -751,11 +914,17 @@ mod tests {
 
     #[test]
     fn reports_byte_for_byte() {
-        assert_eq!(reply_alive(&id("x"), &[id("a"), id("b")]), "\x1b]99;i=x:p=alive;a,b\x1b\\");
+        assert_eq!(
+            reply_alive(&id("x"), &[id("a"), id("b")]),
+            "\x1b]99;i=x:p=alive;a,b\x1b\\"
+        );
         assert_eq!(reply_alive(&id("x"), &[]), "\x1b]99;i=x:p=alive;\x1b\\");
         assert_eq!(click_report(Some(&id("r")), None), "\x1b]99;i=r;\x1b\\");
         assert_eq!(click_report(None, None), "\x1b]99;i=0;\x1b\\");
-        assert_eq!(click_report(Some(&id("p")), Button::from_key("2")), "\x1b]99;i=p;2\x1b\\");
+        assert_eq!(
+            click_report(Some(&id("p")), Button::from_key("2")),
+            "\x1b]99;i=p;2\x1b\\"
+        );
         assert_eq!(close_report(Some(&id("d"))), "\x1b]99;i=d:p=close;\x1b\\");
         assert_eq!(close_report(None), "\x1b]99;i=0:p=close;\x1b\\");
     }
@@ -779,40 +948,93 @@ mod tests {
             urgency: Urgency::Normal,
             expiry: Expiry::Default,
             sound: Sound::Default,
-            buttons: (0..buttons).map(|n| Label::new(&format!("b{n}")).unwrap()).collect(),
+            buttons: (0..buttons)
+                .map(|n| Label::new(&format!("b{n}")).unwrap())
+                .collect(),
         }
     }
 
     #[test]
     fn what_a_click_does() {
         // Other sources: the body click raises, nothing is written.
-        assert_eq!(activation(None, "default"), Activation { raise: true, write: None });
-        assert_eq!(activation(None, "1"), Activation { raise: false, write: None });
+        assert_eq!(
+            activation(None, "default"),
+            Activation {
+                raise: true,
+                write: None
+            }
+        );
+        assert_eq!(
+            activation(None, "1"),
+            Activation {
+                raise: false,
+                write: None
+            }
+        );
         // OSC 99's body click: raise unless `-focus`, report with `report`.
-        assert_eq!(activation(Some(&program(true, false, 0)), "default"), Activation { raise: true, write: None });
+        assert_eq!(
+            activation(Some(&program(true, false, 0)), "default"),
+            Activation {
+                raise: true,
+                write: None
+            }
+        );
         assert_eq!(
             activation(Some(&program(false, true, 0)), "default"),
-            Activation { raise: false, write: Some("\x1b]99;i=p;\x1b\\".into()) }
+            Activation {
+                raise: false,
+                write: Some("\x1b]99;i=p;\x1b\\".into())
+            }
         );
         // A button never raises, and reports only with `report`.
         assert_eq!(
             activation(Some(&program(true, true, 2)), "2"),
-            Activation { raise: false, write: Some("\x1b]99;i=p;2\x1b\\".into()) }
+            Activation {
+                raise: false,
+                write: Some("\x1b]99;i=p;2\x1b\\".into())
+            }
         );
-        assert_eq!(activation(Some(&program(true, false, 2)), "2"), Activation { raise: false, write: None });
+        assert_eq!(
+            activation(Some(&program(true, false, 2)), "2"),
+            Activation {
+                raise: false,
+                write: None
+            }
+        );
         // A key past its buttons, or no button at all, does nothing.
-        assert_eq!(activation(Some(&program(true, true, 2)), "3"), Activation { raise: false, write: None });
-        assert_eq!(activation(Some(&program(true, true, 2)), "bogus"), Activation { raise: false, write: None });
+        assert_eq!(
+            activation(Some(&program(true, true, 2)), "3"),
+            Activation {
+                raise: false,
+                write: None
+            }
+        );
+        assert_eq!(
+            activation(Some(&program(true, true, 2)), "bogus"),
+            Activation {
+                raise: false,
+                write: None
+            }
+        );
     }
 
     #[test]
     fn what_a_close_writes() {
         assert_eq!(on_close(None), None);
         assert_eq!(on_close(Some(&program(true, true, 0))), None);
-        let asked = Program { close_report: true, ..program(true, false, 0) };
-        assert_eq!(on_close(Some(&asked)).as_deref(), Some("\x1b]99;i=p:p=close;\x1b\\"));
+        let asked = Program {
+            close_report: true,
+            ..program(true, false, 0)
+        };
+        assert_eq!(
+            on_close(Some(&asked)).as_deref(),
+            Some("\x1b]99;i=p:p=close;\x1b\\")
+        );
         let unnamed = Program { id: None, ..asked };
-        assert_eq!(on_close(Some(&unnamed)).as_deref(), Some("\x1b]99;i=0:p=close;\x1b\\"));
+        assert_eq!(
+            on_close(Some(&unnamed)).as_deref(),
+            Some("\x1b]99;i=0:p=close;\x1b\\")
+        );
     }
 
     #[test]
@@ -851,7 +1073,11 @@ mod tests {
         // Not shown yet: closed once it is.
         assert_eq!(open.close(1, &id("b")), Closing::WhenShown(11));
         assert_eq!(open.shown(11, 101), Arrival::Close);
-        assert_eq!(open.close(2, &id("a")), Closing::Unknown, "another terminal's");
+        assert_eq!(
+            open.close(2, &id("a")),
+            Closing::Unknown,
+            "another terminal's"
+        );
         assert_eq!(open.close(1, &id("a")), Closing::Now(100));
         assert!(open.alive(1).is_empty());
         // The sink's own close.

@@ -149,17 +149,23 @@ pub fn parse_latency(text: &str) -> Result<LatencyResult> {
         .find_map(|l| l.strip_prefix("--- latency "))
         .ok_or("no `--- latency` line in Brindle's output")?;
     let field = |line: &str, name: &str| -> Option<f64> {
-        line.split_whitespace().find_map(|f| f.strip_prefix(name)?.strip_prefix('=')?.parse().ok())
+        line.split_whitespace()
+            .find_map(|f| f.strip_prefix(name)?.strip_prefix('=')?.parse().ok())
     };
     result.samples = field(header, "samples").ok_or("no sample count")? as u64;
     result.timeouts = field(header, "timeouts").ok_or("no timeout count")? as u64;
-    for (stage, slot) in [("output", &mut result.output), ("paint", &mut result.paint), ("frame", &mut result.frame)] {
+    for (stage, slot) in [
+        ("output", &mut result.output),
+        ("paint", &mut result.paint),
+        ("frame", &mut result.frame),
+    ] {
         let line = text
             .lines()
             .find(|l| l.split_whitespace().next() == Some(stage))
             .ok_or_else(|| format!("no `{stage}` line"))?;
         for (ix, name) in ["min", "p50", "p95", "p99", "max"].into_iter().enumerate() {
-            slot[ix] = field(line, name).ok_or_else(|| format!("no {name} on the `{stage}` line"))?;
+            slot[ix] =
+                field(line, name).ok_or_else(|| format!("no {name} on the `{stage}` line"))?;
         }
     }
     Ok(result)
@@ -170,16 +176,26 @@ pub fn parse_latency(text: &str) -> Result<LatencyResult> {
 /// out of samples.
 pub fn parse_dat(text: &str) -> Result<BTreeMap<String, f64>> {
     let mut lines = text.lines();
-    let names: Vec<&str> = lines.next().ok_or("empty .dat file")?.split_whitespace().collect();
+    let names: Vec<&str> = lines
+        .next()
+        .ok_or("empty .dat file")?
+        .split_whitespace()
+        .collect();
     let mut sums = vec![(0.0, 0usize); names.len()];
     for line in lines.filter(|l| !l.trim().is_empty()) {
         let fields: Vec<&str> = line.split_whitespace().collect();
         if fields.len() != names.len() {
-            return Err(format!("row {line:?} has {} fields for {} benchmarks", fields.len(), names.len()));
+            return Err(format!(
+                "row {line:?} has {} fields for {} benchmarks",
+                fields.len(),
+                names.len()
+            ));
         }
         for (sum, field) in sums.iter_mut().zip(fields) {
             if field != "_" {
-                sum.0 += field.parse::<f64>().map_err(|_| format!("bad sample {field:?}"))?;
+                sum.0 += field
+                    .parse::<f64>()
+                    .map_err(|_| format!("bad sample {field:?}"))?;
                 sum.1 += 1;
             }
         }
@@ -202,14 +218,22 @@ fn cell(value: f64, base: Option<f64>, percent: bool) -> String {
 }
 
 fn table(rows: &[Vec<String>]) -> String {
-    let widths: Vec<usize> = (0..rows[0].len()).map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0)).collect();
+    let widths: Vec<usize> = (0..rows[0].len())
+        .map(|c| rows.iter().map(|r| r[c].chars().count()).max().unwrap_or(0))
+        .collect();
     let mut out = String::new();
     for row in rows {
         let line: Vec<String> = row
             .iter()
             .zip(&widths)
             .enumerate()
-            .map(|(ix, (text, w))| if ix == 0 { format!("{text:<w$}") } else { format!("{text:>w$}") })
+            .map(|(ix, (text, w))| {
+                if ix == 0 {
+                    format!("{text:<w$}")
+                } else {
+                    format!("{text:>w$}")
+                }
+            })
             .collect();
         out.push_str(line.join("  ").trim_end());
         out.push('\n');
@@ -222,7 +246,11 @@ fn table(rows: &[Vec<String>]) -> String {
 pub fn render(summary: &Summary, baseline: Option<&Summary>) -> String {
     let mut out = String::new();
     if !summary.latency.is_empty() {
-        let mut rows = vec![["latency (ms)", "p50", "p95", "p99", "max", "timeouts"].map(String::from).to_vec()];
+        let mut rows = vec![
+            ["latency (ms)", "p50", "p95", "p99", "max", "timeouts"]
+                .map(String::from)
+                .to_vec(),
+        ];
         for (case, result) in &summary.latency {
             let base = baseline.and_then(|b| b.latency.get(case));
             for (stage, values, base_values) in [
@@ -246,17 +274,28 @@ pub fn render(summary: &Summary, baseline: Option<&Summary>) -> String {
         }
         let cases: Vec<&String> = summary.throughput.keys().collect();
         let mut header = vec!["throughput (mean ms)".to_string()];
-        header.extend(cases.iter().map(|c| c.trim_start_matches("throughput-").to_string()));
+        header.extend(
+            cases
+                .iter()
+                .map(|c| c.trim_start_matches("throughput-").to_string()),
+        );
         let mut grid = vec!["grid".to_string()];
         grid.extend(summary.throughput.values().map(|t| t.grid.clone()));
         let mut rows = vec![header, grid];
-        let mut benches: Vec<&String> = summary.throughput.values().flat_map(|t| t.mean_ms.keys()).collect();
+        let mut benches: Vec<&String> = summary
+            .throughput
+            .values()
+            .flat_map(|t| t.mean_ms.keys())
+            .collect();
         benches.sort();
         benches.dedup();
         for bench in benches {
             let mut row = vec![bench.clone()];
             for case in &cases {
-                let base = baseline.and_then(|b| b.throughput.get(*case)).and_then(|t| t.mean_ms.get(bench)).copied();
+                let base = baseline
+                    .and_then(|b| b.throughput.get(*case))
+                    .and_then(|t| t.mean_ms.get(bench))
+                    .copied();
                 row.push(match summary.throughput[*case].mean_ms.get(bench) {
                     Some(v) => cell(*v, base, true),
                     None => "-".into(),
@@ -271,13 +310,27 @@ pub fn render(summary: &Summary, baseline: Option<&Summary>) -> String {
             out.push('\n');
         }
         // The 32-byte run's column shows only when a case has one.
-        let small = summary.stream.values().any(|result| result.small_ms.is_some());
-        let mut header = ["stream (ms)", "streamed", "one chunk", "difference", "chunks"].map(String::from).to_vec();
+        let small = summary
+            .stream
+            .values()
+            .any(|result| result.small_ms.is_some());
+        let mut header = [
+            "stream (ms)",
+            "streamed",
+            "one chunk",
+            "difference",
+            "chunks",
+        ]
+        .map(String::from)
+        .to_vec();
         if small {
             header.push("32 B pieces".into());
         }
         // The trickled run's columns, likewise.
-        let trickled = summary.stream.values().any(|result| result.trickled_ms.is_some());
+        let trickled = summary
+            .stream
+            .values()
+            .any(|result| result.trickled_ms.is_some());
         if trickled {
             header.extend(["trickled", "renders", "trickled renders"].map(String::from));
         }
@@ -314,7 +367,11 @@ pub fn render(summary: &Summary, baseline: Option<&Summary>) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
-        let mut rows = vec![["attach (ms)", "launch to shown", "entries", "MiB"].map(String::from).to_vec()];
+        let mut rows = vec![
+            ["attach (ms)", "launch to shown", "entries", "MiB"]
+                .map(String::from)
+                .to_vec(),
+        ];
         for (case, result) in &summary.attach {
             let base = baseline.and_then(|b| b.attach.get(case));
             rows.push(vec![
@@ -330,7 +387,11 @@ pub fn render(summary: &Summary, baseline: Option<&Summary>) -> String {
         if !out.is_empty() {
             out.push('\n');
         }
-        let mut rows = vec![["tool-heavy (ms)", "gate to shown", "calls", "line MiB"].map(String::from).to_vec()];
+        let mut rows = vec![
+            ["tool-heavy (ms)", "gate to shown", "calls", "line MiB"]
+                .map(String::from)
+                .to_vec(),
+        ];
         for (case, result) in &summary.tool_heavy {
             let base = baseline.and_then(|b| b.tool_heavy.get(case));
             rows.push(vec![
@@ -355,16 +416,28 @@ pub fn self_test_latency() -> Result {
                 frame  min=6.00 p50=7.00 p95=8.00 p99=9.00 max=10.00\n";
     let r = parse_latency(text)?;
     crate::ensure!(r.samples == 200 && r.timeouts == 2, "counts {r:?}");
-    crate::ensure!(r.output == [0.1, 0.4, 0.9, 1.5, 3.0], "output {:?}", r.output);
+    crate::ensure!(
+        r.output == [0.1, 0.4, 0.9, 1.5, 3.0],
+        "output {:?}",
+        r.output
+    );
     crate::ensure!(r.frame == [6.0, 7.0, 8.0, 9.0, 10.0], "frame {:?}", r.frame);
-    crate::ensure!(parse_latency("--- screen 80x24").is_err(), "parsed a dump as latency");
+    crate::ensure!(
+        parse_latency("--- screen 80x24").is_err(),
+        "parsed a dump as latency"
+    );
     Ok(())
 }
 
 pub fn self_test_dat() -> Result {
     let means = parse_dat(include_str!("fixtures/sample.dat"))?;
-    let expected: BTreeMap<String, f64> =
-        [("cursor_motion", 12.0), ("dense_cells", 21.0), ("unicode", 31.0)].map(|(k, v)| (k.to_string(), v)).into();
+    let expected: BTreeMap<String, f64> = [
+        ("cursor_motion", 12.0),
+        ("dense_cells", 21.0),
+        ("unicode", 31.0),
+    ]
+    .map(|(k, v)| (k.to_string(), v))
+    .into();
     crate::ensure!(means == expected, "means {means:?}");
     crate::ensure!(parse_dat("a b\n1\n").is_err(), "accepted a short row");
     Ok(())
@@ -390,10 +463,16 @@ pub fn self_test_render() -> Result {
     let text = std::fs::read_to_string(fixture("base.toml")).map_err(|e| e.to_string())?;
     let before = text.split("[stream.").next().unwrap_or_default();
     let old: Summary = toml::from_str(before).map_err(|e| e.to_string())?;
-    crate::ensure!(old.stream.is_empty(), "an old summary has stream results: {:?}", old.stream);
+    crate::ensure!(
+        old.stream.is_empty(),
+        "an old summary has stream results: {:?}",
+        old.stream
+    );
     Ok(())
 }
 
 fn fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/perf/fixtures").join(name)
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/perf/fixtures")
+        .join(name)
 }

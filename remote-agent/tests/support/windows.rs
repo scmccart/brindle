@@ -29,13 +29,12 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::WaitNamedPipeW;
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{
     CreateEventW, GetProcessIoCounters, GetProcessTimes, INFINITE, IO_COUNTERS, OpenProcess,
-    PROCESS_ACCESS_RIGHTS,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SetEvent,
-    TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
+    PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, SetEvent, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
 };
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GW_OWNER, GetWindow, MSG, PM_REMOVE,
     PeekMessageW, WINDOW_EX_STYLE, WS_OVERLAPPED,
@@ -312,9 +311,9 @@ pub fn kill_server(pid: u32) {
         // parent pid names was started by it.
         let parent = started[next];
         let since = created(parent);
-        let children = processes.iter().filter(|(child, of, _)| {
-            *of == parent && since.is_some() && created(*child) >= since
-        });
+        let children = processes
+            .iter()
+            .filter(|(child, of, _)| *of == parent && since.is_some() && created(*child) >= since);
         let children = children.map(|(child, ..)| *child);
         let new: Vec<u32> = children.filter(|child| !started.contains(child)).collect();
         started.extend(new);
@@ -331,8 +330,16 @@ fn created(pid: u32) -> Option<u64> {
     let (mut creation, mut exit) = (FILETIME::default(), FILETIME::default());
     let (mut kernel, mut user) = (FILETIME::default(), FILETIME::default());
     // SAFETY: the handle is open and the four times are writable.
-    unsafe { GetProcessTimes(raw(&process), &mut creation, &mut exit, &mut kernel, &mut user) }
-        .ok()?;
+    unsafe {
+        GetProcessTimes(
+            raw(&process),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .ok()?;
     Some(u64::from(creation.dwHighDateTime) << 32 | u64::from(creation.dwLowDateTime))
 }
 

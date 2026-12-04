@@ -14,8 +14,8 @@ use crate::agent::markdown;
 use crate::agent::shared::{Changes, Dirty};
 use crate::agent::tool::{self, DetailPart, RowState};
 use crate::agent::transcript::{
-    Activity, AgentState, Conversation, Entry, EntryId, Exit, Plan, SessionOption, Slot, SlashCommand, ToolItem,
-    Transcript, TurnState, Window,
+    Activity, AgentState, Conversation, Entry, EntryId, Exit, Plan, SessionOption, SlashCommand,
+    Slot, ToolItem, Transcript, TurnState, Window,
 };
 
 use super::blocks::{Block, BlockBody, ShownPart, Splice, render_entry, working_splice};
@@ -57,10 +57,18 @@ pub enum Copied {
     Tail { from_byte: usize, text: String },
     /// Output item `item`'s new bytes and how its command ended (decision
     /// 6).
-    Output { item: usize, text: String, exit: Option<Exit> },
+    Output {
+        item: usize,
+        text: String,
+        exit: Option<Exit>,
+    },
     /// A tool call's items from `from` on, and how many its bound left out
     /// (the fold raises `more` with the items it drops).
-    Items { from: usize, items: Vec<ToolItem>, more: u32 },
+    Items {
+        from: usize,
+        items: Vec<ToolItem>,
+        more: u32,
+    },
     /// Anything else: the entry again.
     Whole(Entry),
 }
@@ -166,10 +174,13 @@ fn probe() {
 
 /// The text items of a tool entry's content, by index.
 fn text_indices(content: &[ToolItem]) -> impl Iterator<Item = usize> + '_ {
-    content.iter().enumerate().filter_map(|(item, content)| match content {
-        ToolItem::Text { .. } => Some(item),
-        ToolItem::Diff(_) | ToolItem::Output(_) => None,
-    })
+    content
+        .iter()
+        .enumerate()
+        .filter_map(|(item, content)| match content {
+            ToolItem::Text { .. } => Some(item),
+            ToolItem::Diff(_) | ToolItem::Output(_) => None,
+        })
 }
 
 fn text_of(item: &ToolItem) -> Option<&str> {
@@ -191,7 +202,10 @@ fn texts_due(
     new: &[ToolItem],
     from: usize,
 ) -> Vec<(EntryId, usize)> {
-    let held: Vec<usize> = texts.range((id, from)..=(id, usize::MAX)).map(|((_, item), _)| *item).collect();
+    let held: Vec<usize> = texts
+        .range((id, from)..=(id, usize::MAX))
+        .map(|((_, item), _)| *item)
+        .collect();
     for item in held {
         if new.get(item - from).and_then(text_of).is_none() {
             texts.remove(&(id, item));
@@ -200,7 +214,8 @@ fn texts_due(
     (0..new.len())
         .filter(|at| {
             let now = new.get(*at).and_then(text_of);
-            now.is_some() && (now != old.get(*at).and_then(text_of) || !texts.contains_key(&(id, from + at)))
+            now.is_some()
+                && (now != old.get(*at).and_then(text_of) || !texts.contains_key(&(id, from + at)))
         })
         .map(|at| (id, from + at))
         .collect()
@@ -210,7 +225,10 @@ fn texts_due(
 /// at `(omitted₀, len₀)` and the transcript's at `(omitted₁, len₁)`, the
 /// last `d = (omitted₁ + len₁) − (omitted₀ + len₀)` bytes of the
 /// transcript's text, when none of them was dropped; else `None`.
-pub(super) fn output_delta(own: &crate::agent::transcript::Output, now: &crate::agent::transcript::Output) -> Option<String> {
+pub(super) fn output_delta(
+    own: &crate::agent::transcript::Output,
+    now: &crate::agent::transcript::Output,
+) -> Option<String> {
     let (text, own_text) = (now.text.as_str(), own.text.as_str());
     let total = now.omitted.checked_add(text.len() as u64)?;
     let held = own.omitted.checked_add(own_text.len() as u64)?;
@@ -226,10 +244,18 @@ impl ChatModel {
     pub fn copy_changes(&self, transcript: &Transcript, changes: Changes) -> ChangeCopy {
         let mut entries = Vec::new();
         if changes.reset {
-            entries.extend(transcript.entries().map(|(id, entry)| (id, Copied::New(entry.clone()))));
+            entries.extend(
+                transcript
+                    .entries()
+                    .map(|(id, entry)| (id, Copied::New(entry.clone()))),
+            );
         } else {
             if changes.prepended.is_some_and(|added| added > 0) {
-                let held = self.entries.first().map(|(id, _)| *id).or(changes.added_from);
+                let held = self
+                    .entries
+                    .first()
+                    .map(|(id, _)| *id)
+                    .or(changes.added_from);
                 entries.extend(
                     transcript
                         .entries()
@@ -252,17 +278,30 @@ impl ChatModel {
                 );
             }
         }
-        let session = (changes.reset || changes.turn_or_agent || changes.added_from.is_some()).then(|| SessionCopy {
-            turn: transcript.turn().clone(),
-            activity: transcript.activity(),
-            agent: transcript.agent().clone(),
-            conversation: transcript.conversation().cloned(),
-        });
+        let session = (changes.reset || changes.turn_or_agent || changes.added_from.is_some())
+            .then(|| SessionCopy {
+                turn: transcript.turn().clone(),
+                activity: transcript.activity(),
+                agent: transcript.agent().clone(),
+                conversation: transcript.conversation().cloned(),
+            });
         let slot = (changes.reset || changes.slot_changed).then(|| transcript.slot().clone());
-        let lists = (changes.reset || changes.lists_changed)
-            .then(|| (transcript.commands().to_vec(), transcript.options().to_vec()));
+        let lists = (changes.reset || changes.lists_changed).then(|| {
+            (
+                transcript.commands().to_vec(),
+                transcript.options().to_vec(),
+            )
+        });
         let plans = (changes.reset || changes.plans_changed).then(|| transcript.plans().to_vec());
-        ChangeCopy { changes, entries, session, slot, window: transcript.window(), lists, plans }
+        ChangeCopy {
+            changes,
+            entries,
+            session,
+            slot,
+            window: transcript.window(),
+            lists,
+            plans,
+        }
     }
 
     /// Held entry `id`'s copy after `dirty`: the least the zone needs, or
@@ -274,33 +313,59 @@ impl ChatModel {
         Some(match (dirty, own, source) {
             (
                 Dirty::Appended { from_byte },
-                Entry::User { text: own, .. } | Entry::Agent { text: own } | Entry::Thought { text: own },
+                Entry::User { text: own, .. }
+                | Entry::Agent { text: own }
+                | Entry::Thought { text: own },
                 Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text },
-            ) if own.len() == from_byte && text.is_char_boundary(from_byte) => {
-                Copied::Tail { from_byte, text: text[from_byte..].to_string() }
-            }
+            ) if own.len() == from_byte && text.is_char_boundary(from_byte) => Copied::Tail {
+                from_byte,
+                text: text[from_byte..].to_string(),
+            },
             (
                 Dirty::Output { item },
                 Entry::Tool { content: own, .. },
                 Entry::Tool { content, more, .. },
             ) => match (own.get(item), content.get(item)) {
-                (Some(ToolItem::Output(own)), Some(ToolItem::Output(now))) => match output_delta(own, now) {
-                    Some(text) => Copied::Output { item, text, exit: now.exit.clone() },
-                    // The new bytes pushed some of themselves out: the item
-                    // again, with the ones after it.
-                    None => Copied::Items { from: item, items: content[item..].to_vec(), more: *more },
-                },
-                (Some(_), Some(_)) if own.len() == content.len() => {
-                    Copied::Items { from: item, items: content[item..].to_vec(), more: *more }
+                (Some(ToolItem::Output(own)), Some(ToolItem::Output(now))) => {
+                    match output_delta(own, now) {
+                        Some(text) => Copied::Output {
+                            item,
+                            text,
+                            exit: now.exit.clone(),
+                        },
+                        // The new bytes pushed some of themselves out: the item
+                        // again, with the ones after it.
+                        None => Copied::Items {
+                            from: item,
+                            items: content[item..].to_vec(),
+                            more: *more,
+                        },
+                    }
                 }
+                (Some(_), Some(_)) if own.len() == content.len() => Copied::Items {
+                    from: item,
+                    items: content[item..].to_vec(),
+                    more: *more,
+                },
                 (Some(_) | None, Some(_) | None) => whole(),
             },
-            (Dirty::ToolItems { from }, Entry::Tool { content: own, .. }, Entry::Tool { content, more, .. })
-                if from <= own.len() && from <= content.len() =>
-            {
-                Copied::Items { from, items: content[from..].to_vec(), more: *more }
-            }
-            (Dirty::Appended { .. } | Dirty::ToolItems { .. } | Dirty::Output { .. } | Dirty::Replaced, _, _) => whole(),
+            (
+                Dirty::ToolItems { from },
+                Entry::Tool { content: own, .. },
+                Entry::Tool { content, more, .. },
+            ) if from <= own.len() && from <= content.len() => Copied::Items {
+                from,
+                items: content[from..].to_vec(),
+                more: *more,
+            },
+            (
+                Dirty::Appended { .. }
+                | Dirty::ToolItems { .. }
+                | Dirty::Output { .. }
+                | Dirty::Replaced,
+                _,
+                _,
+            ) => whole(),
         })
     }
 
@@ -310,7 +375,15 @@ impl ChatModel {
     /// the rest with the next [`draw`](Self::draw).
     pub fn absorb(&mut self, taken: ChangeCopy) -> Absorbed {
         let before = self.before();
-        let ChangeCopy { changes, entries, session, slot, window, lists, plans } = taken;
+        let ChangeCopy {
+            changes,
+            entries,
+            session,
+            slot,
+            window,
+            lists,
+            plans,
+        } = taken;
         let mut splices = Vec::new();
         let last_user = self.facts.last_user;
         if changes.reset {
@@ -321,7 +394,10 @@ impl ChatModel {
                 match copied {
                     Copied::New(entry) => self.entries.push((id, entry)),
                     // Never built for a reset.
-                    Copied::Tail { .. } | Copied::Output { .. } | Copied::Items { .. } | Copied::Whole(_) => {}
+                    Copied::Tail { .. }
+                    | Copied::Output { .. }
+                    | Copied::Items { .. }
+                    | Copied::Whole(_) => {}
                 }
             }
             self.auto_open = None;
@@ -332,7 +408,9 @@ impl ChatModel {
                 .entries
                 .iter()
                 .flat_map(|(id, entry)| match entry {
-                    Entry::Tool { content, .. } => text_indices(content).map(|item| (*id, item)).collect(),
+                    Entry::Tool { content, .. } => {
+                        text_indices(content).map(|item| (*id, item)).collect()
+                    }
                     Entry::User { .. }
                     | Entry::Agent { .. }
                     | Entry::Thought { .. }
@@ -340,7 +418,13 @@ impl ChatModel {
                     | Entry::Notice { .. } => Vec::new(),
                 })
                 .collect();
-            self.undrawn = Undrawn { all: true, texts, rows: Rows::All, thoughts: true, ..Undrawn::default() };
+            self.undrawn = Undrawn {
+                all: true,
+                texts,
+                rows: Rows::All,
+                thoughts: true,
+                ..Undrawn::default()
+            };
         } else {
             if let Some(through) = changes.trimmed_through {
                 splices.extend(self.trim(through));
@@ -356,9 +440,17 @@ impl ChatModel {
                 self.undrawn.rows = Rows::All;
             }
         }
-        if let Some(SessionCopy { turn, activity, agent, conversation }) = session {
+        if let Some(SessionCopy {
+            turn,
+            activity,
+            agent,
+            conversation,
+        }) = session
+        {
             if turn != self.turn {
-                self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
+                self.undrawn
+                    .rows
+                    .extend(self.facts.unfinished.iter().copied());
             }
             self.turn = turn;
             if activity != self.activity {
@@ -366,10 +458,16 @@ impl ChatModel {
             }
             self.activity = activity;
             match &self.phase {
-                AgentPhase::Connecting | AgentPhase::Live(_) => self.phase = AgentPhase::Live(agent),
-                AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {}
+                AgentPhase::Connecting | AgentPhase::Live(_) => {
+                    self.phase = AgentPhase::Live(agent)
+                }
+                AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
+                }
             }
-            if let AgentPhase::Live(AgentState::Ready { name: Some(name), .. }) = &self.phase {
+            if let AgentPhase::Live(AgentState::Ready {
+                name: Some(name), ..
+            }) = &self.phase
+            {
                 self.agent_name = Some(name.clone());
             }
             if let Some(conversation) = conversation {
@@ -377,7 +475,9 @@ impl ChatModel {
             }
         }
         if self.facts.last_user != last_user {
-            self.undrawn.rows.extend(self.facts.unfinished.iter().copied());
+            self.undrawn
+                .rows
+                .extend(self.facts.unfinished.iter().copied());
         }
         if let Some(slot) = slot {
             self.slot = slot;
@@ -392,9 +492,18 @@ impl ChatModel {
         self.follow_window(window, changes.reset, changes.prepended.is_some());
         // The reconnect's replay says whether a prompt whose answer was
         // lost with the link was taken (decision 5).
-        let replied =
-            if changes.reset { self.uncertain.take().map(|uncertain| self.settle_uncertain(uncertain, None)) } else { None };
-        Absorbed { replied, plans_changed, ..self.finish(before, splices, changes.status_from) }
+        let replied = if changes.reset {
+            self.uncertain
+                .take()
+                .map(|uncertain| self.settle_uncertain(uncertain, None))
+        } else {
+            None
+        };
+        Absorbed {
+            replied,
+            plans_changed,
+            ..self.finish(before, splices, changes.status_from)
+        }
     }
 
     /// Drops the entries through `through` and everything kept for them;
@@ -412,7 +521,10 @@ impl ChatModel {
         self.undrawn.rows.extend(moved);
         let gone = self.blocks.partition_point(|block| block.entry <= through);
         self.blocks.drain(..gone);
-        (gone > 0).then_some(Splice { range: 0..gone, count: 0 })
+        (gone > 0).then_some(Splice {
+            range: 0..gone,
+            count: 0,
+        })
     }
 
     /// Applies one entry's copy, marking it and the rows it can move.
@@ -421,7 +533,9 @@ impl ChatModel {
         let index = match (copied, at) {
             (Copied::New(entry), Err(at)) => {
                 if let Entry::Tool { content, .. } = &entry {
-                    self.undrawn.texts.extend(text_indices(content).map(|item| (id, item)));
+                    self.undrawn
+                        .texts
+                        .extend(text_indices(content).map(|item| (id, item)));
                 }
                 if at == self.entries.len() {
                     // Newer than every held entry; a prepended page's facts
@@ -440,29 +554,46 @@ impl ChatModel {
             // Already held: a page and a live add can overlap.
             (Copied::New(_), Ok(_)) => return,
             (copied, Ok(index)) => (copied, index),
-            (Copied::Tail { .. } | Copied::Output { .. } | Copied::Items { .. } | Copied::Whole(_), Err(_)) => return,
+            (
+                Copied::Tail { .. }
+                | Copied::Output { .. }
+                | Copied::Items { .. }
+                | Copied::Whole(_),
+                Err(_),
+            ) => return,
         };
         let (copied, index) = index;
         let own = &mut self.entries[index].1;
         let mark = match (copied, own) {
             (
                 Copied::Tail { from_byte, text },
-                Entry::User { text: own, .. } | Entry::Agent { text: own } | Entry::Thought { text: own },
+                Entry::User { text: own, .. }
+                | Entry::Agent { text: own }
+                | Entry::Thought { text: own },
             ) if own.len() == from_byte => {
                 own.push_str(&text);
                 self.undrawn.outputs.remove(&id);
                 Mark::Grown
             }
             (Copied::Output { item, text, exit }, Entry::Tool { content, .. }) => {
-                let Some(ToolItem::Output(output)) = content.get_mut(item) else { return };
-                let grown = GrownOutput { item, had_omitted: output.omitted > 0 };
+                let Some(ToolItem::Output(output)) = content.get_mut(item) else {
+                    return;
+                };
+                let grown = GrownOutput {
+                    item,
+                    had_omitted: output.omitted > 0,
+                };
                 output.append(&text);
                 let ended = output.exit != exit;
                 output.exit = exit;
                 let undrawn = self.undrawn.entries.get(&id).copied();
                 let alone = match undrawn {
                     None => true,
-                    Some(Mark::Grown) => self.undrawn.outputs.get(&id).is_some_and(|held| held.item == item),
+                    Some(Mark::Grown) => self
+                        .undrawn
+                        .outputs
+                        .get(&id)
+                        .is_some_and(|held| held.item == item),
                     Some(Mark::New | Mark::Changed) => false,
                 };
                 match (alone && !ended, undrawn) {
@@ -476,7 +607,14 @@ impl ChatModel {
                 }
                 Mark::Grown
             }
-            (Copied::Items { from, items, more }, Entry::Tool { content, more: own_more, .. }) if from <= content.len() => {
+            (
+                Copied::Items { from, items, more },
+                Entry::Tool {
+                    content,
+                    more: own_more,
+                    ..
+                },
+            ) if from <= content.len() => {
                 let due = texts_due(&mut self.texts, id, &content[from..], &items, from);
                 self.undrawn.texts.extend(due);
                 content.truncate(from);
@@ -487,22 +625,31 @@ impl ChatModel {
             }
             (Copied::Whole(entry), own) => {
                 let old_tool = self.facts.pending.get(&id).and_then(|pending| pending.tool);
-                if let (Entry::Tool { content: old, .. }, Entry::Tool { content: new, .. }) = (&*own, &entry) {
+                if let (Entry::Tool { content: old, .. }, Entry::Tool { content: new, .. }) =
+                    (&*own, &entry)
+                {
                     let due = texts_due(&mut self.texts, id, old, new, 0);
                     self.undrawn.texts.extend(due);
                 } else if let Entry::Tool { content, .. } = &entry {
-                    self.undrawn.texts.extend(text_indices(content).map(|item| (id, item)));
+                    self.undrawn
+                        .texts
+                        .extend(text_indices(content).map(|item| (id, item)));
                 }
                 self.facts.replaced(id, &entry);
                 *own = entry;
                 let new_tool = self.facts.pending.get(&id).and_then(|pending| pending.tool);
-                self.undrawn.rows.extend(old_tool.into_iter().chain(new_tool));
+                self.undrawn
+                    .rows
+                    .extend(old_tool.into_iter().chain(new_tool));
                 self.undrawn.outputs.remove(&id);
                 Mark::Changed
             }
             // A part that doesn't fit the zone's entry: the first half
             // never builds one, since it sized it by this copy.
-            (Copied::Tail { .. } | Copied::Output { .. } | Copied::Items { .. } | Copied::New(_), _) => return,
+            (
+                Copied::Tail { .. } | Copied::Output { .. } | Copied::Items { .. } | Copied::New(_),
+                _,
+            ) => return,
         };
         self.undrawn.mark(id, mark);
         self.undrawn.rows.add(id);
@@ -518,13 +665,15 @@ impl ChatModel {
         if due == Due::Settled && !undrawn.all {
             // A grown tool call a pending permission shows isn't left: the
             // permission's detail follows it.
-            let (grown, rest): (BTreeMap<EntryId, Mark>, BTreeMap<EntryId, Mark>) = undrawn
-                .entries
-                .into_iter()
-                .partition(|(id, mark)| *mark == Mark::Grown && !self.facts.shown_by_permission(*id));
+            let (grown, rest): (BTreeMap<EntryId, Mark>, BTreeMap<EntryId, Mark>) =
+                undrawn.entries.into_iter().partition(|(id, mark)| {
+                    *mark == Mark::Grown && !self.facts.shown_by_permission(*id)
+                });
             undrawn.entries = rest;
-            let (texts, now): (BTreeSet<_>, BTreeSet<_>) =
-                undrawn.texts.into_iter().partition(|(id, _)| grown.contains_key(id));
+            let (texts, now): (BTreeSet<_>, BTreeSet<_>) = undrawn
+                .texts
+                .into_iter()
+                .partition(|(id, _)| grown.contains_key(id));
             undrawn.texts = now;
             // A left entry's row waits with it: redrawn whole now, its
             // output's delta would be drawn over parts it no longer has.
@@ -532,10 +681,16 @@ impl ChatModel {
                 Rows::All => self.entries.iter().map(|(id, _)| *id).collect(),
                 Rows::Only(ids) => ids,
             };
-            let (later, now): (BTreeSet<_>, BTreeSet<_>) = rows.into_iter().partition(|id| grown.contains_key(id));
+            let (later, now): (BTreeSet<_>, BTreeSet<_>) =
+                rows.into_iter().partition(|id| grown.contains_key(id));
             undrawn.rows = Rows::Only(now);
             self.undrawn.rows = Rows::Only(later);
-            self.undrawn.outputs = undrawn.outputs.iter().filter(|(id, _)| grown.contains_key(id)).map(|(k, v)| (*k, *v)).collect();
+            self.undrawn.outputs = undrawn
+                .outputs
+                .iter()
+                .filter(|(id, _)| grown.contains_key(id))
+                .map(|(k, v)| (*k, *v))
+                .collect();
             self.undrawn.texts = texts;
             self.undrawn.entries = grown;
         }
@@ -552,12 +707,21 @@ impl ChatModel {
                 self.keep_render(id, render);
             }
             let old = self.blocks.len();
-            self.blocks = self.entries.iter().flat_map(|(id, entry)| self.draw_entry(*id, entry, false)).collect();
-            splices.push(Splice { range: 0..old, count: self.blocks.len() });
+            self.blocks = self
+                .entries
+                .iter()
+                .flat_map(|(id, entry)| self.draw_entry(*id, entry, false))
+                .collect();
+            splices.push(Splice {
+                range: 0..old,
+                count: self.blocks.len(),
+            });
         } else {
             let mut run: Option<(usize, Vec<Block>)> = None;
             for (id, mark) in std::mem::take(&mut undrawn.entries) {
-                let Ok(index) = self.entries.binary_search_by_key(&id, |(own, _)| *own) else { continue };
+                let Ok(index) = self.entries.binary_search_by_key(&id, |(own, _)| *own) else {
+                    continue;
+                };
                 self.render_marked(id, index, mark);
                 match mark {
                     Mark::New => {
@@ -609,7 +773,10 @@ impl ChatModel {
         let (at, blocks) = run?;
         let count = blocks.len();
         self.blocks.splice(at..at, blocks);
-        (count > 0).then_some(Splice { range: at..at, count })
+        (count > 0).then_some(Splice {
+            range: at..at,
+            count,
+        })
     }
 
     /// Renders marked entry `id`'s Markdown, keeping the parts that didn't
@@ -622,7 +789,11 @@ impl ChatModel {
             Mark::New => render,
             Mark::Grown | Mark::Changed => render.map(|(fresh, panicked)| {
                 let old = self.rendered.get(&id).map_or(&[][..], Vec::as_slice);
-                let same = old.iter().zip(&fresh).take_while(|(old, fresh)| old == fresh).count();
+                let same = old
+                    .iter()
+                    .zip(&fresh)
+                    .take_while(|(old, fresh)| old == fresh)
+                    .count();
                 let mut parts = old[..same].to_vec();
                 parts.extend(fresh.into_iter().skip(same));
                 (parts, panicked)
@@ -636,8 +807,16 @@ impl ChatModel {
     /// for messages: a panic shows the source plain.
     fn render_text(&mut self, id: EntryId, item: usize) {
         let source = match self.held(id) {
-            Some(Entry::Tool { content, .. }) => content.get(item).and_then(text_of).map(str::to_string),
-            Some(Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. })
+            Some(Entry::Tool { content, .. }) => {
+                content.get(item).and_then(text_of).map(str::to_string)
+            }
+            Some(
+                Entry::User { .. }
+                | Entry::Agent { .. }
+                | Entry::Thought { .. }
+                | Entry::Permission { .. }
+                | Entry::Notice { .. },
+            )
             | None => None,
         };
         let Some(source) = source else {
@@ -646,12 +825,16 @@ impl ChatModel {
         };
         probe();
         self.stats.rendered(&source);
-        let blocks: Arc<[Arc<RichBlock>]> = match std::panic::catch_unwind(|| markdown::render_whole(&source)) {
+        let blocks: Arc<[Arc<RichBlock>]> = match std::panic::catch_unwind(|| {
+            markdown::render_whole(&source)
+        }) {
             Ok(parts) => parts.into_iter().map(|part| part.block).collect(),
             Err(_) => {
                 if !self.render_failed {
                     self.render_failed = true;
-                    log::warn!("the Markdown renderer panicked on agent entry {id}; showing its text plain");
+                    log::warn!(
+                        "the Markdown renderer panicked on agent entry {id}; showing its text plain"
+                    );
                 }
                 Arc::from([Arc::new(RichBlock::Paragraph(Inline::plain(source)))])
             }
@@ -661,22 +844,37 @@ impl ChatModel {
 
     /// Redraws drawn entry `id` after a change, from the first block that
     /// differs.
-    fn redraw_changed(&mut self, id: EntryId, index: usize, mark: Mark, output: Option<GrownOutput>) -> Vec<Splice> {
+    fn redraw_changed(
+        &mut self,
+        id: EntryId,
+        index: usize,
+        mark: Mark,
+        output: Option<GrownOutput>,
+    ) -> Vec<Splice> {
         let range = self.entry_blocks(id);
         let open = self.thought_open(id);
         let entry = &self.entries[index].1;
         let (range, fresh) = match entry {
             // A grown user message's earlier parts don't change: only its
             // last and new ones are drawn again.
-            Entry::User { text, attachments } if mark == Mark::Grown && !range.is_empty() && attachments.is_empty() => {
+            Entry::User { text, attachments }
+                if mark == Mark::Grown && !range.is_empty() && attachments.is_empty() =>
+            {
                 let last = &self.blocks[range.end - 1];
-                (range.end - 1..range.end, super::blocks::user_blocks(id, text, last.part, last.start))
+                (
+                    range.end - 1..range.end,
+                    super::blocks::user_blocks(id, text, last.part, last.start),
+                )
             }
             // An agent message's items from the first that differs: a
             // changed part, or the end of its bubble moving.
             Entry::Agent { .. } => {
                 let fresh = self.draw_entry(id, entry, open);
-                let same = self.blocks[range.clone()].iter().zip(&fresh).take_while(|(old, new)| old == new).count();
+                let same = self.blocks[range.clone()]
+                    .iter()
+                    .zip(&fresh)
+                    .take_while(|(old, new)| old == new)
+                    .count();
                 if same == range.len() && same == fresh.len() {
                     return Vec::new();
                 }
@@ -704,7 +902,9 @@ impl ChatModel {
                 }
                 return splices;
             }
-            Entry::User { .. } | Entry::Thought { .. } | Entry::Notice { .. } => (range, self.draw_entry(id, entry, open)),
+            Entry::User { .. } | Entry::Thought { .. } | Entry::Notice { .. } => {
+                (range, self.draw_entry(id, entry, open))
+            }
         };
         let count = fresh.len();
         self.blocks.splice(range.clone(), fresh);
@@ -714,12 +914,20 @@ impl ChatModel {
     /// Output item `grown.item` of tool entry `id`'s parts as they are now,
     /// as drawn detail.
     fn output_shown(&self, id: EntryId, item: usize) -> Option<Vec<ShownPart>> {
-        let Some(Entry::Tool { content, .. }) = self.held(id) else { return None };
-        let Some(ToolItem::Output(output)) = content.get(item) else { return None };
+        let Some(Entry::Tool { content, .. }) = self.held(id) else {
+            return None;
+        };
+        let Some(ToolItem::Output(output)) = content.get(item) else {
+            return None;
+        };
         Some(
             tool::output_parts(item, output)
                 .into_iter()
-                .map(|part| ShownPart { entry: id, part, text: Arc::from([]) })
+                .map(|part| ShownPart {
+                    entry: id,
+                    part,
+                    text: Arc::from([]),
+                })
                 .collect(),
         )
     }
@@ -754,13 +962,22 @@ impl ChatModel {
     /// open or the parts can't be found.
     fn redraw_output(&mut self, id: EntryId, grown: GrownOutput) -> Option<Splice> {
         let range = self.entry_blocks(id);
-        let drawn_open =
-            matches!(self.blocks.get(range.start).map(|block| &block.body), Some(BlockBody::Tool { state: RowState::Open, .. }));
-        let open_now = self.held(id).is_some_and(|entry| self.tool_state(id, entry) == RowState::Open);
+        let drawn_open = matches!(
+            self.blocks.get(range.start).map(|block| &block.body),
+            Some(BlockBody::Tool {
+                state: RowState::Open,
+                ..
+            })
+        );
+        let open_now = self
+            .held(id)
+            .is_some_and(|entry| self.tool_state(id, entry) == RowState::Open);
         if !(drawn_open && open_now) {
             return self.redraw(id);
         }
-        let Some(parts) = self.output_shown(id, grown.item) else { return self.redraw(id) };
+        let Some(parts) = self.output_shown(id, grown.item) else {
+            return self.redraw(id);
+        };
         let blocks = &self.blocks[range.clone()];
         let shown: Vec<&ShownPart> = blocks
             .iter()
@@ -775,11 +992,19 @@ impl ChatModel {
                 | BlockBody::Attached { .. } => None,
             })
             .collect();
-        let Some(span) = Self::output_span(&shown, grown) else { return self.redraw(id) };
+        let Some(span) = Self::output_span(&shown, grown) else {
+            return self.redraw(id);
+        };
         // The row's line is the entry's first block; its detail follows.
         let span = span.start + 1..span.end + 1;
         let mut fresh: Vec<Block> = blocks[..span.start].to_vec();
-        fresh.extend(parts.into_iter().map(|part| Block { entry: id, part: 0, start: 0, last: false, body: BlockBody::ToolDetail(part) }));
+        fresh.extend(parts.into_iter().map(|part| Block {
+            entry: id,
+            part: 0,
+            start: 0,
+            last: false,
+            body: BlockBody::ToolDetail(part),
+        }));
         fresh.extend(blocks[span.end..].iter().cloned());
         let count = fresh.len();
         for (part, block) in fresh.iter_mut().enumerate() {
@@ -791,19 +1016,32 @@ impl ChatModel {
 
     /// Redraws the detail permission `permission` shows of tool entry
     /// `tool` with one output's parts again.
-    fn redraw_permission_output(&mut self, permission: EntryId, tool: EntryId, grown: GrownOutput) -> Option<Splice> {
+    fn redraw_permission_output(
+        &mut self,
+        permission: EntryId,
+        tool: EntryId,
+        grown: GrownOutput,
+    ) -> Option<Splice> {
         let range = self.entry_blocks(permission);
-        let Some(BlockBody::Permission { detail, shows: Some(shows), outcome: None, .. }) =
-            self.blocks.get(range.start).map(|block| &block.body)
+        let Some(BlockBody::Permission {
+            detail,
+            shows: Some(shows),
+            outcome: None,
+            ..
+        }) = self.blocks.get(range.start).map(|block| &block.body)
         else {
             return self.redraw(permission);
         };
         if *shows != tool || range.len() != 1 {
             return self.redraw(permission);
         }
-        let Some(parts) = self.output_shown(tool, grown.item) else { return self.redraw(permission) };
+        let Some(parts) = self.output_shown(tool, grown.item) else {
+            return self.redraw(permission);
+        };
         let shown: Vec<&ShownPart> = detail.iter().collect();
-        let Some(span) = Self::output_span(&shown, grown) else { return self.redraw(permission) };
+        let Some(span) = Self::output_span(&shown, grown) else {
+            return self.redraw(permission);
+        };
         let mut fresh: Vec<ShownPart> = detail[..span.start].to_vec();
         fresh.extend(parts);
         fresh.extend(detail[span.end..].iter().cloned());
@@ -832,30 +1070,53 @@ mod tests {
     use super::super::*;
     use super::*;
     use crate::agent::shared::Changes;
-    use crate::agent::transcript::{Event, ITEM_LIMIT, Output, PermissionOutcome, StopReason, ToolStatus};
+    use crate::agent::transcript::{
+        Event, ITEM_LIMIT, Output, PermissionOutcome, StopReason, ToolStatus,
+    };
 
     fn appended(id: u64, text: &str) -> Event {
-        Event::Appended { id: EntryId(id), text: text.into() }
+        Event::Appended {
+            id: EntryId(id),
+            text: text.into(),
+        }
     }
 
     fn out(id: u64, item: u32, text: &str) -> Event {
-        Event::ToolOutput { id: EntryId(id), item, text: text.into(), exit: None }
+        Event::ToolOutput {
+            id: EntryId(id),
+            item,
+            text: text.into(),
+            exit: None,
+        }
     }
 
     fn items(id: u64, from: u32, items: Vec<ToolItem>) -> Event {
-        Event::ToolItems { id: EntryId(id), from, items }
+        Event::ToolItems {
+            id: EntryId(id),
+            from,
+            items,
+        }
     }
 
     fn text_item(text: &str) -> ToolItem {
-        ToolItem::Text { text: text.into(), cut: false }
+        ToolItem::Text {
+            text: text.into(),
+            cut: false,
+        }
     }
 
     fn output_item(text: &str) -> ToolItem {
-        ToolItem::Output(Output { command: Some("seq".into()), text: text.into(), ..Output::default() })
+        ToolItem::Output(Output {
+            command: Some("seq".into()),
+            text: text.into(),
+            ..Output::default()
+        })
     }
 
     fn lines(from: usize, count: usize) -> String {
-        (from..from + count).map(|n| format!("line {n}\n")).collect()
+        (from..from + count)
+            .map(|n| format!("line {n}\n"))
+            .collect()
     }
 
     /// Folds `events` into the zone's shared transcript, with no absorb.
@@ -870,7 +1131,10 @@ mod tests {
         let mut fresh = ChatModel::new("Fake", None);
         fresh.session_running();
         fresh.set_policy(zone.model.policy);
-        let reset = Changes { reset: true, ..Changes::default() };
+        let reset = Changes {
+            reset: true,
+            ..Changes::default()
+        };
         let taken = fresh.copy_changes(zone.shared.transcript(), reset);
         fresh.absorb(taken);
         fresh.draw(Due::All);
@@ -880,10 +1144,23 @@ mod tests {
     /// The zone's copy of the entries is the transcript's, its blocks are
     /// what a whole draw gives, and its facts what reading them gives.
     fn in_step_whole(zone: &Zone) {
-        let held: Vec<(EntryId, Entry)> = zone.shared.transcript().entries().map(|(id, e)| (id, e.clone())).collect();
+        let held: Vec<(EntryId, Entry)> = zone
+            .shared
+            .transcript()
+            .entries()
+            .map(|(id, e)| (id, e.clone()))
+            .collect();
         assert_eq!(zone.model.entries, held, "the zone's copy");
-        assert_eq!(zone.model.blocks(), drawn_whole(zone).as_slice(), "the blocks");
-        assert_eq!(zone.model.facts, Facts::read(&zone.model.entries), "the facts");
+        assert_eq!(
+            zone.model.blocks(),
+            drawn_whole(zone).as_slice(),
+            "the blocks"
+        );
+        assert_eq!(
+            zone.model.facts,
+            Facts::read(&zone.model.entries),
+            "the facts"
+        );
         assert_drawn_afresh(&zone.model);
     }
 
@@ -894,7 +1171,17 @@ mod tests {
         zone.feed(&[
             added(1, user("go")),
             turn(TurnState::Working),
-            added(2, in_progress("c1", vec![text_item("**t**"), output_item(output), diff_item("/p/main.rs")])),
+            added(
+                2,
+                in_progress(
+                    "c1",
+                    vec![
+                        text_item("**t**"),
+                        output_item(output),
+                        diff_item("/p/main.rs"),
+                    ],
+                ),
+            ),
         ]);
         assert_eq!(row(&zone.model, 2).0, RowState::Open);
     }
@@ -906,21 +1193,56 @@ mod tests {
             added(1, user("hi")),
             turn(TurnState::Working),
             added(2, agent("Hel")),
-            added(3, in_progress("c1", vec![text_item("a"), text_item("b"), output_item("1\n")])),
+            added(
+                3,
+                in_progress(
+                    "c1",
+                    vec![text_item("a"), text_item("b"), output_item("1\n")],
+                ),
+            ),
         ]);
         fold(&mut zone, &[appended(2, "lo")]);
         let copy = zone.copy();
-        assert_eq!(copy.copied(), [(EntryId(2), Copied::Tail { from_byte: 3, text: "lo".into() })]);
+        assert_eq!(
+            copy.copied(),
+            [(
+                EntryId(2),
+                Copied::Tail {
+                    from_byte: 3,
+                    text: "lo".into()
+                }
+            )]
+        );
         zone.model.absorb(copy);
 
         fold(&mut zone, &[out(3, 2, "2\n")]);
         let copy = zone.copy();
-        assert_eq!(copy.copied(), [(EntryId(3), Copied::Output { item: 2, text: "2\n".into(), exit: None })]);
+        assert_eq!(
+            copy.copied(),
+            [(
+                EntryId(3),
+                Copied::Output {
+                    item: 2,
+                    text: "2\n".into(),
+                    exit: None
+                }
+            )]
+        );
         zone.model.absorb(copy);
 
         fold(&mut zone, &[items(3, 2, vec![output_item("x\n")])]);
         let copy = zone.copy();
-        assert_eq!(copy.copied(), [(EntryId(3), Copied::Items { from: 2, items: vec![output_item("x\n")], more: 0 })]);
+        assert_eq!(
+            copy.copied(),
+            [(
+                EntryId(3),
+                Copied::Items {
+                    from: 2,
+                    items: vec![output_item("x\n")],
+                    more: 0
+                }
+            )]
+        );
         zone.model.absorb(copy);
 
         // A tail the zone's text doesn't end where: the entry whole.
@@ -929,7 +1251,10 @@ mod tests {
         }
         fold(&mut zone, &[appended(2, " you")]);
         let copy = zone.copy();
-        assert_eq!(copy.copied(), [(EntryId(2), Copied::Whole(agent("Hello you")))]);
+        assert_eq!(
+            copy.copied(),
+            [(EntryId(2), Copied::Whole(agent("Hello you")))]
+        );
         zone.model.absorb(copy);
 
         // A reset copies each held entry as new; an added one is new too.
@@ -938,18 +1263,31 @@ mod tests {
         fold(&mut zone, &log);
         zone.shared.replay_end();
         let copy = zone.copy();
-        let ids: Vec<(EntryId, bool)> =
-            copy.copied().iter().map(|(id, copied)| (*id, matches!(copied, Copied::New(_)))).collect();
-        assert_eq!(ids, [(EntryId(1), true), (EntryId(2), true), (EntryId(3), true)]);
+        let ids: Vec<(EntryId, bool)> = copy
+            .copied()
+            .iter()
+            .map(|(id, copied)| (*id, matches!(copied, Copied::New(_))))
+            .collect();
+        assert_eq!(
+            ids,
+            [(EntryId(1), true), (EntryId(2), true), (EntryId(3), true)]
+        );
         zone.model.absorb(copy);
         fold(&mut zone, &[added(4, agent("more"))]);
-        assert_eq!(zone.copy().copied(), [(EntryId(4), Copied::New(agent("more")))]);
+        assert_eq!(
+            zone.copy().copied(),
+            [(EntryId(4), Copied::New(agent("more")))]
+        );
     }
 
     #[test]
     fn absorb_renders_nothing_and_draw_renders_each_marked_message_once() {
         let mut zone = Zone::ready();
-        zone.feed(&[added(1, user("hi")), added(2, agent("a")), added(3, thought("t"))]);
+        zone.feed(&[
+            added(1, user("hi")),
+            added(2, agent("a")),
+            added(3, thought("t")),
+        ]);
         let before = zone.model.render_stats();
         for event in [appended(2, "b"), appended(3, "u"), appended(2, "c")] {
             fold(&mut zone, &[event]);
@@ -957,9 +1295,17 @@ mod tests {
         }
         fold(&mut zone, &[added(4, agent("new"))]);
         zone.absorb_undrawn();
-        assert_eq!(zone.model.render_stats(), before, "the absorbs rendered nothing");
+        assert_eq!(
+            zone.model.render_stats(),
+            before,
+            "the absorbs rendered nothing"
+        );
         zone.model.draw(Due::All);
-        assert_eq!(zone.model.render_stats().renders - before.renders, 3, "each marked message once");
+        assert_eq!(
+            zone.model.render_stats().renders - before.renders,
+            3,
+            "each marked message once"
+        );
         in_step(&zone.model);
         in_step_whole(&zone);
         assert_eq!(zone.model.draw(Due::All), [], "nothing left to draw");
@@ -971,7 +1317,11 @@ mod tests {
     #[test]
     fn a_tool_change_and_a_new_permission_showing_it_draw_the_permission_once() {
         let mut zone = Zone::ready();
-        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, in_progress("call_2", vec![output_item("a\n")]))]);
+        zone.feed(&[
+            added(1, user("go")),
+            turn(TurnState::Working),
+            added(2, in_progress("call_2", vec![output_item("a\n")])),
+        ]);
         zone.feed_batch(&[&[out(2, 0, "b\n")], &[added(3, permission("May I?"))]]);
         assert_eq!(blocks_of_entry(zone.model.blocks(), 3).len(), 1);
         in_step_whole(&zone);
@@ -979,7 +1329,11 @@ mod tests {
 
     /// The blocks of entry `id` among `blocks`.
     fn blocks_of_entry(blocks: &[Block], id: u64) -> Vec<Block> {
-        blocks.iter().filter(|block| block.entry == EntryId(id)).cloned().collect()
+        blocks
+            .iter()
+            .filter(|block| block.entry == EntryId(id))
+            .cloned()
+            .collect()
     }
 
     /// Decision 5's frame gate: a draw within a frame of the last leaves
@@ -998,17 +1352,41 @@ mod tests {
             added(5, permission("Run?")),
         ]);
         let drawn = zone.model.blocks().to_vec();
-        fold(&mut zone, &[appended(2, " b"), out(3, 0, "2\n"), out(4, 0, "2\n"), added(6, agent("new"))]);
+        fold(
+            &mut zone,
+            &[
+                appended(2, " b"),
+                out(3, 0, "2\n"),
+                out(4, 0, "2\n"),
+                added(6, agent("new")),
+            ],
+        );
         zone.absorb_undrawn();
         let before = zone.model.render_stats();
         zone.model.draw(Due::Settled);
-        assert_eq!(zone.model.render_stats().renders - before.renders, 1, "the new message alone");
+        assert_eq!(
+            zone.model.render_stats().renders - before.renders,
+            1,
+            "the new message alone"
+        );
         let whole = drawn_whole(&zone);
         let blocks = zone.model.blocks();
-        assert_eq!(blocks_of_entry(blocks, 2), blocks_of_entry(&drawn, 2), "the growing message waits");
-        assert_eq!(blocks_of_entry(blocks, 4), blocks_of_entry(&drawn, 4), "the growing output waits");
+        assert_eq!(
+            blocks_of_entry(blocks, 2),
+            blocks_of_entry(&drawn, 2),
+            "the growing message waits"
+        );
+        assert_eq!(
+            blocks_of_entry(blocks, 4),
+            blocks_of_entry(&drawn, 4),
+            "the growing output waits"
+        );
         for id in [3, 5, 6] {
-            assert_eq!(blocks_of_entry(blocks, id), blocks_of_entry(&whole, id), "entry {id} is drawn");
+            assert_eq!(
+                blocks_of_entry(blocks, id),
+                blocks_of_entry(&whole, id),
+                "entry {id} is drawn"
+            );
         }
         zone.model.draw(Due::All);
         in_step_whole(&zone);
@@ -1020,8 +1398,19 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("hi")), added(2, agent("one\n\ntwo"))]);
         let old = zone.model.blocks().len();
-        let absorbed = zone.replay(&[ready(), added(1, user("hi")), added(2, agent("one")), added(3, agent("three"))]);
-        assert_eq!(absorbed.splices, [Splice { range: 0..old, count: zone.model.blocks().len() }]);
+        let absorbed = zone.replay(&[
+            ready(),
+            added(1, user("hi")),
+            added(2, agent("one")),
+            added(3, agent("three")),
+        ]);
+        assert_eq!(
+            absorbed.splices,
+            [Splice {
+                range: 0..old,
+                count: zone.model.blocks().len()
+            }]
+        );
         in_step_whole(&zone);
     }
 
@@ -1030,25 +1419,47 @@ mod tests {
         let server = long_log(40);
         let mut zone = paged(&server);
         let shown = zone.model.blocks().len();
-        let fetch = zone.model.fetch_due(true, false).expect("a fetch while the row shows");
+        let fetch = zone
+            .model
+            .fetch_due(true, false)
+            .expect("a fetch while the row shows");
         zone.model.fetching(7);
         let before = zone.model.render_stats().renders;
         let absorbed = answer_fetch(&mut zone, &server, fetch, 7);
         let added = zone.model.blocks().len() - shown;
-        assert_eq!(absorbed.splices, [Splice { range: 0..0, count: added }]);
+        assert_eq!(
+            absorbed.splices,
+            [Splice {
+                range: 0..0,
+                count: added
+            }]
+        );
         let first = zone.model.entries.first().map(|(id, _)| *id).unwrap();
-        let fetched = zone.model.entries.iter().take_while(|(id, _)| *id < EntryId(first.0 + 100)).count();
+        let fetched = zone
+            .model
+            .entries
+            .iter()
+            .take_while(|(id, _)| *id < EntryId(first.0 + 100))
+            .count();
         assert!(fetched > 0);
         let markdown = zone
             .model
             .entries
             .iter()
             .filter(|(id, entry)| {
-                *id < zone.shared.transcript().entries().nth(fetched).map_or(EntryId(u64::MAX), |(id, _)| id)
+                *id < zone
+                    .shared
+                    .transcript()
+                    .entries()
+                    .nth(fetched)
+                    .map_or(EntryId(u64::MAX), |(id, _)| id)
                     && matches!(entry, Entry::Agent { .. } | Entry::Thought { .. })
             })
             .count() as u64;
-        assert!(zone.model.render_stats().renders - before <= markdown, "each fetched message rendered once");
+        assert!(
+            zone.model.render_stats().renders - before <= markdown,
+            "each fetched message rendered once"
+        );
         in_step(&zone.model);
         assert_eq!(zone.model.facts, Facts::read(&zone.model.entries));
     }
@@ -1061,8 +1472,22 @@ mod tests {
         fold(&mut zone, &[appended(2, "b")]);
         zone.absorb_undrawn();
         let splices = zone.model.toggle_thought(EntryId(2));
-        assert_eq!(splices, [Splice { range: range.clone(), count: 1 }, Splice { range: range.clone(), count: 1 }]);
-        let BlockBody::Thought { open, .. } = &zone.model.blocks()[range.start].body else { panic!() };
+        assert_eq!(
+            splices,
+            [
+                Splice {
+                    range: range.clone(),
+                    count: 1
+                },
+                Splice {
+                    range: range.clone(),
+                    count: 1
+                }
+            ]
+        );
+        let BlockBody::Thought { open, .. } = &zone.model.blocks()[range.start].body else {
+            panic!()
+        };
         assert!(*open);
         assert_eq!(texts(&zone.model)[1], "ab");
         assert_drawn_afresh(&zone.model);
@@ -1072,13 +1497,38 @@ mod tests {
     fn the_working_rows_splice_is_the_last_splice_a_draw_returns() {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("hi"))]);
-        let absorbed = zone.feed(&[turn(TurnState::Working), added(2, agent("x")), added(3, agent("y"))]);
+        let absorbed = zone.feed(&[
+            turn(TurnState::Working),
+            added(2, agent("x")),
+            added(3, agent("y")),
+        ]);
         let len = zone.model.blocks().len();
-        assert_eq!(absorbed.splices.last(), Some(&Splice { range: len..len, count: 1 }));
-        assert!(absorbed.splices[..absorbed.splices.len() - 1].iter().all(|splice| splice.range.end <= len));
-        let absorbed = zone.feed(&[appended(3, "z"), turn(TurnState::Ended { stop: StopReason::EndTurn })]);
+        assert_eq!(
+            absorbed.splices.last(),
+            Some(&Splice {
+                range: len..len,
+                count: 1
+            })
+        );
+        assert!(
+            absorbed.splices[..absorbed.splices.len() - 1]
+                .iter()
+                .all(|splice| splice.range.end <= len)
+        );
+        let absorbed = zone.feed(&[
+            appended(3, "z"),
+            turn(TurnState::Ended {
+                stop: StopReason::EndTurn,
+            }),
+        ]);
         let len = zone.model.blocks().len();
-        assert_eq!(absorbed.splices.last(), Some(&Splice { range: len..len + 1, count: 0 }));
+        assert_eq!(
+            absorbed.splices.last(),
+            Some(&Splice {
+                range: len..len + 1,
+                count: 0
+            })
+        );
         assert_eq!(zone.model.item_count(), len);
     }
 
@@ -1087,18 +1537,34 @@ mod tests {
     /// 3 deltas (past `ITEM_LIMIT`), `omitted` and `partial` included.
     #[test]
     fn an_output_delta_appended_to_the_zones_copy_equals_the_transcripts() {
-        let text: String = (0..12_000).map(|n| if n % 7 == 0 { format!("{}\n", "y".repeat(n % 300)) } else { format!("l{n}\n") }).collect();
+        let text: String = (0..12_000)
+            .map(|n| {
+                if n % 7 == 0 {
+                    format!("{}\n", "y".repeat(n % 300))
+                } else {
+                    format!("l{n}\n")
+                }
+            })
+            .collect();
         let text = &text[..text.floor_char_boundary(100 * 1024)];
         assert!(text.len() > ITEM_LIMIT);
         let folded = |pieces: &[&str]| -> Vec<Output> {
             let mut log = Transcript::new();
-            log.apply(&added(1, in_progress("c1", vec![ToolItem::Output(Output::default())]))).unwrap();
+            log.apply(&added(
+                1,
+                in_progress("c1", vec![ToolItem::Output(Output::default())]),
+            ))
+            .unwrap();
             pieces
                 .iter()
                 .map(|piece| {
                     log.apply(&out(1, 0, piece)).unwrap();
-                    let Some(Entry::Tool { content, .. }) = log.entry(EntryId(1)) else { panic!() };
-                    let ToolItem::Output(output) = &content[0] else { panic!() };
+                    let Some(Entry::Tool { content, .. }) = log.entry(EntryId(1)) else {
+                        panic!()
+                    };
+                    let ToolItem::Output(output) = &content[0] else {
+                        panic!()
+                    };
                     output.clone()
                 })
                 .collect()
@@ -1121,7 +1587,11 @@ mod tests {
                 }
             }
         };
-        let cuts: Vec<usize> = (0..text.len()).step_by(997).chain([1, ITEM_LIMIT - 1, ITEM_LIMIT, ITEM_LIMIT + 1]).filter(|at| text.is_char_boundary(*at)).collect();
+        let cuts: Vec<usize> = (0..text.len())
+            .step_by(997)
+            .chain([1, ITEM_LIMIT - 1, ITEM_LIMIT, ITEM_LIMIT + 1])
+            .filter(|at| text.is_char_boundary(*at))
+            .collect();
         check(&[text]);
         for &at in &cuts {
             check(&[&text[..at], &text[at..]]);
@@ -1141,8 +1611,18 @@ mod tests {
         let absorbed = zone.feed(&[out(2, 1, "more\n")]);
         // The row, the text part, then three output parts and the diff.
         let last_output = range.start + 4;
-        assert_eq!(absorbed.splices, [Splice { range: last_output..last_output + 1, count: 1 }]);
-        assert_eq!(zone.model.render_stats(), before, "the text item isn't rendered again");
+        assert_eq!(
+            absorbed.splices,
+            [Splice {
+                range: last_output..last_output + 1,
+                count: 1
+            }]
+        );
+        assert_eq!(
+            zone.model.render_stats(),
+            before,
+            "the text item isn't rendered again"
+        );
         in_step_whole(&zone);
     }
 
@@ -1155,8 +1635,12 @@ mod tests {
         let before = zone.model.render_stats();
         let diff_before = zone.model.blocks()[range.end - 1].body.clone();
         let absorbed = zone.feed(&[out(2, 1, &line.repeat(20))]);
-        let Entry::Tool { content, .. } = zone.model.held(EntryId(2)).unwrap() else { panic!() };
-        let ToolItem::Output(output) = &content[1] else { panic!() };
+        let Entry::Tool { content, .. } = zone.model.held(EntryId(2)).unwrap() else {
+            panic!()
+        };
+        let ToolItem::Output(output) = &content[1] else {
+            panic!()
+        };
         assert!(output.omitted > 0, "the front was dropped");
         // Neither the row's line nor the text part is spliced; the diff
         // after is the same part, renumbered when the output's count of
@@ -1200,12 +1684,34 @@ mod tests {
     fn a_pending_permission_showing_the_tool_is_redrawn_the_same_way() {
         let mut zone = Zone::ready();
         running_tool(&mut zone, &lines(0, 10));
-        let Entry::Permission { title, options, outcome, .. } = permission("Run it") else { unreachable!() };
-        zone.feed(&[added(3, Entry::Permission { call: Some("c1".into()), title, options, outcome })]);
+        let Entry::Permission {
+            title,
+            options,
+            outcome,
+            ..
+        } = permission("Run it")
+        else {
+            unreachable!()
+        };
+        zone.feed(&[added(
+            3,
+            Entry::Permission {
+                call: Some("c1".into()),
+                title,
+                options,
+                outcome,
+            },
+        )]);
         assert_eq!(row(&zone.model, 2).0, RowState::WithPermission);
         let permission = zone.model.entry_blocks(EntryId(3));
         let absorbed = zone.feed(&[out(2, 1, "eleven\n")]);
-        assert_eq!(absorbed.splices, [Splice { range: permission, count: 1 }]);
+        assert_eq!(
+            absorbed.splices,
+            [Splice {
+                range: permission,
+                count: 1
+            }]
+        );
         in_step_whole(&zone);
     }
 
@@ -1232,38 +1738,82 @@ mod tests {
         let mut tools: Vec<u64> = Vec::new();
         let mut pending: Vec<u64> = Vec::new();
         for _ in 0..steps {
-            let first = zone.shared.transcript().entries().next().map_or(id, |(first, _)| first.0);
+            let first = zone
+                .shared
+                .transcript()
+                .entries()
+                .next()
+                .map_or(id, |(first, _)| first.0);
             let event = match next(11) {
                 0 => Some(added(id, user("go"))),
                 1 => Some(added(id, agent("ok"))),
                 2 => {
-                    let status = [ToolStatus::Pending, ToolStatus::InProgress, ToolStatus::Completed][next(3) as usize];
+                    let status = [
+                        ToolStatus::Pending,
+                        ToolStatus::InProgress,
+                        ToolStatus::Completed,
+                    ][next(3) as usize];
                     tools.push(id);
-                    Some(added(id, tool_entry(&format!("c{}", next(3)), status, vec![output_item("a\n")])))
+                    Some(added(
+                        id,
+                        tool_entry(&format!("c{}", next(3)), status, vec![output_item("a\n")]),
+                    ))
                 }
-                3 => tools.iter().filter(|tool| **tool >= first).nth(next(4) as usize).map(|tool| tool_completed(*tool)),
+                3 => tools
+                    .iter()
+                    .filter(|tool| **tool >= first)
+                    .nth(next(4) as usize)
+                    .map(|tool| tool_completed(*tool)),
                 4 => {
-                    let Entry::Permission { title, options, outcome, .. } = permission("May I?") else { unreachable!() };
+                    let Entry::Permission {
+                        title,
+                        options,
+                        outcome,
+                        ..
+                    } = permission("May I?")
+                    else {
+                        unreachable!()
+                    };
                     pending.push(id);
-                    Some(added(id, Entry::Permission { call: Some(format!("c{}", next(3))), title, options, outcome }))
+                    Some(added(
+                        id,
+                        Entry::Permission {
+                            call: Some(format!("c{}", next(3))),
+                            title,
+                            options,
+                            outcome,
+                        },
+                    ))
                 }
                 5 => {
                     let held: Vec<u64> = pending.iter().copied().filter(|p| *p >= first).collect();
                     held.get(next(3) as usize).map(|p| {
                         pending.retain(|own| own != p);
-                        Event::Answered { id: EntryId(*p), outcome: PermissionOutcome::Cancelled }
+                        Event::Answered {
+                            id: EntryId(*p),
+                            outcome: PermissionOutcome::Cancelled,
+                        }
                     })
                 }
                 6 => Some(turn(match next(3) {
                     0 => TurnState::Working,
                     1 => TurnState::Idle,
-                    _ => TurnState::Ended { stop: StopReason::EndTurn },
+                    _ => TurnState::Ended {
+                        stop: StopReason::EndTurn,
+                    },
                 })),
-                7 => tools.iter().filter(|tool| **tool >= first).nth(next(3) as usize).map(|tool| out(*tool, 0, "b\n")),
+                7 => tools
+                    .iter()
+                    .filter(|tool| **tool >= first)
+                    .nth(next(3) as usize)
+                    .map(|tool| out(*tool, 0, "b\n")),
                 8 if id > first + 3 => {
                     let through = first + next(id - first - 1);
                     let dropped = through - first + 1;
-                    Some(Event::Trimmed { through: EntryId(through), dropped })
+                    Some(Event::Trimmed {
+                        through: EntryId(through),
+                        dropped,
+                    })
                 }
                 9 => {
                     let log = zone.shared.transcript().replay();
@@ -1294,14 +1844,18 @@ mod tests {
     #[test]
     fn settled_draws_between_whole_ones_reach_the_same_blocks() {
         for seed in 1..=60 {
-            generated_drawn(seed * 0x2545_f491, 80, true, &mut |zone: &Zone| in_step_whole(zone));
+            generated_drawn(seed * 0x2545_f491, 80, true, &mut |zone: &Zone| {
+                in_step_whole(zone)
+            });
         }
     }
 
     #[test]
     fn facts_kept_on_change_equal_facts_read_again() {
         for seed in 1..=60 {
-            generated(seed * 0x9e37_79b9, 60, |zone| assert_eq!(zone.model.facts, Facts::read(&zone.model.entries)));
+            generated(seed * 0x9e37_79b9, 60, |zone| {
+                assert_eq!(zone.model.facts, Facts::read(&zone.model.entries))
+            });
         }
     }
 
@@ -1315,31 +1869,76 @@ mod tests {
     #[test]
     fn pending_permissions_come_from_the_set_in_id_order() {
         let mut zone = Zone::ready();
-        let ids = |zone: &Zone| zone.model.pending_permissions().into_iter().map(|(id, _)| id.0).collect::<Vec<_>>();
-        zone.feed(&[added(1, user("go")), added(2, permission("One")), added(3, permission("Two"))]);
+        let ids = |zone: &Zone| {
+            zone.model
+                .pending_permissions()
+                .into_iter()
+                .map(|(id, _)| id.0)
+                .collect::<Vec<_>>()
+        };
+        zone.feed(&[
+            added(1, user("go")),
+            added(2, permission("One")),
+            added(3, permission("Two")),
+        ]);
         assert_eq!(ids(&zone), [2, 3]);
-        assert_eq!(zone.model.pending_permissions()[0].1, ["reject-once", "allow-once"], "reject first");
-        fold(&mut zone, &[Event::Answered { id: EntryId(2), outcome: PermissionOutcome::Cancelled }, added(4, permission("Three"))]);
+        assert_eq!(
+            zone.model.pending_permissions()[0].1,
+            ["reject-once", "allow-once"],
+            "reject first"
+        );
+        fold(
+            &mut zone,
+            &[
+                Event::Answered {
+                    id: EntryId(2),
+                    outcome: PermissionOutcome::Cancelled,
+                },
+                added(4, permission("Three")),
+            ],
+        );
         zone.absorb_undrawn();
         assert_eq!(ids(&zone), [3, 4], "from the absorb, before the draw");
-        assert!(zone.model.answer(EntryId(4), "allow-once") && !zone.model.answer(EntryId(2), "allow-once"));
+        assert!(
+            zone.model.answer(EntryId(4), "allow-once")
+                && !zone.model.answer(EntryId(2), "allow-once")
+        );
         zone.model.draw(Due::All);
-        assert_eq!(zone.model.permission_block(EntryId(4)), Some(zone.model.entry_blocks(EntryId(4)).start));
+        assert_eq!(
+            zone.model.permission_block(EntryId(4)),
+            Some(zone.model.entry_blocks(EntryId(4)).start)
+        );
         assert_eq!(zone.model.permission_block(EntryId(2)), None);
     }
 
     #[test]
     fn a_tool_text_item_is_rendered_again_only_when_its_text_changed() {
         let mut zone = Zone::ready();
-        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, in_progress("c1", vec![text_item("a"), text_item("b")]))]);
+        zone.feed(&[
+            added(1, user("go")),
+            turn(TurnState::Working),
+            added(2, in_progress("c1", vec![text_item("a"), text_item("b")])),
+        ]);
         let before = zone.model.render_stats().renders;
         zone.feed(&[items(2, 1, vec![text_item("b")])]);
-        assert_eq!(zone.model.render_stats().renders, before, "item 1 unchanged");
+        assert_eq!(
+            zone.model.render_stats().renders,
+            before,
+            "item 1 unchanged"
+        );
         zone.feed(&[items(2, 1, vec![text_item("c")])]);
-        assert_eq!(zone.model.render_stats().renders, before + 1, "item 1 changed, rendered once");
+        assert_eq!(
+            zone.model.render_stats().renders,
+            before + 1,
+            "item 1 changed, rendered once"
+        );
         assert_eq!(zone.model.texts.len(), 2);
         in_step_whole(&zone);
         zone.feed(&[items(2, 1, vec![output_item("x\n")])]);
-        assert_eq!(zone.model.texts.keys().copied().collect::<Vec<_>>(), [(EntryId(2), 0)], "no longer text: forgotten");
+        assert_eq!(
+            zone.model.texts.keys().copied().collect::<Vec<_>>(),
+            [(EntryId(2), 0)],
+            "no longer text: forgotten"
+        );
     }
 }

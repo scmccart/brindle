@@ -63,7 +63,11 @@ mod tests {
         fs::write(root.join(std::ffi::OsStr::from_bytes(b"bad\xff")), "x").unwrap();
         let mut found = read_dir(root).unwrap();
         found.sort_by(|a, b| a.name.cmp(&b.name));
-        let entry = |name: &str, kind, hidden| DirEntry { name: name.into(), kind, hidden };
+        let entry = |name: &str, kind, hidden| DirEntry {
+            name: name.into(),
+            kind,
+            hidden,
+        };
         assert_eq!(
             found,
             [

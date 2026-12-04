@@ -17,8 +17,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rems,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
 use crate::components::{accepts_click, trigger_label};
@@ -40,7 +40,13 @@ pub struct Reasoning {
 impl Reasoning {
     /// `id` is unique among the blocks of one list; `open` is the owner's.
     pub fn new(id: impl Into<ElementId>, open: bool) -> Self {
-        Self { id: id.into(), open, label: "Reasoning".into(), on_toggle: None, children: Vec::new() }
+        Self {
+            id: id.into(),
+            open,
+            label: "Reasoning".into(),
+            on_toggle: None,
+            children: Vec::new(),
+        }
     }
 
     /// The trigger's text ("Thinking…", "Thought for 4s").
@@ -83,7 +89,11 @@ impl RenderOnce for Reasoning {
             .when(on_toggle.is_some(), |d| d.cursor_pointer())
             .child(Icon::Brain.size(rems(1.)))
             .child(trigger_label(self.label).flex_initial())
-            .child(IconElement::new(Icon::ChevronDown).size(rems(1.)).turn(if open { 0.5 } else { 0. }))
+            .child(
+                IconElement::new(Icon::ChevronDown)
+                    .size(rems(1.))
+                    .turn(if open { 0.5 } else { 0. }),
+            )
             .when_some(on_toggle, |d, on_toggle| {
                 d.on_click(move |event, window, cx| {
                     if accepts_click(event) {
@@ -91,16 +101,22 @@ impl RenderOnce for Reasoning {
                     }
                 })
             });
-        div().flex().flex_col().w_full().min_w_0().child(trigger).when(open, |d| {
-            d.child(
-                div()
-                    .debug_selector(|| "reasoning-content".into())
-                    .mt_2()
-                    .text_size(rems(0.875))
-                    .text_color(muted)
-                    .children(self.children),
-            )
-        })
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .child(trigger)
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "reasoning-content".into())
+                        .mt_2()
+                        .text_size(rems(0.875))
+                        .text_color(muted)
+                        .children(self.children),
+                )
+            })
     }
 }
 
@@ -135,7 +151,11 @@ mod tests {
                         })
                         .ok();
                     })
-                    .child(gpui::canvas(|_, _, _| {}, move |_, _, _, _| drawn.set(true)).h(px(10.)).w_full()),
+                    .child(
+                        gpui::canvas(|_, _, _| {}, move |_, _, _, _| drawn.set(true))
+                            .h(px(10.))
+                            .w_full(),
+                    ),
             )
         }
     }
@@ -148,8 +168,11 @@ mod tests {
         let asked = Rc::new(Cell::new(None));
         let drawn = Rc::new(Cell::new(false));
         let (asked2, drawn2) = (asked.clone(), drawn.clone());
-        let (_, cx) =
-            app.add_window_view(move |_, _| Host { open: false, asked: asked2, content_drawn: drawn2 });
+        let (_, cx) = app.add_window_view(move |_, _| Host {
+            open: false,
+            asked: asked2,
+            content_drawn: drawn2,
+        });
         cx.run_until_parked();
         assert!(!drawn.get(), "closed, only the trigger shows");
         let trigger = cx.debug_bounds("reasoning-trigger").expect("drawn");

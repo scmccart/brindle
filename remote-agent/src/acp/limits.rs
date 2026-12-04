@@ -231,8 +231,7 @@ pub const PERMISSION_EVENT: usize = 2 * FIELD_LIMIT
 /// path and a [`MAX_ATTACHMENT_NAME`] name, escaped, with their fields (a
 /// kept text's or image's reference is smaller: a name, an id, a type and
 /// a size).
-pub const ATTACHMENTS_LEN: usize =
-    MAX_ATTACHMENTS * (2 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 64);
+pub const ATTACHMENTS_LEN: usize = MAX_ATTACHMENTS * (2 * MAX_PATH + 2 * MAX_ATTACHMENT_NAME + 64);
 
 /// The most one `session/prompt` line encodes to (OpenSpec change
 /// `agents-prompt-images`, decision 4): its text escaped, a prompt's images
@@ -331,17 +330,17 @@ mod tests {
     use brindle_remote_protocol::client::pack_transcript;
     use brindle_remote_protocol::serde_json::{Value, json};
     use brindle_transcript::{
-        AgentState, Attachment, CALL_LIMIT, ContextUsage, Continuation, Conversation, Entry,
-        EntryId, Event, Exit, HoldReason, ItemStatus, Location, LoginKind, LoginMethod, NoticeLevel,
-        Output, PAGE_BYTES, Cost, Plan, PlanBody, PlanItem, Priority, SessionDetails,
-        PermissionKind, PermissionOption, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
+        AgentState, Attachment, CALL_LIMIT, ContextUsage, Continuation, Conversation, Cost, Entry,
+        EntryId, Event, Exit, HoldReason, ItemStatus, Location, LoginKind, LoginMethod,
+        NoticeLevel, Output, PAGE_BYTES, PermissionKind, PermissionOption, PermissionOutcome, Plan,
+        PlanBody, PlanItem, Priority, SessionDetails, Slot, StopReason, ToolItem, ToolKind,
         ToolStatus, Transcript, TurnState,
     };
 
     use super::super::checkpoint;
+    use super::super::envelope::Id;
     use super::super::lines::{Lines, Partial};
     use super::super::plain;
-    use super::super::envelope::Id;
     use super::super::reduce::{
         AgentSession, Command, CommandEvent, Input, OpenOutput, Terminal, step,
     };
@@ -433,79 +432,177 @@ mod tests {
             })
             .collect();
         let events = [
-            ("agent text", Event::Added { id, entry: Entry::Agent { text: text.clone() } }),
-            ("appended", Event::Appended { id, text: text.clone() }),
-            ("notice", Event::Added { id, entry: Entry::Notice { level: NoticeLevel::Warning, text: field.clone() } }),
+            (
+                "agent text",
+                Event::Added {
+                    id,
+                    entry: Entry::Agent { text: text.clone() },
+                },
+            ),
+            (
+                "appended",
+                Event::Appended {
+                    id,
+                    text: text.clone(),
+                },
+            ),
+            (
+                "notice",
+                Event::Added {
+                    id,
+                    entry: Entry::Notice {
+                        level: NoticeLevel::Warning,
+                        text: field.clone(),
+                    },
+                },
+            ),
             ("tool", Event::Added { id, entry: tool }),
-            ("tool changed", Event::ToolChanged {
-                id,
-                title: Some(field.clone()),
-                kind: Some(ToolKind::Other),
-                status: Some(ToolStatus::InProgress),
-                locations: Some(locations),
-                input: Some(Some(quotes(RAW_LIMIT))),
-                result: Some(Some(quotes(RAW_LIMIT))),
-                more: Some(u32::MAX),
-            }),
-            ("one output", Event::ToolItems { id, from: u32::MAX, items: vec![output] }),
-            ("small items", Event::ToolItems { id, from: u32::MAX, items: small }),
-            ("tool output", Event::ToolOutput {
-                id,
-                item: u32::MAX,
-                text: quotes(ITEM_LIMIT),
-                exit: Some(Exit::Signal { name: quotes(SIGNAL_RESERVE) }),
-            }),
-            ("permission", Event::Added {
-                id,
-                entry: Entry::Permission {
-                    call: Some(field.clone()),
-                    title: field.clone(),
-                    options,
-                    outcome: Some(PermissionOutcome::Selected { option: quotes(MAX_PERMISSION_ID) }),
+            (
+                "tool changed",
+                Event::ToolChanged {
+                    id,
+                    title: Some(field.clone()),
+                    kind: Some(ToolKind::Other),
+                    status: Some(ToolStatus::InProgress),
+                    locations: Some(locations),
+                    input: Some(Some(quotes(RAW_LIMIT))),
+                    result: Some(Some(quotes(RAW_LIMIT))),
+                    more: Some(u32::MAX),
                 },
-            }),
-            ("answered", Event::Answered {
-                id,
-                outcome: PermissionOutcome::Selected { option: quotes(MAX_PERMISSION_ID) },
-            }),
-            ("queue", Event::Queue {
-                slot: Slot::Held {
-                    text: quotes(MAX_PROMPT),
-                    reason: HoldReason::Stopped { stop: StopReason::Other { name: field.clone() } },
-                    attachments: attachments.clone(),
+            ),
+            (
+                "one output",
+                Event::ToolItems {
+                    id,
+                    from: u32::MAX,
+                    items: vec![output],
                 },
-            }),
-            ("turn", Event::Turn { state: TurnState::Failed { message: field.clone() } }),
-            ("refused", Event::Agent {
-                state: AgentState::Failed { message: "\u{1}".repeat(FIELD_LIMIT) },
-            }),
-            ("conversation", Event::Conversation {
-                conversation: Conversation {
-                    id: quotes(MAX_SESSION_ID),
-                    cwd: quotes(96 * 1024),
-                    continuation: Continuation::ResumeAndLoad,
-                    title: Some("\u{10ffff}".repeat(256)),
-                    usage: Some(ContextUsage { used: u64::MAX, size: u64::MAX }),
-                    retitle: true,
-                    details: Box::new(SessionDetails {
-                        updated_at: Some(quotes(MAX_UPDATED_AT)),
-                        cost: Some(Cost {
-                            amount: brindle_remote_protocol::serde_json::Number::from_f64(-1.234_567_890_123_456_7e-300)
-                                .expect("finite"),
-                            currency: quotes(MAX_CURRENCY),
-                        }),
-                        info: full_details(),
-                        usage: full_details(),
-                        omitted: u64::MAX,
+            ),
+            (
+                "small items",
+                Event::ToolItems {
+                    id,
+                    from: u32::MAX,
+                    items: small,
+                },
+            ),
+            (
+                "tool output",
+                Event::ToolOutput {
+                    id,
+                    item: u32::MAX,
+                    text: quotes(ITEM_LIMIT),
+                    exit: Some(Exit::Signal {
+                        name: quotes(SIGNAL_RESERVE),
                     }),
                 },
-            }),
-            ("trimmed", Event::Trimmed { through: id, dropped: u64::MAX }),
-            ("window", Event::Window { from: id, earlier: u64::MAX }),
-            ("prompt", Event::Added {
-                id,
-                entry: Entry::User { text: text.clone(), attachments: attachments.clone() },
-            }),
+            ),
+            (
+                "permission",
+                Event::Added {
+                    id,
+                    entry: Entry::Permission {
+                        call: Some(field.clone()),
+                        title: field.clone(),
+                        options,
+                        outcome: Some(PermissionOutcome::Selected {
+                            option: quotes(MAX_PERMISSION_ID),
+                        }),
+                    },
+                },
+            ),
+            (
+                "answered",
+                Event::Answered {
+                    id,
+                    outcome: PermissionOutcome::Selected {
+                        option: quotes(MAX_PERMISSION_ID),
+                    },
+                },
+            ),
+            (
+                "queue",
+                Event::Queue {
+                    slot: Slot::Held {
+                        text: quotes(MAX_PROMPT),
+                        reason: HoldReason::Stopped {
+                            stop: StopReason::Other {
+                                name: field.clone(),
+                            },
+                        },
+                        attachments: attachments.clone(),
+                    },
+                },
+            ),
+            (
+                "turn",
+                Event::Turn {
+                    state: TurnState::Failed {
+                        message: field.clone(),
+                    },
+                },
+            ),
+            (
+                "refused",
+                Event::Agent {
+                    state: AgentState::Failed {
+                        message: "\u{1}".repeat(FIELD_LIMIT),
+                    },
+                },
+            ),
+            (
+                "conversation",
+                Event::Conversation {
+                    conversation: Conversation {
+                        id: quotes(MAX_SESSION_ID),
+                        cwd: quotes(96 * 1024),
+                        continuation: Continuation::ResumeAndLoad,
+                        title: Some("\u{10ffff}".repeat(256)),
+                        usage: Some(ContextUsage {
+                            used: u64::MAX,
+                            size: u64::MAX,
+                        }),
+                        retitle: true,
+                        details: Box::new(SessionDetails {
+                            updated_at: Some(quotes(MAX_UPDATED_AT)),
+                            cost: Some(Cost {
+                                amount: brindle_remote_protocol::serde_json::Number::from_f64(
+                                    -1.234_567_890_123_456_7e-300,
+                                )
+                                .expect("finite"),
+                                currency: quotes(MAX_CURRENCY),
+                            }),
+                            info: full_details(),
+                            usage: full_details(),
+                            omitted: u64::MAX,
+                        }),
+                    },
+                },
+            ),
+            (
+                "trimmed",
+                Event::Trimmed {
+                    through: id,
+                    dropped: u64::MAX,
+                },
+            ),
+            (
+                "window",
+                Event::Window {
+                    from: id,
+                    earlier: u64::MAX,
+                },
+            ),
+            (
+                "prompt",
+                Event::Added {
+                    id,
+                    entry: Entry::User {
+                        text: text.clone(),
+                        attachments: attachments.clone(),
+                    },
+                },
+            ),
         ];
         for (name, event) in &events {
             assert_fits(name, event);
@@ -536,10 +633,17 @@ mod tests {
                 cut: true,
             },
         };
-        let removed = Event::PlanRemoved { id: quotes(MAX_PLAN_ID) };
+        let removed = Event::PlanRemoved {
+            id: quotes(MAX_PLAN_ID),
+        };
         for (name, event) in [
             ("checklist", &checklist),
-            ("markdown", &Event::Plan { plan: markdown(quotes(MAX_PLAN_ID)) }),
+            (
+                "markdown",
+                &Event::Plan {
+                    plan: markdown(quotes(MAX_PLAN_ID)),
+                },
+            ),
             ("plan removed", &removed),
         ] {
             assert_fits(name, event);
@@ -580,8 +684,11 @@ mod tests {
         .expect("a trim on an empty log");
         while log.encoded_len() + 100 <= LOG_LIMIT {
             let id = log.next_id();
-            log.apply(&Event::Added { id, entry: Entry::user("") })
-                .expect("an entry");
+            log.apply(&Event::Added {
+                id,
+                entry: Entry::user(""),
+            })
+            .expect("an entry");
         }
         for (name, event) in &events[10..14] {
             log.apply(event).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -611,7 +718,10 @@ mod tests {
             }
             plans += len;
             if n % 2 == 0 {
-                session.transcript.apply(&Event::Plan { plan }).expect("a plan");
+                session
+                    .transcript
+                    .apply(&Event::Plan { plan })
+                    .expect("a plan");
             } else {
                 session.dismissed.insert(plan.id.clone(), plan);
             }
@@ -637,24 +747,44 @@ mod tests {
                 Terminal::restored(Some(long_id(n * 100 + 99)), waits),
             );
         }
-        session.process.lines = Lines::restore(Partial::Collecting(vec![b'"'; MAX_LINE + 1]), u64::MAX);
-        let bytes = checkpoint::encode(&session).expect("the largest session fits").bytes;
+        session.process.lines =
+            Lines::restore(Partial::Collecting(vec![b'"'; MAX_LINE + 1]), u64::MAX);
+        let bytes = checkpoint::encode(&session)
+            .expect("the largest session fits")
+            .bytes;
         assert!(bytes.len() as u64 <= LARGEST_CHECKPOINT, "{}", bytes.len());
 
         // A stored log is at most twice its measure, for each entry kind's
         // smallest form (decision 1, I2's second fact), at 20-digit ids.
         let smallest = [
             Entry::user(""),
-            Entry::Agent { text: String::new() },
-            Entry::Thought { text: String::new() },
-            Entry::Notice { level: NoticeLevel::Info, text: String::new() },
-            Entry::tool(String::new(), String::new(), ToolKind::Other, ToolStatus::Pending),
+            Entry::Agent {
+                text: String::new(),
+            },
+            Entry::Thought {
+                text: String::new(),
+            },
+            Entry::Notice {
+                level: NoticeLevel::Info,
+                text: String::new(),
+            },
+            Entry::tool(
+                String::new(),
+                String::new(),
+                ToolKind::Other,
+                ToolStatus::Pending,
+            ),
             Entry::Tool {
                 call: "c".into(),
                 title: String::new(),
                 kind: ToolKind::Other,
                 status: ToolStatus::Pending,
-                content: (0..MAX_ITEMS).map(|_| ToolItem::Text { text: String::new(), cut: false }).collect(),
+                content: (0..MAX_ITEMS)
+                    .map(|_| ToolItem::Text {
+                        text: String::new(),
+                        cut: false,
+                    })
+                    .collect(),
                 more: 0,
                 locations: Vec::new(),
                 input: None,
@@ -676,7 +806,11 @@ mod tests {
             .expect("a trim");
             for _ in 0..100 {
                 let id = log.next_id();
-                log.apply(&Event::Added { id, entry: entry.clone() }).expect("an entry");
+                log.apply(&Event::Added {
+                    id,
+                    entry: entry.clone(),
+                })
+                .expect("an entry");
             }
             let stored: usize = log.replay().iter().map(Event::encoded_len).sum::<usize>()
                 + log
@@ -690,7 +824,11 @@ mod tests {
                         | Entry::Notice { .. } => 0,
                     })
                     .sum::<usize>();
-            assert!(stored <= 2 * log.encoded_len(), "{entry:?}: {stored} stored, {} measured", log.encoded_len());
+            assert!(
+                stored <= 2 * log.encoded_len(),
+                "{entry:?}: {stored} stored, {} measured",
+                log.encoded_len()
+            );
         }
     }
 
@@ -733,7 +871,9 @@ mod tests {
         /// Quote-, backslash- and control-heavy text of `len` bytes or a
         /// little more, built from a repeated piece so it costs little.
         fn text(&mut self, len: usize) -> String {
-            const CHARS: [&str; 10] = ["\"", "\\", "\u{1}", "\n", "é", "a", "\t", "\r", "\u{7f}", "\u{1b}"];
+            const CHARS: [&str; 10] = [
+                "\"", "\\", "\u{1}", "\n", "é", "a", "\t", "\r", "\u{7f}", "\u{1b}",
+            ];
             let piece: String = (0..16).map(|_| CHARS[self.below(CHARS.len())]).collect();
             piece.repeat(len / piece.len() + 1)
         }
@@ -787,8 +927,13 @@ mod tests {
     fn terminal_request(rng: &mut XorShift, asked: &mut u64) -> Vec<u8> {
         *asked += 1;
         let id = format!("t{asked}");
-        let method = ["terminal/create", "terminal/output", "terminal/wait_for_exit", "terminal/kill",
-            "terminal/release"][rng.below(5)];
+        let method = [
+            "terminal/create",
+            "terminal/output",
+            "terminal/wait_for_exit",
+            "terminal/kill",
+            "terminal/release",
+        ][rng.below(5)];
         let params = if method == "terminal/create" {
             let env: Vec<Value> = (0..rng.count(9))
                 .map(|_| json!({"name": rng.sized(64 * 1024), "value": rng.sized(64 * 1024)}))
@@ -843,9 +988,15 @@ mod tests {
         let call = format!("c{}", rng.below(8));
         match rng.below(14) {
             0..=2 => {
-                let kind = ["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"][rng.below(3)];
+                let kind = [
+                    "agent_message_chunk",
+                    "agent_thought_chunk",
+                    "user_message_chunk",
+                ][rng.below(3)];
                 let text = rng.sized(2 * 1024 * 1024);
-                Move::Line(update(json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})))
+                Move::Line(update(
+                    json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}),
+                ))
             }
             3 | 4 => {
                 let kind = ["tool_call", "tool_call_update"][rng.below(2)];
@@ -861,11 +1012,15 @@ mod tests {
                 let meta = match rng.below(3) {
                     0 => json!({"terminal_info": {"terminal_id": id, "cwd": rng.sized(64 * 1024),
                         "command": rng.sized(100 * 1024)}}),
-                    1 => json!({"terminal_output_delta": {"terminal_id": id, "data": rng.sized(256 * 1024)}}),
+                    1 => {
+                        json!({"terminal_output_delta": {"terminal_id": id, "data": rng.sized(256 * 1024)}})
+                    }
                     _ => json!({"terminal_exit": {"terminal_id": id, "exit_code": null,
                         "signal": rng.sized(64 * 1024)}}),
                 };
-                Move::Line(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "_meta": meta})))
+                Move::Line(update(
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "_meta": meta}),
+                ))
             }
             7 => {
                 *asked += 1;
@@ -883,14 +1038,22 @@ mod tests {
                         json!({"optionId": id, "name": rng.sized(64 * 1024), "kind": "allow_once"})
                     })
                     .collect();
-                Move::Line(line(json!({"jsonrpc": "2.0", "id": format!("p{asked}"), "method": "session/request_permission",
+                Move::Line(line(
+                    json!({"jsonrpc": "2.0", "id": format!("p{asked}"), "method": "session/request_permission",
                     "params": {"sessionId": "s1", "toolCall": {"toolCallId": call, "title": rng.sized(100 * 1024)},
-                        "options": options}})))
+                        "options": options}}),
+                ))
             }
             8 | 9 => match prompt {
                 Some(id) => {
-                    let stop = if rng.below(2) == 0 { "end_turn".to_owned() } else { "z".repeat(rng.size(100 * 1024)) };
-                    Move::Answer(json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}}))
+                    let stop = if rng.below(2) == 0 {
+                        "end_turn".to_owned()
+                    } else {
+                        "z".repeat(rng.size(100 * 1024))
+                    };
+                    Move::Answer(
+                        json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}}),
+                    )
                 }
                 None => Move::Prompt(rng.upto(MAX_PROMPT / 2)),
             },
@@ -905,8 +1068,10 @@ mod tests {
                     0 => json!({"sessionUpdate": "plan", "entries": entries}),
                     1 => json!({"sessionUpdate": "plan_update",
                         "plan": {"type": "items", "planId": id, "entries": entries}}),
-                    2 => json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown", "planId": id,
-                        "content": rng.sized(256 * 1024), "path": rng.sized(16 * 1024)}}),
+                    2 => {
+                        json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown", "planId": id,
+                        "content": rng.sized(256 * 1024), "path": rng.sized(16 * 1024)}})
+                    }
                     _ => json!({"sessionUpdate": "plan_removed", "planId": id}),
                 };
                 Move::Line(update(sent))
@@ -951,7 +1116,11 @@ mod tests {
     fn all_fit(what: &str, events: &[Event]) {
         for event in events {
             let len = event.encoded_len();
-            assert!(len <= MAX_EVENT, "{what}: a {} event of {len} bytes", event.kind());
+            assert!(
+                len <= MAX_EVENT,
+                "{what}: a {} event of {len} bytes",
+                event.kind()
+            );
         }
     }
 
@@ -979,7 +1148,10 @@ mod tests {
     fn every_event_fits_a_frame_over_adversarial_agent_output() {
         let now = Instant::now();
         let mut s = AgentSession::new("/w".into(), "0.3.0".into());
-        assert!(s.offer_terminals(Some(&BTreeMap::from([("HOME".to_owned(), "/h".to_owned())]))));
+        assert!(s.offer_terminals(Some(&BTreeMap::from([(
+            "HOME".to_owned(),
+            "/h".to_owned()
+        )]))));
         step(&mut s, Input::Spawned, now);
         step(
             &mut s,
@@ -987,7 +1159,13 @@ mod tests {
                 "result": {"protocolVersion": 1, "agentInfo": {"name": "fake", "version": "1.0"}}}))),
             now,
         );
-        step(&mut s, Input::Stdout(&line(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}))), now);
+        step(
+            &mut s,
+            Input::Stdout(&line(
+                json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}),
+            )),
+            now,
+        );
         let mut rng = XorShift(0xeb_0005_2000, false);
         let mut prompt: Option<u64> = None;
         let mut asked = 0;
@@ -1004,17 +1182,22 @@ mod tests {
                 // held by an unknown stop reason let go, so turns keep
                 // coming.
                 Move::Prompt(text) => {
-                    let waiting = s.transcript().entries().find_map(|(id, entry)| match entry {
-                        Entry::Permission { options, outcome: None, .. } => {
-                            Some((id, options.first().map(|option| option.id.clone())))
-                        }
-                        Entry::User { .. }
-                        | Entry::Agent { .. }
-                        | Entry::Thought { .. }
-                        | Entry::Tool { .. }
-                        | Entry::Permission { .. }
-                        | Entry::Notice { .. } => None,
-                    });
+                    let waiting = s
+                        .transcript()
+                        .entries()
+                        .find_map(|(id, entry)| match entry {
+                            Entry::Permission {
+                                options,
+                                outcome: None,
+                                ..
+                            } => Some((id, options.first().map(|option| option.id.clone()))),
+                            Entry::User { .. }
+                            | Entry::Agent { .. }
+                            | Entry::Thought { .. }
+                            | Entry::Tool { .. }
+                            | Entry::Permission { .. }
+                            | Entry::Notice { .. } => None,
+                        });
                     let command = match (waiting, s.transcript().slot()) {
                         (Some((entry, option)), _) => Command::Answer { entry, option },
                         (None, Slot::Held { .. }) => Command::Unqueue,
@@ -1028,16 +1211,29 @@ mod tests {
                         CommandMove::Output(bytes) => CommandEvent::Output { bytes },
                         CommandMove::Exited => CommandEvent::Exited { code: Some(1) },
                     };
-                    step(&mut s, Input::Terminal { terminal: &terminal, event }, now)
+                    step(
+                        &mut s,
+                        Input::Terminal {
+                            terminal: &terminal,
+                            event,
+                        },
+                        now,
+                    )
                 }
             };
             // The terminals stay within their bounds.
             assert!(s.terminals.live.len() <= MAX_TERMINALS, "step {at}");
             let waiting: usize = s.terminals.live.values().map(|t| t.waiting().len()).sum();
             assert!(waiting <= MAX_TERMINAL_REQUESTS, "step {at}");
-            assert!(s.terminals.live.values().all(|t| t.text.text().len() <= TERMINAL_OUTPUT_LIMIT));
+            assert!(
+                s.terminals
+                    .live
+                    .values()
+                    .all(|t| t.text.text().len() <= TERMINAL_OUTPUT_LIMIT)
+            );
             for sent in out.stdin.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-                let sent: Value = brindle_remote_protocol::serde_json::from_slice(sent).expect("a JSON line");
+                let sent: Value =
+                    brindle_remote_protocol::serde_json::from_slice(sent).expect("a JSON line");
                 if sent["method"] == "session/prompt" {
                     prompt = sent["id"].as_u64();
                 }
@@ -1047,10 +1243,21 @@ mod tests {
                 *kinds.entry(event.kind()).or_default() += 1;
             }
             let values: Vec<Value> = out.events.iter().map(Event::to_value).collect();
-            assert!(values.is_empty() || pack_transcript(1, values).is_ok(), "step {at}");
+            assert!(
+                values.is_empty() || pack_transcript(1, values).is_ok(),
+                "step {at}"
+            );
             let log = s.transcript();
-            assert!(log.encoded_len() <= LOG_LIMIT, "step {at}: {}", log.encoded_len());
-            assert!(!matches!(log.agent(), AgentState::Failed { .. }), "step {at}: {:?}", log.agent());
+            assert!(
+                log.encoded_len() <= LOG_LIMIT,
+                "step {at}: {}",
+                log.encoded_len()
+            );
+            assert!(
+                !matches!(log.agent(), AgentState::Failed { .. }),
+                "step {at}: {:?}",
+                log.agent()
+            );
             // The plans, held and dismissed, within their bound together.
             let plans: usize = log
                 .plans()
@@ -1062,17 +1269,36 @@ mod tests {
             // The entries this step changed; the others were checked when
             // they last changed.
             for id in out.events.iter().filter_map(touched) {
-                if let Some(Entry::Tool { content, locations, input, result, .. }) = log.entry(id) {
+                if let Some(Entry::Tool {
+                    content,
+                    locations,
+                    input,
+                    result,
+                    ..
+                }) = log.entry(id)
+                {
                     assert!(content.len() <= MAX_ITEMS, "step {at}: {id}");
-                    assert!(content.iter().map(ToolItem::wire_len).sum::<usize>() <= CALL_LIMIT, "step {at}: {id}");
+                    assert!(
+                        content.iter().map(ToolItem::wire_len).sum::<usize>() <= CALL_LIMIT,
+                        "step {at}: {id}"
+                    );
                     for item in content {
                         let mut bounded = item.clone();
                         bounded.bound();
                         assert_eq!(&bounded, item, "step {at}: {id}");
                     }
                     assert!(locations.len() <= MAX_LOCATIONS);
-                    assert!(locations.iter().all(|location| location.path.len() <= MAX_PATH));
-                    assert!([input, result].into_iter().flatten().all(|raw| raw.len() <= RAW_LIMIT));
+                    assert!(
+                        locations
+                            .iter()
+                            .all(|location| location.path.len() <= MAX_PATH)
+                    );
+                    assert!(
+                        [input, result]
+                            .into_iter()
+                            .flatten()
+                            .all(|raw| raw.len() <= RAW_LIMIT)
+                    );
                 }
             }
             for (terminal, open) in &s.process.book.outputs {
@@ -1094,8 +1320,20 @@ mod tests {
                 assert!(checkpoint::encode(&s).is_ok(), "step {at}");
             }
         }
-        for kind in ["trimmed", "tool_items", "tool_output", "answered", "turn", "queue", "plan", "plan_removed"] {
-            assert!(kinds.get(kind).is_some_and(|n| *n > 0), "no {kind} event in {kinds:?}");
+        for kind in [
+            "trimmed",
+            "tool_items",
+            "tool_output",
+            "answered",
+            "turn",
+            "queue",
+            "plan",
+            "plan_removed",
+        ] {
+            assert!(
+                kinds.get(kind).is_some_and(|n| *n > 0),
+                "no {kind} event in {kinds:?}"
+            );
         }
     }
 }

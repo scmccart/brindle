@@ -22,10 +22,10 @@
 //! transcripts in `target/tmp/e2e/<case>/`.
 
 mod brindle;
-#[path = "../common/mod.rs"]
-mod common;
 mod capture;
 mod cases;
+#[path = "../common/mod.rs"]
+mod common;
 mod query;
 mod switches;
 mod wait;
@@ -34,14 +34,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+pub use common::Result;
+use common::fake_agent;
 #[cfg(windows)]
 use common::server::under;
-use common::fake_agent;
 use common::server::{Suite, check_helper, end_roles, helper, private_dir, server_processes};
 #[cfg(windows)]
 use common::winproc;
 use common::{Selection, take_shard};
-pub use common::Result;
 use switches::{Listing, Readiness, SwitchHost, TestSwitch};
 pub use wait::Scale;
 
@@ -66,23 +66,48 @@ pub struct Case {
 impl Case {
     /// A case that opens windows and needs no switch.
     pub fn display(name: &'static str, run: fn(&Ctx) -> Result<Outcome>) -> Self {
-        Case { name, display: true, needs: &[], fake_agent: false, run }
+        Case {
+            name,
+            display: true,
+            needs: &[],
+            fake_agent: false,
+            run,
+        }
     }
 
     /// A case that opens no window.
     pub fn headless(name: &'static str, run: fn(&Ctx) -> Result<Outcome>) -> Self {
-        Case { name, display: false, needs: &[], fake_agent: false, run }
+        Case {
+            name,
+            display: false,
+            needs: &[],
+            fake_agent: false,
+            run,
+        }
     }
 
     /// A case that opens windows and sets the fault switches `needs`.
-    pub fn needing(name: &'static str, needs: &'static [TestSwitch], run: fn(&Ctx) -> Result<Outcome>) -> Self {
-        Case { name, display: true, needs, fake_agent: false, run }
+    pub fn needing(
+        name: &'static str,
+        needs: &'static [TestSwitch],
+        run: fn(&Ctx) -> Result<Outcome>,
+    ) -> Self {
+        Case {
+            name,
+            display: true,
+            needs,
+            fake_agent: false,
+            run,
+        }
     }
 
     /// The case runs the fake ACP agent: a declaration beside
     /// [`Case::needs`], not a fault switch.
     pub fn needs_fake_agent(self) -> Self {
-        Case { fake_agent: true, ..self }
+        Case {
+            fake_agent: true,
+            ..self
+        }
     }
 }
 
@@ -163,7 +188,11 @@ fn main() {
     // display.
     if args.iter().any(|a| a == "--list") {
         for case in selection.select(cases.iter().collect(), |case: &&Case| case.name) {
-            println!("{}{}", case.name, if case.display { "" } else { "  (no display)" });
+            println!(
+                "{}{}",
+                case.name,
+                if case.display { "" } else { "  (no display)" }
+            );
         }
         return;
     }
@@ -184,7 +213,10 @@ fn main() {
     let bin = std::env::var_os("BRINDLE_E2E_BIN")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_brindle")));
-    let slow = std::env::var("BRINDLE_E2E_SLOW").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let slow = std::env::var("BRINDLE_E2E_SLOW")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1.0);
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("e2e");
     let helper = helper(&bin);
     // Local tabs run in the terminal server, so every case that runs
@@ -217,7 +249,11 @@ fn main() {
         let started = Instant::now();
         // Before the case's directories are filled, so no window opens for
         // a case whose binary lacks a switch it needs.
-        let ready = if case.display && !has_display { Readiness::Run } else { probes.readiness(case.needs, required) };
+        let ready = if case.display && !has_display {
+            Readiness::Run
+        } else {
+            probes.readiness(case.needs, required)
+        };
         let outcome = if case.display && !has_display {
             Ok(Outcome::Skip(format!("no X display at {display}")))
         } else if let Readiness::Skip(why) = ready {
@@ -230,7 +266,11 @@ fn main() {
             // On Windows the server directory is the same one every run, so
             // roles an interrupted run left would be taken for this case's,
             // and their images would keep the directory from being emptied.
-            let cleaned = if cfg!(windows) { end_roles(&server_dir) } else { Ok(()) };
+            let cleaned = if cfg!(windows) {
+                end_roles(&server_dir)
+            } else {
+                Ok(())
+            };
             std::fs::remove_dir_all(&dir).ok();
             std::fs::create_dir_all(&dir).expect("case directory");
             let ctx = Ctx {
@@ -272,7 +312,12 @@ fn main() {
             }
         }
     }
-    println!("\ne2e: {} passed, {} failed, {} skipped", passed.len(), failed.len(), skipped.len());
+    println!(
+        "\ne2e: {} passed, {} failed, {} skipped",
+        passed.len(),
+        failed.len(),
+        skipped.len()
+    );
     if !failed.is_empty() {
         println!("failed: {}", failed.join(" "));
         std::process::exit(1);
@@ -294,7 +339,15 @@ struct Probes<'a> {
 
 impl<'a> Probes<'a> {
     fn new(bin: &'a Path, helper: &'a Path, root: &Path, display: &'a str, scale: Scale) -> Self {
-        Probes { bin, helper, scratch: root.join("probe"), display, scale, brindle: None, helper_listing: None }
+        Probes {
+            bin,
+            helper,
+            scratch: root.join("probe"),
+            display,
+            scale,
+            brindle: None,
+            helper_listing: None,
+        }
     }
 
     /// Whether a case needing `needs` can run, probing the hosts it needs.
@@ -308,7 +361,10 @@ impl<'a> Probes<'a> {
         }
         let unasked = |binary: &Path| Listing::unasked(binary);
         let brindle = self.brindle.clone().unwrap_or_else(|| unasked(self.bin));
-        let helper = self.helper_listing.clone().unwrap_or_else(|| unasked(self.helper));
+        let helper = self
+            .helper_listing
+            .clone()
+            .unwrap_or_else(|| unasked(self.helper));
         switches::readiness(needs, &brindle, &helper, required)
     }
 
@@ -316,7 +372,10 @@ impl<'a> Probes<'a> {
     /// (stretched), with its output in the probe's scratch directory.
     fn probe(&self, binary: &Path, label: &str) -> Listing {
         let switches = self.ask(binary, label);
-        Listing { binary: binary.to_path_buf(), switches }
+        Listing {
+            binary: binary.to_path_buf(),
+            switches,
+        }
     }
 
     fn ask(&self, binary: &Path, label: &str) -> Result<std::collections::BTreeSet<String>> {
@@ -324,7 +383,9 @@ impl<'a> Probes<'a> {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
         let (out_path, err_path) = (dir.join("stdout"), dir.join("stderr"));
-        let file = |path: &Path| std::fs::File::create(path).map_err(|e| format!("creating {}: {e}", path.display()));
+        let file = |path: &Path| {
+            std::fs::File::create(path).map_err(|e| format!("creating {}: {e}", path.display()))
+        };
         let mut command = Command::new(binary);
         common::server::isolate(
             &mut command,
@@ -341,10 +402,17 @@ impl<'a> Probes<'a> {
             .stdout(file(&out_path)?)
             .stderr(file(&err_path)?)
             .spawn()
-            .map_err(|e| format!("couldn't run {} --list-fault-switches: {e}", binary.display()))?;
-        let exited = self.scale.poll(10.0, &format!("{} --list-fault-switches exiting", binary.display()), || {
-            child.try_wait().map_err(|e| e.to_string())
-        });
+            .map_err(|e| {
+                format!(
+                    "couldn't run {} --list-fault-switches: {e}",
+                    binary.display()
+                )
+            })?;
+        let exited = self.scale.poll(
+            10.0,
+            &format!("{} --list-fault-switches exiting", binary.display()),
+            || child.try_wait().map_err(|e| e.to_string()),
+        );
         let status = match exited {
             Ok(status) => status,
             Err(why) => {
@@ -355,9 +423,14 @@ impl<'a> Probes<'a> {
         };
         if !status.success() {
             let stderr = std::fs::read_to_string(&err_path).unwrap_or_default();
-            return Err(format!("{} --list-fault-switches exited with {status}: {}", binary.display(), stderr.trim()));
+            return Err(format!(
+                "{} --list-fault-switches exited with {status}: {}",
+                binary.display(),
+                stderr.trim()
+            ));
         }
-        let text = std::fs::read_to_string(&out_path).map_err(|e| format!("reading {}: {e}", out_path.display()))?;
+        let text = std::fs::read_to_string(&out_path)
+            .map_err(|e| format!("reading {}: {e}", out_path.display()))?;
         Ok(switches::parse_listing(&text))
     }
 }
@@ -380,12 +453,30 @@ fn self_test_wants_fake_agent() -> Result {
     let agent = Case::display("agent", pass).needs_fake_agent();
     let headless = Case::headless("headless", pass).needs_fake_agent();
     let switched = Case::needing("switched", &[], pass);
-    ensure!(agent.fake_agent && !plain.fake_agent && !switched.fake_agent, "the declaration");
-    ensure!(agent.display && agent.name == "agent", "the declaration keeps the rest of the case");
-    ensure!(wants_fake_agent(&[&plain, &agent], true), "an agent case selected");
-    ensure!(!wants_fake_agent(&[&plain, &switched], true), "no agent case selected");
-    ensure!(!wants_fake_agent(&[&agent], false), "no display to run it on");
-    ensure!(!wants_fake_agent(&[&headless], true), "a headless case runs no agent");
+    ensure!(
+        agent.fake_agent && !plain.fake_agent && !switched.fake_agent,
+        "the declaration"
+    );
+    ensure!(
+        agent.display && agent.name == "agent",
+        "the declaration keeps the rest of the case"
+    );
+    ensure!(
+        wants_fake_agent(&[&plain, &agent], true),
+        "an agent case selected"
+    );
+    ensure!(
+        !wants_fake_agent(&[&plain, &switched], true),
+        "no agent case selected"
+    );
+    ensure!(
+        !wants_fake_agent(&[&agent], false),
+        "no display to run it on"
+    );
+    ensure!(
+        !wants_fake_agent(&[&headless], true),
+        "a headless case runs no agent"
+    );
     ensure!(!wants_fake_agent(&[], true), "nothing selected");
     Ok(())
 }
@@ -395,7 +486,10 @@ fn self_test() -> i32 {
     let tests: &[(&str, SelfTest)] = &[
         ("shards", common::self_test_shard),
         ("scaled waits", wait::self_test),
-        ("dump after the last step", brindle::self_test_dump_after_last_step),
+        (
+            "dump after the last step",
+            brindle::self_test_dump_after_last_step,
+        ),
         ("dump parsing", brindle::self_test_dump),
         ("session listing", brindle::self_test_list),
         ("query parsing", query::self_test),

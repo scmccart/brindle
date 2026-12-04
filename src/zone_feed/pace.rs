@@ -62,7 +62,9 @@ pub const BURST: u32 = 4;
 /// at `last_update` and `quick` updates in a row before it came sooner than
 /// [`PACE`]: the new run length, and how long to wait first.
 pub fn step(last_update: Option<Instant>, quick: u32, now: Instant) -> (u32, Option<Duration>) {
-    let left = last_update.and_then(|last| PACE.checked_sub(now.saturating_duration_since(last))).filter(|left| !left.is_zero());
+    let left = last_update
+        .and_then(|last| PACE.checked_sub(now.saturating_duration_since(last)))
+        .filter(|left| !left.is_zero());
     match left {
         None => (0, None),
         Some(left) => {
@@ -80,7 +82,9 @@ pub const FRAME: Duration = BUDGET;
 /// when the last draw that rendered them was at `last_draw`: `None` once a
 /// [`FRAME`] has passed (or there was none), else the rest of it.
 pub fn draw_wait(last_draw: Option<Instant>, now: Instant) -> Option<Duration> {
-    last_draw.and_then(|last| FRAME.checked_sub(now.saturating_duration_since(last))).filter(|left| !left.is_zero())
+    last_draw
+        .and_then(|last| FRAME.checked_sub(now.saturating_duration_since(last)))
+        .filter(|left| !left.is_zero())
 }
 
 /// One loop's pacing state.
@@ -129,7 +133,10 @@ mod tests {
     #[test]
     fn past_the_burst_waits_for_the_rest() {
         let last = Instant::now();
-        assert_eq!(step(Some(last), BURST, last + MS), (BURST + 1, Some(PACE - MS)));
+        assert_eq!(
+            step(Some(last), BURST, last + MS),
+            (BURST + 1, Some(PACE - MS))
+        );
         assert_eq!(step(Some(last), BURST + 1, last), (BURST + 2, Some(PACE)));
     }
 
@@ -193,7 +200,10 @@ mod tests {
         // The check that stopped it came at most `after - before` in: past the
         // budget, unless the queue was empty.
         let most = after - before;
-        assert!(seen.len() == ITEMS + 1 || most >= BUDGET, "stopped {most:?} in, after {seen:?}");
+        assert!(
+            seen.len() == ITEMS + 1 || most >= BUDGET,
+            "stopped {most:?} in, after {seen:?}"
+        );
         // On this clock two items fill the budget: `first`, then one more.
         assert_eq!(seen, [0, 1]);
     }

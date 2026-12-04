@@ -16,9 +16,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-use brindle_remote_protocol::{Frame, SessionId};
 use brindle_remote_protocol::endpoint::Endpoints;
 use brindle_remote_protocol::holder::{self as h1, Drain, Goodbye, Previous, ToCore, ToHolder};
+use brindle_remote_protocol::{Frame, SessionId};
 
 use support::*;
 
@@ -70,9 +70,16 @@ mod programs {
         use std::io::Write as _;
 
         // Opened for reading too, so the open doesn't wait for the program's.
-        let mut fifo = std::fs::OpenOptions::new().read(true).write(true).open(go).unwrap();
-        fifo.write_all(b"
-").unwrap();
+        let mut fifo = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(go)
+            .unwrap();
+        fifo.write_all(
+            b"
+",
+        )
+        .unwrap();
     }
 
     /// Makes a FIFO at `path`. A session's program that reads it waits until
@@ -142,7 +149,10 @@ mod programs {
             "for /l %i in (1,1,600) do @(if exist {} (exit 0) else ping -n 2 127.0.0.1 >nul)",
             go.display()
         );
-        shell(session, &format!("echo one& set /p x=& echo two:!x!& {wait}"))
+        shell(
+            session,
+            &format!("echo one& set /p x=& echo two:!x!& {wait}"),
+        )
     }
 
     /// Lets an [`echoes_a_line`] program waiting on `go` go.
@@ -164,7 +174,10 @@ mod programs {
     /// Prints more than a tail holds, then `END`, and waits for a line.
     pub fn overflows_the_tail(session: SessionId, dir: &Path) -> Spawn {
         let file = numbered_lines(dir, 21_000);
-        shell(session, &format!("type {}& echo END& set /p z=", file.display()))
+        shell(
+            session,
+            &format!("type {}& echo END& set /p z=", file.display()),
+        )
     }
 }
 
@@ -269,7 +282,10 @@ fn a_new_holder_is_detached_and_welcomes_its_first_core() {
     assert_ne!(parent(welcome.pid), Some(std::process::id()));
     // It is the first holder of its build, and listens where that one does.
     let place = Endpoints::of(&dir.path).unwrap().holder(&welcome.build, 0);
-    assert_eq!(dir.holder_endpoints(), std::slice::from_ref(&place.endpoint));
+    assert_eq!(
+        dir.holder_endpoints(),
+        std::slice::from_ref(&place.endpoint)
+    );
     assert!(place.lock.exists() && place.log.exists());
     #[cfg(unix)]
     {
@@ -365,10 +381,14 @@ fn a_holder_whose_spawn_failed_exits_once_its_core_goes() {
     let (dir, mut core, pid) = holder("failed-gone");
     core.send(ToHolder::Spawn(spawn(4, program, &[])));
     assert!(matches!(core.recv(), ToCore::SpawnFailed(_)));
-    assert!(core.quiet_for(Duration::from_millis(200)) && alive(pid), "kept while its core is connected");
+    assert!(
+        core.quiet_for(Duration::from_millis(200)) && alive(pid),
+        "kept while its core is connected"
+    );
     drop(core);
     // Well inside the 10 s limit an unused holder waits.
-    assert!(eventually(Duration::from_secs(5), || !alive(pid) && dir.holder_endpoints().is_empty()));
+    assert!(eventually(Duration::from_secs(5), || !alive(pid)
+        && dir.holder_endpoints().is_empty()));
 }
 
 #[test]
@@ -704,16 +724,26 @@ fn a_program_reading_its_terminal_is_hung_up_by_sighup() {
         program_of(pid).as_deref() == Some("cat")
             && std::fs::read_to_string(format!("/proc/{pid}/stat"))
                 .ok()
-                .and_then(|stat| stat.rsplit_once(") ").map(|(_, rest)| rest.starts_with('S')))
+                .and_then(|stat| {
+                    stat.rsplit_once(") ")
+                        .map(|(_, rest)| rest.starts_with('S'))
+                })
                 .unwrap_or(false)
     };
     for session in 1..=ROUNDS {
         let pid = core.spawn(spawn(session, "cat", &[]));
-        assert!(eventually(TIMEOUT, || blocked(pid)), "round {session}: never blocked");
+        assert!(
+            eventually(TIMEOUT, || blocked(pid)),
+            "round {session}: never blocked"
+        );
         // SIGHUP, not the SIGKILL that would follow it, ends it: the
         // holder's log says which signal it was, counted below.
         core.hang_up(session);
-        assert_eq!(core.exit_code(session), None, "round {session}: not ended by a signal");
+        assert_eq!(
+            core.exit_code(session),
+            None,
+            "round {session}: not ended by a signal"
+        );
     }
     let sighup = format!(": killed by signal Some({})", libc::SIGHUP);
     let logs = dir.logs();
@@ -1427,7 +1457,10 @@ fn a_holder_without_a_core_starts_one_from_its_own_binary_even_after_it_was_repl
     let image = format!("/proc/{holder_pid}/exe");
     #[cfg(windows)]
     let image = copy.display().to_string();
-    assert!(logs.contains(&format!("started {image} --version")), "{logs}");
+    assert!(
+        logs.contains(&format!("started {image} --version")),
+        "{logs}"
+    );
 
     // A core that connects stops the retries and keeps the session.
     let mut core = TestCore::connect_to(&dir);
@@ -1463,7 +1496,11 @@ mod on_windows {
 
     /// A PowerShell session running `script`.
     fn powershell(session: u32, script: &str) -> Spawn {
-        let mut request = spawn(session, "powershell.exe", &["-NoProfile", "-Command", script]);
+        let mut request = spawn(
+            session,
+            "powershell.exe",
+            &["-NoProfile", "-Command", script],
+        );
         request.env = inherited_env(&[]);
         request
     }
@@ -1499,7 +1536,9 @@ mod on_windows {
         let mut request = spawn(1, "cmd.exe", &["/d", "/c", "set& cd"]);
         request.cols = 200;
         request.env.insert("FOO".into(), "2".into());
-        request.env.insert("HOME".into(), r"C:\nonexistent-home".into());
+        request
+            .env
+            .insert("HOME".into(), r"C:\nonexistent-home".into());
         let cwd = request.env["SystemRoot"].clone();
         request.cwd = Some(cwd.clone());
         let expected: Vec<String> = request
@@ -1597,7 +1636,11 @@ mod on_windows {
         let plain = core.spawn(programs::exits_after_a_line(1, 0));
         for session in 2..5 {
             // Right after `SPAWNED`, before `cmd` is on its console.
-            let pid = core.spawn(spawn(session, "cmd.exe", &["/d", "/c", "ping -t 127.0.0.1"]));
+            let pid = core.spawn(spawn(
+                session,
+                "cmd.exe",
+                &["/d", "/c", "ping -t 127.0.0.1"],
+            ));
             core.hang_up(session);
             let code = core.exit_code(session);
             // The close ends what is on the console at once; anything left
@@ -1607,7 +1650,11 @@ mod on_windows {
                 kill(ping);
             }
             assert!(gone, "session {session}: ping outlived its console");
-            assert_ne!(code, Some(TERMINATED), "session {session}: the close never reached it");
+            assert_ne!(
+                code,
+                Some(TERMINATED),
+                "session {session}: the close never reached it"
+            );
         }
         core.hang_up(1);
         core.hung_up(1);
@@ -1696,7 +1743,10 @@ mod on_windows {
         // `type` is `cmd`'s own, so `cmd` is the writer. Once it prints, it
         // stays blocked when the holder stops reading at a full tail, and
         // doesn't end: nothing takes the rest of its output.
-        assert!(eventually(TIMEOUT, || printing.exists()), "it never had its line");
+        assert!(
+            eventually(TIMEOUT, || printing.exists()),
+            "it never had its line"
+        );
         let blocked = stays_blocked(pid, holder_pid);
         assert!(alive(pid), "it finished, so its output went somewhere");
         assert!(blocked, "it never stopped: the holder kept reading");
@@ -1743,7 +1793,10 @@ mod on_windows {
     fn reparent_makes_a_window_the_owner_of_the_sessions_console_window() {
         // Only the packaged ConPTY can; a build without it uses Windows' own.
         if !Path::new(BIN).with_file_name("conpty.dll").exists() {
-            skip(Capability::PackagedConpty, "no conpty.dll beside the helper");
+            skip(
+                Capability::PackagedConpty,
+                "no conpty.dll beside the helper",
+            );
             return;
         }
         let (_dir, mut core, _) = holder("reparent");
@@ -1758,10 +1811,14 @@ mod on_windows {
         }));
         // The host applies it a moment later.
         let wanted = window.id();
-        until(&format!("the console window's owner is {wanted:#x}"), TIMEOUT, || {
-            Window::pump();
-            (window_owner(console_window) == wanted).then_some(())
-        });
+        until(
+            &format!("the console window's owner is {wanted:#x}"),
+            TIMEOUT,
+            || {
+                Window::pump();
+                (window_owner(console_window) == wanted).then_some(())
+            },
+        );
         // It has no answer: the next message is the hang-up's.
         core.hang_up(1);
         core.hung_up(1);
@@ -1779,8 +1836,18 @@ mod on_windows {
         // The planted `cmd.exe` prints the machine's name, never the line
         // the real one is asked to echo.
         let root = std::env::var("SystemRoot").unwrap();
-        fs::copy(format!(r"{root}\System32\hostname.exe"), bin_dir.path.join("cmd.exe")).unwrap();
-        start(&copy, "hold", &dir.path, &[("BRINDLE_TEST_HOLDER_CORE_ARGS", "--version")]).unwrap();
+        fs::copy(
+            format!(r"{root}\System32\hostname.exe"),
+            bin_dir.path.join("cmd.exe"),
+        )
+        .unwrap();
+        start(
+            &copy,
+            "hold",
+            &dir.path,
+            &[("BRINDLE_TEST_HOLDER_CORE_ARGS", "--version")],
+        )
+        .unwrap();
         let mut core = TestCore::connect_to(&dir);
         let holder_pid = core.hello(1).welcome().pid;
         dir.track(holder_pid);
@@ -1801,7 +1868,11 @@ mod on_windows {
         match core.recv() {
             ToCore::SpawnFailed(failed) => {
                 assert_eq!(failed.session, 1, "{}", failed.message);
-                assert!(failed.message.contains("brindle-no-such-program"), "{}", failed.message);
+                assert!(
+                    failed.message.contains("brindle-no-such-program"),
+                    "{}",
+                    failed.message
+                );
             }
             other => panic!("expected SPAWN_FAILED, got {other:?}"),
         }
@@ -1883,7 +1954,11 @@ mod pipe_programs {
 
     /// Reads nothing until `go` exists, then reads `bytes` bytes of its
     /// stdin, prints how many it read and exits with 0.
-    pub fn counts_its_input_when_released(session: SessionId, go: &Path, bytes: usize) -> SpawnPipes {
+    pub fn counts_its_input_when_released(
+        session: SessionId,
+        go: &Path,
+        bytes: usize,
+    ) -> SpawnPipes {
         sh(
             session,
             &format!(
@@ -1910,7 +1985,11 @@ mod pipe_programs {
     /// Waits until `go` exists, writing nothing first, then starts a child
     /// that inherits its stdout and writes to it without end (`yes`),
     /// writes the child's pid to `child`, and exits with 0.
-    pub fn leaves_a_writer_when_released(session: SessionId, go: &Path, child: &Path) -> SpawnPipes {
+    pub fn leaves_a_writer_when_released(
+        session: SessionId,
+        go: &Path,
+        child: &Path,
+    ) -> SpawnPipes {
         sh(
             session,
             &format!(
@@ -1984,7 +2063,11 @@ mod pipe_programs {
 
     /// Never reads its stdin, and waits on a child (`ping`).
     pub fn ignores_its_end(session: SessionId) -> SpawnPipes {
-        let mut request = pipe_spawn(session, "cmd.exe", &["/d", "/c", "ping -n 1000 127.0.0.1 >nul"]);
+        let mut request = pipe_spawn(
+            session,
+            "cmd.exe",
+            &["/d", "/c", "ping -n 1000 127.0.0.1 >nul"],
+        );
         request.env = inherited_env(&[]);
         request
     }
@@ -2021,7 +2104,11 @@ mod pipe_programs {
 
     /// Reads nothing until `go` exists, then reads `bytes` bytes of its
     /// stdin, prints how many it read (and a line end) and exits with 0.
-    pub fn counts_its_input_when_released(session: SessionId, go: &Path, bytes: usize) -> SpawnPipes {
+    pub fn counts_its_input_when_released(
+        session: SessionId,
+        go: &Path,
+        bytes: usize,
+    ) -> SpawnPipes {
         powershell(
             session,
             &format!(
@@ -2053,7 +2140,11 @@ mod pipe_programs {
     /// that inherits its standard handles and writes to stdout without end
     /// (`cmd`'s endless `for /l`), writes the child's pid to `child`, and
     /// exits with 0.
-    pub fn leaves_a_writer_when_released(session: SessionId, go: &Path, child: &Path) -> SpawnPipes {
+    pub fn leaves_a_writer_when_released(
+        session: SessionId,
+        go: &Path,
+        child: &Path,
+    ) -> SpawnPipes {
         powershell(
             session,
             &format!(
@@ -2075,7 +2166,10 @@ mod pipe_programs {
 /// `1` to `count`, a line each, as [`pipe_programs::counts_on_stderr`]
 /// writes them.
 fn counted(count: u32) -> Vec<u8> {
-    (1..=count).map(|n| format!("{n}\n")).collect::<String>().into_bytes()
+    (1..=count)
+        .map(|n| format!("{n}\n"))
+        .collect::<String>()
+        .into_bytes()
 }
 
 /// What a pipe session's program is sent, as an agent's JSON lines may
@@ -2113,7 +2207,10 @@ fn a_pipe_programs_bytes_pass_unchanged_both_ways() {
         errors,
         [
             (Some(1), "session 1 is on pipes and has no size".to_string()),
-            (Some(1), "session 1 is on pipes and has no console window".to_string()),
+            (
+                Some(1),
+                "session 1 is on pipes and has no console window".to_string()
+            ),
         ]
     );
     // A hang-up closes its stdin first, its polite end: it exits on its own.
@@ -2135,7 +2232,11 @@ fn a_pipe_session_queues_a_large_prompt_for_a_program_that_reads_late() {
     const PIECES: usize = 14;
     let (dir, mut core, _) = holder("pipes-large-input");
     let go = dir.path.join("go");
-    core.spawn_pipes(pipe_programs::counts_its_input_when_released(1, &go, PIECES * PIECE));
+    core.spawn_pipes(pipe_programs::counts_its_input_when_released(
+        1,
+        &go,
+        PIECES * PIECE,
+    ));
     let piece = vec![b'x'; PIECE];
     for _ in 0..PIECES {
         core.input(1, &piece);
@@ -2156,7 +2257,10 @@ fn a_pipe_session_queues_a_large_prompt_for_a_program_that_reads_late() {
     }
     std::fs::write(&go, b"").unwrap();
     let (output, _, code) = core.pipes_end(1);
-    assert_eq!(String::from_utf8_lossy(&output).trim(), (PIECES * PIECE).to_string());
+    assert_eq!(
+        String::from_utf8_lossy(&output).trim(),
+        (PIECES * PIECE).to_string()
+    );
     assert_eq!(code, Some(0));
 }
 
@@ -2168,7 +2272,10 @@ fn a_terminal_session_still_refuses_input_past_4_mib() {
     let go = dir.path.join("go");
     programs::make_fifo(&go);
     // Reads only `go`, never its terminal, so its input stays queued.
-    core.spawn(support::shell(1, &format!("exec 3<>'{}'; read y <&3", go.display())));
+    core.spawn(support::shell(
+        1,
+        &format!("exec 3<>'{}'; read y <&3", go.display()),
+    ));
     let piece = vec![b'x'; PIECE];
     for _ in 0..5 {
         core.input(1, &piece);
@@ -2196,7 +2303,9 @@ fn a_pipe_program_has_no_controlling_terminal() {
     assert_eq!(parent(pid), Some(holder_pid), "the holder is its parent");
     // `/proc/<pid>/stat` after the name: state, ppid, pgrp, session, tty_nr.
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let fields: Vec<&str> = stat[stat.rfind(')').unwrap() + 1..].split_whitespace().collect();
+    let fields: Vec<&str> = stat[stat.rfind(')').unwrap() + 1..]
+        .split_whitespace()
+        .collect();
     let pid_text = pid.to_string();
     assert_eq!(fields[2], pid_text, "its own process group: {stat}");
     assert_eq!(fields[3], pid_text, "its own session: {stat}");
@@ -2311,14 +2420,22 @@ fn a_paused_pipe_session_whose_child_keeps_writing_ends_within_the_drain_limit()
     std::fs::write(&go, b"").unwrap();
     let (output, _, code) = core.pipes_end(1);
     assert_eq!(code, Some(0));
-    assert!(output.len() <= BOUND, "{} bytes read past the pause", output.len());
+    assert!(
+        output.len() <= BOUND,
+        "{} bytes read past the pause",
+        output.len()
+    );
     // `cmd`'s `echo` keeps the space before its line end (`y…y \r\n`).
     assert!(
-        output.iter().all(|&byte| matches!(byte, b'y' | b' ' | b'\n' | b'\r')),
+        output
+            .iter()
+            .all(|&byte| matches!(byte, b'y' | b' ' | b'\n' | b'\r')),
         "only the child's output"
     );
     let child = until("the child's pid", TIMEOUT, || {
-        std::fs::read_to_string(&child).ok().and_then(|pid| pid.trim().parse::<u32>().ok())
+        std::fs::read_to_string(&child)
+            .ok()
+            .and_then(|pid| pid.trim().parse::<u32>().ok())
     });
     if alive(child) {
         kill(child);
@@ -2348,7 +2465,8 @@ fn a_hang_up_ends_a_pipe_program_that_ignores_its_end_and_its_children() {
     assert_eq!(code, pipe_programs::ENDED_BY_THE_HANG_UP);
     // Within the graces and a bound for a loaded machine.
     assert!(
-        eventually(2 * GRACE + Duration::from_secs(5), || !alive(pid) && !alive(child)),
+        eventually(2 * GRACE + Duration::from_secs(5), || !alive(pid)
+            && !alive(child)),
         "still running {:?} after the hang-up",
         started.elapsed()
     );
@@ -2435,7 +2553,11 @@ fn a_pipe_session_that_ended_with_no_core_has_its_stderr_tail_after_its_tail() {
     let held = &adopted.welcome().sessions[0];
     assert_eq!(
         (held.session, held.mode, held.exit),
-        (1, h1::SpawnMode::Pipes, Some(h1::ExitStatus { code: Some(3) }))
+        (
+            1,
+            h1::SpawnMode::Pipes,
+            Some(h1::ExitStatus { code: Some(3) })
+        )
     );
     // `hello` checks that it follows the session's `TAIL_END`.
     let stderr = String::from_utf8_lossy(&adopted.stderr_tails[&1]).into_owned();
@@ -2533,7 +2655,10 @@ fn an_append_onto_nothing_or_past_64_mib_is_refused_and_changes_nothing() {
     store(&mut core, 1, b"+S1", seen.len() as u64, true);
     assert_eq!(
         next_error(&mut core),
-        (Some(1), "the checkpoint append was refused: nothing to append to".into())
+        (
+            Some(1),
+            "the checkpoint append was refused: nothing to append to".into()
+        )
     );
     // Past the 64 MiB a checkpoint may be.
     core.spawn_pipes(pipe_programs::copies(2));
@@ -2547,7 +2672,9 @@ fn an_append_onto_nothing_or_past_64_mib_is_refused_and_changes_nothing() {
     let (session, message) = next_error(&mut core);
     assert_eq!(session, Some(2));
     assert!(
-        message.starts_with("the checkpoint append was refused: the checkpoint would be 67108865 bytes"),
+        message.starts_with(
+            "the checkpoint append was refused: the checkpoint would be 67108865 bytes"
+        ),
         "{message}"
     );
     drop(core);

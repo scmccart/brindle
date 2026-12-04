@@ -180,7 +180,11 @@ mod tests {
     fn map(value: Value) -> Map<String, Value> {
         match value {
             Value::Object(map) => map,
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_) => {
                 panic!("not an object")
             }
         }
@@ -189,7 +193,9 @@ mod tests {
     #[test]
     fn a_key_replaces_its_value_and_meta_merges_by_namespace() {
         let mut kept = Map::new();
-        let rest = map(json!({"_meta": {"_claude/model": "opus", "_claude/rateLimit": {"status": "allowed", "utilization": 0.5}}, "future": 1}));
+        let rest = map(
+            json!({"_meta": {"_claude/model": "opus", "_claude/rateLimit": {"status": "allowed", "utilization": 0.5}}, "future": 1}),
+        );
         assert_eq!(merge(&mut kept, rest), 0);
         // A later update naming only the model keeps the rate limits.
         let rest = map(json!({"_meta": {"_claude/model": "sonnet"}}));
@@ -199,9 +205,17 @@ mod tests {
             json!({"_meta": {"_claude/model": "sonnet", "_claude/rateLimit": {"status": "allowed", "utilization": 0.5}}, "future": 1})
         );
         // A namespace is replaced whole: Codex's idle status has no flags.
-        let mut codex = map(json!({"_meta": {"codex": {"threadStatus": {"type": "active", "activeFlags": ["waitingOnApproval"]}}}}));
-        merge(&mut codex, map(json!({"_meta": {"codex": {"threadStatus": {"type": "idle"}}}})));
-        assert_eq!(Value::Object(codex), json!({"_meta": {"codex": {"threadStatus": {"type": "idle"}}}}));
+        let mut codex = map(
+            json!({"_meta": {"codex": {"threadStatus": {"type": "active", "activeFlags": ["waitingOnApproval"]}}}}),
+        );
+        merge(
+            &mut codex,
+            map(json!({"_meta": {"codex": {"threadStatus": {"type": "idle"}}}})),
+        );
+        assert_eq!(
+            Value::Object(codex),
+            json!({"_meta": {"codex": {"threadStatus": {"type": "idle"}}}})
+        );
         // A `_meta` that isn't an object replaces the kept one, and one
         // after it merges again.
         merge(&mut kept, map(json!({"_meta": 7})));
@@ -228,11 +242,23 @@ mod tests {
         assert_eq!(merge(&mut kept, rest), 1);
         assert_eq!(Value::Object(kept.clone()), json!({"_meta": {"small": 1}}));
         // A larger value for a kept key leaves the kept one.
-        assert_eq!(merge(&mut kept, map(json!({"_meta": {"small": "x".repeat(DETAILS_LIMIT)}}))), 1);
+        assert_eq!(
+            merge(
+                &mut kept,
+                map(json!({"_meta": {"small": "x".repeat(DETAILS_LIMIT)}}))
+            ),
+            1
+        );
         assert_eq!(kept["_meta"]["small"], json!(1));
         // A `_meta` alone too large leaves none.
         let mut kept = Map::new();
-        assert_eq!(merge(&mut kept, map(json!({"_meta": {"big": "x".repeat(DETAILS_LIMIT)}}))), 1);
+        assert_eq!(
+            merge(
+                &mut kept,
+                map(json!({"_meta": {"big": "x".repeat(DETAILS_LIMIT)}}))
+            ),
+            1
+        );
         assert!(kept.is_empty(), "{kept:?}");
     }
 
@@ -254,7 +280,10 @@ mod tests {
             })
         );
         for bad in ["", "\u{7}", &"E".repeat(MAX_CURRENCY + 1)] {
-            assert_eq!(typed_cost(form(bad)), Err(json!({"amount": 0.25, "currency": bad})));
+            assert_eq!(
+                typed_cost(form(bad)),
+                Err(json!({"amount": 0.25, "currency": bad}))
+            );
         }
     }
 }

@@ -16,9 +16,11 @@ impl TempDir {
     pub fn new(test_name: &str) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("brindle-{test_name}-{}-{n}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("brindle-{test_name}-{}-{n}", std::process::id()));
         std::fs::remove_dir_all(&path).ok();
-        std::fs::create_dir_all(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        std::fs::create_dir_all(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         Self { path }
     }
 

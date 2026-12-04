@@ -195,7 +195,12 @@ mod tests {
         bindings
             .iter()
             .filter(|b| b.predicate().is_some_and(|p| p.to_string() == context))
-            .map(|b| (format!("{:?}", b.keystrokes()), b.action().name().to_string()))
+            .map(|b| {
+                (
+                    format!("{:?}", b.keystrokes()),
+                    b.action().name().to_string(),
+                )
+            })
             .collect()
     }
 
@@ -205,7 +210,11 @@ mod tests {
         let bindings = default_bindings();
         let text_input = in_context(&bindings, "TextInput");
         assert_eq!(text_input.len(), 29);
-        assert!(text_input.iter().all(|(_, name)| name.starts_with("brindle_ui::TextInput")));
+        assert!(
+            text_input
+                .iter()
+                .all(|(_, name)| name.starts_with("brindle_ui::TextInput"))
+        );
         let layer = in_context(&bindings, "UiLayer");
         assert_eq!(layer.len(), 1);
         assert_eq!(layer[0].1, "brindle_ui::Dismiss");
@@ -241,7 +250,12 @@ mod tests {
             bindings
                 .iter()
                 .filter(|b| b.predicate().is_some_and(|p| p.to_string() == "TextArea"))
-                .find(|b| b.keystrokes().iter().map(|k| k.unparse()).eq([keys.to_string()]))
+                .find(|b| {
+                    b.keystrokes()
+                        .iter()
+                        .map(|k| k.unparse())
+                        .eq([keys.to_string()])
+                })
                 .map(|b| b.action().name())
         };
         assert_eq!(named("home"), Some("brindle_ui::TextAreaLineStart"));
@@ -255,7 +269,10 @@ mod tests {
         }
         let prompt = in_context(&bindings, "PromptInput");
         let prompt: Vec<&str> = prompt.iter().map(|(_, name)| name.as_str()).collect();
-        assert_eq!(prompt, ["brindle_ui::PromptSubmit", "brindle_ui::PromptStop"]);
+        assert_eq!(
+            prompt,
+            ["brindle_ui::PromptSubmit", "brindle_ui::PromptStop"]
+        );
         let suggesting = in_context(&bindings, "PromptSuggesting > TextArea");
         assert_eq!(suggesting.len(), 5);
         // Every binding is in one of the crate's contexts.
@@ -291,7 +308,10 @@ mod tests {
         let names = |key: &str, suggesting: bool| -> Vec<String> {
             let press = Keystroke::parse(key).unwrap();
             let (bindings, _) = keymap.bindings_for_input(&[press], &stack(suggesting));
-            bindings.iter().map(|b| b.action().name().to_string()).collect()
+            bindings
+                .iter()
+                .map(|b| b.action().name().to_string())
+                .collect()
         };
         for (key, action) in [
             ("up", "PromptSuggestionUp"),
@@ -299,11 +319,19 @@ mod tests {
             ("tab", "PromptSuggestionTab"),
             ("escape", "PromptSuggestionEscape"),
         ] {
-            assert_eq!(names(key, true)[0], format!("brindle_ui::{action}"), "{key}");
+            assert_eq!(
+                names(key, true)[0],
+                format!("brindle_ui::{action}"),
+                "{key}"
+            );
         }
         assert_eq!(
             names("enter", true),
-            ["brindle_ui::PromptSuggestionEnter", "brindle_ui::TextAreaEnter", "brindle_ui::PromptSubmit"]
+            [
+                "brindle_ui::PromptSuggestionEnter",
+                "brindle_ui::TextAreaEnter",
+                "brindle_ui::PromptSubmit"
+            ]
         );
         assert_eq!(names("up", false)[0], "brindle_ui::TextAreaUp");
         assert_eq!(names("tab", false)[0], "brindle_ui::FocusNext");

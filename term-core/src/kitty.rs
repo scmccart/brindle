@@ -201,7 +201,10 @@ pub fn parse(body: &[u8]) -> Option<Chunk> {
     let mut done = true;
     let mut encoded = false;
     let mut meta = Meta::default();
-    for part in metadata.split(|&b| b == b':').filter(|part| !part.is_empty()) {
+    for part in metadata
+        .split(|&b| b == b':')
+        .filter(|part| !part.is_empty())
+    {
         let eq = part.iter().position(|&b| b == b'=')?;
         let (key, value) = (&part[..eq], &part[eq + 1..]);
         match key {
@@ -222,14 +225,23 @@ pub fn parse(body: &[u8]) -> Option<Chunk> {
     let data = if !kind.is_text() {
         Data::Plain(Vec::new())
     } else if encoded {
-        if !payload.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) {
+        if !payload
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        {
             return None;
         }
         Data::Base64(payload.to_vec())
     } else {
         Data::Plain(payload.to_vec())
     };
-    Some(Chunk { id, payload: kind, done, data, meta })
+    Some(Chunk {
+        id,
+        payload: kind,
+        done,
+        data,
+        meta,
+    })
 }
 
 /// `a`: `,`-separated actions, a leading `-` removing one. Unknown ones are
@@ -280,7 +292,11 @@ fn expiry(value: &[u8]) -> Option<Expiry> {
 /// `s`: base64 of a sound name. One that doesn't decode is ignored.
 fn sound(value: &[u8]) -> Option<Sound> {
     let name = BASE64.decode(value).ok()?;
-    Some(if name == b"silent" { Sound::Silent } else { Sound::Default })
+    Some(if name == b"silent" {
+        Sound::Silent
+    } else {
+        Sound::Default
+    })
 }
 
 #[cfg(test)]
@@ -346,7 +362,9 @@ mod tests {
 
     #[test]
     fn unknown_keys_and_values_are_ignored() {
-        let c = chunk("f=a2l0dHk=:g=x:n=ZXJyb3I=:t=aW0=:z=9:long=1:o=sometimes:u=7:w=soon:a=wiggle,+focus;x");
+        let c = chunk(
+            "f=a2l0dHk=:g=x:n=ZXJyb3I=:t=aW0=:z=9:long=1:o=sometimes:u=7:w=soon:a=wiggle,+focus;x",
+        );
         assert_eq!(c.meta, Meta::default());
         assert_eq!(c.payload, Payload::Title);
         // A later value of the same key wins; an unknown one keeps the last.
@@ -364,11 +382,19 @@ mod tests {
     fn ids() {
         assert_eq!(chunk("i=Az09_+.-;x").id, Some(id("Az09_+.-")));
         let longest = "a".repeat(MAX_ID);
-        assert_eq!(chunk(&format!("i={longest};x")).id.map(|i| i.as_str().len()), Some(MAX_ID));
+        assert_eq!(
+            chunk(&format!("i={longest};x"))
+                .id
+                .map(|i| i.as_str().len()),
+            Some(MAX_ID)
+        );
         for bad in ["i=a b;x", "i=;x", "i=é;x", "i=a/b;x", "i=a\\x3b;x"] {
             assert_eq!(parse(bad.as_bytes()), None, "{bad:?}");
         }
-        assert_eq!(parse(format!("i={};x", "a".repeat(MAX_ID + 1)).as_bytes()), None);
+        assert_eq!(
+            parse(format!("i={};x", "a".repeat(MAX_ID + 1)).as_bytes()),
+            None
+        );
     }
 
     #[test]
@@ -398,7 +424,11 @@ mod tests {
             ("Title", Payload::Unsupported),
         ];
         for (value, kind) in kinds {
-            let body = if value.is_empty() { "i=q;text".to_string() } else { format!("i=q:p={value};text") };
+            let body = if value.is_empty() {
+                "i=q;text".to_string()
+            } else {
+                format!("i=q:p={value};text")
+            };
             let c = chunk(&body);
             assert_eq!(c.payload, kind, "{value:?}");
             assert_eq!(c.data.is_empty(), !kind.is_text(), "{value:?}");
@@ -410,7 +440,10 @@ mod tests {
         assert_eq!(chunk("w=-1;x").meta.expiry, Some(Expiry::Default));
         assert_eq!(chunk("w=-50;x").meta.expiry, Some(Expiry::Default));
         assert_eq!(chunk("w=0;x").meta.expiry, Some(Expiry::Never));
-        assert_eq!(chunk("w=10;x").meta.expiry, Some(Expiry::After(Duration::from_millis(10))));
+        assert_eq!(
+            chunk("w=10;x").meta.expiry,
+            Some(Expiry::After(Duration::from_millis(10)))
+        );
         for bad in ["w=;x", "w=1.5;x", "w=99999999999999999999;x", "w=1e3;x"] {
             assert_eq!(chunk(bad).meta.expiry, None, "{bad:?}");
         }
@@ -419,8 +452,16 @@ mod tests {
     #[test]
     fn sounds_are_base64_names() {
         assert_eq!(chunk("s=c2lsZW50;x").meta.sound, Some(Sound::Silent));
-        assert_eq!(chunk("s=c2lsZW50:s=c3lzdGVt;x").meta.sound, Some(Sound::Default), "`system` after it");
-        assert_eq!(chunk("s=d2FybmluZw==;x").meta.sound, Some(Sound::Default), "`warning`");
+        assert_eq!(
+            chunk("s=c2lsZW50:s=c3lzdGVt;x").meta.sound,
+            Some(Sound::Default),
+            "`system` after it"
+        );
+        assert_eq!(
+            chunk("s=d2FybmluZw==;x").meta.sound,
+            Some(Sound::Default),
+            "`warning`"
+        );
         // Not base64: ignored.
         assert_eq!(chunk("s=silent;x").meta.sound, None);
     }

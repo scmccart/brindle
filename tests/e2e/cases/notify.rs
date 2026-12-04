@@ -20,7 +20,10 @@ const PLAIN: &str = "PS1='$ '; clear\\r";
 /// A shell `printf` of `OSC 99 ; <body> ST` for each body, in order.
 /// Bodies are printf formats: `\342\200\250` is U+2028.
 fn osc99(bodies: &[&str]) -> String {
-    let sequences: String = bodies.iter().map(|body| format!(r"\033]99;{body}\033\\")).collect();
+    let sequences: String = bodies
+        .iter()
+        .map(|body| format!(r"\033]99;{body}\033\\"))
+        .collect();
     format!("printf '{sequences}'")
 }
 
@@ -52,7 +55,12 @@ fn screen_text(out: &Output) -> String {
 
 fn expect_reply(out: &Output, label: &str, reply: &str, what: &str) -> Result {
     let want = hex_reply(label, reply);
-    ensure!(out.dump.wait_timeouts.is_empty(), "{what}: a wait gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "{what}: a wait gave up: {:?}; screen {:?}",
+        out.dump.wait_timeouts,
+        out.dump.screen
+    );
     ensure!(
         screen_text(out).contains(&want),
         "{what}: the reply should read {reply:?} ({want}); screen {:?}",
@@ -75,7 +83,8 @@ fn osc99_run<'a>(ctx: &'a Ctx, label: &'static str, extra: &str) -> Run<'a> {
 
 /// The OSC 99 lines `osc99_run` logged for `label`.
 fn logged(ctx: &Ctx, label: &str) -> Vec<String> {
-    let text = std::fs::read_to_string(ctx.dir.join(format!("{label}-notify.log"))).unwrap_or_default();
+    let text =
+        std::fs::read_to_string(ctx.dir.join(format!("{label}-notify.log"))).unwrap_or_default();
     text.lines().map(str::to_string).collect()
 }
 
@@ -93,7 +102,8 @@ fn is_osc99(line: &str, title: &str, body: &str, flags: &[&str]) -> bool {
 
 fn expect_osc99(got: &[String], at: usize, title: &str, body: &str, flags: &[&str]) -> Result {
     ensure!(
-        got.get(at).is_some_and(|line| is_osc99(line, title, body, flags)),
+        got.get(at)
+            .is_some_and(|line| is_osc99(line, title, body, flags)),
         "notification {at} should be {title:?} — …, {body:?}, flags {flags:?}; the log has {got:?}"
     );
     Ok(())
@@ -111,7 +121,10 @@ pub fn osc99_chunks(ctx: &Ctx) -> Result<Outcome> {
         "i=s:e=1;sbG8=",
         "o=invisible;hidden",
     ]);
-    osc99_run(ctx, "chunks", "").send(&format!("{chunks}\\r")).dump_at(4.0).run()?;
+    osc99_run(ctx, "chunks", "")
+        .send(&format!("{chunks}\\r"))
+        .dump_at(4.0)
+        .run()?;
     let got = logged(ctx, "chunks");
     ensure!(got.len() == 2, "two notifications expected: {got:?}");
     expect_osc99(&got, 0, "Build", "3 failed, 9 passed", &["i=b"])?;
@@ -123,14 +136,29 @@ pub fn osc99_chunks(ctx: &Ctx) -> Result<Outcome> {
 /// marks it), an unnamed one never does, and the program's `p=close` closes
 /// it (a `close` line).
 pub fn osc99_update(ctx: &Ctx) -> Result<Outcome> {
-    let update = osc99(&["i=job;Running", "i=job;Failed", ";Unnamed", "i=job:p=close;", "i=gone:p=close;"]);
-    osc99_run(ctx, "update", "").send(&format!("{update}\\r")).dump_at(4.0).run()?;
+    let update = osc99(&[
+        "i=job;Running",
+        "i=job;Failed",
+        ";Unnamed",
+        "i=job:p=close;",
+        "i=gone:p=close;",
+    ]);
+    osc99_run(ctx, "update", "")
+        .send(&format!("{update}\\r"))
+        .dump_at(4.0)
+        .run()?;
     let got = logged(ctx, "update");
-    ensure!(got.len() == 4, "three notifications and a close expected: {got:?}");
+    ensure!(
+        got.len() == 4,
+        "three notifications and a close expected: {got:?}"
+    );
     expect_osc99(&got, 0, "Running", "", &["i=job"])?;
     expect_osc99(&got, 1, "Failed", "", &["i=job", "replaces"])?;
     expect_osc99(&got, 2, "Unnamed", "", &[])?;
-    ensure!(got[3] == "close\tosc99\ti=job", "the close line, then nothing for an unknown id: {got:?}");
+    ensure!(
+        got[3] == "close\tosc99\ti=job",
+        "the close line, then nothing for an unknown id: {got:?}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -150,7 +178,11 @@ pub fn osc99_query(ctx: &Ctx) -> Result<Outcome> {
         "a=focus,report:o=always,unfocused,invisible:u=0,1,2:p=title,body,?,close,alive,buttons:c=1:w=1:s=system,silent"
     };
     expect_reply(&out, "reply", &format!("i=q:p=?;{caps}"), "the query")?;
-    ensure!(logged(ctx, "query").is_empty(), "a query notifies nothing: {:?}", logged(ctx, "query"));
+    ensure!(
+        logged(ctx, "query").is_empty(),
+        "a query notifies nothing: {:?}",
+        logged(ctx, "query")
+    );
     Ok(Outcome::Pass)
 }
 
@@ -172,7 +204,10 @@ pub fn osc99_alive(ctx: &Ctx) -> Result<Outcome> {
     expect_reply(&out, "two", "i=a:p=close;", "the close report")?;
     expect_reply(&out, "three", "i=x:p=alive;b", "after the close")?;
     let got = logged(ctx, "alive");
-    ensure!(got.len() == 3 && got[2] == "close\tosc99\ti=a", "two notifications, then a's close: {got:?}");
+    ensure!(
+        got.len() == 3 && got[2] == "close\tosc99\ti=a",
+        "two notifications, then a's close: {got:?}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -186,12 +221,33 @@ pub fn osc99_off(ctx: &Ctx) -> Result<Outcome> {
         r#"{command}; read -rs -t {} -d c r && echo "first"":$(printf %s "$r" | od -An -tx1 | tr -d '[:space:]')"\r"#,
         ctx.secs(3.0)
     );
-    let out = osc99_run(ctx, "off", "osc99 = false\n").send(&read).wait_for("first:").dump_at(5.0).run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "a wait gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
+    let out = osc99_run(ctx, "off", "osc99 = false\n")
+        .send(&read)
+        .wait_for("first:")
+        .dump_at(5.0)
+        .run()?;
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "a wait gave up: {:?}; screen {:?}",
+        out.dump.wait_timeouts,
+        out.dump.screen
+    );
     // `ESC [ ?`: the device attributes reply, with no `ESC ] 99` before it.
-    let first = out.dump.screen.iter().find_map(|line| line.strip_prefix("first:")).unwrap_or_default();
-    ensure!(first.starts_with("1b5b3f"), "the first reply should be DA1's, not OSC 99's: {first:?}");
-    ensure!(logged(ctx, "off").is_empty(), "nothing notifies: {:?}", logged(ctx, "off"));
+    let first = out
+        .dump
+        .screen
+        .iter()
+        .find_map(|line| line.strip_prefix("first:"))
+        .unwrap_or_default();
+    ensure!(
+        first.starts_with("1b5b3f"),
+        "the first reply should be DA1's, not OSC 99's: {first:?}"
+    );
+    ensure!(
+        logged(ctx, "off").is_empty(),
+        "nothing notifies: {:?}",
+        logged(ctx, "off")
+    );
     Ok(Outcome::Pass)
 }
 
@@ -203,10 +259,22 @@ pub fn osc99_buttons(ctx: &Ctx) -> Result<Outcome> {
     let labels = ["Allow", "Deny", "", "Three", "Four", "Five"].join(sep);
     let buttons = format!("i=p:a=report:d=0:p=buttons;{labels}");
     let chunks = osc99(&[&buttons, "i=p;Run cargo test?", "i=p;Ran"]);
-    osc99_run(ctx, "buttons", "").send(&format!("{chunks}\\r")).dump_at(4.0).run()?;
+    osc99_run(ctx, "buttons", "")
+        .send(&format!("{chunks}\\r"))
+        .dump_at(4.0)
+        .run()?;
     let got = logged(ctx, "buttons");
-    ensure!(got.len() == 2, "a notification and its update expected: {got:?}");
-    expect_osc99(&got, 0, "Run cargo test?", "", &["i=p", "buttons=Allow|Deny|Three|Four"])?;
+    ensure!(
+        got.len() == 2,
+        "a notification and its update expected: {got:?}"
+    );
+    expect_osc99(
+        &got,
+        0,
+        "Run cargo test?",
+        "",
+        &["i=p", "buttons=Allow|Deny|Three|Four"],
+    )?;
     expect_osc99(&got, 1, "Ran", "", &["i=p", "replaces"])?;
     Ok(Outcome::Pass)
 }
@@ -215,10 +283,17 @@ pub fn osc99_buttons(ctx: &Ctx) -> Result<Outcome> {
 /// on Linux `u=2` is sent critical.
 pub fn osc99_silent(ctx: &Ctx) -> Result<Outcome> {
     let chunks = osc99(&["s=c2lsZW50:u=2;Synced", "s=d2FybmluZw==;Warned"]);
-    osc99_run(ctx, "silent", "").send(&format!("{chunks}\\r")).dump_at(4.0).run()?;
+    osc99_run(ctx, "silent", "")
+        .send(&format!("{chunks}\\r"))
+        .dump_at(4.0)
+        .run()?;
     let got = logged(ctx, "silent");
     ensure!(got.len() == 2, "two notifications expected: {got:?}");
-    let silent: &[&str] = if cfg!(windows) { &["silent"] } else { &["silent", "urgency=critical"] };
+    let silent: &[&str] = if cfg!(windows) {
+        &["silent"]
+    } else {
+        &["silent", "urgency=critical"]
+    };
     expect_osc99(&got, 0, "Synced", "", silent)?;
     expect_osc99(&got, 1, "Warned", "", &[])?;
     Ok(Outcome::Pass)
@@ -235,9 +310,18 @@ pub fn osc_local(ctx: &Ctx) -> Result<Outcome> {
         .send(r"printf '\033]777;notify;Build;done; 0 errors\a\033]9;4;1;50\a\033]9;9;/tmp\a\033]9;Ping\a'\r")
         .dump_at(4.0)
         .run()?;
-    let title = out.dump.tabs.iter().find(|(_, active)| *active).map(|(t, _)| t.clone()).unwrap_or_default();
+    let title = out
+        .dump
+        .tabs
+        .iter()
+        .find(|(_, active)| *active)
+        .map(|(t, _)| t.clone())
+        .unwrap_or_default();
     let got = notifications(ctx);
-    let want = [format!("osc777\tBuild — {title}\tdone; 0 errors"), format!("osc9\t{title}\tPing")];
+    let want = [
+        format!("osc777\tBuild — {title}\tdone; 0 errors"),
+        format!("osc9\t{title}\tPing"),
+    ];
     ensure!(got == want, "notifications {got:?}, expected {want:?}");
     Ok(Outcome::Pass)
 }
@@ -286,7 +370,11 @@ pub fn background_tab(ctx: &Ctx) -> Result<Outcome> {
         .send(&gate.open())
         .dump_at(7.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "expected the second tab active: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "expected the second tab active: {:?}",
+        out.dump.tabs
+    );
     let mut got = notifications(ctx);
     got.sort();
     ensure!(

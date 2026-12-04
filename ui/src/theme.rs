@@ -190,7 +190,10 @@ impl UiTheme {
     /// Makes `tokens` the window's set and redraws every window, which is all
     /// a switch takes: components read the set on each render.
     pub fn set(tokens: Tokens, cx: &mut App) {
-        cx.set_global(UiTheme { tokens, scope: Cell::new(None) });
+        cx.set_global(UiTheme {
+            tokens,
+            scope: Cell::new(None),
+        });
         cx.refresh_windows();
     }
 
@@ -257,7 +260,9 @@ impl Global for UiFont {}
 impl UiFont {
     /// Makes `family` the chrome's and redraws every window.
     pub fn set(family: impl Into<SharedString>, cx: &mut App) {
-        cx.set_global(UiFont { family: family.into() });
+        cx.set_global(UiFont {
+            family: family.into(),
+        });
         cx.refresh_windows();
     }
 }
@@ -316,13 +321,48 @@ mod tests {
         let dark = Tokens::neutral_dark();
         // (name, token, the hex written in the set, shadcn's oklch value)
         let cases = [
-            ("light background", light.background, [0xff, 0xff, 0xff], (1.0, 0., 0.)),
-            ("light primary", light.primary, [0x17, 0x17, 0x17], (0.205, 0., 0.)),
-            ("light border", light.border, [0xe5, 0xe5, 0xe5], (0.922, 0., 0.)),
-            ("light ring", light.ring, [0xa1, 0xa1, 0xa1], (0.708, 0., 0.)),
-            ("dark background", dark.background, [0x0a, 0x0a, 0x0a], (0.145, 0., 0.)),
-            ("dark primary", dark.primary, [0xe5, 0xe5, 0xe5], (0.922, 0., 0.)),
-            ("dark border", dark.border, [0xff, 0xff, 0xff], (1.0, 0., 0.)),
+            (
+                "light background",
+                light.background,
+                [0xff, 0xff, 0xff],
+                (1.0, 0., 0.),
+            ),
+            (
+                "light primary",
+                light.primary,
+                [0x17, 0x17, 0x17],
+                (0.205, 0., 0.),
+            ),
+            (
+                "light border",
+                light.border,
+                [0xe5, 0xe5, 0xe5],
+                (0.922, 0., 0.),
+            ),
+            (
+                "light ring",
+                light.ring,
+                [0xa1, 0xa1, 0xa1],
+                (0.708, 0., 0.),
+            ),
+            (
+                "dark background",
+                dark.background,
+                [0x0a, 0x0a, 0x0a],
+                (0.145, 0., 0.),
+            ),
+            (
+                "dark primary",
+                dark.primary,
+                [0xe5, 0xe5, 0xe5],
+                (0.922, 0., 0.),
+            ),
+            (
+                "dark border",
+                dark.border,
+                [0xff, 0xff, 0xff],
+                (1.0, 0., 0.),
+            ),
             ("dark ring", dark.ring, [0x73, 0x73, 0x73], (0.556, 0., 0.)),
         ];
         for (name, token, expected, (l, c, h)) in cases {
@@ -367,7 +407,11 @@ mod tests {
         let luminance = |c: [u8; 3]| {
             let lin = |v: u8| {
                 let c = f64::from(v) / 255.;
-                if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
             };
             0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
         };
@@ -380,10 +424,16 @@ mod tests {
     /// destructive colour (the warning icon, the border) at 3:1.
     #[test]
     fn the_destructive_tint_is_the_card_twelve_percent_towards_destructive() {
-        for (name, set) in [("light", Tokens::neutral_light()), ("dark", Tokens::neutral_dark())] {
+        for (name, set) in [
+            ("light", Tokens::neutral_light()),
+            ("dark", Tokens::neutral_dark()),
+        ] {
             let (card, red) = (bytes(set.card), bytes(set.destructive));
             let mixed: Vec<u8> = (0..3)
-                .map(|i| (f64::from(card[i]) + (f64::from(red[i]) - f64::from(card[i])) * 0.12).round() as u8)
+                .map(|i| {
+                    (f64::from(card[i]) + (f64::from(red[i]) - f64::from(card[i])) * 0.12).round()
+                        as u8
+                })
                 .collect();
             assert_eq!(bytes(set.destructive_tint).to_vec(), mixed, "{name}");
             let text = contrast(set.card_foreground, set.destructive_tint);
@@ -397,11 +447,27 @@ mod tests {
     /// with the foreground at 4.5:1 on each.
     #[test]
     fn the_neutral_diff_tints_are_green_and_red_and_legible() {
-        for (name, set) in [("light", Tokens::neutral_light()), ("dark", Tokens::neutral_dark())] {
-            let (added, removed, muted) = (bytes(set.diff_added), bytes(set.diff_removed), bytes(set.muted));
-            assert!(added != muted && removed != muted && added != removed, "{name}");
-            assert!(added[1] > added[0] && added[1] > added[2], "{name}: added is green {added:?}");
-            assert!(removed[0] > removed[1] && removed[0] > removed[2], "{name}: removed is red {removed:?}");
+        for (name, set) in [
+            ("light", Tokens::neutral_light()),
+            ("dark", Tokens::neutral_dark()),
+        ] {
+            let (added, removed, muted) = (
+                bytes(set.diff_added),
+                bytes(set.diff_removed),
+                bytes(set.muted),
+            );
+            assert!(
+                added != muted && removed != muted && added != removed,
+                "{name}"
+            );
+            assert!(
+                added[1] > added[0] && added[1] > added[2],
+                "{name}: added is green {added:?}"
+            );
+            assert!(
+                removed[0] > removed[1] && removed[0] > removed[2],
+                "{name}: removed is red {removed:?}"
+            );
             for (what, tint) in [("added", set.diff_added), ("removed", set.diff_removed)] {
                 let text = contrast(set.foreground, tint);
                 assert!(text >= 4.5, "{name}: foreground on diff_{what} {text:.2}");
@@ -423,7 +489,10 @@ mod tests {
         assert_eq!(t.radius_md(), rems(0.5));
         assert_eq!(t.radius_lg(), rems(0.625));
         assert_eq!(t.radius_xl(), rems(0.875));
-        let square = Tokens { radius: rems(0.), ..t };
+        let square = Tokens {
+            radius: rems(0.),
+            ..t
+        };
         assert_eq!(square.radius_sm(), rems(0.));
     }
 }

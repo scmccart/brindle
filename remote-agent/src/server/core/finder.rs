@@ -61,7 +61,11 @@ impl<L: EventLoop> Core<L> {
     /// `AGENT_FIND_FILES` from `client`: a worker searches the attached
     /// agent session's directory, or the `ERROR` says why not.
     pub(super) fn client_find_files(&mut self, client: Token, find: client::AgentFindFiles) {
-        let client::AgentFindFiles { req, session: id, query } = find;
+        let client::AgentFindFiles {
+            req,
+            session: id,
+            query,
+        } = find;
         let Some(session) = self.attached_session(client, id, Some(req)) else {
             return;
         };
@@ -69,7 +73,10 @@ impl<L: EventLoop> Core<L> {
         let root = match session.kind() {
             SessionKind::Agent => session.meta.cwd.clone(),
             SessionKind::Terminal => {
-                return self.send_client(client, refuse(format!("session {id} is not an agent session")));
+                return self.send_client(
+                    client,
+                    refuse(format!("session {id} is not an agent session")),
+                );
             }
         };
         let Some(root) = root else {
@@ -78,7 +85,10 @@ impl<L: EventLoop> Core<L> {
         };
         let query = match Query::parse(&query) {
             Ok(query) => query,
-            Err(refusal) => return self.send_client(client, refuse(format!("session {id}: {}", refusal.text()))),
+            Err(refusal) => {
+                return self
+                    .send_client(client, refuse(format!("session {id}: {}", refusal.text())));
+            }
         };
         if self.finder.running >= files::MAX_SEARCHES {
             let message = format!("session {id}: too many file searches are running");
@@ -86,23 +96,25 @@ impl<L: EventLoop> Core<L> {
         }
         let sender = self.finder.sender.clone();
         let waker = self.ev.waker();
-        let worker = std::thread::Builder::new().name("file-search".into()).spawn(move || {
-            let shown = query.text().to_string();
-            hold_at_gate();
-            let outcome = catch_unwind(AssertUnwindSafe(|| walk(&query, &root)))
-                .unwrap_or_else(|_| Err("the search failed".to_string()));
-            let done = Done {
-                client,
-                req,
-                session: id,
-                query: shown,
-                outcome: outcome.map_err(|why| format!("session {id}: {why}")),
-            };
-            // A core that went has nothing to answer.
-            if sender.send(done).is_ok() {
-                let _ = waker.wake();
-            }
-        });
+        let worker = std::thread::Builder::new()
+            .name("file-search".into())
+            .spawn(move || {
+                let shown = query.text().to_string();
+                hold_at_gate();
+                let outcome = catch_unwind(AssertUnwindSafe(|| walk(&query, &root)))
+                    .unwrap_or_else(|_| Err("the search failed".to_string()));
+                let done = Done {
+                    client,
+                    req,
+                    session: id,
+                    query: shown,
+                    outcome: outcome.map_err(|why| format!("session {id}: {why}")),
+                };
+                // A core that went has nothing to answer.
+                if sender.send(done).is_ok() {
+                    let _ = waker.wake();
+                }
+            });
         match worker {
             Ok(_) => self.finder.running += 1,
             Err(failure) => {
@@ -172,12 +184,19 @@ fn walk(query: &Query, root: &str) -> Result<files::Outcome, String> {
         |dir| platform::files::read_dir(&below(&root, dir)),
         || Instant::now() >= deadline,
     )
-    .map_err(|failure| format!("can't read the session's directory {}: {failure}", root.display()))
+    .map_err(|failure| {
+        format!(
+            "can't read the session's directory {}: {failure}",
+            root.display()
+        )
+    })
 }
 
 /// The directory `dir` (relative, `/` between names) below `root`.
 fn below(root: &Path, dir: &str) -> PathBuf {
-    dir.split('/').filter(|name| !name.is_empty()).fold(root.to_path_buf(), |path, name| path.join(name))
+    dir.split('/')
+        .filter(|name| !name.is_empty())
+        .fold(root.to_path_buf(), |path, name| path.join(name))
 }
 
 #[cfg(test)]
@@ -188,6 +207,9 @@ mod tests {
     fn a_relative_directory_is_joined_name_by_name() {
         let root = Path::new("/w");
         assert_eq!(below(root, ""), PathBuf::from("/w"));
-        assert_eq!(below(root, "src/agent"), Path::new("/w").join("src").join("agent"));
+        assert_eq!(
+            below(root, "src/agent"),
+            Path::new("/w").join("src").join("agent")
+        );
     }
 }

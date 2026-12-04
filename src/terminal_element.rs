@@ -16,18 +16,19 @@ use alacritty_terminal::term::search::Match;
 use alacritty_terminal::vte::ansi::{self, CursorShape, NamedColor, Rgb};
 use gpui::{
     App, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, ElementInputHandler,
-    Entity, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
-    ShapedLine, SharedString, StrikethroughStyle, Style, TextRun, UnderlineStyle, Window, fill,
-    outline, point, px, relative, size,
+    Entity, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
+    InspectorElementId, IntoElement, LayoutId, ModifiersChangedEvent, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent, ShapedLine, SharedString,
+    StrikethroughStyle, Style, TextRun, UnderlineStyle, Window, fill, outline, point, px, relative,
+    size,
 };
 
 use brindle_term_core::emulator::MIN_COLS;
 
 use crate::latency::Latency;
 use crate::settings::Settings;
-use crate::terminal::{pointer, search};
 use crate::terminal::{DIM_FACTOR, GridSize, resolve_color};
+use crate::terminal::{pointer, search};
 use crate::terminal_view::{GridLayout, TerminalView};
 use crate::theme::Color;
 
@@ -51,12 +52,22 @@ pub fn cell_metrics(font_size_override: Option<f32>, window: &Window, cx: &App) 
         .map(|s| s.width)
         .unwrap_or(font_size * 0.6);
     let line_height = (font_size * settings.line_height()).round();
-    CellMetrics { font, font_size, cell_width, line_height }
+    CellMetrics {
+        font,
+        font_size,
+        cell_width,
+        line_height,
+    }
 }
 
 /// How many whole cells fit in `size` after `padding` on every side, at
 /// least [`MIN_COLS`] columns and 2 rows.
-pub fn fit_grid(size: gpui::Size<Pixels>, padding: Pixels, cell_width: Pixels, line_height: Pixels) -> (usize, usize) {
+pub fn fit_grid(
+    size: gpui::Size<Pixels>,
+    padding: Pixels,
+    cell_width: Pixels,
+    line_height: Pixels,
+) -> (usize, usize) {
     let width = size.width - padding * 2.0;
     let height = size.height - padding * 2.0;
     (
@@ -185,8 +196,12 @@ impl Element for TerminalElement {
         // Search matches in view, found when the query, the output or the
         // view changed: no scan here (`process R14`).
         let highlights = view.find_highlights();
-        let CellMetrics { font: base_font, font_size, cell_width, line_height } =
-            cell_metrics(view.font_size_override, window, cx);
+        let CellMetrics {
+            font: base_font,
+            font_size,
+            cell_width,
+            line_height,
+        } = cell_metrics(view.font_size_override, window, cx);
         let padding = px(Settings::get(cx).config.padding);
         let text_system = window.text_system().clone();
 
@@ -220,7 +235,10 @@ impl Element for TerminalElement {
 
         let term = terminal.term().lock();
         // Read under the lock, so it matches the grid being snapshotted.
-        let output = (terminal.output_marker().generation(), terminal.output_marker().at());
+        let output = (
+            terminal.output_marker().generation(),
+            terminal.output_marker().at(),
+        );
         let content = term.renderable_content();
         let colors = content.colors;
         let display_offset = content.display_offset as i32;
@@ -236,7 +254,9 @@ impl Element for TerminalElement {
         // moved a scrolled-back view before its notify) would land on the
         // wrong rows: none are drawn this frame, and the view finds them
         // for this one and draws again.
-        let cached = highlights.as_ref().map(|h| search::cached(h.visible.as_ref(), search::view_key(&term)));
+        let cached = highlights
+            .as_ref()
+            .map(|h| search::cached(h.visible.as_ref(), search::view_key(&term)));
         let (fresh, stale_matches): (Option<Arc<[Match]>>, bool) = match cached {
             Some(search::Cached::Fresh(matches)) => (Some(matches), false),
             Some(search::Cached::Stale) => (None, true),
@@ -248,7 +268,9 @@ impl Element for TerminalElement {
         let mut next_match = 0;
         let mouse_mode = content.mode.intersects(TermMode::MOUSE_MODE);
         // The program's shape on the screen being drawn: a field read.
-        let program_pointer = terminal.pointer().top(pointer::Screen::of(content.mode.contains(TermMode::ALT_SCREEN)));
+        let program_pointer = terminal.pointer().top(pointer::Screen::of(
+            content.mode.contains(TermMode::ALT_SCREEN),
+        ));
 
         // Cursor placement in viewport coordinates.
         let cursor_point = content.cursor.point;
@@ -299,11 +321,17 @@ impl Element for TerminalElement {
             let line = line as usize;
             let col = indexed.point.column.0;
             if col >= cols
-                || cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                || cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
             {
                 continue;
             }
-            let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            let width = if cell.flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            };
 
             let (mut fg, mut bg) = (cell.fg, cell.bg);
             if cell.flags.contains(Flags::INVERSE) {
@@ -314,9 +342,9 @@ impl Element for TerminalElement {
             if cell.flags.contains(Flags::DIM) {
                 fg_rgb = mix(fg_rgb, bg_rgb, DIM_FACTOR);
             }
-            let selected = content
-                .selection
-                .is_some_and(|s| s.contains(GridPoint::new(indexed.point.line, indexed.point.column)));
+            let selected = content.selection.is_some_and(|s| {
+                s.contains(GridPoint::new(indexed.point.line, indexed.point.column))
+            });
             let point = GridPoint::new(indexed.point.line, indexed.point.column);
             while next_match < matches.len() && *matches[next_match].end() < point {
                 next_match += 1;
@@ -330,7 +358,9 @@ impl Element for TerminalElement {
                         fg_rgb = sfg;
                     }
                 }
-                Highlight::FocusedMatch => (bg_rgb, fg_rgb) = (focused_bg.into(), focused_fg.into()),
+                Highlight::FocusedMatch => {
+                    (bg_rgb, fg_rgb) = (focused_bg.into(), focused_fg.into())
+                }
                 Highlight::Match => (bg_rgb, fg_rgb) = (match_bg.into(), match_fg.into()),
                 Highlight::None => {}
             }
@@ -348,7 +378,9 @@ impl Element for TerminalElement {
             // Background runs.
             let needs_bg = bg_rgb != default_bg;
             match &mut bg_run {
-                Some((l, _, end, color)) if *l == line && *end == col && *color == bg_rgb && needs_bg => {
+                Some((l, _, end, color))
+                    if *l == line && *end == col && *color == bg_rgb && needs_bg =>
+                {
                     *end = col + width;
                 }
                 _ => {
@@ -375,12 +407,22 @@ impl Element for TerminalElement {
                 .underline_color()
                 .map(|c| rgb_hsla(resolve_color(c, colors, theme)))
                 .unwrap_or(fg_hsla);
-            let in_link = hovered_link.as_ref().is_some_and(|l| l.contains(indexed.point));
+            let in_link = hovered_link
+                .as_ref()
+                .is_some_and(|l| l.contains(indexed.point));
             let underline = if in_link {
-                Some(UnderlineStyle { thickness: px(1.0), color: Some(fg_hsla), wavy: false })
+                Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(fg_hsla),
+                    wavy: false,
+                })
             } else if cell.flags.intersects(Flags::ALL_UNDERLINES) {
                 Some(UnderlineStyle {
-                    thickness: if cell.flags.contains(Flags::DOUBLE_UNDERLINE) { px(2.0) } else { px(1.0) },
+                    thickness: if cell.flags.contains(Flags::DOUBLE_UNDERLINE) {
+                        px(2.0)
+                    } else {
+                        px(1.0)
+                    },
                     color: Some(underline_color),
                     wavy: cell.flags.contains(Flags::UNDERCURL),
                 })
@@ -421,14 +463,25 @@ impl Element for TerminalElement {
             if let Some(extra) = cell.zerowidth() {
                 text.extend(extra.iter());
             }
-            batches.push(Batch { line, start_col: col, next_col: col + width, text, style, isolated });
+            batches.push(Batch {
+                line,
+                start_col: col,
+                next_col: col + width,
+                text,
+                style,
+                isolated,
+            });
         }
         flush_bg(&mut bg_run, &mut rects);
 
         // Cursor geometry.
         let cursor = cursor_visible.then(|| {
             let (line, col) = cursor_cell;
-            let cb = cell_bounds(line, col.min(cols.saturating_sub(1)), if cursor_is_wide { 2 } else { 1 });
+            let cb = cell_bounds(
+                line,
+                col.min(cols.saturating_sub(1)),
+                if cursor_is_wide { 2 } else { 1 },
+            );
             let thickness = px((f32::from(cell_width) / 8.0).max(1.0).round());
             #[allow(
                 clippy::wildcard_enum_match_arm,
@@ -446,7 +499,11 @@ impl Element for TerminalElement {
         });
         let cursor_cell_bounds = {
             let (line, col) = cursor_cell;
-            cell_bounds(line.min(rows.saturating_sub(1)), col.min(cols.saturating_sub(1)), 1)
+            cell_bounds(
+                line.min(rows.saturating_sub(1)),
+                col.min(cols.saturating_sub(1)),
+                1,
+            )
         };
 
         // Failed commands get a thin bar at the grid's left edge: in the
@@ -454,17 +511,35 @@ impl Element for TerminalElement {
         let mut marks = Vec::new();
         if mark_failed {
             let top = -(display_offset as i64);
-            let spans = terminal.marks().lock().failed_spans(top, top + rows as i64 - 1);
+            let spans = terminal
+                .marks()
+                .lock()
+                .failed_spans(top, top + rows as i64 - 1);
             if !spans.is_empty() {
-                let width = if f32::from(padding) >= 6.0 { px(3.0) } else { px(2.0) };
-                let x = if padding >= width + px(1.0) { origin.x - width - px(1.0) } else { origin.x };
-                let color = rgb_hsla(resolve_color(ansi::Color::Named(NamedColor::Red), colors, theme));
+                let width = if f32::from(padding) >= 6.0 {
+                    px(3.0)
+                } else {
+                    px(2.0)
+                };
+                let x = if padding >= width + px(1.0) {
+                    origin.x - width - px(1.0)
+                } else {
+                    origin.x
+                };
+                let color = rgb_hsla(resolve_color(
+                    ansi::Color::Named(NamedColor::Red),
+                    colors,
+                    theme,
+                ));
                 for (first, last) in spans {
                     let first = (first - top).max(0) as usize;
                     let last = ((last - top) as usize).min(rows.saturating_sub(1));
                     let y0 = cell_y(first).round();
                     let y1 = cell_y(last + 1).round();
-                    marks.push((Bounds::new(point(x.round(), y0), size(width, y1 - y0)), color));
+                    marks.push((
+                        Bounds::new(point(x.round(), y0), size(width, y1 - y0)),
+                        color,
+                    ));
                 }
             }
         }
@@ -491,7 +566,8 @@ impl Element for TerminalElement {
                     color: Some(batch.style.fg),
                 }),
             };
-            let shaped = text_system.shape_line(SharedString::from(batch.text), font_size, &[run], None);
+            let shaped =
+                text_system.shape_line(SharedString::from(batch.text), font_size, &[run], None);
             lines.push((point(cell_x(batch.start_col), cell_y(batch.line)), shaped));
         }
 
@@ -502,13 +578,21 @@ impl Element for TerminalElement {
                 font: base_font.clone(),
                 color: rgb_hsla(default_fg),
                 background_color: None,
-                underline: Some(UnderlineStyle { thickness: px(1.0), color: None, wavy: false }),
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: None,
+                    wavy: false,
+                }),
                 strikethrough: None,
             };
             let shaped = text_system.shape_line(SharedString::from(text), font_size, &[run], None);
             let width = shaped.width;
             let origin = cursor_cell_bounds.origin;
-            (origin, shaped, Bounds::new(origin, size(width, line_height)))
+            (
+                origin,
+                shaped,
+                Bounds::new(origin, size(width, line_height)),
+            )
         });
 
         rects.extend(box_rects);
@@ -537,7 +621,12 @@ impl Element for TerminalElement {
             cursor,
             preedit,
             line_height,
-            pointer: pointer::choose(hovered_link.is_some(), selecting, program_pointer, mouse_mode),
+            pointer: pointer::choose(
+                hovered_link.is_some(),
+                selecting,
+                program_pointer,
+                mouse_mode,
+            ),
             output,
         }
     }
@@ -590,7 +679,11 @@ impl Element for TerminalElement {
         }
 
         let focus = self.view.read(cx).focus_handle.clone();
-        window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
         // Over the grid only: the program's shape never reaches the chrome.
         window.set_cursor_style(frame.pointer, &frame.hitbox);
         // A pointer that changed with no mouse move (a drag's press or
@@ -638,7 +731,9 @@ impl Element for TerminalElement {
         window.on_modifiers_changed(move |e: &ModifiersChangedEvent, window, cx| {
             if hitbox.is_hovered(window) {
                 let position = window.mouse_position();
-                view.update(cx, |view, cx| view.modifiers_changed(position, e.modifiers, cx));
+                view.update(cx, |view, cx| {
+                    view.modifiers_changed(position, e.modifiers, cx)
+                });
             } else if view.read(cx).hovered_link.is_some() {
                 view.update(cx, |view, cx| view.clear_hover(cx));
             }
@@ -677,7 +772,16 @@ pub mod box_drawing {
 
     impl Rect {
         const fn area(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
-            Rect { x0, y0, x1, y1, stroke_x: 0.0, stroke_y: 0.0, offset_x: 0.0, offset_y: 0.0 }
+            Rect {
+                x0,
+                y0,
+                x1,
+                y1,
+                stroke_x: 0.0,
+                stroke_y: 0.0,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            }
         }
 
         pub fn place(&self, cell: Bounds<Pixels>) -> Bounds<Pixels> {
@@ -702,7 +806,13 @@ pub mod box_drawing {
                 y0 = c;
                 y1 = c + t;
             }
-            Bounds::new(point(px(x0.round()), px(y0.round())), size(px((x1 - x0).round().max(1.0)), px((y1 - y0).round().max(1.0))))
+            Bounds::new(
+                point(px(x0.round()), px(y0.round())),
+                size(
+                    px((x1 - x0).round().max(1.0)),
+                    px((y1 - y0).round().max(1.0)),
+                ),
+            )
         }
     }
 
@@ -794,7 +904,11 @@ pub mod box_drawing {
             }),
             3 => {
                 for off in [-0.5, 0.5] {
-                    out.push(Rect { stroke_x: 1.0, offset_x: off, ..Rect::area(0.5, from, 0.5, to) });
+                    out.push(Rect {
+                        stroke_x: 1.0,
+                        offset_x: off,
+                        ..Rect::area(0.5, from, 0.5, to)
+                    });
                 }
             }
             _ => {}
@@ -806,7 +920,11 @@ pub mod box_drawing {
             }),
             3 => {
                 for off in [-0.5, 0.5] {
-                    out.push(Rect { stroke_y: 1.0, offset_y: off, ..Rect::area(from, 0.5, to, 0.5) });
+                    out.push(Rect {
+                        stroke_y: 1.0,
+                        offset_y: off,
+                        ..Rect::area(from, 0.5, to, 0.5)
+                    });
                 }
             }
             _ => {}
@@ -846,12 +964,30 @@ pub mod box_drawing {
             '▗' => smallvec![Rect::area(0.5, 0.5, 1.0, 1.0)],
             '▘' => smallvec![Rect::area(0.0, 0.0, 0.5, 0.5)],
             '▝' => smallvec![Rect::area(0.5, 0.0, 1.0, 0.5)],
-            '▙' => smallvec![Rect::area(0.0, 0.0, 0.5, 1.0), Rect::area(0.5, 0.5, 1.0, 1.0)],
-            '▚' => smallvec![Rect::area(0.0, 0.0, 0.5, 0.5), Rect::area(0.5, 0.5, 1.0, 1.0)],
-            '▛' => smallvec![Rect::area(0.0, 0.0, 1.0, 0.5), Rect::area(0.0, 0.5, 0.5, 1.0)],
-            '▜' => smallvec![Rect::area(0.0, 0.0, 1.0, 0.5), Rect::area(0.5, 0.5, 1.0, 1.0)],
-            '▞' => smallvec![Rect::area(0.5, 0.0, 1.0, 0.5), Rect::area(0.0, 0.5, 0.5, 1.0)],
-            '▟' => smallvec![Rect::area(0.5, 0.0, 1.0, 0.5), Rect::area(0.0, 0.5, 1.0, 1.0)],
+            '▙' => smallvec![
+                Rect::area(0.0, 0.0, 0.5, 1.0),
+                Rect::area(0.5, 0.5, 1.0, 1.0)
+            ],
+            '▚' => smallvec![
+                Rect::area(0.0, 0.0, 0.5, 0.5),
+                Rect::area(0.5, 0.5, 1.0, 1.0)
+            ],
+            '▛' => smallvec![
+                Rect::area(0.0, 0.0, 1.0, 0.5),
+                Rect::area(0.0, 0.5, 0.5, 1.0)
+            ],
+            '▜' => smallvec![
+                Rect::area(0.0, 0.0, 1.0, 0.5),
+                Rect::area(0.5, 0.5, 1.0, 1.0)
+            ],
+            '▞' => smallvec![
+                Rect::area(0.5, 0.0, 1.0, 0.5),
+                Rect::area(0.0, 0.5, 0.5, 1.0)
+            ],
+            '▟' => smallvec![
+                Rect::area(0.5, 0.0, 1.0, 0.5),
+                Rect::area(0.0, 0.5, 1.0, 1.0)
+            ],
             _ => return None,
         })
     }
@@ -878,7 +1014,10 @@ pub mod box_drawing {
         fn a_tiny_width_fits_min_cols_and_two_rows() {
             use super::super::{MIN_COLS, fit_grid};
             let tiny = size(px(5.0), px(5.0));
-            assert_eq!(fit_grid(tiny, px(4.0), px(8.0), px(16.0)), (usize::from(MIN_COLS), 2));
+            assert_eq!(
+                fit_grid(tiny, px(4.0), px(8.0), px(16.0)),
+                (usize::from(MIN_COLS), 2)
+            );
             let roomy = size(px(808.0), px(400.0));
             assert_eq!(fit_grid(roomy, px(4.0), px(8.0), px(16.0)), (100, 24));
         }
@@ -886,7 +1025,10 @@ pub mod box_drawing {
         #[test]
         fn vertical_line_spans_full_cell_height() {
             let rects = rects('│').unwrap();
-            let top = rects.iter().map(|r| r.place(cell()).origin.y).fold(f32::MAX, |a, b| a.min(f32::from(b)));
+            let top = rects
+                .iter()
+                .map(|r| r.place(cell()).origin.y)
+                .fold(f32::MAX, |a, b| a.min(f32::from(b)));
             let bottom = rects
                 .iter()
                 .map(|r| r.place(cell()).bottom())
@@ -908,8 +1050,14 @@ pub mod box_drawing {
             assert_eq!(full, cell());
             let lower = rects('▄').unwrap()[0].place(cell());
             assert_eq!(f32::from(lower.origin.y), 210.0);
-            assert_eq!(f32::from(rects('▏').unwrap()[0].place(cell()).size.width), 1.0);
-            assert_eq!(f32::from(rects('▉').unwrap()[0].place(cell()).size.width), 7.0);
+            assert_eq!(
+                f32::from(rects('▏').unwrap()[0].place(cell()).size.width),
+                1.0
+            );
+            assert_eq!(
+                f32::from(rects('▉').unwrap()[0].place(cell()).size.width),
+                7.0
+            );
         }
 
         #[test]
@@ -939,27 +1087,40 @@ mod tests {
     /// wide, 100 cells of 8, where once would leave 101.
     #[test]
     fn fit_grid_takes_the_padding_off_both_sides() {
-        assert_eq!(fit_grid(size(px(816.0), px(416.0)), px(8.0), px(8.0), px(16.0)), (100, 25));
-        assert_eq!(fit_grid(size(px(800.0), px(400.0)), px(0.0), px(8.0), px(16.0)), (100, 25));
+        assert_eq!(
+            fit_grid(size(px(816.0), px(416.0)), px(8.0), px(8.0), px(16.0)),
+            (100, 25)
+        );
+        assert_eq!(
+            fit_grid(size(px(800.0), px(400.0)), px(0.0), px(8.0), px(16.0)),
+            (100, 25)
+        );
     }
 
     /// Only whole cells count: a part of a cell or a line is dropped.
     #[test]
     fn fit_grid_rounds_down() {
-        let fit = |width: f32, height: f32| fit_grid(size(px(width), px(height)), px(4.0), px(8.0), px(16.0));
+        let fit = |width: f32, height: f32| {
+            fit_grid(size(px(width), px(height)), px(4.0), px(8.0), px(16.0))
+        };
         // 807 / 8 = 100.875 and 399 / 16 = 24.94.
         assert_eq!(fit(815.0, 407.0), (100, 24));
         // 799 / 8 = 99.875 and 384 / 16 = 24 exactly.
         assert_eq!(fit(807.0, 392.0), (99, 24));
         // A fractional cell width: 100 / 8.4 = 11.9.
-        assert_eq!(fit_grid(size(px(100.0), px(100.0)), px(0.0), px(8.4), px(16.0)), (11, 6));
+        assert_eq!(
+            fit_grid(size(px(100.0), px(100.0)), px(0.0), px(8.4), px(16.0)),
+            (11, 6)
+        );
     }
 
     /// No grid is narrower than `MIN_COLS` or shorter than 2 rows, also
     /// when the padding leaves nothing, or less than nothing.
     #[test]
     fn fit_grid_keeps_min_cols_and_two_rows() {
-        let fit = |width: f32, height: f32, padding: f32| fit_grid(size(px(width), px(height)), px(padding), px(8.0), px(16.0));
+        let fit = |width: f32, height: f32, padding: f32| {
+            fit_grid(size(px(width), px(height)), px(padding), px(8.0), px(16.0))
+        };
         let floor = (usize::from(MIN_COLS), 2);
         // 5 columns and 0 rows fit.
         assert_eq!(fit(48.0, 23.0, 4.0), floor);
@@ -969,6 +1130,9 @@ mod tests {
         assert_eq!(fit(10.0, 10.0, 20.0), floor);
         assert_eq!(fit(0.0, 0.0, 0.0), floor);
         // Exactly `MIN_COLS` and 3 rows fit: kept as they are.
-        assert_eq!(fit(f32::from(MIN_COLS) * 8.0, 48.0, 0.0), (usize::from(MIN_COLS), 3));
+        assert_eq!(
+            fit(f32::from(MIN_COLS) * 8.0, 48.0, 0.0),
+            (usize::from(MIN_COLS), 3)
+        );
     }
 }

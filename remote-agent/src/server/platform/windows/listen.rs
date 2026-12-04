@@ -221,7 +221,6 @@ fn client_pid(pipe: &OwnedHandle) -> io::Result<u32> {
     Ok(pid)
 }
 
-
 /// What Windows is given for the connect in flight. Its packet names it by
 /// the address of its `OVERLAPPED`, which is this block's address.
 #[repr(C)]
@@ -904,7 +903,11 @@ mod tests {
                 if eof {
                     return got;
                 }
-                assert!(Instant::now() < deadline, "no end after {} frames", got.len());
+                assert!(
+                    Instant::now() < deadline,
+                    "no end after {} frames",
+                    got.len()
+                );
                 conn::wait(&[&client], Duration::from_millis(100));
             }
         });

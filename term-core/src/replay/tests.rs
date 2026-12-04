@@ -60,7 +60,10 @@ struct Session {
 impl Session {
     fn new(cols: usize, rows: usize, history: usize) -> Self {
         let titles = Titles::default();
-        let config = term::Config { scrolling_history: history, ..Default::default() };
+        let config = term::Config {
+            scrolling_history: history,
+            ..Default::default()
+        };
         Session {
             term: Term::new(config, &Size { cols, rows }, titles.clone()),
             parser: Parser::new(PathStyle::Posix),
@@ -93,7 +96,14 @@ impl Session {
 
     fn render(&mut self) -> Vec<u8> {
         let title = self.titles.0.lock().clone();
-        render(&mut self.term, &self.marks.lock(), &self.records, None, &Default::default(), title.as_deref())
+        render(
+            &mut self.term,
+            &self.marks.lock(),
+            &self.records,
+            None,
+            &Default::default(),
+            title.as_deref(),
+        )
     }
 
     /// A fresh session of the same size and limit, fed this one's replay.
@@ -190,7 +200,11 @@ fn assert_same(a: &mut Session, b: &mut Session) {
 fn grids(term: &mut Term<Titles>) -> Vec<Vec<Vec<Cell>>> {
     let rows = |grid: &alacritty_terminal::Grid<Cell>| -> Vec<Vec<Cell>> {
         (grid.topmost_line().0..=grid.bottommost_line().0)
-            .map(|l| (0..grid.columns()).map(|c| grid[Line(l)][Column(c)].clone()).collect())
+            .map(|l| {
+                (0..grid.columns())
+                    .map(|c| grid[Line(l)][Column(c)].clone())
+                    .collect()
+            })
             .collect()
     };
     let mut out = vec![rows(term.grid())];
@@ -221,13 +235,22 @@ fn dump(s: &mut Session) -> Dump {
             .commands()
             .iter()
             .map(|c| {
-                let at = |p: Option<crate::shell_integration::Pos>| p.map(|p| (marks.line(p), p.col));
-                let (prompt, input, output, end) = (at(Some(c.prompt)), at(c.input), at(c.output), at(c.end));
-                format!("{prompt:?} {input:?} {output:?} {end:?} exit={:?} line={:?}", c.exit, c.line)
+                let at =
+                    |p: Option<crate::shell_integration::Pos>| p.map(|p| (marks.line(p), p.col));
+                let (prompt, input, output, end) =
+                    (at(Some(c.prompt)), at(c.input), at(c.output), at(c.end));
+                format!(
+                    "{prompt:?} {input:?} {output:?} {end:?} exit={:?} line={:?}",
+                    c.exit, c.line
+                )
             })
             .collect(),
         reported_dir: marks.reported_dir().map(Into::into),
-        records: s.records.iter_by_update().map(|(id, r)| (id.to_string(), r.clone())).collect(),
+        records: s
+            .records
+            .iter_by_update()
+            .map(|(id, r)| (id.to_string(), r.clone()))
+            .collect(),
     }
 }
 
@@ -239,7 +262,11 @@ fn round_trip(cols: usize, rows: usize, history: usize, fixture: &[u8]) -> (Sess
     let before_grids = grids(&mut session.term);
     let before = dump(&mut session);
     let mut copy = session.replayed(history);
-    assert_eq!(grids(&mut session.term), before_grids, "render changed the session's grids");
+    assert_eq!(
+        grids(&mut session.term),
+        before_grids,
+        "render changed the session's grids"
+    );
     assert_eq!(dump(&mut session), before, "render changed the session");
     assert_same(&mut session, &mut copy);
     // A replay of the replay is the same stream.
@@ -261,14 +288,21 @@ fn command(cmd: &str, output: &str, exit: i32) -> String {
 #[test]
 fn shell_output_with_wrapped_lines() {
     let mut fixture = String::from("\x1b]7;file://host/home/me/src%20dir\x07\x1b]2;me@host: ~\x07");
-    fixture += &command("echo a long line", &format!("{}\r\n", "0123456789".repeat(5)), 0);
+    fixture += &command(
+        "echo a long line",
+        &format!("{}\r\n", "0123456789".repeat(5)),
+        0,
+    );
     fixture += &command("ls", "\x1b[1;34mdir\x1b[0m  \x1b[32mrun.sh\x1b[0m\r\n", 0);
     fixture += PROMPT;
     fixture += "typed but not run, long enough to wrap";
     let (session, copy) = round_trip(20, 6, 100, fixture.as_bytes());
     assert!(session.term.grid().history_size() > 0);
     assert_eq!(copy.titles.0.lock().as_deref(), Some("me@host: ~"));
-    assert_eq!(copy.marks.lock().reported_dir(), Some(std::path::Path::new("/home/me/src dir")));
+    assert_eq!(
+        copy.marks.lock().reported_dir(),
+        Some(std::path::Path::new("/home/me/src dir"))
+    );
 }
 
 /// Plain cells take the renderer's fast path, and each of these leaves it
@@ -291,7 +325,9 @@ fn a_row_mixing_plain_cells_with_everything_else() {
 fn wrapped_rows_rewrap_in_the_copy() {
     let fixture = format!("{}\r\n$ ", "abcdefghij".repeat(4));
     let (_, mut copy) = round_trip(15, 5, 10, fixture.as_bytes());
-    copy.marks.lock().resize(&mut copy.term, Size { cols: 40, rows: 5 });
+    copy.marks
+        .lock()
+        .resize(&mut copy.term, Size { cols: 40, rows: 5 });
     let line = (copy.term.grid().topmost_line().0..=copy.term.grid().bottommost_line().0)
         .map(|l| copy.text(l))
         .find(|t| t.starts_with("abc"))
@@ -306,7 +342,11 @@ fn htop_like_alternate_screen_with_mouse_modes() {
     fixture += "\x1b[H\x1b[2J";
     fixture += "\x1b[1;1H\x1b[30;46m  PID USER      CPU%\x1b[K\x1b[0m";
     for (i, cpu) in [12.5, 3.0, 0.4].iter().enumerate() {
-        fixture += &format!("\x1b[{};1H\x1b[36m{:5}\x1b[0m \x1b[1mroot\x1b[0m     \x1b[38;5;196m{cpu:4.1}\x1b[0m", i + 2, 100 + i);
+        fixture += &format!(
+            "\x1b[{};1H\x1b[36m{:5}\x1b[0m \x1b[1mroot\x1b[0m     \x1b[38;5;196m{cpu:4.1}\x1b[0m",
+            i + 2,
+            100 + i
+        );
     }
     fixture += "\x1b[10;1H\x1b[44m\x1b[KF1\x1b[30;46mHelp\x1b[0m\x1b[5;3H";
     let (session, copy) = round_trip(40, 10, 50, fixture.as_bytes());
@@ -333,14 +373,18 @@ fn five_hundred_lines_into_a_thousand_line_scrollback() {
     let fixture: String = (1..=500).map(|i| format!("line {i}\r\n")).collect();
     let (_, copy) = round_trip(80, 24, 1000, fixture.as_bytes());
     let grid = copy.term.grid();
-    let text: Vec<String> = (grid.topmost_line().0..=grid.bottommost_line().0).map(|l| copy.text(l)).collect();
+    let text: Vec<String> = (grid.topmost_line().0..=grid.bottommost_line().0)
+        .map(|l| copy.text(l))
+        .collect();
     let expected: Vec<String> = (1..=500).map(|i| format!("line {i}")).collect();
     assert_eq!(&text[..500], &expected[..]);
 }
 
 #[test]
 fn a_full_scrollback_that_has_rotated() {
-    let fixture: String = (1..=300).map(|i| format!("{i:>5} \x1b[3{}mcolored\x1b[0m\r\n", i % 8)).collect();
+    let fixture: String = (1..=300)
+        .map(|i| format!("{i:>5} \x1b[3{}mcolored\x1b[0m\r\n", i % 8))
+        .collect();
     let (_, copy) = round_trip(20, 10, 100, fixture.as_bytes());
     assert_eq!(copy.term.grid().history_size(), 100);
 }
@@ -356,35 +400,63 @@ fn marks_for_three_commands() {
     assert_eq!(marks.commands().len(), 4);
     assert_eq!(marks.commands().iter().filter(|c| c.failed()).count(), 1);
     let prompts: Vec<i64> = marks.prompt_lines().collect();
-    assert_eq!(prompts, session.marks.lock().prompt_lines().collect::<Vec<_>>());
-    assert_eq!(marks.jump_target(9, true), session.marks.lock().jump_target(9, true));
-    assert_eq!(marks.failed_spans(0, 9), session.marks.lock().failed_spans(0, 9));
+    assert_eq!(
+        prompts,
+        session.marks.lock().prompt_lines().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        marks.jump_target(9, true),
+        session.marks.lock().jump_target(9, true)
+    );
+    assert_eq!(
+        marks.failed_spans(0, 9),
+        session.marks.lock().failed_spans(0, 9)
+    );
 }
 
 /// Reported lines (OSC 633 `E`) come back escaped, on commands with and
 /// without a `B` mark, and a command reported nothing for keeps none.
 #[test]
 fn reported_command_lines() {
-    let lines = ["echo \"a;b\"", "printf '\\\\x3b' \\", "two\nlines", "caf\u{e9};;"];
+    let lines = [
+        "echo \"a;b\"",
+        "printf '\\\\x3b' \\",
+        "two\nlines",
+        "caf\u{e9};;",
+    ];
     let mut fixture = String::new();
     for line in lines {
         let escaped = crate::shell_integration::encode_vscode(line);
-        fixture += &format!("{PROMPT}x\r\n\x1b]633;E;{escaped};nonce\x07\x1b]133;C\x07out\r\n\x1b]133;D;0\x07");
+        fixture += &format!(
+            "{PROMPT}x\r\n\x1b]633;E;{escaped};nonce\x07\x1b]133;C\x07out\r\n\x1b]133;D;0\x07"
+        );
     }
     // fish: no `B`, the line reported after the prompt.
     fixture += "\x1b]133;A\x07> pwd\r\n\x1b]633;E;pwd\x07\x1b]133;C\x07/\r\n\x1b]133;D;0\x07";
     fixture += &command("plain", "", 0);
     fixture += PROMPT;
     let (mut session, copy) = round_trip(30, 10, 100, fixture.as_bytes());
-    let got: Vec<Option<String>> = copy.marks.lock().commands().iter().map(|c| c.line.clone()).collect();
+    let got: Vec<Option<String>> = copy
+        .marks
+        .lock()
+        .commands()
+        .iter()
+        .map(|c| c.line.clone())
+        .collect();
     let mut expected: Vec<Option<String>> = lines.iter().map(|l| Some(l.to_string())).collect();
     expected.extend([Some("pwd".into()), None, None]);
     assert_eq!(got, expected);
     // The replay writes the line once, after its mark, and never the nonce.
     let replay = String::from_utf8_lossy(&session.render()).into_owned();
     assert_eq!(replay.matches("\x1b]633;E;").count(), 5);
-    assert!(replay.contains("\x1b]133;B\x1b\\\x1b]633;E;echo \"a\\x3bb\"\x1b\\"), "{replay:?}");
-    assert!(replay.contains("\x1b]133;A\x1b\\\x1b]633;E;pwd\x1b\\"), "{replay:?}");
+    assert!(
+        replay.contains("\x1b]133;B\x1b\\\x1b]633;E;echo \"a\\x3bb\"\x1b\\"),
+        "{replay:?}"
+    );
+    assert!(
+        replay.contains("\x1b]133;A\x1b\\\x1b]633;E;pwd\x1b\\"),
+        "{replay:?}"
+    );
     assert!(!replay.contains("nonce"));
 }
 
@@ -392,7 +464,8 @@ fn reported_command_lines() {
 /// stripping the `E` sequences from a replay changes nothing else.
 #[test]
 fn a_replay_without_its_lines_has_the_same_marks() {
-    let fixture = format!("{PROMPT}ls\r\n\x1b]633;E;ls\x07\x1b]133;C\x07a\r\n\x1b]133;D;2\x07{PROMPT}");
+    let fixture =
+        format!("{PROMPT}ls\r\n\x1b]633;E;ls\x07\x1b]133;C\x07a\r\n\x1b]133;D;2\x07{PROMPT}");
     let mut session = Session::new(20, 6, 50);
     session.feed(fixture.as_bytes());
     let replay = String::from_utf8_lossy(&session.render()).replace("\x1b]633;E;ls\x1b\\", "");
@@ -401,7 +474,10 @@ fn a_replay_without_its_lines_has_the_same_marks() {
     let (s, o) = (session.marks.lock(), old.marks.lock());
     assert_eq!(s.commands().len(), o.commands().len());
     for (a, b) in s.commands().iter().zip(o.commands()) {
-        assert_eq!((a.prompt, a.input, a.output, a.end, a.exit), (b.prompt, b.input, b.output, b.end, b.exit));
+        assert_eq!(
+            (a.prompt, a.input, a.output, a.end, a.exit),
+            (b.prompt, b.input, b.output, b.end, b.exit)
+        );
     }
     assert_eq!(s.commands()[0].line.as_deref(), Some("ls"));
     assert_eq!(o.commands()[0].line, None);
@@ -411,14 +487,21 @@ fn a_replay_without_its_lines_has_the_same_marks() {
 fn marks_in_the_scrollback_and_on_wrapped_rows() {
     let mut fixture = String::new();
     for i in 0..30 {
-        fixture += &command(&format!("echo {i}"), &format!("{}\r\n", "x".repeat(i * 3)), i as i32 % 3);
+        fixture += &command(
+            &format!("echo {i}"),
+            &format!("{}\r\n", "x".repeat(i * 3)),
+            i as i32 % 3,
+        );
     }
     // A prompt that ends exactly at the margin, and one that wraps.
     fixture += &format!("\x1b]133;A\x07{}\x1b]133;B\x07", "p".repeat(16));
     fixture += "ls\r\n\x1b]133;C\x07\x1b]133;D;0\x07";
     fixture += &format!("\x1b]133;A\x07{}\x1b]133;B\x07", "q".repeat(20));
     // A mark at the start of a row that a wrap joined to the one above.
-    fixture += &format!("\r\n{}x\x1b[1G\x1b]133;A\x07$ \x1b]133;B\x07", "r".repeat(16));
+    fixture += &format!(
+        "\r\n{}x\x1b[1G\x1b]133;A\x07$ \x1b]133;B\x07",
+        "r".repeat(16)
+    );
     round_trip(16, 8, 200, fixture.as_bytes());
 }
 
@@ -445,7 +528,10 @@ fn a_working_status_record() {
     assert_eq!(root.state, State::Working);
     assert_eq!(root.progress, Some(40));
     assert_eq!(root.msg.as_deref(), Some("Compiling brindle"));
-    assert_eq!(copy.records.get("agent/1").map(|r| r.state), Some(State::Blocked));
+    assert_eq!(
+        copy.records.get("agent/1").map(|r| r.state),
+        Some(State::Blocked)
+    );
 }
 
 #[test]
@@ -483,17 +569,24 @@ fn colors_attributes_and_wide_cells() {
 
 #[test]
 fn a_colored_row_wrapping_at_the_bottom() {
-    let fixture: String = (0..8).map(|i| format!("\x1b[4{}m{}\x1b[0m", i % 8, "w".repeat(13))).collect();
+    let fixture: String = (0..8)
+        .map(|i| format!("\x1b[4{}m{}\x1b[0m", i % 8, "w".repeat(13)))
+        .collect();
     round_trip(10, 4, 20, fixture.as_bytes());
 }
 
 #[test]
 fn a_scroll_region() {
     let fixture = "header\r\n\x1b[3;8r\x1b[8;1H".to_string()
-        + &(0..12).map(|i| format!("\r\nregion {i}")).collect::<String>()
+        + &(0..12)
+            .map(|i| format!("\r\nregion {i}"))
+            .collect::<String>()
         + "\x1b[9;1Hfooter\x1b[6;4H";
     let (_, copy) = round_trip(20, 10, 10, fixture.as_bytes());
-    assert_eq!(Hidden::probe(&mut Session::new(20, 10, 0).term).scroll_region, 0..10);
+    assert_eq!(
+        Hidden::probe(&mut Session::new(20, 10, 0).term).scroll_region,
+        0..10
+    );
     let mut copy = copy;
     assert_eq!(Hidden::probe(&mut copy.term).scroll_region, 2..8);
 }
@@ -505,7 +598,8 @@ fn origin_mode_inside_a_scroll_region() {
 
 #[test]
 fn modes_cursor_and_palette() {
-    let mut fixture = String::from("\x1b[?1000h\x1b[?1005h\x1b[?1007l\x1b[?7l\x1b[?1042l\x1b[4h\x1b[20h");
+    let mut fixture =
+        String::from("\x1b[?1000h\x1b[?1005h\x1b[?1007l\x1b[?7l\x1b[?1042l\x1b[4h\x1b[20h");
     fixture += "\x1b[5 q\x1b]4;1;rgb:12/34/56\x07\x1b]4;200;#abcdef\x07\x1b]11;rgb:10/20/30\x07";
     fixture += "\x1b[3;3H\x1b[1;33msaved\x1b7\x1b[0m\x1b[10;1H\x1b[45;4mpen";
     round_trip(20, 12, 10, fixture.as_bytes());
@@ -528,7 +622,12 @@ fn a_pending_wrap() {
 
 #[test]
 fn tab_stops_and_tab_cells() {
-    round_trip(30, 4, 0, b"a\tb\tc\r\n\x1b[3g\x1b[5G\x1bH\x1b[12G\x1bH\r\tx\ty\x1b[1;2H");
+    round_trip(
+        30,
+        4,
+        0,
+        b"a\tb\tc\r\n\x1b[3g\x1b[5G\x1bH\x1b[12G\x1bH\r\tx\ty\x1b[1;2H",
+    );
 }
 
 #[test]
@@ -566,8 +665,15 @@ fn the_comparison_sees_a_changed_cell() {
 
 #[test]
 fn hyperlinks_survive() {
-    let (_, copy) = round_trip(20, 3, 0, b"\x1b]8;id=x;https://a.example/\x07ab\x1b]8;;\x07c");
-    let link = copy.term.grid()[Line(0)][Column(1)].hyperlink().expect("a link");
+    let (_, copy) = round_trip(
+        20,
+        3,
+        0,
+        b"\x1b]8;id=x;https://a.example/\x07ab\x1b]8;;\x07c",
+    );
+    let link = copy.term.grid()[Line(0)][Column(1)]
+        .hyperlink()
+        .expect("a link");
     assert_eq!((link.id(), link.uri()), ("x", "https://a.example/"));
     assert!(copy.term.grid()[Line(0)][Column(2)].hyperlink().is_none());
 }
@@ -602,9 +708,17 @@ fn limit_wrapline_on_the_last_row() {
     let mut session = Session::new(10, 3, 0);
     session.feed(b"0123456789ab\x1b[2T");
     let last = Line(2);
-    assert!(session.term.grid()[last][Column(9)].flags.contains(Flags::WRAPLINE));
+    assert!(
+        session.term.grid()[last][Column(9)]
+            .flags
+            .contains(Flags::WRAPLINE)
+    );
     let copy = session.replayed(0);
-    assert!(!copy.term.grid()[last][Column(9)].flags.contains(Flags::WRAPLINE));
+    assert!(
+        !copy.term.grid()[last][Column(9)]
+            .flags
+            .contains(Flags::WRAPLINE)
+    );
     assert_eq!(copy.text(2), session.text(2));
 }
 
@@ -619,6 +733,14 @@ fn limit_a_prompt_above_the_scrollback() {
     let copy = session.replayed(5);
     let (s, c) = (session.marks.lock(), copy.marks.lock());
     assert_eq!(s.commands().len(), 1);
-    assert_eq!(s.prompt_lines().count(), 0, "the prompt is above the history");
-    assert_eq!(c.commands().len(), 0, "an output mark alone opens no command");
+    assert_eq!(
+        s.prompt_lines().count(),
+        0,
+        "the prompt is above the history"
+    );
+    assert_eq!(
+        c.commands().len(),
+        0,
+        "an output mark alone opens no command"
+    );
 }

@@ -988,18 +988,26 @@ pub struct AttachmentPiece {
 
 /// The `u64`s after a binary attachment message's session id, and the
 /// bytes after them: `N` of them, or why not.
-fn split_numbers<'a, const N: usize>(name: &str, rest: &'a [u8]) -> io::Result<([u64; N], &'a [u8])> {
+fn split_numbers<'a, const N: usize>(
+    name: &str,
+    rest: &'a [u8],
+) -> io::Result<([u64; N], &'a [u8])> {
     let mut numbers = [0; N];
     let mut rest = rest;
     for number in &mut numbers {
         let Some((head, tail)) = rest.split_first_chunk::<8>() else {
-            return Err(wire::invalid(format!("{name} is too short for its {N} numbers")));
+            return Err(wire::invalid(format!(
+                "{name} is too short for its {N} numbers"
+            )));
         };
         *number = u64::from_be_bytes(*head);
         rest = tail;
     }
     if rest.len() > MAX_PIECE {
-        return Err(wire::invalid(format!("{name} carries {} bytes, over {MAX_PIECE}", rest.len())));
+        return Err(wire::invalid(format!(
+            "{name} carries {} bytes, over {MAX_PIECE}",
+            rest.len()
+        )));
     }
     Ok((numbers, rest))
 }
@@ -1007,7 +1015,13 @@ fn split_numbers<'a, const N: usize>(name: &str, rest: &'a [u8]) -> io::Result<(
 impl AgentUploadChunk {
     fn encode(&self) -> io::Result<Frame> {
         if self.data.len() > MAX_PIECE {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("an upload piece of {} bytes is over {MAX_PIECE}", self.data.len())));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "an upload piece of {} bytes is over {MAX_PIECE}",
+                    self.data.len()
+                ),
+            ));
         }
         let mut bytes = Vec::with_capacity(8 + self.data.len());
         bytes.extend_from_slice(&self.upload.to_be_bytes());
@@ -1018,17 +1032,30 @@ impl AgentUploadChunk {
     fn decode(frame: &Frame) -> io::Result<Self> {
         let (session, rest) = wire::split_session("AGENT_UPLOAD_CHUNK", frame)?;
         let ([upload], data) = split_numbers::<1>("AGENT_UPLOAD_CHUNK", rest)?;
-        Ok(Self { session, upload, data: data.to_vec() })
+        Ok(Self {
+            session,
+            upload,
+            data: data.to_vec(),
+        })
     }
 }
 
 impl AttachmentPiece {
     fn encode(&self) -> io::Result<Frame> {
         if self.data.len() > MAX_PIECE {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("an attachment piece of {} bytes is over {MAX_PIECE}", self.data.len())));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "an attachment piece of {} bytes is over {MAX_PIECE}",
+                    self.data.len()
+                ),
+            ));
         }
         if !piece_fits(self.offset, self.data.len(), self.total) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "an attachment piece past its total"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an attachment piece past its total",
+            ));
         }
         let mut bytes = Vec::with_capacity(32 + self.data.len());
         for number in [self.req, self.id, self.offset, self.total] {
@@ -1047,14 +1074,24 @@ impl AttachmentPiece {
                 data.len()
             )));
         }
-        Ok(Self { req, session, id, offset, total, data: data.to_vec() })
+        Ok(Self {
+            req,
+            session,
+            id,
+            offset,
+            total,
+            data: data.to_vec(),
+        })
     }
 }
 
 /// Whether a piece of `len` bytes from `offset` lies within a file of
 /// `total` bytes: an empty one always does (the end, or past it).
 fn piece_fits(offset: u64, len: usize, total: u64) -> bool {
-    len == 0 || offset.checked_add(len as u64).is_some_and(|end| end <= total)
+    len == 0
+        || offset
+            .checked_add(len as u64)
+            .is_some_and(|end| end <= total)
 }
 
 /// The longest query an `AGENT_FIND_FILES` carries, in bytes of UTF-8; the
@@ -1073,7 +1110,8 @@ pub const MAX_FOUND_PATH: usize = 4 * 1024;
 /// path's quotes and comma.
 const FILES_ENVELOPE: usize = 6 * MAX_FIND_QUERY + 4 * MAX_FOUND + 512;
 
-const _: () = assert!(2 * MAX_FOUND * MAX_FOUND_PATH + FILES_ENVELOPE <= crate::MAX_FRAME_PAYLOAD_SIZE);
+const _: () =
+    assert!(2 * MAX_FOUND * MAX_FOUND_PATH + FILES_ENVELOPE <= crate::MAX_FRAME_PAYLOAD_SIZE);
 
 /// `AGENT_FIND_FILES` (protocol 4, OpenSpec change `agents-file-mentions`):
 /// the files under the agent session's working directory whose paths match
@@ -1567,14 +1605,16 @@ impl ToCore {
                 Self::AgentUploadBegin(wire::from_json("AGENT_UPLOAD_BEGIN", frame)?)
             }
             MSG_AGENT_UPLOAD_CHUNK => Self::AgentUploadChunk(AgentUploadChunk::decode(frame)?),
-            MSG_AGENT_UPLOAD_END => Self::AgentUploadEnd(wire::from_json("AGENT_UPLOAD_END", frame)?),
+            MSG_AGENT_UPLOAD_END => {
+                Self::AgentUploadEnd(wire::from_json("AGENT_UPLOAD_END", frame)?)
+            }
             MSG_AGENT_READ_ATTACHMENT => {
                 Self::AgentReadAttachment(wire::from_json("AGENT_READ_ATTACHMENT", frame)?)
             }
-            MSG_AGENT_FIND_FILES => Self::AgentFindFiles(wire::from_json("AGENT_FIND_FILES", frame)?),
-            MSG_AGENT_SET_TITLE => {
-                Self::AgentSetTitle(wire::from_json("AGENT_SET_TITLE", frame)?)
+            MSG_AGENT_FIND_FILES => {
+                Self::AgentFindFiles(wire::from_json("AGENT_FIND_FILES", frame)?)
             }
+            MSG_AGENT_SET_TITLE => Self::AgentSetTitle(wire::from_json("AGENT_SET_TITLE", frame)?),
             MSG_AGENT_DISMISS_PLAN => {
                 Self::AgentDismissPlan(wire::from_json("AGENT_DISMISS_PLAN", frame)?)
             }
@@ -1805,7 +1845,9 @@ pub(crate) mod samples {
                 options: vec![
                     StartingOption {
                         option: "mode".into(),
-                        value: StartingValue::Text { text: "plan".into() },
+                        value: StartingValue::Text {
+                            text: "plan".into(),
+                        },
                     },
                     StartingOption {
                         option: "fast".into(),
@@ -2209,7 +2251,12 @@ mod tests {
         // 25 is retired (`agents-prompt-images`).
         for expected in (MSG_DATA..=MSG_AGENT_UPLOAD_END)
             .filter(|kind| *kind != 25)
-            .chain([MSG_AGENT_LIST, MSG_AGENT_CHOOSE, MSG_AGENT_FIND_FILES, MSG_AGENT_DISMISS_PLAN])
+            .chain([
+                MSG_AGENT_LIST,
+                MSG_AGENT_CHOOSE,
+                MSG_AGENT_FIND_FILES,
+                MSG_AGENT_DISMISS_PLAN,
+            ])
         {
             assert!(types.contains(&expected), "no sample of type {expected}");
         }
@@ -2356,7 +2403,11 @@ mod tests {
     #[test]
     fn a_piece_of_the_largest_size_fits_one_frame() {
         let data = vec![0xa5; MAX_PIECE];
-        let chunk = ToCore::AgentUploadChunk(AgentUploadChunk { session: u32::MAX, upload: u64::MAX, data: data.clone() });
+        let chunk = ToCore::AgentUploadChunk(AgentUploadChunk {
+            session: u32::MAX,
+            upload: u64::MAX,
+            data: data.clone(),
+        });
         let frame = chunk.encode().expect("fits a frame");
         assert_eq!(ToCore::decode(&frame).unwrap(), chunk);
         let piece = ToClient::Attachment(AttachmentPiece {
@@ -2372,17 +2423,37 @@ mod tests {
         assert_eq!(ToClient::decode(&frame).unwrap(), piece);
 
         let over = vec![0; MAX_PIECE + 1];
-        let chunk = ToCore::AgentUploadChunk(AgentUploadChunk { session: 1, upload: 1, data: over.clone() });
-        assert_eq!(chunk.encode().unwrap_err().kind(), io::ErrorKind::InvalidInput);
-        let piece = AttachmentPiece { req: 1, session: 1, id: 1, offset: 0, total: 0, data: over.clone() };
-        assert_eq!(ToClient::Attachment(piece).encode().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        let chunk = ToCore::AgentUploadChunk(AgentUploadChunk {
+            session: 1,
+            upload: 1,
+            data: over.clone(),
+        });
+        assert_eq!(
+            chunk.encode().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let piece = AttachmentPiece {
+            req: 1,
+            session: 1,
+            id: 1,
+            offset: 0,
+            total: 0,
+            data: over.clone(),
+        };
+        assert_eq!(
+            ToClient::Attachment(piece).encode().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         // A chunk's header is shorter, so a frame can carry more than a
         // piece: the decoder refuses it.
         let mut payload = vec![0, 0, 0, 1];
         payload.extend_from_slice(&1u64.to_be_bytes());
         payload.extend_from_slice(&over);
         let frame = Frame::new(MSG_AGENT_UPLOAD_CHUNK, payload).unwrap();
-        assert_eq!(ToCore::decode(&frame).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            ToCore::decode(&frame).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     /// Task 1.2: the binary messages are their numbers, big-endian, then
@@ -2390,13 +2461,27 @@ mod tests {
     /// naming the message.
     #[test]
     fn the_binary_attachment_messages_are_numbers_then_bytes() {
-        let frame = ToCore::AgentUploadChunk(AgentUploadChunk { session: 5, upload: 2, data: b"ab".to_vec() })
-            .encode()
-            .unwrap();
-        assert_eq!((frame.msg_type, &frame.payload[..]), (28, &b"\0\0\0\x05\0\0\0\0\0\0\0\x02ab"[..]));
-        let frame = ToClient::Attachment(AttachmentPiece { req: 4, session: 5, id: 3, offset: 1, total: 3, data: b"k".to_vec() })
-            .encode()
-            .unwrap();
+        let frame = ToCore::AgentUploadChunk(AgentUploadChunk {
+            session: 5,
+            upload: 2,
+            data: b"ab".to_vec(),
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(
+            (frame.msg_type, &frame.payload[..]),
+            (28, &b"\0\0\0\x05\0\0\0\0\0\0\0\x02ab"[..])
+        );
+        let frame = ToClient::Attachment(AttachmentPiece {
+            req: 4,
+            session: 5,
+            id: 3,
+            offset: 1,
+            total: 3,
+            data: b"k".to_vec(),
+        })
+        .encode()
+        .unwrap();
         let mut expected = vec![0, 0, 0, 5];
         for number in [4u64, 3, 1, 3] {
             expected.extend_from_slice(&number.to_be_bytes());
@@ -2417,11 +2502,28 @@ mod tests {
         let frame = Frame::new(MSG_ATTACHMENT, vec![0; 36]).unwrap();
         assert_eq!(
             ToClient::decode(&frame).unwrap(),
-            ToClient::Attachment(AttachmentPiece { req: 0, session: 0, id: 0, offset: 0, total: 0, data: Vec::new() })
+            ToClient::Attachment(AttachmentPiece {
+                req: 0,
+                session: 0,
+                id: 0,
+                offset: 0,
+                total: 0,
+                data: Vec::new()
+            })
         );
-        let past = AttachmentPiece { req: 1, session: 1, id: 1, offset: 9, total: 3, data: Vec::new() };
+        let past = AttachmentPiece {
+            req: 1,
+            session: 1,
+            id: 1,
+            offset: 9,
+            total: 3,
+            data: Vec::new(),
+        };
         let frame = ToClient::Attachment(past.clone()).encode().unwrap();
-        assert_eq!(ToClient::decode(&frame).unwrap(), ToClient::Attachment(past));
+        assert_eq!(
+            ToClient::decode(&frame).unwrap(),
+            ToClient::Attachment(past)
+        );
     }
 
     /// A security review of `agents-prompt-images`: a piece whose bytes
@@ -2429,11 +2531,24 @@ mod tests {
     /// the encoder and, from a faulty or hostile server, by the decoder.
     #[test]
     fn a_piece_past_its_total_is_refused() {
-        let piece = |offset: u64, total: u64| AttachmentPiece { req: 1, session: 2, id: 3, offset, total, data: b"abcd".to_vec() };
+        let piece = |offset: u64, total: u64| AttachmentPiece {
+            req: 1,
+            session: 2,
+            id: 3,
+            offset,
+            total,
+            data: b"abcd".to_vec(),
+        };
         assert!(ToClient::Attachment(piece(0, 4)).encode().is_ok());
         assert!(ToClient::Attachment(piece(6, 10)).encode().is_ok());
         for (offset, total) in [(1, 4), (0, 3), (u64::MAX - 1, u64::MAX)] {
-            assert_eq!(ToClient::Attachment(piece(offset, total)).encode().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(
+                ToClient::Attachment(piece(offset, total))
+                    .encode()
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
             let mut payload = 2u32.to_be_bytes().to_vec();
             for number in [1u64, 3, offset, total] {
                 payload.extend_from_slice(&number.to_be_bytes());
@@ -2441,13 +2556,33 @@ mod tests {
             payload.extend_from_slice(b"abcd");
             let frame = Frame::new(MSG_ATTACHMENT, payload).unwrap();
             let error = ToClient::decode(&frame).unwrap_err();
-            assert!(error.kind() == io::ErrorKind::InvalidData && error.to_string().contains("past its total"), "{error}");
+            assert!(
+                error.kind() == io::ErrorKind::InvalidData
+                    && error.to_string().contains("past its total"),
+                "{error}"
+            );
         }
     }
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, 23, 25, 30, MSG_WELCOME, MSG_OK, MSG_PROCESS, MSG_TRANSCRIPT, 43, MSG_ATTACHMENT, 45, 46, 63, 66, 255] {
+        for msg_type in [
+            0,
+            23,
+            25,
+            30,
+            MSG_WELCOME,
+            MSG_OK,
+            MSG_PROCESS,
+            MSG_TRANSCRIPT,
+            43,
+            MSG_ATTACHMENT,
+            45,
+            46,
+            63,
+            66,
+            255,
+        ] {
             let frame = Frame::new(msg_type, b"{}".to_vec()).unwrap();
             let error = ToCore::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -2569,7 +2704,9 @@ mod tests {
             options: vec![
                 StartingOption {
                     option: "mode".into(),
-                    value: StartingValue::Text { text: "plan".into() },
+                    value: StartingValue::Text {
+                        text: "plan".into(),
+                    },
                 },
                 StartingOption {
                     option: "fast".into(),
@@ -2701,7 +2838,9 @@ mod tests {
         }
         // AGENT_PROMPT's attachments are left out when there are none, so
         // a plain prompt encodes as before, and tagged by kind otherwise.
-        let frame = ToCore::AgentPrompt(AgentPrompt::text(4, 5, "hi")).encode().unwrap();
+        let frame = ToCore::AgentPrompt(AgentPrompt::text(4, 5, "hi"))
+            .encode()
+            .unwrap();
         assert_eq!(frame.payload, br#"{"req":4,"session":5,"text":"hi"}"#);
         let frame = ToCore::AgentPrompt(AgentPrompt {
             attachments: vec![
@@ -2741,11 +2880,22 @@ mod tests {
             assert_eq!(frame.msg_type, 27);
             assert_eq!(
                 String::from_utf8_lossy(&frame.payload),
-                format!(r#"{{"req":4,"session":5,"upload":4,"kind":"{name}","name":"cargo test","bytes":3}}"#)
+                format!(
+                    r#"{{"req":4,"session":5,"upload":4,"kind":"{name}","name":"cargo test","bytes":3}}"#
+                )
             );
         }
-        let frame = ToCore::AgentUploadEnd(AgentUploadEnd { req: 6, session: 5, upload: 4 }).encode().unwrap();
-        assert_eq!((frame.msg_type, &frame.payload[..]), (29, &br#"{"req":6,"session":5,"upload":4}"#[..]));
+        let frame = ToCore::AgentUploadEnd(AgentUploadEnd {
+            req: 6,
+            session: 5,
+            upload: 4,
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(
+            (frame.msg_type, &frame.payload[..]),
+            (29, &br#"{"req":6,"session":5,"upload":4}"#[..])
+        );
         // A read from the start leaves its offset out.
         let frame = ToCore::AgentReadAttachment(AgentReadAttachment {
             req: 4,
@@ -2755,9 +2905,22 @@ mod tests {
         })
         .encode()
         .unwrap();
-        assert_eq!((frame.msg_type, &frame.payload[..]), (26, &br#"{"req":4,"session":5,"id":3}"#[..]));
-        let frame = ToCore::AgentReadAttachment(AgentReadAttachment { req: 4, session: 5, id: 3, offset: 9 }).encode().unwrap();
-        assert_eq!(&frame.payload[..], br#"{"req":4,"session":5,"id":3,"offset":9}"#);
+        assert_eq!(
+            (frame.msg_type, &frame.payload[..]),
+            (26, &br#"{"req":4,"session":5,"id":3}"#[..])
+        );
+        let frame = ToCore::AgentReadAttachment(AgentReadAttachment {
+            req: 4,
+            session: 5,
+            id: 3,
+            offset: 9,
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(
+            &frame.payload[..],
+            br#"{"req":4,"session":5,"id":3,"offset":9}"#
+        );
         for (msg_type, payload) in [
             (MSG_AGENT_PROMPT, &br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"upload"}]}"#[..]),
             (MSG_AGENT_PROMPT, br#"{"req":4,"session":5,"text":"hi","attachments":[{"kind":"link","path":"a"}]}"#),
@@ -2818,9 +2981,16 @@ mod tests {
         for (plan, payload) in [
             (None, &br#"{"req":4,"session":5}"#[..]),
             (Some(String::new()), br#"{"req":4,"session":5,"plan":""}"#),
-            (Some("design".to_owned()), br#"{"req":4,"session":5,"plan":"design"}"#),
+            (
+                Some("design".to_owned()),
+                br#"{"req":4,"session":5,"plan":"design"}"#,
+            ),
         ] {
-            let message = ToCore::AgentDismissPlan(AgentDismissPlan { req: 4, session: 5, plan });
+            let message = ToCore::AgentDismissPlan(AgentDismissPlan {
+                req: 4,
+                session: 5,
+                plan,
+            });
             let frame = message.encode().unwrap();
             assert_eq!((frame.msg_type, &frame.payload[..]), (66, payload));
             assert_eq!(ToCore::decode(&frame).unwrap(), message);
@@ -2868,7 +3038,10 @@ mod tests {
         })
         .encode()
         .unwrap();
-        assert_eq!((frame.msg_type, &frame.payload[..]), (65, &br#"{"req":4,"session":5,"query":"ma"}"#[..]));
+        assert_eq!(
+            (frame.msg_type, &frame.payload[..]),
+            (65, &br#"{"req":4,"session":5,"query":"ma"}"#[..])
+        );
         let frame = ToClient::AgentFiles(AgentFiles {
             req: 4,
             session: 5,
@@ -2880,7 +3053,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             (frame.msg_type, &frame.payload[..]),
-            (46, &br#"{"req":4,"session":5,"query":"ma","paths":["src/main.rs"]}"#[..])
+            (
+                46,
+                &br#"{"req":4,"session":5,"query":"ma","paths":["src/main.rs"]}"#[..]
+            )
         );
         let partial = ToClient::AgentFiles(AgentFiles {
             req: 4,
@@ -2906,19 +3082,41 @@ mod tests {
         );
         let offered = ToClient::Welcome(welcome(true)).encode().unwrap();
         assert!(offered.payload.ends_with(br#","find_files":true}"#));
-        let old = Frame::new(MSG_WELCOME, br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1}"#.to_vec()).unwrap();
-        assert!(matches!(ToClient::decode(&old).unwrap(), ToClient::Welcome(Welcome { find_files: false, .. })));
+        let old = Frame::new(
+            MSG_WELCOME,
+            br#"{"protocol":4,"core_version":"0.4.0","core_build":"b","pid":1}"#.to_vec(),
+        )
+        .unwrap();
+        assert!(matches!(
+            ToClient::decode(&old).unwrap(),
+            ToClient::Welcome(Welcome {
+                find_files: false,
+                ..
+            })
+        ));
         // A query left out is empty; the ids are required.
         let frame = Frame::new(MSG_AGENT_FIND_FILES, br#"{"req":4,"session":5}"#.to_vec()).unwrap();
         assert_eq!(
             ToCore::decode(&frame).unwrap(),
-            ToCore::AgentFindFiles(AgentFindFiles { req: 4, session: 5, query: String::new() })
+            ToCore::AgentFindFiles(AgentFindFiles {
+                req: 4,
+                session: 5,
+                query: String::new()
+            })
         );
-        for payload in [&br#"{"session":5,"query":"a"}"#[..], br#"{"req":4,"query":"a"}"#, br#"{"req":4,"session":5,"query":1}"#] {
+        for payload in [
+            &br#"{"session":5,"query":"a"}"#[..],
+            br#"{"req":4,"query":"a"}"#,
+            br#"{"req":4,"session":5,"query":1}"#,
+        ] {
             let frame = Frame::new(MSG_AGENT_FIND_FILES, payload.to_vec()).unwrap();
             assert!(ToCore::decode(&frame).is_err(), "{payload:?}");
         }
-        for payload in [&br#"{"session":5}"#[..], br#"{"req":4,"session":5,"paths":"a"}"#, br#"{"req":4,"session":5,"paths":[1]}"#] {
+        for payload in [
+            &br#"{"session":5}"#[..],
+            br#"{"req":4,"session":5,"paths":"a"}"#,
+            br#"{"req":4,"session":5,"paths":[1]}"#,
+        ] {
             let frame = Frame::new(MSG_AGENT_FILES, payload.to_vec()).unwrap();
             assert!(ToClient::decode(&frame).is_err(), "{payload:?}");
         }
@@ -2990,11 +3188,22 @@ mod tests {
             json.ends_with(r#""agent":{"activity":"done","title":"Build","updated_at":"2026-11-28T19:05:19.463Z"}}"#),
             "{json}"
         );
-        let back = ToClient::decode(&Frame::new(MSG_SESSIONS, format!(r#"{{"req":1,"sessions":[{json}]}}"#).into_bytes()).unwrap()).unwrap();
-        assert!(matches!(&back, ToClient::Sessions(list) if list.sessions[0] == timed), "{back:?}");
+        let back = ToClient::decode(
+            &Frame::new(
+                MSG_SESSIONS,
+                format!(r#"{{"req":1,"sessions":[{json}]}}"#).into_bytes(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            matches!(&back, ToClient::Sessions(list) if list.sessions[0] == timed),
+            "{back:?}"
+        );
         let frame = Frame::new(
             MSG_SESSIONS,
-            br#"{"req":1,"sessions":[{"session":1,"pid":2,"agent":{"activity":"asleep"}}]}"#.to_vec(),
+            br#"{"req":1,"sessions":[{"session":1,"pid":2,"agent":{"activity":"asleep"}}]}"#
+                .to_vec(),
         )
         .unwrap();
         assert!(ToClient::decode(&frame).is_err(), "an unknown activity");
@@ -3029,7 +3238,10 @@ mod tests {
         let ToClient::Transcript(transcript) = ToClient::decode(&frame).unwrap() else {
             panic!("not TRANSCRIPT");
         };
-        assert_eq!(transcript.events, [serde_json::json!({"later": {"x": [1]}})]);
+        assert_eq!(
+            transcript.events,
+            [serde_json::json!({"later": {"x": [1]}})]
+        );
     }
 
     #[test]
@@ -3046,7 +3258,11 @@ mod tests {
             .unwrap()
             .payload
         };
-        assert_eq!(attach(None), br#"{"req":2,"session":3,"cols":0,"rows":0}"#, "as before");
+        assert_eq!(
+            attach(None),
+            br#"{"req":2,"session":3,"cols":0,"rows":0}"#,
+            "as before"
+        );
         assert_eq!(
             attach(Some(4096)),
             br#"{"req":2,"session":3,"cols":0,"rows":0,"page":4096}"#
@@ -3091,7 +3307,11 @@ mod tests {
             ToClient::AgentPage(bad).encode().unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
-        let frame = Frame::new(MSG_AGENT_PAGE, br#"{"req":5,"session":3,"events":[1]}"#.to_vec()).unwrap();
+        let frame = Frame::new(
+            MSG_AGENT_PAGE,
+            br#"{"req":5,"session":3,"events":[1]}"#.to_vec(),
+        )
+        .unwrap();
         assert_eq!(
             ToClient::decode(&frame).unwrap_err().kind(),
             io::ErrorKind::InvalidData
@@ -3134,7 +3354,9 @@ mod tests {
         let packed = pack_page(u64::MAX, u32::MAX, vec![largest], false).unwrap();
         assert!(ToClient::AgentPage(packed[0].clone()).encode().is_ok());
         assert_eq!(
-            pack_page(1, 2, vec![serde_json::json!("turn")], false).unwrap_err().kind(),
+            pack_page(1, 2, vec![serde_json::json!("turn")], false)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidInput
         );
     }
@@ -3162,11 +3384,14 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
         assert_eq!(
-            pack_transcript(4, vec![serde_json::json!("turn")]).unwrap_err().kind(),
+            pack_transcript(4, vec![serde_json::json!("turn")])
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidInput
         );
         // The largest event that fits a frame on its own does.
-        let fill = crate::MAX_FRAME_PAYLOAD_SIZE - br#"{"session":4294967295,"events":[{"t":""}]}"#.len();
+        let fill =
+            crate::MAX_FRAME_PAYLOAD_SIZE - br#"{"session":4294967295,"events":[{"t":""}]}"#.len();
         let largest = serde_json::json!({"t": "x".repeat(fill)});
         let packed = pack_transcript(u32::MAX, vec![largest]).unwrap();
         assert!(ToClient::Transcript(packed[0].clone()).encode().is_ok());
@@ -3221,20 +3446,41 @@ mod tests {
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(
             refused.to_string(),
-            pack_transcript(4, vec![huge.clone()]).unwrap_err().to_string()
+            pack_transcript(4, vec![huge.clone()])
+                .unwrap_err()
+                .to_string()
         );
         let refused = page_frames(1, 4, &encoded(std::slice::from_ref(&huge)), false).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
         // The largest that fits does, as with the value packers.
-        let fill = crate::MAX_FRAME_PAYLOAD_SIZE - br#"{"session":4294967295,"events":[{"t":""}]}"#.len();
+        let fill =
+            crate::MAX_FRAME_PAYLOAD_SIZE - br#"{"session":4294967295,"events":[{"t":""}]}"#.len();
         let largest = serde_json::json!({"t": "x".repeat(fill)});
-        assert_eq!(transcript_frames(u32::MAX, &encoded(&[largest])).unwrap().len(), 1);
+        assert_eq!(
+            transcript_frames(u32::MAX, &encoded(&[largest]))
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn json_object_refuses_bytes_that_dont_start_and_end_as_an_object() {
-        for bytes in [&b""[..], b"{", b"}", b"[]", b"\"x\"", b" {}", b"{} ", b"null"] {
-            assert_eq!(JsonObject::new(bytes.to_vec()), Err(NotAnObject), "{bytes:?}");
+        for bytes in [
+            &b""[..],
+            b"{",
+            b"}",
+            b"[]",
+            b"\"x\"",
+            b" {}",
+            b"{} ",
+            b"null",
+        ] {
+            assert_eq!(
+                JsonObject::new(bytes.to_vec()),
+                Err(NotAnObject),
+                "{bytes:?}"
+            );
         }
         let object = JsonObject::new(b"{}".to_vec()).unwrap();
         assert_eq!((object.len(), object.as_bytes()), (2, &b"{}"[..]));
@@ -3249,14 +3495,20 @@ mod tests {
             session: u32::MAX,
             events: Vec::new(),
         };
-        assert_eq!(serde_json::to_vec(&transcript).unwrap().len(), TRANSCRIPT_ENVELOPE);
+        assert_eq!(
+            serde_json::to_vec(&transcript).unwrap().len(),
+            TRANSCRIPT_ENVELOPE
+        );
         let page = AgentPage {
             req: u64::MAX,
             session: u32::MAX,
             events: Vec::new(),
             last: Some(PageEnd { more: false }),
         };
-        assert_eq!(serde_json::to_vec(&page).unwrap().len(), AGENT_PAGE_ENVELOPE);
+        assert_eq!(
+            serde_json::to_vec(&page).unwrap().len(),
+            AGENT_PAGE_ENVELOPE
+        );
         const { assert!(AGENT_PAGE_ENVELOPE >= TRANSCRIPT_ENVELOPE) };
     }
 
@@ -3343,7 +3595,10 @@ mod tests {
             ..Default::default()
         };
         let json = serde_json::to_string(&info).unwrap();
-        assert!(json.ends_with(r#""owned":true,"detached_secs":7}"#), "{json}");
+        assert!(
+            json.ends_with(r#""owned":true,"detached_secs":7}"#),
+            "{json}"
+        );
     }
 
     #[test]
@@ -3365,7 +3620,10 @@ mod tests {
         .encode()
         .unwrap();
         assert_eq!(frame.msg_type, 41);
-        assert_eq!(frame.payload, br#"{"session":4,"name":"sleep","cwd":"/tmp"}"#);
+        assert_eq!(
+            frame.payload,
+            br#"{"session":4,"name":"sleep","cwd":"/tmp"}"#
+        );
         // The core-bound decoder doesn't know it.
         assert!(ToCore::decode(&frame).is_err());
         // A session id is required.

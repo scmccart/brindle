@@ -11,18 +11,18 @@ use alacritty_terminal::index::Side;
 use alacritty_terminal::selection::SelectionType;
 use alacritty_terminal::term::TermMode;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, Styled, Subscription,
-    Task, UTF16Selection, Window, div,
+    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, Styled,
+    Subscription, Task, UTF16Selection, Window, div,
 };
 
 use crate::actions::*;
 use crate::find_bar::{FindBar, LastFind};
 use crate::latency::Latency;
+use crate::links;
 use crate::terminal::feedback::{FeedbackKind, FeedbackSlot, Phase};
 use crate::terminal::mouse::{self, Button};
-use crate::links;
 use crate::terminal::{Link, NoOutput, Terminal, keys, pointer, report_focus};
 use crate::terminal_element::TerminalElement;
 
@@ -45,7 +45,11 @@ impl GridLayout {
         let y = f32::from(position.y - self.origin.y) / f32::from(self.line_height);
         let col = (x.max(0.0) as usize).min(self.cols.saturating_sub(1));
         let line = (y.max(0.0) as usize).min(self.rows.saturating_sub(1));
-        let side = if x.fract() > 0.5 && x >= 0.0 { Side::Right } else { Side::Left };
+        let side = if x.fract() > 0.5 && x >= 0.0 {
+            Side::Right
+        } else {
+            Side::Left
+        };
         (col, line, side)
     }
 
@@ -67,7 +71,10 @@ impl GridLayout {
     pub fn bounds(&self) -> Bounds<Pixels> {
         Bounds {
             origin: self.origin,
-            size: gpui::size(self.cell_width * self.cols as f32, self.line_height * self.rows as f32),
+            size: gpui::size(
+                self.cell_width * self.cols as f32,
+                self.line_height * self.rows as f32,
+            ),
         }
     }
 
@@ -156,9 +163,20 @@ impl PointerStep {
                 other => return Err(format!("unknown modifier {other:?} in {text:?}")),
             }
         }
-        let (col, row) = position.split_once(',').ok_or_else(|| format!("expected COL,ROW in {text:?}"))?;
-        let number = |s: &str| s.trim().parse::<usize>().map_err(|_| format!("bad cell {s:?} in {text:?}"));
-        Ok(PointerStep { modifiers, col: number(col)?, row: number(row)?, action })
+        let (col, row) = position
+            .split_once(',')
+            .ok_or_else(|| format!("expected COL,ROW in {text:?}"))?;
+        let number = |s: &str| {
+            s.trim()
+                .parse::<usize>()
+                .map_err(|_| format!("bad cell {s:?} in {text:?}"))
+        };
+        Ok(PointerStep {
+            modifiers,
+            col: number(col)?,
+            row: number(row)?,
+            action,
+        })
     }
 }
 
@@ -229,7 +247,10 @@ impl EventEmitter<LinkFailed> for TerminalView {}
 /// why there is none. The window picks the zone, or says why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendOutput {
-    Output { command: Option<String>, text: String },
+    Output {
+        command: Option<String>,
+        text: String,
+    },
     Nothing(NoOutput),
 }
 
@@ -348,7 +369,10 @@ impl TerminalView {
             return;
         }
         let mode = self.mode(cx);
-        log::debug!("key {} reached the terminal unbound", event.keystroke.unparse());
+        log::debug!(
+            "key {} reached the terminal unbound",
+            event.keystroke.unparse()
+        );
         if let Some(bytes) = keys::to_esc_str(&event.keystroke, mode) {
             self.probe_latency(|| event.keystroke.unparse(), cx);
             self.reset_blink();
@@ -429,7 +453,13 @@ impl TerminalView {
     /// Updates the hovered link for the pointer at `position`. The link is
     /// looked up only while ctrl is held, and only when the cell changed
     /// unless `force` (the text or the scroll position may have changed).
-    pub fn hover(&mut self, position: Point<Pixels>, modifiers: Modifiers, force: bool, cx: &mut Context<Self>) {
+    pub fn hover(
+        &mut self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.mouse.pointer = Some(position);
         self.mouse.modifiers = modifiers;
         // No link feedback in the middle of a (block) selection or a drag
@@ -466,12 +496,20 @@ impl TerminalView {
     }
 
     /// Ctrl pressed or released over this terminal.
-    pub fn modifiers_changed(&mut self, position: Point<Pixels>, modifiers: Modifiers, cx: &mut Context<Self>) {
+    pub fn modifiers_changed(
+        &mut self,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
         self.hover(position, modifiers, true, cx);
     }
 
     fn copy_link(&mut self, _: &CopyLink, window: &mut Window, cx: &mut Context<Self>) {
-        let position = self.mouse.pointer.unwrap_or_else(|| window.mouse_position());
+        let position = self
+            .mouse
+            .pointer
+            .unwrap_or_else(|| window.mouse_position());
         if let Some(link) = self.link_under(position, cx) {
             cx.write_to_clipboard(ClipboardItem::new_string(link.uri));
         }
@@ -480,7 +518,9 @@ impl TerminalView {
     /// Jumps between shell-integration prompts, or scrolls one line when
     /// the terminal has none (the keys used to scroll by line).
     fn jump_to_prompt(&mut self, previous: bool, cx: &mut Context<Self>) {
-        let jumped = self.terminal.update(cx, |t, cx| t.jump_to_prompt(previous, cx));
+        let jumped = self
+            .terminal
+            .update(cx, |t, cx| t.jump_to_prompt(previous, cx));
         if !jumped {
             self.scroll(Scroll::Delta(if previous { 1 } else { -1 }), cx);
         }
@@ -488,7 +528,8 @@ impl TerminalView {
 
     fn select_last_output(&mut self, _: &SelectLastOutput, _: &mut Window, cx: &mut Context<Self>) {
         let to_clipboard = crate::settings::Settings::get(cx).config.copy_on_select;
-        self.terminal.update(cx, |t, cx| t.select_last_output(to_clipboard, cx));
+        self.terminal
+            .update(cx, |t, cx| t.select_last_output(to_clipboard, cx));
     }
 
     fn copy_last_output(&mut self, _: &CopyLastOutput, _: &mut Window, cx: &mut Context<Self>) {
@@ -499,7 +540,12 @@ impl TerminalView {
 
     /// `send_last_output_to_agent`: the window says why when Copy Last
     /// Command Output would copy nothing.
-    fn send_last_output(&mut self, _: &SendLastOutputToAgent, _: &mut Window, cx: &mut Context<Self>) {
+    fn send_last_output(
+        &mut self,
+        _: &SendLastOutputToAgent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.emit(match self.terminal.read(cx).last_output_to_send() {
             Ok((text, command)) => SendOutput::Output { command, text },
             Err(why) => SendOutput::Nothing(why),
@@ -520,7 +566,9 @@ impl TerminalView {
     )]
     pub fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
-        let Some(layout) = self.layout.get() else { return };
+        let Some(layout) = self.layout.get() else {
+            return;
+        };
         let (col, line, side) = layout.cell_at(e.position);
         let mode = self.mode(cx);
 
@@ -545,7 +593,10 @@ impl TerminalView {
                 mouse::RightPress::Paste => {
                     // The paste clears any selection; with no text on the
                     // clipboard nothing is sent and the selection stays.
-                    let text = cx.read_from_clipboard().and_then(|item| item.text()).filter(|text| !text.is_empty());
+                    let text = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .filter(|text| !text.is_empty());
                     let kind = match text {
                         Some(text) => {
                             self.terminal.update(cx, |t, cx| t.paste(&text, cx));
@@ -580,7 +631,8 @@ impl TerminalView {
                     2 => SelectionType::Semantic,
                     _ => SelectionType::Lines,
                 };
-                self.terminal.update(cx, |t, cx| t.start_selection(col, line, side, ty, cx));
+                self.terminal
+                    .update(cx, |t, cx| t.start_selection(col, line, side, ty, cx));
                 self.set_selecting(true, cx);
             }
             gpui::MouseButton::Middle => self.paste_primary_selection(cx),
@@ -589,7 +641,9 @@ impl TerminalView {
     }
 
     pub fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(layout) = self.layout.get() else { return };
+        let Some(layout) = self.layout.get() else {
+            return;
+        };
         self.hover(e.position, e.modifiers, false, cx);
         if self.mouse.pending_link.is_some() {
             return;
@@ -600,11 +654,16 @@ impl TerminalView {
         if self.mouse.selecting && e.pressed_button == Some(gpui::MouseButton::Left) {
             // Drag past the top/bottom edge scrolls the scrollback.
             match layout.contains_y(e.position.y) {
-                std::cmp::Ordering::Less => self.terminal.update(cx, |t, cx| t.scroll(Scroll::Delta(1), cx)),
-                std::cmp::Ordering::Greater => self.terminal.update(cx, |t, cx| t.scroll(Scroll::Delta(-1), cx)),
+                std::cmp::Ordering::Less => self
+                    .terminal
+                    .update(cx, |t, cx| t.scroll(Scroll::Delta(1), cx)),
+                std::cmp::Ordering::Greater => self
+                    .terminal
+                    .update(cx, |t, cx| t.scroll(Scroll::Delta(-1), cx)),
                 std::cmp::Ordering::Equal => {}
             }
-            self.terminal.update(cx, |t, cx| t.update_selection(col, line, side, cx));
+            self.terminal
+                .update(cx, |t, cx| t.update_selection(col, line, side, cx));
             return;
         }
 
@@ -639,7 +698,10 @@ impl TerminalView {
         if e.button == gpui::MouseButton::Left
             && let Some(pressed) = self.mouse.pending_link.take()
         {
-            if self.link_under(e.position, cx).is_some_and(|link| link.uri == pressed.uri) {
+            if self
+                .link_under(e.position, cx)
+                .is_some_and(|link| link.uri == pressed.uri)
+            {
                 self.open_link(pressed.uri, cx);
             }
             return;
@@ -647,18 +709,28 @@ impl TerminalView {
         if self.mouse.selecting && e.button == gpui::MouseButton::Left {
             self.set_selecting(false, cx);
             let to_clipboard = crate::settings::Settings::get(cx).config.copy_on_select;
-            if self.terminal.update(cx, |t, cx| t.finish_selection(to_clipboard, cx)) {
+            if self
+                .terminal
+                .update(cx, |t, cx| t.finish_selection(to_clipboard, cx))
+            {
                 self.show_feedback(FeedbackKind::Copied, e.position, cx);
             }
             return;
         }
-        let Some(layout) = self.layout.get() else { return };
+        let Some(layout) = self.layout.get() else {
+            return;
+        };
         if let Some(button) = self.mouse.reported_button.take() {
             let (col, line, _) = layout.cell_at(e.position);
             let mode = self.mode(cx);
-            if let Some(bytes) =
-                mouse::report(col, line, button, mouse::Action::Release, &e.modifiers, mode)
-            {
+            if let Some(bytes) = mouse::report(
+                col,
+                line,
+                button,
+                mouse::Action::Release,
+                &e.modifiers,
+                mode,
+            ) {
                 self.terminal.read(cx).write(bytes);
             }
             self.mouse.last_reported_cell = None;
@@ -666,7 +738,9 @@ impl TerminalView {
     }
 
     pub fn scroll_wheel(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(layout) = self.layout.get() else { return };
+        let Some(layout) = self.layout.get() else {
+            return;
+        };
         let lines = match e.delta {
             ScrollDelta::Pixels(delta) => f32::from(delta.y) / f32::from(layout.line_height),
             ScrollDelta::Lines(delta) => delta.y,
@@ -682,7 +756,11 @@ impl TerminalView {
         let mode = self.mode(cx);
         if mouse::reports(mode, e.modifiers.shift) {
             let (col, line, _) = layout.cell_at(e.position);
-            let button = if lines > 0 { Button::WheelUp } else { Button::WheelDown };
+            let button = if lines > 0 {
+                Button::WheelUp
+            } else {
+                Button::WheelDown
+            };
             let terminal = self.terminal.read(cx);
             for _ in 0..lines.unsigned_abs() {
                 if let Some(bytes) =
@@ -694,7 +772,8 @@ impl TerminalView {
         } else if let Some(bytes) = mouse::alternate_scroll(lines, mode) {
             self.terminal.read(cx).write(bytes);
         } else {
-            self.terminal.update(cx, |t, cx| t.scroll(Scroll::Delta(lines), cx));
+            self.terminal
+                .update(cx, |t, cx| t.scroll(Scroll::Delta(lines), cx));
         }
         // Different text may be under the pointer now.
         self.hover(e.position, e.modifiers, true, cx);
@@ -703,29 +782,71 @@ impl TerminalView {
     /// Debug hook for `--hover` / `--click` / `--right-click` / `--press` /
     /// `--release`: feeds GPUI mouse events for a cell straight to this
     /// view's handlers. No OS-level input is made.
-    pub fn debug_pointer(&mut self, step: &PointerStep, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn debug_pointer(
+        &mut self,
+        step: &PointerStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(layout) = self.layout.get() else {
-            log::error!("--hover/--click/--right-click/--press/--release: the terminal hasn't been painted yet");
+            log::error!(
+                "--hover/--click/--right-click/--press/--release: the terminal hasn't been painted yet"
+            );
             return;
         };
         let position = layout.cell_center(step.col, step.row);
         let modifiers = step.modifiers;
         let left = gpui::MouseButton::Left;
-        let down = |button| MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
-        let up = |button| MouseUpEvent { button, position, modifiers, click_count: 1 };
+        let down = |button| MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        let up = |button| MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        };
         match step.action {
             PointerAction::Hover => {
                 // A drag while a `--press` holds the button.
                 let pressed_button = self.mouse.debug_held.then_some(left);
-                self.mouse_move(&MouseMoveEvent { position, pressed_button, modifiers }, window, cx);
+                self.mouse_move(
+                    &MouseMoveEvent {
+                        position,
+                        pressed_button,
+                        modifiers,
+                    },
+                    window,
+                    cx,
+                );
             }
             PointerAction::Click(which) => {
-                self.mouse_move(&MouseMoveEvent { position, pressed_button: None, modifiers }, window, cx);
+                self.mouse_move(
+                    &MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers,
+                    },
+                    window,
+                    cx,
+                );
                 self.mouse_down(&down(which.gpui()), window, cx);
                 self.mouse_up(&up(which.gpui()), window, cx);
             }
             PointerAction::Press => {
-                self.mouse_move(&MouseMoveEvent { position, pressed_button: None, modifiers }, window, cx);
+                self.mouse_move(
+                    &MouseMoveEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers,
+                    },
+                    window,
+                    cx,
+                );
                 self.mouse_down(&down(left), window, cx);
                 self.mouse.debug_held = true;
             }
@@ -771,7 +892,9 @@ impl TerminalView {
         let now = Instant::now();
         self.feedback.show(kind, at, now);
         cx.notify();
-        let Some(first) = self.feedback.next_frame(now) else { return };
+        let Some(first) = self.feedback.next_frame(now) else {
+            return;
+        };
         self._feedback_frames = Some(cx.spawn(async move |this, cx| {
             let mut wait = first;
             loop {
@@ -853,7 +976,9 @@ impl TerminalView {
     /// A selection drag, a reported button press or a press on a link is in
     /// progress.
     pub fn is_dragging(&self) -> bool {
-        self.mouse.selecting || self.mouse.reported_button.is_some() || self.mouse.pending_link.is_some()
+        self.mouse.selecting
+            || self.mouse.reported_button.is_some()
+            || self.mouse.pending_link.is_some()
     }
 
     /// A selection is being dragged, which shows the text beam.
@@ -876,15 +1001,27 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::paste_primary))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::copy_link))
-            .on_action(cx.listener(|this, _: &ScrollLineUp, _, cx| this.scroll(Scroll::Delta(1), cx)))
-            .on_action(cx.listener(|this, _: &ScrollLineDown, _, cx| this.scroll(Scroll::Delta(-1), cx)))
+            .on_action(
+                cx.listener(|this, _: &ScrollLineUp, _, cx| this.scroll(Scroll::Delta(1), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ScrollLineDown, _, cx| this.scroll(Scroll::Delta(-1), cx)),
+            )
             .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| this.scroll(Scroll::PageUp, cx)))
-            .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| this.scroll(Scroll::PageDown, cx)))
+            .on_action(
+                cx.listener(|this, _: &ScrollPageDown, _, cx| this.scroll(Scroll::PageDown, cx)),
+            )
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| this.scroll(Scroll::Top, cx)))
-            .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| this.scroll(Scroll::Bottom, cx)))
+            .on_action(
+                cx.listener(|this, _: &ScrollToBottom, _, cx| this.scroll(Scroll::Bottom, cx)),
+            )
             .on_action(cx.listener(Self::clear_scrollback))
-            .on_action(cx.listener(|this, _: &JumpToPreviousPrompt, _, cx| this.jump_to_prompt(true, cx)))
-            .on_action(cx.listener(|this, _: &JumpToNextPrompt, _, cx| this.jump_to_prompt(false, cx)))
+            .on_action(
+                cx.listener(|this, _: &JumpToPreviousPrompt, _, cx| this.jump_to_prompt(true, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &JumpToNextPrompt, _, cx| this.jump_to_prompt(false, cx)),
+            )
             .on_action(cx.listener(Self::select_last_output))
             .on_action(cx.listener(Self::copy_last_output))
             .on_action(cx.listener(Self::send_last_output))
@@ -922,11 +1059,20 @@ impl gpui::EntityInputHandler for TerminalView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        Some(UTF16Selection { range: 0..0, reversed: false })
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
     }
 
-    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked_text.as_ref().map(|text| 0..text.encode_utf16().count())
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.marked_text
+            .as_ref()
+            .map(|text| 0..text.encode_utf16().count())
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -994,8 +1140,14 @@ mod tests {
             line_height: gpui::px(18.0),
             ..Default::default()
         };
-        assert_eq!(grid.describe(1.0), "--- grid origin=6,51 cell=8.4x18 scale=1\n");
-        assert_eq!(grid.describe(2.0), "--- grid origin=6,51 cell=8.4x18 scale=2\n");
+        assert_eq!(
+            grid.describe(1.0),
+            "--- grid origin=6,51 cell=8.4x18 scale=1\n"
+        );
+        assert_eq!(
+            grid.describe(2.0),
+            "--- grid origin=6,51 cell=8.4x18 scale=2\n"
+        );
     }
 
     use gpui::{point, px};
@@ -1009,8 +1161,16 @@ mod tests {
         assert!(step.modifiers.control && !step.modifiers.shift && !step.modifiers.alt);
         let step = PointerStep::parse("ctrl-shift-10,2", PointerAction::Hover).unwrap();
         assert!(step.modifiers.control && step.modifiers.shift);
-        assert_eq!((step.col, step.row, step.action), (10, 2, PointerAction::Hover));
-        assert_eq!(PointerStep::parse("4,5", PointerAction::Hover).unwrap().modifiers, Modifiers::default());
+        assert_eq!(
+            (step.col, step.row, step.action),
+            (10, 2, PointerAction::Hover)
+        );
+        assert_eq!(
+            PointerStep::parse("4,5", PointerAction::Hover)
+                .unwrap()
+                .modifiers,
+            Modifiers::default()
+        );
         // A right click keeps its modifiers.
         let step = PointerStep::parse("shift-5,2", right).unwrap();
         assert!(step.modifiers.shift && !step.modifiers.control);
@@ -1053,10 +1213,19 @@ mod tests {
             rows: 24,
             cursor: None,
         };
-        assert_eq!(layout.cell_at(point(px(10.0), px(20.0))), (0, 0, Side::Left));
-        assert_eq!(layout.cell_at(point(px(10.0 + 8.0 * 3.0 + 7.0), px(20.0 + 16.0 * 2.0))), (3, 2, Side::Right));
+        assert_eq!(
+            layout.cell_at(point(px(10.0), px(20.0))),
+            (0, 0, Side::Left)
+        );
+        assert_eq!(
+            layout.cell_at(point(px(10.0 + 8.0 * 3.0 + 7.0), px(20.0 + 16.0 * 2.0))),
+            (3, 2, Side::Right)
+        );
         // Outside the grid clamps.
         assert_eq!(layout.cell_at(point(px(0.0), px(0.0))).0, 0);
-        assert_eq!(layout.cell_at(point(px(5000.0), px(5000.0))), (79, 23, Side::Right));
+        assert_eq!(
+            layout.cell_at(point(px(5000.0), px(5000.0))),
+            (79, 23, Side::Right)
+        );
     }
 }

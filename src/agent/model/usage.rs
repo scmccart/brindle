@@ -47,14 +47,22 @@ pub struct UsageNote {
 pub fn usage_note(usage: ContextUsage) -> UsageNote {
     let ContextUsage { used, size } = usage;
     if size == 0 {
-        return UsageNote { label: format!("Context {}", tokens(used)), level: UsageLevel::Normal, percent: None };
+        return UsageNote {
+            label: format!("Context {}", tokens(used)),
+            level: UsageLevel::Normal,
+            percent: None,
+        };
     }
     let (used_wide, size_wide) = (u128::from(used), u128::from(size));
     let percent = u64::try_from(used_wide * 100 / size_wide).unwrap_or(u64::MAX);
     let high = used_wide * 100 >= size_wide * u128::from(HIGH_USAGE_PERCENT);
     UsageNote {
         label: format!("Context {percent}% · {}/{}", tokens(used), tokens(size)),
-        level: if high { UsageLevel::High } else { UsageLevel::Normal },
+        level: if high {
+            UsageLevel::High
+        } else {
+            UsageLevel::Normal
+        },
         percent: Some(percent),
     }
 }
@@ -92,7 +100,11 @@ pub fn cost_label(cost: &Cost) -> String {
     let Some(amount) = cost.amount.as_f64() else {
         return format!("{} {}", cost.amount, cost.currency);
     };
-    let (sign, size) = if amount < 0.0 { ("-", -amount) } else { ("", amount) };
+    let (sign, size) = if amount < 0.0 {
+        ("-", -amount)
+    } else {
+        ("", amount)
+    };
     if cost.currency == "USD" {
         if size > 0.0 && size < 0.005 {
             return format!("{sign}<$0.01");
@@ -109,8 +121,15 @@ pub fn session_note(usage: Option<ContextUsage>, cost: Option<&Cost>) -> Option<
     match (usage.map(usage_note), cost) {
         (None, None) => None,
         (Some(note), None) => Some(note),
-        (None, Some(cost)) => Some(UsageNote { label: cost_label(cost), level: UsageLevel::Normal, percent: None }),
-        (Some(note), Some(cost)) => Some(UsageNote { label: format!("{} · {}", note.label, cost_label(cost)), ..note }),
+        (None, Some(cost)) => Some(UsageNote {
+            label: cost_label(cost),
+            level: UsageLevel::Normal,
+            percent: None,
+        }),
+        (Some(note), Some(cost)) => Some(UsageNote {
+            label: format!("{} · {}", note.label, cost_label(cost)),
+            ..note
+        }),
     }
 }
 
@@ -161,21 +180,45 @@ mod tests {
     fn the_note_reads_the_share_then_the_counts() {
         assert_eq!(
             note(29_754, 400_000),
-            UsageNote { label: "Context 7% · 29.8k/400k".into(), level: UsageLevel::Normal, percent: Some(7) }
+            UsageNote {
+                label: "Context 7% · 29.8k/400k".into(),
+                level: UsageLevel::Normal,
+                percent: Some(7)
+            }
         );
         assert_eq!(note(14_201, 258_400).label, "Context 5% · 14.2k/258k");
         assert_eq!(note(0, 1_048_576).label, "Context 0% · 0/1M");
         assert_eq!(note(1, 1_048_576).percent, Some(0));
-        assert_eq!(note(398_400, 400_000).label, "Context 99% · 398k/400k", "rounded down, never a full window");
-        assert_eq!(note(412_000, 400_000).label, "Context 103% · 412k/400k", "over the size, as said");
+        assert_eq!(
+            note(398_400, 400_000).label,
+            "Context 99% · 398k/400k",
+            "rounded down, never a full window"
+        );
+        assert_eq!(
+            note(412_000, 400_000).label,
+            "Context 103% · 412k/400k",
+            "over the size, as said"
+        );
         assert_eq!(note(u64::MAX, u64::MAX).percent, Some(100));
-        assert_eq!(note(u64::MAX, 1).percent, Some(u64::MAX), "a share past u64 saturates");
+        assert_eq!(
+            note(u64::MAX, 1).percent,
+            Some(u64::MAX),
+            "a share past u64 saturates"
+        );
     }
 
     #[test]
     fn the_note_warns_from_eighty_percent() {
-        assert_eq!(note(320_000, 400_000).level, UsageLevel::High, "exactly 80%");
-        assert_eq!(note(319_999, 400_000).level, UsageLevel::Normal, "just under");
+        assert_eq!(
+            note(320_000, 400_000).level,
+            UsageLevel::High,
+            "exactly 80%"
+        );
+        assert_eq!(
+            note(319_999, 400_000).level,
+            UsageLevel::Normal,
+            "just under"
+        );
         assert_eq!(note(340_000, 400_000).level, UsageLevel::High);
         assert_eq!(note(412_000, 400_000).level, UsageLevel::High);
         assert_eq!(note(u64::MAX, u64::MAX).level, UsageLevel::High);
@@ -185,12 +228,22 @@ mod tests {
 
     #[test]
     fn a_window_of_no_size_shows_the_count_alone() {
-        assert_eq!(note(29_754, 0), UsageNote { label: "Context 29.8k".into(), level: UsageLevel::Normal, percent: None });
+        assert_eq!(
+            note(29_754, 0),
+            UsageNote {
+                label: "Context 29.8k".into(),
+                level: UsageLevel::Normal,
+                percent: None
+            }
+        );
         assert_eq!(note(u64::MAX, 0).level, UsageLevel::Normal);
     }
 
     fn cost(amount: f64, currency: &str) -> Cost {
-        Cost { amount: serde_json::Number::from_f64(amount).unwrap(), currency: currency.into() }
+        Cost {
+            amount: serde_json::Number::from_f64(amount).unwrap(),
+            currency: currency.into(),
+        }
     }
 
     /// Decision 15: the captures' cumulative costs, to the cent.
@@ -208,26 +261,44 @@ mod tests {
             (0.2, "EUR", "0.20 EUR"),
             (-0.001, "USD", "-<$0.01"),
         ] {
-            assert_eq!(cost_label(&cost(amount, currency)), text, "{amount} {currency}");
+            assert_eq!(
+                cost_label(&cost(amount, currency)),
+                text,
+                "{amount} {currency}"
+            );
         }
-        let whole = Cost { amount: 3.into(), currency: "USD".into() };
+        let whole = Cost {
+            amount: 3.into(),
+            currency: "USD".into(),
+        };
         assert_eq!(cost_label(&whole), "$3.00");
     }
 
     #[test]
     fn the_cost_follows_the_usage_or_stands_alone_and_never_warns() {
-        let used = ContextUsage { used: 340_000, size: 400_000 };
+        let used = ContextUsage {
+            used: 340_000,
+            size: 400_000,
+        };
         let usage = Some(used);
         let usd = cost(0.2040919, "USD");
         assert_eq!(session_note(None, None), None);
         assert_eq!(session_note(usage, None), Some(usage_note(used)));
         assert_eq!(
             session_note(usage, Some(&usd)),
-            Some(UsageNote { label: "Context 85% · 340k/400k · $0.20".into(), level: UsageLevel::High, percent: Some(85) })
+            Some(UsageNote {
+                label: "Context 85% · 340k/400k · $0.20".into(),
+                level: UsageLevel::High,
+                percent: Some(85)
+            })
         );
         assert_eq!(
             session_note(None, Some(&usd)),
-            Some(UsageNote { label: "$0.20".into(), level: UsageLevel::Normal, percent: None })
+            Some(UsageNote {
+                label: "$0.20".into(),
+                level: UsageLevel::Normal,
+                percent: None
+            })
         );
     }
 }

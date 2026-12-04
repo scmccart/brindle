@@ -14,8 +14,8 @@
 //! text is the area's own.
 
 use gpui::{
-    App, CursorStyle, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable,
-    RenderOnce, StyleRefinement, Styled, Window, div, rems,
+    App, CursorStyle, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Refineable, RenderOnce, StyleRefinement, Styled, Window, div, rems,
 };
 
 use crate::components::FocusRing;
@@ -35,7 +35,11 @@ pub struct Textarea {
 
 impl Textarea {
     pub fn new(area: &Entity<TextArea>) -> Self {
-        Self { area: area.clone(), invalid: false, style: StyleRefinement::default() }
+        Self {
+            area: area.clone(),
+            invalid: false,
+            style: StyleRefinement::default(),
+        }
     }
 
     /// Draws the border (and the ring, while focused) in the destructive
@@ -103,7 +107,10 @@ mod tests {
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(300.)).p(px(10.)).child(Textarea::new(&self.area))
+            div()
+                .w(px(300.))
+                .p(px(10.))
+                .child(Textarea::new(&self.area))
         }
     }
 
@@ -112,7 +119,9 @@ mod tests {
     #[test]
     fn a_press_in_the_frame_focuses_the_area_at_the_end() {
         let mut app = test_support::app();
-        let (host, cx) = app.add_window_view(|_, cx| Host { area: cx.new(|cx| TextArea::new("hello\nworld", cx)) });
+        let (host, cx) = app.add_window_view(|_, cx| Host {
+            area: cx.new(|cx| TextArea::new("hello\nworld", cx)),
+        });
         let area = host.read_with(cx, |host, _| host.area.clone());
         cx.update(|_, cx| area.update(cx, |area, cx| area.select(0..0, cx)));
         cx.run_until_parked();
@@ -125,7 +134,10 @@ mod tests {
         assert!(focused, "the press focuses the area");
         assert_eq!(cursor, "hello\nworld".len());
         // A press on the text is the area's: the cursor goes where it is.
-        let origin = area.read_with(cx, |area, _| area.text_bounds()).expect("painted").origin;
+        let origin = area
+            .read_with(cx, |area, _| area.text_bounds())
+            .expect("painted")
+            .origin;
         cx.simulate_click(origin + point(px(1.), px(2.)), Modifiers::none());
         assert_eq!(area.read_with(cx, |area, _| area.cursor()), 0);
     }

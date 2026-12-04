@@ -6,7 +6,13 @@ use crate::{Ctx, Outcome, Result, ensure};
 /// `rename_tab` trims the submitted text, overrides OSC title changes, and
 /// clears when given only whitespace so automatic titles resume.
 pub fn rename_tab(ctx: &Ctx) -> Result<Outcome> {
-    let title = |out: &crate::brindle::Output| out.dump.tabs.first().map(|(t, _)| t.clone()).unwrap_or_default();
+    let title = |out: &crate::brindle::Output| {
+        out.dump
+            .tabs
+            .first()
+            .map(|(t, _)| t.clone())
+            .unwrap_or_default()
+    };
 
     let renamed = Run::new(ctx, "rename")
         .action("rename_tab")
@@ -15,7 +21,11 @@ pub fn rename_tab(ctx: &Ctx) -> Result<Outcome> {
         .send("printf '\\033]2;osc-title\\007'\r")
         .dump_at(6.5)
         .run()?;
-    ensure!(title(&renamed) == "server", "renamed title: {:?}", renamed.dump.tabs);
+    ensure!(
+        title(&renamed) == "server",
+        "renamed title: {:?}",
+        renamed.dump.tabs
+    );
 
     let cleared = Run::new(ctx, "clear")
         .send("printf '\\033]2;auto-title\\007'\r")
@@ -27,6 +37,10 @@ pub fn rename_tab(ctx: &Ctx) -> Result<Outcome> {
         .action("picker_confirm")
         .dump_at(9.5)
         .run()?;
-    ensure!(title(&cleared) == "auto-title", "cleared title: {:?}", cleared.dump.tabs);
+    ensure!(
+        title(&cleared) == "auto-title",
+        "cleared title: {:?}",
+        cleared.dump.tabs
+    );
     Ok(Outcome::Pass)
 }

@@ -51,7 +51,6 @@ pub mod dropdown_menu;
 pub mod edge_bar;
 pub mod input;
 pub mod kbd;
-pub mod loader;
 pub mod menu;
 pub mod message;
 pub mod message_scroller;
@@ -63,18 +62,21 @@ pub mod response;
 pub mod select;
 pub mod separator;
 pub mod shimmer;
+pub mod spinner;
 pub mod switch;
 pub mod tabs;
 pub mod textarea;
 pub mod toggle;
 pub mod tool;
 pub mod tooltip;
+pub mod trace;
 
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClickEvent, Hsla, InteractiveElement, KeyboardButton, KeyboardClickEvent, Modifiers, MouseButton,
-    ParentElement, Pixels, Refineable, SharedString, StatefulInteractiveElement, Style, Styled, Window, div, px,
+    App, Bounds, ClickEvent, Hsla, InteractiveElement, KeyboardButton, KeyboardClickEvent,
+    Modifiers, MouseButton, ParentElement, Pixels, Refineable, SharedString,
+    StatefulInteractiveElement, Style, Styled, Window, div, px,
 };
 
 use crate::primitives::focus_visible::{Modality, set_modality};
@@ -82,26 +84,21 @@ use crate::style::ring_geometry;
 
 pub use alert::{Alert, AlertStyle, AlertVariant, alert_style};
 pub use badge::{Badge, BadgeContent, TITLE_KEEPS, kept_title};
-pub use confirmation::{
-    Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone, confirmation_frame,
-};
-pub use loader::{LOADER_STEPS, Loader};
-pub use shimmer::Shimmer;
-pub use reasoning::Reasoning;
-pub use response::{
-    Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
-    RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
-};
-pub use code_block::{COPY_CODE, CodeBlock};
-pub use tool::{Tool, ToolStatus, tool_status_colors};
-pub use plan::{Plan, PlanItem, PlanStatus};
 pub use button::Button;
 pub use card::{Card, CardHeader, CornerCutout, corner_cutouts};
 pub use checkbox::{Checkbox, toggle_request, toggles};
+pub use code_block::{COPY_CODE, CodeBlock};
 pub use combobox::{
-    Combobox, ComboboxEvent, TriggerKey, checked_groups, key_at, option_at, panel_width, trigger_key,
+    Combobox, ComboboxEvent, TriggerKey, checked_groups, key_at, option_at, panel_width,
+    trigger_key,
 };
-pub use command::{Command, CommandEvent, CommandGroup, CommandItem, CommandRow, CommandRows, Scroll, item_keyed};
+pub use command::{
+    Command, CommandEvent, CommandGroup, CommandItem, CommandRow, CommandRows, Scroll, item_keyed,
+};
+pub use confirmation::{
+    Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone,
+    confirmation_frame,
+};
 pub use context_menu::{ContextMenu, ContextMenuTarget};
 pub use dialog::{Dialog, dialog_width};
 pub use diff::{COPY_DIFF, Diff, DiffRowData, DiffSign, diff_line_background};
@@ -110,32 +107,49 @@ pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
 pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
 pub use menu::{
-    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, chosen, entry_keyed, menu_item_release,
-    menu_overlay, page_key, release_over, render_menu,
+    Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, chosen,
+    entry_keyed, menu_item_release, menu_overlay, page_key, release_over, render_menu,
 };
-pub use message::{Bubble, BubbleEdges, BubblePart, BubbleStyle, From as MessageFrom, Message, bubble_style};
+pub use message::{
+    Bubble, BubbleEdges, BubblePart, BubbleStyle, From as MessageFrom, Message, bubble_style,
+};
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
-pub use prompt_input::{
-    AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
-    PromptStatus, Queued, Resend,
-    Suggestion, SuggestionKey, Suggestions, button_request, enter_submits,
-    escape_stops, first_line, is_blank,
+pub use plan::{Plan, PlanItem, PlanStatus};
+pub use popover::{
+    Popover, PopoverContent, PopoverTrigger, TriggerAction, follows_trigger, trigger_action,
 };
-pub use popover::{Popover, PopoverContent, PopoverTrigger, TriggerAction, follows_trigger, trigger_action};
+pub use prompt_input::{
+    AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, PromptAction, PromptFocus,
+    PromptInput, PromptInputEvent, PromptRequest, PromptStatus, Queued, Resend, Suggestion,
+    SuggestionKey, Suggestions, button_request, enter_submits, escape_stops, first_line, is_blank,
+};
+pub use reasoning::Reasoning;
+pub use response::{
+    Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Piece,
+    PieceEdges, Response, RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers,
+    list_marker, spans, text_runs, tooltip_at,
+};
 pub use select::{
-    Activation, DRAG_THRESHOLD, ListKey, MenuRelease, ReleaseOver, Select, SelectEvent, SelectOption, Selection,
-    TypedKey, closed_trigger_key, initial_highlight, menu_release, moved_off, option_keyed, trigger_activation, typed_key,
+    Activation, DRAG_THRESHOLD, ListKey, MenuRelease, ReleaseOver, Select, SelectEvent,
+    SelectOption, Selection, TypedKey, closed_trigger_key, initial_highlight, menu_release,
+    moved_off, option_keyed, trigger_activation, typed_key,
 };
 pub use separator::{Separator, SeparatorStyle, separator_style};
+pub use shimmer::Shimmer;
+pub use spinner::{SPINNER_STEPS, Spinner};
 pub use switch::Switch;
 pub use tabs::{
-    Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMove, TabTrigger, TriggerPress,
-    drop_side, drop_target,
-    one_line, tab_key, tab_target, trigger_label, trigger_press,
+    Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMove,
+    TabTrigger, TriggerPress, drop_side, drop_target, one_line, tab_key, tab_target, trigger_label,
+    trigger_press,
 };
 pub use textarea::Textarea;
 pub use toggle::Toggle;
+pub use tool::{Tool, ToolStatus, tool_status_colors};
 pub use tooltip::{Tooltip, TooltipFor, TooltipView};
+pub use trace::{
+    TraceColors, TraceContent, TraceIcon, TraceLine, TraceStatus, TraceText, trace_colors,
+};
 
 /// shadcn's `disabled:opacity-50`.
 pub const DISABLED_OPACITY: f32 = 0.5;
@@ -188,8 +202,16 @@ impl From<SharedString> for ItemKey {
 /// A disabled control takes no part: it tracks no focus, so neither a press
 /// nor Tab can focus it, and it gets no click handler, so nothing runs.
 /// Enabled, it keeps what the owner gave it.
-pub fn interaction<F, C>(disabled: bool, focus: Option<F>, on_click: Option<C>) -> (Option<F>, Option<C>) {
-    if disabled { (None, None) } else { (focus, on_click) }
+pub fn interaction<F, C>(
+    disabled: bool,
+    focus: Option<F>,
+    on_click: Option<C>,
+) -> (Option<F>, Option<C>) {
+    if disabled {
+        (None, None)
+    } else {
+        (focus, on_click)
+    }
 }
 
 /// Makes a press on a disabled control move focus nowhere. Without a
@@ -226,7 +248,11 @@ pub trait FocusRing: ParentElement + Styled + Sized {
         let rem_size = window.rem_size();
         let mut style = Style::default();
         style.refine(self.style());
-        let ring = ring_geometry(style.border_widths.to_pixels(rem_size), style.corner_radii.to_pixels(rem_size), RING_WIDTH);
+        let ring = ring_geometry(
+            style.border_widths.to_pixels(rem_size),
+            style.corner_radii.to_pixels(rem_size),
+            RING_WIDTH,
+        );
         let mut frame = div()
             .absolute()
             .top(-ring.outset.top)
@@ -263,7 +289,12 @@ pub const SWITCH_KEYS: [KeyboardButton; 2] = ACTIVATION_KEYS;
 /// key repeat. Only a first press of a bare key in `keys` activates; a
 /// repeat, a modified key or any other key gives `None`, and the key goes
 /// on to whatever else handles it.
-pub fn key_activation(key: &str, modifiers: Modifiers, is_held: bool, keys: &[KeyboardButton]) -> Option<KeyboardButton> {
+pub fn key_activation(
+    key: &str,
+    modifiers: Modifiers,
+    is_held: bool,
+    keys: &[KeyboardButton],
+) -> Option<KeyboardButton> {
     if is_held || modifiers.modified() {
         return None;
     }
@@ -307,12 +338,17 @@ pub(crate) fn activates<E: StatefulInteractiveElement>(
         })
         .on_key_down(move |event, window, cx| {
             let keystroke = &event.keystroke;
-            if let Some(button) = key_activation(&keystroke.key, keystroke.modifiers, event.is_held, keys) {
+            if let Some(button) =
+                key_activation(&keystroke.key, keystroke.modifiers, event.is_held, keys)
+            {
                 // The observer that would record this doesn't run for a
                 // stopped key, and what the activation focuses (an opened
                 // overlay's first control) shows its ring for a key.
                 set_modality(window, Modality::Keyboard, cx);
-                let click = ClickEvent::Keyboard(KeyboardClickEvent { button, bounds: Bounds::default() });
+                let click = ClickEvent::Keyboard(KeyboardClickEvent {
+                    button,
+                    bounds: Bounds::default(),
+                });
                 on_key(&click, window, cx);
                 cx.stop_propagation();
             }
@@ -329,28 +365,58 @@ mod tests {
     #[test]
     fn enter_and_space_key_downs_activate_once() {
         let none = Modifiers::default();
-        assert_eq!(key_activation("enter", none, false, &ACTIVATION_KEYS), Some(KeyboardButton::Enter));
-        assert_eq!(key_activation("space", none, false, &ACTIVATION_KEYS), Some(KeyboardButton::Space));
+        assert_eq!(
+            key_activation("enter", none, false, &ACTIVATION_KEYS),
+            Some(KeyboardButton::Enter)
+        );
+        assert_eq!(
+            key_activation("space", none, false, &ACTIVATION_KEYS),
+            Some(KeyboardButton::Space)
+        );
         // A held key repeats the key-down; it activated on the first.
         assert_eq!(key_activation("enter", none, true, &ACTIVATION_KEYS), None);
         // Modified keys are shortcuts.
         for modifiers in [
-            Modifiers { shift: true, ..none },
-            Modifiers { control: true, ..none },
+            Modifiers {
+                shift: true,
+                ..none
+            },
+            Modifiers {
+                control: true,
+                ..none
+            },
             Modifiers { alt: true, ..none },
-            Modifiers { platform: true, ..none },
+            Modifiers {
+                platform: true,
+                ..none
+            },
         ] {
-            assert_eq!(key_activation("enter", modifiers, false, &ACTIVATION_KEYS), None);
-            assert_eq!(key_activation("space", modifiers, false, &ACTIVATION_KEYS), None);
+            assert_eq!(
+                key_activation("enter", modifiers, false, &ACTIVATION_KEYS),
+                None
+            );
+            assert_eq!(
+                key_activation("space", modifiers, false, &ACTIVATION_KEYS),
+                None
+            );
         }
         // Other keys, and a key the control doesn't take.
         assert_eq!(key_activation("a", none, false, &ACTIVATION_KEYS), None);
         assert_eq!(key_activation("tab", none, false, &ACTIVATION_KEYS), None);
         // A checkbox takes space alone; a switch takes enter too.
         assert_eq!(key_activation("enter", none, false, &CHECKBOX_KEYS), None);
-        assert_eq!(key_activation("space", none, false, &CHECKBOX_KEYS), Some(KeyboardButton::Space));
-        assert_eq!(key_activation("enter", none, false, &SWITCH_KEYS), Some(KeyboardButton::Enter));
-        assert_eq!(key_activation("space", none, false, &SWITCH_KEYS), Some(KeyboardButton::Space));
+        assert_eq!(
+            key_activation("space", none, false, &CHECKBOX_KEYS),
+            Some(KeyboardButton::Space)
+        );
+        assert_eq!(
+            key_activation("enter", none, false, &SWITCH_KEYS),
+            Some(KeyboardButton::Enter)
+        );
+        assert_eq!(
+            key_activation("space", none, false, &SWITCH_KEYS),
+            Some(KeyboardButton::Space)
+        );
         assert_eq!(key_activation("enter", none, true, &SWITCH_KEYS), None);
     }
 
@@ -359,21 +425,41 @@ mod tests {
     /// the key-up reaches the opener, which ignores it. Mouse clicks count.
     #[test]
     fn gpui_keyboard_clicks_are_ignored_and_mouse_clicks_taken() {
-        let key_up = ClickEvent::Keyboard(KeyboardClickEvent { button: KeyboardButton::Enter, bounds: Bounds::default() });
+        let key_up = ClickEvent::Keyboard(KeyboardClickEvent {
+            button: KeyboardButton::Enter,
+            bounds: Bounds::default(),
+        });
         assert!(!accepts_click(&key_up));
-        let space_up = ClickEvent::Keyboard(KeyboardClickEvent { button: KeyboardButton::Space, bounds: Bounds::default() });
+        let space_up = ClickEvent::Keyboard(KeyboardClickEvent {
+            button: KeyboardButton::Space,
+            bounds: Bounds::default(),
+        });
         assert!(!accepts_click(&space_up));
-        assert!(accepts_click(&ClickEvent::Mouse(MouseClickEvent::default())));
+        assert!(accepts_click(
+            &ClickEvent::Mouse(MouseClickEvent::default())
+        ));
     }
 
     /// A disabled control gets neither the owner's focus handle nor its
     /// click handler; an enabled one keeps what it was given, none included.
     #[test]
     fn a_disabled_control_takes_no_focus_and_no_clicks() {
-        assert_eq!(interaction(true, Some("focus"), Some("click")), (None, None));
-        assert_eq!(interaction(false, Some("focus"), Some("click")), (Some("focus"), Some("click")));
-        assert_eq!(interaction(false, None::<&str>, Some("click")), (None, Some("click")));
-        assert_eq!(interaction(false, Some("focus"), None::<&str>), (Some("focus"), None));
+        assert_eq!(
+            interaction(true, Some("focus"), Some("click")),
+            (None, None)
+        );
+        assert_eq!(
+            interaction(false, Some("focus"), Some("click")),
+            (Some("focus"), Some("click"))
+        );
+        assert_eq!(
+            interaction(false, None::<&str>, Some("click")),
+            (None, Some("click"))
+        );
+        assert_eq!(
+            interaction(false, Some("focus"), None::<&str>),
+            (Some("focus"), None)
+        );
         assert_eq!(interaction(true, None::<&str>, None::<&str>), (None, None));
     }
 
@@ -383,13 +469,22 @@ mod tests {
     fn items_are_keyed_by_their_label_unless_given_a_key() {
         let key = ItemKey::from;
         assert_eq!(CommandItem::new("New Tab").key, key("New Tab"));
-        assert_eq!(CommandItem::new("bash").key("session-7").key, key("session-7"));
+        assert_eq!(
+            CommandItem::new("bash").key("session-7").key,
+            key("session-7")
+        );
         assert_eq!(SelectOption::new("fish").key, key("fish"));
         let option = SelectOption::new("fish").key("shell-2");
-        assert_eq!((option.key.as_str(), option.label.as_ref()), ("shell-2", "fish"));
+        assert_eq!(
+            (option.key.as_str(), option.label.as_ref()),
+            ("shell-2", "fish")
+        );
         assert_eq!(MenuItem::new("Close Tab").key, key("Close Tab"));
         let item = MenuItem::new("Shell").key("profile-1");
-        assert_eq!((item.key.as_str(), item.label.as_ref()), ("profile-1", "Shell"));
+        assert_eq!(
+            (item.key.as_str(), item.label.as_ref()),
+            ("profile-1", "Shell")
+        );
         // The conversions agree.
         assert_eq!(key("a"), ItemKey::from(String::from("a")));
         assert_eq!(key("a"), ItemKey::from(SharedString::from("a")));

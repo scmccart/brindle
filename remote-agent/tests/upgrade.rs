@@ -28,8 +28,8 @@ use brindle_transcript::{
 };
 
 use support::fake_agent::{
-    LISTS, LOAD_ONLY, NEITHER, TWO_LOGINS, ask, initialized, methods, offering_logins, prompts, recorded,
-    responses, said, started, stop, update, user_said,
+    LISTS, LOAD_ONLY, NEITHER, TWO_LOGINS, ask, initialized, methods, offering_logins, prompts,
+    recorded, responses, said, started, stop, update, user_said,
 };
 use support::programs::{self, ENTER, say};
 #[cfg(unix)]
@@ -113,7 +113,13 @@ fn an_upgrade_to_the_same_binary_keeps_every_session() {
     let mut spawn = fixture_spawn(&dir, "full", &fixture, 1000);
     spawn.policy = client::Policy::Kill;
     let (full, full_pid) = a.spawn(spawn);
-    let full_seen = printed(&mut a, full, &fixture, b"frame 1\x1b[12;30H", b"Quit frame 1");
+    let full_seen = printed(
+        &mut a,
+        full,
+        &fixture,
+        b"frame 1\x1b[12;30H",
+        b"Quit frame 1",
+    );
     let (later, later_pid) = a.spawn(programs::exits_after_a_line(7));
     let holder = parent(full_pid).unwrap();
     dir.track(holder);
@@ -127,7 +133,9 @@ fn an_upgrade_to_the_same_binary_keeps_every_session() {
     let (echo, echo_pid) = b.spawn(programs::echoer());
     say(&mut b, echo, "before");
     assert!(
-        b.list().iter().any(|session| session.session == kept && !session.attached),
+        b.list()
+            .iter()
+            .any(|session| session.session == kept && !session.attached),
         "the detached session is listed as detached"
     );
 
@@ -278,9 +286,15 @@ fn an_old_build_holder_drains_and_new_sessions_go_to_a_new_holder() {
             .unwrap_or_else(|| panic!("holder {pid} not in {:?}", status.holders))
     };
     let old = by_pid(old_holder);
-    assert_eq!((old.build.as_str(), old.sessions, old.draining), (&*old_build, 2, true));
+    assert_eq!(
+        (old.build.as_str(), old.sessions, old.draining),
+        (&*old_build, 2, true)
+    );
     let new = by_pid(new_holder);
-    assert_eq!((new.build.as_str(), new.sessions, new.draining), (&*new_build, 1, false));
+    assert_eq!(
+        (new.build.as_str(), new.sessions, new.draining),
+        (&*new_build, 1, false)
+    );
 
     // The old holder's sessions keep working, and it exits after them.
     for session in [one, two, three] {
@@ -343,7 +357,12 @@ fn a_failing_check_leaves_the_core_running_with_the_reason_in_its_log() {
     // Nothing changed for the running core.
     assert!(alive(core) && alive(pid));
     say(&mut client, session, "still");
-    assert!(cli(&dir.path, &["check", "--holder-protocols"]).status.code() == Some(1));
+    assert!(
+        cli(&dir.path, &["check", "--holder-protocols"])
+            .status
+            .code()
+            == Some(1)
+    );
 }
 
 /// A program that exits at once whatever its arguments, standing in for a
@@ -385,7 +404,9 @@ fn a_next_core_that_wont_start_is_replaced_by_the_holders_own() {
     );
     // The holder's own core took over.
     assert!(
-        eventually(TIMEOUT, || dir.logs().contains("the core it started is listening")),
+        eventually(TIMEOUT, || dir
+            .logs()
+            .contains("the core it started is listening")),
         "the holder didn't start the core: {}",
         dir.logs()
     );
@@ -410,7 +431,8 @@ fn a_next_core_that_wont_start_is_replaced_by_the_holders_own() {
 fn older_than_the_built_binary(path: &Path) {
     let built = fs::metadata(BIN).unwrap().modified().unwrap();
     let file = fs::File::options().write(true).open(path).unwrap();
-    file.set_modified(built - Duration::from_secs(3600)).unwrap();
+    file.set_modified(built - Duration::from_secs(3600))
+        .unwrap();
 }
 
 #[cfg(unix)]
@@ -468,9 +490,16 @@ fn a_newer_relay_upgrades_the_core_and_keeps_its_sessions() {
     say(&mut through, via, "through the relay");
 
     let logs = dir.logs();
-    for entry in ["upgrading the core", "upgrade: client", "upgrade: took holder"] {
-        assert!(logs.contains(entry), "no {entry:?} in
-{logs}");
+    for entry in [
+        "upgrading the core",
+        "upgrade: client",
+        "upgrade: took holder",
+    ] {
+        assert!(
+            logs.contains(entry),
+            "no {entry:?} in
+{logs}"
+        );
     }
 }
 
@@ -523,7 +552,10 @@ fn says(log: &Transcript) -> Vec<String> {
         .filter_map(|(_, entry)| match entry {
             Entry::User { text, .. } => Some(format!("user: {text}")),
             Entry::Agent { text } => Some(format!("agent: {text}")),
-            Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::Thought { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. } => None,
         })
         .collect()
 }
@@ -539,7 +571,12 @@ fn agent_core(tag: &str) -> (TempDir, TestClient) {
 
 /// The client's core steps down and the next one starts; gives client `a`
 /// of it, back with its session's replay.
-fn upgraded(dir: &mut TempDir, client: &mut TestClient, session: SessionId, pid: u32) -> TestClient {
+fn upgraded(
+    dir: &mut TempDir,
+    client: &mut TestClient,
+    session: SessionId,
+    pid: u32,
+) -> TestClient {
     step_down(client);
     start_core(&dir.path, &[]).unwrap();
     let mut client = TestClient::hello(&dir.path, "a");
@@ -584,7 +621,10 @@ fn a_choosing_session_survives_an_upgrade_and_then_chooses() {
     client.choose(id, Some("s1")).unwrap();
     let log = client.transcript_until(id, "is ready", agent_ready);
     assert_eq!(says(&log), ["agent: loaded"]);
-    assert_eq!(methods(&record), ["initialize", "session/list", "session/load"]);
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/list", "session/load"]
+    );
 }
 
 /// OpenSpec change `agents-commands`, task 3.2: the agent's commands and
@@ -605,7 +645,10 @@ fn an_upgrade_keeps_the_commands_and_options_and_sets_them_after() {
             "availableCommands": [{"name": "compact", "description": "Compacts", "input": null}]})))
         .step("expect session/set_mode")
         .step("respond {}");
-    let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..client_agent(&script.write()) };
+    let spawn = client::SpawnAgent {
+        policy: client::Policy::Detach,
+        ..client_agent(&script.write())
+    };
     let (id, pid) = client.spawn_agent(spawn);
     dir.track(pid);
     let before = client.transcript_until(id, "offers its options and commands", |log| {
@@ -615,7 +658,13 @@ fn an_upgrade_keeps_the_commands_and_options_and_sets_them_after() {
     let mut client = upgraded(&mut dir, &mut client, id, pid);
     assert_eq!(client.transcript(id), before);
     client
-        .set_option(id, "mode", client::OptionValue::Choice { value: "plan".into() })
+        .set_option(
+            id,
+            "mode",
+            client::OptionValue::Choice {
+                value: "plan".into(),
+            },
+        )
         .unwrap();
     let log = client.transcript_until(id, "is in plan mode", |log| {
         log.options().iter().any(|option| {
@@ -624,7 +673,10 @@ fn an_upgrade_keeps_the_commands_and_options_and_sets_them_after() {
         })
     });
     assert_eq!(log.commands(), before.commands());
-    assert_eq!(methods(&record), ["initialize", "session/new", "session/set_mode"]);
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/new", "session/set_mode"]
+    );
 }
 
 #[test]
@@ -644,14 +696,25 @@ fn a_held_prompt_survives_an_upgrade_and_is_sent_again() {
     client.prompt(id, "one").unwrap();
     client.prompt(id, "two").unwrap();
     gate.open();
-    let hold = Slot::held("two", HoldReason::Stopped { stop: StopReason::MaxTokens });
+    let hold = Slot::held(
+        "two",
+        HoldReason::Stopped {
+            stop: StopReason::MaxTokens,
+        },
+    );
     let before = client.transcript_until(id, "holds the prompt", |log| *log.slot() == hold);
 
     let mut client = upgraded(&mut dir, &mut client, id, pid);
     assert_eq!(client.transcript(id), before);
     client.resend(id).unwrap();
     let log = client.transcript_until(id, "has its turn's end", |log| {
-        says(log).contains(&"agent: sent again".to_owned()) && matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
+        says(log).contains(&"agent: sent again".to_owned())
+            && matches!(
+                log.turn(),
+                TurnState::Ended {
+                    stop: StopReason::EndTurn
+                }
+            )
     });
     assert_eq!(*log.slot(), Slot::Empty);
     assert_eq!(prompts(&record), ["one", "two"]);
@@ -676,7 +739,10 @@ fn an_upgrade_keeps_the_plans_and_a_dismissal() {
             "plan": {"type": "markdown", "planId": "design", "content": "# Migration"}})))
         .step(said("same"))
         .step(stop("end_turn"));
-    let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..client_agent(&script.write()) };
+    let spawn = client::SpawnAgent {
+        policy: client::Policy::Detach,
+        ..client_agent(&script.write())
+    };
     let (id, pid) = client.spawn_agent(spawn);
     dir.track(pid);
     client.transcript_until(id, "is ready", agent_ready);
@@ -691,7 +757,8 @@ fn an_upgrade_keeps_the_plans_and_a_dismissal() {
     assert_eq!(client.transcript(id), before);
     client.prompt(id, "two").unwrap();
     let log = client.transcript_until(id, "has the second turn's end", |log| {
-        says(log).contains(&"agent: same".to_owned()) && matches!(log.turn(), TurnState::Ended { .. })
+        says(log).contains(&"agent: same".to_owned())
+            && matches!(log.turn(), TurnState::Ended { .. })
     });
     let ids: Vec<&str> = log.plans().iter().map(|plan| plan.id.as_str()).collect();
     assert_eq!(ids, [""], "the dismissed text stays away");
@@ -714,28 +781,44 @@ fn an_upgrade_keeps_a_tool_calls_file_change_and_its_open_output() {
             "_meta": {"terminal_output_delta": {"terminal_id": "t1", "data": "before \u{1b}[3"}}})));
     let gate = script.gate();
     script
-        .step(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed",
+        .step(update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "completed",
             "_meta": {"terminal_output_delta": {"terminal_id": "t1", "data": "1mafter\n"},
-                "terminal_exit": {"terminal_id": "t1", "exit_code": 0, "signal": null}}})))
+                "terminal_exit": {"terminal_id": "t1", "exit_code": 0, "signal": null}}}),
+        ))
         .step(stop("end_turn"));
     let (id, pid) = client.spawn_agent(client_agent(&script.write()));
     dir.track(pid);
     client.transcript_until(id, "is ready", agent_ready);
     client.prompt(id, "edit").unwrap();
-    let has_both = |log: &Transcript| log.entries().filter(|(_, entry)| matches!(entry, Entry::Tool { .. })).count() == 2;
+    let has_both = |log: &Transcript| {
+        log.entries()
+            .filter(|(_, entry)| matches!(entry, Entry::Tool { .. }))
+            .count()
+            == 2
+    };
     let before = client.transcript_until(id, "has both tool calls", has_both);
 
     let mut client = upgraded(&mut dir, &mut client, id, pid);
     assert_eq!(client.transcript(id), before);
     gate.open();
     let log = client.transcript_until(id, "has its turn's end", |log| {
-        matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
+        matches!(
+            log.turn(),
+            TurnState::Ended {
+                stop: StopReason::EndTurn
+            }
+        )
     });
     let contents: Vec<Vec<ToolItem>> = log
         .entries()
         .filter_map(|(_, entry)| match entry {
             Entry::Tool { content, .. } => Some(content.clone()),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. } => None,
         })
         .collect();
     let [edit, run] = &contents[..] else {
@@ -759,8 +842,15 @@ fn an_upgrade_keeps_a_tool_calls_file_change_and_its_open_output() {
 #[test]
 fn a_held_prompt_keeps_its_attachment_across_an_upgrade() {
     let (mut dir, mut client) = agent_core("agent-upgrade-attach");
-    let (mut script, record) = initialized(&dir.path, "attach", r#"{"promptCapabilities":{"embeddedContext":true,"image":true}}"#);
-    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/prompt");
+    let (mut script, record) = initialized(
+        &dir.path,
+        "attach",
+        r#"{"promptCapabilities":{"embeddedContext":true,"image":true}}"#,
+    );
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt");
     let gate = script.gate();
     script
         .step(stop("max_tokens"))
@@ -775,13 +865,20 @@ fn a_held_prompt_keeps_its_attachment_across_an_upgrade() {
     // OpenSpec change `agents-prompt-images`, task 3.2: an image is held
     // across the upgrade too.
     let image = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
-    client.upload(id, 2, client::UploadKind::Png, "shot.png", image).unwrap();
-    let uploads = vec![client::PromptAttachment::Upload { upload: 1 }, client::PromptAttachment::Upload { upload: 2 }];
+    client
+        .upload(id, 2, client::UploadKind::Png, "shot.png", image)
+        .unwrap();
+    let uploads = vec![
+        client::PromptAttachment::Upload { upload: 1 },
+        client::PromptAttachment::Upload { upload: 2 },
+    ];
     client.prompt_with(id, "two", uploads).unwrap();
     gate.open();
     let held = Slot::Held {
         text: "two".into(),
-        reason: HoldReason::Stopped { stop: StopReason::MaxTokens },
+        reason: HoldReason::Stopped {
+            stop: StopReason::MaxTokens,
+        },
         attachments: vec![
             brindle_transcript::Attachment::Text {
                 id: brindle_transcript::AttachmentId(1),
@@ -801,11 +898,19 @@ fn a_held_prompt_keeps_its_attachment_across_an_upgrade() {
     let mut client = upgraded(&mut dir, &mut client, id, pid);
     assert_eq!(*client.transcript(id).slot(), held);
     client.resend(id).unwrap();
-    client.transcript_until(id, "has the resent prompt's turn", |log| says(log).contains(&"agent: done".to_owned()));
-    let sent: Vec<_> = recorded(&record).into_iter().filter(|value| value["method"] == "session/prompt").collect();
+    client.transcript_until(id, "has the resent prompt's turn", |log| {
+        says(log).contains(&"agent: done".to_owned())
+    });
+    let sent: Vec<_> = recorded(&record)
+        .into_iter()
+        .filter(|value| value["method"] == "session/prompt")
+        .collect();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1]["params"]["prompt"][0]["text"], "two");
-    assert_eq!(sent[1]["params"]["prompt"][1]["resource"]["text"], "held across\n");
+    assert_eq!(
+        sent[1]["params"]["prompt"][1]["resource"]["text"],
+        "held across\n"
+    );
     assert_eq!(
         sent[1]["params"]["prompt"][2],
         json!({"type": "image", "data": "iVBORw0KGgoAAAANSUhEUg==", "mimeType": "image/png"})
@@ -826,21 +931,35 @@ fn a_pending_permission_survives_an_upgrade_and_is_answered_with_the_agents_id()
     dir.track(pid);
     client.transcript_until(id, "is ready", agent_ready);
     client.prompt(id, "write").unwrap();
-    client.transcript_until(id, "waits on the permission", |log| *log.turn() == TurnState::Blocked);
+    client.transcript_until(id, "waits on the permission", |log| {
+        *log.turn() == TurnState::Blocked
+    });
 
     let mut client = upgraded(&mut dir, &mut client, id, pid);
     let log = client.transcript(id);
     assert_eq!(*log.turn(), TurnState::Blocked);
     let entry = log
         .entries()
-        .find_map(|(entry, kept)| matches!(kept, Entry::Permission { outcome: None, .. }).then_some(entry.0))
+        .find_map(|(entry, kept)| {
+            matches!(kept, Entry::Permission { outcome: None, .. }).then_some(entry.0)
+        })
         .expect("the permission request, still pending");
     client.answer(id, entry, Some("allow-once")).unwrap();
-    let answer = until("the agent is answered", TIMEOUT, || responses(&record).pop());
+    let answer = until("the agent is answered", TIMEOUT, || {
+        responses(&record).pop()
+    });
     assert_eq!(answer["id"], json!("the-agents-own-id"));
-    assert_eq!(answer["result"]["outcome"], json!({"outcome": "selected", "optionId": "allow-once"}));
+    assert_eq!(
+        answer["result"]["outcome"],
+        json!({"outcome": "selected", "optionId": "allow-once"})
+    );
     client.transcript_until(id, "has the turn's end", |log| {
-        matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
+        matches!(
+            log.turn(),
+            TurnState::Ended {
+                stop: StopReason::EndTurn
+            }
+        )
     });
 }
 
@@ -855,21 +974,33 @@ fn an_older_core_isnt_shown_an_agent_session_and_a_newer_one_gets_it_back() {
     let gate = script.gate();
     script.step(said(" and after")).step(stop("end_turn"));
     let finished = script.reached();
-    let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..client_agent(&script.write()) };
+    let spawn = client::SpawnAgent {
+        policy: client::Policy::Detach,
+        ..client_agent(&script.write())
+    };
     let (id, pid) = client.spawn_agent(spawn);
     dir.track(pid);
     client.transcript_until(id, "is ready", agent_ready);
     client.prompt(id, "go").unwrap();
-    client.transcript_until(id, "has the turn's start", |log| says(log).contains(&"agent: before".to_owned()));
+    client.transcript_until(id, "has the turn's start", |log| {
+        says(log).contains(&"agent: before".to_owned())
+    });
     kill(client.core_pid());
     assert!(client.closes());
 
     let mut older = TestCore::connect_to(&dir);
     let adopted = older.hello_up_to(2, 2);
     assert_eq!(adopted.welcome().protocol, 2);
-    assert!(adopted.welcome().sessions.is_empty(), "{:?}", adopted.welcome().sessions);
+    assert!(
+        adopted.welcome().sessions.is_empty(),
+        "{:?}",
+        adopted.welcome().sessions
+    );
     gate.open();
-    assert!(eventually(TIMEOUT, || finished.exists()), "the agent didn't finish its turn");
+    assert!(
+        eventually(TIMEOUT, || finished.exists()),
+        "the agent didn't finish its turn"
+    );
     // A round trip: the holder read what the agent wrote, and sent none.
     older.hang_up(99);
     loop {
@@ -891,7 +1022,12 @@ fn an_older_core_isnt_shown_an_agent_session_and_a_newer_one_gets_it_back() {
     let (start, _) = client.reconnect_replay();
     assert_eq!((start.session, start.pid), (id, pid));
     let log = client.transcript_until(id, "has the turn's end", |log| {
-        matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
+        matches!(
+            log.turn(),
+            TurnState::Ended {
+                stop: StopReason::EndTurn
+            }
+        )
     });
     assert_eq!(says(&log), ["user: go", "agent: before and after"]);
 }
@@ -908,12 +1044,20 @@ fn a_login_running_at_an_upgrade_is_carried_on_by_the_next_core() {
         .step(r#"respond-error -32000 "log in first""#)
         .step("expect authenticate");
     let gate = script.gate();
-    script.step("respond {}").step("expect session/new").step(r#"respond {"sessionId":"s1"}"#);
+    script
+        .step("respond {}")
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#);
     let (id, pid) = client.spawn_agent(client_agent(&script.write()));
     dir.track(pid);
-    client.transcript_until(id, "needs a login", |log| matches!(log.agent(), AgentState::LoginRequired { .. }));
+    client.transcript_until(id, "needs a login", |log| {
+        matches!(log.agent(), AgentState::LoginRequired { .. })
+    });
     client.login(id, "api-key").unwrap();
-    let logging_in = AgentState::LoggingIn { method: "api-key".into(), name: "API Key".into() };
+    let logging_in = AgentState::LoggingIn {
+        method: "api-key".into(),
+        name: "API Key".into(),
+    };
     client.transcript_until(id, "is logging in", |log| *log.agent() == logging_in);
 
     let mut client = upgraded(&mut dir, &mut client, id, pid);
@@ -923,14 +1067,33 @@ fn a_login_running_at_an_upgrade_is_carried_on_by_the_next_core() {
     let states: Vec<AgentState> = client
         .events(id)
         .into_iter()
-        .filter_map(|event| if let brindle_transcript::Event::Agent { state } = event { Some(state) } else { None })
+        .filter_map(|event| {
+            if let brindle_transcript::Event::Agent { state } = event {
+                Some(state)
+            } else {
+                None
+            }
+        })
         .collect();
     assert_eq!(
         states,
-        [logging_in, AgentState::Starting, AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) }]
+        [
+            logging_in,
+            AgentState::Starting,
+            AgentState::Ready {
+                name: Some("fake".into()),
+                version: Some("1.0".into())
+            }
+        ]
     );
-    assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
-    let authenticate = recorded(&record).into_iter().find(|value| value["method"] == "authenticate").expect("authenticate");
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/new", "authenticate", "session/new"]
+    );
+    let authenticate = recorded(&record)
+        .into_iter()
+        .find(|value| value["method"] == "authenticate")
+        .expect("authenticate");
     assert_eq!(authenticate["params"], json!({"methodId": "api-key"}));
 }
 
@@ -942,7 +1105,10 @@ fn a_login_running_at_an_upgrade_is_carried_on_by_the_next_core() {
 fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
     let (mut dir, mut client) = agent_core("agent-upgrade-load");
     let (mut script, record) = initialized(&dir.path, "load", LOAD_ONLY);
-    script.step("expect session/load").step(user_said("one")).step(said("first"));
+    script
+        .step("expect session/load")
+        .step(user_said("one"))
+        .step(said("first"));
     let gate = script.gate();
     script
         .step(said(" reply"))
@@ -952,12 +1118,17 @@ fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
         .step(stop("end_turn"));
     let cwd = dir.path.display().to_string();
     let spawn = client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: "s1".into(), cwd }),
+        conversation: Some(client::AgentConversation {
+            id: "s1".into(),
+            cwd,
+        }),
         ..client_agent(&script.write())
     };
     let (id, pid) = client.spawn_agent(spawn);
     dir.track(pid);
-    client.transcript_until(id, "has the replay's start", |log| says(log).contains(&"agent: first".to_owned()));
+    client.transcript_until(id, "has the replay's start", |log| {
+        says(log).contains(&"agent: first".to_owned())
+    });
 
     let mut client = upgraded(&mut dir, &mut client, id, pid);
     gate.open();
@@ -967,17 +1138,40 @@ fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
         .entries()
         .filter_map(|(_, entry)| match entry {
             Entry::Notice { text, .. } => Some(text.as_str()),
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } => None,
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. } => None,
         })
         .collect();
-    assert_eq!(notices, ["this continues an earlier conversation; what follows is the agent's replay of it"]);
+    assert_eq!(
+        notices,
+        ["this continues an earlier conversation; what follows is the agent's replay of it"]
+    );
 
     client.prompt(id, "two").unwrap();
     let log = client.transcript_until(id, "has the turn's end", |log| {
-        matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
+        matches!(
+            log.turn(),
+            TurnState::Ended {
+                stop: StopReason::EndTurn
+            }
+        )
     });
-    assert_eq!(says(&log), ["user: one", "agent: first reply", "user: two", "agent: next"]);
-    assert_eq!(methods(&record), ["initialize", "session/load", "session/prompt"]);
+    assert_eq!(
+        says(&log),
+        [
+            "user: one",
+            "agent: first reply",
+            "user: two",
+            "agent: next"
+        ]
+    );
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/load", "session/prompt"]
+    );
 }
 
 // OpenSpec change `agents-log-paging`, task 3.4: which form an agent
@@ -988,7 +1182,10 @@ fn an_upgrade_mid_load_leaves_the_next_core_to_finish_it() {
 fn stored_records(dir: &TempDir, id: SessionId) -> Vec<(char, u32)> {
     let mut core = TestCore::connect_to(dir);
     let adopted = core.hello(77);
-    let blob = adopted.checkpoints.get(&id).expect("the session's checkpoint");
+    let blob = adopted
+        .checkpoints
+        .get(&id)
+        .expect("the session's checkpoint");
     checkpoint_records(blob)
 }
 
@@ -1012,10 +1209,13 @@ fn to_the_gate(client: &mut TestClient, id: SessionId) {
     client.transcript_until(id, "is ready", agent_ready);
     client.prompt(id, "one").unwrap();
     client.transcript_until(id, "has the first turn", |log| {
-        says(log).contains(&"agent: first".to_owned()) && matches!(log.turn(), TurnState::Ended { .. })
+        says(log).contains(&"agent: first".to_owned())
+            && matches!(log.turn(), TurnState::Ended { .. })
     });
     client.prompt(id, "two").unwrap();
-    client.transcript_until(id, "has the second turn's start", |log| says(log).contains(&"agent: before".to_owned()));
+    client.transcript_until(id, "has the second turn's start", |log| {
+        says(log).contains(&"agent: before".to_owned())
+    });
 }
 
 #[test]
@@ -1038,16 +1238,36 @@ fn a_step_down_writes_the_agent_checkpoint_whole_and_the_next_core_carries_the_t
     assert_eq!((start.session, start.pid), (id, pid));
     gate.open();
     let log = client.transcript_until(id, "has the second turn's end", |log| {
-        says(log).len() == 4 && matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
+        says(log).len() == 4
+            && matches!(
+                log.turn(),
+                TurnState::Ended {
+                    stop: StopReason::EndTurn
+                }
+            )
     });
-    assert_eq!(says(&log), ["user: one", "agent: first", "user: two", "agent: before and after"]);
+    assert_eq!(
+        says(&log),
+        [
+            "user: one",
+            "agent: first",
+            "user: two",
+            "agent: before and after"
+        ]
+    );
 }
 
 #[test]
 fn a_draining_holder_of_another_build_is_sent_only_whole_agent_checkpoints() {
     let mut dir = TempDir::new("agent-drain");
     let (old_bin, new_build) = other_build_copy(&dir);
-    start(&old_bin, "serve", &dir.path, &[("BRINDLE_TEST_HOLDER_CORE_ARGS", "--version")]).unwrap();
+    start(
+        &old_bin,
+        "serve",
+        &dir.path,
+        &[("BRINDLE_TEST_HOLDER_CORE_ARGS", "--version")],
+    )
+    .unwrap();
     let mut client = TestClient::hello(&dir.path, "a");
     dir.track(client.core_pid());
     let (script, gate) = two_turns(&dir.path, "drain");

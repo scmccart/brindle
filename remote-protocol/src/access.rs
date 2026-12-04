@@ -271,11 +271,9 @@ pub fn matches_elevated(found: &DirSecurity) -> bool {
 /// medium, which an unelevated process can make.
 pub fn matches_owned(found: &DirSecurity, owner: &str, level: Integrity) -> bool {
     let allows_fully = |sid: &str| {
-        found
-            .dacl
-            .allowed
-            .iter()
-            .any(|ace| ace.sid == sid && ace.mask == FILE_ALL_ACCESS && ace.flags == INHERITED_BY_ALL)
+        found.dacl.allowed.iter().any(|ace| {
+            ace.sid == sid && ace.mask == FILE_ALL_ACCESS && ace.flags == INHERITED_BY_ALL
+        })
     };
     let label = Label {
         integrity: level,
@@ -553,8 +551,7 @@ mod tests {
         // itself refuses a server at another level.
         admit_client(&own, Ok(principal(SIDS[0], Integrity::HIGH))).unwrap();
 
-        let other_user =
-            admit_client(&own, Ok(principal(SIDS[1], Integrity::MEDIUM))).unwrap_err();
+        let other_user = admit_client(&own, Ok(principal(SIDS[1], Integrity::MEDIUM))).unwrap_err();
         assert_eq!(other_user.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(
             other_user.to_string(),
@@ -611,10 +608,19 @@ mod tests {
 
         let refused = [
             ("unprotected", dacl(false, &[SIDS[0], SYSTEM_SID], 0)),
-            ("another kind of entry", dacl(true, &[SIDS[0], SYSTEM_SID], 1)),
-            ("an extra SID", dacl(true, &[SIDS[0], SYSTEM_SID, SIDS[1]], 0)),
+            (
+                "another kind of entry",
+                dacl(true, &[SIDS[0], SYSTEM_SID], 1),
+            ),
+            (
+                "an extra SID",
+                dacl(true, &[SIDS[0], SYSTEM_SID, SIDS[1]], 0),
+            ),
             ("a missing SID", dacl(true, &[SIDS[0]], 0)),
-            ("a duplicated SID", dacl(true, &[SIDS[0], SIDS[0], SYSTEM_SID], 0)),
+            (
+                "a duplicated SID",
+                dacl(true, &[SIDS[0], SIDS[0], SYSTEM_SID], 0),
+            ),
         ];
         for (case, dacl) in refused {
             assert!(!dacl.allows_only(&wanted), "{case}: {dacl:?}");
@@ -691,7 +697,10 @@ mod tests {
     fn the_exact_elevated_descriptor_matches() {
         assert!(matches_elevated(&elevated()));
         // The two entries in either order.
-        assert!(matches_elevated(&elevated_but(|found| found.dacl.allowed.reverse())));
+        assert!(matches_elevated(&elevated_but(|found| found
+            .dacl
+            .allowed
+            .reverse())));
     }
 
     #[test]
@@ -707,31 +716,85 @@ mod tests {
         let entry = |change: fn(&mut Ace)| elevated_but(|found| change(&mut found.dacl.allowed[0]));
         let others = [
             // What an unelevated process of the same user could use.
-            ("an entry for the user's SID", elevated_but(|found| found.dacl.allowed.push(full(user)))),
-            ("the user's SID in place of Administrators", elevated_but(|found| found.dacl.allowed[0] = full(user))),
-            ("owned by the user", elevated_but(|found| found.owner = user.to_string())),
-            ("owned by SYSTEM", elevated_but(|found| found.owner = SYSTEM_SID.to_string())),
+            (
+                "an entry for the user's SID",
+                elevated_but(|found| found.dacl.allowed.push(full(user))),
+            ),
+            (
+                "the user's SID in place of Administrators",
+                elevated_but(|found| found.dacl.allowed[0] = full(user)),
+            ),
+            (
+                "owned by the user",
+                elevated_but(|found| found.owner = user.to_string()),
+            ),
+            (
+                "owned by SYSTEM",
+                elevated_but(|found| found.owner = SYSTEM_SID.to_string()),
+            ),
             ("no label", elevated_but(|found| found.label = None)),
-            ("a medium label", label(|label| label.integrity = Integrity::MEDIUM)),
-            ("a low label", label(|label| label.integrity = Integrity::LOW)),
+            (
+                "a medium label",
+                label(|label| label.integrity = Integrity::MEDIUM),
+            ),
+            (
+                "a low label",
+                label(|label| label.integrity = Integrity::LOW),
+            ),
             // And what the SDDL simply doesn't give.
-            ("a system label", label(|label| label.integrity = Integrity::SYSTEM)),
-            ("a label that lets a lower process write", label(|label| label.mask = 0)),
-            ("a label that also stops reading", label(|label| label.mask = 0x3)),
+            (
+                "a system label",
+                label(|label| label.integrity = Integrity::SYSTEM),
+            ),
+            (
+                "a label that lets a lower process write",
+                label(|label| label.mask = 0),
+            ),
+            (
+                "a label that also stops reading",
+                label(|label| label.mask = 0x3),
+            ),
             ("a label nothing inherits", label(|label| label.flags = 0)),
-            ("a label only directories inherit", label(|label| label.flags = 0x2)),
-            ("an unprotected DACL", elevated_but(|found| found.dacl.protected = false)),
-            ("an entry of another kind", elevated_but(|found| found.dacl.others = 1)),
+            (
+                "a label only directories inherit",
+                label(|label| label.flags = 0x2),
+            ),
+            (
+                "an unprotected DACL",
+                elevated_but(|found| found.dacl.protected = false),
+            ),
+            (
+                "an entry of another kind",
+                elevated_but(|found| found.dacl.others = 1),
+            ),
             ("less than full access", entry(|ace| ace.mask = 0x12_00a9)),
             ("more than file access", entry(|ace| ace.mask = 0x1000_0000)),
             ("an entry nothing inherits", entry(|ace| ace.flags = 0)),
             ("an entry only files inherit", entry(|ace| ace.flags = 0x1)),
-            ("an entry that skips the directory itself", entry(|ace| ace.flags = 0x3 | 0x8)),
-            ("an entry inherited from the parent", entry(|ace| ace.flags = 0x3 | 0x10)),
-            ("Administrators alone", elevated_but(|found| found.dacl.allowed.truncate(1))),
-            ("SYSTEM alone", elevated_but(|found| drop(found.dacl.allowed.remove(0)))),
-            ("Administrators twice", elevated_but(|found| found.dacl.allowed[1] = full(ADMINISTRATORS_SID))),
-            ("no entry at all", elevated_but(|found| found.dacl.allowed.clear())),
+            (
+                "an entry that skips the directory itself",
+                entry(|ace| ace.flags = 0x3 | 0x8),
+            ),
+            (
+                "an entry inherited from the parent",
+                entry(|ace| ace.flags = 0x3 | 0x10),
+            ),
+            (
+                "Administrators alone",
+                elevated_but(|found| found.dacl.allowed.truncate(1)),
+            ),
+            (
+                "SYSTEM alone",
+                elevated_but(|found| drop(found.dacl.allowed.remove(0))),
+            ),
+            (
+                "Administrators twice",
+                elevated_but(|found| found.dacl.allowed[1] = full(ADMINISTRATORS_SID)),
+            ),
+            (
+                "no entry at all",
+                elevated_but(|found| found.dacl.allowed.clear()),
+            ),
         ];
         for (case, found) in others {
             assert!(!matches_elevated(&found), "{case}: {found:?}");
@@ -780,7 +843,10 @@ mod tests {
     /// elevated process made; anything else is refused with its reason.
     #[test]
     fn an_elevated_role_uses_only_a_plain_file_of_its_own() {
-        assert_eq!(check_file(&facts(false, 1, ADMINISTRATORS_SID), ADMINISTRATORS_SID), Ok(()));
+        assert_eq!(
+            check_file(&facts(false, 1, ADMINISTRATORS_SID), ADMINISTRATORS_SID),
+            Ok(())
+        );
         let user = SIDS[0];
         assert_eq!(
             check_file(&facts(true, 1, ADMINISTRATORS_SID), ADMINISTRATORS_SID),
@@ -795,10 +861,19 @@ mod tests {
             Err(FileRefusal::Owner(user.to_string()))
         );
         // A link is refused as one, whatever else is true of it.
-        assert_eq!(check_file(&facts(true, 3, user), ADMINISTRATORS_SID), Err(FileRefusal::Link));
-        assert_eq!(check_file(&facts(false, 2, user), ADMINISTRATORS_SID), Err(FileRefusal::Links(2)));
+        assert_eq!(
+            check_file(&facts(true, 3, user), ADMINISTRATORS_SID),
+            Err(FileRefusal::Link)
+        );
+        assert_eq!(
+            check_file(&facts(false, 2, user), ADMINISTRATORS_SID),
+            Err(FileRefusal::Links(2))
+        );
         assert_eq!(FileRefusal::Link.to_string(), "it is a link");
-        assert_eq!(FileRefusal::Links(2).to_string(), "it has 2 names (hard links)");
+        assert_eq!(
+            FileRefusal::Links(2).to_string(),
+            "it has 2 names (hard links)"
+        );
         assert_eq!(
             FileRefusal::Owner(user.to_string()).to_string(),
             format!("it is owned by {user}, not by Administrators")
@@ -819,7 +894,10 @@ mod tests {
             for created in [false, true] {
                 assert_eq!(protected_step(Found::Matches, contents, created), Step::Use);
             }
-            assert_eq!(protected_step(Found::Missing, contents, false), Step::Create);
+            assert_eq!(
+                protected_step(Found::Missing, contents, false),
+                Step::Create
+            );
         }
     }
 
@@ -829,7 +907,11 @@ mod tests {
     fn a_link_or_a_file_is_set_aside_whatever_the_contents() {
         for contents in [Contents::Executables, Contents::State] {
             for found in [Found::Link, Found::NotDir] {
-                assert_eq!(protected_step(found, contents, false), Step::SetAside, "{found:?}");
+                assert_eq!(
+                    protected_step(found, contents, false),
+                    Step::SetAside,
+                    "{found:?}"
+                );
             }
         }
     }
@@ -838,8 +920,14 @@ mod tests {
     /// while state an older build's sessions use is protected in place.
     #[test]
     fn a_directory_with_another_descriptor_is_set_aside_or_reprotected() {
-        assert_eq!(protected_step(Found::Other, Contents::Executables, false), Step::SetAside);
-        assert_eq!(protected_step(Found::Other, Contents::State, false), Step::Reprotect);
+        assert_eq!(
+            protected_step(Found::Other, Contents::Executables, false),
+            Step::SetAside
+        );
+        assert_eq!(
+            protected_step(Found::Other, Contents::State, false),
+            Step::Reprotect
+        );
     }
 
     /// What this process just made must read back as made: anything else
@@ -848,7 +936,11 @@ mod tests {
     fn a_directory_just_made_is_used_only_as_made() {
         for contents in [Contents::Executables, Contents::State] {
             for found in [Found::Missing, Found::Link, Found::NotDir, Found::Other] {
-                assert_eq!(protected_step(found, contents, true), Step::Fail, "{found:?}");
+                assert_eq!(
+                    protected_step(found, contents, true),
+                    Step::Fail,
+                    "{found:?}"
+                );
             }
         }
     }

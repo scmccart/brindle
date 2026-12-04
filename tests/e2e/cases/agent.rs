@@ -44,7 +44,8 @@ fn fake_profile(ctx: &Ctx, script: &Path) -> String {
 /// TOML, and where the agent records what it was sent.
 pub(super) fn hello_agent(ctx: &Ctx) -> Result<(String, PathBuf)> {
     let (script, received) = (ctx.dir.join("agent.script"), ctx.dir.join("received.jsonl"));
-    std::fs::write(&script, hello_script(&received)).map_err(|e| format!("writing the script: {e}"))?;
+    std::fs::write(&script, hello_script(&received))
+        .map_err(|e| format!("writing the script: {e}"))?;
     Ok((fake_profile(ctx, &script), received))
 }
 
@@ -55,7 +56,11 @@ pub(super) fn answered() -> String {
 
 /// A `send` step streaming `text` into the agent's message.
 pub(super) fn says(text: &str) -> String {
-    let text = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t");
+    let text = text
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t");
     format!(
         r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}}}}}"#
     )
@@ -72,7 +77,8 @@ impl Script {
         Script(vec![
             format!("record {}", received.display()),
             "expect initialize".into(),
-            r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#.into(),
+            r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#
+                .into(),
             "expect session/new".into(),
             r#"respond {"sessionId":"s1"}"#.into(),
         ])
@@ -85,14 +91,17 @@ impl Script {
 
     /// Waits for a prompt, then holds its turn until `gate` exists.
     fn prompt_held(self, gate: &Path) -> Self {
-        self.step("expect session/prompt").step(format!("wait-file {}", gate.display()))
+        self.step("expect session/prompt")
+            .step(format!("wait-file {}", gate.display()))
     }
 
     /// An agent as [`Script::ready`] whose `initialize` offers
     /// `capabilities` (its `agentCapabilities`, [`RESUME`] or another), so
     /// its conversation `s1` can be continued unless it offers [`NEITHER`].
     fn offering(received: &Path, capabilities: &str) -> Self {
-        Script::initialized(received, capabilities).step("expect session/new").step(r#"respond {"sessionId":"s1"}"#)
+        Script::initialized(received, capabilities)
+            .step("expect session/new")
+            .step(r#"respond {"sessionId":"s1"}"#)
     }
 
     /// An agent that records what it is sent in `received` and answers
@@ -111,7 +120,8 @@ impl Script {
     /// Writes the script as `NAME.script` in the case directory.
     pub(super) fn write(self, ctx: &Ctx, name: &str) -> Result<PathBuf> {
         let path = ctx.dir.join(format!("{name}.script"));
-        std::fs::write(&path, self.0.join("\n") + "\n").map_err(|e| format!("writing {}: {e}", path.display()))?;
+        std::fs::write(&path, self.0.join("\n") + "\n")
+            .map_err(|e| format!("writing {}: {e}", path.display()))?;
         Ok(path)
     }
 
@@ -135,9 +145,10 @@ const WORKING: &str = "turn=working";
 /// Waits until the case server lists `count` sessions, which shows that
 /// closed agents ended rather than being left detached.
 pub(super) fn sessions_listed(ctx: &Ctx, count: usize) -> Result {
-    ctx.scale().eventually(10.0, &format!("{count} listed sessions"), || {
-        crate::brindle::listed_sessions(ctx).is_ok_and(|listed| listed.len() == count)
-    })
+    ctx.scale()
+        .eventually(10.0, &format!("{count} listed sessions"), || {
+            crate::brindle::listed_sessions(ctx).is_ok_and(|listed| listed.len() == count)
+        })
 }
 
 /// What `--wait-for` waits for until the agent is ready.
@@ -157,10 +168,29 @@ pub fn turn(ctx: &Ctx) -> Result<Outcome> {
         .step(says("!"))
         .step(r#"respond {"stopReason":"end_turn"}"#)
         .profile(ctx, "turn")?;
-    let out = Run::new(ctx, "draft").config(&profile).agent("Fake").wait_for(READY).send("hi").dump_at(4.0).run()?;
-    ensure!(out.dump.focus.as_deref() == Some("agent") && out.dump.focus_stop.as_deref() == Some("prompt"), "{:?}", out.dump.focus_stop);
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("hi"), "the draft: {:?}", out.dump.input);
-    ensure!(out.dump.agent_entries().is_empty(), "nothing sent yet: {:?}", out.dump.agent);
+    let out = Run::new(ctx, "draft")
+        .config(&profile)
+        .agent("Fake")
+        .wait_for(READY)
+        .send("hi")
+        .dump_at(4.0)
+        .run()?;
+    ensure!(
+        out.dump.focus.as_deref() == Some("agent")
+            && out.dump.focus_stop.as_deref() == Some("prompt"),
+        "{:?}",
+        out.dump.focus_stop
+    );
+    ensure!(
+        out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("hi"),
+        "the draft: {:?}",
+        out.dump.input
+    );
+    ensure!(
+        out.dump.agent_entries().is_empty(),
+        "nothing sent yet: {:?}",
+        out.dump.agent
+    );
 
     let out = Run::new(ctx, "turn")
         .config(&profile)
@@ -171,14 +201,45 @@ pub fn turn(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(&answered())
         .dump_at(6.0)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("turn") == Some("ended:end_turn"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("status") == Some("done"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some(""), "the input emptied: {:?}", out.dump.input);
-    ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "focus stays in the prompt: {:?}", out.dump.focus_stop);
-    let sent = std::fs::read_to_string(&received).map_err(|e| format!("reading {}: {e}", received.display()))?;
-    ensure!(sent.lines().filter(|l| l.contains("\"session/prompt\"")).count() == 1, "one prompt sent: {sent}");
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}",
+        out.dump.wait_timeouts
+    );
+    ensure!(
+        out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""],
+        "entries: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("turn") == Some("ended:end_turn"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("status") == Some("done"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.input.as_ref().map(|i| i.text.as_str()) == Some(""),
+        "the input emptied: {:?}",
+        out.dump.input
+    );
+    ensure!(
+        out.dump.focus_stop.as_deref() == Some("prompt"),
+        "focus stays in the prompt: {:?}",
+        out.dump.focus_stop
+    );
+    let sent = std::fs::read_to_string(&received)
+        .map_err(|e| format!("reading {}: {e}", received.display()))?;
+    ensure!(
+        sent.lines()
+            .filter(|l| l.contains("\"session/prompt\""))
+            .count()
+            == 1,
+        "one prompt sent: {sent}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -189,10 +250,15 @@ pub fn turn(ctx: &Ctx) -> Result<Outcome> {
 pub fn prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
     let (profile, _) = hello_agent(ctx)?;
     let file = ctx.dir.join("prompt.txt");
-    std::fs::write(&file, "from a file\n").map_err(|e| format!("writing {}: {e}", file.display()))?;
+    std::fs::write(&file, "from a file\n")
+        .map_err(|e| format!("writing {}: {e}", file.display()))?;
     for (label, stdin, text) in [
         ("file", Stdin::File(file.clone()), "from a file"),
-        ("pipe", Stdin::Pipe(b"from a pipe\r\n".to_vec()), "from a pipe"),
+        (
+            "pipe",
+            Stdin::Pipe(b"from a pipe\r\n".to_vec()),
+            "from a pipe",
+        ),
     ] {
         let out = Run::new(ctx, label)
             .config(&profile)
@@ -202,24 +268,51 @@ pub fn prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
             .wait_for(&answered())
             .dump_at(5.0)
             .run()?;
-        ensure!(out.dump.wait_timeouts.is_empty(), "{label}: waits that gave up: {:?}", out.dump.wait_timeouts);
+        ensure!(
+            out.dump.wait_timeouts.is_empty(),
+            "{label}: waits that gave up: {:?}",
+            out.dump.wait_timeouts
+        );
         let user = format!("user {text:?}");
-        ensure!(out.dump.agent_entries() == [user.as_str(), "agent \"Hello!\""], "{label}: entries {:?}", out.dump.agent);
+        ensure!(
+            out.dump.agent_entries() == [user.as_str(), "agent \"Hello!\""],
+            "{label}: entries {:?}",
+            out.dump.agent
+        );
     }
 
     let config = ctx.dir.join("config.toml");
-    std::fs::write(&config, crate::brindle::config("e2e") + &profile).map_err(|e| format!("writing the config: {e}"))?;
+    std::fs::write(&config, crate::brindle::config("e2e") + &profile)
+        .map_err(|e| format!("writing the config: {e}"))?;
     let refusals: [(&str, Vec<u8>, &str); 3] = [
-        ("long", vec![b'a'; 256 * 1024 + 1], "the prompt is over the 256 KiB limit"),
+        (
+            "long",
+            vec![b'a'; 256 * 1024 + 1],
+            "the prompt is over the 256 KiB limit",
+        ),
         ("empty", Vec::new(), "the prompt is blank"),
-        ("not-utf8", b"\xff\xfe hi".to_vec(), "the prompt isn't UTF-8"),
+        (
+            "not-utf8",
+            b"\xff\xfe hi".to_vec(),
+            "the prompt isn't UTF-8",
+        ),
     ];
     for (label, bytes, says) in refusals {
         let path = ctx.dir.join(format!("{label}.txt"));
         std::fs::write(&path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
-        let stdin = std::fs::File::open(&path).map_err(|e| format!("opening {}: {e}", path.display()))?;
-        let said = usage_refusal_from(ctx, label, &config, &["agent", "Fake", "-p", "-"], stdin.into())?;
-        ensure!(said.contains(says), "{label}: brindle agent -p - said {said:?}, not {says:?}");
+        let stdin =
+            std::fs::File::open(&path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+        let said = usage_refusal_from(
+            ctx,
+            label,
+            &config,
+            &["agent", "Fake", "-p", "-"],
+            stdin.into(),
+        )?;
+        ensure!(
+            said.contains(says),
+            "{label}: brindle agent -p - said {said:?}, not {says:?}"
+        );
     }
     Ok(Outcome::Pass)
 }
@@ -234,13 +327,25 @@ pub fn seen(ctx: &Ctx) -> Result<Outcome> {
     let (profile, _) = hello_agent(ctx)?;
     let green = theme::ANSI[2];
     for (label, typed) in [("done", false), ("seen", true)] {
-        let mut run = Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
+        let mut run = Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for(&answered());
         if typed {
             run = run.send("x");
         }
         let out = run.action("new_tab").capture_at(7.0).dump_at(7.5).run()?;
-        ensure!(out.dump.wait_timeouts.is_empty(), "{label}: waits that gave up: {:?}", out.dump.wait_timeouts);
-        ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "{label}: the Shell tab in front: {:?}", out.dump.tabs);
+        ensure!(
+            out.dump.wait_timeouts.is_empty(),
+            "{label}: waits that gave up: {:?}",
+            out.dump.wait_timeouts
+        );
+        ensure!(
+            out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+            "{label}: the Shell tab in front: {:?}",
+            out.dump.tabs
+        );
         let image = out.image.as_ref().ok_or("no capture")?;
         let strip = Strip::locate(&out, image)?;
         let scale = out.dump.grid()?.scale;
@@ -248,7 +353,12 @@ pub fn seen(ctx: &Ctx) -> Result<Outcome> {
         if typed {
             image.expect_none("seen: no dot on the agent tab", lead, green)?;
         } else {
-            image.expect("done: the green dot on the agent tab", lead, green, (10.0 * scale * scale) as usize)?;
+            image.expect(
+                "done: the green dot on the agent tab",
+                lead,
+                green,
+                (10.0 * scale * scale) as usize,
+            )?;
         }
     }
     Ok(Outcome::Pass)
@@ -261,21 +371,60 @@ pub fn seen(ctx: &Ctx) -> Result<Outcome> {
 pub fn palette_commands(ctx: &Ctx) -> Result<Outcome> {
     let (profile, _) = hello_agent(ctx)?;
     let listed = |out: &crate::brindle::Output, label: &str| {
-        out.dump.palette.iter().skip(1).any(|row| row.starts_with(&format!("{label}  ")) || row == label)
+        out.dump
+            .palette
+            .iter()
+            .skip(1)
+            .any(|row| row.starts_with(&format!("{label}  ")) || row == label)
     };
-    let out = Run::new(ctx, "palette").config(&profile).agent("Fake").wait_for(READY).action("open_command_palette").dump_at(4.0).run()?;
-    let agent = ["Stop Agent Turn", "Copy Last Agent Message", "Copy Last Code Block", "Scroll Agent to Bottom"];
-    for label in agent.iter().chain(&["Split Agent Right", "Split Terminal Right", "Close Tab"]) {
-        ensure!(listed(&out, label), "{label} isn't listed: {:?}", out.dump.palette);
+    let out = Run::new(ctx, "palette")
+        .config(&profile)
+        .agent("Fake")
+        .wait_for(READY)
+        .action("open_command_palette")
+        .dump_at(4.0)
+        .run()?;
+    let agent = [
+        "Stop Agent Turn",
+        "Copy Last Agent Message",
+        "Copy Last Code Block",
+        "Scroll Agent to Bottom",
+    ];
+    for label in agent
+        .iter()
+        .chain(&["Split Agent Right", "Split Terminal Right", "Close Tab"])
+    {
+        ensure!(
+            listed(&out, label),
+            "{label} isn't listed: {:?}",
+            out.dump.palette
+        );
     }
     for label in ["Clear Scrollback", "Find", "Scroll to Bottom", "Copy"] {
-        ensure!(!listed(&out, label), "{label} is listed: {:?}", out.dump.palette);
+        ensure!(
+            !listed(&out, label),
+            "{label} is listed: {:?}",
+            out.dump.palette
+        );
     }
 
-    let out = Run::new(ctx, "terminal").config(&profile).prompt().action("open_command_palette").dump_at(4.0).run()?;
-    ensure!(listed(&out, "Clear Scrollback"), "a terminal's palette: {:?}", out.dump.palette);
+    let out = Run::new(ctx, "terminal")
+        .config(&profile)
+        .prompt()
+        .action("open_command_palette")
+        .dump_at(4.0)
+        .run()?;
+    ensure!(
+        listed(&out, "Clear Scrollback"),
+        "a terminal's palette: {:?}",
+        out.dump.palette
+    );
     for label in agent {
-        ensure!(!listed(&out, label), "{label} is listed for a terminal: {:?}", out.dump.palette);
+        ensure!(
+            !listed(&out, label),
+            "{label} is listed for a terminal: {:?}",
+            out.dump.palette
+        );
     }
     Ok(Outcome::Pass)
 }
@@ -288,27 +437,65 @@ pub fn palette_commands(ctx: &Ctx) -> Result<Outcome> {
 /// both agents (only the other tab's shell is left to detach at quit).
 pub fn close_confirm(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received).prompt_held(&gate(ctx, "never")).profile(ctx, "held")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(WORKING);
+    let profile = Script::ready(&received)
+        .prompt_held(&gate(ctx, "never"))
+        .profile(ctx, "held")?;
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for(WORKING)
+    };
 
     let out = started("asks").action("close_zone").dump_at(5.0).run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.confirm.as_deref() == Some("close target=zone:1 busy=1:working"), "confirm: {:?}", out.dump.confirm);
     ensure!(
-        out.dump.focus.as_deref() == Some("confirm") && out.dump.focus_stop.as_deref() == Some("cancel"),
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}",
+        out.dump.wait_timeouts
+    );
+    ensure!(
+        out.dump.confirm.as_deref() == Some("close target=zone:1 busy=1:working"),
+        "confirm: {:?}",
+        out.dump.confirm
+    );
+    ensure!(
+        out.dump.focus.as_deref() == Some("confirm")
+            && out.dump.focus_stop.as_deref() == Some("cancel"),
         "Cancel has focus: {:?} {:?}",
         out.dump.focus,
         out.dump.focus_stop
     );
-    ensure!(out.dump.agent_field("turn") == Some("working"), "the turn goes on: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_field("turn") == Some("working"),
+        "the turn goes on: {:?}",
+        out.dump.agent
+    );
 
     for (label, key) in [("enter", "enter"), ("escape", "escape")] {
-        let out = started(label).action("close_zone").key(key).dump_at(6.0).run()?;
-        ensure!(out.dump.confirm.is_none(), "{key} closed the confirmation: {:?}", out.dump.confirm);
-        ensure!(out.dump.tabs.len() == 1, "{key}: the tab stays: {:?}", out.dump.tabs);
-        ensure!(out.dump.agent_field("turn") == Some("working"), "{key}: the turn goes on: {:?}", out.dump.agent);
+        let out = started(label)
+            .action("close_zone")
+            .key(key)
+            .dump_at(6.0)
+            .run()?;
         ensure!(
-            out.dump.focus.as_deref() == Some("agent") && out.dump.focus_stop.as_deref() == Some("prompt"),
+            out.dump.confirm.is_none(),
+            "{key} closed the confirmation: {:?}",
+            out.dump.confirm
+        );
+        ensure!(
+            out.dump.tabs.len() == 1,
+            "{key}: the tab stays: {:?}",
+            out.dump.tabs
+        );
+        ensure!(
+            out.dump.agent_field("turn") == Some("working"),
+            "{key}: the turn goes on: {:?}",
+            out.dump.agent
+        );
+        ensure!(
+            out.dump.focus.as_deref() == Some("agent")
+                && out.dump.focus_stop.as_deref() == Some("prompt"),
             "{key}: focus back in the prompt input: {:?} {:?}",
             out.dump.focus,
             out.dump.focus_stop
@@ -324,7 +511,11 @@ pub fn close_confirm(ctx: &Ctx) -> Result<Outcome> {
         .action("close_tab")
         .dump_at(8.0)
         .run()?;
-    ensure!(out.dump.confirm.as_deref() == Some("close target=tab:1 busy=1:working"), "confirm: {:?}", out.dump.confirm);
+    ensure!(
+        out.dump.confirm.as_deref() == Some("close target=tab:1 busy=1:working"),
+        "confirm: {:?}",
+        out.dump.confirm
+    );
     let out = started("tab-closed")
         .keep_detached()
         .action("split_agent_right")
@@ -335,8 +526,16 @@ pub fn close_confirm(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .dump_at(10.0)
         .run()?;
-    ensure!(out.dump.confirm.is_none(), "the confirmation closed: {:?}", out.dump.confirm);
-    ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "only the shell tab is left: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.confirm.is_none(),
+        "the confirmation closed: {:?}",
+        out.dump.confirm
+    );
+    ensure!(
+        out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake",
+        "only the shell tab is left: {:?}",
+        out.dump.tabs
+    );
     sessions_listed(ctx, 1)?;
     crate::brindle::hang_up_detached(ctx)?;
     Ok(Outcome::Pass)
@@ -357,9 +556,21 @@ pub fn close_idle(ctx: &Ctx) -> Result<Outcome> {
         .action("close_zone")
         .dump_at(7.0)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.confirm.is_none(), "nothing asked: {:?}", out.dump.confirm);
-    ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "the agent tab closed: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}",
+        out.dump.wait_timeouts
+    );
+    ensure!(
+        out.dump.confirm.is_none(),
+        "nothing asked: {:?}",
+        out.dump.confirm
+    );
+    ensure!(
+        out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake",
+        "the agent tab closed: {:?}",
+        out.dump.tabs
+    );
     sessions_listed(ctx, 1)?;
     crate::brindle::hang_up_detached(ctx)?;
     Ok(Outcome::Pass)
@@ -378,19 +589,48 @@ pub fn first_prompt(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(&answered())
         .dump_at(4.0)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("state") == Some("ready"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.tabs == [("Fake".to_string(), true)], "tabs: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}",
+        out.dump.wait_timeouts
+    );
+    ensure!(
+        out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""],
+        "entries: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("state") == Some("ready"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.tabs == [("Fake".to_string(), true)],
+        "tabs: {:?}",
+        out.dump.tabs
+    );
 
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for(&answered()).dump_at(4.0).run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
+    let out = Run::new(ctx, "relaunch")
+        .config(&profile)
+        .restore()
+        .wait_for(&answered())
+        .dump_at(4.0)
+        .run()?;
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}",
+        out.dump.wait_timeouts
+    );
     ensure!(
         out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""],
         "the restored conversation, with the first prompt sent once: {:?}",
         out.dump.agent
     );
-    ensure!(out.dump.agent_field("session") == Some("open"), "agent: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_field("session") == Some("open"),
+        "agent: {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -402,21 +642,38 @@ pub fn first_prompt(ctx: &Ctx) -> Result<Outcome> {
 pub fn launch_kinds(ctx: &Ctx) -> Result<Outcome> {
     let (profile, _) = hello_agent(ctx)?;
     let refusals: [(&[&str], &str); 3] = [
-        (&["agent", "wrk"], "no profile is named \"wrk\" (the profiles are: Shell, Fake)"),
-        (&["agent", "Shell"], "\"Shell\" is a terminal profile: open it with brindle terminal Shell"),
-        (&["terminal", "Fake"], "\"Fake\" is an agent profile: open it with brindle agent Fake"),
+        (
+            &["agent", "wrk"],
+            "no profile is named \"wrk\" (the profiles are: Shell, Fake)",
+        ),
+        (
+            &["agent", "Shell"],
+            "\"Shell\" is a terminal profile: open it with brindle terminal Shell",
+        ),
+        (
+            &["terminal", "Fake"],
+            "\"Fake\" is an agent profile: open it with brindle agent Fake",
+        ),
     ];
     // Alone: the config the runs below use.
     let config = ctx.dir.join("config.toml");
-    std::fs::write(&config, crate::brindle::config("e2e") + &profile).map_err(|e| format!("writing the config: {e}"))?;
+    std::fs::write(&config, crate::brindle::config("e2e") + &profile)
+        .map_err(|e| format!("writing the config: {e}"))?;
     for (ix, (args, says)) in refusals.iter().enumerate() {
         let said = usage_refusal(ctx, ["alone-0", "alone-1", "alone-2"][ix], &config, args)?;
-        ensure!(said.contains(says), "brindle {args:?} said {said:?}, not {says:?}");
+        ensure!(
+            said.contains(says),
+            "brindle {args:?} said {said:?}, not {says:?}"
+        );
     }
     let shells = ctx.dir.join("shells.toml");
-    std::fs::write(&shells, crate::brindle::config("e2e")).map_err(|e| format!("writing the config: {e}"))?;
+    std::fs::write(&shells, crate::brindle::config("e2e"))
+        .map_err(|e| format!("writing the config: {e}"))?;
     let said = usage_refusal(ctx, "alone-none", &shells, &["agent"])?;
-    ensure!(said.contains("the config has no agent profile"), "brindle agent said {said:?}");
+    ensure!(
+        said.contains("the config has no agent profile"),
+        "brindle agent said {said:?}"
+    );
 
     // Handed off.
     let (launcher, cwd) = (Launcher::of(ctx), ctx.dir.clone());
@@ -425,24 +682,38 @@ pub fn launch_kinds(ctx: &Ctx) -> Result<Outcome> {
         .call_at(2.0, move |_| {
             for (args, says) in refusals {
                 let said = launcher.refused(&cwd, args)?;
-                ensure!(said.contains(says), "a handed-off brindle {args:?} said {said:?}, not {says:?}");
+                ensure!(
+                    said.contains(says),
+                    "a handed-off brindle {args:?} said {said:?}, not {says:?}"
+                );
             }
             Ok(())
         })
         .dump_at(5.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 1, "the window gained a tab: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "the window gained a tab: {:?}",
+        out.dump.tabs
+    );
 
     let (launcher, cwd) = (Launcher::of(ctx), ctx.dir.clone());
     let out = Run::new(ctx, "handed-none")
         .call_at(2.0, move |_| {
             let said = launcher.refused(&cwd, &["agent"])?;
-            ensure!(said.contains("the config has no agent profile"), "a handed-off brindle agent said {said:?}");
+            ensure!(
+                said.contains("the config has no agent profile"),
+                "a handed-off brindle agent said {said:?}"
+            );
             Ok(())
         })
         .dump_at(4.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 1, "the window gained a tab: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "the window gained a tab: {:?}",
+        out.dump.tabs
+    );
     Ok(Outcome::Pass)
 }
 
@@ -456,23 +727,47 @@ pub fn handoff(ctx: &Ctx) -> Result<Outcome> {
     let (launcher, cwd) = (Launcher::of(ctx), elsewhere.clone());
     let out = Run::new(ctx, "run")
         .config(&profile)
-        .call_at(2.0, move |_| launcher.launch(&cwd, &["agent", "Fake", "-p", "hi"]))
+        .call_at(2.0, move |_| {
+            launcher.launch(&cwd, &["agent", "Fake", "-p", "hi"])
+        })
         .wait_for(&answered())
         .dump_at(6.0)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "tabs: {:?}", out.dump.tabs);
-    ensure!(out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
-    let sent = std::fs::read_to_string(&received).map_err(|e| format!("reading {}: {e}", received.display()))?;
-    let new = sent.lines().find(|line| line.contains("\"session/new\"")).ok_or_else(|| format!("no session/new: {sent:?}"))?;
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}",
+        out.dump.wait_timeouts
+    );
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "tabs: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""],
+        "entries: {:?}",
+        out.dump.agent
+    );
+    let sent = std::fs::read_to_string(&received)
+        .map_err(|e| format!("reading {}: {e}", received.display()))?;
+    let new = sent
+        .lines()
+        .find(|line| line.contains("\"session/new\""))
+        .ok_or_else(|| format!("no session/new: {sent:?}"))?;
     let dir = format!("\"cwd\":\"{}\"", elsewhere.display());
-    ensure!(new.contains(&dir), "the agent didn't start in {}: {new}", elsewhere.display());
+    ensure!(
+        new.contains(&dir),
+        "the agent didn't start in {}: {new}",
+        elsewhere.display()
+    );
     Ok(Outcome::Pass)
 }
 
 /// A `send` step of a `session/update` whose `update` is `update` (JSON).
 fn update(update: &str) -> String {
-    format!(r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{update}}}}}"#)
+    format!(
+        r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{update}}}}}"#
+    )
 }
 
 /// A `send` step of a permission request with the JSON-RPC id `id` about
@@ -495,13 +790,23 @@ pub(super) fn stop(stop: &str) -> String {
 
 /// The prompts' texts the agent was sent, in order, from its record.
 pub(super) fn prompts_sent(received: &Path) -> Result<Vec<String>> {
-    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    let text = std::fs::read_to_string(received)
+        .map_err(|e| format!("reading {}: {e}", received.display()))?;
     let mut prompts = Vec::new();
     for line in text.lines() {
-        let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+        let value: serde_json::Value =
+            serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
         if value["method"] == "session/prompt" {
-            let blocks = value["params"]["prompt"].as_array().cloned().unwrap_or_default();
-            prompts.push(blocks.iter().filter_map(|b| b["text"].as_str()).collect::<String>());
+            let blocks = value["params"]["prompt"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            prompts.push(
+                blocks
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<String>(),
+            );
         }
     }
     Ok(prompts)
@@ -510,7 +815,8 @@ pub(super) fn prompts_sent(received: &Path) -> Result<Vec<String>> {
 /// Whether the agent's record holds a message with `method`.
 pub(super) fn recorded(received: &Path, method: &str) -> bool {
     let text = std::fs::read_to_string(received).unwrap_or_default();
-    text.lines().any(|line| line.contains(&format!("\"method\":\"{method}\"")))
+    text.lines()
+        .any(|line| line.contains(&format!("\"method\":\"{method}\"")))
 }
 
 /// The steps that open `gate` (a fake agent's `wait-file`) from a Shell
@@ -524,13 +830,21 @@ fn touch_from_shell<'a>(run: Run<'a>, gate: &Path, first: bool) -> Run<'a> {
 /// The steps that run `command` from a Shell tab, as [`touch_from_shell`]
 /// does, so it runs after the steps before.
 pub(super) fn from_shell<'a>(run: Run<'a>, command: &str, first: bool) -> Run<'a> {
-    let run = if first { run.action("new_tab") } else { run.action("activate_tab_2") };
+    let run = if first {
+        run.action("new_tab")
+    } else {
+        run.action("activate_tab_2")
+    };
     run.send(&format!("{command}\r")).action("activate_tab_1")
 }
 
 /// The dump's agent lines start with `prefix`, one of them.
 pub(super) fn agent_has(out: &crate::brindle::Output, prefix: &str) -> Result {
-    ensure!(out.dump.agent.iter().any(|line| line.starts_with(prefix)), "no `--- {prefix}…` in {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent.iter().any(|line| line.starts_with(prefix)),
+        "no `--- {prefix}…` in {:?}",
+        out.dump.agent
+    );
     Ok(())
 }
 
@@ -568,9 +882,21 @@ pub fn multiline(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     let want = ["user \"line one\\nline two\"", "agent \"first\\nsecond\""];
-    ensure!(out.dump.agent_entries() == want, "entries: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["line one\nline two"], "sent: {:?}", prompts_sent(&received)?);
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some(""), "input: {:?}", out.dump.input);
+    ensure!(
+        out.dump.agent_entries() == want,
+        "entries: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&received)? == ["line one\nline two"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
+    ensure!(
+        out.dump.input.as_ref().map(|i| i.text.as_str()) == Some(""),
+        "input: {:?}",
+        out.dump.input
+    );
     Ok(Outcome::Pass)
 }
 
@@ -595,9 +921,20 @@ pub fn cancel(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
-    ensure!(recorded(&received, "session/cancel"), "no session/cancel was sent");
-    ensure!(out.dump.agent_field("status") == Some("idle"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("draft"), "input: {:?}", out.dump.input);
+    ensure!(
+        recorded(&received, "session/cancel"),
+        "no session/cancel was sent"
+    );
+    ensure!(
+        out.dump.agent_field("status") == Some("idle"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("draft"),
+        "input: {:?}",
+        out.dump.input
+    );
     Ok(Outcome::Pass)
 }
 
@@ -618,21 +955,48 @@ pub fn permission_keys(ctx: &Ctx) -> Result<Outcome> {
         .step(stop("end_turn"))
         .profile(ctx, "permission")?;
     let pending = "outcome=pending";
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(pending);
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for(pending)
+    };
 
     let out = started("focus").key("tab").dump_at(5.0).run()?;
     waited(&out)?;
-    ensure!(out.dump.agent_field("status") == Some("blocked"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.focus_stop.as_deref() == Some("permission:3:reject-once"), "focus: {:?}", out.dump.focus_stop);
+    ensure!(
+        out.dump.agent_field("status") == Some("blocked"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.focus_stop.as_deref() == Some("permission:3:reject-once"),
+        "focus: {:?}",
+        out.dump.focus_stop
+    );
 
     std::fs::remove_file(&received).ok();
-    let out = started("reject").key("tab").key("enter").wait_for("agent \"done\"").dump_at(7.0).run()?;
+    let out = started("reject")
+        .key("tab")
+        .key("enter")
+        .wait_for("agent \"done\"")
+        .dump_at(7.0)
+        .run()?;
     waited(&out)?;
-    agent_has(&out, "entry 3 permission call=\"call_1\" options=allow-once:\"Allow\"|reject-once:\"Reject\" outcome=selected:reject-once")?;
-    ensure!(out.dump.agent_field("turn") == Some("ended:end_turn"), "agent: {:?}", out.dump.agent);
+    agent_has(
+        &out,
+        "entry 3 permission call=\"call_1\" options=allow-once:\"Allow\"|reject-once:\"Reject\" outcome=selected:reject-once",
+    )?;
+    ensure!(
+        out.dump.agent_field("turn") == Some("ended:end_turn"),
+        "agent: {:?}",
+        out.dump.agent
+    );
     let sent = std::fs::read_to_string(&received).map_err(|e| e.to_string())?;
     ensure!(
-        sent.lines().any(|l| l.contains("\"id\":\"p1\"") && l.contains("\"optionId\":\"reject-once\"")),
+        sent.lines()
+            .any(|l| l.contains("\"id\":\"p1\"") && l.contains("\"optionId\":\"reject-once\"")),
         "the agent wasn't answered reject-once: {sent}"
     );
     Ok(Outcome::Pass)
@@ -667,27 +1031,70 @@ pub fn working(ctx: &Ctx) -> Result<Outcome> {
         .step("expect session/prompt")
         .step(tool("in_progress"))
         .step(format!("wait-file {}", done.display()))
-        .step(update(r#"{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}"#))
+        .step(update(
+            r#"{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}"#,
+        ))
         .step(says("done"))
         .step(stop("end_turn"))
         .profile(ctx, "working")?;
     let in_progress = "working \"Read main.rs\"";
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(in_progress);
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for(in_progress)
+    };
 
     let out = started("working").dump_at(5.0).run()?;
     waited(&out)?;
-    ensure!(out.dump.agent_working().as_deref() == Some("Read main.rs"), "working row: {:?}", out.dump.agent);
-    ensure!(out.dump.agent.last().is_some_and(|l| l.starts_with("prompt ")), "agent lines {:?}", out.dump.agent);
-    ensure!(out.dump.spinners == ["tab=1"], "spinners {:?}", out.dump.spinners);
-    ensure!(out.dump.motion.as_deref() == Some("running"), "motion {:?}", out.dump.motion);
+    ensure!(
+        out.dump.agent_working().as_deref() == Some("Read main.rs"),
+        "working row: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump
+            .agent
+            .last()
+            .is_some_and(|l| l.starts_with("prompt ")),
+        "agent lines {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.spinners == ["tab=1"],
+        "spinners {:?}",
+        out.dump.spinners
+    );
+    ensure!(
+        out.dump.motion.as_deref() == Some("running"),
+        "motion {:?}",
+        out.dump.motion
+    );
 
     // Split: the new zone is active and idle, the working one's header
     // spins.
-    let out = started("split").action("split_agent_right").wait_for("conversation entries=0").dump_at(6.0).run()?;
+    let out = started("split")
+        .action("split_agent_right")
+        .wait_for("conversation entries=0")
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
-    ensure!(out.dump.spinners == ["tab=1", "zone=1"], "spinners {:?}", out.dump.spinners);
-    ensure!(out.dump.motion.as_deref() == Some("running"), "motion {:?}", out.dump.motion);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        out.dump.spinners == ["tab=1", "zone=1"],
+        "spinners {:?}",
+        out.dump.spinners
+    );
+    ensure!(
+        out.dump.motion.as_deref() == Some("running"),
+        "motion {:?}",
+        out.dump.motion
+    );
 
     let out = started("ended")
         .action("new_tab")
@@ -697,9 +1104,21 @@ pub fn working(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.agent_working().is_none(), "a working row at the end: {:?}", out.dump.agent);
-    ensure!(out.dump.spinners.is_empty(), "spinners at the end {:?}", out.dump.spinners);
-    ensure!(out.dump.motion.as_deref() == Some("stopped"), "motion {:?}", out.dump.motion);
+    ensure!(
+        out.dump.agent_working().is_none(),
+        "a working row at the end: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.spinners.is_empty(),
+        "spinners at the end {:?}",
+        out.dump.spinners
+    );
+    ensure!(
+        out.dump.motion.as_deref() == Some("stopped"),
+        "motion {:?}",
+        out.dump.motion
+    );
     Ok(Outcome::Pass)
 }
 
@@ -716,8 +1135,13 @@ pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
         .step(r#"expect-response "p1""#)
         .step(format!("wait-file {}", gate(ctx, "never").display()))
         .profile(ctx, "style")?;
-    let started =
-        |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for("outcome=pending");
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for("outcome=pending")
+    };
 
     let out = started("pending").capture_at(5.0).dump_at(5.5).run()?;
     waited(&out)?;
@@ -764,7 +1188,12 @@ pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
         image.summary(zone)
     );
     let card = image.count_near(zone, ZONE_CARD, TOKEN_NEAR);
-    ensure!(card as f32 >= 2_000.0 * scale * scale, "the card: {card} pixels of {}; found {}", ZONE_CARD.hex(), image.summary(zone));
+    ensure!(
+        card as f32 >= 2_000.0 * scale * scale,
+        "the card: {card} pixels of {}; found {}",
+        ZONE_CARD.hex(),
+        image.summary(zone)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -777,11 +1206,20 @@ pub fn thoughts(ctx: &Ctx) -> Result<Outcome> {
         .step(says(HELLO))
         .step(stop("end_turn"))
         .profile(ctx, "thoughts")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for(&answered())
+    };
     let out = started("closed").dump_at(4.0).run()?;
     waited(&out)?;
     agent_has(&out, "entry 2 thought open=false \"pondering\"")?;
-    let out = started("open").action("toggle_agent_thoughts").dump_at(5.0).run()?;
+    let out = started("open")
+        .action("toggle_agent_thoughts")
+        .dump_at(5.0)
+        .run()?;
     waited(&out)?;
     agent_has(&out, "entry 2 thought open=true \"pondering\"")?;
     Ok(Outcome::Pass)
@@ -800,15 +1238,24 @@ pub fn scroll(ctx: &Ctx) -> Result<Outcome> {
         .step(says("\n\nthe end"))
         .step(stop("end_turn"))
         .profile(ctx, "scroll")?;
-    let started =
-        |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for("turn=ended:end_turn");
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for("turn=ended:end_turn")
+    };
     let out = started("end").dump_at(4.0).run()?;
     waited(&out)?;
     agent_has(&out, "conversation entries=2 at=end")?;
     let out = started("away").key("shift-pageup").dump_at(5.0).run()?;
     waited(&out)?;
     agent_has(&out, "conversation entries=2 at=away")?;
-    let out = started("back").key("shift-pageup").action("agent_scroll_to_bottom").dump_at(6.0).run()?;
+    let out = started("back")
+        .key("shift-pageup")
+        .action("agent_scroll_to_bottom")
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
     agent_has(&out, "conversation entries=2 at=end")?;
     Ok(Outcome::Pass)
@@ -839,10 +1286,19 @@ fn long_turn(entries: usize, size: usize, title: Option<&str>) -> Vec<String> {
 
 /// The `Fake` profile whose agent answers the first prompt with
 /// [`long_turn`], written as `NAME.script`.
-fn long_conversation(ctx: &Ctx, name: &str, entries: usize, size: usize, title: Option<&str>) -> Result<String> {
+fn long_conversation(
+    ctx: &Ctx,
+    name: &str,
+    entries: usize,
+    size: usize,
+    title: Option<&str>,
+) -> Result<String> {
     long_turn(entries, size, title)
         .into_iter()
-        .fold(Script::ready(&ctx.dir.join(format!("{name}.jsonl"))), Script::step)
+        .fold(
+            Script::ready(&ctx.dir.join(format!("{name}.jsonl"))),
+            Script::step,
+        )
         .profile(ctx, name)
 }
 
@@ -863,15 +1319,39 @@ const PAGE_UPS: usize = 60;
 pub fn self_test_long_turn() -> Result {
     let steps = long_turn(6, 200, Some("T"));
     ensure!(steps.len() == 1 + 1 + 6 + 1, "{} steps", steps.len());
-    ensure!(steps[0] == "expect session/prompt" && steps[1].contains("session_info_update"), "{:?}", &steps[..2]);
+    ensure!(
+        steps[0] == "expect session/prompt" && steps[1].contains("session_info_update"),
+        "{:?}",
+        &steps[..2]
+    );
     let chunks = &steps[2..8];
     for (n, step) in chunks.iter().enumerate() {
-        let kind = if n % 2 == 0 { "agent_thought_chunk" } else { "agent_message_chunk" };
-        ensure!(step.starts_with("send ") && step.contains(kind), "chunk {n}: {step}");
-        let value: serde_json::Value = serde_json::from_str(&step[5..]).map_err(|e| format!("chunk {n}: {e}"))?;
-        let text = value["params"]["update"]["content"]["text"].as_str().unwrap_or_default();
-        ensure!(text.starts_with(&format!("{} {n}", if n % 2 == 0 { "thought" } else { "message" })), "chunk {n}: {text}");
-        ensure!(n % 2 == 1 || (190..=200).contains(&text.len()), "thought {n} is {} bytes", text.len());
+        let kind = if n % 2 == 0 {
+            "agent_thought_chunk"
+        } else {
+            "agent_message_chunk"
+        };
+        ensure!(
+            step.starts_with("send ") && step.contains(kind),
+            "chunk {n}: {step}"
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&step[5..]).map_err(|e| format!("chunk {n}: {e}"))?;
+        let text = value["params"]["update"]["content"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        ensure!(
+            text.starts_with(&format!(
+                "{} {n}",
+                if n % 2 == 0 { "thought" } else { "message" }
+            )),
+            "chunk {n}: {text}"
+        );
+        ensure!(
+            n % 2 == 1 || (190..=200).contains(&text.len()),
+            "thought {n} is {} bytes",
+            text.len()
+        );
     }
     ensure!(steps[8] == stop("end_turn"), "{}", steps[8]);
     ensure!(long_turn(3, 10, None).len() == 1 + 3 + 1, "untitled");
@@ -888,12 +1368,20 @@ fn page_ups(mut run: Run<'_>, n: usize) -> Run<'_> {
 
 /// The ids of the dump's `--- entry` lines, in order.
 fn entry_ids(out: &crate::brindle::Output) -> Vec<u64> {
-    out.dump.agent.iter().filter_map(|line| line.strip_prefix("entry ")?.split(' ').next()?.parse().ok()).collect()
+    out.dump
+        .agent
+        .iter()
+        .filter_map(|line| line.strip_prefix("entry ")?.split(' ').next()?.parse().ok())
+        .collect()
 }
 
 /// The `--- conversation` line's `earlier=` value.
 fn earlier(out: &crate::brindle::Output) -> Option<&str> {
-    let line = out.dump.agent.iter().find_map(|line| line.strip_prefix("conversation "))?;
+    let line = out
+        .dump
+        .agent
+        .iter()
+        .find_map(|line| line.strip_prefix("conversation "))?;
     line.split(' ').find_map(|f| f.strip_prefix("earlier="))
 }
 
@@ -902,7 +1390,14 @@ fn earlier(out: &crate::brindle::Output) -> Option<&str> {
 fn held_through_the_end(out: &crate::brindle::Output, first: u64) -> Result {
     let ids = entry_ids(out);
     let want: Vec<u64> = (first..=LONG_ENTRIES + 1).collect();
-    ensure!(ids == want, "entry ids {:?}…{:?} ({} of them), not {first}..={}", ids.first(), ids.last(), ids.len(), LONG_ENTRIES + 1);
+    ensure!(
+        ids == want,
+        "entry ids {:?}…{:?} ({} of them), not {first}..={}",
+        ids.first(),
+        ids.last(),
+        ids.len(),
+        LONG_ENTRIES + 1
+    );
     Ok(())
 }
 
@@ -918,7 +1413,11 @@ fn long_turn_detached(ctx: &Ctx, profile: &str) -> Result {
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
-    ensure!(earlier(&out) == Some("none"), "a live zone holds the whole conversation: {:?}", out.dump.agent.last());
+    ensure!(
+        earlier(&out) == Some("none"),
+        "a live zone holds the whole conversation: {:?}",
+        out.dump.agent.last()
+    );
     held_through_the_end(&out, 1)
 }
 
@@ -928,15 +1427,37 @@ fn long_turn_detached(ctx: &Ctx, profile: &str) -> Result {
 /// before it, and the tab is titled with the conversation's title, which
 /// every page carries.
 pub fn earlier_page(ctx: &Ctx) -> Result<Outcome> {
-    let profile = long_conversation(ctx, "long", LONG_ENTRIES as usize, LONG_SIZE, Some(LONG_TITLE))?;
+    let profile = long_conversation(
+        ctx,
+        "long",
+        LONG_ENTRIES as usize,
+        LONG_SIZE,
+        Some(LONG_TITLE),
+    )?;
     long_turn_detached(ctx, &profile)?;
-    let out = Run::new(ctx, "attached").config(&profile).restore().wait_for(ENDED).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "attached")
+        .config(&profile)
+        .restore()
+        .wait_for(ENDED)
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
     let first = entry_ids(&out).first().copied().ok_or("no entries")?;
-    ensure!(first > 1, "the whole conversation was sent: the first entry is {first}");
+    ensure!(
+        first > 1,
+        "the whole conversation was sent: the first entry is {first}"
+    );
     held_through_the_end(&out, first)?;
-    ensure!(earlier(&out) == Some((first - 1).to_string().as_str()), "earlier={:?} with entry {first} first", earlier(&out));
-    ensure!(out.dump.tabs.first().map(|(title, _)| title.as_str()) == Some(LONG_TITLE), "tabs: {:?}", out.dump.tabs);
+    ensure!(
+        earlier(&out) == Some((first - 1).to_string().as_str()),
+        "earlier={:?} with entry {first} first",
+        earlier(&out)
+    );
+    ensure!(
+        out.dump.tabs.first().map(|(title, _)| title.as_str()) == Some(LONG_TITLE),
+        "tabs: {:?}",
+        out.dump.tabs
+    );
     Ok(Outcome::Pass)
 }
 
@@ -945,25 +1466,48 @@ pub fn earlier_page(ctx: &Ctx) -> Result<Outcome> {
 /// zone ends up holding every entry with its parts, away from the end,
 /// the motion clock stopped once nothing loads and nothing notified.
 pub fn earlier_scroll(ctx: &Ctx) -> Result<Outcome> {
-    let profile = long_conversation(ctx, "long", LONG_ENTRIES as usize, LONG_SIZE, Some(LONG_TITLE))?;
+    let profile = long_conversation(
+        ctx,
+        "long",
+        LONG_ENTRIES as usize,
+        LONG_SIZE,
+        Some(LONG_TITLE),
+    )?;
     long_turn_detached(ctx, &profile)?;
     let log = ctx.dir.join("scroll.notify");
     let run = Run::new(ctx, "scroll")
         .config(&profile)
         .config("\n[notifications]\nwhen = \"always\"\n")
-        .env("BRINDLE_NOTIFY_LOG", log.to_str().ok_or("the log's path isn't UTF-8")?)
+        .env(
+            "BRINDLE_NOTIFY_LOG",
+            log.to_str().ok_or("the log's path isn't UTF-8")?,
+        )
         .restore()
         .step_interval(0.2)
         .wait_for(ENDED);
-    let out = page_ups(run, PAGE_UPS).wait_for("earlier=none").dump_at(30.0).run()?;
+    let out = page_ups(run, PAGE_UPS)
+        .wait_for("earlier=none")
+        .dump_at(30.0)
+        .run()?;
     waited(&out)?;
     held_through_the_end(&out, 1)?;
     for entry in 2..=LONG_ENTRIES + 1 {
-        ensure!(!out.dump.agent_blocks(entry).is_empty(), "entry {entry} has no parts");
+        ensure!(
+            !out.dump.agent_blocks(entry).is_empty(),
+            "entry {entry} has no parts"
+        );
     }
     agent_has(&out, "conversation entries=401 at=away earlier=none")?;
-    ensure!(out.dump.motion.as_deref() == Some("stopped"), "motion {:?}", out.dump.motion);
-    ensure!(notices(&log).is_empty(), "fetched pages notified: {:?}", notices(&log));
+    ensure!(
+        out.dump.motion.as_deref() == Some("stopped"),
+        "motion {:?}",
+        out.dump.motion
+    );
+    ensure!(
+        notices(&log).is_empty(),
+        "fetched pages notified: {:?}",
+        notices(&log)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -971,16 +1515,38 @@ pub fn earlier_scroll(ctx: &Ctx) -> Result<Outcome> {
 /// (task 6.4): each attach starts from the newest page, with as many
 /// entries before it as the first, and scrolling up fetches them again.
 pub fn earlier_reattach(ctx: &Ctx) -> Result<Outcome> {
-    let profile = long_conversation(ctx, "long", LONG_ENTRIES as usize, LONG_SIZE, Some(LONG_TITLE))?;
+    let profile = long_conversation(
+        ctx,
+        "long",
+        LONG_ENTRIES as usize,
+        LONG_SIZE,
+        Some(LONG_TITLE),
+    )?;
     long_turn_detached(ctx, &profile)?;
-    let out = Run::new(ctx, "first").config(&profile).restore().keep_detached().wait_for(ENDED).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "first")
+        .config(&profile)
+        .restore()
+        .keep_detached()
+        .wait_for(ENDED)
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
     let count = earlier(&out).ok_or("no conversation line")?.to_string();
-    ensure!(count.parse::<u64>().is_ok_and(|n| n > 0), "the first attach's earlier={count}");
+    ensure!(
+        count.parse::<u64>().is_ok_and(|n| n > 0),
+        "the first attach's earlier={count}"
+    );
     let scrolled = |label| {
-        let run = Run::new(ctx, label).config(&profile).restore().keep_detached().step_interval(0.2);
+        let run = Run::new(ctx, label)
+            .config(&profile)
+            .restore()
+            .keep_detached()
+            .step_interval(0.2);
         let run = run.wait_for(ENDED).wait_for(&format!("earlier={count}"));
-        page_ups(run, PAGE_UPS).wait_for("earlier=none").dump_at(30.0).run()
+        page_ups(run, PAGE_UPS)
+            .wait_for("earlier=none")
+            .dump_at(30.0)
+            .run()
     };
     for label in ["fetched", "again"] {
         let out = scrolled(label)?;
@@ -1004,7 +1570,11 @@ pub fn copy(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some(HELLO), "input: {:?}", out.dump.input);
+    ensure!(
+        out.dump.input.as_ref().map(|i| i.text.as_str()) == Some(HELLO),
+        "input: {:?}",
+        out.dump.input
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1066,11 +1636,29 @@ pub fn markdown_render(ctx: &Ctx) -> Result<Outcome> {
         )))
         .step(stop("end_turn"))
         .profile(ctx, "render")?;
-    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("**hi**").wait_for(ENDED).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("**hi**")
+        .wait_for(ENDED)
+        .dump_at(5.0)
+        .run()?;
     waited(&out)?;
-    let entries = [r#"user "**hi**""#.to_string(), format!("agent {EVERY_KIND:?}"), format!("thought open=false {thought:?}")];
-    ensure!(out.dump.agent_entries() == entries, "entries {:?}", out.dump.agent);
-    ensure!(out.dump.agent_blocks(1).is_empty(), "the user's message has parts: {:?}", out.dump.agent);
+    let entries = [
+        r#"user "**hi**""#.to_string(),
+        format!("agent {EVERY_KIND:?}"),
+        format!("thought open=false {thought:?}"),
+    ];
+    ensure!(
+        out.dump.agent_entries() == entries,
+        "entries {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_blocks(1).is_empty(),
+        "the user's message has parts: {:?}",
+        out.dump.agent
+    );
     let image = "[image: chart] https://example.com/c.png";
     let parts = [
         part(0, "heading:1", "Title"),
@@ -1086,10 +1674,22 @@ pub fn markdown_render(ctx: &Ctx) -> Result<Outcome> {
         part(10, "paragraph", image),
         part(11, "code:rust", "fn main() {}\n"),
     ];
-    ensure!(out.dump.agent_blocks(2) == parts, "the message's parts {:#?}", out.dump.agent_blocks(2));
+    ensure!(
+        out.dump.agent_blocks(2) == parts,
+        "the message's parts {:#?}",
+        out.dump.agent_blocks(2)
+    );
     let links = [link(10, "https://example.com/c.png", image, "open")];
-    ensure!(out.dump.agent_links(2) == links, "the message's links {:?}", out.dump.agent_links(2));
-    ensure!(out.dump.agent_blocks(3) == [part(0, "list", thought)], "the thought's parts {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_links(2) == links,
+        "the message's links {:?}",
+        out.dump.agent_links(2)
+    );
+    ensure!(
+        out.dump.agent_blocks(3) == [part(0, "list", thought)],
+        "the thought's parts {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1102,10 +1702,20 @@ fn stream_profile(ctx: &Ctx, label: &str, define: bool) -> Result<String> {
     let script = Script::ready(&ctx.dir.join(format!("{label}.jsonl")))
         .step("expect session/prompt")
         .step(says("Intro.\n\n```rust\nfn a() {}\nfn b() {}\n"))
-        .step(format!("wait-file {}", gate(ctx, &format!("{label}-fence")).display()))
+        .step(format!(
+            "wait-file {}",
+            gate(ctx, &format!("{label}-fence")).display()
+        ))
         .step(says("```\n\nSee [docs][d].\n\n"));
-    let script = if define { script } else { script.step(format!("wait-file {}", gate(ctx, "never").display())) };
-    script.step(says("[d]: https://example.com\n")).step(stop("end_turn")).profile(ctx, label)
+    let script = if define {
+        script
+    } else {
+        script.step(format!("wait-file {}", gate(ctx, "never").display()))
+    };
+    script
+        .step(says("[d]: https://example.com\n"))
+        .step(stop("end_turn"))
+        .profile(ctx, label)
 }
 
 /// A message streamed in chunks (design.md decision 5): an unclosed
@@ -1118,24 +1728,45 @@ pub fn markdown_stream(ctx: &Ctx) -> Result<Outcome> {
     let code = part(1, "code:rust", "fn a() {}\nfn b() {}\n");
     for (label, define) in [("held", false), ("defined", true)] {
         let profile = stream_profile(ctx, label, define)?;
-        let run = Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for("kind=code:rust");
+        let run = Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for("kind=code:rust");
         let run = touch_from_shell(run, &gate(ctx, &format!("{label}-fence")), true);
         let out = if define {
             run.wait_for(ENDED).dump_at(9.0).run()?
         } else {
-            run.wait_for(r#"kind=paragraph "See [docs][d].""#).dump_at(9.0).run()?
+            run.wait_for(r#"kind=paragraph "See [docs][d].""#)
+                .dump_at(9.0)
+                .run()?
         };
         waited(&out)?;
         let (paragraph, links) = if define {
-            (part(2, "paragraph", "See docs."), vec![link(2, "https://example.com", "docs", "open")])
+            (
+                part(2, "paragraph", "See docs."),
+                vec![link(2, "https://example.com", "docs", "open")],
+            )
         } else {
             (part(2, "paragraph", "See [docs][d]."), Vec::new())
         };
         let parts = [part(0, "paragraph", "Intro."), code.clone(), paragraph];
-        ensure!(out.dump.agent_blocks(2) == parts, "{label}: parts {:#?}", out.dump.agent_blocks(2));
-        ensure!(out.dump.agent_links(2) == links, "{label}: links {:?}", out.dump.agent_links(2));
+        ensure!(
+            out.dump.agent_blocks(2) == parts,
+            "{label}: parts {:#?}",
+            out.dump.agent_blocks(2)
+        );
+        ensure!(
+            out.dump.agent_links(2) == links,
+            "{label}: links {:?}",
+            out.dump.agent_links(2)
+        );
         let turn = if define { "ended:end_turn" } else { "working" };
-        ensure!(out.dump.agent_field("turn") == Some(turn), "{label}: agent {:?}", out.dump.agent);
+        ensure!(
+            out.dump.agent_field("turn") == Some(turn),
+            "{label}: agent {:?}",
+            out.dump.agent
+        );
     }
     Ok(Outcome::Pass)
 }
@@ -1167,8 +1798,15 @@ pub fn markdown_long_table(ctx: &Ctx) -> Result<Outcome> {
         .step(says(&format!("{rest}\n{list}\nDone.\n")))
         .step(stop("end_turn"))
         .profile(ctx, "long")?;
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for("70 | v70");
-    let out = touch_from_shell(run, &gate_file, true).wait_for(ENDED).dump_at(9.0).run()?;
+    let run = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for("70 | v70");
+    let out = touch_from_shell(run, &gate_file, true)
+        .wait_for(ENDED)
+        .dump_at(9.0)
+        .run()?;
     waited(&out)?;
     let parts = [
         part(0, "paragraph", "Rows:"),
@@ -1176,7 +1814,11 @@ pub fn markdown_long_table(ctx: &Ctx) -> Result<Outcome> {
         part(2, "list", &items.join("\n")),
         part(3, "paragraph", "Done."),
     ];
-    ensure!(out.dump.agent_blocks(2) == parts, "the message's blocks {:#?}", out.dump.agent_blocks(2));
+    ensure!(
+        out.dump.agent_blocks(2) == parts,
+        "the message's blocks {:#?}",
+        out.dump.agent_blocks(2)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1187,9 +1829,10 @@ pub fn markdown_long_table(ctx: &Ctx) -> Result<Outcome> {
 pub fn markdown_copy(ctx: &Ctx) -> Result<Outcome> {
     let answer = "First:\n\n```sh\necho one\n```\n\nThen:\n\n```\necho two\n```\n";
     let profile = answering(ctx, "copy", answer)?;
-    for (label, action, pasted) in
-        [("code", "copy_last_code_block", "echo two\n"), ("message", "copy_last_agent_message", answer)]
-    {
+    for (label, action, pasted) in [
+        ("code", "copy_last_code_block", "echo two\n"),
+        ("message", "copy_last_agent_message", answer),
+    ] {
         let out = Run::new(ctx, label)
             .config(&profile)
             .agent("Fake")
@@ -1200,7 +1843,11 @@ pub fn markdown_copy(ctx: &Ctx) -> Result<Outcome> {
             .dump_at(6.0)
             .run()?;
         waited(&out)?;
-        ensure!(input_text(&out) == Some(pasted), "{label}: input {:?}", out.dump.input);
+        ensure!(
+            input_text(&out) == Some(pasted),
+            "{label}: input {:?}",
+            out.dump.input
+        );
     }
     Ok(Outcome::Pass)
 }
@@ -1223,21 +1870,54 @@ pub fn markdown_links(ctx: &Ctx) -> Result<Outcome> {
         - `https://example.com/code`\n\n\
         [r]: https://example.com/ref\n";
     let profile = answering(ctx, "links", answer)?;
-    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(ENDED).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(ENDED)
+        .dump_at(5.0)
+        .run()?;
     waited(&out)?;
     let links = [
         link(0, "https://example.com/inline", "inline", "open"),
         link(1, "https://example.com/ref", "ref", "open"),
-        link(1, "https://example.com/bare", "https://example.com/bare", "open"),
-        link(1, "mailto:dev@example.com", "mailto:dev@example.com", "confirm"),
+        link(
+            1,
+            "https://example.com/bare",
+            "https://example.com/bare",
+            "open",
+        ),
+        link(
+            1,
+            "mailto:dev@example.com",
+            "mailto:dev@example.com",
+            "confirm",
+        ),
         link(1, "javascript:void", "x", "refuse:scheme"),
-        link(1, "file://otherhost/share/x", "file://otherhost/share/x", "refuse:other-host"),
+        link(
+            1,
+            "file://otherhost/share/x",
+            "file://otherhost/share/x",
+            "refuse:other-host",
+        ),
         link(1, "file:///tmp/x", "file:///tmp/x", "confirm"),
-        link(1, "https://example.com/p.png", "[image: pic] https://example.com/p.png", "open"),
+        link(
+            1,
+            "https://example.com/p.png",
+            "[image: pic] https://example.com/p.png",
+            "open",
+        ),
     ];
-    ensure!(out.dump.agent_links(2) == links, "links {:#?}", out.dump.agent_links(2));
     ensure!(
-        out.dump.agent_blocks(2).last().is_some_and(|list| list.ends_with(r#"\n- https://example.com/code""#)),
+        out.dump.agent_links(2) == links,
+        "links {:#?}",
+        out.dump.agent_links(2)
+    );
+    ensure!(
+        out.dump
+            .agent_blocks(2)
+            .last()
+            .is_some_and(|list| list.ends_with(r#"\n- https://example.com/code""#)),
         "the code span's URL is shown: {:?}",
         out.dump.agent_blocks(2)
     );
@@ -1274,8 +1954,16 @@ pub fn markdown_layout(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(6.5)
         .run()?;
     waited(&out)?;
-    let parts = [part(0, "paragraph", "Hi."), part(1, "paragraph", LONG_PARAGRAPH), part(2, "code:rust", "let x = 1;\n")];
-    ensure!(out.dump.agent_blocks(2) == parts, "the message's parts {:#?}", out.dump.agent_blocks(2));
+    let parts = [
+        part(0, "paragraph", "Hi."),
+        part(1, "paragraph", LONG_PARAGRAPH),
+        part(2, "code:rust", "let x = 1;\n"),
+    ];
+    ensure!(
+        out.dump.agent_blocks(2) == parts,
+        "the message's parts {:#?}",
+        out.dump.agent_blocks(2)
+    );
     let image = out.image.as_ref().ok_or("no capture")?;
     // The zone's rem is its font size, the default 14px; the label is
     // 0.75rem at gpui's default line height (the golden ratio).
@@ -1337,9 +2025,16 @@ pub(super) fn measure_layout(
     let (Some(&(_, left)), Some(&(right_border, after))) = (card.first(), card.last()) else {
         return Err(format!("no card border along row {mid}: {card:?}"));
     };
-    ensure!(left < right_border, "one border run along row {mid}: {card:?}");
+    ensure!(
+        left < right_border,
+        "one border run along row {mid}: {card:?}"
+    );
     let scale = (image.width - after) as f32 / super::ZONE_GAP;
-    ensure!(scale > 0.0, "no gap right of the card (it ends at {after} of {})", image.width);
+    ensure!(
+        scale > 0.0,
+        "no gap right of the card (it ends at {after} of {})",
+        image.width
+    );
     let dev = |v: f32| (v * scale).round() as u32;
     let near = |x: u32| x.saturating_sub(1)..=x + 1;
 
@@ -1348,7 +2043,10 @@ pub(super) fn measure_layout(
         .filter_map(|x| longest(image.runs_in_column(x, (0, image.height), border, NEAR)))
         .max_by_key(|&(a, b)| b - a)
         .ok_or_else(|| format!("no bubble border down the columns round {at}"))?;
-    ensure!(rows.1 - rows.0 > dev(40.0), "the bubble's left border {rows:?} is too short to be a message's");
+    ensure!(
+        rows.1 - rows.0 > dev(40.0),
+        "the bubble's left border {rows:?} is too short to be a message's"
+    );
 
     let expected = right_border - dev(px_3) - dev(1.0);
     let right = near(expected)
@@ -1362,7 +2060,10 @@ pub(super) fn measure_layout(
         })?;
     for y in rows.0..rows.1 {
         let past = image.runs_in_row(y, (right + 2, right_border), border, NEAR);
-        ensure!(past.is_empty(), "row {y} has the border's colour right of the bubble (column {right}): {past:?}");
+        ensure!(
+            past.is_empty(),
+            "row {y} has the border's colour right of the bubble (column {right}): {past:?}"
+        );
     }
 
     // The bubble's border, its px_4, the block's border, then 6px.
@@ -1373,8 +2074,16 @@ pub(super) fn measure_layout(
         .runs_in_column(column, (rows.0, surface.0), border, NEAR)
         .last()
         .copied()
-        .ok_or_else(|| format!("no code block border above its surface {surface:?} down column {column}"))?;
-    Ok(Layout { scale, content: (left, right_border), rows, right, header: surface.0 - top.1 })
+        .ok_or_else(|| {
+            format!("no code block border above its surface {surface:?} down column {column}")
+        })?;
+    Ok(Layout {
+        scale,
+        content: (left, right_border),
+        rows,
+        right,
+        header: surface.0 - top.1,
+    })
 }
 
 /// [`measure_layout`] on painted captures: one bubble with straight edges
@@ -1408,7 +2117,13 @@ pub fn self_test_layout() -> Result {
     };
     // At a 16px rem, px_3 is 12px: the borders at 7 + 12 and 193 - 12 - 1.
     let got = measure_layout(&Image::painted(200, 120, paint(false)), LINE, MUTED, 16.0)?;
-    let want = Layout { scale: 1.0, content: (7, 193), rows: (20, 100), right: 180, header: 9 };
+    let want = Layout {
+        scale: 1.0,
+        content: (7, 193),
+        rows: (20, 100),
+        right: 180,
+        header: 9,
+    };
     ensure!(got == want, "one bubble: {got:?}, want {want:?}");
     let jagged = measure_layout(&Image::painted(200, 120, paint(true)), LINE, MUTED, 16.0);
     ensure!(jagged.is_err(), "a jagged bubble measured {jagged:?}");
@@ -1456,7 +2171,13 @@ pub fn zone_theme(ctx: &Ctx) -> Result<Outcome> {
         .profile(ctx, "theme")?;
     let config = zone_theme_config(&profile);
     let pending = "outcome=pending";
-    let started = |label| Run::new(ctx, label).config(&config).agent("Fake").first_prompt("hi").wait_for(pending);
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&config)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for(pending)
+    };
 
     let out = started("zone").capture_at(5.0).dump_at(5.5).run()?;
     waited(&out)?;
@@ -1470,11 +2191,24 @@ pub fn zone_theme(ctx: &Ctx) -> Result<Outcome> {
     ];
     for (what, color) in present {
         let n = image.count_near(zone, color, TOKEN_NEAR);
-        ensure!(n >= 100, "{what}: {n} pixels of {} in the zone {zone:?}; found {}", color.hex(), image.summary(zone));
+        ensure!(
+            n >= 100,
+            "{what}: {n} pixels of {} in the zone {zone:?}; found {}",
+            color.hex(),
+            image.summary(zone)
+        );
     }
-    for (what, color) in [("the window set's card", theme::WINDOW_CARD), ("the window set's muted", theme::WINDOW_MUTED)] {
+    for (what, color) in [
+        ("the window set's card", theme::WINDOW_CARD),
+        ("the window set's muted", theme::WINDOW_MUTED),
+    ] {
         let n = image.count_near(zone, color, TOKEN_NEAR);
-        ensure!(n <= 2, "{what}: {n} pixels of {} in the zone {zone:?}; found {}", color.hex(), image.summary(zone));
+        ensure!(
+            n <= 2,
+            "{what}: {n} pixels of {} in the zone {zone:?}; found {}",
+            color.hex(),
+            image.summary(zone)
+        );
     }
     image.expect_none("the window's accent in the zone", zone, theme::ACCENT)?;
     // The empty caption left of the window controls, as `tab-faces` reads it.
@@ -1501,21 +2235,38 @@ pub fn zone_theme(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(9.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
-    ensure!(!out.dump.menu.is_empty(), "no menu open: focus {:?}", out.dump.focus);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        !out.dump.menu.is_empty(),
+        "no menu open: focus {:?}",
+        out.dump.focus
+    );
     let image = out.image.as_ref().ok_or("no capture")?;
     let scale = window_scale(image, theme::ALT_CARD_BORDER)?;
     for line in &out.dump.zone_list {
-        let rect = parse_zone_rect(line).ok_or_else(|| format!("no rect in the zone line {line:?}"))?;
+        let rect =
+            parse_zone_rect(line).ok_or_else(|| format!("no rect in the zone line {line:?}"))?;
         let zone = zone_inner(image, scale, rect);
         let n = image.count_near(zone, theme::WINDOW_POPOVER, TOKEN_NEAR);
-        ensure!(n <= 2, "the window set's popover: {n} pixels in zone {line:?} ({zone:?}); found {}", image.summary(zone));
+        ensure!(
+            n <= 2,
+            "the window set's popover: {n} pixels in zone {line:?} ({zone:?}); found {}",
+            image.summary(zone)
+        );
         if line.ends_with(" active") {
             // The menu's panel is some 240 × 120 logical pixels (about
             // 20,000 of its colour at scale 1); the empty zone round it
             // shows next to none.
             let n = image.count_near(zone, theme::ALT_ZONE_POPOVER, TOKEN_NEAR);
-            ensure!(n >= (10_000.0 * scale * scale) as usize,"the menu: {n} pixels of the zone set's popover in {line:?}; found {}", image.summary(zone));
+            ensure!(
+                n >= (10_000.0 * scale * scale) as usize,
+                "the menu: {n} pixels of the zone set's popover in {line:?}; found {}",
+                image.summary(zone)
+            );
         }
     }
     Ok(Outcome::Pass)
@@ -1524,37 +2275,72 @@ pub fn zone_theme(ctx: &Ctx) -> Result<Outcome> {
 /// The window's scale, device pixels per logical one, from the gap right
 /// of the rightmost card: the last run of `border` (the card's border)
 /// along the middle row ends `ZONE_GAP` from the window's right edge.
-pub(super) fn window_scale(image: &crate::capture::Image, border: crate::capture::Rgb) -> Result<f32> {
+pub(super) fn window_scale(
+    image: &crate::capture::Image,
+    border: crate::capture::Rgb,
+) -> Result<f32> {
     let mid = image.height / 2;
     let runs = image.runs_in_row(mid, (0, image.width), border, 2);
-    let &(_, after) = runs.last().ok_or_else(|| format!("no card border along row {mid}"))?;
+    let &(_, after) = runs
+        .last()
+        .ok_or_else(|| format!("no card border along row {mid}"))?;
     let scale = (image.width - after) as f32 / super::ZONE_GAP;
-    ensure!(scale > 0.0, "no gap right of the card (it ends at {after} of {})", image.width);
+    ensure!(
+        scale > 0.0,
+        "no gap right of the card (it ends at {after} of {})",
+        image.width
+    );
     Ok(scale)
 }
 
 /// `[x, y, width, height]` logical pixels, in device pixels at `scale`.
 fn logical_rect(scale: f32, [x, y, w, h]: [f32; 4]) -> crate::capture::PxRect {
     let px = |v: f32| (v * scale).round().max(0.0) as u32;
-    crate::capture::PxRect { x0: px(x), y0: px(y), x1: px(x + w), y1: px(y + h) }
+    crate::capture::PxRect {
+        x0: px(x),
+        y0: px(y),
+        x1: px(x + w),
+        y1: px(y + h),
+    }
 }
 
 /// A zone's inside, in device pixels: its dump `rect` (`[x, y, width,
 /// height]` in `[0, 1]` of the tab's area, the window below the strip)
 /// less the gap, the card's border and 12px more, clear of the card's
 /// 10px rounded corners and their edge blending.
-pub(super) fn zone_inner(image: &crate::capture::Image, scale: f32, [x, y, w, h]: [f32; 4]) -> crate::capture::PxRect {
+pub(super) fn zone_inner(
+    image: &crate::capture::Image,
+    scale: f32,
+    [x, y, w, h]: [f32; 4],
+) -> crate::capture::PxRect {
     use super::tabs::STRIP_HEIGHT;
     const INSET: f32 = super::CARD_INSET + 12.0;
-    let (width, height) = (image.width as f32 / scale, image.height as f32 / scale - STRIP_HEIGHT);
+    let (width, height) = (
+        image.width as f32 / scale,
+        image.height as f32 / scale - STRIP_HEIGHT,
+    );
     let (left, top) = (x * width, STRIP_HEIGHT + y * height);
-    logical_rect(scale, [left + INSET, top + INSET, w * width - 2.0 * INSET, h * height - 2.0 * INSET])
+    logical_rect(
+        scale,
+        [
+            left + INSET,
+            top + INSET,
+            w * width - 2.0 * INSET,
+            h * height - 2.0 * INSET,
+        ],
+    )
 }
 
 /// A dump zone line's `rect=X,Y,W,H`, as `[x, y, width, height]`.
 pub(super) fn parse_zone_rect(line: &str) -> Option<[f32; 4]> {
-    let rect = line.split(' ').find_map(|word| word.strip_prefix("rect="))?;
-    let values: Vec<f32> = rect.split(',').map(str::parse).collect::<std::result::Result<_, _>>().ok()?;
+    let rect = line
+        .split(' ')
+        .find_map(|word| word.strip_prefix("rect="))?;
+    let values: Vec<f32> = rect
+        .split(',')
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()
+        .ok()?;
     values.try_into().ok()
 }
 
@@ -1566,15 +2352,33 @@ pub fn self_test_zone_theme() -> Result {
     const LINE: Rgb = Rgb(0x36, 0x2f, 0x2f);
     // A 400 × 300 window at scale 2: a card's borders at columns 12 and
     // 387, the gap 12 device pixels right of it.
-    let painted = Image::painted(400, 300, |x, _| if x == 12 || x == 387 { LINE } else { GAP });
+    let painted = Image::painted(
+        400,
+        300,
+        |x, _| if x == 12 || x == 387 { LINE } else { GAP },
+    );
     let scale = window_scale(&painted, LINE)?;
     ensure!(scale == 2.0, "scale {scale}");
     // 200 × 150 logical; the tab's area is 200 × 108 below the strip.
     let got = zone_inner(&painted, scale, [0.5, 0.0, 0.5, 1.0]);
-    let want = PxRect { x0: 238, y0: 122, x1: 362, y1: 262 };
-    ensure!(got == want, "the right zone's inside {got:?}, want {want:?}");
-    ensure!(window_scale(&Image::painted(40, 20, |_, _| GAP), LINE).is_err(), "a scale with no card");
-    ensure!(parse_zone_rect("id=2 rect=0.5,0,0.5,1 active") == Some([0.5, 0.0, 0.5, 1.0]), "a zone line");
+    let want = PxRect {
+        x0: 238,
+        y0: 122,
+        x1: 362,
+        y1: 262,
+    };
+    ensure!(
+        got == want,
+        "the right zone's inside {got:?}, want {want:?}"
+    );
+    ensure!(
+        window_scale(&Image::painted(40, 20, |_, _| GAP), LINE).is_err(),
+        "a scale with no card"
+    );
+    ensure!(
+        parse_zone_rect("id=2 rect=0.5,0,0.5,1 active") == Some([0.5, 0.0, 0.5, 1.0]),
+        "a zone line"
+    );
     ensure!(parse_zone_rect("id=1 rect=0,0,1").is_none(), "three values");
     ensure!(parse_zone_rect("id=1").is_none(), "no rect");
     Ok(())
@@ -1595,12 +2399,34 @@ pub fn split(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(7.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones: {:?}", out.dump.zones);
-    ensure!(out.dump.agent_field("zone") == Some("2"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("state") == Some("ready"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "focus: {:?}", out.dump.focus_stop);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones: {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        out.dump.agent_field("zone") == Some("2"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("state") == Some("ready"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.focus_stop.as_deref() == Some("prompt"),
+        "focus: {:?}",
+        out.dump.focus_stop
+    );
     let sent = std::fs::read_to_string(&received).map_err(|e| e.to_string())?;
-    ensure!(sent.lines().filter(|l| l.contains("\"session/new\"")).count() == 2, "two sessions: {sent}");
+    ensure!(
+        sent.lines()
+            .filter(|l| l.contains("\"session/new\""))
+            .count()
+            == 2,
+        "two sessions: {sent}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1610,7 +2436,8 @@ pub fn split(ctx: &Ctx) -> Result<Outcome> {
 /// unavailable, the first prompt becomes the draft, and nothing is left
 /// running in the server.
 pub fn no_command(ctx: &Ctx) -> Result<Outcome> {
-    let profile = "\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"no-such-agent\"\n";
+    let profile =
+        "\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"no-such-agent\"\n";
     let out = Run::new(ctx, "run")
         .config(profile)
         .agent("Fake")
@@ -1620,10 +2447,21 @@ pub fn no_command(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(4.0)
         .run()?;
     waited(&out)?;
-    agent_has(&out, "agent zone=1 state=not-started message=\"the agent no-such-agent didn't start: ")?;
+    agent_has(
+        &out,
+        "agent zone=1 state=not-started message=\"the agent no-such-agent didn't start: ",
+    )?;
     agent_has(&out, "prompt status=disabled")?;
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("hi"), "the draft: {:?}", out.dump.input);
-    ensure!(crate::brindle::listed_sessions(ctx)?.is_empty(), "sessions left: {:?}", crate::brindle::listed_sessions(ctx)?);
+    ensure!(
+        out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("hi"),
+        "the draft: {:?}",
+        out.dump.input
+    );
+    ensure!(
+        crate::brindle::listed_sessions(ctx)?.is_empty(),
+        "sessions left: {:?}",
+        crate::brindle::listed_sessions(ctx)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1647,12 +2485,28 @@ pub fn first_prompt_login(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("hi"), "the draft: {:?}", out.dump.input);
-    ensure!(prompts_sent(&received)?.is_empty(), "a prompt was sent: {:?}", prompts_sent(&received)?);
+    ensure!(
+        out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("hi"),
+        "the draft: {:?}",
+        out.dump.input
+    );
+    ensure!(
+        prompts_sent(&received)?.is_empty(),
+        "a prompt was sent: {:?}",
+        prompts_sent(&received)?
+    );
     // `agents-login`: an agent offering no method has no login row, and
     // its first prompt is a plain draft, not one waiting for a login.
-    ensure!(out.dump.agent_logins().is_empty(), "a login row: {:?}", out.dump.agent);
-    ensure!(!out.dump.agent.iter().any(|l| l.contains(" first=")), "a waiting first prompt: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_logins().is_empty(),
+        "a login row: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        !out.dump.agent.iter().any(|l| l.contains(" first=")),
+        "a waiting first prompt: {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1672,11 +2526,24 @@ pub fn login(ctx: &Ctx) -> Result<Outcome> {
         r#"respond-error -32000 "run fake login""#.into(),
     ])
     .profile(ctx, "start")?;
-    let out = Run::new(ctx, "start").config(&at_start).agent("Fake").wait_for("state=login-required").dump_at(4.0).run()?;
+    let out = Run::new(ctx, "start")
+        .config(&at_start)
+        .agent("Fake")
+        .wait_for("state=login-required")
+        .dump_at(4.0)
+        .run()?;
     waited(&out)?;
-    ensure!(out.dump.agent.iter().any(|l| l.contains("run fake login")), "the agent's message: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent.iter().any(|l| l.contains("run fake login")),
+        "the agent's message: {:?}",
+        out.dump.agent
+    );
     agent_has(&out, "prompt status=disabled")?;
-    ensure!(out.dump.agent_logins().is_empty(), "no method, no login row: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_logins().is_empty(),
+        "no method, no login row: {:?}",
+        out.dump.agent
+    );
 
     let go = gate(ctx, "expire");
     let later = Script::ready(&received)
@@ -1707,13 +2574,32 @@ pub fn login(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(16.0)
         .run()?;
     waited(&out)?;
-    ensure!(!out.dump.agent.iter().any(|l| l.starts_with("queued")), "discard cleared the row: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("turn") == Some("failed"), "agent: {:?}", out.dump.agent);
+    ensure!(
+        !out.dump.agent.iter().any(|l| l.starts_with("queued")),
+        "discard cleared the row: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("turn") == Some("failed"),
+        "agent: {:?}",
+        out.dump.agent
+    );
     agent_has(&out, "prompt status=disabled")?;
-    ensure!(out.dump.agent.iter().any(|l| l.contains("session expired")), "the agent's message: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent.iter().any(|l| l.contains("session expired")),
+        "the agent's message: {:?}",
+        out.dump.agent
+    );
     let entries = out.dump.agent_entries();
-    ensure!(entries.starts_with(&["user \"one\"", "agent \"Hello!\"", "user \"two\""]), "entries: {entries:?}");
-    ensure!(prompts_sent(&received)? == ["one", "two"], "sent: {:?}", prompts_sent(&received)?);
+    ensure!(
+        entries.starts_with(&["user \"one\"", "agent \"Hello!\"", "user \"two\""]),
+        "entries: {entries:?}"
+    );
+    ensure!(
+        prompts_sent(&received)? == ["one", "two"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1730,7 +2616,12 @@ pub fn acp_version(ctx: &Ctx) -> Result<Outcome> {
             "only ACP v2",
             "the agent supports ACP version 2; Brindle speaks 1",
         ),
-        ("other", r#"respond {"protocolVersion":2,"agentCapabilities":{}}"#, "v2 only", "the agent speaks ACP version 2; Brindle speaks 1"),
+        (
+            "other",
+            r#"respond {"protocolVersion":2,"agentCapabilities":{}}"#,
+            "v2 only",
+            "the agent speaks ACP version 2; Brindle speaks 1",
+        ),
     ];
     for (label, answer, stderr, says) in cases {
         let received = ctx.dir.join(format!("{label}.jsonl"));
@@ -1742,17 +2633,40 @@ pub fn acp_version(ctx: &Ctx) -> Result<Outcome> {
             "expect session/new".into(),
         ])
         .profile(ctx, label)?;
-        let out = Run::new(ctx, label).config(&profile).agent("Fake").wait_for("session=ended").dump_at(5.0).run()?;
+        let out = Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .wait_for("session=ended")
+            .dump_at(5.0)
+            .run()?;
         waited(&out)?;
-        ensure!(out.dump.agent_field("state") == Some("failed"), "{label}: agent {:?}", out.dump.agent);
-        ensure!(out.dump.agent.iter().any(|l| l.contains(says)), "{label}: no {says:?} in {:?}", out.dump.agent);
         ensure!(
-            out.dump.agent.iter().any(|l| l.starts_with("entry ") && l.contains("notice") && l.contains(stderr)),
+            out.dump.agent_field("state") == Some("failed"),
+            "{label}: agent {:?}",
+            out.dump.agent
+        );
+        ensure!(
+            out.dump.agent.iter().any(|l| l.contains(says)),
+            "{label}: no {says:?} in {:?}",
+            out.dump.agent
+        );
+        ensure!(
+            out.dump
+                .agent
+                .iter()
+                .any(|l| l.starts_with("entry ") && l.contains("notice") && l.contains(stderr)),
             "{label}: no notice with the agent's standard error: {:?}",
             out.dump.agent
         );
-        ensure!(!out.dump.agent.iter().any(|l| l.contains("exited")), "{label}: an exit status: {:?}", out.dump.agent);
-        ensure!(!recorded(&received, "session/new"), "{label}: session/new was sent");
+        ensure!(
+            !out.dump.agent.iter().any(|l| l.contains("exited")),
+            "{label}: an exit status: {:?}",
+            out.dump.agent
+        );
+        ensure!(
+            !recorded(&received, "session/new"),
+            "{label}: session/new was sent"
+        );
     }
     Ok(Outcome::Pass)
 }
@@ -1763,7 +2677,10 @@ pub fn acp_version(ctx: &Ctx) -> Result<Outcome> {
 pub fn exit(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let go = gate(ctx, "exit");
-    let profile = Script::ready(&received).prompt_held(&go).step("exit 3").profile(ctx, "exit")?;
+    let profile = Script::ready(&received)
+        .prompt_held(&go)
+        .step("exit 3")
+        .profile(ctx, "exit")?;
     let run = Run::new(ctx, "run")
         .config(&profile)
         .agent("Fake")
@@ -1779,9 +2696,21 @@ pub fn exit(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(13.0)
         .run()?;
     waited(&out)?;
-    ensure!(!out.dump.agent.iter().any(|l| l.starts_with("queued")), "discard cleared the row: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("status") == Some("error"), "agent: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one"], "sent: {:?}", prompts_sent(&received)?);
+    ensure!(
+        !out.dump.agent.iter().any(|l| l.starts_with("queued")),
+        "discard cleared the row: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("status") == Some("error"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&received)? == ["one"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1792,7 +2721,11 @@ fn input_text(out: &crate::brindle::Output) -> Option<&str> {
 
 /// No queued row in the dump.
 fn no_queued_row(out: &crate::brindle::Output) -> Result {
-    ensure!(!out.dump.agent.iter().any(|l| l.starts_with("queued")), "a queued row: {:?}", out.dump.agent);
+    ensure!(
+        !out.dump.agent.iter().any(|l| l.starts_with("queued")),
+        "a queued row: {:?}",
+        out.dump.agent
+    );
     Ok(())
 }
 
@@ -1833,12 +2766,27 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("queued waiting \"two\"")
         .send("three")
         .key("enter");
-    let out = touch_from_shell(run, &g1, true).wait_for("agent \"B\"").dump_at(18.0).run()?;
+    let out = touch_from_shell(run, &g1, true)
+        .wait_for("agent \"B\"")
+        .dump_at(18.0)
+        .run()?;
     waited(&out)?;
     let entries = ["user \"one\"", "agent \"A\"", "user \"two\"", "agent \"B\""];
-    ensure!(out.dump.agent_entries() == entries, "queue: entries {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one", "two"], "queue: sent {:?}", prompts_sent(&received)?);
-    ensure!(input_text(&out) == Some("three"), "queue: the third prompt kept: {:?}", out.dump.input);
+    ensure!(
+        out.dump.agent_entries() == entries,
+        "queue: entries {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&received)? == ["one", "two"],
+        "queue: sent {:?}",
+        prompts_sent(&received)?
+    );
+    ensure!(
+        input_text(&out) == Some("three"),
+        "queue: the third prompt kept: {:?}",
+        out.dump.input
+    );
     no_queued_row(&out)?;
 
     let received = ctx.dir.join("held.jsonl");
@@ -1873,9 +2821,21 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     let entries = ["user \"one\"", "user \"three\"", "user \"two\""];
-    ensure!(out.dump.agent_entries() == entries, "held: entries {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one", "three", "two"], "held: sent {:?}", prompts_sent(&received)?);
-    ensure!(input_text(&out) == Some(""), "held: the input untouched: {:?}", out.dump.input);
+    ensure!(
+        out.dump.agent_entries() == entries,
+        "held: entries {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&received)? == ["one", "three", "two"],
+        "held: sent {:?}",
+        prompts_sent(&received)?
+    );
+    ensure!(
+        input_text(&out) == Some(""),
+        "held: the input untouched: {:?}",
+        out.dump.input
+    );
     no_queued_row(&out)?;
 
     let received = ctx.dir.join("stop.jsonl");
@@ -1913,9 +2873,21 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     no_queued_row(&out)?;
-    ensure!(out.dump.agent_field("turn") == Some("failed"), "stop: agent {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one", "two"], "stop: sent {:?}", prompts_sent(&received)?);
-    ensure!(input_text(&out) == Some(""), "stop: the input untouched: {:?}", out.dump.input);
+    ensure!(
+        out.dump.agent_field("turn") == Some("failed"),
+        "stop: agent {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&received)? == ["one", "two"],
+        "stop: sent {:?}",
+        prompts_sent(&received)?
+    );
+    ensure!(
+        input_text(&out) == Some(""),
+        "stop: the input untouched: {:?}",
+        out.dump.input
+    );
 
     let received = ctx.dir.join("restore.jsonl");
     let profile = Script::ready(&received)
@@ -1939,9 +2911,18 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(9.0)
         .run()?;
     waited(&out)?;
-    let out = Run::new(ctx, "restore-2").config(&profile).restore().wait_for(held).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "restore-2")
+        .config(&profile)
+        .restore()
+        .wait_for(held)
+        .dump_at(5.0)
+        .run()?;
     waited(&out)?;
-    ensure!(prompts_sent(&received)? == ["one"], "restore: sent {:?}", prompts_sent(&received)?);
+    ensure!(
+        prompts_sent(&received)? == ["one"],
+        "restore: sent {:?}",
+        prompts_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1987,7 +2968,11 @@ pub fn quit_restore(ctx: &Ctx) -> Result<Outcome> {
             && entries[2].ends_with("outcome=pending \"Write a file\""),
         "entries: {entries:?}"
     );
-    ensure!(prompts_sent(&received)? == ["one"], "sent: {:?}", prompts_sent(&received)?);
+    ensure!(
+        prompts_sent(&received)? == ["one"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2005,8 +2990,16 @@ pub fn sweep(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(4.0)
         .run()?;
     waited(&out)?;
-    let other = Run::new(ctx, "no-restore").config(&profile).keep_detached().dump_at(3.0).run()?;
-    ensure!(other.dump.tabs.len() == 1, "the no-restore run's tabs: {:?}", other.dump.tabs);
+    let other = Run::new(ctx, "no-restore")
+        .config(&profile)
+        .keep_detached()
+        .dump_at(3.0)
+        .run()?;
+    ensure!(
+        other.dump.tabs.len() == 1,
+        "the no-restore run's tabs: {:?}",
+        other.dump.tabs
+    );
     let out = Run::new(ctx, "back")
         .config(&profile)
         .restore()
@@ -2015,9 +3008,21 @@ pub fn sweep(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1] == ("Fake".to_string(), true), "tabs: {:?}", out.dump.tabs);
-    ensure!(out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["hi"], "sent: {:?}", prompts_sent(&received)?);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1] == ("Fake".to_string(), true),
+        "tabs: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""],
+        "entries: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&received)? == ["hi"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2044,7 +3049,12 @@ pub fn sessions_palette(ctx: &Ctx) -> Result<Outcome> {
     // The filter reads the rows' labels: only an agent's reads `agent · …`
     // (the shells' read their titles).
     let query = "agent";
-    let out = Run::new(ctx, "list").config(&profile).keep_detached().action("attach_session").dump_at(4.0).run()?;
+    let out = Run::new(ctx, "list")
+        .config(&profile)
+        .keep_detached()
+        .action("attach_session")
+        .dump_at(4.0)
+        .run()?;
     ensure!(
         out.dump.palette.iter().skip(1).any(|row| row.starts_with("agent · blocked") && row.contains("brindle-fake-acp-agent")),
         "no agent row: {:?}",
@@ -2060,8 +3070,16 @@ pub fn sessions_palette(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(7.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1] == ("Fake".to_string(), true), "tabs: {:?}", out.dump.tabs);
-    ensure!(out.dump.agent_field("status") == Some("blocked"), "agent: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1] == ("Fake".to_string(), true),
+        "tabs: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump.agent_field("status") == Some("blocked"),
+        "agent: {:?}",
+        out.dump.agent
+    );
     let out = Run::new(ctx, "kill")
         .config(&profile)
         .keep_detached()
@@ -2070,8 +3088,15 @@ pub fn sessions_palette(ctx: &Ctx) -> Result<Outcome> {
         .action("picker_kill")
         .dump_at(6.0)
         .run()?;
-    ensure!(out.dump.palette.len() == 1, "the agent's row is still listed: {:?}", out.dump.palette);
-    ctx.scale().eventually(10.0, "the agent session ended", || agent_listed(ctx).is_ok_and(|listed| !listed))?;
+    ensure!(
+        out.dump.palette.len() == 1,
+        "the agent's row is still listed: {:?}",
+        out.dump.palette
+    );
+    ctx.scale()
+        .eventually(10.0, "the agent session ended", || {
+            agent_listed(ctx).is_ok_and(|listed| !listed)
+        })?;
     crate::brindle::hang_up_detached(ctx)?;
     Ok(Outcome::Pass)
 }
@@ -2084,7 +3109,11 @@ fn agent_listed(ctx: &Ctx) -> Result<bool> {
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("running {}: {e}", ctx.helper.display()))?;
-    ensure!(out.status.success(), "`brindle-remote list` failed: {}", String::from_utf8_lossy(&out.stderr));
+    ensure!(
+        out.status.success(),
+        "`brindle-remote list` failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     Ok(String::from_utf8_lossy(&out.stdout).contains("brindle-fake-acp-agent"))
 }
 
@@ -2119,7 +3148,11 @@ fn agent_notice(title: &str, body: &str) -> String {
 
 /// The lines of a run's notification log; none when it wasn't written.
 fn notices(log: &Path) -> Vec<String> {
-    std::fs::read_to_string(log).unwrap_or_default().lines().map(str::to_string).collect()
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 /// A Shell tab's command that waits until `log` holds `text`, then prints
@@ -2127,7 +3160,10 @@ fn notices(log: &Path) -> Vec<String> {
 /// for the output rather than the typed command.
 fn until_logged(log: &Path, text: &str, label: &str) -> String {
     let (head, tail) = label.split_at(label.len() / 2);
-    format!("until grep -qF '{text}' '{}'; do sleep 0.1; done; echo {head}\"\"{tail}\r", log.display())
+    format!(
+        "until grep -qF '{text}' '{}'; do sleep 0.1; done; echo {head}\"\"{tail}\r",
+        log.display()
+    )
 }
 
 /// An agent's notifications (`BRINDLE_NOTIFY_LOG`, source `agent`):
@@ -2144,14 +3180,16 @@ pub fn notify(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let (asked, answered) = (gate(ctx, "asked"), gate(ctx, "answered"));
     let background = asks_to_run(
-        Script::ready(&received).step("expect session/prompt").step(format!("wait-file {}", asked.display())),
+        Script::ready(&received)
+            .step("expect session/prompt")
+            .step(format!("wait-file {}", asked.display())),
         "p1",
     )
     .step(r#"expect-response "p1""#)
-        .step(format!("wait-file {}", answered.display()))
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "background")?;
+    .step(format!("wait-file {}", answered.display()))
+    .step(says("done"))
+    .step(stop("end_turn"))
+    .profile(ctx, "background")?;
     let log = ctx.dir.join("background.notify");
     let out = Run::new(ctx, "background")
         .config(&background)
@@ -2160,7 +3198,11 @@ pub fn notify(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("hi")
         .wait_for(WORKING)
         .action("new_tab")
-        .send(&format!("touch '{}'; {}", asked.display(), until_logged(&log, ASKED, "notice-1")))
+        .send(&format!(
+            "touch '{}'; {}",
+            asked.display(),
+            until_logged(&log, ASKED, "notice-1")
+        ))
         .wait_for("notice-1")
         .action("activate_tab_1")
         .wait_for("outcome=pending")
@@ -2169,14 +3211,29 @@ pub fn notify(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .wait_for("outcome=selected:allow-once")
         .action("activate_tab_2")
-        .send(&format!("touch '{}'; {}", answered.display(), until_logged(&log, "Done", "notice-2")))
+        .send(&format!(
+            "touch '{}'; {}",
+            answered.display(),
+            until_logged(&log, "Done", "notice-2")
+        ))
         .wait_for("notice-2")
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "the Shell tab in front: {:?}", out.dump.tabs);
-    let want = [agent_notice(ASKED_TITLE, ASKED_BODY), agent_notice("Fake", "Done")];
-    ensure!(notices(&log) == want, "background: notices {:?}, expected {want:?}", notices(&log));
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "the Shell tab in front: {:?}",
+        out.dump.tabs
+    );
+    let want = [
+        agent_notice(ASKED_TITLE, ASKED_BODY),
+        agent_notice("Fake", "Done"),
+    ];
+    ensure!(
+        notices(&log) == want,
+        "background: notices {:?}, expected {want:?}",
+        notices(&log)
+    );
 
     let in_front = asks_to_run(Script::ready(&received).step("expect session/prompt"), "p1")
         .step(r#"expect-response "p1""#)
@@ -2187,7 +3244,9 @@ pub fn notify(ctx: &Ctx) -> Result<Outcome> {
         let log = ctx.dir.join(format!("{label}.notify"));
         let out = Run::new(ctx, label)
             .config(&in_front)
-            .config(&format!("\n[notifications]\nwhen = \"always\"\nagent = {agent}\n"))
+            .config(&format!(
+                "\n[notifications]\nwhen = \"always\"\nagent = {agent}\n"
+            ))
             .env("BRINDLE_NOTIFY_LOG", log.to_str().unwrap())
             .agent("Fake")
             .first_prompt("hi")
@@ -2200,7 +3259,11 @@ pub fn notify(ctx: &Ctx) -> Result<Outcome> {
             .dump_at(8.0)
             .run()?;
         waited(&out)?;
-        ensure!(notices(&log) == want, "{label}: notices {:?}, expected {want:?}", notices(&log));
+        ensure!(
+            notices(&log) == want,
+            "{label}: notices {:?}, expected {want:?}",
+            notices(&log)
+        );
     }
 
     let pending = asks_to_run(Script::ready(&received).step("expect session/prompt"), "p1")
@@ -2220,7 +3283,11 @@ pub fn notify(ctx: &Ctx) -> Result<Outcome> {
         .expect_exit()
         .dump_at(12.0)
         .run()?;
-    ensure!(notices(&live) == [agent_notice(ASKED_TITLE, ASKED_BODY)], "live: notices {:?}", notices(&live));
+    ensure!(
+        notices(&live) == [agent_notice(ASKED_TITLE, ASKED_BODY)],
+        "live: notices {:?}",
+        notices(&live)
+    );
     let out = Run::new(ctx, "replayed")
         .config(&pending)
         .config(notifications)
@@ -2230,8 +3297,16 @@ pub fn notify(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.agent_field("status") == Some("blocked"), "replayed: agent {:?}", out.dump.agent);
-    ensure!(notices(&replay).is_empty(), "the replay notified: {:?}", notices(&replay));
+    ensure!(
+        out.dump.agent_field("status") == Some("blocked"),
+        "replayed: agent {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        notices(&replay).is_empty(),
+        "the replay notified: {:?}",
+        notices(&replay)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2283,13 +3358,31 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
     .step(stop("end_turn"))
     .profile(ctx, "titled")?;
     let always = "\n[notifications]\nwhen = \"always\"\n";
-    let tab = |out: &crate::brindle::Output| out.dump.tabs.first().map(|(title, _)| title.clone()).unwrap_or_default();
+    let tab = |out: &crate::brindle::Output| {
+        out.dump
+            .tabs
+            .first()
+            .map(|(title, _)| title.clone())
+            .unwrap_or_default()
+    };
 
-    let out = Run::new(ctx, "untitled").config(&profile).agent("Fake").wait_for(READY).dump_at(4.0).run()?;
+    let out = Run::new(ctx, "untitled")
+        .config(&profile)
+        .agent("Fake")
+        .wait_for(READY)
+        .dump_at(4.0)
+        .run()?;
     waited(&out)?;
-    ensure!(out.dump.tabs == [("Fake".to_string(), true)], "the profile's name: {:?}", out.dump.tabs);
     ensure!(
-        out.dump.agent.first().is_some_and(|line| line.contains(" name=\"Fake Agent\" ")),
+        out.dump.tabs == [("Fake".to_string(), true)],
+        "the profile's name: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump
+            .agent
+            .first()
+            .is_some_and(|line| line.contains(" name=\"Fake Agent\" ")),
         "the agent's readable name: {:?}",
         out.dump.agent
     );
@@ -2306,8 +3399,16 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
-    ensure!(tab(&out) == NAMED, "the conversation's title, on one line: {:?}", out.dump.tabs);
-    ensure!(notices(&log) == [format!("agent\tFake — {NAMED}\tDone")], "titled: notices {:?}", notices(&log));
+    ensure!(
+        tab(&out) == NAMED,
+        "the conversation's title, on one line: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        notices(&log) == [format!("agent\tFake — {NAMED}\tDone")],
+        "titled: notices {:?}",
+        notices(&log)
+    );
 
     let log = ctx.dir.join("cleared.notify");
     let out = Run::new(ctx, "cleared")
@@ -2331,10 +3432,25 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(10.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "the Shell tab in front: {:?}", out.dump.tabs);
-    ensure!(tab(&out) == "Fake", "the profile's name again: {:?}", out.dump.tabs);
-    let want = [format!("agent\tFake — {NAMED}\tDone"), "agent\tFake\tDone".to_string()];
-    ensure!(notices(&log) == want, "cleared: notices {:?}, expected {want:?}", notices(&log));
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "the Shell tab in front: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        tab(&out) == "Fake",
+        "the profile's name again: {:?}",
+        out.dump.tabs
+    );
+    let want = [
+        format!("agent\tFake — {NAMED}\tDone"),
+        "agent\tFake\tDone".to_string(),
+    ];
+    ensure!(
+        notices(&log) == want,
+        "cleared: notices {:?}, expected {want:?}",
+        notices(&log)
+    );
 
     let log = ctx.dir.join("renamed.notify");
     let out = Run::new(ctx, "renamed")
@@ -2353,20 +3469,36 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
-    ensure!(tab(&out) == "Build", "the manual title wins: {:?}", out.dump.tabs);
+    ensure!(
+        tab(&out) == "Build",
+        "the manual title wins: {:?}",
+        out.dump.tabs
+    );
     let want = [format!("agent\tFake — {NAMED} — Build\tDone")];
-    ensure!(notices(&log) == want, "renamed: notices {:?}, expected {want:?}", notices(&log));
+    ensure!(
+        notices(&log) == want,
+        "renamed: notices {:?}, expected {want:?}",
+        notices(&log)
+    );
     Ok(Outcome::Pass)
 }
 
 /// The dump's `--- usage` line, without its `--- `.
 fn usage_line(out: &crate::brindle::Output) -> Option<&str> {
-    out.dump.agent.iter().find(|line| line.starts_with("usage ")).map(String::as_str)
+    out.dump
+        .agent
+        .iter()
+        .find(|line| line.starts_with("usage "))
+        .map(String::as_str)
 }
 
 /// The dump's `--- session-info` line, without its `--- `.
 fn session_info_line(out: &crate::brindle::Output) -> Option<&str> {
-    out.dump.agent.iter().find(|line| line.starts_with("session-info ")).map(String::as_str)
+    out.dump
+        .agent
+        .iter()
+        .find(|line| line.starts_with("session-info "))
+        .map(String::as_str)
 }
 
 /// How full the agent's context is and what the session has cost (OpenSpec
@@ -2399,23 +3531,60 @@ pub fn usage_note(ctx: &Ctx) -> Result<Outcome> {
     let info = "session-info updated=\"2026-11-28T19:05:19.463Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} \
                 usage={\"_meta\":{\"_claude/model\":\"n\",\"_claude/rateLimit\":{\"status\":\"allowed\"}}}";
 
-    let run = Run::new(ctx, "usage").config(&profile).agent("Fake").keep_detached().wait_for(READY).wait_for(low);
-    let out = touch_from_shell(run, &fuller, true).wait_for("level=high").dump_at(6.0).run()?;
+    let run = Run::new(ctx, "usage")
+        .config(&profile)
+        .agent("Fake")
+        .keep_detached()
+        .wait_for(READY)
+        .wait_for(low);
+    let out = touch_from_shell(run, &fuller, true)
+        .wait_for("level=high")
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
-    ensure!(usage_line(&out) == Some(high), "the usage line: {:?}", out.dump.agent);
-    ensure!(session_info_line(&out) == Some(info), "the session-info line: {:?}", out.dump.agent);
+    ensure!(
+        usage_line(&out) == Some(high),
+        "the usage line: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        session_info_line(&out) == Some(info),
+        "the session-info line: {:?}",
+        out.dump.agent
+    );
 
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for("level=high").dump_at(4.0).run()?;
+    let out = Run::new(ctx, "relaunch")
+        .config(&profile)
+        .restore()
+        .wait_for("level=high")
+        .dump_at(4.0)
+        .run()?;
     waited(&out)?;
-    ensure!(usage_line(&out) == Some(high), "restored: {:?}", out.dump.agent);
-    ensure!(session_info_line(&out) == Some(info), "restored: {:?}", out.dump.agent);
-    ensure!(recorded_count(&received, "initialize") == 1, "the agent was started again");
+    ensure!(
+        usage_line(&out) == Some(high),
+        "restored: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        session_info_line(&out) == Some(info),
+        "restored: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        recorded_count(&received, "initialize") == 1,
+        "the agent was started again"
+    );
     Ok(Outcome::Pass)
 }
 
 /// The dump's lines that start with `start`, without their `--- `.
 fn lines_starting<'a>(out: &'a crate::brindle::Output, start: &str) -> Vec<&'a str> {
-    out.dump.agent.iter().filter(|line| line.starts_with(start)).map(String::as_str).collect()
+    out.dump
+        .agent
+        .iter()
+        .filter(|line| line.starts_with(start))
+        .map(String::as_str)
+        .collect()
 }
 
 /// The account's limits under the prompt input (OpenSpec change
@@ -2453,8 +3622,15 @@ pub fn limits(ctx: &Ctx) -> Result<Outcome> {
     let first = format!(
         r"{weekly}\n--- limit window=five_hour percent=17 resets={five} status=allowed\n--- limit window=seven_day percent=81 resets={week} status=warning shown\n"
     );
-    let run = Run::new(ctx, "limits").config(&profile).agent("Fake").wait_for(READY).wait_for(&first);
-    let out = touch_from_shell(run, &nearer, true).wait_for("label=\"5h 92%").dump_at(7.0).run()?;
+    let run = Run::new(ctx, "limits")
+        .config(&profile)
+        .agent("Fake")
+        .wait_for(READY)
+        .wait_for(&first);
+    let out = touch_from_shell(run, &nearer, true)
+        .wait_for("label=\"5h 92%")
+        .dump_at(7.0)
+        .run()?;
     waited(&out)?;
     let want = [
         "limits level=high label=\"5h 92% · resets 3h\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"".to_string(),
@@ -2464,9 +3640,21 @@ pub fn limits(ctx: &Ctx) -> Result<Outcome> {
     let got = lines_starting(&out, "limit");
     ensure!(got == want, "the limits lines: {got:?}, expected {want:?}");
     let usage = usage_line(&out).unwrap_or_default();
-    ensure!(usage.ends_with("label=\"Context 7% · 29.8k/400k\""), "the usage line: {usage:?}");
-    let at = |start: &str| out.dump.agent.iter().position(|line| line.starts_with(start));
-    ensure!(at("usage ") < at("limits ") && at("limits ") < at("session-info "), "the order: {:?}", out.dump.agent);
+    ensure!(
+        usage.ends_with("label=\"Context 7% · 29.8k/400k\""),
+        "the usage line: {usage:?}"
+    );
+    let at = |start: &str| {
+        out.dump
+            .agent
+            .iter()
+            .position(|line| line.starts_with(start))
+    };
+    ensure!(
+        at("usage ") < at("limits ") && at("limits ") < at("session-info "),
+        "the order: {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2479,7 +3667,13 @@ pub fn limits(ctx: &Ctx) -> Result<Outcome> {
 /// - an agent that doesn't offer it is sent nothing, and its tab still
 ///   reads `Build`.
 pub fn session_rename(ctx: &Ctx) -> Result<Outcome> {
-    let tab = |out: &crate::brindle::Output| out.dump.tabs.first().map(|(title, _)| title.clone()).unwrap_or_default();
+    let tab = |out: &crate::brindle::Output| {
+        out.dump
+            .tabs
+            .first()
+            .map(|(title, _)| title.clone())
+            .unwrap_or_default()
+    };
     let rename = |run: Run<'_>| -> Result<crate::brindle::Output> {
         run.agent("Fake")
             .first_prompt("hi")
@@ -2499,27 +3693,46 @@ pub fn session_rename(ctx: &Ctx) -> Result<Outcome> {
         .step(stop("end_turn"))
         // When the conversation changed (decision 14), long enough ago to
         // read as its date whatever the clock.
-        .step(update(r#"{"sessionUpdate":"session_info_update","updatedAt":"1970-01-01T00:00:00Z"}"#))
+        .step(update(
+            r#"{"sessionUpdate":"session_info_update","updatedAt":"1970-01-01T00:00:00Z"}"#,
+        ))
         .step("expect session/set_title")
         .step("respond {}")
         .profile(ctx, "offered")?;
     let out = rename(Run::new(ctx, "offered").config(&profile).keep_detached())?;
     waited(&out)?;
-    ensure!(tab(&out) == "Build", "the manual title: {:?}", out.dump.tabs);
-    ctx.scale().eventually(10.0, "session/set_title", || recorded(&received, "session/set_title"))?;
-    let text = std::fs::read_to_string(&received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    ensure!(
+        tab(&out) == "Build",
+        "the manual title: {:?}",
+        out.dump.tabs
+    );
+    ctx.scale().eventually(10.0, "session/set_title", || {
+        recorded(&received, "session/set_title")
+    })?;
+    let text = std::fs::read_to_string(&received)
+        .map_err(|e| format!("reading {}: {e}", received.display()))?;
     let sent: Vec<serde_json::Value> = text
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter(|value| value["method"] == "session/set_title")
         .collect();
     ensure!(
-        sent.len() == 1 && sent[0]["params"] == serde_json::json!({"sessionId": "s1", "title": "Build"}),
+        sent.len() == 1
+            && sent[0]["params"] == serde_json::json!({"sessionId": "s1", "title": "Build"}),
         "set_title sent: {sent:?}"
     );
-    let out = Run::new(ctx, "list").config(&profile).keep_detached().action("attach_session").dump_at(4.0).run()?;
+    let out = Run::new(ctx, "list")
+        .config(&profile)
+        .keep_detached()
+        .action("attach_session")
+        .dump_at(4.0)
+        .run()?;
     ensure!(
-        out.dump.palette.iter().skip(1).any(|row| row.starts_with("agent · done · Build · updated 1970-01-01  ")),
+        out.dump
+            .palette
+            .iter()
+            .skip(1)
+            .any(|row| row.starts_with("agent · done · Build · updated 1970-01-01  ")),
         "no titled agent row: {:?}",
         out.dump.palette
     );
@@ -2533,8 +3746,15 @@ pub fn session_rename(ctx: &Ctx) -> Result<Outcome> {
         .profile(ctx, "plain")?;
     let out = rename(Run::new(ctx, "plain").config(&profile))?;
     waited(&out)?;
-    ensure!(tab(&out) == "Build", "the manual title: {:?}", out.dump.tabs);
-    ensure!(!recorded(&received, "session/set_title"), "a rename sent to an agent that doesn't take one");
+    ensure!(
+        tab(&out) == "Build",
+        "the manual title: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        !recorded(&received, "session/set_title"),
+        "a rename sent to an agent that doesn't take one"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2551,7 +3771,8 @@ env = { AGENT_LOG = "debug" }
 
 /// The case's config file as the last run left it.
 fn config_file(ctx: &Ctx) -> Result<String> {
-    std::fs::read_to_string(ctx.dir.join("config.toml")).map_err(|e| format!("reading the config: {e}"))
+    std::fs::read_to_string(ctx.dir.join("config.toml"))
+        .map_err(|e| format!("reading the config: {e}"))
 }
 
 /// The settings dialog's Profiles section with an agent profile:
@@ -2575,10 +3796,23 @@ pub fn settings_profiles(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(4) + 0.8)
         .run()?;
     let line = settings(&out);
-    ensure!(line.starts_with("section=Profiles mode=list selected=\"Agent\""), "the dialog: {line:?}");
-    ensure!(line.contains("agent=[\"Agent\"]"), "Agent isn't marked: {line:?}");
-    ensure!(line.ends_with("error=Some(\"Agent profiles are edited in the config file\")"), "the refusal: {line:?}");
-    ensure!(config_file(ctx)? == written, "the refused edits wrote:\n{}", config_file(ctx)?);
+    ensure!(
+        line.starts_with("section=Profiles mode=list selected=\"Agent\""),
+        "the dialog: {line:?}"
+    );
+    ensure!(
+        line.contains("agent=[\"Agent\"]"),
+        "Agent isn't marked: {line:?}"
+    );
+    ensure!(
+        line.ends_with("error=Some(\"Agent profiles are edited in the config file\")"),
+        "the refusal: {line:?}"
+    );
+    ensure!(
+        config_file(ctx)? == written,
+        "the refused edits wrote:\n{}",
+        config_file(ctx)?
+    );
 
     let out = Run::new(ctx, "save")
         .config(&extra)
@@ -2590,10 +3824,19 @@ pub fn settings_profiles(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(5) + 0.8)
         .run()?;
     let line = settings(&out);
-    ensure!(line.starts_with("section=Profiles mode=list selected=\"Login\""), "after the save: {line:?}");
+    ensure!(
+        line.starts_with("section=Profiles mode=list selected=\"Login\""),
+        "after the save: {line:?}"
+    );
     let config = config_file(ctx)?;
-    ensure!(config.contains("name = \"Login\"") && !config.contains("name = \"Shell\""), "Shell wasn't saved:\n{config}");
-    ensure!(config.matches(AGENT_TABLE).count() == 1, "the agent's table changed:\n{config}");
+    ensure!(
+        config.contains("name = \"Login\"") && !config.contains("name = \"Shell\""),
+        "Shell wasn't saved:\n{config}"
+    );
+    ensure!(
+        config.matches(AGENT_TABLE).count() == 1,
+        "the agent's table changed:\n{config}"
+    );
 
     let out = Run::new(ctx, "move")
         .config(&extra)
@@ -2603,11 +3846,20 @@ pub fn settings_profiles(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(3) + 0.8)
         .run()?;
     let line = settings(&out);
-    ensure!(line.starts_with("section=Profiles mode=list selected=\"Agent\""), "after the move: {line:?}");
+    ensure!(
+        line.starts_with("section=Profiles mode=list selected=\"Agent\""),
+        "after the move: {line:?}"
+    );
     let config = config_file(ctx)?;
-    ensure!(config.matches(AGENT_TABLE).count() == 1, "the agent's table changed:\n{config}");
+    ensure!(
+        config.matches(AGENT_TABLE).count() == 1,
+        "the agent's table changed:\n{config}"
+    );
     let at = |name: &str| config.find(&format!("name = \"{name}\""));
-    ensure!(at("Agent") < at("Shell") && at("Shell").is_some(), "Agent isn't above Shell:\n{config}");
+    ensure!(
+        at("Agent") < at("Shell") && at("Shell").is_some(),
+        "Agent isn't above Shell:\n{config}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2636,10 +3888,17 @@ pub fn broken(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.tabs.len() == 1, "the zone stays: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "the zone stays: {:?}",
+        out.dump.tabs
+    );
     // Let go, not ended: still running in the server after the quit.
     let listed = crate::brindle::listed_sessions(ctx)?;
-    ensure!(listed.len() == 1 && !listed[0].1, "the agent session isn't listed detached: {listed:?}");
+    ensure!(
+        listed.len() == 1 && !listed[0].1,
+        "the agent session isn't listed detached: {listed:?}"
+    );
     crate::brindle::hang_up_detached(ctx)?;
     Ok(Outcome::Pass)
 }
@@ -2687,7 +3946,9 @@ pub(super) fn turn_then_exit(received: &Path, capabilities: &str, gate: &Path) -
 /// A `session/update` step replaying the user's `text`, as `session/load`
 /// does.
 fn user_says(text: &str) -> String {
-    update(&format!(r#"{{"sessionUpdate":"user_message_chunk","content":{{"type":"text","text":"{text}"}}}}"#))
+    update(&format!(
+        r#"{{"sessionUpdate":"user_message_chunk","content":{{"type":"text","text":"{text}"}}}}"#
+    ))
 }
 
 /// The agent continued by `session/load` replaying the first turn
@@ -2703,11 +3964,19 @@ fn loaded(received: &Path) -> Script {
 /// Writes `first` as the profile's `agent.script` and `next` beside it,
 /// closes `gate`, and gives the `Fake` profile and the shell command that
 /// puts `next` in `first`'s place, then runs `then` (opening a gate).
-pub(super) fn continued(ctx: &Ctx, first: Script, next: Script, then: &str) -> Result<(String, String)> {
+pub(super) fn continued(
+    ctx: &Ctx,
+    first: Script,
+    next: Script,
+    then: &str,
+) -> Result<(String, String)> {
     let next = next.write(ctx, "next")?;
     let profile = first.profile(ctx, "agent")?;
     let current = ctx.dir.join("agent.script");
-    Ok((profile, format!("cp '{}' '{}' && {then}", next.display(), current.display())))
+    Ok((
+        profile,
+        format!("cp '{}' '{}' && {then}", next.display(), current.display()),
+    ))
 }
 
 /// `touch` of `gate`, closed first.
@@ -2718,18 +3987,27 @@ pub(super) fn touch(gate: &Path) -> String {
 
 /// The conversation's user and agent messages, in order.
 pub(super) fn messages(out: &crate::brindle::Output) -> Vec<&str> {
-    out.dump.agent_entries().into_iter().filter(|e| e.starts_with("user ") || e.starts_with("agent ")).collect()
+    out.dump
+        .agent_entries()
+        .into_iter()
+        .filter(|e| e.starts_with("user ") || e.starts_with("agent "))
+        .collect()
 }
 
 /// Whether the conversation has a notice containing `text`.
 pub(super) fn has_notice(out: &crate::brindle::Output, text: &str) -> bool {
-    out.dump.agent_entries().iter().any(|e| e.starts_with("notice ") && e.contains(text))
+    out.dump
+        .agent_entries()
+        .iter()
+        .any(|e| e.starts_with("notice ") && e.contains(text))
 }
 
 /// How many messages with `method` the agent's record holds.
 pub(super) fn recorded_count(received: &Path, method: &str) -> usize {
     let text = std::fs::read_to_string(received).unwrap_or_default();
-    text.lines().filter(|line| line.contains(&format!("\"method\":\"{method}\""))).count()
+    text.lines()
+        .filter(|line| line.contains(&format!("\"method\":\"{method}\"")))
+        .count()
 }
 
 /// An agent that offered `session/resume` exits after a turn: the zone
@@ -2749,22 +4027,53 @@ pub fn continue_resume(ctx: &Ctx) -> Result<Outcome> {
     };
 
     let (first, second) = records(ctx);
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, RESUME, &go), next(&second), &touch(&go))?;
-    let run = Run::new(ctx, "button").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = from_shell(run, &swap, true).wait_for(EXITED).wait_for("continue=restart").key("tab").dump_at(10.0).run()?;
+    let (profile, swap) = continued(
+        ctx,
+        turn_then_exit(&first, RESUME, &go),
+        next(&second),
+        &touch(&go),
+    )?;
+    let run = Run::new(ctx, "button")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(&answered());
+    let out = from_shell(run, &swap, true)
+        .wait_for(EXITED)
+        .wait_for("continue=restart")
+        .key("tab")
+        .dump_at(10.0)
+        .run()?;
     waited(&out)?;
     ensure!(
-        out.dump.focus.as_deref() == Some("agent") && out.dump.focus_stop.as_deref() == Some("continue"),
+        out.dump.focus.as_deref() == Some("agent")
+            && out.dump.focus_stop.as_deref() == Some("continue"),
         "Tab from the prompt reaches the button: {:?} {:?}",
         out.dump.focus,
         out.dump.focus_stop
     );
-    ensure!(out.dump.agent_field("state") == Some("exited:1"), "agent: {:?}", out.dump.agent);
-    ensure!(!recorded(&second, "initialize"), "the agent was started again on its own");
+    ensure!(
+        out.dump.agent_field("state") == Some("exited:1"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        !recorded(&second, "initialize"),
+        "the agent was started again on its own"
+    );
 
     let (first, second) = records(ctx);
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, RESUME, &go), next(&second), &touch(&go))?;
-    let run = Run::new(ctx, "continue").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
+    let (profile, swap) = continued(
+        ctx,
+        turn_then_exit(&first, RESUME, &go),
+        next(&second),
+        &touch(&go),
+    )?;
+    let run = Run::new(ctx, "continue")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(&answered());
     let out = from_shell(run, &swap, true)
         .wait_for(EXITED)
         .key("tab")
@@ -2776,17 +4085,40 @@ pub fn continue_resume(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(16.0)
         .run()?;
     waited(&out)?;
-    let want = ["user \"hi\"", "agent \"Hello!\"", "user \"again\"", "agent \"Again\""];
+    let want = [
+        "user \"hi\"",
+        "agent \"Hello!\"",
+        "user \"again\"",
+        "agent \"Again\"",
+    ];
     ensure!(messages(&out) == want, "messages: {:?}", out.dump.agent);
-    ensure!(has_notice(&out, RESTARTED), "no restart notice: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("session") == Some("open"), "agent: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&first)? == ["hi"] && prompts_sent(&second)? == ["again"], "sent: {:?} then {:?}", prompts_sent(&first)?, prompts_sent(&second)?);
+    ensure!(
+        has_notice(&out, RESTARTED),
+        "no restart notice: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("session") == Some("open"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&first)? == ["hi"] && prompts_sent(&second)? == ["again"],
+        "sent: {:?} then {:?}",
+        prompts_sent(&first)?,
+        prompts_sent(&second)?
+    );
     let resumed = std::fs::read_to_string(&second).unwrap_or_default();
     ensure!(
-        resumed.lines().any(|l| l.contains("\"session/resume\"") && l.contains("\"sessionId\":\"s1\"")),
+        resumed
+            .lines()
+            .any(|l| l.contains("\"session/resume\"") && l.contains("\"sessionId\":\"s1\"")),
         "no session/resume of s1: {resumed}"
     );
-    ensure!(recorded_count(&second, "session/new") == 0, "a new conversation was started: {resumed}");
+    ensure!(
+        recorded_count(&second, "session/new") == 0,
+        "a new conversation was started: {resumed}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2796,13 +4128,38 @@ pub fn continue_resume(ctx: &Ctx) -> Result<Outcome> {
 pub fn continue_load(ctx: &Ctx) -> Result<Outcome> {
     let go = gate(ctx, "exit");
     let (first, second) = records(ctx);
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, LOAD, &go), loaded(&second), &touch(&go))?;
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = from_shell(run, &swap, true).wait_for(EXITED).action("agent_continue").wait_for(READY).dump_at(11.0).run()?;
+    let (profile, swap) = continued(
+        ctx,
+        turn_then_exit(&first, LOAD, &go),
+        loaded(&second),
+        &touch(&go),
+    )?;
+    let run = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(&answered());
+    let out = from_shell(run, &swap, true)
+        .wait_for(EXITED)
+        .action("agent_continue")
+        .wait_for(READY)
+        .dump_at(11.0)
+        .run()?;
     waited(&out)?;
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(has_notice(&out, "replay of 2 updates wasn't shown"), "no muted replay's notice: {:?}", out.dump.agent);
-    ensure!(recorded(&second, "session/load"), "no session/load was sent");
+    ensure!(
+        messages(&out) == ["user \"hi\"", "agent \"Hello!\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        has_notice(&out, "replay of 2 updates wasn't shown"),
+        "no muted replay's notice: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        recorded(&second, "session/load"),
+        "no session/load was sent"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2819,7 +4176,9 @@ pub fn continue_held(ctx: &Ctx) -> Result<Outcome> {
         .step("expect session/prompt")
         .step(says("B"))
         .step(stop("end_turn"));
-    let first_agent = Script::offering(&first, RESUME).prompt_held(&go).step("exit 1");
+    let first_agent = Script::offering(&first, RESUME)
+        .prompt_held(&go)
+        .step("exit 1");
     let (profile, swap) = continued(ctx, first_agent, next, &touch(&go))?;
     let run = Run::new(ctx, "run")
         .config(&profile)
@@ -2841,9 +4200,21 @@ pub fn continue_held(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     no_queued_row(&out)?;
-    ensure!(messages(&out) == ["user \"one\"", "user \"two\"", "agent \"B\""], "messages: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&first)? == ["one"], "the first agent was sent {:?}", prompts_sent(&first)?);
-    ensure!(prompts_sent(&second)? == ["two"], "the continued agent was sent {:?}", prompts_sent(&second)?);
+    ensure!(
+        messages(&out) == ["user \"one\"", "user \"two\"", "agent \"B\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&first)? == ["one"],
+        "the first agent was sent {:?}",
+        prompts_sent(&first)?
+    );
+    ensure!(
+        prompts_sent(&second)? == ["two"],
+        "the continued agent was sent {:?}",
+        prompts_sent(&second)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2852,9 +4223,15 @@ pub fn continue_held(ctx: &Ctx) -> Result<Outcome> {
 pub fn continue_palette(ctx: &Ctx) -> Result<Outcome> {
     let go = gate(ctx, "exit");
     let (first, second) = records(ctx);
-    let next = Script::initialized(&second, RESUME).step("expect session/resume").step("respond {}");
+    let next = Script::initialized(&second, RESUME)
+        .step("expect session/resume")
+        .step("respond {}");
     let (profile, swap) = continued(ctx, turn_then_exit(&first, RESUME, &go), next, &touch(&go))?;
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
+    let run = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(&answered());
     let out = from_shell(run, &swap, true)
         .wait_for(EXITED)
         .action("open_command_palette")
@@ -2865,10 +4242,25 @@ pub fn continue_palette(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(13.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.palette.is_empty(), "the palette closed: {:?}", out.dump.palette);
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(has_notice(&out, RESTARTED), "no restart notice: {:?}", out.dump.agent);
-    ensure!(recorded(&second, "session/resume"), "no session/resume was sent");
+    ensure!(
+        out.dump.palette.is_empty(),
+        "the palette closed: {:?}",
+        out.dump.palette
+    );
+    ensure!(
+        messages(&out) == ["user \"hi\"", "agent \"Hello!\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        has_notice(&out, RESTARTED),
+        "no restart notice: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        recorded(&second, "session/resume"),
+        "no session/resume was sent"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2881,9 +4273,13 @@ pub(super) fn agent_pid(helper: &Path, server_dir: &Path) -> Result<Option<u32>>
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("running {}: {e}", helper.display()))?;
-    ensure!(out.status.success(), "`brindle-remote list --json` failed: {}", String::from_utf8_lossy(&out.stderr));
-    let listed: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("`brindle-remote list --json`: {e}"))?;
+    ensure!(
+        out.status.success(),
+        "`brindle-remote list --json` failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let listed: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("`brindle-remote list --json`: {e}"))?;
     Ok(listed.as_array().into_iter().flatten().find_map(|session| {
         let command = session["command"].as_str()?;
         let pid = session["pid"].as_u64()?;
@@ -2896,7 +4292,10 @@ pub(super) fn agent_pid(helper: &Path, server_dir: &Path) -> Result<Option<u32>>
 /// the same session, which a muted load does.
 pub fn continue_holder_lost(ctx: &Ctx) -> Result<Outcome> {
     let (first, second) = records(ctx);
-    let first_agent = Script::offering(&first, LOAD).step("expect session/prompt").step(says(HELLO)).step(stop("end_turn"));
+    let first_agent = Script::offering(&first, LOAD)
+        .step("expect session/prompt")
+        .step(says(HELLO))
+        .step(stop("end_turn"));
     let go = gate(ctx, "kill-holder");
     let (profile, swap) = continued(ctx, first_agent, loaded(&second), &touch(&go))?;
     let (helper, server_dir, scale) = (ctx.helper.clone(), ctx.server_dir.clone(), ctx.scale());
@@ -2906,8 +4305,11 @@ pub fn continue_holder_lost(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("hi")
         // The case's go-ahead comes from its Shell tab, after the turn.
         .call_at(1.0, move |_| {
-            scale.eventually(60.0, "the Shell tab's go-ahead to kill the holder", || go.exists())?;
-            let agent = agent_pid(&helper, &server_dir)?.ok_or("no running agent session listed")?;
+            scale.eventually(60.0, "the Shell tab's go-ahead to kill the holder", || {
+                go.exists()
+            })?;
+            let agent =
+                agent_pid(&helper, &server_dir)?.ok_or("no running agent session listed")?;
             let holder = super::local_server::parent(agent)?
                 .filter(|&pid| super::local_server::is_holder(pid))
                 .ok_or_else(|| format!("the agent {agent}'s parent isn't a holder"))?;
@@ -2922,10 +4324,25 @@ pub fn continue_holder_lost(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(has_notice(&out, "replay of 2 updates wasn't shown"), "no muted replay's notice: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("session") == Some("open"), "the same session: {:?}", out.dump.agent);
-    ensure!(recorded(&second, "session/load"), "no session/load was sent");
+    ensure!(
+        messages(&out) == ["user \"hi\"", "agent \"Hello!\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        has_notice(&out, "replay of 2 updates wasn't shown"),
+        "no muted replay's notice: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("session") == Some("open"),
+        "the same session: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        recorded(&second, "session/load"),
+        "no session/load was sent"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2936,7 +4353,12 @@ pub fn continue_holder_lost(ctx: &Ctx) -> Result<Outcome> {
 pub fn continue_lost(ctx: &Ctx) -> Result<Outcome> {
     let go = gate(ctx, "exit");
     let (first, second) = records(ctx);
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, LOAD, &go), loaded(&second), &touch(&go))?;
+    let (profile, swap) = continued(
+        ctx,
+        turn_then_exit(&first, LOAD, &go),
+        loaded(&second),
+        &touch(&go),
+    )?;
     let kill_core = gate(ctx, "kill-core");
     let ask = touch(&kill_core);
     let (server_dir, scale) = (ctx.server_dir.clone(), ctx.scale());
@@ -2946,8 +4368,12 @@ pub fn continue_lost(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("hi")
         // The go-ahead comes from the Shell tab once the agent has exited.
         .call_at(1.0, move |_| {
-            scale.eventually(60.0, "the Shell tab's go-ahead to kill the core", || kill_core.exists())?;
-            let core = crate::server_processes(&server_dir).into_iter().find(|(_, role)| role == "serve");
+            scale.eventually(60.0, "the Shell tab's go-ahead to kill the core", || {
+                kill_core.exists()
+            })?;
+            let core = crate::server_processes(&server_dir)
+                .into_iter()
+                .find(|(_, role)| role == "serve");
             let (core, _) = core.ok_or("no core running")?;
             super::local_server::kill(core)
         })
@@ -2969,8 +4395,15 @@ pub fn continue_lost(ctx: &Ctx) -> Result<Outcome> {
             && entries[1..] == ["user \"hi\"", "agent \"Hello!\""],
         "a fresh log of the replay: {entries:?}"
     );
-    ensure!(out.dump.agent_field("session") == Some("open"), "agent: {:?}", out.dump.agent);
-    ensure!(recorded(&second, "session/load"), "no session/load was sent");
+    ensure!(
+        out.dump.agent_field("session") == Some("open"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        recorded(&second, "session/load"),
+        "no session/load was sent"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -2998,11 +4431,31 @@ pub fn continue_none(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(7.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.focus_stop.as_deref() == Some("conversations"), "no Continue button to Tab to: {:?}", out.dump.focus_stop);
-    let prompt = out.dump.agent.iter().find_map(|line| line.strip_prefix("prompt ")).unwrap_or("");
-    ensure!(prompt.ends_with("actions=conversations,new"), "the other buttons: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("state") == Some("exited:1"), "agent: {:?}", out.dump.agent);
-    ensure!(recorded_count(&first, "initialize") == 1, "the agent was started again");
+    ensure!(
+        out.dump.focus_stop.as_deref() == Some("conversations"),
+        "no Continue button to Tab to: {:?}",
+        out.dump.focus_stop
+    );
+    let prompt = out
+        .dump
+        .agent
+        .iter()
+        .find_map(|line| line.strip_prefix("prompt "))
+        .unwrap_or("");
+    ensure!(
+        prompt.ends_with("actions=conversations,new"),
+        "the other buttons: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("state") == Some("exited:1"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        recorded_count(&first, "initialize") == 1,
+        "the agent was started again"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3013,10 +4466,20 @@ pub fn continue_profile_gone(ctx: &Ctx) -> Result<Outcome> {
     let go = gate(ctx, "exit");
     let (first, _) = records(ctx);
     let without = ctx.dir.join("without-fake.toml");
-    std::fs::write(&without, crate::brindle::config("e2e")).map_err(|e| format!("writing {}: {e}", without.display()))?;
+    std::fs::write(&without, crate::brindle::config("e2e"))
+        .map_err(|e| format!("writing {}: {e}", without.display()))?;
     let profile = turn_then_exit(&first, RESUME, &go).profile(ctx, "agent")?;
-    let swap = format!("cp '{}' '{}' && {}", without.display(), ctx.dir.join("config.toml").display(), touch(&go));
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
+    let swap = format!(
+        "cp '{}' '{}' && {}",
+        without.display(),
+        ctx.dir.join("config.toml").display(),
+        touch(&go)
+    );
+    let run = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(&answered());
     let out = from_shell(run, &swap, true)
         .wait_for(EXITED)
         .action("reload_config")
@@ -3026,9 +4489,20 @@ pub fn continue_profile_gone(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(13.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "no button to Tab to: {:?}", out.dump.focus_stop);
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(recorded_count(&first, "initialize") == 1, "the agent was started again");
+    ensure!(
+        out.dump.focus_stop.as_deref() == Some("prompt"),
+        "no button to Tab to: {:?}",
+        out.dump.focus_stop
+    );
+    ensure!(
+        messages(&out) == ["user \"hi\"", "agent \"Hello!\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        recorded_count(&first, "initialize") == 1,
+        "the agent was started again"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3042,7 +4516,11 @@ pub fn continue_refused(ctx: &Ctx) -> Result<Outcome> {
         .step("expect session/resume")
         .step(r#"respond-error -32603 "no such session""#);
     let (profile, swap) = continued(ctx, turn_then_exit(&first, RESUME, &go), next, &touch(&go))?;
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
+    let run = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(&answered());
     let out = from_shell(run, &swap, true)
         .wait_for(EXITED)
         .action("agent_continue")
@@ -3051,10 +4529,26 @@ pub fn continue_refused(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(12.0)
         .run()?;
     waited(&out)?;
-    let line = out.dump.agent.iter().find(|l| l.starts_with("agent ")).cloned().unwrap_or_default();
-    ensure!(line.contains("no such session"), "the agent's message isn't shown: {line}");
-    ensure!(out.dump.agent_field("continue") == Some("none:not-ended"), "offered again: {line}");
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
+    let line = out
+        .dump
+        .agent
+        .iter()
+        .find(|l| l.starts_with("agent "))
+        .cloned()
+        .unwrap_or_default();
+    ensure!(
+        line.contains("no such session"),
+        "the agent's message isn't shown: {line}"
+    );
+    ensure!(
+        out.dump.agent_field("continue") == Some("none:not-ended"),
+        "offered again: {line}"
+    );
+    ensure!(
+        messages(&out) == ["user \"hi\"", "agent \"Hello!\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3079,12 +4573,25 @@ pub fn continue_not_restored(ctx: &Ctx) -> Result<Outcome> {
         .expect_exit()
         .dump_at(8.0)
         .run()?;
-    ctx.scale().eventually(10.0, "no session listed after the quit", || {
-        crate::brindle::listed_sessions(ctx).is_ok_and(|listed| listed.is_empty())
-    })?;
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().dump_at(4.0).run()?;
-    ensure!(out.dump.agent.is_empty(), "an agent zone came back: {:?}", out.dump.agent);
-    ensure!(!out.dump.tabs.iter().any(|(title, _)| title == "Fake"), "tabs: {:?}", out.dump.tabs);
+    ctx.scale()
+        .eventually(10.0, "no session listed after the quit", || {
+            crate::brindle::listed_sessions(ctx).is_ok_and(|listed| listed.is_empty())
+        })?;
+    let out = Run::new(ctx, "relaunch")
+        .config(&profile)
+        .restore()
+        .dump_at(4.0)
+        .run()?;
+    ensure!(
+        out.dump.agent.is_empty(),
+        "an agent zone came back: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        !out.dump.tabs.iter().any(|(title, _)| title == "Fake"),
+        "tabs: {:?}",
+        out.dump.tabs
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3093,8 +4600,7 @@ pub fn continue_not_restored(ctx: &Ctx) -> Result<Outcome> {
 // `authenticate` for an agent method and Brindle runs a terminal one.
 
 /// Two agent methods, in this order.
-pub(super) const TWO_LOGINS: &str =
-    r#"[{"id":"oauth-personal","name":"Log in with Google"},{"id":"api-key","name":"API Key","description":"Use an API key"}]"#;
+pub(super) const TWO_LOGINS: &str = r#"[{"id":"oauth-personal","name":"Log in with Google"},{"id":"api-key","name":"API Key","description":"Use an API key"}]"#;
 
 /// One terminal method: the profile's command with `login`, setting
 /// `LOGIN_MODE` and asking for `PATH`, which Brindle leaves out.
@@ -3151,12 +4657,19 @@ impl Script {
 
 /// The `authenticate` requests' method ids, in order, from a record.
 pub(super) fn logins_sent(received: &Path) -> Result<Vec<String>> {
-    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    let text = std::fs::read_to_string(received)
+        .map_err(|e| format!("reading {}: {e}", received.display()))?;
     let mut methods = Vec::new();
     for line in text.lines() {
-        let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+        let value: serde_json::Value =
+            serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
         if value["method"] == "authenticate" {
-            methods.push(value["params"]["methodId"].as_str().unwrap_or_default().to_string());
+            methods.push(
+                value["params"]["methodId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            );
         }
     }
     Ok(methods)
@@ -3192,9 +4705,21 @@ pub fn login_methods(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(16.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.agent_logins().is_empty(), "the row went: {:?}", out.dump.agent);
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(logins_sent(&received)? == ["oauth-personal"], "logins: {:?}", logins_sent(&received)?);
+    ensure!(
+        out.dump.agent_logins().is_empty(),
+        "the row went: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        messages(&out) == ["user \"hi\"", "agent \"Hello!\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        logins_sent(&received)? == ["oauth-personal"],
+        "logins: {:?}",
+        logins_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3230,8 +4755,16 @@ pub fn login_fails(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
-    ensure!(logins_sent(&received)? == ["oauth-personal", "api-key"], "logins: {:?}", logins_sent(&received)?);
-    ensure!(out.dump.agent_logins().is_empty(), "the row went: {:?}", out.dump.agent);
+    ensure!(
+        logins_sent(&received)? == ["oauth-personal", "api-key"],
+        "logins: {:?}",
+        logins_sent(&received)?
+    );
+    ensure!(
+        out.dump.agent_logins().is_empty(),
+        "the row went: {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3250,11 +4783,21 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
         .then_hello()
         .profile(ctx, "cancel")?;
     let started = |label| {
-        Run::new(ctx, label).config(&profile).agent("Fake").wait_for(TWO_CHOICES).key("tab").key("enter").wait_for(LOGGING_IN)
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .wait_for(TWO_CHOICES)
+            .key("tab")
+            .key("enter")
+            .wait_for(LOGGING_IN)
     };
     let out = started("focus").key("tab").dump_at(6.0).run()?;
     waited(&out)?;
-    ensure!(out.dump.focus_stop.as_deref() == Some("login:cancel"), "Cancel login: {:?}", out.dump.focus_stop);
+    ensure!(
+        out.dump.focus_stop.as_deref() == Some("login:cancel"),
+        "Cancel login: {:?}",
+        out.dump.focus_stop
+    );
 
     std::fs::remove_file(&received).ok();
     let out = started("cancel")
@@ -3268,9 +4811,19 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(12.0)
         .run()?;
     waited(&out)?;
-    ensure!(recorded(&received, "$/cancel_request"), "no $/cancel_request was sent");
-    ensure!(logins_sent(&received)? == ["oauth-personal", "oauth-personal"], "logins: {:?}", logins_sent(&received)?);
-    ensure!(recorded_count(&received, "session/new") == 2, "the late answer started a session");
+    ensure!(
+        recorded(&received, "$/cancel_request"),
+        "no $/cancel_request was sent"
+    );
+    ensure!(
+        logins_sent(&received)? == ["oauth-personal", "oauth-personal"],
+        "logins: {:?}",
+        logins_sent(&received)?
+    );
+    ensure!(
+        recorded_count(&received, "session/new") == 2,
+        "the late answer started a session"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3314,10 +4867,25 @@ pub fn login_prompt(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(18.0)
         .run()?;
     waited(&out)?;
-    ensure!(logins_sent(&received)? == ["oauth-personal"], "logins: {:?}", logins_sent(&received)?);
-    ensure!(prompts_sent(&received)? == ["one", "two"], "sent: {:?}", prompts_sent(&received)?);
-    ensure!(recorded_count(&received, "session/new") == 1, "the same session");
-    ensure!(messages(&out).starts_with(&["user \"one\""]), "the failed turn kept: {:?}", out.dump.agent);
+    ensure!(
+        logins_sent(&received)? == ["oauth-personal"],
+        "logins: {:?}",
+        logins_sent(&received)?
+    );
+    ensure!(
+        prompts_sent(&received)? == ["one", "two"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
+    ensure!(
+        recorded_count(&received, "session/new") == 1,
+        "the same session"
+    );
+    ensure!(
+        messages(&out).starts_with(&["user \"one\""]),
+        "the failed turn kept: {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3342,11 +4910,26 @@ pub fn first_prompt_after_login(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .wait_for(LOGGING_IN)
         .wait_for("first=\"hi\"");
-    let out = touch_from_shell(run, &go, true).wait_for(&answered()).dump_at(14.0).run()?;
+    let out = touch_from_shell(run, &go, true)
+        .wait_for(&answered())
+        .dump_at(14.0)
+        .run()?;
     waited(&out)?;
-    ensure!(prompts_sent(&received)? == ["hi"], "sent: {:?}", prompts_sent(&received)?);
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(!out.dump.agent.iter().any(|l| l.contains(" first=")), "still waiting: {:?}", out.dump.agent);
+    ensure!(
+        prompts_sent(&received)? == ["hi"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
+    ensure!(
+        messages(&out) == ["user \"hi\"", "agent \"Hello!\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        !out.dump.agent.iter().any(|l| l.contains(" first=")),
+        "still waiting: {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3372,8 +4955,16 @@ pub fn login_close(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(9.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.confirm.is_none(), "nothing asked: {:?}", out.dump.confirm);
-    ensure!(out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake", "the agent tab closed: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.confirm.is_none(),
+        "nothing asked: {:?}",
+        out.dump.confirm
+    );
+    ensure!(
+        out.dump.tabs.len() == 1 && out.dump.tabs[0].0 != "Fake",
+        "the agent tab closed: {:?}",
+        out.dump.tabs
+    );
     sessions_listed(ctx, 1)?;
     crate::brindle::hang_up_detached(ctx)?;
     Ok(Outcome::Pass)
@@ -3384,7 +4975,9 @@ pub fn login_close(ctx: &Ctx) -> Result<Outcome> {
 /// section (`args login`): it records its environment in `env`, then
 /// plays `login`.
 pub(super) fn with_terminal_login(agent: Script, env: &Path, login: &[String]) -> Script {
-    let mut script = agent.step("args login").step(format!("record-env {}", env.display()));
+    let mut script = agent
+        .step("args login")
+        .step(format!("record-env {}", env.display()));
     for step in login {
         script = script.step(step.clone());
     }
@@ -3452,15 +5045,31 @@ pub fn login_terminal(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(22.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.zones.is_none(), "the login zone closed: {:?}", out.dump.zones);
-    ensure!(has_notice(&out, "the agent is started again after its login"), "no restart notice: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.zones.is_none(),
+        "the login zone closed: {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        has_notice(&out, "the agent is started again after its login"),
+        "no restart notice: {:?}",
+        out.dump.agent
+    );
     let entries = messages(&out);
     ensure!(
-        entries.starts_with(&["user \"one\"", "agent \"Hello!\"", "user \"two\""]) && entries.ends_with(&["user \"three\"", "agent \"Again\""]),
+        entries.starts_with(&["user \"one\"", "agent \"Hello!\"", "user \"two\""])
+            && entries.ends_with(&["user \"three\"", "agent \"Again\""]),
         "the conversation kept: {entries:?}"
     );
-    ensure!(recorded(&second, "session/resume"), "the same conversation wasn't resumed");
-    ensure!(prompts_sent(&second)? == ["three"], "sent after the login: {:?}", prompts_sent(&second)?);
+    ensure!(
+        recorded(&second, "session/resume"),
+        "the same conversation wasn't resumed"
+    );
+    ensure!(
+        prompts_sent(&second)? == ["three"],
+        "sent after the login: {:?}",
+        prompts_sent(&second)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3470,7 +5079,8 @@ pub fn login_terminal_fails(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let env = ctx.dir.join("login.env");
     let agent = Script::login_at_start(&received, TERMINAL_LOGIN);
-    let profile = with_terminal_login(agent, &env, &["exit 1".to_string()]).profile(ctx, "fails")?;
+    let profile =
+        with_terminal_login(agent, &env, &["exit 1".to_string()]).profile(ctx, "fails")?;
     let out = Run::new(ctx, "run")
         .config(&profile)
         .agent("Fake")
@@ -3481,14 +5091,28 @@ pub fn login_terminal_fails(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.zones.is_none(), "the login zone closed: {:?}", out.dump.zones);
-    ensure!(out.dump.agent_field("state") == Some("login-required"), "agent: {:?}", out.dump.agent);
     ensure!(
-        out.dump.agent_logins().iter().any(|l| l.starts_with("choice method=\"cli-login\"")),
+        out.dump.zones.is_none(),
+        "the login zone closed: {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        out.dump.agent_field("state") == Some("login-required"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump
+            .agent_logins()
+            .iter()
+            .any(|l| l.starts_with("choice method=\"cli-login\"")),
         "the methods again: {:?}",
         out.dump.agent
     );
-    ensure!(!recorded(&received, "authenticate"), "a terminal method was sent to the agent");
+    ensure!(
+        !recorded(&received, "authenticate"),
+        "a terminal method was sent to the agent"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3507,7 +5131,11 @@ pub fn login_terminal_env(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "run")
         .config(&profile)
         .agent("Fake")
-        .call_at(1.0, move |_| scale.eventually(60.0, "the login program's environment", || recorded_env.exists()))
+        .call_at(1.0, move |_| {
+            scale.eventually(60.0, "the login program's environment", || {
+                recorded_env.exists()
+            })
+        })
         .wait_for(TERMINAL_CHOICE)
         .key("tab")
         .key("enter")
@@ -3516,12 +5144,27 @@ pub fn login_terminal_env(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(9.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=1"), "zones: {:?}", out.dump.zones);
-    ensure!(out.dump.agent_field("state") == Some("login-required"), "agent: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=1"),
+        "zones: {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        out.dump.agent_field("state") == Some("login-required"),
+        "agent: {:?}",
+        out.dump.agent
+    );
     agent_has(&out, "prompt status=disabled")?;
-    let text = std::fs::read_to_string(&env).map_err(|e| format!("reading {}: {e}", env.display()))?;
-    ensure!(text.lines().any(|l| l == "LOGIN_MODE=device"), "LOGIN_MODE not applied: {text}");
-    ensure!(text.lines().any(|l| l.starts_with("PATH=")) && !text.lines().any(|l| l == "PATH=/nowhere"), "PATH applied: {text}");
+    let text =
+        std::fs::read_to_string(&env).map_err(|e| format!("reading {}: {e}", env.display()))?;
+    ensure!(
+        text.lines().any(|l| l == "LOGIN_MODE=device"),
+        "LOGIN_MODE not applied: {text}"
+    );
+    ensure!(
+        text.lines().any(|l| l.starts_with("PATH=")) && !text.lines().any(|l| l == "PATH=/nowhere"),
+        "PATH applied: {text}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3539,7 +5182,8 @@ const ZONE_DIFF_REMOVED: crate::capture::Rgb = crate::capture::Rgb(0x45, 0x28, 0
 const NOTES_DIFF: &str = r#"{"type":"diff","path":"/w/notes.txt","oldText":"first\nan apple a day\nlast\n","newText":"first\nan banana a day\nlast\n"}"#;
 
 /// [`NOTES_DIFF`]'s `--- item` line, without `item entry=N `.
-const NOTES_ITEM: &str = "index=0 kind=diff op=modify path=\"/w/notes.txt\" added=1 removed=1 omitted=0";
+const NOTES_ITEM: &str =
+    "index=0 kind=diff op=modify path=\"/w/notes.txt\" added=1 removed=1 omitted=0";
 
 /// A tool line holding [`NOTES_DIFF`]'s count and summary.
 const NOTES_COUNTS: &str = "items=1 summary=\"+1 \u{2212}1\"";
@@ -3554,13 +5198,17 @@ fn tool_call(call: &str, title: &str, status: &str, content: &str, more: &str) -
 
 /// A `tool_call_update` setting `call`'s status to `completed`.
 fn tool_completed(call: &str) -> String {
-    update(&format!(r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{call}","status":"completed"}}"#))
+    update(&format!(
+        r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{call}","status":"completed"}}"#
+    ))
 }
 
 /// A `tool_call_update` for `call` carrying Codex's `_meta` (`meta`, an
 /// object's members) and any `more` fields.
 fn tool_meta(call: &str, meta: &str, more: &str) -> String {
-    update(&format!(r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{call}"{more},"_meta":{{{meta}}}}}"#))
+    update(&format!(
+        r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{call}"{more},"_meta":{{{meta}}}}}"#
+    ))
 }
 
 /// `[agent] tool_details = "open"`, before a profile: rows open while their
@@ -3571,7 +5219,11 @@ const TOOL_ROWS_OPEN: &str = "\n[agent]\ntool_details = \"open\"\n";
 /// The line of tool entry `entry` holds `want`.
 fn tool_line(out: &crate::brindle::Output, entry: u64, want: &str) -> Result {
     let line = out.dump.agent_entry(entry);
-    ensure!(line.is_some_and(|l| l.contains(want)), "entry {entry}: no `{want}` in {line:?}; agent {:?}", out.dump.agent);
+    ensure!(
+        line.is_some_and(|l| l.contains(want)),
+        "entry {entry}: no `{want}` in {line:?}; agent {:?}",
+        out.dump.agent
+    );
     Ok(())
 }
 
@@ -3583,16 +5235,31 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
     let done = gate(ctx, "done");
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
         .step("expect session/prompt")
-        .step(tool_call("c1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
+        .step(tool_call(
+            "c1",
+            "Edit notes.txt",
+            "in_progress",
+            &format!("[{NOTES_DIFF}]"),
+            "",
+        ))
         .step(format!("wait-file {}", done.display()))
         .step(tool_completed("c1"))
         .step(says("done"))
         .step(stop("end_turn"))
         .profile(ctx, "diff")?;
     let config = format!("{TOOL_ROWS_OPEN}{profile}");
-    let started = |label| Run::new(ctx, label).config(&config).agent("Fake").first_prompt("hi");
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&config)
+            .agent("Fake")
+            .first_prompt("hi")
+    };
 
-    let out = started("open").wait_for("open=yes items=1").capture_at(5.0).dump_at(5.5).run()?;
+    let out = started("open")
+        .wait_for("open=yes items=1")
+        .capture_at(5.0)
+        .dump_at(5.5)
+        .run()?;
     waited(&out)?;
     // The row's line carries its summary, lines added and removed.
     tool_line(
@@ -3622,14 +5289,19 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
     }
 
     let ended = |label| {
-        touch_from_shell(started(label).wait_for("open=yes"), &done, true).wait_for("turn=ended:end_turn")
+        touch_from_shell(started(label).wait_for("open=yes"), &done, true)
+            .wait_for("turn=ended:end_turn")
     };
     let out = ended("closed").dump_at(8.0).run()?;
     waited(&out)?;
     tool_line(&out, 2, "status=completed open=no items=1")?;
     // The gate again, closed, for the next run's turn to wait at.
     std::fs::remove_file(&done).map_err(|e| format!("removing {}: {e}", done.display()))?;
-    let out = ended("toggled").action("toggle_agent_tool_details").wait_for("open=yes").dump_at(9.0).run()?;
+    let out = ended("toggled")
+        .action("toggle_agent_tool_details")
+        .wait_for("open=yes")
+        .dump_at(9.0)
+        .run()?;
     waited(&out)?;
     tool_line(&out, 2, "status=completed open=yes items=1")?;
     Ok(Outcome::Pass)
@@ -3655,11 +5327,15 @@ fn codex_review_updates(log: &str) -> Result<Vec<String>> {
         .filter_map(|line| line.strip_prefix("a>c\t"))
         .filter(|line| line.contains("guardian_assessment"))
         .map(|line| {
-            let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+            let value: serde_json::Value =
+                serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
             Ok(value["params"]["update"].to_string())
         })
         .collect::<Result<_>>()?;
-    ensure!(updates.len() == 2, "the review's tool_call and its update: {updates:?}");
+    ensure!(
+        updates.len() == 2,
+        "the review's tool_call and its update: {updates:?}"
+    );
     Ok(updates)
 }
 
@@ -3670,8 +5346,8 @@ fn codex_review_updates(log: &str) -> Result<Vec<String>> {
 /// review a stop aborts (its second capture) reads `aborted`, failed.
 pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
     let done = gate(ctx, "done");
-    let [running, approved] =
-        <[String; 2]>::try_from(codex_review_updates(CODEX_REVIEW_LOG)?).map_err(|_| "two updates")?;
+    let [running, approved] = <[String; 2]>::try_from(codex_review_updates(CODEX_REVIEW_LOG)?)
+        .map_err(|_| "two updates")?;
     let command = update(
         r#"{"sessionUpdate":"tool_call","toolCallId":"c9","title":"pwsh -Command \"@'\n# Cycles\n\nA cycle repeats a step.\n'@\"","kind":"execute","status":"in_progress","content":[]}"#,
     );
@@ -3684,16 +5360,28 @@ pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
         .step(says("done"))
         .step(stop("end_turn"))
         .profile(ctx, "review")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi");
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+    };
 
-    let out = started("running").wait_for("call=\"c9\"").dump_at(5.0).run()?;
+    let out = started("running")
+        .wait_for("call=\"c9\"")
+        .dump_at(5.0)
+        .run()?;
     waited(&out)?;
     tool_line(
         &out,
         2,
         "kind=think status=in_progress open=no items=1 summary=\"in review\" review=in_progress \"Guardian Review\"",
     )?;
-    tool_line(&out, 3, "kind=execute status=in_progress open=no items=0 \"pwsh -Command")?;
+    tool_line(
+        &out,
+        3,
+        "kind=execute status=in_progress open=no items=0 \"pwsh -Command",
+    )?;
 
     let out = touch_from_shell(started("done").wait_for("call=\"c9\""), &done, true)
         .wait_for("turn=ended:end_turn")
@@ -3709,8 +5397,8 @@ pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
     // Escape mid-review, as in the aborted capture: Codex fails the review's
     // row with no `rawInput`, its `rawOutput`'s review `aborted`, then ends
     // the turn cancelled.
-    let [reviewing, aborted] =
-        <[String; 2]>::try_from(codex_review_updates(CODEX_ABORTED_LOG)?).map_err(|_| "two updates")?;
+    let [reviewing, aborted] = <[String; 2]>::try_from(codex_review_updates(CODEX_ABORTED_LOG)?)
+        .map_err(|_| "two updates")?;
     let profile = Script::ready(&ctx.dir.join("aborted.jsonl"))
         .step("expect session/prompt")
         .step(update(&reviewing))
@@ -3728,7 +5416,11 @@ pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
-    tool_line(&out, 2, "kind=think status=failed open=no items=1 summary=\"aborted\" review=aborted \"Guardian Review\"")?;
+    tool_line(
+        &out,
+        2,
+        "kind=think status=failed open=no items=1 summary=\"aborted\" review=aborted \"Guardian Review\"",
+    )?;
     Ok(Outcome::Pass)
 }
 
@@ -3753,7 +5445,13 @@ pub fn tool_output(ctx: &Ctx) -> Result<Outcome> {
         .step(stop("end_turn"))
         .profile(ctx, "output")?;
     let config = format!("{TOOL_ROWS_OPEN}{profile}");
-    let started = |label| Run::new(ctx, label).config(&config).agent("Fake").first_prompt("hi").wait_for("line 200");
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&config)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for("line 200")
+    };
 
     let out = started("running").dump_at(5.0).run()?;
     waited(&out)?;
@@ -3766,17 +5464,25 @@ pub fn tool_output(ctx: &Ctx) -> Result<Outcome> {
         "items {items:?}"
     );
     ensure!(
-        out.dump.agent.iter().any(|l| l.starts_with("conversation ") && l.contains(" at=end")),
+        out.dump
+            .agent
+            .iter()
+            .any(|l| l.starts_with("conversation ") && l.contains(" at=end")),
         "the conversation left its end: {:?}",
         out.dump.agent
     );
 
-    let out = touch_from_shell(started("ended"), &done, true).wait_for("turn=ended:end_turn").dump_at(8.0).run()?;
+    let out = touch_from_shell(started("ended"), &done, true)
+        .wait_for("turn=ended:end_turn")
+        .dump_at(8.0)
+        .run()?;
     waited(&out)?;
     tool_line(&out, 2, "status=failed open=no items=1 summary=\"exit 1\"")?;
     let items = out.dump.agent_items(2);
     ensure!(
-        items.len() == 1 && items[0].contains(" exit=1 omitted=0 ") && items[0].ends_with("line 200\\nlast\\n\""),
+        items.len() == 1
+            && items[0].contains(" exit=1 omitted=0 ")
+            && items[0].ends_with("line 200\\nlast\\n\""),
         "items {items:?}"
     );
     Ok(Outcome::Pass)
@@ -3787,14 +5493,18 @@ pub fn tool_output(ctx: &Ctx) -> Result<Outcome> {
 /// session's id.
 fn terminal_request(id: &str, method: &str, params: &str) -> String {
     let comma = if params.is_empty() { "" } else { "," };
-    format!(r#"send {{"jsonrpc":"2.0","id":"{id}","method":"{method}","params":{{"sessionId":"s1"{comma}{params}}}}}"#)
+    format!(
+        r#"send {{"jsonrpc":"2.0","id":"{id}","method":"{method}","params":{{"sessionId":"s1"{comma}{params}}}}}"#
+    )
 }
 
 /// The answer the agent recorded to its request `id`.
 fn answer_to(received: &Path, id: &str) -> Result<serde_json::Value> {
-    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    let text = std::fs::read_to_string(received)
+        .map_err(|e| format!("reading {}: {e}", received.display()))?;
     for line in text.lines() {
-        let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+        let value: serde_json::Value =
+            serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
         if value["id"] == id && value.get("method").is_none() {
             return Ok(value);
         }
@@ -3804,11 +5514,18 @@ fn answer_to(received: &Path, id: &str) -> Result<serde_json::Value> {
 
 /// The recorded `initialize`'s `clientCapabilities.terminal`, if any.
 fn offered_terminals(received: &Path) -> Result<Option<serde_json::Value>> {
-    let text = std::fs::read_to_string(received).map_err(|e| format!("reading {}: {e}", received.display()))?;
+    let text = std::fs::read_to_string(received)
+        .map_err(|e| format!("reading {}: {e}", received.display()))?;
     let line = text.lines().next().ok_or("an empty record")?;
-    let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
-    ensure!(value["method"] == "initialize", "the record starts with {line}");
-    Ok(value["params"]["clientCapabilities"].get("terminal").cloned())
+    let value: serde_json::Value =
+        serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+    ensure!(
+        value["method"] == "initialize",
+        "the record starts with {line}"
+    );
+    Ok(value["params"]["clientCapabilities"]
+        .get("terminal")
+        .cloned())
 }
 
 /// `agents-client-terminals` task 5.1: the agent has the terminal server
@@ -3849,7 +5566,10 @@ pub fn client_terminal(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     let offer = offered_terminals(&received)?;
-    ensure!(offer == Some(serde_json::Value::Bool(true)), "the offer {offer:?}");
+    ensure!(
+        offer == Some(serde_json::Value::Bool(true)),
+        "the offer {offer:?}"
+    );
     tool_line(&out, 2, "kind=execute status=completed")?;
     let items = out.dump.agent_items(2);
     ensure!(
@@ -3858,14 +5578,23 @@ pub fn client_terminal(ctx: &Ctx) -> Result<Outcome> {
             && items[0].contains(&format!(" cwd={cwd:?} exit=2 omitted=0 \"one\\ntwo\\n\"")),
         "items {items:?}"
     );
-    ensure!(answer_to(&received, "t1")?["result"]["terminalId"] == "brindle-1", "the create's answer");
-    ensure!(answer_to(&received, "t2")?["result"]["exitCode"] == 2, "the wait's answer");
+    ensure!(
+        answer_to(&received, "t1")?["result"]["terminalId"] == "brindle-1",
+        "the create's answer"
+    );
+    ensure!(
+        answer_to(&received, "t2")?["result"]["exitCode"] == 2,
+        "the wait's answer"
+    );
     let read = answer_to(&received, "t3")?;
     ensure!(
         read["result"]["output"] == "one\ntwo\n" && read["result"]["truncated"] == false,
         "the output's answer {read}"
     );
-    ensure!(answer_to(&received, "t4")?["result"] == serde_json::json!({}), "the release's answer");
+    ensure!(
+        answer_to(&received, "t4")?["result"] == serde_json::json!({}),
+        "the release's answer"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3875,7 +5604,11 @@ pub fn client_terminal_off(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let profile = Script::ready(&received)
         .step("expect session/prompt")
-        .step(terminal_request("t1", "terminal/create", r#""command":"true""#))
+        .step(terminal_request(
+            "t1",
+            "terminal/create",
+            r#""command":"true""#,
+        ))
         .step(r#"expect-response "t1""#)
         .step(says("done"))
         .step(stop("end_turn"))
@@ -3891,7 +5624,10 @@ pub fn client_terminal_off(ctx: &Ctx) -> Result<Outcome> {
     waited(&out)?;
     let offer = offered_terminals(&received)?;
     ensure!(offer.is_none(), "the offer {offer:?}");
-    ensure!(answer_to(&received, "t1")?["error"]["code"] == -32601, "the create's answer");
+    ensure!(
+        answer_to(&received, "t1")?["error"]["code"] == -32601,
+        "the create's answer"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -3900,8 +5636,20 @@ pub fn tool_raw(ctx: &Ctx) -> Result<Outcome> {
     let text = r#"[{"type":"content","content":{"type":"text","text":"**patched**"}}]"#;
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
         .step("expect session/prompt")
-        .step(tool_call("c1", "Apply patch", "completed", "[]", r#","rawInput":"*** Begin Patch""#))
-        .step(tool_call("c2", "Apply another", "completed", text, r#","rawInput":"*** Begin Patch""#))
+        .step(tool_call(
+            "c1",
+            "Apply patch",
+            "completed",
+            "[]",
+            r#","rawInput":"*** Begin Patch""#,
+        ))
+        .step(tool_call(
+            "c2",
+            "Apply another",
+            "completed",
+            text,
+            r#","rawInput":"*** Begin Patch""#,
+        ))
         .step(says("done"))
         .step(stop("end_turn"))
         .profile(ctx, "raw")?;
@@ -3913,17 +5661,33 @@ pub fn tool_raw(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(4.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.agent_raws(2) == ["which=input \"*** Begin Patch\""], "raw {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_raws(2) == ["which=input \"*** Begin Patch\""],
+        "raw {:?}",
+        out.dump.agent
+    );
     tool_line(&out, 2, "open=no items=0")?;
-    ensure!(out.dump.agent_raws(3).is_empty(), "a raw value beside content: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_items(3) == ["index=0 kind=text cut=no \"**patched**\""], "items {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_raws(3).is_empty(),
+        "a raw value beside content: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_items(3) == ["index=0 kind=text cut=no \"**patched**\""],
+        "items {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
 /// A permission request for `call` carrying `content` (a JSON array, or
 /// empty for none), with the JSON-RPC id `id`.
 fn ask_with(id: &str, call: &str, content: &str) -> String {
-    let content = if content.is_empty() { String::new() } else { format!(r#","content":{content}"#) };
+    let content = if content.is_empty() {
+        String::new()
+    } else {
+        format!(r#","content":{content}"#)
+    };
     format!(
         r#"send {{"jsonrpc":"2.0","id":"{id}","method":"session/request_permission","params":{{"sessionId":"s1","toolCall":{{"toolCallId":"{call}","title":"Write a file"{content}}},"options":[{{"optionId":"allow-once","name":"Allow","kind":"allow_once"}},{{"optionId":"reject-once","name":"Reject","kind":"reject_once"}}]}}}}"#
     )
@@ -3938,7 +5702,13 @@ pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
     let never = gate(ctx, "never");
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
         .step("expect session/prompt")
-        .step(tool_call("call_1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
+        .step(tool_call(
+            "call_1",
+            "Edit notes.txt",
+            "in_progress",
+            &format!("[{NOTES_DIFF}]"),
+            "",
+        ))
         .step(ask_with("p1", "call_1", ""))
         .step(r#"expect-response "p1""#)
         .step(format!("wait-file {}", never.display()))
@@ -3957,7 +5727,10 @@ pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
         let items = out.dump.agent_items(2);
         ensure!(items == [NOTES_ITEM], "{label}: items {items:?}");
     }
-    for (label, settings, row) in [("allowed", TOOL_ROWS_OPEN, "open=yes"), ("allowed-default", "", "open=no")] {
+    for (label, settings, row) in [
+        ("allowed", TOOL_ROWS_OPEN, "open=yes"),
+        ("allowed-default", "", "open=no"),
+    ] {
         let out = Run::new(ctx, label)
             .config(&format!("{settings}{profile}"))
             .agent("Fake")
@@ -4005,15 +5778,31 @@ pub fn tool_settings(ctx: &Ctx) -> Result<Outcome> {
     let never = gate(ctx, "never");
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
         .step("expect session/prompt")
-        .step(tool_call("c1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
+        .step(tool_call(
+            "c1",
+            "Edit notes.txt",
+            "in_progress",
+            &format!("[{NOTES_DIFF}]"),
+            "",
+        ))
         .step(tool_completed("c1"))
-        .step(tool_call("c2", "Edit more.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
+        .step(tool_call(
+            "c2",
+            "Edit more.txt",
+            "in_progress",
+            &format!("[{NOTES_DIFF}]"),
+            "",
+        ))
         .step(format!("wait-file {}", never.display()))
         .profile(ctx, "settings")?;
     let agent = |keys: &str| format!("\n[agent]\n{keys}\n");
     let both = agent("tool_details = \"closed\"\ntool_details_when_done = \"open\"");
     let started = |label, extra: &str| {
-        Run::new(ctx, label).config(&format!("{extra}{profile}")).agent("Fake").first_prompt("hi").wait_for("call=\"c2\"")
+        Run::new(ctx, label)
+            .config(&format!("{extra}{profile}"))
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for("call=\"c2\"")
     };
 
     let out = started("defaults", "").dump_at(4.0).run()?;
@@ -4029,22 +5818,38 @@ pub fn tool_settings(ctx: &Ctx) -> Result<Outcome> {
     let rewritten = ctx.dir.join("done-open.toml");
     let open = agent("tool_details = \"open\"\ntool_details_when_done = \"open\"");
     let text = format!("{}{open}{profile}", crate::brindle::config("e2e"));
-    std::fs::write(&rewritten, text).map_err(|e| format!("writing {}: {e}", rewritten.display()))?;
-    let copy = format!("cp '{}' '{}'", rewritten.display(), ctx.dir.join("config.toml").display());
-    let out = from_shell(started("reloaded", "").wait_for("status=completed open=no"), &copy, true)
-        .action("reload_config")
-        .wait_for("status=completed open=yes")
-        .dump_at(9.0)
-        .run()?;
+    std::fs::write(&rewritten, text)
+        .map_err(|e| format!("writing {}: {e}", rewritten.display()))?;
+    let copy = format!(
+        "cp '{}' '{}'",
+        rewritten.display(),
+        ctx.dir.join("config.toml").display()
+    );
+    let out = from_shell(
+        started("reloaded", "").wait_for("status=completed open=no"),
+        &copy,
+        true,
+    )
+    .action("reload_config")
+    .wait_for("status=completed open=yes")
+    .dump_at(9.0)
+    .run()?;
     waited(&out)?;
     tool_line(&out, 2, "status=completed open=yes")?;
     tool_line(&out, 3, "status=in_progress open=yes")?;
 
     // A config that doesn't load is the defaults', so no `Fake` profile: a
     // terminal tab (the implicit `Shell`) shows the line.
-    let out = Run::new(ctx, "bad").config(&agent("tool_details = \"maybe\"")).dump_at(3.0).run()?;
+    let out = Run::new(ctx, "bad")
+        .config(&agent("tool_details = \"maybe\""))
+        .dump_at(3.0)
+        .run()?;
     let line = out.dump.config.as_deref().unwrap_or_default();
-    ensure!(line.contains("agent.tool_details") && line.contains("`open` or `closed`"), "config line {:?}", out.dump.config);
+    ensure!(
+        line.contains("agent.tool_details") && line.contains("`open` or `closed`"),
+        "config line {:?}",
+        out.dump.config
+    );
     Ok(Outcome::Pass)
 }
 
@@ -4065,21 +5870,48 @@ pub fn tool_bounds(ctx: &Ctx) -> Result<Outcome> {
         r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"Run tests","kind":"execute","status":"in_progress","content":[{"type":"terminal","terminalId":"t1"}],"_meta":{"terminal_info":{"terminal_id":"t1","cwd":"/w","command":"cargo test"}}}"#,
     ));
     for start in (0..BOUNDS_LINES).step_by(BOUNDS_PER_DELTA) {
-        let data: String = (start..(start + BOUNDS_PER_DELTA).min(BOUNDS_LINES)).map(|n| format!("out {n:06}\\n")).collect();
-        script = script.step(tool_meta("c1", &format!(r#""terminal_output_delta":{{"terminal_id":"t1","data":"{data}"}}"#), ""));
+        let data: String = (start..(start + BOUNDS_PER_DELTA).min(BOUNDS_LINES))
+            .map(|n| format!("out {n:06}\\n"))
+            .collect();
+        script = script.step(tool_meta(
+            "c1",
+            &format!(r#""terminal_output_delta":{{"terminal_id":"t1","data":"{data}"}}"#),
+            "",
+        ));
     }
-    let items: Vec<String> =
-        (0..40).map(|n| format!(r#"{{"type":"content","content":{{"type":"text","text":"item {n}"}}}}"#)).collect();
+    let items: Vec<String> = (0..40)
+        .map(|n| format!(r#"{{"type":"content","content":{{"type":"text","text":"item {n}"}}}}"#))
+        .collect();
     let profile = script
-        .step(tool_meta("c1", r#""terminal_exit":{"terminal_id":"t1","exit_code":0,"signal":null}"#, r#","status":"completed""#))
-        .step(tool_call("c2", "Many items", "completed", &format!("[{}]", items.join(",")), ""))
+        .step(tool_meta(
+            "c1",
+            r#""terminal_exit":{"terminal_id":"t1","exit_code":0,"signal":null}"#,
+            r#","status":"completed""#,
+        ))
+        .step(tool_call(
+            "c2",
+            "Many items",
+            "completed",
+            &format!("[{}]", items.join(",")),
+            "",
+        ))
         .step(says("done"))
         .step(stop("end_turn"))
         .profile(ctx, "bounds")?;
-    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(ENDED).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for(ENDED)
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
 
-    tool_line(&out, 2, "status=completed open=no items=1 summary=\"exit 0\"")?;
+    tool_line(
+        &out,
+        2,
+        "status=completed open=no items=1 summary=\"exit 0\"",
+    )?;
     let items = out.dump.agent_items(2);
     let item = match items.as_slice() {
         [item] => *item,
@@ -4093,13 +5925,23 @@ pub fn tool_bounds(ctx: &Ctx) -> Result<Outcome> {
     // The kept text is escaped onto the line: one `\n` per line kept.
     let kept = item.matches("\\n").count() * BOUNDS_LINE_BYTES;
     ensure!(
-        omitted > 0 && kept <= BOUNDS_ITEM_LIMIT && omitted + kept == BOUNDS_LINES * BOUNDS_LINE_BYTES,
+        omitted > 0
+            && kept <= BOUNDS_ITEM_LIMIT
+            && omitted + kept == BOUNDS_LINES * BOUNDS_LINE_BYTES,
         "omitted={omitted} with {kept} bytes kept, of {}",
         BOUNDS_LINES * BOUNDS_LINE_BYTES
     );
-    ensure!(item.ends_with(&format!("out {:06}\\n\"", BOUNDS_LINES - 1)), "the output's end: …{}", &item[item.len().saturating_sub(80)..]);
+    ensure!(
+        item.ends_with(&format!("out {:06}\\n\"", BOUNDS_LINES - 1)),
+        "the output's end: …{}",
+        &item[item.len().saturating_sub(80)..]
+    );
 
-    tool_line(&out, 3, "status=completed open=no items=32 more=8 \"Many items\"")?;
+    tool_line(
+        &out,
+        3,
+        "status=completed open=no items=32 more=8 \"Many items\"",
+    )?;
     let items = out.dump.agent_items(3);
     ensure!(
         items.len() == 32 && items[31] == "index=31 kind=text cut=no \"item 31\"",
@@ -4119,7 +5961,13 @@ fn diff_then_permission(ctx: &Ctx, name: &str, between: &[String]) -> Result<Str
         .fold(
             Script::ready(&ctx.dir.join(format!("{name}.jsonl")))
                 .step("expect session/prompt")
-                .step(tool_call("c1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), "")),
+                .step(tool_call(
+                    "c1",
+                    "Edit notes.txt",
+                    "in_progress",
+                    &format!("[{NOTES_DIFF}]"),
+                    "",
+                )),
             Script::step,
         )
         .step(ask_with("p1", "c1", ""))
@@ -4145,13 +5993,27 @@ pub fn tool_restore(ctx: &Ctx) -> Result<Outcome> {
         .expect_exit()
         .dump_at(8.0)
         .run()?;
-    let out = Run::new(ctx, "restored").config(&profile).restore().wait_for(DIFF_PENDING).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "restored")
+        .config(&profile)
+        .restore()
+        .wait_for(DIFF_PENDING)
+        .dump_at(5.0)
+        .run()?;
     waited(&out)?;
-    tool_line(&out, 2, &format!("tool call=\"c1\" kind=edit status=in_progress open=permission {NOTES_COUNTS} \"Edit notes.txt\""))?;
+    tool_line(
+        &out,
+        2,
+        &format!(
+            "tool call=\"c1\" kind=edit status=in_progress open=permission {NOTES_COUNTS} \"Edit notes.txt\""
+        ),
+    )?;
     let items = out.dump.agent_items(2);
     ensure!(items == [NOTES_ITEM], "items {items:?}");
     let hunks = out.dump.agent_hunks(2);
-    ensure!(hunks.len() == 1 && hunks[0].contains("\\n-an apple a day\\n+an banana a day\\n"), "hunks {hunks:?}");
+    ensure!(
+        hunks.len() == 1 && hunks[0].contains("\\n-an apple a day\\n+an banana a day\\n"),
+        "hunks {hunks:?}"
+    );
     tool_line(&out, 3, "permission call=\"c1\" options=")?;
     tool_line(&out, 3, &format!("{DIFF_PENDING} \"Write a file\""))?;
     Ok(Outcome::Pass)
@@ -4179,9 +6041,18 @@ pub fn tool_page(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
-    ensure!(earlier(&out) == Some("none"), "a live zone holds the whole conversation: {:?}", out.dump.agent.last());
+    ensure!(
+        earlier(&out) == Some("none"),
+        "a live zone holds the whole conversation: {:?}",
+        out.dump.agent.last()
+    );
 
-    let out = Run::new(ctx, "attached").config(&profile).restore().wait_for(DIFF_PENDING).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "attached")
+        .config(&profile)
+        .restore()
+        .wait_for(DIFF_PENDING)
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
     let ids = entry_ids(&out);
     let asked = 2 + PAGE_BETWEEN as u64 + 1;
@@ -4191,9 +6062,21 @@ pub fn tool_page(ctx: &Ctx) -> Result<Outcome> {
         ids.first(),
         ids.last()
     );
-    ensure!(earlier(&out) == Some("1"), "earlier={:?} with the call first", earlier(&out));
-    tool_line(&out, 2, &format!("status=in_progress open=permission {NOTES_COUNTS}"))?;
-    ensure!(out.dump.agent_items(2) == [NOTES_ITEM], "items {:?}", out.dump.agent_items(2));
+    ensure!(
+        earlier(&out) == Some("1"),
+        "earlier={:?} with the call first",
+        earlier(&out)
+    );
+    tool_line(
+        &out,
+        2,
+        &format!("status=in_progress open=permission {NOTES_COUNTS}"),
+    )?;
+    ensure!(
+        out.dump.agent_items(2) == [NOTES_ITEM],
+        "items {:?}",
+        out.dump.agent_items(2)
+    );
     tool_line(&out, asked, &format!("{DIFF_PENDING} \"Write a file\""))?;
     Ok(Outcome::Pass)
 }
@@ -4206,7 +6089,13 @@ pub fn tool_page(ctx: &Ctx) -> Result<Outcome> {
 pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
         .step("expect session/prompt")
-        .step(tool_call("c1", "Edit notes.txt", "in_progress", &format!("[{NOTES_DIFF}]"), ""))
+        .step(tool_call(
+            "c1",
+            "Edit notes.txt",
+            "in_progress",
+            &format!("[{NOTES_DIFF}]"),
+            "",
+        ))
         .step(format!("wait-file {}", gate(ctx, "never").display()))
         .profile(ctx, "theme")?;
     let out = Run::new(ctx, "run")
@@ -4219,7 +6108,11 @@ pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.5)
         .run()?;
     waited(&out)?;
-    tool_line(&out, 2, &format!("status=in_progress open=yes {NOTES_COUNTS}"))?;
+    tool_line(
+        &out,
+        2,
+        &format!("status=in_progress open=yes {NOTES_COUNTS}"),
+    )?;
     let image = out.image.as_ref().ok_or("no capture")?;
     // The zone's card border is its profile theme's (`e2e`).
     let scale = window_scale(image, crate::brindle::theme::CHROME_BORDER)?;
@@ -4250,7 +6143,11 @@ fn start_delay(ctx: &Ctx) -> String {
 
 /// The agent lines that show a refusal beside the prompt input.
 fn refusals(out: &crate::brindle::Output) -> Vec<&String> {
-    out.dump.agent.iter().filter(|line| line.contains("refusal=")).collect()
+    out.dump
+        .agent
+        .iter()
+        .filter(|line| line.contains("refusal="))
+        .collect()
 }
 
 /// A launch's first prompt waits for the session to run, then goes once:
@@ -4267,8 +6164,16 @@ pub fn first_prompt_before_the_session_runs(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     ensure!(refusals(&out).is_empty(), "refused: {:?}", refusals(&out));
-    ensure!(out.dump.agent_entries() == ["user \"one\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one"], "sent: {:?}", prompts_sent(&received)?);
+    ensure!(
+        out.dump.agent_entries() == ["user \"one\"", "agent \"Hello!\""],
+        "entries: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&received)? == ["one"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -4279,11 +6184,16 @@ pub fn first_prompt_before_the_session_runs(ctx: &Ctx) -> Result<Outcome> {
 /// during the delay, and enter was refused.)
 pub fn prompt_before_the_attached_session_runs(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
-    let profile = Script(hello_script(&received).lines().map(str::to_string).collect())
-        .step("expect session/prompt")
-        .step(says("again"))
-        .step(stop("end_turn"))
-        .profile(ctx, "attach")?;
+    let profile = Script(
+        hello_script(&received)
+            .lines()
+            .map(str::to_string)
+            .collect(),
+    )
+    .step("expect session/prompt")
+    .step(says("again"))
+    .step(stop("end_turn"))
+    .profile(ctx, "attach")?;
     let out = Run::new(ctx, "first")
         .config(&profile)
         .agent("Fake")
@@ -4306,6 +6216,10 @@ pub fn prompt_before_the_attached_session_runs(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     ensure!(refusals(&out).is_empty(), "refused: {:?}", refusals(&out));
-    ensure!(prompts_sent(&received)? == ["one", "hi"], "sent: {:?}", prompts_sent(&received)?);
+    ensure!(
+        prompts_sent(&received)? == ["one", "hi"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }

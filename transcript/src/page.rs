@@ -60,9 +60,9 @@ impl Transcript {
             };
             start = start.min(index);
             if let Some(call) = call
-                && let Some(tool) = self.entries.range(..index).rposition(|kept| {
-                    matches!(&kept.entry, Entry::Tool { call: own, .. } if own == call)
-                })
+                && let Some(tool) = self.entries.range(..index).rposition(
+                    |kept| matches!(&kept.entry, Entry::Tool { call: own, .. } if own == call),
+                )
             {
                 start = start.min(tool);
             }
@@ -167,7 +167,9 @@ impl Transcript {
         // A page that leaves nothing earlier starts the log: at its first
         // entry, or right after the trimmed ones. One that starts later
         // leaves entries out that no window would name.
-        let start = self.trimmed.map_or(EntryId::FIRST, |trim| trim.through.next());
+        let start = self
+            .trimmed
+            .map_or(EntryId::FIRST, |trim| trim.through.next());
         let earlier = match (earlier, more) {
             (Some(earlier), true) if earlier > 0 => Some(earlier),
             (Some(0), false) if first == start => None,
@@ -219,10 +221,11 @@ impl Transcript {
 
     pub(crate) fn replay_from(&self, start: usize) -> Vec<Event> {
         let mut events = Vec::with_capacity(self.entries.len() - start + 6);
-        let collected: Result<(), std::convert::Infallible> = self.replay_each(start, &mut |event| {
-            events.push(event);
-            Ok(())
-        });
+        let collected: Result<(), std::convert::Infallible> =
+            self.replay_each(start, &mut |event| {
+                events.push(event);
+                Ok(())
+            });
         match collected {
             Ok(()) => events,
         }
@@ -445,7 +448,10 @@ mod tests {
                 same(&transcript.suffix(from));
             }
         }
-        assert!(trimmed > 50 && windowed > 50, "{trimmed} trimmed, {windowed} windowed");
+        assert!(
+            trimmed > 50 && windowed > 50,
+            "{trimmed} trimmed, {windowed} windowed"
+        );
         same(&Transcript::new());
     }
 
@@ -471,8 +477,9 @@ mod tests {
             let replay = transcript.replay();
             for event in &replay {
                 if let Event::Added { entry, .. } = event
-                    && let Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } =
-                        entry
+                    && let Entry::User { text, .. }
+                    | Entry::Agent { text }
+                    | Entry::Thought { text } = entry
                 {
                     assert!(text.len() <= TEXT_CHUNK);
                 }
@@ -755,7 +762,10 @@ mod tests {
         }
         // An entry from the window on is held.
         copy.apply(&appended(5, "!")).unwrap();
-        assert_eq!(copy.entry(EntryId(5)), Some(&agent(&format!("{}!", "x".repeat(10)))));
+        assert_eq!(
+            copy.entry(EntryId(5)),
+            Some(&agent(&format!("{}!", "x".repeat(10))))
+        );
         // An `Added` must still be the next id.
         assert_eq!(
             copy.apply(&added(10, agent("late"))),
@@ -769,7 +779,10 @@ mod tests {
             slot: Slot::waiting("next"),
         })
         .unwrap();
-        copy.apply(&Event::Turn { state: TurnState::Working }).unwrap();
+        copy.apply(&Event::Turn {
+            state: TurnState::Working,
+        })
+        .unwrap();
         copy.apply(&Event::Conversation {
             conversation: conversation("s1", Continuation::Resume),
         })
@@ -870,7 +883,10 @@ mod tests {
         );
         assert_eq!(fold(&page), Ok(server.suffix(EntryId(8))));
         // A budget one byte short takes one entry fewer.
-        assert_eq!(fold(&server.page(size * 3 - 1)).unwrap().entries().count(), 2);
+        assert_eq!(
+            fold(&server.page(size * 3 - 1)).unwrap().entries().count(),
+            2
+        );
     }
 
     #[test]
@@ -882,7 +898,9 @@ mod tests {
             [EntryId(4)]
         );
         let mut server = long(4, 10);
-        server.apply(&added(5, agent(&"€".repeat(350_000)))).unwrap();
+        server
+            .apply(&added(5, agent(&"€".repeat(350_000))))
+            .unwrap();
         let page = server.page(PAGE_BYTES);
         let copy = fold(&page).unwrap();
         assert_eq!(
@@ -890,7 +908,12 @@ mod tests {
             [EntryId(5)]
         );
         assert_eq!(copy.window().map(|window| window.earlier), Some(4));
-        assert!(page.iter().filter(|event| matches!(event, Event::Appended { .. })).count() > 10);
+        assert!(
+            page.iter()
+                .filter(|event| matches!(event, Event::Appended { .. }))
+                .count()
+                > 10
+        );
     }
 
     #[test]
@@ -898,7 +921,9 @@ mod tests {
         let mut server = long(2, 10);
         server.apply(&added(3, permission())).unwrap();
         for id in 4..40 {
-            server.apply(&added(id, agent(&"y".repeat(64 * 1024)))).unwrap();
+            server
+                .apply(&added(id, agent(&"y".repeat(64 * 1024))))
+                .unwrap();
         }
         let copy = fold(&server.page(PAGE_BYTES)).unwrap();
         assert_eq!(
@@ -953,8 +978,10 @@ mod tests {
         }
         assert_eq!(fetched.events, expected);
         assert!(
-            fetched.events.iter().all(|event| entry_change(event).is_some()
-                || matches!(event, Event::Added { .. })),
+            fetched
+                .events
+                .iter()
+                .all(|event| entry_change(event).is_some() || matches!(event, Event::Added { .. })),
             "entries only"
         );
         // A budget that takes two: more remain.
@@ -970,7 +997,10 @@ mod tests {
                 more: false
             }
         );
-        assert_eq!(server.fetch(EntryId(2), 0).events, [added(1, agent(&"x".repeat(10)))]);
+        assert_eq!(
+            server.fetch(EntryId(2), 0).events,
+            [added(1, agent(&"x".repeat(10)))]
+        );
     }
 
     /// The ids of a fetched page's `Added`s.
@@ -1108,7 +1138,13 @@ mod tests {
             .filter(|event| !matches!(event, Event::Added { id: EntryId(1), .. }))
             .cloned()
             .collect();
-        assert_eq!(short.iter().filter(|e| matches!(e, Event::Added { .. })).count(), 3);
+        assert_eq!(
+            short
+                .iter()
+                .filter(|e| matches!(e, Event::Added { .. }))
+                .count(),
+            3
+        );
         let mut copy = fold(&[window(5, 3)]).unwrap();
         let before = copy.clone();
         assert_eq!(
@@ -1206,8 +1242,8 @@ mod tests {
 
     #[test]
     fn a_paged_copy_ignores_tool_content_below_its_window() {
-        let mut server = fold(&[added(1, tool("c1")), items(1, 0, vec![output_item(None)])])
-            .unwrap();
+        let mut server =
+            fold(&[added(1, tool("c1")), items(1, 0, vec![output_item(None)])]).unwrap();
         for id in 2..=8 {
             server.apply(&added(id, agent(&"x".repeat(10)))).unwrap();
         }
@@ -1348,7 +1384,12 @@ mod tests {
         assert_eq!(copy.plans(), server.plans());
         let mut prepended = copy.clone();
         let fetched = server.fetch(copy.window().unwrap().from, 1 << 20);
-        assert!(!fetched.events.iter().any(|event| matches!(event, Event::Plan { .. })));
+        assert!(
+            !fetched
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::Plan { .. }))
+        );
         prepended.prepend(&fetched.events, fetched.more).unwrap();
         assert_eq!(prepended.plans(), server.plans());
     }
@@ -1371,9 +1412,15 @@ mod tests {
             text_item(&"b".repeat(TEXT_CHUNK - 10)),
             text_item(&"c".repeat(20)),
         ];
-        let groups: Vec<usize> = item_pieces(&mixed).iter().map(|piece| piece.len()).collect();
+        let groups: Vec<usize> = item_pieces(&mixed)
+            .iter()
+            .map(|piece| piece.len())
+            .collect();
         assert_eq!(groups, [1, 1, 1, 1]);
-        let fits = vec![text_item(&"a".repeat(100)), text_item(&"b".repeat(TEXT_CHUNK - 100))];
+        let fits = vec![
+            text_item(&"a".repeat(100)),
+            text_item(&"b".repeat(TEXT_CHUNK - 100)),
+        ];
         assert_eq!(item_pieces(&fits).len(), 1);
     }
 }

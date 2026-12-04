@@ -42,8 +42,14 @@ pub struct FakeAgent {
 /// `default_bin`, the suite's own build of Brindle.
 pub fn locate(variable: Option<&OsStr>, default_bin: &Path) -> FakeAgent {
     match variable.filter(|value| !value.is_empty()) {
-        Some(path) => FakeAgent { path: PathBuf::from(path), named: true },
-        None => FakeAgent { path: default_bin.with_file_name(file_name()), named: false },
+        Some(path) => FakeAgent {
+            path: PathBuf::from(path),
+            named: true,
+        },
+        None => FakeAgent {
+            path: default_bin.with_file_name(file_name()),
+            named: false,
+        },
     }
 }
 
@@ -55,7 +61,10 @@ pub fn find(default_bin: &Path) -> FakeAgent {
 /// The command that builds the fake agent for the suite's own build
 /// `default_bin`: with `--release` when that is a release build.
 pub fn build_command(default_bin: &Path) -> String {
-    let release = default_bin.parent().and_then(Path::file_name).is_some_and(|name| name == "release");
+    let release = default_bin
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "release");
     let profile = if release { " --release" } else { "" };
     format!("cargo build{profile} -p brindle-remote-agent --bin brindle-fake-acp-agent")
 }
@@ -71,7 +80,10 @@ pub fn verdict(
 ) -> Result {
     let Some(built) = built else {
         return Err(if agent.named {
-            format!("{VARIABLE} names {}, which is missing", agent.path.display())
+            format!(
+                "{VARIABLE} names {}, which is missing",
+                agent.path.display()
+            )
         } else {
             format!(
                 "the fake ACP agent isn't built ({} is missing): run `{build}`, or set {VARIABLE}",
@@ -108,10 +120,19 @@ pub fn check(agent: &FakeAgent, default_bin: &Path) -> Result {
 
 /// [`check`] with `build` as the command that builds `agent`.
 pub fn check_built_by(agent: &FakeAgent, build: &str) -> Result {
-    let built = std::fs::metadata(&agent.path).and_then(|m| m.modified()).ok();
+    let built = std::fs::metadata(&agent.path)
+        .and_then(|m| m.modified())
+        .ok();
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join(SOURCES);
     let newest = newest_file(&sources);
-    verdict(agent, built, newest.as_ref().map(|(path, changed)| (path.as_path(), *changed)), build)
+    verdict(
+        agent,
+        built,
+        newest
+            .as_ref()
+            .map(|(path, changed)| (path.as_path(), *changed)),
+        build,
+    )
 }
 
 /// The static Linux build the remote agent case copies into its container,
@@ -120,8 +141,7 @@ pub fn check_built_by(agent: &FakeAgent, build: &str) -> Result {
 pub const STATIC_LINUX: &str = "target/x86_64-unknown-linux-musl/release/brindle-fake-acp-agent";
 
 /// What builds [`STATIC_LINUX`], for the messages.
-pub const STATIC_LINUX_BUILD: &str =
-    "cargo build --locked --release -p brindle-remote-agent --target x86_64-unknown-linux-musl (README.md's Docker command)";
+pub const STATIC_LINUX_BUILD: &str = "cargo build --locked --release -p brindle-remote-agent --target x86_64-unknown-linux-musl (README.md's Docker command)";
 
 /// The lookup's own checks (`--self-test`): found, missing, stale and the
 /// variable.
@@ -132,17 +152,34 @@ pub fn self_test() -> Result {
 
     // The variable wins; empty is unset; never beside another binary.
     let named = locate(Some(OsStr::new("/opt/fake")), debug_bin);
-    ensure!(named == FakeAgent { path: PathBuf::from("/opt/fake"), named: true }, "the variable: {named:?}");
+    ensure!(
+        named
+            == FakeAgent {
+                path: PathBuf::from("/opt/fake"),
+                named: true
+            },
+        "the variable: {named:?}"
+    );
     let beside = locate(None, debug_bin);
     ensure!(
-        beside == FakeAgent { path: PathBuf::from(format!("/repo/target/debug/{name}")), named: false },
+        beside
+            == FakeAgent {
+                path: PathBuf::from(format!("/repo/target/debug/{name}")),
+                named: false
+            },
         "beside the suite's build: {beside:?}"
     );
-    ensure!(locate(Some(OsStr::new("")), debug_bin) == beside, "an empty variable is unset");
+    ensure!(
+        locate(Some(OsStr::new("")), debug_bin) == beside,
+        "an empty variable is unset"
+    );
 
     // The build command follows the suite's build.
     let debug = build_command(debug_bin);
-    ensure!(debug == "cargo build -p brindle-remote-agent --bin brindle-fake-acp-agent", "debug: {debug}");
+    ensure!(
+        debug == "cargo build -p brindle-remote-agent --bin brindle-fake-acp-agent",
+        "debug: {debug}"
+    );
     let release = build_command(release_bin);
     ensure!(
         release == "cargo build --release -p brindle-remote-agent --bin brindle-fake-acp-agent",
@@ -154,29 +191,65 @@ pub fn self_test() -> Result {
     let source = Path::new("/repo/remote-agent/src/fake_acp/script.rs");
 
     // Found: built after its newest source, or with no source to compare.
-    ensure!(verdict(&beside, Some(later), Some((source, then)), &debug).is_ok(), "fresh refused");
-    ensure!(verdict(&beside, Some(then), Some((source, then)), &debug).is_ok(), "built with its source refused");
-    ensure!(verdict(&beside, Some(then), None, &debug).is_ok(), "no sources refused");
+    ensure!(
+        verdict(&beside, Some(later), Some((source, then)), &debug).is_ok(),
+        "fresh refused"
+    );
+    ensure!(
+        verdict(&beside, Some(then), Some((source, then)), &debug).is_ok(),
+        "built with its source refused"
+    );
+    ensure!(
+        verdict(&beside, Some(then), None, &debug).is_ok(),
+        "no sources refused"
+    );
 
     // Missing: the message says how to build it, or what the variable named.
     let missing = verdict(&beside, None, Some((source, then)), &debug).unwrap_err();
-    ensure!(missing.contains("isn't built") && missing.contains(&debug) && missing.contains(VARIABLE), "{missing}");
+    ensure!(
+        missing.contains("isn't built") && missing.contains(&debug) && missing.contains(VARIABLE),
+        "{missing}"
+    );
     let missing = verdict(&named, None, None, &debug).unwrap_err();
-    ensure!(missing == format!("{VARIABLE} names /opt/fake, which is missing"), "{missing}");
+    ensure!(
+        missing == format!("{VARIABLE} names /opt/fake, which is missing"),
+        "{missing}"
+    );
 
     // Stale: older than a source, the variable's included.
     let stale = verdict(&beside, Some(then), Some((source, later)), &release).unwrap_err();
-    ensure!(stale.contains("is older than") && stale.contains("script.rs") && stale.contains(&release), "{stale}");
-    ensure!(verdict(&named, Some(then), Some((source, later)), &debug).is_err(), "a stale named agent accepted");
+    ensure!(
+        stale.contains("is older than") && stale.contains("script.rs") && stale.contains(&release),
+        "{stale}"
+    );
+    ensure!(
+        verdict(&named, Some(then), Some((source, later)), &debug).is_err(),
+        "a stale named agent accepted"
+    );
 
     // On disk: a file made now is newer than the sources, and a path that
     // isn't there is missing.
-    let dir = std::env::temp_dir().join(format!("brindle-fake-agent-self-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "brindle-fake-agent-self-test-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     let made = dir.join(&name);
     std::fs::write(&made, b"").map_err(|e| format!("writing {}: {e}", made.display()))?;
-    let found = check(&FakeAgent { path: made, named: true }, debug_bin);
-    let gone = check(&FakeAgent { path: dir.join("gone"), named: true }, debug_bin);
+    let found = check(
+        &FakeAgent {
+            path: made,
+            named: true,
+        },
+        debug_bin,
+    );
+    let gone = check(
+        &FakeAgent {
+            path: dir.join("gone"),
+            named: true,
+        },
+        debug_bin,
+    );
     std::fs::remove_dir_all(&dir).ok();
     ensure!(found.is_ok(), "a fresh file on disk: {found:?}");
     ensure!(gone.is_err(), "a missing file on disk accepted");

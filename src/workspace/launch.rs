@@ -23,17 +23,27 @@ pub enum LaunchWith {
     /// `brindle agent`, run in `launched_in` (`None` when that couldn't be
     /// read), with its first prompt, and `-c` or `-r` as `choose` (OpenSpec
     /// change `agents-session-list` decision 8).
-    Agent { launched_in: Option<PathBuf>, first: Option<FirstPrompt>, choose: Option<LaunchChoice> },
+    Agent {
+        launched_in: Option<PathBuf>,
+        first: Option<FirstPrompt>,
+        choose: Option<LaunchChoice>,
+    },
 }
 
 /// What a launch's tab runs (design.md decision 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchPlan {
     /// A terminal tab, running `command` or the profile's own.
-    Terminal { command: Option<(String, Vec<String>)> },
+    Terminal {
+        command: Option<(String, Vec<String>)>,
+    },
     /// An agent tab, opened as `opened` says, with its first prompt, its
     /// agent started choosing for `choose` when given.
-    Agent { opened: OpenedBy, first: Option<FirstPrompt>, choose: Option<LaunchChoice> },
+    Agent {
+        opened: OpenedBy,
+        first: Option<FirstPrompt>,
+        choose: Option<LaunchChoice>,
+    },
 }
 
 /// What a launch opens for a profile of `kind`: the profile's kind decides
@@ -43,16 +53,29 @@ pub enum LaunchPlan {
 /// reload changed in between, and is dropped.
 pub fn launch_plan(kind: ProfileKind, with: LaunchWith) -> LaunchPlan {
     match (kind, with) {
-        (ProfileKind::Terminal, LaunchWith::Command(program, args)) => {
-            LaunchPlan::Terminal { command: Some((program, args)) }
+        (ProfileKind::Terminal, LaunchWith::Command(program, args)) => LaunchPlan::Terminal {
+            command: Some((program, args)),
+        },
+        (ProfileKind::Terminal, LaunchWith::Profile | LaunchWith::Agent { .. }) => {
+            LaunchPlan::Terminal { command: None }
         }
-        (ProfileKind::Terminal, LaunchWith::Profile | LaunchWith::Agent { .. }) => LaunchPlan::Terminal { command: None },
-        (ProfileKind::Agent, LaunchWith::Agent { launched_in, first, choose }) => {
-            LaunchPlan::Agent { opened: OpenedBy::AgentCommand(launched_in), first, choose }
-        }
-        (ProfileKind::Agent, LaunchWith::Profile | LaunchWith::Command(..)) => {
-            LaunchPlan::Agent { opened: OpenedBy::Window, first: None, choose: None }
-        }
+        (
+            ProfileKind::Agent,
+            LaunchWith::Agent {
+                launched_in,
+                first,
+                choose,
+            },
+        ) => LaunchPlan::Agent {
+            opened: OpenedBy::AgentCommand(launched_in),
+            first,
+            choose,
+        },
+        (ProfileKind::Agent, LaunchWith::Profile | LaunchWith::Command(..)) => LaunchPlan::Agent {
+            opened: OpenedBy::Window,
+            first: None,
+            choose: None,
+        },
     }
 }
 
@@ -111,7 +134,12 @@ mod tests {
     /// `Workspace::launch_on`'s choice before this function: the request
     /// filtered for the host, else the active tab's directory unless the
     /// profile pins one (`active` stands for what that lookup gives).
-    fn before(requested: Option<PathBuf>, host: &Host, pins: bool, active: Option<PathBuf>) -> Option<PathBuf> {
+    fn before(
+        requested: Option<PathBuf>,
+        host: &Host,
+        pins: bool,
+        active: Option<PathBuf>,
+    ) -> Option<PathBuf> {
         let requested_cwd = requested.filter(|cwd| {
             if host.is_local() {
                 return true;
@@ -129,10 +157,16 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         };
-        let container =
-            RemoteTarget::Container { engine: "docker".into(), container: "box".into(), user: None, connect_at_launch: false, attachments_dir: None };
+        let container = RemoteTarget::Container {
+            engine: "docker".into(),
+            container: "box".into(),
+            user: None,
+            connect_at_launch: false,
+            attachments_dir: None,
+        };
         [Host::Local, Host::Remote(ssh), Host::Remote(container)]
     }
 
@@ -140,7 +174,15 @@ mod tests {
     /// with the answer is what it did before.
     #[test]
     fn the_directory_is_the_one_it_was() {
-        let requests = [None, Some("/srv/app"), Some("~"), Some("~/src"), Some("src"), Some(r"C:\src"), Some("~other")];
+        let requests = [
+            None,
+            Some("/srv/app"),
+            Some("~"),
+            Some("~/src"),
+            Some("src"),
+            Some(r"C:\src"),
+            Some("~other"),
+        ];
         let active = PathBuf::from("/active");
         for host in hosts() {
             for requested in requests.map(|r| r.map(PathBuf::from)) {
@@ -151,7 +193,12 @@ mod tests {
                         NewTabCwd::ProfileDefault => None,
                     };
                     let expected = before(requested.clone(), &host, pins, Some(active.clone()));
-                    assert_eq!(applied, expected, "{} {requested:?} pins={pins}", host.name());
+                    assert_eq!(
+                        applied,
+                        expected,
+                        "{} {requested:?} pins={pins}",
+                        host.name()
+                    );
                 }
             }
         }
@@ -164,13 +211,28 @@ mod tests {
         for host in [&ssh, &container] {
             assert_eq!(new_tab_cwd(Some("/srv".into()), host, true), given("/srv"));
             assert_eq!(new_tab_cwd(Some("~".into()), host, true), given("~"));
-            assert_eq!(new_tab_cwd(Some("~/src".into()), host, true), given("~/src"));
-            assert_eq!(new_tab_cwd(Some("src".into()), host, false), NewTabCwd::FollowActive);
-            assert_eq!(new_tab_cwd(Some(r"C:\src".into()), host, true), NewTabCwd::ProfileDefault);
-            assert_eq!(new_tab_cwd(Some("~other".into()), host, true), NewTabCwd::ProfileDefault);
+            assert_eq!(
+                new_tab_cwd(Some("~/src".into()), host, true),
+                given("~/src")
+            );
+            assert_eq!(
+                new_tab_cwd(Some("src".into()), host, false),
+                NewTabCwd::FollowActive
+            );
+            assert_eq!(
+                new_tab_cwd(Some(r"C:\src".into()), host, true),
+                NewTabCwd::ProfileDefault
+            );
+            assert_eq!(
+                new_tab_cwd(Some("~other".into()), host, true),
+                NewTabCwd::ProfileDefault
+            );
         }
         assert_eq!(new_tab_cwd(Some("src".into()), &local, true), given("src"));
-        assert_eq!(new_tab_cwd(Some(r"C:\src".into()), &local, false), given(r"C:\src"));
+        assert_eq!(
+            new_tab_cwd(Some(r"C:\src".into()), &local, false),
+            given(r"C:\src")
+        );
     }
 
     /// The profile's kind decides the tab's: a terminal profile keeps a
@@ -181,19 +243,41 @@ mod tests {
     fn the_profile_kind_decides_what_a_launch_runs() {
         let first = FirstPrompt::new("hi".into()).ok();
         let here = Some(PathBuf::from("/work"));
-        let agent = LaunchWith::Agent { launched_in: here.clone(), first: first.clone(), choose: Some(LaunchChoice::Last) };
+        let agent = LaunchWith::Agent {
+            launched_in: here.clone(),
+            first: first.clone(),
+            choose: Some(LaunchChoice::Last),
+        };
         let command = LaunchWith::Command("htop".into(), vec!["-d".into()]);
         let terminal = |command: Option<(&str, &[&str])>| LaunchPlan::Terminal {
-            command: command.map(|(p, a)| (p.to_string(), a.iter().map(|a| a.to_string()).collect())),
+            command: command
+                .map(|(p, a)| (p.to_string(), a.iter().map(|a| a.to_string()).collect())),
         };
-        assert_eq!(launch_plan(ProfileKind::Terminal, LaunchWith::Profile), terminal(None));
-        assert_eq!(launch_plan(ProfileKind::Terminal, command.clone()), terminal(Some(("htop", &["-d"]))));
-        assert_eq!(launch_plan(ProfileKind::Terminal, agent.clone()), terminal(None));
+        assert_eq!(
+            launch_plan(ProfileKind::Terminal, LaunchWith::Profile),
+            terminal(None)
+        );
+        assert_eq!(
+            launch_plan(ProfileKind::Terminal, command.clone()),
+            terminal(Some(("htop", &["-d"])))
+        );
+        assert_eq!(
+            launch_plan(ProfileKind::Terminal, agent.clone()),
+            terminal(None)
+        );
         assert_eq!(
             launch_plan(ProfileKind::Agent, agent),
-            LaunchPlan::Agent { opened: OpenedBy::AgentCommand(here), first, choose: Some(LaunchChoice::Last) }
+            LaunchPlan::Agent {
+                opened: OpenedBy::AgentCommand(here),
+                first,
+                choose: Some(LaunchChoice::Last)
+            }
         );
-        let window = LaunchPlan::Agent { opened: OpenedBy::Window, first: None, choose: None };
+        let window = LaunchPlan::Agent {
+            opened: OpenedBy::Window,
+            first: None,
+            choose: None,
+        };
         assert_eq!(launch_plan(ProfileKind::Agent, LaunchWith::Profile), window);
         assert_eq!(launch_plan(ProfileKind::Agent, command), window);
     }

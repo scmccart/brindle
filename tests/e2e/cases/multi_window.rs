@@ -10,9 +10,24 @@ use crate::{Ctx, Outcome, Result, ensure};
 /// first Brindle has started, and it takes `session.lock` before GPUI
 /// starts, so the second runs beside it. Both runs must use the same
 /// config: they share the case's `config.toml`.
-pub(super) fn two_processes<'a>(ctx: &Ctx, first: Run<'a>, second: Run<'a>) -> Result<(Output, Output)> {
-    let attached = || Ok(listed_sessions(ctx)?.iter().any(|&(_, attached)| attached).then_some(()));
-    two_processes_after(ctx, "the first Brindle's session listed", attached, first, second)
+pub(super) fn two_processes<'a>(
+    ctx: &Ctx,
+    first: Run<'a>,
+    second: Run<'a>,
+) -> Result<(Output, Output)> {
+    let attached = || {
+        Ok(listed_sessions(ctx)?
+            .iter()
+            .any(|&(_, attached)| attached)
+            .then_some(()))
+    };
+    two_processes_after(
+        ctx,
+        "the first Brindle's session listed",
+        attached,
+        first,
+        second,
+    )
 }
 
 /// [`two_processes`], starting `second` once `ready` gives a value (polled
@@ -38,7 +53,12 @@ pub(super) fn two_processes_after<'a>(
             Ok(false) => Err(format!("the first run ended before {what}")),
             Err(why) => Err(why),
         };
-        (first.join().unwrap_or_else(|_| Err("first run panicked".into())), second)
+        (
+            first
+                .join()
+                .unwrap_or_else(|_| Err("first run panicked".into())),
+            second,
+        )
     });
     Ok((first?, second?))
 }
@@ -53,8 +73,20 @@ pub fn second_process_local(ctx: &Ctx) -> Result<Outcome> {
         .action("new_tab_with_profile_1")
         .dump_at(4.5);
     let (first, second) = two_processes(ctx, first, second)?;
-    ensure!(second.dump.tabs.len() == 3, "second tabs: {:?}", second.dump.tabs);
-    ensure!(first.dump.tabs.len() == 1, "first tabs: {:?}", first.dump.tabs);
-    ensure!(!first.dump.screen.concat().contains("from-second"), "first screen: {:?}", first.dump.screen);
+    ensure!(
+        second.dump.tabs.len() == 3,
+        "second tabs: {:?}",
+        second.dump.tabs
+    );
+    ensure!(
+        first.dump.tabs.len() == 1,
+        "first tabs: {:?}",
+        first.dump.tabs
+    );
+    ensure!(
+        !first.dump.screen.concat().contains("from-second"),
+        "first screen: {:?}",
+        first.dump.screen
+    );
     Ok(Outcome::Pass)
 }

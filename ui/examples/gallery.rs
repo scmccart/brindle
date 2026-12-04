@@ -26,31 +26,32 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use brindle_ui::{
-    ActiveTheme, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, Checkbox, Combobox, ComboboxEvent, Command,
-    CommandEvent, CommandGroup, CommandItem,
-    Badge, ContextMenu, ContextMenuTarget, Dialog, Dismiss, DropdownMenu, EdgeBar, FocusScope, FocusStops, Icon, Input, ItemKey, Kbd,
-    MenuEntry, MenuEvent, MenuItem, Modality, Overlay, Popover, PopoverContent, Select, SelectEvent, SelectOption,
-    Separator,
-    Switch, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger, TabWidth, TextInput, Toggle, ToggleSize,
-    ThemeScope, ToggleVariant, Tokens, Tooltip, TooltipFor, UiTheme,
+    ActiveTheme, Badge, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, Checkbox,
+    Combobox, ComboboxEvent, Command, CommandEvent, CommandGroup, CommandItem, ContextMenu,
+    ContextMenuTarget, Dialog, Dismiss, DropdownMenu, EdgeBar, FocusScope, FocusStops, Icon, Input,
+    ItemKey, Kbd, MenuEntry, MenuEvent, MenuItem, Modality, Overlay, Popover, PopoverContent,
+    Select, SelectEvent, SelectOption, Separator, Switch, TabActivate, TabContextMenu, TabList,
+    TabMove, TabTrigger, TabWidth, TextInput, ThemeScope, Toggle, ToggleSize, ToggleVariant,
+    Tokens, Tooltip, TooltipFor, UiTheme,
 };
 use brindle_ui::{
-    Alert, AlertVariant, BubblePart, Confirmation, ConfirmationAction, ConfirmationState, ConfirmationTone,
-    LOADER_STEPS, Loader, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus, PromptInput, PromptInputEvent,
-    PromptStatus, Reasoning, Shimmer, Tool, ToolStatus,
+    Alert, AlertVariant, BubblePart, Confirmation, ConfirmationAction, ConfirmationState,
+    ConfirmationTone, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus,
+    PromptInput, PromptInputEvent, PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool,
+    ToolStatus,
+};
+use brindle_ui::{
+    Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind,
+    Piece as TablePiece, Response, RichBlock, RunStyle, Table, Task,
 };
 use brindle_ui::{Diff, DiffRowData, DiffSign};
-use brindle_ui::{
-    Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece as TablePiece, Response, RichBlock,
-    RunStyle, Table, Task,
+use gpui::{
+    App, Application, Bounds, ClickEvent, Context, DismissEvent, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, Hsla, MouseDownEvent, Pixels, Point, ScrollHandle,
+    SharedString, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    prelude::*, px, rems, rgb, size,
 };
 use std::sync::Arc;
-use gpui::{
-    App, Application, Bounds, ClickEvent, Context, DismissEvent, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla,
-    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rems, rgb, size,
-};
 
 /// Bounds the gallery records as components paint, by name, for the checks
 /// (and the popovers' triggers).
@@ -86,7 +87,12 @@ struct ScopePanel {
 
 impl RenderOnce for ScopePanel {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { name, ring, readings, menu } = self;
+        let Self {
+            name,
+            ring,
+            readings,
+            menu,
+        } = self;
         let t = cx.ui_theme();
         let scope = cx.scoped_theme();
         let id = |part: &str| SharedString::from(format!("scope-{name}-{part}"));
@@ -104,13 +110,21 @@ impl RenderOnce for ScopePanel {
                     menu.open_on_press(event, context_entries(), window, cx);
                 });
             })
-            .child(div().text_size(px(12.)).text_color(t.muted_foreground).child("Right-click for a menu in this set"))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.muted_foreground)
+                    .child("Right-click for a menu in this set"),
+            )
             .child(
                 div()
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(Button::new(id("default"), "Default").tooltip_for("A tooltip in this set", None))
+                    .child(
+                        Button::new(id("default"), "Default")
+                            .tooltip_for("A tooltip in this set", None),
+                    )
                     .child(Button::new(id("outline"), "Outline").variant(ButtonVariant::Outline)),
             )
             .child(
@@ -118,11 +132,17 @@ impl RenderOnce for ScopePanel {
                     .w(px(CARD_DEMO_WIDTH))
                     .h(px(64.))
                     .ring(true)
-                    .colors(CardColors { ring, ..CardColors::default() })
+                    .colors(CardColors {
+                        ring,
+                        ..CardColors::default()
+                    })
                     .header(
                         CardHeader::new(id("card-header"))
                             .title("Card, ring on")
-                            .badge(Badge::new("badge", t.muted_foreground).tooltip("The badge's tooltip")),
+                            .badge(
+                                Badge::new("badge", t.muted_foreground)
+                                    .tooltip("The badge's tooltip"),
+                            ),
                     )
                     .child(div().px_2().py_1().text_size(px(12.)).child("bg-card")),
             )
@@ -223,13 +243,14 @@ const LAYOUT_REASON: &str = "connecting to the terminal server";
 /// An 8×8 PNG, a red and green gradient on blue: the image attachment's
 /// picture in the prompt input's row.
 const GALLERY_PNG: [u8; 166] = [
-    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0, 75, 109, 41,
-    220, 0, 0, 0, 109, 73, 68, 65, 84, 120, 218, 21, 206, 81, 17, 0, 81, 8, 66, 81, 163, 24, 133, 40, 68, 49, 202, 141,
-    66, 20, 162, 236, 91, 63, 57, 12, 227, 204, 176, 131, 6, 15, 55, 48, 100, 232, 48, 179, 236, 162, 197, 203, 45, 44,
-    89, 186, 15, 196, 10, 9, 139, 19, 136, 136, 234, 129, 89, 35, 99, 115, 6, 19, 83, 63, 56, 246, 208, 225, 227, 14,
-    142, 28, 189, 7, 255, 236, 27, 120, 213, 23, 254, 23, 232, 123, 98, 194, 6, 5, 135, 203, 31, 39, 52, 15, 202, 22,
-    21, 151, 235, 95, 78, 105, 249, 0, 222, 168, 96, 1, 180, 155, 180, 109, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
-    130,
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0,
+    0, 0, 75, 109, 41, 220, 0, 0, 0, 109, 73, 68, 65, 84, 120, 218, 21, 206, 81, 17, 0, 81, 8, 66,
+    81, 163, 24, 133, 40, 68, 49, 202, 141, 66, 20, 162, 236, 91, 63, 57, 12, 227, 204, 176, 131,
+    6, 15, 55, 48, 100, 232, 48, 179, 236, 162, 197, 203, 45, 44, 89, 186, 15, 196, 10, 9, 139, 19,
+    136, 136, 234, 129, 89, 35, 99, 115, 6, 19, 83, 63, 56, 246, 208, 225, 227, 14, 142, 28, 189,
+    7, 255, 236, 27, 120, 213, 23, 254, 23, 232, 123, 98, 194, 6, 5, 135, 203, 31, 39, 52, 15, 202,
+    22, 21, 151, 235, 95, 78, 105, 249, 0, 222, 168, 96, 1, 180, 155, 180, 109, 0, 0, 0, 0, 73, 69,
+    78, 68, 174, 66, 96, 130,
 ];
 
 /// The window's size: fixed, so the edge cases know where the edges are.
@@ -242,8 +263,11 @@ fn main() {
     }
     // A title of its own per check run, which is how the checks find the
     // window to post messages to.
-    let title: SharedString =
-        if check { format!("brindle-ui gallery --check {}", std::process::id()).into() } else { "brindle-ui gallery".into() };
+    let title: SharedString = if check {
+        format!("brindle-ui gallery --check {}", std::process::id()).into()
+    } else {
+        "brindle-ui gallery".into()
+    };
     Application::new().run(move |cx: &mut App| {
         brindle_ui::init(cx);
         cx.bind_keys(brindle_ui::default_bindings());
@@ -253,7 +277,10 @@ fn main() {
             .open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions { title: Some(title.clone()), ..Default::default() }),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(title.clone()),
+                        ..Default::default()
+                    }),
                     window_min_size: Some(WINDOW_SIZE),
                     ..Default::default()
                 },
@@ -270,13 +297,16 @@ fn main() {
         .detach();
         cx.activate(true);
         if check {
-            cx.spawn(async move |cx| check::run(window, title, cx.clone()).await).detach();
+            cx.spawn(async move |cx| check::run(window, title, cx.clone()).await)
+                .detach();
         } else {
             // The loader and the shimmer move at 10 steps a second, as in
             // Brindle; the checks keep them still.
             cx.spawn(async move |cx| {
                 loop {
-                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
                     let stepped = window.update(cx, |gallery, _, cx| {
                         gallery.motion_step = gallery.motion_step.wrapping_add(1);
                         cx.notify();
@@ -299,14 +329,19 @@ fn command_groups() -> Vec<CommandGroup> {
     vec![
         CommandGroup::new(
             "Tabs",
-            [CommandItem::new("New Tab").shortcut("ctrl-shift-t"), CommandItem::new("Close Tab").shortcut("ctrl-shift-w")],
+            [
+                CommandItem::new("New Tab").shortcut("ctrl-shift-t"),
+                CommandItem::new("Close Tab").shortcut("ctrl-shift-w"),
+            ],
         ),
         CommandGroup::new(
             "Panes",
             [
                 CommandItem::new("Split Right").detail("a zone to the right"),
                 CommandItem::new("Split Down").detail("a zone below"),
-                CommandItem::new("Attach").detail("no detached session").disabled(true),
+                CommandItem::new("Attach")
+                    .detail("no detached session")
+                    .disabled(true),
             ],
         )
         .separator(true),
@@ -316,7 +351,13 @@ fn command_groups() -> Vec<CommandGroup> {
 
 /// The shells the gallery's select offers: `zsh` is disabled.
 fn shells() -> Vec<SelectOption> {
-    vec!["bash".into(), "fish".into(), "foot".into(), SelectOption::new("zsh").disabled(true), "nu".into()]
+    vec![
+        "bash".into(),
+        "fish".into(),
+        "foot".into(),
+        SelectOption::new("zsh").disabled(true),
+        "nu".into(),
+    ]
 }
 
 /// The combobox's options: font families, monospace ones first under their
@@ -324,8 +365,26 @@ fn shells() -> Vec<SelectOption> {
 fn families() -> Vec<CommandGroup> {
     vec![
         CommandGroup::unnamed(["Default"]),
-        CommandGroup::new("Monospace", ["Cascadia Mono", "Consolas", "DejaVu Sans Mono", "JetBrains Mono"]),
-        CommandGroup::new("Other", ["Arial", "Cantarell", "DejaVu Sans", "Inter", "Segoe UI", "Ubuntu"]),
+        CommandGroup::new(
+            "Monospace",
+            [
+                "Cascadia Mono",
+                "Consolas",
+                "DejaVu Sans Mono",
+                "JetBrains Mono",
+            ],
+        ),
+        CommandGroup::new(
+            "Other",
+            [
+                "Arial",
+                "Cantarell",
+                "DejaVu Sans",
+                "Inter",
+                "Segoe UI",
+                "Ubuntu",
+            ],
+        ),
     ]
 }
 
@@ -345,10 +404,19 @@ fn context_entries() -> Vec<MenuEntry> {
 /// labels and `zsh` disabled.
 fn dropdown_entries() -> Vec<MenuEntry> {
     vec![
-        MenuItem::new("bash").description("the default shell").shortcut("ctrl-alt-1").into(),
+        MenuItem::new("bash")
+            .description("the default shell")
+            .shortcut("ctrl-alt-1")
+            .into(),
         MenuItem::new("fish").shortcut("ctrl-alt-2").into(),
-        MenuItem::new("toolbox").description("toolbox container · dev").shortcut("ctrl-alt-3").into(),
-        MenuItem::new("zsh").description("not installed").disabled(true).into(),
+        MenuItem::new("toolbox")
+            .description("toolbox container · dev")
+            .shortcut("ctrl-alt-3")
+            .into(),
+        MenuItem::new("zsh")
+            .description("not installed")
+            .disabled(true)
+            .into(),
         MenuEntry::Separator,
         MenuItem::new("Settings…").into(),
     ]
@@ -359,7 +427,12 @@ fn long_entries() -> Vec<MenuEntry> {
     (1..=40)
         .map(|n| {
             let item = MenuItem::new(format!("Profile {n}"));
-            if n <= 9 { item.shortcut(format!("ctrl-alt-{n}")) } else { item }.into()
+            if n <= 9 {
+                item.shortcut(format!("ctrl-alt-{n}"))
+            } else {
+                item
+            }
+            .into()
         })
         .collect()
 }
@@ -422,15 +495,28 @@ pub struct TabsDemo {
 /// - `crowded`: six sessions in a list too narrow for them.
 fn initial_tabs() -> HashMap<&'static str, TabsDemo> {
     let labelled = |labels: &[&'static str]| -> Vec<DemoTab> {
-        labels.iter().enumerate().map(|(id, label)| DemoTab::new(id, *label)).collect()
+        labels
+            .iter()
+            .enumerate()
+            .map(|(id, label)| DemoTab::new(id, *label))
+            .collect()
     };
     let mut pill = labelled(&["Account", "Password", "Billing", "Settings"]);
     pill[2].disabled = true;
     let plain = labelled(&["Overview", "Analytics", "Reports", "Notifications"]);
     let strip = vec![
-        DemoTab { colors: Some((0x1a1b26, 0xc0caf5)), ..DemoTab::new(0, "bash") },
-        DemoTab { colors: Some((0xfdf6e3, 0x657b83)), ..DemoTab::new(1, "nvim ~/src/brindle/ui/src/components/tabs.rs") },
-        DemoTab { icon: true, ..DemoTab::new(2, "ssh: work") },
+        DemoTab {
+            colors: Some((0x1a1b26, 0xc0caf5)),
+            ..DemoTab::new(0, "bash")
+        },
+        DemoTab {
+            colors: Some((0xfdf6e3, 0x657b83)),
+            ..DemoTab::new(1, "nvim ~/src/brindle/ui/src/components/tabs.rs")
+        },
+        DemoTab {
+            icon: true,
+            ..DemoTab::new(2, "ssh: work")
+        },
         DemoTab {
             status: Some(0xe0af68),
             bell: true,
@@ -439,12 +525,38 @@ fn initial_tabs() -> HashMap<&'static str, TabsDemo> {
             ..DemoTab::new(3, "cargo build")
         },
     ];
-    let crowded = (0..6).map(|n| DemoTab::new(n, format!("Session {}", n + 1))).collect();
+    let crowded = (0..6)
+        .map(|n| DemoTab::new(n, format!("Session {}", n + 1)))
+        .collect();
     HashMap::from([
-        ("default", TabsDemo { tabs: pill, active: 1 }),
-        ("plain", TabsDemo { tabs: plain, active: 1 }),
-        ("strip", TabsDemo { tabs: strip, active: 0 }),
-        ("crowded", TabsDemo { tabs: crowded, active: 0 }),
+        (
+            "default",
+            TabsDemo {
+                tabs: pill,
+                active: 1,
+            },
+        ),
+        (
+            "plain",
+            TabsDemo {
+                tabs: plain,
+                active: 1,
+            },
+        ),
+        (
+            "strip",
+            TabsDemo {
+                tabs: strip,
+                active: 0,
+            },
+        ),
+        (
+            "crowded",
+            TabsDemo {
+                tabs: crowded,
+                active: 0,
+            },
+        ),
     ])
 }
 
@@ -496,21 +608,31 @@ fn entry_label(entries: &[MenuEntry], key: &ItemKey) -> String {
 /// `name`, in window coordinates.
 fn recorded(element: impl IntoElement, name: &str, records: &Records) -> Div {
     let (name, records) = (name.to_string(), records.clone());
-    div().child(element).on_children_prepainted(move |bounds, _, _| {
-        if let Some(first) = bounds.first() {
-            records.borrow_mut().insert(name.clone(), *first);
-        }
-    })
+    div()
+        .child(element)
+        .on_children_prepainted(move |bounds, _, _| {
+            if let Some(first) = bounds.first() {
+                records.borrow_mut().insert(name.clone(), *first);
+            }
+        })
 }
 
 /// A section heading.
 fn heading(text: &'static str, cx: &App) -> Div {
-    div().text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM).text_color(cx.ui_theme().muted_foreground).child(text)
+    div()
+        .text_size(px(12.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(cx.ui_theme().muted_foreground)
+        .child(text)
 }
 
 /// A label beside a control.
 fn label(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().w(px(96.)).flex_none().text_color(cx.ui_theme().muted_foreground).child(text.into())
+    div()
+        .w(px(96.))
+        .flex_none()
+        .text_color(cx.ui_theme().muted_foreground)
+        .child(text.into())
 }
 
 // ---- the gallery ---------------------------------------------------------------
@@ -605,20 +727,45 @@ enum DemoItem {
 fn demo_conversation() -> Vec<DemoItem> {
     use DemoItem::{Message, Tool};
     let mut items = vec![
-        Message(MessageFrom::User, BubblePart::Whole, "Why does the build fail on Windows?".into()),
+        Message(
+            MessageFrom::User,
+            BubblePart::Whole,
+            "Why does the build fail on Windows?".into(),
+        ),
         Tool(Icon::FileText, "Read build-windows.yml", ToolStatus::Done),
-        Tool(Icon::Terminal, "cargo build --release --locked --target x86_64-pc-windows-msvc", ToolStatus::Failed),
-        Message(MessageFrom::Assistant, BubblePart::First, "The release build needs the SDK's fxc.exe.".into()),
+        Tool(
+            Icon::Terminal,
+            "cargo build --release --locked --target x86_64-pc-windows-msvc",
+            ToolStatus::Failed,
+        ),
+        Message(
+            MessageFrom::Assistant,
+            BubblePart::First,
+            "The release build needs the SDK's fxc.exe.".into(),
+        ),
         Message(
             MessageFrom::Assistant,
             BubblePart::Middle,
-            "It is looked for on PATH, then in SDK 10.0.26100.0, then where GPUI_FXC_PATH says.".into(),
+            "It is looked for on PATH, then in SDK 10.0.26100.0, then where GPUI_FXC_PATH says."
+                .into(),
         ),
-        Message(MessageFrom::Assistant, BubblePart::Last, "Set GPUI_FXC_PATH from the runner's newest SDK.".into()),
+        Message(
+            MessageFrom::Assistant,
+            BubblePart::Last,
+            "Set GPUI_FXC_PATH from the runner's newest SDK.".into(),
+        ),
     ];
     for n in 1..=6 {
-        items.push(Message(MessageFrom::User, BubblePart::Whole, format!("Another question, number {n}.").into()));
-        items.push(Message(MessageFrom::Assistant, BubblePart::Whole, format!("Another answer,\nnumber {n}.").into()));
+        items.push(Message(
+            MessageFrom::User,
+            BubblePart::Whole,
+            format!("Another question, number {n}.").into(),
+        ));
+        items.push(Message(
+            MessageFrom::Assistant,
+            BubblePart::Whole,
+            format!("Another answer,\nnumber {n}.").into(),
+        ));
     }
     items
 }
@@ -634,11 +781,15 @@ fn render_demo_item(item: &DemoItem, ix: usize) -> gpui::AnyElement {
                         .size(ButtonSize::IconXs)
                         .tooltip_for("Copy", None),
                 ),
-                (MessageFrom::Assistant, BubblePart::First | BubblePart::Middle) | (MessageFrom::User, _) => message,
+                (MessageFrom::Assistant, BubblePart::First | BubblePart::Middle)
+                | (MessageFrom::User, _) => message,
             };
             message.into_any_element()
         }
-        DemoItem::Tool(icon, title, status) => div().py_1().child(Tool::new(*icon, *title, *status)).into_any_element(),
+        DemoItem::Tool(icon, title, status) => div()
+            .py_1()
+            .child(Tool::new(*icon, *title, *status))
+            .into_any_element(),
     };
     div().px_4().child(item).into_any_element()
 }
@@ -656,7 +807,7 @@ fn render_demo_top_row(cx: &App) -> gpui::AnyElement {
         .gap_2()
         .text_size(px(12.))
         .text_color(t.muted_foreground)
-        .child(Loader::new().color(t.muted_foreground))
+        .child(Spinner::new().color(t.muted_foreground))
         .child("Earlier messages")
         .into_any_element()
 }
@@ -676,7 +827,11 @@ fn rich(pieces: &[Piece]) -> Inline {
         runs.push((piece.len(), *style));
         if let Some((target, tooltip)) = link {
             let target: SharedString = target.to_string().into();
-            links.push(InlineLink { range: start..text.len(), tooltip: tooltip.then(|| target.clone()), target });
+            links.push(InlineLink {
+                range: start..text.len(),
+                tooltip: tooltip.then(|| target.clone()),
+                target,
+            });
         }
     }
     Inline::new(text, runs, links).expect("the demo's texts are valid")
@@ -692,10 +847,28 @@ fn table_pieces() -> Vec<(&'static str, Arc<RichBlock>)> {
     let text = |s: String| Inline::plain(s);
     let head = vec![text("Row".into()), text("Note".into())];
     let rows = |range: std::ops::Range<usize>| -> Vec<Vec<Inline>> {
-        range.map(|n| vec![text(n.to_string()), text(if n == 4 { "a longer note that wraps".into() } else { format!("note {n}") })]).collect()
+        range
+            .map(|n| {
+                vec![
+                    text(n.to_string()),
+                    text(if n == 4 {
+                        "a longer note that wraps".into()
+                    } else {
+                        format!("note {n}")
+                    }),
+                ]
+            })
+            .collect()
     };
     let piece = |rows: Vec<Vec<Inline>>, piece: TablePiece| {
-        Arc::new(RichBlock::Table(Table::new(vec![ColumnAlign::End, ColumnAlign::Start], head.clone(), rows).with_piece(piece)))
+        Arc::new(RichBlock::Table(
+            Table::new(
+                vec![ColumnAlign::End, ColumnAlign::Start],
+                head.clone(),
+                rows,
+            )
+            .with_piece(piece),
+        ))
     };
     vec![
         ("table-piece:first", piece(rows(1..3), TablePiece::First)),
@@ -706,11 +879,26 @@ fn table_pieces() -> Vec<(&'static str, Arc<RichBlock>)> {
 
 fn demo_response() -> Vec<Arc<RichBlock>> {
     let plain = RunStyle::default();
-    let strong = RunStyle { strong: true, ..plain };
-    let emphasis = RunStyle { emphasis: true, ..plain };
-    let strike = RunStyle { strike: true, ..plain };
-    let code = RunStyle { code: true, ..plain };
-    let muted = RunStyle { muted: true, ..plain };
+    let strong = RunStyle {
+        strong: true,
+        ..plain
+    };
+    let emphasis = RunStyle {
+        emphasis: true,
+        ..plain
+    };
+    let strike = RunStyle {
+        strike: true,
+        ..plain
+    };
+    let code = RunStyle {
+        code: true,
+        ..plain
+    };
+    let muted = RunStyle {
+        muted: true,
+        ..plain
+    };
     let text = |s: &str| Inline::plain(s.to_string());
     let paragraph = |s: &str| RichBlock::Paragraph(text(s));
     let item = |task, blocks| ListItem { task, blocks };
@@ -786,14 +974,42 @@ impl Gallery {
     fn handle_names() -> Vec<String> {
         let mut names: Vec<String> = ButtonVariant::ALL
             .iter()
-            .flat_map(|variant| ButtonSize::ALL.iter().map(move |size| Self::button_name(*variant, *size)))
+            .flat_map(|variant| {
+                ButtonSize::ALL
+                    .iter()
+                    .map(move |size| Self::button_name(*variant, *size))
+            })
             .collect();
         names.extend(
             [
-                "disabled", "icon-label", "behind", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog",
-                "command-popover", "corner-0", "corner-1", "corner-2", "corner-3", "checkbox", "checkbox-off", "switch",
-                "switch-off", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "tabs-default",
-                "tabs-plain", "tabs-strip", "confirm-allow", "confirm-reject", "login-google", "login-key",
+                "disabled",
+                "icon-label",
+                "behind",
+                "open-dialog",
+                "open-stubborn",
+                "open-sticky",
+                "open-command-dialog",
+                "command-popover",
+                "corner-0",
+                "corner-1",
+                "corner-2",
+                "corner-3",
+                "checkbox",
+                "checkbox-off",
+                "switch",
+                "switch-off",
+                "theme",
+                "toggle",
+                "toggle-off",
+                "dropdown-trigger",
+                "long-dropdown-trigger",
+                "tabs-default",
+                "tabs-plain",
+                "tabs-strip",
+                "confirm-allow",
+                "confirm-reject",
+                "login-google",
+                "login-key",
             ]
             .map(String::from),
         );
@@ -805,29 +1021,47 @@ impl Gallery {
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let handles: HashMap<String, FocusHandle> =
-            Self::handle_names().into_iter().map(|name| (name, cx.focus_handle())).collect();
+        let handles: HashMap<String, FocusHandle> = Self::handle_names()
+            .into_iter()
+            .map(|name| (name, cx.focus_handle()))
+            .collect();
         let context_menu = cx.new(|_| ContextMenu::new());
         // Triggers with a focus handle, for the keys, and no `on_click`:
         // the dropdown takes the press and the keys itself.
         let trigger = |id: &'static str, text: &'static str, handle: FocusHandle| {
             move |_open: bool, _: &mut Window, _: &mut App| {
-                Button::new(id, text).variant(ButtonVariant::Outline).icon(Icon::ChevronDown).focus(&handle)
+                Button::new(id, text)
+                    .variant(ButtonVariant::Outline)
+                    .icon(Icon::ChevronDown)
+                    .focus(&handle)
             }
         };
         let dropdown = cx.new(|_| {
-            DropdownMenu::new(trigger("dropdown-trigger", "Profiles", handles["dropdown-trigger"].clone()), dropdown_entries())
+            DropdownMenu::new(
+                trigger(
+                    "dropdown-trigger",
+                    "Profiles",
+                    handles["dropdown-trigger"].clone(),
+                ),
+                dropdown_entries(),
+            )
         });
         let long_dropdown = cx.new(|_| {
             DropdownMenu::new(
-                trigger("long-dropdown-trigger", "Forty profiles", handles["long-dropdown-trigger"].clone()),
+                trigger(
+                    "long-dropdown-trigger",
+                    "Forty profiles",
+                    handles["long-dropdown-trigger"].clone(),
+                ),
                 long_entries(),
             )
         });
         let name = cx.new(|cx| TextInput::new("", cx).with_placeholder("Name"));
         let email = cx.new(|cx| TextInput::new("not an address", cx).with_placeholder("Email"));
         let shell = cx.new(|cx| Select::new(shells(), Some(0), cx));
-        let editor = cx.new(|cx| Select::new(["vim", "emacs", "nano"], None, cx).with_placeholder("Pick an editor…"));
+        let editor = cx.new(|cx| {
+            Select::new(["vim", "emacs", "nano"], None, cx).with_placeholder("Pick an editor…")
+        });
         let off = cx.new(|cx| Select::new(["unavailable"], Some(0), cx));
         off.update(cx, |select, cx| select.set_disabled(true, window, cx));
         let family = cx.new(|cx| {
@@ -841,9 +1075,12 @@ impl Gallery {
             let count = conversation_items.borrow().len();
             let items = conversation_items.clone();
             cx.new(|cx| {
-                let mut scroller =
-                    MessageScroller::new(count, move |ix, _, _| render_demo_item(&items.borrow()[ix], ix), cx)
-                        .with_top_row(|_, cx| render_demo_top_row(cx));
+                let mut scroller = MessageScroller::new(
+                    count,
+                    move |ix, _, _| render_demo_item(&items.borrow()[ix], ix),
+                    cx,
+                )
+                .with_top_row(|_, cx| render_demo_top_row(cx));
                 scroller.show_top_row(true, cx);
                 scroller
             })
@@ -853,26 +1090,50 @@ impl Gallery {
             prompt.set_placeholder("Ask anything…", cx);
             // An agent's options under the input, as an agent zone shows
             // them (OpenSpec change `agents-commands`).
-            let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into() };
-            prompt.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), item("effort", "Medium")], cx);
+            let item = |key: &str, label: &str| brindle_ui::FooterItem {
+                key: key.to_string().into(),
+                label: label.to_string().into(),
+            };
+            prompt.set_footer(
+                vec![
+                    item("mode", "Auto"),
+                    item("model", "Opus"),
+                    item("effort", "Medium"),
+                ],
+                cx,
+            );
             // The next prompt's attachments (OpenSpec change
             // `agents-prompt-context`): a command's output and a file, and
             // an image with its picture (`agents-prompt-images`).
-            let attached = |key: &str, icon, name: &str, detail: Option<&str>| brindle_ui::AttachmentItem {
-                key: key.to_string().into(),
-                icon,
-                name: name.to_string().into(),
-                detail: detail.map(|detail| detail.to_string().into()),
-                picture: None,
-            };
-            let picture = std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, GALLERY_PNG.to_vec()));
+            let attached =
+                |key: &str, icon, name: &str, detail: Option<&str>| brindle_ui::AttachmentItem {
+                    key: key.to_string().into(),
+                    icon,
+                    name: name.to_string().into(),
+                    detail: detail.map(|detail| detail.to_string().into()),
+                    picture: None,
+                };
+            let picture = std::sync::Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                GALLERY_PNG.to_vec(),
+            ));
             prompt.set_attachments(
                 vec![
-                    attached("0", brindle_ui::Icon::Terminal, "cargo test --workspace --locked", Some("12 KiB")),
+                    attached(
+                        "0",
+                        brindle_ui::Icon::Terminal,
+                        "cargo test --workspace --locked",
+                        Some("12 KiB"),
+                    ),
                     attached("1", brindle_ui::Icon::FileText, "main.rs", None),
                     brindle_ui::AttachmentItem {
                         picture: Some(picture),
-                        ..attached("2", brindle_ui::Icon::Image, "pasted image", Some("PNG · 166 B"))
+                        ..attached(
+                            "2",
+                            brindle_ui::Icon::Image,
+                            "pasted image",
+                            Some("PNG · 166 B"),
+                        )
                     },
                 ],
                 cx,
@@ -882,8 +1143,14 @@ impl Gallery {
             // in its own tone (`agents-usage-claude`).
             let note = brindle_ui::FooterNote {
                 parts: vec![
-                    brindle_ui::FooterPart { label: "Context 7% · 29.8k/400k".into(), tone: brindle_ui::FooterTone::Muted },
-                    brindle_ui::FooterPart { label: "Week 81% · resets 2d".into(), tone: brindle_ui::FooterTone::Warning },
+                    brindle_ui::FooterPart {
+                        label: "Context 7% · 29.8k/400k".into(),
+                        tone: brindle_ui::FooterTone::Muted,
+                    },
+                    brindle_ui::FooterPart {
+                        label: "Week 81% · resets 2d".into(),
+                        tone: brindle_ui::FooterTone::Warning,
+                    },
                 ],
             };
             prompt.set_footer_note(Some(note), cx);
@@ -894,7 +1161,10 @@ impl Gallery {
         let full_prompt = cx.new(|cx| {
             let mut prompt = PromptInput::new(cx);
             prompt.set_placeholder("Ask anything…", cx);
-            let note = brindle_ui::FooterNote::one("Context 85% · 340k/400k", brindle_ui::FooterTone::Warning);
+            let note = brindle_ui::FooterNote::one(
+                "Context 85% · 340k/400k",
+                brindle_ui::FooterTone::Warning,
+            );
             prompt.set_footer_note(Some(note), cx);
             prompt
         });
@@ -933,7 +1203,11 @@ impl Gallery {
             cx.subscribe(&command, |this, command, event: &CommandEvent, cx| {
                 let entry = match event {
                     CommandEvent::Confirmed(ix) => {
-                        let label = command.read(cx).item(*ix).map(|item| item.label.to_string()).unwrap_or_default();
+                        let label = command
+                            .read(cx)
+                            .item(*ix)
+                            .map(|item| item.label.to_string())
+                            .unwrap_or_default();
                         format!("confirmed:{label}")
                     }
                     CommandEvent::Cancelled => "cancelled".to_string(),
@@ -943,7 +1217,8 @@ impl Gallery {
             }),
             cx.subscribe(&context_menu, |this, _, event: &MenuEvent, cx| {
                 let MenuEvent::Selected(key) = event;
-                this.menu_log.push(format!("context:{}", entry_label(&context_entries(), key)));
+                this.menu_log
+                    .push(format!("context:{}", entry_label(&context_entries(), key)));
                 cx.notify();
             }),
             cx.subscribe(&dropdown, |this, dropdown, event: &MenuEvent, cx| {
@@ -965,10 +1240,16 @@ impl Gallery {
                     PromptInputEvent::Submit(text) => {
                         let count = {
                             let mut items = this.conversation_items.borrow_mut();
-                            items.push(DemoItem::Message(MessageFrom::User, BubblePart::Whole, text.clone().into()));
+                            items.push(DemoItem::Message(
+                                MessageFrom::User,
+                                BubblePart::Whole,
+                                text.clone().into(),
+                            ));
                             items.len()
                         };
-                        this.conversation.update(cx, |scroller, cx| scroller.splice(count - 1..count - 1, 1, cx));
+                        this.conversation.update(cx, |scroller, cx| {
+                            scroller.splice(count - 1..count - 1, 1, cx)
+                        });
                         prompt.update(cx, |prompt, cx| prompt.set_text("", cx));
                         format!("submit:{text}")
                     }
@@ -1038,7 +1319,10 @@ impl Gallery {
 
     /// The focus handle of the control called `name`.
     pub fn handle(&self, name: &str) -> FocusHandle {
-        self.handles.get(name).unwrap_or_else(|| panic!("no control named {name:?}")).clone()
+        self.handles
+            .get(name)
+            .unwrap_or_else(|| panic!("no control named {name:?}"))
+            .clone()
     }
 
     pub fn clicks(&self, name: &str) -> usize {
@@ -1063,7 +1347,14 @@ impl Gallery {
 
     pub fn set_dark(&mut self, dark: bool, cx: &mut Context<Self>) {
         self.dark = dark;
-        UiTheme::set(if dark { Tokens::neutral_dark() } else { Tokens::neutral_light() }, cx);
+        UiTheme::set(
+            if dark {
+                Tokens::neutral_dark()
+            } else {
+                Tokens::neutral_light()
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -1077,13 +1368,15 @@ impl Gallery {
     /// Opens the plain demo dialog in the slot that ignores backdrop presses.
     pub fn open_sticky_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| DemoDialog::new(false, cx));
-        self.sticky_dialog.open(view, |this| &mut this.sticky_dialog, window, cx);
+        self.sticky_dialog
+            .open(view, |this| &mut this.sticky_dialog, window, cx);
     }
 
     pub fn open_command_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let confirmed = self.confirmed.clone();
         let view = cx.new(|cx| CommandHost::new(Chrome::Dialog, confirmed, cx));
-        self.command_dialog.open(view, |this| &mut this.command_dialog, window, cx);
+        self.command_dialog
+            .open(view, |this| &mut this.command_dialog, window, cx);
     }
 
     /// Closes what the gallery owns a slot for (the checks' reset).
@@ -1092,17 +1385,26 @@ impl Gallery {
         self.sticky_dialog.close(window, cx);
         self.command_dialog.close(window, cx);
         self.shell.update(cx, |select, cx| select.close(window, cx));
-        self.editor.update(cx, |select, cx| select.close(window, cx));
-        self.family.update(cx, |combobox, cx| combobox.close(window, cx));
-        self.context_menu.update(cx, |menu, cx| menu.close(window, cx));
+        self.editor
+            .update(cx, |select, cx| select.close(window, cx));
+        self.family
+            .update(cx, |combobox, cx| combobox.close(window, cx));
+        self.context_menu
+            .update(cx, |menu, cx| menu.close(window, cx));
         self.dropdown.update(cx, |menu, cx| menu.close(window, cx));
-        self.long_dropdown.update(cx, |menu, cx| menu.close(window, cx));
+        self.long_dropdown
+            .update(cx, |menu, cx| menu.close(window, cx));
         cx.notify();
     }
 
     /// Opens the context menu with its corner at `at`, as a key or code
     /// would (no pointer gesture).
-    pub fn open_context_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_context_menu(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_context_menu_in(at, None, window, cx);
     }
 
@@ -1155,7 +1457,11 @@ impl Gallery {
                     .gap_3()
                     .child(recorded(target, "context-target", &self.records))
                     .child(recorded(self.dropdown.clone(), "dropdown", &self.records))
-                    .child(recorded(self.long_dropdown.clone(), "long-dropdown", &self.records)),
+                    .child(recorded(
+                        self.long_dropdown.clone(),
+                        "long-dropdown",
+                        &self.records,
+                    )),
             )
     }
 
@@ -1164,15 +1470,27 @@ impl Gallery {
             .flex()
             .items_center()
             .justify_between()
-            .child(div().text_size(px(20.)).font_weight(gpui::FontWeight::SEMIBOLD).child("brindle-ui gallery"))
             .child(
-                div().flex().items_center().gap_2().child(label("Dark", cx)).child(recorded(
-                    Switch::new("theme", self.dark)
-                        .focus(&self.handle("theme"))
-                        .on_click(cx.listener(|this, dark: &bool, _, cx| this.set_dark(*dark, cx))),
-                    "theme",
-                    &self.records,
-                )),
+                div()
+                    .text_size(px(20.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("brindle-ui gallery"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(label("Dark", cx))
+                    .child(recorded(
+                        Switch::new("theme", self.dark)
+                            .focus(&self.handle("theme"))
+                            .on_click(
+                                cx.listener(|this, dark: &bool, _, cx| this.set_dark(*dark, cx)),
+                            ),
+                        "theme",
+                        &self.records,
+                    )),
             )
     }
 
@@ -1208,7 +1526,9 @@ impl Gallery {
                     .child(recorded(
                         Button::new("open-dialog", "Open dialog")
                             .focus(&self.handle("open-dialog"))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(false, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_dialog(false, window, cx)
+                            })),
                         "open-dialog",
                         &self.records,
                     ))
@@ -1216,19 +1536,25 @@ impl Gallery {
                         Button::new("open-stubborn", "Open stubborn dialog")
                             .variant(ButtonVariant::Secondary)
                             .focus(&self.handle("open-stubborn"))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_dialog(true, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_dialog(true, window, cx)
+                            })),
                     )
                     .child(
                         Button::new("open-sticky", "Open sticky dialog")
                             .variant(ButtonVariant::Secondary)
                             .focus(&self.handle("open-sticky"))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_sticky_dialog(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_sticky_dialog(window, cx)
+                            })),
                     )
                     .child(
                         Button::new("open-command-dialog", "Command dialog")
                             .variant(ButtonVariant::Secondary)
                             .focus(&self.handle("open-command-dialog"))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_command_dialog(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_command_dialog(window, cx)
+                            })),
                     )
                     .child(recorded(command_popover, "command-popover", &self.records))
                     .child(recorded(
@@ -1253,7 +1579,11 @@ impl Gallery {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(div().w(px(220.)).child(recorded(self.shell.clone(), "shell", &self.records)))
+                    .child(div().w(px(220.)).child(recorded(
+                        self.shell.clone(),
+                        "shell",
+                        &self.records,
+                    )))
                     .child(div().w(px(220.)).child(self.editor.clone()))
                     .child(div().w(px(160.)).child(self.off.clone())),
             )
@@ -1265,36 +1595,57 @@ impl Gallery {
             .flex_col()
             .gap_3()
             .child(heading("Combobox", cx))
-            .child(div().w(px(260.)).child(recorded(self.family.clone(), "family", &self.records)))
+            .child(
+                div()
+                    .w(px(260.))
+                    .child(recorded(self.family.clone(), "family", &self.records)),
+            )
     }
 
     fn command_section(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.ui_theme();
-        div().flex().flex_col().gap_3().child(heading("Command (inline)", cx)).child(recorded(
-            div()
-                .w(px(420.))
-                .rounded(t.radius_md())
-                .border_1()
-                .border_color(t.border)
-                .shadow_sm()
-                .child(self.command.clone()),
-            "command",
-            &self.records,
-        ))
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(heading("Command (inline)", cx))
+            .child(recorded(
+                div()
+                    .w(px(420.))
+                    .rounded(t.radius_md())
+                    .border_1()
+                    .border_color(t.border)
+                    .shadow_sm()
+                    .child(self.command.clone()),
+                "command",
+                &self.records,
+            ))
     }
 
     fn buttons_section(&self, cx: &mut Context<Self>) -> Div {
         let mut section = div().flex().flex_col().gap_3().child(heading("Button", cx));
         for variant in ButtonVariant::ALL {
-            let mut row = div().flex().items_center().gap_3().child(label(format!("{variant:?}"), cx));
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(label(format!("{variant:?}"), cx));
             for size in ButtonSize::ALL {
                 let name = Self::button_name(variant, size);
                 let id: SharedString = name.clone().into();
                 let button = match size {
-                    ButtonSize::Icon | ButtonSize::IconSm | ButtonSize::IconXs => Button::icon_only(id, Icon::Check),
+                    ButtonSize::Icon | ButtonSize::IconSm | ButtonSize::IconXs => {
+                        Button::icon_only(id, Icon::Check)
+                    }
                     _ => Button::new(id, format!("{size:?}")),
                 };
-                row = row.child(button.variant(variant).size(size).focus(&self.handle(&name)).on_click(self.count(&name)));
+                row = row.child(
+                    button
+                        .variant(variant)
+                        .size(size)
+                        .focus(&self.handle(&name))
+                        .on_click(self.count(&name)),
+                );
             }
             section = section.child(row);
         }
@@ -1340,9 +1691,12 @@ impl Gallery {
                     &self.records,
                 ))
                 .child(
-                    Button::icon_only(SharedString::from(format!("size-ghost:{size:?}")), Icon::ArrowDown)
-                        .variant(ButtonVariant::Ghost)
-                        .size(size),
+                    Button::icon_only(
+                        SharedString::from(format!("size-ghost:{size:?}")),
+                        Icon::ArrowDown,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(size),
                 );
         }
         let mut icons = row("Icons");
@@ -1354,7 +1708,12 @@ impl Gallery {
                     .items_center()
                     .gap_1()
                     .child(icon.size(gpui::rems(1.5)))
-                    .child(div().text_size(px(10.)).text_color(t.muted_foreground).child(format!("{icon:?}"))),
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(t.muted_foreground)
+                            .child(format!("{icon:?}")),
+                    ),
             );
         }
         let separators = row("Separator")
@@ -1409,7 +1768,11 @@ impl Gallery {
                     .items_center()
                     .gap_3()
                     .child(label("Name", cx))
-                    .child(div().w(px(260.)).child(recorded(Input::new(&self.name), "name-input", &self.records))),
+                    .child(div().w(px(260.)).child(recorded(
+                        Input::new(&self.name),
+                        "name-input",
+                        &self.records,
+                    ))),
             )
             .child(
                 div()
@@ -1417,7 +1780,11 @@ impl Gallery {
                     .items_center()
                     .gap_3()
                     .child(label("Invalid", cx))
-                    .child(div().w(px(260.)).child(Input::new(&self.email).invalid(true))),
+                    .child(
+                        div()
+                            .w(px(260.))
+                            .child(Input::new(&self.email).invalid(true)),
+                    ),
             )
     }
 
@@ -1467,7 +1834,11 @@ impl Gallery {
                                 cx.notify();
                             })),
                     )
-                    .child(Switch::new("switch-off", true).disabled(true).focus(&self.handle("switch-off")))
+                    .child(
+                        Switch::new("switch-off", true)
+                            .disabled(true)
+                            .focus(&self.handle("switch-off")),
+                    )
                     .child(Switch::new("switch-off-unchecked", false).disabled(true)),
             )
     }
@@ -1479,7 +1850,11 @@ impl Gallery {
 
     /// A toggle handler that stores the state asked for under `name` and
     /// counts the request.
-    fn press_toggle(&self, name: &str, cx: &mut Context<Self>) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    fn press_toggle(
+        &self,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
         let (name, clicks) = (name.to_string(), self.clicks.clone());
         cx.listener(move |this, pressed: &bool, _, cx| {
             *clicks.borrow_mut().entry(name.clone()).or_default() += 1;
@@ -1492,9 +1867,17 @@ impl Gallery {
     /// element with tooltips (shown after a 500 ms hover), plus the
     /// tooltip's look drawn in place.
     fn toggle_tooltip_section(&self, cx: &mut Context<Self>) -> Div {
-        let mut section = div().flex().flex_col().gap_3().child(heading("Toggle and Tooltip", cx));
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(heading("Toggle and Tooltip", cx));
         for variant in ToggleVariant::ALL {
-            let mut row = div().flex().items_center().gap_3().child(label(format!("{variant:?}"), cx));
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(label(format!("{variant:?}"), cx));
             for size in ToggleSize::ALL {
                 // No focus handles here: a press flips them and moves focus
                 // nowhere.
@@ -1544,8 +1927,16 @@ impl Gallery {
                 "toggle-off",
                 &self.records,
             ))
-            .child(Toggle::new("toggle-off-pressed", "On").pressed(true).disabled(true))
-            .child(Toggle::new("toggle-icon-label", "Bold").icon(Icon::Check).variant(ToggleVariant::Outline));
+            .child(
+                Toggle::new("toggle-off-pressed", "On")
+                    .pressed(true)
+                    .disabled(true),
+            )
+            .child(
+                Toggle::new("toggle-icon-label", "Bold")
+                    .icon(Icon::Check)
+                    .variant(ToggleVariant::Outline),
+            );
         let tooltips = div()
             .flex()
             .items_center()
@@ -1571,7 +1962,11 @@ impl Gallery {
                 "tip-find",
                 &self.records,
             ))
-            .child(Button::new("tip-save", "Save").variant(ButtonVariant::Outline).tooltip_for("Save the profile", None))
+            .child(
+                Button::new("tip-save", "Save")
+                    .variant(ButtonVariant::Outline)
+                    .tooltip_for("Save the profile", None),
+            )
             .child(recorded(
                 Button::new("tip-disabled", "Disabled")
                     .variant(ButtonVariant::Outline)
@@ -1600,7 +1995,9 @@ impl Gallery {
 
     /// The tab list called `name`, as it is now.
     pub fn tabs_demo(&self, name: &str) -> &TabsDemo {
-        self.tabs.get(name).unwrap_or_else(|| panic!("no tab list named {name:?}"))
+        self.tabs
+            .get(name)
+            .unwrap_or_else(|| panic!("no tab list named {name:?}"))
     }
 
     /// Makes the trigger at `ix` of `name` the active one, as the checks'
@@ -1623,7 +2020,8 @@ impl Gallery {
             Modality::Pointer => "pointer",
             Modality::Keyboard => "keyboard",
         };
-        self.tab_log.push(format!("{name}:activate:{}:{by}", request.index));
+        self.tab_log
+            .push(format!("{name}:activate:{}:{by}", request.index));
         self.set_tab_active(name, request.index, cx);
     }
 
@@ -1648,7 +2046,9 @@ impl Gallery {
         // The dragged tab is named by its trigger's id; the log keeps its
         // index now.
         let from = self.tabs.get(name).and_then(|demo| {
-            demo.tabs.iter().position(|tab| ElementId::from(("tab", tab.id)) == request.from)
+            demo.tabs
+                .iter()
+                .position(|tab| ElementId::from(("tab", tab.id)) == request.from)
         });
         let Some(from) = from else {
             self.tab_log.push(format!("{name}:move:?->{to}"));
@@ -1660,7 +2060,11 @@ impl Gallery {
             let active = demo.tabs.get(demo.active).map(|tab| tab.id);
             let tab = demo.tabs.remove(from);
             demo.tabs.insert(to.min(demo.tabs.len()), tab);
-            demo.active = demo.tabs.iter().position(|tab| Some(tab.id) == active).unwrap_or(0);
+            demo.active = demo
+                .tabs
+                .iter()
+                .position(|tab| Some(tab.id) == active)
+                .unwrap_or(0);
         }
         cx.notify();
     }
@@ -1677,7 +2081,8 @@ impl Gallery {
             .tabs
             .iter()
             .map(|tab| {
-                let mut trigger = TabTrigger::new(("tab", tab.id), tab.label.clone()).disabled(tab.disabled);
+                let mut trigger =
+                    TabTrigger::new(("tab", tab.id), tab.label.clone()).disabled(tab.disabled);
                 if closable {
                     trigger = trigger
                         .closable(true)
@@ -1701,7 +2106,8 @@ impl Gallery {
                     trigger = trigger.edge_bar(EdgeBar::new(fraction, rgb(color)));
                 }
                 if let Some((user, color)) = tab.badge {
-                    let badge = Badge::icon(Icon::TriangleAlert, rgb(color)).tooltip(format!("Running as {user}"));
+                    let badge = Badge::icon(Icon::TriangleAlert, rgb(color))
+                        .tooltip(format!("Running as {user}"));
                     trigger = trigger.badge(badge);
                 }
                 trigger
@@ -1711,7 +2117,9 @@ impl Gallery {
         let list = TabList::new(SharedString::from(format!("tabs-{name}")))
             .active(demo.active)
             .children(triggers)
-            .on_activate(cx.listener(move |this, request: &TabActivate, _, cx| this.activate_tab(name, request, cx)))
+            .on_activate(cx.listener(move |this, request: &TabActivate, _, cx| {
+                this.activate_tab(name, request, cx)
+            }))
             .on_trigger_bounds(move |bounds, _, _| {
                 let mut records = records.borrow_mut();
                 records.retain(|key, _| !key.starts_with(&prefix));
@@ -1724,16 +2132,26 @@ impl Gallery {
         }
         list.trigger_width(demo_tab_width())
             .on_close(cx.listener(move |this, ix: &usize, _, cx| this.close_tab(name, *ix, cx)))
-            .on_move(cx.listener(move |this, request: &TabMove, _, cx| this.move_tab(name, request, cx)))
-            .on_context_menu(cx.listener(move |this, request: &TabContextMenu, window, cx| {
-                this.tab_menu(name, request, window, cx)
-            }))
+            .on_move(
+                cx.listener(move |this, request: &TabMove, _, cx| this.move_tab(name, request, cx)),
+            )
+            .on_context_menu(
+                cx.listener(move |this, request: &TabContextMenu, window, cx| {
+                    this.tab_menu(name, request, window, cx)
+                }),
+            )
     }
 
     /// A secondary press on a tab of `name`: the tab menu opens at the
     /// pointer, in the shared context menu (the gallery's demo menu is a tab
     /// menu already). The tab isn't activated, as a strip may choose to.
-    fn tab_menu(&mut self, name: &str, request: &TabContextMenu, window: &mut Window, cx: &mut Context<Self>) {
+    fn tab_menu(
+        &mut self,
+        name: &str,
+        request: &TabContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.tab_log.push(format!("{name}:menu:{}", request.index));
         self.context_menu.update(cx, |menu, cx| {
             menu.set_tokens(None);
@@ -1751,9 +2169,16 @@ impl Gallery {
         let current = demo.tabs.get(demo.active);
         let (surface, text): (Hsla, Hsla) = current
             .and_then(|tab| tab.colors)
-            .map_or((t.background, t.foreground), |(surface, text)| (rgb(surface).into(), rgb(text).into()));
-        let content = current.map_or_else(|| "No tabs left".to_string(), |tab| format!("The content of {}", tab.label));
-        let pill = self.tab_list("default", cx).focus(&self.handle("tabs-default"));
+            .map_or((t.background, t.foreground), |(surface, text)| {
+                (rgb(surface).into(), rgb(text).into())
+            });
+        let content = current.map_or_else(
+            || "No tabs left".to_string(),
+            |tab| format!("The content of {}", tab.label),
+        );
+        let pill = self
+            .tab_list("default", cx)
+            .focus(&self.handle("tabs-default"));
         let plain = self.tab_list("plain", cx).focus(&self.handle("tabs-plain"));
         let strip = self.tab_list("strip", cx).focus(&self.handle("tabs-strip"));
         let crowded = self.tab_list("crowded", cx);
@@ -1766,18 +2191,31 @@ impl Gallery {
             .child(row("Default").child(recorded(pill, "tabs:default", &self.records)))
             .child(row("Plain").child(recorded(plain, "tabs:plain", &self.records)))
             .child(
-                div().flex().items_start().gap_3().child(label("Strip", cx)).child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .rounded(t.radius_md())
-                        .border_1()
-                        .border_color(t.border)
-                        .overflow_hidden()
-                        .child(strip)
-                        .child(div().h(px(56.)).px_3().py_2().bg(surface).text_color(text).child(content)),
-                ),
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .child(label("Strip", cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .rounded(t.radius_md())
+                            .border_1()
+                            .border_color(t.border)
+                            .overflow_hidden()
+                            .child(strip)
+                            .child(
+                                div()
+                                    .h(px(56.))
+                                    .px_3()
+                                    .py_2()
+                                    .bg(surface)
+                                    .text_color(text)
+                                    .child(content),
+                            ),
+                    ),
             )
             .child(
                 row("Crowded").child(
@@ -1801,15 +2239,21 @@ impl Gallery {
         let records = &self.records;
         let owner = owner_card_colors();
         let actions = |card: &'static str, muted: Hsla, header: CardHeader| {
-            [("split-right", Icon::Columns2), ("split-down", Icon::Rows2), ("close", Icon::X)].into_iter().fold(
-                header,
-                |header, (name, icon)| {
-                    let id = SharedString::from(format!("card-{card}-{name}"));
-                    header.action(
-                        Button::icon_only(id, icon).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs).text_color(muted),
-                    )
-                },
-            )
+            [
+                ("split-right", Icon::Columns2),
+                ("split-down", Icon::Rows2),
+                ("close", Icon::X),
+            ]
+            .into_iter()
+            .fold(header, |header, (name, icon)| {
+                let id = SharedString::from(format!("card-{card}-{name}"));
+                header.action(
+                    Button::icon_only(id, icon)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::IconXs)
+                        .text_color(muted),
+                )
+            })
         };
         let sized = |card: Card| card.w(px(CARD_DEMO_WIDTH)).h(px(CARD_DEMO_HEIGHT));
         let header_record = |name: &'static str| {
@@ -1818,13 +2262,22 @@ impl Gallery {
                 records.borrow_mut().insert(name.to_string(), bounds);
             }
         };
-        let body = |text: &'static str| div().size_full().px_2().py_1().text_size(px(12.)).child(text);
+        let body = |text: &'static str| {
+            div()
+                .size_full()
+                .px_2()
+                .py_1()
+                .text_size(px(12.))
+                .child(text)
+        };
 
         let default = sized(Card::new("card-default"))
             .header(actions(
                 "default",
                 t.muted_foreground,
-                CardHeader::new("card-default-header").leading(dot(rgb(0x22c55e).into())).title("A long card title cut by an ellipsis"),
+                CardHeader::new("card-default-header")
+                    .leading(dot(rgb(0x22c55e).into()))
+                    .title("A long card title cut by an ellipsis"),
             ))
             .on_header_bounds(header_record("card:default:header"))
             .child(body("The default tokens"));
@@ -1845,14 +2298,23 @@ impl Gallery {
             .header(actions(
                 "owner-inactive",
                 owner.muted.unwrap_or(t.muted_foreground),
-                CardHeader::new("card-owner-inactive-header").title("bash (muted title)").title_muted(true),
+                CardHeader::new("card-owner-inactive-header")
+                    .title("bash (muted title)")
+                    .title_muted(true),
             ))
             .child(body("~ $").text_color(owner.text.unwrap_or(t.foreground)));
         let square = sized(Card::new("card-plain")).child(
-            recorded(div().size_full().bg(rgb(CARD_SQUARE)), "card:plain:content", records).size_full(),
+            recorded(
+                div().size_full().bg(rgb(CARD_SQUARE)),
+                "card:plain:content",
+                records,
+            )
+            .size_full(),
         );
         let ring_off = sized(Card::new("card-ring-off")).child(body("Ring off"));
-        let ring_on = sized(Card::new("card-ring-on")).ring(true).child(body("Ring on"));
+        let ring_on = sized(Card::new("card-ring-on"))
+            .ring(true)
+            .child(body("Ring on"));
         let row = |name: &'static str| div().flex().items_start().gap_4().child(label(name, cx));
         div()
             .flex()
@@ -1885,7 +2347,11 @@ impl Gallery {
     /// The scoped card keeps the window's ring, as an agent zone's does.
     fn theme_scope_section(&self, cx: &mut Context<Self>) -> Div {
         let window = cx.ui_theme();
-        let scoped = if self.dark { Tokens::neutral_light() } else { Tokens::neutral_dark() };
+        let scoped = if self.dark {
+            Tokens::neutral_light()
+        } else {
+            Tokens::neutral_dark()
+        };
         let readings = &self.scope_readings;
         let panel = |name: &'static str, ring: Option<Hsla>| ScopePanel {
             name,
@@ -1900,8 +2366,14 @@ impl Gallery {
             .gap_3()
             .child(heading("Theme scope", cx))
             .child(row("Window's set").child(panel("unscoped", None)))
-            .child(row("Scoped").child(ThemeScope::new(scoped, panel("scoped", Some(brindle_ui::focus_ring(&window))))))
-            .child(row("After the scope").child(ScopeProbe { name: "after", readings: readings.clone() }))
+            .child(row("Scoped").child(ThemeScope::new(
+                scoped,
+                panel("scoped", Some(brindle_ui::focus_ring(&window))),
+            )))
+            .child(row("After the scope").child(ScopeProbe {
+                name: "after",
+                readings: readings.clone(),
+            }))
     }
 
     /// The AI elements: a conversation over a prompt input, and beside it a
@@ -1912,56 +2384,81 @@ impl Gallery {
         let toggled = gallery.clone();
         // A pending request is a risk (Brindle's permission rows): the
         // destructive tone while requested, the default tone once answered.
-        let permission = Confirmation::new("demo-permission", "Run `cargo test --workspace`?", self.permission.clone())
-            .tone(ConfirmationTone::Destructive)
-            .action(
-                ConfirmationAction::new("Allow once")
-                    .key("allow-once")
-                    .variant(ButtonVariant::Destructive)
-                    .focus(&self.handle("confirm-allow")),
-            )
-            .action(ConfirmationAction::new("Reject").key("reject").focus(&self.handle("confirm-reject")))
-            .on_action(move |key, _, cx| {
-                let (label, state): (SharedString, fn(SharedString) -> ConfirmationState) = match key.as_str() {
-                    "allow-once" => ("Allow once".into(), |label| ConfirmationState::Accepted { label }),
-                    _ => ("Reject".into(), |label| ConfirmationState::Rejected { label }),
+        let permission = Confirmation::new(
+            "demo-permission",
+            "Run `cargo test --workspace`?",
+            self.permission.clone(),
+        )
+        .tone(ConfirmationTone::Destructive)
+        .action(
+            ConfirmationAction::new("Allow once")
+                .key("allow-once")
+                .variant(ButtonVariant::Destructive)
+                .focus(&self.handle("confirm-allow")),
+        )
+        .action(
+            ConfirmationAction::new("Reject")
+                .key("reject")
+                .focus(&self.handle("confirm-reject")),
+        )
+        .on_action(move |key, _, cx| {
+            let (label, state): (SharedString, fn(SharedString) -> ConfirmationState) =
+                match key.as_str() {
+                    "allow-once" => ("Allow once".into(), |label| ConfirmationState::Accepted {
+                        label,
+                    }),
+                    _ => ("Reject".into(), |label| ConfirmationState::Rejected {
+                        label,
+                    }),
                 };
-                gallery
-                    .update(cx, |gallery, cx| {
-                        gallery.permission_log.push(label.to_string());
-                        gallery.permission = state(label);
-                        cx.notify();
-                    })
-                    .ok();
-            });
+            gallery
+                .update(cx, |gallery, cx| {
+                    gallery.permission_log.push(label.to_string());
+                    gallery.permission = state(label);
+                    cx.notify();
+                })
+                .ok();
+        });
         // A choice with descriptions (stacked) and a disabled action, as an
         // agent zone's login row: a press is logged as `login:KEY`.
         let logged = cx.weak_entity();
-        let login = Confirmation::new("demo-login", "Log in to continue", ConfirmationState::Requested)
-            .action(ConfirmationAction::new("Log in with Google").key("google").focus(&self.handle("login-google")))
-            .action(
-                ConfirmationAction::new("API Key")
-                    .key("key")
-                    .description("Use an API key")
-                    .focus(&self.handle("login-key")),
-            )
-            .action(
-                ConfirmationAction::new("Log in from the terminal")
-                    .key("terminal")
-                    .description("the login can't be run through `cmd /c`")
-                    .disabled(true),
-            )
-            .on_action(move |key, _, cx| {
-                let key = key.as_str().to_string();
-                logged
-                    .update(cx, |gallery, cx| {
-                        gallery.permission_log.push(format!("login:{key}"));
-                        cx.notify();
-                    })
-                    .ok();
-            });
+        let login = Confirmation::new(
+            "demo-login",
+            "Log in to continue",
+            ConfirmationState::Requested,
+        )
+        .action(
+            ConfirmationAction::new("Log in with Google")
+                .key("google")
+                .focus(&self.handle("login-google")),
+        )
+        .action(
+            ConfirmationAction::new("API Key")
+                .key("key")
+                .description("Use an API key")
+                .focus(&self.handle("login-key")),
+        )
+        .action(
+            ConfirmationAction::new("Log in from the terminal")
+                .key("terminal")
+                .description("the login can't be run through `cmd /c`")
+                .disabled(true),
+        )
+        .on_action(move |key, _, cx| {
+            let key = key.as_str().to_string();
+            logged
+                .update(cx, |gallery, cx| {
+                    gallery.permission_log.push(format!("login:{key}"));
+                    cx.notify();
+                })
+                .ok();
+        });
         let thought = Reasoning::new("demo-thought", self.thought_open)
-            .label(if self.thought_open { "Thought for 4s" } else { "Thinking…" })
+            .label(if self.thought_open {
+                "Thought for 4s"
+            } else {
+                "Thinking…"
+            })
             .on_toggle(move |open, _, cx| {
                 toggled
                     .update(cx, |gallery, cx| {
@@ -1985,26 +2482,65 @@ impl Gallery {
                     })
                     .ok();
             });
-        let row = |sign, old, new, text: &str, hunk_start| DiffRowData { sign, old, new, text: text.to_string().into(), hunk_start };
+        let row = |sign, old, new, text: &str, hunk_start| DiffRowData {
+            sign,
+            old,
+            new,
+            text: text.to_string().into(),
+            hunk_start,
+        };
         let diff = Diff::new(
             "demo-diff",
             [
-                row(DiffSign::Context, Some(12), Some(12), "      - name: Build", false),
-                row(DiffSign::Removed, Some(13), None, "        run: cargo build", false),
-                row(DiffSign::Added, None, Some(13), "        run: cargo build --release --locked", false),
-                row(DiffSign::Added, None, Some(40), "        GPUI_FXC_PATH: ${{ steps.sdk.outputs.fxc }}", true),
+                row(
+                    DiffSign::Context,
+                    Some(12),
+                    Some(12),
+                    "      - name: Build",
+                    false,
+                ),
+                row(
+                    DiffSign::Removed,
+                    Some(13),
+                    None,
+                    "        run: cargo build",
+                    false,
+                ),
+                row(
+                    DiffSign::Added,
+                    None,
+                    Some(13),
+                    "        run: cargo build --release --locked",
+                    false,
+                ),
+                row(
+                    DiffSign::Added,
+                    None,
+                    Some(40),
+                    "        GPUI_FXC_PATH: ${{ steps.sdk.outputs.fxc }}",
+                    true,
+                ),
             ],
         )
         .header("Modified", ".github/workflows/build-windows.yml", None);
         let tool_open = self.tool_open;
-        let edit = div().flex().flex_col().gap_1().child(edit).when(tool_open, |d| d.child(diff));
+        let edit = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(edit)
+            .when(tool_open, |d| d.child(diff));
         // An agent's plan: one line until pressed, its dismiss mark at the
         // end.
         let (plan_flip, plan_gone) = (cx.weak_entity(), cx.weak_entity());
         let steps = [
             (PlanStatus::Completed, false, "Read build-windows.yml"),
             (PlanStatus::Completed, false, "Find where the SDK moved"),
-            (PlanStatus::InProgress, true, "Point GPUI_FXC_PATH at fxc.exe"),
+            (
+                PlanStatus::InProgress,
+                true,
+                "Point GPUI_FXC_PATH at fxc.exe",
+            ),
             (PlanStatus::Pending, false, "Run the Windows build"),
             (PlanStatus::Cancelled, false, "Pin the SDK version"),
         ];
@@ -2028,13 +2564,17 @@ impl Gallery {
                         })
                         .ok();
                 })
-                .children(steps.map(|(status, high, text)| PlanItem::new(status).high(high).child(text)))
+                .children(
+                    steps.map(|(status, high, text)| PlanItem::new(status).high(high).child(text)),
+                )
         });
         // An answered destructive request draws as a plain one.
         let answered = Confirmation::new(
             "demo-permission-answered",
             "Write `.github/workflows/build-windows.yml`?",
-            ConfirmationState::Accepted { label: "Allow once".into() },
+            ConfirmationState::Accepted {
+                label: "Allow once".into(),
+            },
         )
         .tone(ConfirmationTone::Destructive);
         // A working agent's spinner and its working row, at the motion step.
@@ -2046,11 +2586,20 @@ impl Gallery {
             .items_center()
             .gap_2()
             .child(recorded(
-                Loader::new().step(self.motion_step % LOADER_STEPS).color(t.primary),
+                Spinner::new()
+                    .step(self.motion_step % SPINNER_STEPS)
+                    .color(t.primary),
                 "loader",
                 &self.records,
             ))
-            .child(recorded(div().flex_1().min_w_0().child(Shimmer::new(working).position(position)), "shimmer", &self.records));
+            .child(recorded(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Shimmer::new(working).position(position)),
+                "shimmer",
+                &self.records,
+            ));
         div()
             .flex()
             .flex_col()
@@ -2089,15 +2638,30 @@ impl Gallery {
                             .gap_3()
                             .child(thought)
                             .children(plan)
-                            .child(Tool::new(Icon::Search, "Search for fxc.exe", ToolStatus::Pending))
-                            .child(Tool::new(Icon::Globe, "Fetch the Windows SDK release notes", ToolStatus::Running))
-                            .child(Tool::new(Icon::Pencil, "Edit .github/workflows/build-windows.yml", ToolStatus::Failed))
+                            .child(Tool::new(
+                                Icon::Search,
+                                "Search for fxc.exe",
+                                ToolStatus::Pending,
+                            ))
+                            .child(Tool::new(
+                                Icon::Globe,
+                                "Fetch the Windows SDK release notes",
+                                ToolStatus::Running,
+                            ))
+                            .child(Tool::new(
+                                Icon::Pencil,
+                                "Edit .github/workflows/build-windows.yml",
+                                ToolStatus::Failed,
+                            ))
                             .child(edit)
                             .child(motion)
                             .child(permission)
                             .child(recorded(answered, "permission-answered", &self.records))
                             .child(login)
-                            .child(Alert::new("Heads up").description("The agent edits files in this directory."))
+                            .child(
+                                Alert::new("Heads up")
+                                    .description("The agent edits files in this directory."),
+                            )
                             .child(
                                 Alert::new("Brindle could not start the agent")
                                     .variant(AlertVariant::Destructive)
@@ -2105,11 +2669,16 @@ impl Gallery {
                             ),
                     ),
             )
-            .child(div().text_size(px(12.)).text_color(t.muted_foreground).child(format!(
-                "Prompt: {}  Permission: {}",
-                self.prompt_log.last().map_or("—", String::as_str),
-                self.permission_log.last().map_or("—", String::as_str)
-            )))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.muted_foreground)
+                    .child(format!(
+                        "Prompt: {}  Permission: {}",
+                        self.prompt_log.last().map_or("—", String::as_str),
+                        self.permission_log.last().map_or("—", String::as_str)
+                    )),
+            )
     }
 
     /// Puts the AI elements back as they started (the checks' reset).
@@ -2126,7 +2695,8 @@ impl Gallery {
             *items = demo_conversation();
             items.len()
         };
-        self.conversation.update(cx, |scroller, cx| scroller.reset(count, cx));
+        self.conversation
+            .update(cx, |scroller, cx| scroller.reset(count, cx));
         self.prompt_log.clear();
         self.thought_open = false;
         self.plan_open = false;
@@ -2164,7 +2734,10 @@ impl Gallery {
             .on_copy_code(move |text, _, cx| on_copy(format!("copy:{text}"), cx));
         let block = CodeBlock::new(
             "demo-code-block",
-            Code::new(Some("sh".into()), "cargo run -p brindle-ui --example gallery\n".into()),
+            Code::new(
+                Some("sh".into()),
+                "cargo run -p brindle-ui --example gallery\n".into(),
+            ),
         )
         .font("monospace")
         .on_copy(move |text, _, cx| on_block_copy(format!("copy:{text}"), cx));
@@ -2179,7 +2752,10 @@ impl Gallery {
                     .items_start()
                     .gap_6()
                     .child(recorded(
-                        div().w(px(560.)).child(Message::new("demo-response-message", MessageFrom::Assistant).child(response)),
+                        div().w(px(560.)).child(
+                            Message::new("demo-response-message", MessageFrom::Assistant)
+                                .child(response),
+                        ),
                         "response",
                         &self.records,
                     ))
@@ -2190,15 +2766,22 @@ impl Gallery {
                             .flex_col()
                             .gap_3()
                             .child(recorded(block, "code-block", &self.records))
-                            .child(div().flex().flex_col().children(table_pieces().into_iter().map(|(name, piece)| {
-                                recorded(Response::new(name, [piece]), name, &self.records)
-                            }))),
+                            .child(div().flex().flex_col().children(
+                                table_pieces().into_iter().map(|(name, piece)| {
+                                    recorded(Response::new(name, [piece]), name, &self.records)
+                                }),
+                            )),
                     ),
             )
-            .child(div().text_size(px(12.)).text_color(t.muted_foreground).child(format!(
-                "Response: {}",
-                self.response_log.last().map_or("—", String::as_str)
-            )))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.muted_foreground)
+                    .child(format!(
+                        "Response: {}",
+                        self.response_log.last().map_or("—", String::as_str)
+                    )),
+            )
     }
 
     /// What the width rules draw: an agent's message in two parts and a
@@ -2207,8 +2790,12 @@ impl Gallery {
     /// the bounds painted with the platform's fonts.
     fn layout_section(&self, cx: &mut Context<Self>) -> Div {
         let records = &self.records;
-        let code = |label: Option<&str>| Code::new(label.map(|l| l.to_string().into()), "let x = 1;\n".into());
-        let block = |id: &'static str, label: Option<&str>| CodeBlock::new(id, code(label)).font("monospace");
+        let code = |label: Option<&str>| {
+            Code::new(label.map(|l| l.to_string().into()), "let x = 1;\n".into())
+        };
+        let block = |id: &'static str, label: Option<&str>| {
+            CodeBlock::new(id, code(label)).font("monospace")
+        };
         let parts = div()
             .w(px(LAYOUT_ROW))
             .flex()
@@ -2235,16 +2822,17 @@ impl Gallery {
             .gap_6()
             // As an agent zone draws a message's code block: a response of
             // one block in a part of an agent's message.
-            .child(
-                div().w(px(LAYOUT_ROW)).flex().flex_col().children([("rust", Some("rust")), ("none", None)].map(
-                    |(name, label)| {
-                        let response = Response::new(("layout-response", name.len()), [Arc::new(RichBlock::Code(code(label)))])
-                            .code_font("monospace");
-                        Message::new(("layout-code", name.len()), MessageFrom::Assistant)
-                            .child(recorded(response, &format!("label:{name}"), records))
-                    },
-                )),
-            )
+            .child(div().w(px(LAYOUT_ROW)).flex().flex_col().children(
+                [("rust", Some("rust")), ("none", None)].map(|(name, label)| {
+                    let response = Response::new(
+                        ("layout-response", name.len()),
+                        [Arc::new(RichBlock::Code(code(label)))],
+                    )
+                    .code_font("monospace");
+                    Message::new(("layout-code", name.len()), MessageFrom::Assistant)
+                        .child(recorded(response, &format!("label:{name}"), records))
+                }),
+            ))
             .child(
                 div()
                     .w(px(LAYOUT_NARROW))
@@ -2252,20 +2840,39 @@ impl Gallery {
                     .flex_col()
                     .gap_2()
                     .child(recorded(
-                        block("layout-long-label", Some("a-language-label-much-too-long-for-this-column")),
+                        block(
+                            "layout-long-label",
+                            Some("a-language-label-much-too-long-for-this-column"),
+                        ),
                         "label:long",
                         records,
                     ))
-                    .child(recorded(block("layout-none-narrow", None), "label:none-narrow", records)),
+                    .child(recorded(
+                        block("layout-none-narrow", None),
+                        "label:none-narrow",
+                        records,
+                    )),
             );
         let [reason, reference] = &self.narrow_prompts;
         let reasons = div()
             .flex()
             .items_start()
             .gap_6()
-            .child(div().w(px(LAYOUT_NARROW)).child(recorded(reason.clone(), "reason:long", records)))
-            .child(div().w(px(LAYOUT_NARROW)).child(recorded(reference.clone(), "reason:x", records)))
-            .child(recorded(div().text_size(rems(0.75)).child("x"), "line:xs", records));
+            .child(div().w(px(LAYOUT_NARROW)).child(recorded(
+                reason.clone(),
+                "reason:long",
+                records,
+            )))
+            .child(div().w(px(LAYOUT_NARROW)).child(recorded(
+                reference.clone(),
+                "reason:x",
+                records,
+            )))
+            .child(recorded(
+                div().text_size(rems(0.75)).child("x"),
+                "line:xs",
+                records,
+            ));
         div()
             .flex()
             .flex_col()
@@ -2283,7 +2890,10 @@ impl Gallery {
             let clicks = self.clicks.borrow();
             let mut entries: Vec<_> = clicks.iter().collect();
             entries.sort();
-            entries.iter().map(|(name, count)| format!("{name} ×{count}")).collect()
+            entries
+                .iter()
+                .map(|(name, count)| format!("{name} ×{count}"))
+                .collect()
         };
         div()
             .flex()
@@ -2295,19 +2905,49 @@ impl Gallery {
                 "Select: {} ({} change{})",
                 shell.selected_label().map_or("—", |label| label.as_ref()),
                 self.shell_changes.len(),
-                if self.shell_changes.len() == 1 { "" } else { "s" }
+                if self.shell_changes.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
             ))
             .child(format!(
                 "Combobox: {} ({} change{})",
-                self.family.read(cx).selected_label().map_or("—", |label| label.as_ref()),
+                self.family
+                    .read(cx)
+                    .selected_label()
+                    .map_or("—", |label| label.as_ref()),
                 self.family_changes.len(),
-                if self.family_changes.len() == 1 { "" } else { "s" }
+                if self.family_changes.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
             ))
-            .child(format!("Command: {}", self.command_log.last().map_or("—", String::as_str)))
-            .child(format!("Menu: {}", self.menu_log.last().map_or("—", String::as_str)))
-            .child(format!("Tabs: {}", self.tab_log.last().map_or("—", String::as_str)))
-            .child(format!("Hosts confirmed: {}", self.confirmed.borrow().join(", ")))
-            .child(format!("Clicks: {}", if clicks.is_empty() { "—".to_string() } else { clicks.join(", ") }))
+            .child(format!(
+                "Command: {}",
+                self.command_log.last().map_or("—", String::as_str)
+            ))
+            .child(format!(
+                "Menu: {}",
+                self.menu_log.last().map_or("—", String::as_str)
+            ))
+            .child(format!(
+                "Tabs: {}",
+                self.tab_log.last().map_or("—", String::as_str)
+            ))
+            .child(format!(
+                "Hosts confirmed: {}",
+                self.confirmed.borrow().join(", ")
+            ))
+            .child(format!(
+                "Clicks: {}",
+                if clicks.is_empty() {
+                    "—".to_string()
+                } else {
+                    clicks.join(", ")
+                }
+            ))
     }
 
     /// The four corner popovers, absolute in the window's corners, so each
@@ -2351,20 +2991,44 @@ impl FocusStops for Gallery {
     /// The enabled controls, top to bottom and left to right, then the
     /// corner popovers' triggers.
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
-        let named = |names: &[&str]| names.iter().map(|name| self.handle(name)).collect::<Vec<_>>();
-        let mut stops = named(&["theme", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog", "command-popover", "behind"]);
+        let named = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| self.handle(name))
+                .collect::<Vec<_>>()
+        };
+        let mut stops = named(&[
+            "theme",
+            "open-dialog",
+            "open-stubborn",
+            "open-sticky",
+            "open-command-dialog",
+            "command-popover",
+            "behind",
+        ]);
         stops.push(self.shell.focus_handle(cx));
         stops.push(self.editor.focus_handle(cx));
         stops.push(self.family.focus_handle(cx));
         stops.extend(named(&["dropdown-trigger", "long-dropdown-trigger"]));
         stops.push(self.command.focus_handle(cx));
         for variant in ButtonVariant::ALL {
-            stops.extend(ButtonSize::ALL.iter().map(|size| self.handle(&Self::button_name(variant, *size))));
+            stops.extend(
+                ButtonSize::ALL
+                    .iter()
+                    .map(|size| self.handle(&Self::button_name(variant, *size))),
+            );
         }
         stops.extend(named(&["icon-label"]));
         stops.push(self.name.focus_handle(cx));
         stops.push(self.email.focus_handle(cx));
-        stops.extend(named(&["checkbox", "switch", "toggle", "tabs-default", "tabs-plain", "tabs-strip"]));
+        stops.extend(named(&[
+            "checkbox",
+            "switch",
+            "toggle",
+            "tabs-default",
+            "tabs-plain",
+            "tabs-strip",
+        ]));
         // The AI elements, as an agent's zone orders them: the prompt, the
         // reason line's action while it shows, its queue row's buttons, the
         // login choice's enabled actions (its disabled one is no stop), the
@@ -2524,30 +3188,48 @@ impl Render for DemoDialog {
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(div().w(px(64.)).flex_none().text_color(t.muted_foreground).child(name))
+                .child(
+                    div()
+                        .w(px(64.))
+                        .flex_none()
+                        .text_color(t.muted_foreground)
+                        .child(name),
+                )
                 .child(div().flex_1().child(control))
         };
         let shell_bounds = self.shell_bounds.clone();
-        let shell = div().child(self.shell.clone()).on_children_prepainted(move |painted, _, _| {
-            if let Some(first) = painted.first() {
-                shell_bounds.set(Some(*first));
-            }
-        });
+        let shell = div()
+            .child(self.shell.clone())
+            .on_children_prepainted(move |painted, _, _| {
+                if let Some(first) = painted.first() {
+                    shell_bounds.set(Some(*first));
+                }
+            });
         div()
             .track_focus(&self.focus)
             // The stubborn dialog answers Dismiss itself; the layer's
             // default (closing) never sees it.
-            .when(self.stubborn, |d| d.on_action(cx.listener(|this, _: &Dismiss, _, cx| this.request_close(cx))))
+            .when(self.stubborn, |d| {
+                d.on_action(cx.listener(|this, _: &Dismiss, _, cx| this.request_close(cx)))
+            })
             .child(
                 Dialog::new()
-                    .title(if self.stubborn { "Unsaved profile" } else { "Edit profile" })
+                    .title(if self.stubborn {
+                        "Unsaved profile"
+                    } else {
+                        "Edit profile"
+                    })
                     .description("The name shows in the tab strip; the shell starts in new tabs.")
                     .close_focus(&self.close)
                     .on_close(cx.listener(|this, _: &ClickEvent, _, cx| this.request_close(cx)))
                     .child(field("Name", Input::new(&self.name).into_any_element()))
                     .child(field("Shell", shell.into_any_element()))
                     .when(self.warned, |d| {
-                        d.child(div().text_color(t.destructive).child("Unsaved changes: discard them to close."))
+                        d.child(
+                            div()
+                                .text_color(t.destructive)
+                                .child("Unsaved changes: discard them to close."),
+                        )
                     })
                     .footer(
                         Button::new("cancel", "Cancel")
@@ -2563,10 +3245,14 @@ impl Render for DemoDialog {
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                         )
                     })
-                    .footer(Button::new("save", "Save").focus(&self.save).on_click(cx.listener(|this, _, _, cx| {
-                        this.saves += 1;
-                        cx.emit(DismissEvent);
-                    }))),
+                    .footer(
+                        Button::new("save", "Save")
+                            .focus(&self.save)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.saves += 1;
+                                cx.emit(DismissEvent);
+                            })),
+                    ),
             )
     }
 }
@@ -2608,18 +3294,31 @@ impl FocusStops for CommandHost {
 impl CommandHost {
     fn new(chrome: Chrome, confirmed: Confirmed, cx: &mut Context<Self>) -> Self {
         let command = cx.new(|cx| Command::new(command_groups(), cx));
-        let subscription = cx.subscribe(&command, |this, command, event: &CommandEvent, cx| match event {
-            CommandEvent::Confirmed(ix) => {
-                let label = command.read(cx).item(*ix).map(|item| item.label.to_string());
-                // Close before acting on the item.
-                cx.emit(DismissEvent);
-                if let Some(label) = label {
-                    this.confirmed.borrow_mut().push(label);
-                }
-            }
-            CommandEvent::Cancelled => cx.emit(DismissEvent),
-        });
-        Self { focus: cx.focus_handle(), command, chrome, confirmed, _subscription: subscription }
+        let subscription =
+            cx.subscribe(
+                &command,
+                |this, command, event: &CommandEvent, cx| match event {
+                    CommandEvent::Confirmed(ix) => {
+                        let label = command
+                            .read(cx)
+                            .item(*ix)
+                            .map(|item| item.label.to_string());
+                        // Close before acting on the item.
+                        cx.emit(DismissEvent);
+                        if let Some(label) = label {
+                            this.confirmed.borrow_mut().push(label);
+                        }
+                    }
+                    CommandEvent::Cancelled => cx.emit(DismissEvent),
+                },
+            );
+        Self {
+            focus: cx.focus_handle(),
+            command,
+            chrome,
+            confirmed,
+            _subscription: subscription,
+        }
     }
 }
 
@@ -2631,7 +3330,10 @@ impl Render for CommandHost {
                 .description("Type to filter; enter runs the highlighted command.")
                 .child(self.command.clone())
                 .into_any_element(),
-            Chrome::Popover => PopoverContent::new().p_0().child(self.command.clone()).into_any_element(),
+            Chrome::Popover => PopoverContent::new()
+                .p_0()
+                .child(self.command.clone())
+                .into_any_element(),
         };
         div().track_focus(&self.focus).child(panel)
     }
@@ -2663,9 +3365,18 @@ impl FocusStops for NotePopover {
 }
 
 impl NotePopover {
-    fn new(corner: usize, bounds: Rc<Cell<Option<Bounds<Pixels>>>>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        corner: usize,
+        bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         bounds.set(None);
-        Self { focus: cx.focus_handle(), close: cx.focus_handle(), corner, bounds }
+        Self {
+            focus: cx.focus_handle(),
+            close: cx.focus_handle(),
+            corner,
+            bounds,
+        }
     }
 }
 
@@ -2717,8 +3428,8 @@ mod check {
 
     use brindle_ui::{ActiveTheme, Menu, MenuAnchor, Modality, modality, primitives::layer};
     use gpui::{
-        App, AppContext, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable, Keystroke, MouseButton, Pixels,
-        Point, SharedString, Window, WindowHandle, point, px,
+        App, AppContext, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable, Keystroke,
+        MouseButton, Pixels, Point, SharedString, Window, WindowHandle, point, px,
     };
 
     use super::Gallery;
@@ -2824,7 +3535,15 @@ mod check {
             fn CreateCompatibleDC(dc: isize) -> isize;
             fn CreateCompatibleBitmap(dc: isize, width: i32, height: i32) -> isize;
             fn SelectObject(dc: isize, object: isize) -> isize;
-            fn GetDIBits(dc: isize, bitmap: isize, start: u32, lines: u32, bits: *mut u8, info: *mut BitmapInfo, usage: u32) -> i32;
+            fn GetDIBits(
+                dc: isize,
+                bitmap: isize,
+                start: u32,
+                lines: u32,
+                bits: *mut u8,
+                info: *mut BitmapInfo,
+                usage: u32,
+            ) -> i32;
             fn DeleteObject(object: isize) -> i32;
             fn DeleteDC(dc: isize) -> i32;
         }
@@ -2833,7 +3552,12 @@ mod check {
         /// own pixels. Call it off the window's thread, which must keep
         /// handling messages meanwhile.
         pub fn capture(hwnd: isize) -> Option<Capture> {
-            let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+            let mut rect = Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
             if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
                 return None;
             }
@@ -2864,11 +3588,23 @@ mod check {
                     colors: [0; 3],
                 };
                 let mut bgra = vec![0u8; width as usize * height as usize * 4];
-                let lines = GetDIBits(dc, bitmap, 0, height as u32, bgra.as_mut_ptr(), &mut info, 0);
+                let lines = GetDIBits(
+                    dc,
+                    bitmap,
+                    0,
+                    height as u32,
+                    bgra.as_mut_ptr(),
+                    &mut info,
+                    0,
+                );
                 DeleteObject(bitmap);
                 DeleteDC(dc);
                 ReleaseDC(0, screen);
-                (printed && lines == height).then_some(Capture { width: width as usize, height: height as usize, bgra })
+                (printed && lines == height).then_some(Capture {
+                    width: width as usize,
+                    height: height as usize,
+                    bgra,
+                })
             }
         }
 
@@ -2897,14 +3633,16 @@ mod check {
 
     /// Why the pointer checks can't run on this platform.
     #[cfg(not(windows))]
-    const NO_MESSAGES: &str = "needs a real pointer: the gallery posts presses as window messages on Windows only";
+    const NO_MESSAGES: &str =
+        "needs a real pointer: the gallery posts presses as window messages on Windows only";
 
     /// Why a check of what the window shows can't run on this platform.
     #[cfg(not(windows))]
     const NO_PIXELS: &str = "reads the window's pixels, which the gallery does on Windows only";
 
     /// Why a check about a key's release can't run on this platform.
-    const NO_KEY_UP: &str = "needs a real key release: the gallery posts those as window messages on Windows only";
+    const NO_KEY_UP: &str =
+        "needs a real key release: the gallery posts those as window messages on Windows only";
 
     /// Why a check didn't pass.
     pub enum Failure {
@@ -2945,7 +3683,10 @@ mod check {
         }));
         std::thread::spawn(|| {
             std::thread::sleep(DEADLINE);
-            println!("FAIL timeout: the checks didn't finish within {}s", DEADLINE.as_secs());
+            println!(
+                "FAIL timeout: the checks didn't finish within {}s",
+                DEADLINE.as_secs()
+            );
             let _ = std::io::stdout().flush();
             std::process::exit(3);
         });
@@ -2976,9 +3717,15 @@ mod check {
         #[cfg(windows)]
         fn post(&mut self, msg: u32, wparam: usize, lparam: isize) -> Result<(), Failure> {
             if self.hwnd == 0 {
-                return Err(Failure::Skip("the gallery window wasn't found by its title".to_string()));
+                return Err(Failure::Skip(
+                    "the gallery window wasn't found by its title".to_string(),
+                ));
             }
-            if win::post(self.hwnd, msg, wparam, lparam) { Ok(()) } else { fail!("PostMessageW failed") }
+            if win::post(self.hwnd, msg, wparam, lparam) {
+                Ok(())
+            } else {
+                fail!("PostMessageW failed")
+            }
         }
 
         #[cfg(not(windows))]
@@ -3000,11 +3747,17 @@ mod check {
             &mut self,
             f: impl FnOnce(&mut Gallery, &mut Window, &mut Context<Gallery>) -> R,
         ) -> Result<R, Failure> {
-            self.window.update(&mut self.cx, f).map_err(|err| Failure::Fail(format!("the window is gone: {err}")))
+            self.window
+                .update(&mut self.cx, f)
+                .map_err(|err| Failure::Fail(format!("the window is gone: {err}")))
         }
 
         /// Reads an entity.
-        fn read<T: 'static, R>(&mut self, entity: &Entity<T>, f: impl FnOnce(&T, &App) -> R) -> Result<R, Failure> {
+        fn read<T: 'static, R>(
+            &mut self,
+            entity: &Entity<T>,
+            f: impl FnOnce(&T, &App) -> R,
+        ) -> Result<R, Failure> {
             let entity = entity.clone();
             self.with(move |_, _, cx| f(entity.read(cx), cx))
         }
@@ -3019,7 +3772,8 @@ mod check {
         /// A key press, through gpui's own key dispatch (bindings, key
         /// listeners, then the input handler for a character), then a frame.
         async fn key(&mut self, key: &str) -> Result<(), Failure> {
-            let keystroke = Keystroke::parse(key).map_err(|err| Failure::Fail(format!("bad keystroke {key:?}: {err:?}")))?;
+            let keystroke = Keystroke::parse(key)
+                .map_err(|err| Failure::Fail(format!("bad keystroke {key:?}: {err:?}")))?;
             self.dispatch(|window, cx| {
                 window.dispatch_keystroke(keystroke, cx);
             })?;
@@ -3035,7 +3789,9 @@ mod check {
         async fn key_up(&mut self, key: &str) -> Result<bool, Failure> {
             #[cfg(windows)]
             {
-                let Some(vk) = win::virtual_key(key) else { fail!("no virtual key for {key:?}") };
+                let Some(vk) = win::virtual_key(key) else {
+                    fail!("no virtual key for {key:?}")
+                };
                 self.post(win::WM_KEYUP, vk, win::KEYUP_LPARAM)?;
                 self.tick().await;
                 Ok(true)
@@ -3097,7 +3853,11 @@ mod check {
         }
 
         /// `button` goes down at `at` (and stays down), then a frame.
-        async fn button_down(&mut self, button: MouseButton, at: Point<Pixels>) -> Result<(), Failure> {
+        async fn button_down(
+            &mut self,
+            button: MouseButton,
+            at: Point<Pixels>,
+        ) -> Result<(), Failure> {
             let lparam = self.mouse_lparam(at);
             #[cfg(windows)]
             {
@@ -3114,7 +3874,11 @@ mod check {
         }
 
         /// The pointer moves to `at` with `button` held, then a frame.
-        async fn button_move(&mut self, button: MouseButton, at: Point<Pixels>) -> Result<(), Failure> {
+        async fn button_move(
+            &mut self,
+            button: MouseButton,
+            at: Point<Pixels>,
+        ) -> Result<(), Failure> {
             let lparam = self.mouse_lparam(at);
             #[cfg(windows)]
             {
@@ -3132,7 +3896,11 @@ mod check {
         }
 
         /// `button` comes up at `at`, then a frame.
-        async fn button_up(&mut self, button: MouseButton, at: Point<Pixels>) -> Result<(), Failure> {
+        async fn button_up(
+            &mut self,
+            button: MouseButton,
+            at: Point<Pixels>,
+        ) -> Result<(), Failure> {
             let lparam = self.mouse_lparam(at);
             #[cfg(windows)]
             {
@@ -3206,13 +3974,18 @@ mod check {
             }
             self.with(move |gallery, window, _| {
                 let offset = gallery.scroll.offset();
-                gallery.scroll.set_offset(point(offset.x, offset.y - (bounds.top() - px(120.))));
+                gallery
+                    .scroll
+                    .set_offset(point(offset.x, offset.y - (bounds.top() - px(120.))));
                 window.refresh();
             })?;
             self.tick().await;
             self.tick().await;
             let bounds = self.recorded(name)?;
-            ensure!(in_view(bounds, viewport), "{name} is still out of view at {bounds:?} after scrolling");
+            ensure!(
+                in_view(bounds, viewport),
+                "{name} is still out of view at {bounds:?} after scrolling"
+            );
             Ok(bounds)
         }
 
@@ -3227,7 +4000,9 @@ mod check {
         #[cfg(windows)]
         async fn pixels(&mut self, points: &[Point<Pixels>]) -> Result<Vec<[u8; 3]>, Failure> {
             if self.hwnd == 0 {
-                return Err(Failure::Skip("the gallery window wasn't found by its title".to_string()));
+                return Err(Failure::Skip(
+                    "the gallery window wasn't found by its title".to_string(),
+                ));
             }
             self.tick().await;
             let hwnd = self.hwnd;
@@ -3236,14 +4011,18 @@ mod check {
                 .background_executor()
                 .spawn(async move { win::capture(hwnd) })
                 .await
-                .ok_or_else(|| Failure::Skip("PrintWindow couldn't render the window".to_string()))?;
+                .ok_or_else(|| {
+                    Failure::Skip("PrintWindow couldn't render the window".to_string())
+                })?;
             let scale = self.scale;
             points
                 .iter()
                 .map(|at| {
                     let x = (f32::from(at.x) * scale).floor() as usize;
                     let y = (f32::from(at.y) * scale).floor() as usize;
-                    capture.rgb(x, y).ok_or_else(|| Failure::Fail(format!("{at:?} is outside the window")))
+                    capture
+                        .rgb(x, y)
+                        .ok_or_else(|| Failure::Fail(format!("{at:?} is outside the window")))
                 })
                 .collect()
         }
@@ -3288,7 +4067,9 @@ mod check {
                     return Ok(at);
                 }
             }
-            Err(Failure::Skip(format!("the pointer found no menu row for option {target}")))
+            Err(Failure::Skip(format!(
+                "the pointer found no menu row for option {target}"
+            )))
         }
 
         /// Closes whatever a check left open and puts focus back on the
@@ -3341,7 +4122,15 @@ mod check {
 
     /// Runs every check and exits with 0 when all passed or were skipped.
     pub async fn run(window: WindowHandle<Gallery>, title: SharedString, cx: AsyncApp) {
-        let mut c = Checker { window, cx, hwnd: 0, scale: 1., ok: 0, skipped: 0, failed: 0 };
+        let mut c = Checker {
+            window,
+            cx,
+            hwnd: 0,
+            scale: 1.,
+            ok: 0,
+            skipped: 0,
+            failed: 0,
+        };
         // Let the first frames paint, so every control has recorded bounds.
         for _ in 0..5 {
             c.tick().await;
@@ -3365,29 +4154,46 @@ mod check {
         };
         // First, as the window opened: Tab must work from the start.
         let check = tab_moves_focus(&mut c).await;
-        c.run_check("tab-moves-focus-through-the-gallery-and-wraps", check).await;
+        c.run_check("tab-moves-focus-through-the-gallery-and-wraps", check)
+            .await;
         let check = theme_switch(&mut c).await;
-        c.run_check("theme-switch-redraws-in-dark-tokens", check).await;
+        c.run_check("theme-switch-redraws-in-dark-tokens", check)
+            .await;
         let check = theme_scope_phases(&mut c).await;
         c.run_check("theme-scope-phases", check).await;
         let check = theme_scope_menu(&mut c).await;
-        c.run_check("theme-scope-menu-drawn-in-the-set-it-was-opened-with", check).await;
+        c.run_check(
+            "theme-scope-menu-drawn-in-the-set-it-was-opened-with",
+            check,
+        )
+        .await;
         let check = button_mouse_click(&mut c).await;
-        c.run_check("button-click-counts-focuses-without-ring", check).await;
+        c.run_check("button-click-counts-focuses-without-ring", check)
+            .await;
         let check = button_space_activates_once(&mut c).await;
-        c.run_check("button-space-and-enter-activate-once", check).await;
+        c.run_check("button-space-and-enter-activate-once", check)
+            .await;
         let check = button_disabled_inert(&mut c).await;
-        c.run_check("button-disabled-runs-nothing-keeps-focus", check).await;
+        c.run_check("button-disabled-runs-nothing-keeps-focus", check)
+            .await;
         let check = icon_button_sizes(&mut c).await;
-        c.run_check("icon-button-sizes-are-two-and-a-quarter-two-and-one-and-a-half-rem", check).await;
+        c.run_check(
+            "icon-button-sizes-are-two-and-a-quarter-two-and-one-and-a-half-rem",
+            check,
+        )
+        .await;
         let check = focus_visible(&mut c).await;
-        c.run_check("focus-visible-pointer-then-keyboard", check).await;
+        c.run_check("focus-visible-pointer-then-keyboard", check)
+            .await;
         let check = ring_paints(&mut c).await;
-        c.run_check("focus-ring-paints-outside-each-tabbed-control", check).await;
+        c.run_check("focus-ring-paints-outside-each-tabbed-control", check)
+            .await;
         let check = input_frame_press(&mut c).await;
-        c.run_check("input-press-in-frame-focuses-text-input", check).await;
+        c.run_check("input-press-in-frame-focuses-text-input", check)
+            .await;
         let check = checkbox_space(&mut c).await;
-        c.run_check("checkbox-space-toggles-enter-does-not", check).await;
+        c.run_check("checkbox-space-toggles-enter-does-not", check)
+            .await;
         let check = switch_space_and_enter(&mut c).await;
         c.run_check("switch-space-and-enter-toggle", check).await;
         let check = checkbox_disabled(&mut c).await;
@@ -3395,221 +4201,440 @@ mod check {
         let check = toggle_space_and_enter(&mut c).await;
         c.run_check("toggle-space-and-enter-flip-it", check).await;
         let check = toggle_click(&mut c).await;
-        c.run_check("toggle-click-flips-it-and-a-handleless-press-keeps-focus", check).await;
+        c.run_check(
+            "toggle-click-flips-it-and-a-handleless-press-keeps-focus",
+            check,
+        )
+        .await;
         let check = toggle_disabled_keys(&mut c).await;
-        c.run_check("toggle-disabled-space-asks-nothing", check).await;
+        c.run_check("toggle-disabled-space-asks-nothing", check)
+            .await;
         let check = toggle_disabled_press(&mut c).await;
-        c.run_check("toggle-disabled-press-asks-nothing-keeps-focus", check).await;
+        c.run_check("toggle-disabled-press-asks-nothing-keeps-focus", check)
+            .await;
         // Each moves the pointer away after, passed or not, so no tooltip
         // stays up for the later checks' pixel samples.
         let check = tooltip_hover_and_press(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
-        c.run_check("tooltip-hover-shows-it-press-hides-it-and-clicks", check).await;
+        c.run_check("tooltip-hover-shows-it-press-hides-it-and-clicks", check)
+            .await;
         let check = tooltip_escape(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
         c.run_check("tooltip-escape-hides-it", check).await;
         let check = tooltip_disabled(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
-        c.run_check("tooltip-not-shown-on-a-disabled-control", check).await;
+        c.run_check("tooltip-not-shown-on-a-disabled-control", check)
+            .await;
         let check = dialog_opens_focusing_input(&mut c).await;
-        c.run_check("dialog-opens-with-input-focused-and-typing-goes-there", check).await;
+        c.run_check(
+            "dialog-opens-with-input-focused-and-typing-goes-there",
+            check,
+        )
+        .await;
         let check = dialog_tab_cycles(&mut c).await;
-        c.run_check("dialog-tab-cycles-every-stop-and-wraps", check).await;
+        c.run_check("dialog-tab-cycles-every-stop-and-wraps", check)
+            .await;
         let check = dialog_escape_returns_focus(&mut c).await;
-        c.run_check("dialog-escape-closes-and-focus-returns", check).await;
+        c.run_check("dialog-escape-closes-and-focus-returns", check)
+            .await;
         let check = dialog_backdrop_returns_focus(&mut c).await;
-        c.run_check("dialog-backdrop-press-closes-and-focus-returns", check).await;
+        c.run_check("dialog-backdrop-press-closes-and-focus-returns", check)
+            .await;
         let check = dialog_blocks_press_beneath(&mut c).await;
-        c.run_check("dialog-blocks-the-button-beneath-and-asks-to-dismiss", check).await;
+        c.run_check(
+            "dialog-blocks-the-button-beneath-and-asks-to-dismiss",
+            check,
+        )
+        .await;
         let check = dialog_stubborn(&mut c).await;
-        c.run_check("dialog-handling-dismiss-stays-open-until-discard", check).await;
+        c.run_check("dialog-handling-dismiss-stays-open-until-discard", check)
+            .await;
         let check = sticky_backdrop_press_keeps_it_open(&mut c).await;
-        c.run_check("sticky-dialog-backdrop-press-keeps-it-open-and-blocks-beneath", check).await;
+        c.run_check(
+            "sticky-dialog-backdrop-press-keeps-it-open-and-blocks-beneath",
+            check,
+        )
+        .await;
         let check = sticky_escape_still_closes(&mut c).await;
-        c.run_check("sticky-dialog-escape-still-closes", check).await;
+        c.run_check("sticky-dialog-escape-still-closes", check)
+            .await;
         let check = sticky_menu_outside_press_closes_menu_only(&mut c).await;
-        c.run_check("sticky-dialog-menu-outside-press-closes-menu-only", check).await;
+        c.run_check("sticky-dialog-menu-outside-press-closes-menu-only", check)
+            .await;
         let check = select_opens_on_down(&mut c).await;
-        c.run_check("select-down-opens-highlighting-the-selection", check).await;
+        c.run_check("select-down-opens-highlighting-the-selection", check)
+            .await;
         let check = select_closed_trigger_keys(&mut c).await;
-        c.run_check("select-closed-trigger-keys-match-radix", check).await;
+        c.run_check("select-closed-trigger-keys-match-radix", check)
+            .await;
         let check = select_press_opens_and_release_on_trigger_stays(&mut c).await;
-        c.run_check("select-press-opens-release-on-trigger-stays-open", check).await;
+        c.run_check("select-press-opens-release-on-trigger-stays-open", check)
+            .await;
         let check = select_press_drag_release_picks(&mut c).await;
-        c.run_check("select-press-drag-release-picks-foot", check).await;
+        c.run_check("select-press-drag-release-picks-foot", check)
+            .await;
         let check = select_drag_off_and_release_closes(&mut c).await;
-        c.run_check("select-dragged-release-outside-or-on-trigger-closes", check).await;
+        c.run_check("select-dragged-release-outside-or-on-trigger-closes", check)
+            .await;
         let check = select_outside_press_reaches_nothing(&mut c).await;
-        c.run_check("select-outside-press-closes-menu-only-reaches-nothing", check).await;
+        c.run_check(
+            "select-outside-press-closes-menu-only-reaches-nothing",
+            check,
+        )
+        .await;
         let check = select_nav_skips_disabled(&mut c).await;
-        c.run_check("select-nav-skips-disabled-and-does-not-wrap", check).await;
+        c.run_check("select-nav-skips-disabled-and-does-not-wrap", check)
+            .await;
         let check = select_enter_picks(&mut c).await;
-        c.run_check("select-enter-picks-fish-tells-owner-refocuses-trigger", check).await;
+        c.run_check(
+            "select-enter-picks-fish-tells-owner-refocuses-trigger",
+            check,
+        )
+        .await;
         let check = select_enter_keyup(&mut c).await;
-        c.run_check("select-enter-key-up-does-not-reopen", check).await;
+        c.run_check("select-enter-key-up-does-not-reopen", check)
+            .await;
         let check = select_rechoose_same(&mut c).await;
-        c.run_check("select-clicking-the-selected-option-tells-nobody", check).await;
+        c.run_check("select-clicking-the-selected-option-tells-nobody", check)
+            .await;
         let check = select_escape(&mut c).await;
-        c.run_check("select-escape-closes-without-change-refocuses-trigger", check).await;
+        c.run_check(
+            "select-escape-closes-without-change-refocuses-trigger",
+            check,
+        )
+        .await;
         let check = select_space_keyboard_modality(&mut c).await;
-        c.run_check("select-space-opens-and-picks-as-keyboard-input", check).await;
+        c.run_check("select-space-opens-and-picks-as-keyboard-input", check)
+            .await;
         let check = select_typeahead_open(&mut c).await;
-        c.run_check("select-open-typeahead-f-f-cycles-to-foot", check).await;
+        c.run_check("select-open-typeahead-f-f-cycles-to-foot", check)
+            .await;
         let check = select_typeahead_closed(&mut c).await;
-        c.run_check("select-closed-typeahead-moves-the-selection", check).await;
+        c.run_check("select-closed-typeahead-moves-the-selection", check)
+            .await;
         let check = select_in_dialog_escape(&mut c).await;
-        c.run_check("select-in-dialog-escape-closes-menu-only", check).await;
+        c.run_check("select-in-dialog-escape-closes-menu-only", check)
+            .await;
         let check = select_in_dialog_backdrop(&mut c).await;
-        c.run_check("select-in-dialog-backdrop-closes-menu-only", check).await;
+        c.run_check("select-in-dialog-backdrop-closes-menu-only", check)
+            .await;
         let check = select_in_dialog_option_press(&mut c).await;
-        c.run_check("select-in-dialog-option-press-picks-and-dialog-stays", check).await;
+        c.run_check(
+            "select-in-dialog-option-press-picks-and-dialog-stays",
+            check,
+        )
+        .await;
         for corner in 0..4 {
             let check = popover_corner(&mut c, corner).await;
-            c.run_check(&format!("popover-corner-{corner}-fits-and-focus-returns"), check).await;
+            c.run_check(
+                &format!("popover-corner-{corner}-fits-and-focus-returns"),
+                check,
+            )
+            .await;
         }
         let check = popover_outside_press(&mut c).await;
-        c.run_check("popover-outside-press-closes-clicks-run-focus-stays", check).await;
+        c.run_check("popover-outside-press-closes-clicks-run-focus-stays", check)
+            .await;
         let check = popover_trigger_toggles(&mut c).await;
         c.run_check("popover-trigger-press-toggles", check).await;
         let check = popover_close_button(&mut c).await;
         c.run_check("popover-content-closes-itself", check).await;
         let check = command_filter(&mut c).await;
-        c.run_check("command-spr-lists-split-right-highlighted", check).await;
+        c.run_check("command-spr-lists-split-right-highlighted", check)
+            .await;
         let check = command_nothing_matches(&mut c).await;
-        c.run_check("command-nothing-matches-hides-headings", check).await;
+        c.run_check("command-nothing-matches-hides-headings", check)
+            .await;
         let check = command_wraps(&mut c).await;
-        c.run_check("command-navigation-skips-disabled-and-wraps", check).await;
+        c.run_check("command-navigation-skips-disabled-and-wraps", check)
+            .await;
         let check = command_items_replaced(&mut c).await;
-        c.run_check("command-items-replaced-keeps-the-named-highlight", check).await;
+        c.run_check("command-items-replaced-keeps-the-named-highlight", check)
+            .await;
         let check = command_named_item_filtered_out(&mut c).await;
-        c.run_check("command-named-item-filtered-out-falls-back-to-the-first-match", check).await;
+        c.run_check(
+            "command-named-item-filtered-out-falls-back-to-the-first-match",
+            check,
+        )
+        .await;
         let check = command_rows_fill_the_width(&mut c).await;
-        c.run_check("command-rows-fill-the-group-width-under-a-filter-border", check).await;
+        c.run_check(
+            "command-rows-fill-the-group-width-under-a-filter-border",
+            check,
+        )
+        .await;
         let check = command_separator_spans_the_list(&mut c).await;
-        c.run_check("command-separator-spans-the-list-between-groups", check).await;
+        c.run_check("command-separator-spans-the-list-between-groups", check)
+            .await;
         let check = command_enter_and_escape_inline(&mut c).await;
-        c.run_check("command-inline-enter-confirms-escape-cancels", check).await;
+        c.run_check("command-inline-enter-confirms-escape-cancels", check)
+            .await;
         let check = command_dialog(&mut c).await;
-        c.run_check("command-in-dialog-escape-and-enter", check).await;
+        c.run_check("command-in-dialog-escape-and-enter", check)
+            .await;
         let check = command_popover_hazard(&mut c).await;
-        c.run_check("command-in-popover-enter-key-up-does-not-reopen", check).await;
+        c.run_check("command-in-popover-enter-key-up-does-not-reopen", check)
+            .await;
         // Menus: everywhere, opened by key or from code.
         let check = context_menu_corner(&mut c).await;
-        c.run_check("context-menu-opens-with-its-corner-at-200-40-highlighting-nothing", check).await;
+        c.run_check(
+            "context-menu-opens-with-its-corner-at-200-40-highlighting-nothing",
+            check,
+        )
+        .await;
         let check = context_menu_edges(&mut c).await;
-        c.run_check("context-menu-near-the-edges-opens-left-of-the-pointer-and-stays-inside", check).await;
+        c.run_check(
+            "context-menu-near-the-edges-opens-left-of-the-pointer-and-stays-inside",
+            check,
+        )
+        .await;
         let check = context_menu_keys(&mut c).await;
-        c.run_check("context-menu-keys-skip-disabled-and-separators-without-wrapping", check).await;
+        c.run_check(
+            "context-menu-keys-skip-disabled-and-separators-without-wrapping",
+            check,
+        )
+        .await;
         let check = context_menu_enter_selects(&mut c).await;
-        c.run_check("context-menu-down-down-enter-selects-the-second-enabled-item", check).await;
+        c.run_check(
+            "context-menu-down-down-enter-selects-the-second-enabled-item",
+            check,
+        )
+        .await;
         let check = context_menu_space_selects(&mut c).await;
-        c.run_check("context-menu-space-selects-and-continues-a-typeahead-search", check).await;
+        c.run_check(
+            "context-menu-space-selects-and-continues-a-typeahead-search",
+            check,
+        )
+        .await;
         let check = context_menu_escape(&mut c).await;
-        c.run_check("context-menu-escape-closes-and-focus-returns", check).await;
+        c.run_check("context-menu-escape-closes-and-focus-returns", check)
+            .await;
         let check = dropdown_keys(&mut c).await;
-        c.run_check("dropdown-enter-space-down-open-below-the-trigger-other-keys-do-not", check).await;
+        c.run_check(
+            "dropdown-enter-space-down-open-below-the-trigger-other-keys-do-not",
+            check,
+        )
+        .await;
         let check = dropdown_description(&mut c).await;
-        c.run_check("dropdown-description-under-the-label-and-t-highlights-toolbox", check).await;
+        c.run_check(
+            "dropdown-description-under-the-label-and-t-highlights-toolbox",
+            check,
+        )
+        .await;
         let check = dropdown_long_menu(&mut c).await;
-        c.run_check("dropdown-long-menu-fits-the-window-scrolls-and-keeps-the-highlight-in-view", check).await;
+        c.run_check(
+            "dropdown-long-menu-fits-the-window-scrolls-and-keeps-the-highlight-in-view",
+            check,
+        )
+        .await;
         // Menus: the pointer (Windows only).
         let check = context_menu_press_and_near_release(&mut c).await;
-        c.run_check("context-menu-secondary-press-opens-at-the-pointer-release-within-10px-stays", check).await;
+        c.run_check(
+            "context-menu-secondary-press-opens-at-the-pointer-release-within-10px-stays",
+            check,
+        )
+        .await;
         let check = context_menu_one_gesture(&mut c).await;
-        c.run_check("context-menu-press-drag-release-selects-the-item", check).await;
+        c.run_check("context-menu-press-drag-release-selects-the-item", check)
+            .await;
         let check = context_menu_hover_and_click(&mut c).await;
-        c.run_check("context-menu-hover-highlights-click-selects", check).await;
+        c.run_check("context-menu-hover-highlights-click-selects", check)
+            .await;
         let check = context_menu_disabled_click(&mut c).await;
-        c.run_check("context-menu-disabled-item-click-selects-nothing-stays-open", check).await;
+        c.run_check(
+            "context-menu-disabled-item-click-selects-nothing-stays-open",
+            check,
+        )
+        .await;
         let check = context_menu_outside_press(&mut c).await;
-        c.run_check("context-menu-outside-press-closes-reaches-nothing-focus-returns", check).await;
+        c.run_check(
+            "context-menu-outside-press-closes-reaches-nothing-focus-returns",
+            check,
+        )
+        .await;
         let check = dropdown_trigger_toggles(&mut c).await;
-        c.run_check("dropdown-trigger-press-opens-second-press-closes", check).await;
+        c.run_check("dropdown-trigger-press-opens-second-press-closes", check)
+            .await;
         let check = dropdown_drag_selects(&mut c).await;
-        c.run_check("dropdown-press-drag-release-selects-the-third-item", check).await;
+        c.run_check("dropdown-press-drag-release-selects-the-third-item", check)
+            .await;
         let check = dropdown_enter_keyup(&mut c).await;
-        c.run_check("dropdown-enter-key-up-does-not-reopen", check).await;
+        c.run_check("dropdown-enter-key-up-does-not-reopen", check)
+            .await;
         // Tabs: the keys, everywhere.
         let check = tabs_arrow_activates(&mut c).await;
-        c.run_check("tabs-right-on-the-second-of-four-activates-the-third-and-focus-follows", check).await;
+        c.run_check(
+            "tabs-right-on-the-second-of-four-activates-the-third-and-focus-follows",
+            check,
+        )
+        .await;
         let check = tabs_wrap(&mut c).await;
-        c.run_check("tabs-right-on-the-last-wraps-to-the-first-and-left-back", check).await;
+        c.run_check(
+            "tabs-right-on-the-last-wraps-to-the-first-and-left-back",
+            check,
+        )
+        .await;
         let check = tabs_disabled_skipped(&mut c).await;
-        c.run_check("tabs-right-skips-a-disabled-trigger", check).await;
+        c.run_check("tabs-right-skips-a-disabled-trigger", check)
+            .await;
         let check = tabs_home_end(&mut c).await;
-        c.run_check("tabs-home-end-pageup-pagedown-go-to-the-ends-other-keys-do-nothing", check).await;
+        c.run_check(
+            "tabs-home-end-pageup-pagedown-go-to-the-ends-other-keys-do-nothing",
+            check,
+        )
+        .await;
         let check = tabs_one_stop(&mut c).await;
         c.run_check("tabs-each-list-is-one-tab-stop", check).await;
         let check = tabs_widths(&mut c).await;
-        c.run_check("tabs-triggers-keep-between-their-min-and-max-width", check).await;
+        c.run_check("tabs-triggers-keep-between-their-min-and-max-width", check)
+            .await;
         let check = tabs_badge(&mut c).await;
-        c.run_check("tabs-a-badge-keeps-the-trigger-height", check).await;
+        c.run_check("tabs-a-badge-keeps-the-trigger-height", check)
+            .await;
         // Tabs: what is drawn and the pointer (Windows only).
         let check = tabs_ring(&mut c).await;
-        c.run_check("tabs-ring-paints-around-the-active-trigger-only", check).await;
+        c.run_check("tabs-ring-paints-around-the-active-trigger-only", check)
+            .await;
         let check = tabs_owner_colours(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
-        c.run_check("tabs-owner-colours-apply-to-active-and-inactive-triggers", check).await;
+        c.run_check(
+            "tabs-owner-colours-apply-to-active-and-inactive-triggers",
+            check,
+        )
+        .await;
         let check = tabs_press_activates(&mut c).await;
-        c.run_check("tabs-press-activates-and-moves-no-focus", check).await;
+        c.run_check("tabs-press-activates-and-moves-no-focus", check)
+            .await;
         let check = tabs_disabled_press(&mut c).await;
-        c.run_check("tabs-press-on-a-disabled-trigger-does-nothing", check).await;
+        c.run_check("tabs-press-on-a-disabled-trigger-does-nothing", check)
+            .await;
         let check = tabs_close_button(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
-        c.run_check("tabs-close-button-closes-without-activating", check).await;
+        c.run_check("tabs-close-button-closes-without-activating", check)
+            .await;
         let check = tabs_middle_click(&mut c).await;
-        c.run_check("tabs-middle-press-asks-to-close-a-closable-trigger", check).await;
+        c.run_check("tabs-middle-press-asks-to-close-a-closable-trigger", check)
+            .await;
         let check = tabs_context_menu(&mut c).await;
-        c.run_check("tabs-secondary-press-asks-for-the-trigger-menu", check).await;
+        c.run_check("tabs-secondary-press-asks-for-the-trigger-menu", check)
+            .await;
         let check = tabs_drag(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
-        c.run_check("tabs-drag-first-onto-third-moves-it-with-a-drop-bar", check).await;
+        c.run_check("tabs-drag-first-onto-third-moves-it-with-a-drop-bar", check)
+            .await;
         let check = tabs_tooltip(&mut c).await;
         let check = pointer_away_after(&mut c, check).await;
-        c.run_check("tabs-trigger-tooltip-shows-on-hover", check).await;
+        c.run_check("tabs-trigger-tooltip-shows-on-hover", check)
+            .await;
         // Cards: the layout everywhere, what is drawn on Windows only.
         let check = card_headerless_fills(&mut c).await;
-        c.run_check("card-without-a-header-content-fills-inside-the-border", check).await;
+        c.run_check(
+            "card-without-a-header-content-fills-inside-the-border",
+            check,
+        )
+        .await;
         let check = card_header_above_content(&mut c).await;
-        c.run_check("card-header-row-along-the-top-inside-the-border", check).await;
+        c.run_check("card-header-row-along-the-top-inside-the-border", check)
+            .await;
         let check = card_default_colours(&mut c).await;
-        c.run_check("card-default-colours-are-the-card-foreground-and-border-tokens", check).await;
+        c.run_check(
+            "card-default-colours-are-the-card-foreground-and-border-tokens",
+            check,
+        )
+        .await;
         let check = card_owner_colours(&mut c).await;
-        c.run_check("card-owner-colours-draw-card-and-header-whatever-the-tokens", check).await;
+        c.run_check(
+            "card-owner-colours-draw-card-and-header-whatever-the-tokens",
+            check,
+        )
+        .await;
         let check = card_ring(&mut c).await;
-        c.run_check("card-ring-is-a-band-outside-the-border-taking-no-room", check).await;
+        c.run_check(
+            "card-ring-is-a-band-outside-the-border-taking-no-room",
+            check,
+        )
+        .await;
         let check = card_corners(&mut c).await;
-        c.run_check("card-corners-show-the-surround-over-square-content", check).await;
+        c.run_check("card-corners-show-the-surround-over-square-content", check)
+            .await;
         let check = textarea_line_keys(&mut c).await;
-        c.run_check("textarea-shift-enter-breaks-the-line-and-up-down-keep-the-column", check).await;
+        c.run_check(
+            "textarea-shift-enter-breaks-the-line-and-up-down-keep-the-column",
+            check,
+        )
+        .await;
         let check = prompt_enter_submits_and_blank_asks_nothing(&mut c).await;
-        c.run_check("prompt-input-blank-enter-asks-nothing-then-enter-submits", check).await;
+        c.run_check(
+            "prompt-input-blank-enter-asks-nothing-then-enter-submits",
+            check,
+        )
+        .await;
         let check = prompt_stop_while_streaming(&mut c).await;
-        c.run_check("prompt-input-escape-and-the-stop-button-stop-while-streaming", check).await;
+        c.run_check(
+            "prompt-input-escape-and-the-stop-button-stop-while-streaming",
+            check,
+        )
+        .await;
         let check = prompt_queue_row(&mut c).await;
-        c.run_check("prompt-input-queue-row-buttons-are-stops-asking-the-owner", check).await;
+        c.run_check(
+            "prompt-input-queue-row-buttons-are-stops-asking-the-owner",
+            check,
+        )
+        .await;
         let check = prompt_reason_action(&mut c).await;
-        c.run_check("prompt-input-reason-action-is-a-stop-asking-the-owner", check).await;
+        c.run_check(
+            "prompt-input-reason-action-is-a-stop-asking-the-owner",
+            check,
+        )
+        .await;
         let check = prompt_suggestions_and_footer(&mut c).await;
-        c.run_check("prompt-input-suggestions-take-their-keys-and-the-footer-is-no-stop", check).await;
+        c.run_check(
+            "prompt-input-suggestions-take-their-keys-and-the-footer-is-no-stop",
+            check,
+        )
+        .await;
         let check = prompt_attachments_add_no_stops(&mut c).await;
-        c.run_check("prompt-input-attachments-add-no-stops", check).await;
+        c.run_check("prompt-input-attachments-add-no-stops", check)
+            .await;
         let check = confirmation_space_on_reject(&mut c).await;
-        c.run_check("confirmation-space-on-reject-asks-for-it-then-shows-the-outcome", check).await;
+        c.run_check(
+            "confirmation-space-on-reject-asks-for-it-then-shows-the-outcome",
+            check,
+        )
+        .await;
         let check = confirmation_described_actions(&mut c).await;
-        c.run_check("confirmation-described-actions-stack-and-a-disabled-one-is-no-stop", check).await;
+        c.run_check(
+            "confirmation-described-actions-stack-and-a-disabled-one-is-no-stop",
+            check,
+        )
+        .await;
         let check = confirmation_destructive_answered(&mut c).await;
-        c.run_check("confirmation-destructive-answered-draws-in-the-default-tone", check).await;
+        c.run_check(
+            "confirmation-destructive-answered-draws-in-the-default-tone",
+            check,
+        )
+        .await;
         let check = scroller_keeps_the_view_while_away(&mut c).await;
-        c.run_check("message-scroller-item-added-while-away-keeps-the-view", check).await;
+        c.run_check(
+            "message-scroller-item-added-while-away-keeps-the-view",
+            check,
+        )
+        .await;
         let check = scroller_top_item_grows(&mut c).await;
-        c.run_check("message-scroller-top-item-that-grows-keeps-the-view", check).await;
+        c.run_check("message-scroller-top-item-that-grows-keeps-the-view", check)
+            .await;
         let check = scroller_pages_up_to_the_top_row(&mut c).await;
-        c.run_check("message-scroller-page-up-reaches-the-top-row", check).await;
+        c.run_check("message-scroller-page-up-reaches-the-top-row", check)
+            .await;
         let check = response_paints(&mut c).await;
-        c.run_check("response-and-code-block-paint-every-block-kind", check).await;
+        c.run_check("response-and-code-block-paint-every-block-kind", check)
+            .await;
         let check = code_block_copy_press(&mut c).await;
-        c.run_check("code-block-copy-press-reports-the-text-and-keeps-focus", check).await;
+        c.run_check(
+            "code-block-copy-press-reports-the-text-and-keeps-focus",
+            check,
+        )
+        .await;
         let check = table_pieces_join(&mut c).await;
         c.run_check("table-pieces-join-as-one-table", check).await;
         let check = message_parts_line_up(&mut c).await;
@@ -3619,7 +4644,10 @@ mod check {
         let check = prompt_reason_wraps(&mut c).await;
         c.run_check("prompt-reason-wraps", check).await;
 
-        println!("--- {} ok, {} skipped, {} failed", c.ok, c.skipped, c.failed);
+        println!(
+            "--- {} ok, {} skipped, {} failed",
+            c.ok, c.skipped, c.failed
+        );
         let _ = std::io::stdout().flush();
         std::process::exit(if c.failed > 0 { 1 } else { 0 });
     }
@@ -3640,9 +4668,15 @@ mod check {
         c.key("space").await?;
         c.key_up("space").await?;
         let dark = c.with(|_, _, cx| cx.ui_theme().dark)?;
-        ensure!(dark, "space on the Dark switch didn't make the dark set active");
+        ensure!(
+            dark,
+            "space on the Dark switch didn't make the dark set active"
+        );
         let primary = c.with(|_, _, cx| cx.ui_theme().primary)?;
-        ensure!(primary == Tokens::neutral_dark().primary, "the dark set's primary isn't active");
+        ensure!(
+            primary == Tokens::neutral_dark().primary,
+            "the dark set's primary isn't active"
+        );
         c.key("space").await?;
         c.key_up("space").await?;
         let dark = c.with(|_, _, cx| cx.ui_theme().dark)?;
@@ -3650,22 +4684,45 @@ mod check {
         Ok(())
     }
 
-    use brindle_ui::Tokens;
     use crate::Phase;
+    use brindle_ui::Tokens;
 
     /// The theme scope section's probes: inside the scope every phase reads
     /// the scope's set, beside and after it the window's, and no scope is
     /// left set once the frame is drawn.
     async fn theme_scope_phases(c: &mut Checker) -> Check {
         c.tick().await;
-        let (window, left, readings) =
-            c.with(|gallery, _, cx| (cx.window_theme(), cx.scoped_theme(), gallery.scope_readings.borrow().clone()))?;
-        ensure!(left.is_none(), "a scope's set was left active after the frame: {left:?}");
-        let scoped = if window.dark { Tokens::neutral_light() } else { Tokens::neutral_dark() };
-        for (name, bg) in [("unscoped", window.background), ("scoped", scoped.background), ("after", window.background)] {
-            let expected = vec![(Phase::Layout, bg), (Phase::Prepaint, bg), (Phase::Paint, bg)];
+        let (window, left, readings) = c.with(|gallery, _, cx| {
+            (
+                cx.window_theme(),
+                cx.scoped_theme(),
+                gallery.scope_readings.borrow().clone(),
+            )
+        })?;
+        ensure!(
+            left.is_none(),
+            "a scope's set was left active after the frame: {left:?}"
+        );
+        let scoped = if window.dark {
+            Tokens::neutral_light()
+        } else {
+            Tokens::neutral_dark()
+        };
+        for (name, bg) in [
+            ("unscoped", window.background),
+            ("scoped", scoped.background),
+            ("after", window.background),
+        ] {
+            let expected = vec![
+                (Phase::Layout, bg),
+                (Phase::Prepaint, bg),
+                (Phase::Paint, bg),
+            ];
             let read = readings.get(name).cloned().unwrap_or_default();
-            ensure!(read == expected, "the {name} probe read {read:?}, not {expected:?}");
+            ensure!(
+                read == expected,
+                "the {name} probe read {read:?}, not {expected:?}"
+            );
         }
         Ok(())
     }
@@ -3683,20 +4740,33 @@ mod check {
 
     async fn theme_scope_menu_open(c: &mut Checker) -> Check {
         let window = c.with(|_, _, cx| cx.window_theme())?;
-        let scoped = if window.dark { Tokens::neutral_light() } else { Tokens::neutral_dark() };
+        let scoped = if window.dark {
+            Tokens::neutral_light()
+        } else {
+            Tokens::neutral_dark()
+        };
         let at = point(px(200.), px(40.));
         for (tokens, surface) in [(Some(scoped), scoped.popover), (None, window.popover)] {
-            c.with(move |gallery, window, cx| gallery.open_context_menu_in(at, tokens, window, cx))?;
+            c.with(move |gallery, window, cx| {
+                gallery.open_context_menu_in(at, tokens, window, cx)
+            })?;
             c.tick().await;
             c.tick().await;
-            let set = c.with(|gallery, _, cx| gallery.context_menu.read(cx).token_set().copied())?;
-            ensure!(set == tokens, "the context menu holds {set:?}, not {tokens:?}");
+            let set =
+                c.with(|gallery, _, cx| gallery.context_menu.read(cx).token_set().copied())?;
+            ensure!(
+                set == tokens,
+                "the context menu holds {set:?}, not {tokens:?}"
+            );
             let bounds = menu_bounds(c, Which::Context)?;
             // Inside the border, in the padding beside the first item.
             let sample = point(bounds.left() + px(2.5), bounds.top() + px(8.));
             let shown = c.pixel(sample).await?;
             let expected = over(surface, surface);
-            ensure!(near(shown, expected), "the menu's surface at {sample:?} is {shown:?}, not {expected:?}");
+            ensure!(
+                near(shown, expected),
+                "the menu's surface at {sample:?} is {shown:?}, not {expected:?}"
+            );
             c.with(|gallery, window, cx| gallery.close_all(window, cx))?;
             c.tick().await;
         }
@@ -3708,9 +4778,19 @@ mod check {
         let at = center(c.recorded("behind")?);
         c.press(at).await?;
         let after = c.clicks("behind")?;
-        ensure!(after == before + 1, "a press and release ran the click {} times", after - before);
-        ensure!(c.focused_name("behind")?, "the clicked button isn't focused");
-        ensure!(c.modality()? == Modality::Pointer, "a pointer press left the modality on the keyboard (a ring would show)");
+        ensure!(
+            after == before + 1,
+            "a press and release ran the click {} times",
+            after - before
+        );
+        ensure!(
+            c.focused_name("behind")?,
+            "the clicked button isn't focused"
+        );
+        ensure!(
+            c.modality()? == Modality::Pointer,
+            "a pointer press left the modality on the keyboard (a ring would show)"
+        );
         Ok(())
     }
 
@@ -3718,19 +4798,33 @@ mod check {
         // A pointer press first, so the key has a modality to change.
         let at = center(c.recorded("behind")?);
         c.press(at).await?;
-        ensure!(c.modality()? == Modality::Pointer, "the press didn't set the pointer modality");
+        ensure!(
+            c.modality()? == Modality::Pointer,
+            "the press didn't set the pointer modality"
+        );
         let name = Gallery::button_name(ButtonVariant::Default, ButtonSize::Default);
         c.focus(&name).await?;
         let before = c.clicks(&name)?;
         c.key("space").await?;
         c.key_up("space").await?;
         let after = c.clicks(&name)?;
-        ensure!(after == before + 1, "space ran the action {} times", after - before);
-        ensure!(c.modality()? == Modality::Keyboard, "space on a button didn't count as keyboard input (no ring would show)");
+        ensure!(
+            after == before + 1,
+            "space ran the action {} times",
+            after - before
+        );
+        ensure!(
+            c.modality()? == Modality::Keyboard,
+            "space on a button didn't count as keyboard input (no ring would show)"
+        );
         c.key("enter").await?;
         c.key_up("enter").await?;
         let after_enter = c.clicks(&name)?;
-        ensure!(after_enter == after + 1, "enter ran the action {} times", after_enter - after);
+        ensure!(
+            after_enter == after + 1,
+            "enter ran the action {} times",
+            after_enter - after
+        );
         Ok(())
     }
 
@@ -3743,12 +4837,21 @@ mod check {
         c.key("space").await?;
         c.key_up("space").await?;
         ensure!(is_open(c, &shell)?, "space didn't open the menu");
-        ensure!(c.modality()? == Modality::Keyboard, "space on the trigger didn't count as keyboard input");
+        ensure!(
+            c.modality()? == Modality::Keyboard,
+            "space on the trigger didn't count as keyboard input"
+        );
         c.press(at).await?;
-        ensure!(!is_open(c, &shell)?, "the outside press didn't close the menu");
+        ensure!(
+            !is_open(c, &shell)?,
+            "the outside press didn't close the menu"
+        );
         let trigger = trigger_handle(c, &shell)?;
         ensure!(c.focused(&trigger)?, "focus didn't return to the trigger");
-        ensure!(c.modality()? == Modality::Pointer, "the outside press didn't set the pointer modality");
+        ensure!(
+            c.modality()? == Modality::Pointer,
+            "the outside press didn't set the pointer modality"
+        );
         c.key("down").await?;
         c.press(at).await?;
         // Opened by key, closed by the pointer; now a pick by space.
@@ -3759,7 +4862,10 @@ mod check {
         c.key_up("space").await?;
         ensure!(!is_open(c, &shell)?, "space in the menu didn't pick");
         ensure!(selected(c, &shell)? == Some(1), "space didn't pick fish");
-        ensure!(c.modality()? == Modality::Keyboard, "a pick by space didn't count as keyboard input");
+        ensure!(
+            c.modality()? == Modality::Keyboard,
+            "a pick by space didn't count as keyboard input"
+        );
         Ok(())
     }
 
@@ -3769,8 +4875,14 @@ mod check {
         c.focus("behind").await?;
         let at = center(c.reveal("disabled").await?);
         c.press(at).await?;
-        ensure!(c.clicks("disabled")? == 0, "a disabled button ran its action");
-        ensure!(c.focused_name("behind")?, "pressing a disabled button moved focus");
+        ensure!(
+            c.clicks("disabled")? == 0,
+            "a disabled button ran its action"
+        );
+        ensure!(
+            c.focused_name("behind")?,
+            "pressing a disabled button moved focus"
+        );
         Ok(())
     }
 
@@ -3778,7 +4890,11 @@ mod check {
     /// squares: 2.25, 2 and 1.5 rem.
     async fn icon_button_sizes(c: &mut Checker) -> Check {
         let rem = c.with(|_, window, _| f32::from(window.rem_size()))?;
-        for (size, rems) in [(ButtonSize::Icon, 2.25), (ButtonSize::IconSm, 2.), (ButtonSize::IconXs, 1.5)] {
+        for (size, rems) in [
+            (ButtonSize::Icon, 2.25),
+            (ButtonSize::IconSm, 2.),
+            (ButtonSize::IconXs, 1.5),
+        ] {
             let bounds = c.reveal(&format!("size:{size:?}")).await?;
             let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
             let side = rems * rem;
@@ -3793,12 +4909,21 @@ mod check {
     async fn focus_visible(c: &mut Checker) -> Check {
         let at = center(c.recorded("behind")?);
         c.press(at).await?;
-        ensure!(c.modality()? == Modality::Pointer, "a press didn't set the pointer modality");
+        ensure!(
+            c.modality()? == Modality::Pointer,
+            "a press didn't set the pointer modality"
+        );
         c.key("tab").await?;
-        ensure!(c.modality()? == Modality::Keyboard, "a key didn't set the keyboard modality");
+        ensure!(
+            c.modality()? == Modality::Keyboard,
+            "a key didn't set the keyboard modality"
+        );
         // Tab moved on, to the control after the pressed button.
         let shell = c.with(|gallery, _, cx| gallery.shell.focus_handle(cx))?;
-        ensure!(c.focused(&shell)?, "Tab after pressing a button didn't move focus to the next control");
+        ensure!(
+            c.focused(&shell)?,
+            "Tab after pressing a button didn't move focus to the next control"
+        );
         Ok(())
     }
 
@@ -3808,14 +4933,29 @@ mod check {
     /// show a ring for it.
     async fn tab_moves_focus(c: &mut Checker) -> Check {
         c.key("tab").await?;
-        ensure!(c.focused_name("theme")?, "Tab with no control focused didn't focus the first control (the Dark switch)");
+        ensure!(
+            c.focused_name("theme")?,
+            "Tab with no control focused didn't focus the first control (the Dark switch)"
+        );
         c.key("tab").await?;
-        ensure!(c.focused_name("open-dialog")?, "a second Tab didn't reach the Open dialog button");
-        ensure!(c.modality()? == Modality::Keyboard, "tabbing didn't leave the keyboard modality (no ring would show)");
+        ensure!(
+            c.focused_name("open-dialog")?,
+            "a second Tab didn't reach the Open dialog button"
+        );
+        ensure!(
+            c.modality()? == Modality::Keyboard,
+            "tabbing didn't leave the keyboard modality (no ring would show)"
+        );
         c.key("shift-tab").await?;
-        ensure!(c.focused_name("theme")?, "shift-Tab didn't go back to the Dark switch");
+        ensure!(
+            c.focused_name("theme")?,
+            "shift-Tab didn't go back to the Dark switch"
+        );
         c.key("shift-tab").await?;
-        ensure!(c.focused_name("corner-3")?, "shift-Tab from the first control didn't wrap to the last");
+        ensure!(
+            c.focused_name("corner-3")?,
+            "shift-Tab from the first control didn't wrap to the last"
+        );
         Ok(())
     }
 
@@ -3864,7 +5004,10 @@ mod check {
                 c.key("tab").await?;
                 tabs += 1;
             }
-            ensure!(c.modality()? == Modality::Keyboard, "tabbing to {what} left the pointer modality");
+            ensure!(
+                c.modality()? == Modality::Keyboard,
+                "tabbing to {what} left the pointer modality"
+            );
             let bounds = c.reveal(name).await?;
             let at = point(bounds.center().x, bounds.top() - px(1.5));
             let shown = c.pixel(at).await?;
@@ -3874,20 +5017,28 @@ mod check {
             );
             c.key("tab").await?;
             let after = c.pixel(at).await?;
-            ensure!(near(after, background), "the ring stayed on {what} ({name}) after Tab moved on: {after:?}");
+            ensure!(
+                near(after, background),
+                "the ring stayed on {what} ({name}) after Tab moved on: {after:?}"
+            );
         }
         Ok(())
     }
 
     async fn input_frame_press(c: &mut Checker) -> Check {
         let frame = c.reveal("name-input").await?;
-        let input_focused =
-            |c: &mut Checker| c.with(|gallery, window, cx| gallery.name.read(cx).focus_handle(cx).is_focused(window));
+        let input_focused = |c: &mut Checker| {
+            c.with(|gallery, window, cx| gallery.name.read(cx).focus_handle(cx).is_focused(window))
+        };
         // On the text input itself first.
         c.press(frame.center()).await?;
         if !input_focused(c)? {
-            let focused = c.with(|_, window, cx| window.focused(cx).map(|handle| format!("{handle:?}")))?;
-            fail!("a press on the text input at {:?} in {frame:?} didn't focus it (focused: {focused:?})", frame.center());
+            let focused =
+                c.with(|_, window, cx| window.focused(cx).map(|handle| format!("{handle:?}")))?;
+            fail!(
+                "a press on the text input at {:?} in {frame:?} didn't focus it (focused: {focused:?})",
+                frame.center()
+            );
         }
         c.with(|_, window, _| window.blur())?;
         c.tick().await;
@@ -3895,8 +5046,11 @@ mod check {
         let at = point(frame.right() - px(6.), frame.center().y);
         c.press(at).await?;
         if !input_focused(c)? {
-            let focused = c.with(|_, window, cx| window.focused(cx).map(|handle| format!("{handle:?}")))?;
-            fail!("a press in the frame's padding at {at:?} in {frame:?} didn't focus the text input (focused: {focused:?})");
+            let focused =
+                c.with(|_, window, cx| window.focused(cx).map(|handle| format!("{handle:?}")))?;
+            fail!(
+                "a press in the frame's padding at {at:?} in {frame:?} didn't focus the text input (focused: {focused:?})"
+            );
         }
         c.key("a").await?;
         let text = c.with(|gallery, _, cx| gallery.name.read(cx).text().to_string())?;
@@ -3911,7 +5065,10 @@ mod check {
         c.key("space").await?;
         c.key_up("space").await?;
         let after = c.with(|gallery, _, _| gallery.checked)?;
-        ensure!(after == !before, "space didn't ask the owner to flip the checkbox");
+        ensure!(
+            after == !before,
+            "space didn't ask the owner to flip the checkbox"
+        );
         c.key("enter").await?;
         c.key_up("enter").await?;
         let after_enter = c.with(|gallery, _, _| gallery.checked)?;
@@ -3929,18 +5086,30 @@ mod check {
         c.key("space").await?;
         c.key_up("space").await?;
         let after = c.with(|gallery, _, _| gallery.switched)?;
-        ensure!(after == !before, "space didn't ask the owner to flip the switch");
+        ensure!(
+            after == !before,
+            "space didn't ask the owner to flip the switch"
+        );
         c.key("space").await?;
         c.key_up("space").await?;
-        ensure!(c.with(|gallery, _, _| gallery.switched)? == before, "space again didn't flip it back");
+        ensure!(
+            c.with(|gallery, _, _| gallery.switched)? == before,
+            "space again didn't flip it back"
+        );
         // Enter too, as Radix's switch (a plain button) takes it, unlike a
         // checkbox.
         c.key("enter").await?;
         c.key_up("enter").await?;
-        ensure!(c.with(|gallery, _, _| gallery.switched)? == !before, "enter didn't ask the owner to flip the switch");
+        ensure!(
+            c.with(|gallery, _, _| gallery.switched)? == !before,
+            "enter didn't ask the owner to flip the switch"
+        );
         c.key("enter").await?;
         c.key_up("enter").await?;
-        ensure!(c.with(|gallery, _, _| gallery.switched)? == before, "enter again didn't flip it back (or flipped twice)");
+        ensure!(
+            c.with(|gallery, _, _| gallery.switched)? == before,
+            "enter again didn't flip it back (or flipped twice)"
+        );
         Ok(())
     }
 
@@ -3948,8 +5117,14 @@ mod check {
         c.focus("behind").await?;
         let at = center(c.reveal("checkbox-off").await?);
         c.press(at).await?;
-        ensure!(c.clicks("checkbox-off")? == 0, "a disabled checkbox asked for a change");
-        ensure!(c.focused_name("behind")?, "pressing a disabled checkbox moved focus");
+        ensure!(
+            c.clicks("checkbox-off")? == 0,
+            "a disabled checkbox asked for a change"
+        );
+        ensure!(
+            c.focused_name("behind")?,
+            "pressing a disabled checkbox moved focus"
+        );
         Ok(())
     }
 
@@ -3968,11 +5143,20 @@ mod check {
         let asked = c.clicks("toggle")?;
         c.key("space").await?;
         c.key_up("space").await?;
-        ensure!(pressed(c, "toggle")? == !before, "space didn't ask the owner to flip the toggle");
-        ensure!(c.modality()? == Modality::Keyboard, "space on a toggle didn't count as keyboard input");
+        ensure!(
+            pressed(c, "toggle")? == !before,
+            "space didn't ask the owner to flip the toggle"
+        );
+        ensure!(
+            c.modality()? == Modality::Keyboard,
+            "space on a toggle didn't count as keyboard input"
+        );
         c.key("enter").await?;
         c.key_up("enter").await?;
-        ensure!(pressed(c, "toggle")? == before, "enter didn't flip it back (or flipped it twice)");
+        ensure!(
+            pressed(c, "toggle")? == before,
+            "enter didn't flip it back (or flipped it twice)"
+        );
         let asked = c.clicks("toggle")? - asked;
         ensure!(asked == 2, "two keys asked {asked} times");
         Ok(())
@@ -3985,15 +5169,30 @@ mod check {
         let at = center(c.reveal("toggle").await?);
         let before = pressed(c, "toggle")?;
         c.press(at).await?;
-        ensure!(pressed(c, "toggle")? == !before, "a click didn't flip the toggle");
-        ensure!(c.focused_name("toggle")?, "the clicked toggle isn't focused");
-        ensure!(c.modality()? == Modality::Pointer, "a click left the keyboard modality (a ring would show)");
+        ensure!(
+            pressed(c, "toggle")? == !before,
+            "a click didn't flip the toggle"
+        );
+        ensure!(
+            c.focused_name("toggle")?,
+            "the clicked toggle isn't focused"
+        );
+        ensure!(
+            c.modality()? == Modality::Pointer,
+            "a click left the keyboard modality (a ring would show)"
+        );
         let name = format!("toggle:{:?}:{:?}", ToggleVariant::Outline, ToggleSize::Sm);
         let at = center(c.reveal(&name).await?);
         let before = pressed(c, &name)?;
         c.press(at).await?;
-        ensure!(pressed(c, &name)? == !before, "a click didn't flip the toggle without a focus handle");
-        ensure!(c.focused_name("toggle")?, "a press on a toggle without a focus handle moved focus");
+        ensure!(
+            pressed(c, &name)? == !before,
+            "a click didn't flip the toggle without a focus handle"
+        );
+        ensure!(
+            c.focused_name("toggle")?,
+            "a press on a toggle without a focus handle moved focus"
+        );
         Ok(())
     }
 
@@ -4005,7 +5204,10 @@ mod check {
         c.key_up("space").await?;
         c.key("enter").await?;
         c.key_up("enter").await?;
-        ensure!(c.clicks("toggle-off")? == 0, "a disabled toggle asked for a change from a key");
+        ensure!(
+            c.clicks("toggle-off")? == 0,
+            "a disabled toggle asked for a change from a key"
+        );
         Ok(())
     }
 
@@ -4013,8 +5215,14 @@ mod check {
         c.focus("behind").await?;
         let at = center(c.reveal("toggle-off").await?);
         c.press(at).await?;
-        ensure!(c.clicks("toggle-off")? == 0, "a disabled toggle asked for a change");
-        ensure!(c.focused_name("behind")?, "pressing a disabled toggle moved focus");
+        ensure!(
+            c.clicks("toggle-off")? == 0,
+            "a disabled toggle asked for a change"
+        );
+        ensure!(
+            c.focused_name("behind")?,
+            "pressing a disabled toggle moved focus"
+        );
         Ok(())
     }
 
@@ -4048,7 +5256,8 @@ mod check {
     /// next check's samples.
     async fn pointer_away(c: &mut Checker) -> Result<(), Failure> {
         let viewport = c.viewport()?;
-        c.hover(point(viewport.width - px(40.), viewport.height / 2.)).await?;
+        c.hover(point(viewport.width - px(40.), viewport.height / 2.))
+            .await?;
         c.tick().await;
         Ok(())
     }
@@ -4065,15 +5274,27 @@ mod check {
         let tooltip = tooltip_colour(c)?;
         let sample = tooltip_point(at);
         let before = c.pixel(sample).await?;
-        ensure!(!near(before, tooltip), "the tooltip's colour {tooltip:?} shows at {sample:?} before any hover");
+        ensure!(
+            !near(before, tooltip),
+            "the tooltip's colour {tooltip:?} shows at {sample:?} before any hover"
+        );
         rest(c, at).await?;
         let shown = c.pixel(sample).await?;
-        ensure!(near(shown, tooltip), "resting on the button showed {shown:?} at {sample:?}, not the tooltip {tooltip:?}");
+        ensure!(
+            near(shown, tooltip),
+            "resting on the button showed {shown:?} at {sample:?}, not the tooltip {tooltip:?}"
+        );
         let clicks = c.clicks("tip-new")?;
         c.press(at).await?;
-        ensure!(c.clicks("tip-new")? == clicks + 1, "the press under the tooltip didn't click the button");
+        ensure!(
+            c.clicks("tip-new")? == clicks + 1,
+            "the press under the tooltip didn't click the button"
+        );
         let after = c.pixel(sample).await?;
-        ensure!(!near(after, tooltip), "the tooltip stayed up after a press ({after:?})");
+        ensure!(
+            !near(after, tooltip),
+            "the tooltip stayed up after a press ({after:?})"
+        );
         Ok(())
     }
 
@@ -4083,10 +5304,16 @@ mod check {
         let sample = tooltip_point(at);
         rest(c, at).await?;
         let shown = c.pixel(sample).await?;
-        ensure!(near(shown, tooltip), "resting on the button showed {shown:?}, not the tooltip {tooltip:?}");
+        ensure!(
+            near(shown, tooltip),
+            "resting on the button showed {shown:?}, not the tooltip {tooltip:?}"
+        );
         c.key("escape").await?;
         let after = c.pixel(sample).await?;
-        ensure!(!near(after, tooltip), "the tooltip stayed up after Escape ({after:?})");
+        ensure!(
+            !near(after, tooltip),
+            "the tooltip stayed up after Escape ({after:?})"
+        );
         Ok(())
     }
 
@@ -4096,7 +5323,10 @@ mod check {
         let sample = tooltip_point(at);
         rest(c, at).await?;
         let shown = c.pixel(sample).await?;
-        ensure!(!near(shown, tooltip), "a disabled button showed a tooltip ({shown:?})");
+        ensure!(
+            !near(shown, tooltip),
+            "a disabled button showed a tooltip ({shown:?})"
+        );
         Ok(())
     }
 
@@ -4106,14 +5336,27 @@ mod check {
 
     /// Opens the demo dialog from its button with the keyboard and returns
     /// the view.
-    async fn open_dialog(c: &mut Checker, stubborn: bool) -> Result<Entity<super::DemoDialog>, Failure> {
-        let opener = if stubborn { "open-stubborn" } else { "open-dialog" };
+    async fn open_dialog(
+        c: &mut Checker,
+        stubborn: bool,
+    ) -> Result<Entity<super::DemoDialog>, Failure> {
+        let opener = if stubborn {
+            "open-stubborn"
+        } else {
+            "open-dialog"
+        };
         c.focus(opener).await?;
         c.key("enter").await?;
         c.key_up("enter").await?;
         let view = c.with(|gallery, _, _| gallery.dialog.view().cloned())?;
-        let Some(view) = view else { fail!("enter on {opener} didn't open the dialog") };
-        ensure!(c.layers()? == 1, "the dialog isn't the one open layer ({} open)", c.layers()?);
+        let Some(view) = view else {
+            fail!("enter on {opener} didn't open the dialog")
+        };
+        ensure!(
+            c.layers()? == 1,
+            "the dialog isn't the one open layer ({} open)",
+            c.layers()?
+        );
         Ok(view)
     }
 
@@ -4121,7 +5364,10 @@ mod check {
         let dialog = open_dialog(c, false).await?;
         let name = c.read(&dialog, |dialog, _| dialog.name.clone())?;
         let input = c.read(&name, |input, cx| input.focus_handle(cx))?;
-        ensure!(c.focused(&input)?, "the dialog's input isn't focused on open");
+        ensure!(
+            c.focused(&input)?,
+            "the dialog's input isn't focused on open"
+        );
         c.key("a").await?;
         c.key("b").await?;
         let text = c.with(move |_, _, cx| name.read(cx).text().to_string())?;
@@ -4150,21 +5396,39 @@ mod check {
             ensure!(c.focused(handle)?, "tab {ix} didn't reach {name}");
         }
         c.key("tab").await?;
-        ensure!(c.focused(&stops[0].1)?, "tab from the last stop didn't wrap to the input");
+        ensure!(
+            c.focused(&stops[0].1)?,
+            "tab from the last stop didn't wrap to the input"
+        );
         c.key("shift-tab").await?;
-        ensure!(c.focused(&stops[4].1)?, "shift-tab from the first stop didn't wrap to the close button");
+        ensure!(
+            c.focused(&stops[4].1)?,
+            "shift-tab from the first stop didn't wrap to the close button"
+        );
         c.key("shift-tab").await?;
-        ensure!(c.focused(&stops[3].1)?, "shift-tab didn't move back to save");
-        ensure!(c.modality()? == Modality::Keyboard, "tabbing didn't leave the keyboard modality (no ring)");
+        ensure!(
+            c.focused(&stops[3].1)?,
+            "shift-tab didn't move back to save"
+        );
+        ensure!(
+            c.modality()? == Modality::Keyboard,
+            "tabbing didn't leave the keyboard modality (no ring)"
+        );
         Ok(())
     }
 
     async fn dialog_escape_returns_focus(c: &mut Checker) -> Check {
         open_dialog(c, false).await?;
         c.key("escape").await?;
-        ensure!(!c.with(|gallery, _, _| gallery.dialog.is_open())?, "escape didn't close the dialog");
+        ensure!(
+            !c.with(|gallery, _, _| gallery.dialog.is_open())?,
+            "escape didn't close the dialog"
+        );
         ensure!(c.layers()? == 0, "a layer is still open");
-        ensure!(c.focused_name("open-dialog")?, "focus didn't return to the opener");
+        ensure!(
+            c.focused_name("open-dialog")?,
+            "focus didn't return to the opener"
+        );
         Ok(())
     }
 
@@ -4172,8 +5436,14 @@ mod check {
         open_dialog(c, false).await?;
         let viewport = c.viewport()?;
         c.press(backdrop_point(viewport)).await?;
-        ensure!(!c.with(|gallery, _, _| gallery.dialog.is_open())?, "a backdrop press didn't close the dialog");
-        ensure!(c.focused_name("open-dialog")?, "focus didn't return to the opener");
+        ensure!(
+            !c.with(|gallery, _, _| gallery.dialog.is_open())?,
+            "a backdrop press didn't close the dialog"
+        );
+        ensure!(
+            c.focused_name("open-dialog")?,
+            "focus didn't return to the opener"
+        );
         Ok(())
     }
 
@@ -4182,13 +5452,19 @@ mod check {
         let before = c.clicks("behind")?;
         let dialog = open_dialog(c, true).await?;
         c.press(center(behind)).await?;
-        ensure!(c.clicks("behind")? == before, "the button beneath the backdrop ran its action");
+        ensure!(
+            c.clicks("behind")? == before,
+            "the button beneath the backdrop ran its action"
+        );
         let (open, requests) = c.with({
             let dialog = dialog.clone();
             move |gallery, _, cx| (gallery.dialog.is_open(), dialog.read(cx).dismiss_requests)
         })?;
         ensure!(open, "the stubborn dialog closed on a backdrop press");
-        ensure!(requests == 1, "the dialog was asked to dismiss {requests} times, not once");
+        ensure!(
+            requests == 1,
+            "the dialog was asked to dismiss {requests} times, not once"
+        );
         Ok(())
     }
 
@@ -4199,8 +5475,14 @@ mod check {
         c.key("enter").await?;
         c.key_up("enter").await?;
         let view = c.with(|gallery, _, _| gallery.sticky_dialog.view().cloned())?;
-        let Some(view) = view else { fail!("enter on open-sticky didn't open the dialog") };
-        ensure!(c.layers()? == 1, "the dialog isn't the one open layer ({} open)", c.layers()?);
+        let Some(view) = view else {
+            fail!("enter on open-sticky didn't open the dialog")
+        };
+        ensure!(
+            c.layers()? == 1,
+            "the dialog isn't the one open layer ({} open)",
+            c.layers()?
+        );
         Ok(view)
     }
 
@@ -4212,39 +5494,78 @@ mod check {
         ensure!(focus.is_some(), "nothing has focus in the open dialog");
         let viewport = c.viewport()?;
         c.press(backdrop_point(viewport)).await?;
-        ensure!(c.with(|gallery, _, _| gallery.sticky_dialog.is_open())?, "a backdrop press closed the dialog");
-        ensure!(c.layers()? == 1, "{} layers open, expected the dialog alone", c.layers()?);
+        ensure!(
+            c.with(|gallery, _, _| gallery.sticky_dialog.is_open())?,
+            "a backdrop press closed the dialog"
+        );
+        ensure!(
+            c.layers()? == 1,
+            "{} layers open, expected the dialog alone",
+            c.layers()?
+        );
         // Focus stays where it was.
-        ensure!(c.with(|_, window, cx| window.focused(cx))? == focus, "the backdrop press moved focus");
+        ensure!(
+            c.with(|_, window, cx| window.focused(cx))? == focus,
+            "the backdrop press moved focus"
+        );
         // The backdrop still blocks the pointer.
         c.press(center(behind)).await?;
-        ensure!(c.clicks("behind")? == before, "the button beneath the backdrop ran its action");
-        ensure!(c.with(|gallery, _, _| gallery.sticky_dialog.is_open())?, "the dialog closed");
+        ensure!(
+            c.clicks("behind")? == before,
+            "the button beneath the backdrop ran its action"
+        );
+        ensure!(
+            c.with(|gallery, _, _| gallery.sticky_dialog.is_open())?,
+            "the dialog closed"
+        );
         Ok(())
     }
 
     async fn sticky_escape_still_closes(c: &mut Checker) -> Check {
         open_sticky(c).await?;
         c.key("escape").await?;
-        ensure!(!c.with(|gallery, _, _| gallery.sticky_dialog.is_open())?, "escape didn't close the dialog");
+        ensure!(
+            !c.with(|gallery, _, _| gallery.sticky_dialog.is_open())?,
+            "escape didn't close the dialog"
+        );
         ensure!(c.layers()? == 0, "a layer is still open");
-        ensure!(c.focused_name("open-sticky")?, "focus didn't return to the opener");
+        ensure!(
+            c.focused_name("open-sticky")?,
+            "focus didn't return to the opener"
+        );
         Ok(())
     }
 
     async fn sticky_menu_outside_press_closes_menu_only(c: &mut Checker) -> Check {
         let dialog = open_sticky(c).await?;
-        let (shell, bounds) = c.read(&dialog, |dialog, _| (dialog.shell.clone(), dialog.shell_bounds.get()))?;
-        let Some(trigger) = bounds else { fail!("the dialog's select recorded no painted bounds") };
+        let (shell, bounds) = c.read(&dialog, |dialog, _| {
+            (dialog.shell.clone(), dialog.shell_bounds.get())
+        })?;
+        let Some(trigger) = bounds else {
+            fail!("the dialog's select recorded no painted bounds")
+        };
         c.key("tab").await?;
         c.key("down").await?;
         ensure!(c.layers()? == 2, "the menu didn't open over the dialog");
         // The dialog's own body, in the name row above the select.
-        let in_body = Point { x: trigger.origin.x + px(8.), y: trigger.origin.y - px(30.) };
+        let in_body = Point {
+            x: trigger.origin.x + px(8.),
+            y: trigger.origin.y - px(30.),
+        };
         c.press(in_body).await?;
-        ensure!(!is_open(c, &shell)?, "the press in the dialog's body didn't close the menu");
-        ensure!(c.with(|gallery, _, _| gallery.sticky_dialog.is_open())?, "the dialog closed with the menu");
-        ensure!(c.layers()? == 1, "{} layers open, expected the dialog alone", c.layers()?);
+        ensure!(
+            !is_open(c, &shell)?,
+            "the press in the dialog's body didn't close the menu"
+        );
+        ensure!(
+            c.with(|gallery, _, _| gallery.sticky_dialog.is_open())?,
+            "the dialog closed with the menu"
+        );
+        ensure!(
+            c.layers()? == 1,
+            "{} layers open, expected the dialog alone",
+            c.layers()?
+        );
         Ok(())
     }
 
@@ -4265,8 +5586,14 @@ mod check {
         c.focus_handle(&discard).await?;
         c.key("enter").await?;
         c.key_up("enter").await?;
-        ensure!(!c.with(|gallery, _, _| gallery.dialog.is_open())?, "Discard didn't close the dialog");
-        ensure!(c.focused_name("open-stubborn")?, "focus didn't return to the opener");
+        ensure!(
+            !c.with(|gallery, _, _| gallery.dialog.is_open())?,
+            "Discard didn't close the dialog"
+        );
+        ensure!(
+            c.focused_name("open-stubborn")?,
+            "focus didn't return to the opener"
+        );
         Ok(())
     }
 
@@ -4275,7 +5602,9 @@ mod check {
     /// Focuses the gallery's shell select, with `bash` selected.
     async fn shell_focused(c: &mut Checker) -> Result<Entity<Select>, Failure> {
         let shell = c.with(|gallery, _, cx| {
-            gallery.shell.update(cx, |select, cx| select.set_selected(Some(0), cx));
+            gallery
+                .shell
+                .update(cx, |select, cx| select.set_selected(Some(0), cx));
             gallery.shell.clone()
         })?;
         let handle = trigger_handle(c, &shell)?;
@@ -4311,7 +5640,10 @@ mod check {
         c.key("down").await?;
         ensure!(is_open(c, &shell)?, "down didn't open the menu");
         ensure!(c.layers()? == 1, "the menu isn't a layer");
-        ensure!(highlighted(c, &shell)? == Some(0), "the selection (bash) isn't highlighted");
+        ensure!(
+            highlighted(c, &shell)? == Some(0),
+            "the selection (bash) isn't highlighted"
+        );
         Ok(())
     }
 
@@ -4321,7 +5653,11 @@ mod check {
     /// selection is fish, so "on the selected option" isn't the first one.
     async fn select_closed_trigger_keys(c: &mut Checker) -> Check {
         let shell = shell_focused(c).await?;
-        c.with(|gallery, _, cx| gallery.shell.update(cx, |select, cx| select.set_selected(Some(1), cx)))?;
+        c.with(|gallery, _, cx| {
+            gallery
+                .shell
+                .update(cx, |select, cx| select.set_selected(Some(1), cx))
+        })?;
         let trigger = trigger_handle(c, &shell)?;
         let before = changes(c)?;
         for (key, opens) in [
@@ -4337,17 +5673,34 @@ mod check {
             c.focus_handle(&trigger).await?;
             c.key(key).await?;
             let open = is_open(c, &shell)?;
-            ensure!(open == opens, "{key}: the menu is {}", if open { "open" } else { "closed" });
+            ensure!(
+                open == opens,
+                "{key}: the menu is {}",
+                if open { "open" } else { "closed" }
+            );
             if opens {
                 let highlight = highlighted(c, &shell)?;
-                ensure!(highlight == Some(1), "{key}: the menu highlights {highlight:?}, not the selection (fish)");
+                ensure!(
+                    highlight == Some(1),
+                    "{key}: the menu highlights {highlight:?}, not the selection (fish)"
+                );
                 c.key("escape").await?;
-                ensure!(!is_open(c, &shell)?, "escape after {key} didn't close the menu");
+                ensure!(
+                    !is_open(c, &shell)?,
+                    "escape after {key} didn't close the menu"
+                );
             } else {
                 ensure!(c.focused(&trigger)?, "{key} moved focus off the trigger");
             }
-            ensure!(selected(c, &shell)? == Some(1), "{key} changed the selection");
-            ensure!(changes(c)? == before, "{key}: the owner heard {:?}", &changes(c)?[before.len()..]);
+            ensure!(
+                selected(c, &shell)? == Some(1),
+                "{key} changed the selection"
+            );
+            ensure!(
+                changes(c)? == before,
+                "{key}: the owner heard {:?}",
+                &changes(c)?[before.len()..]
+            );
         }
         Ok(())
     }
@@ -4361,12 +5714,28 @@ mod check {
         let before = changes(c)?;
         let at = center(c.recorded("shell")?);
         c.press(at).await?;
-        ensure!(is_open(c, &shell)?, "a press and release on the trigger didn't leave the menu open");
-        ensure!(highlighted(c, &shell)? == Some(0), "the menu doesn't highlight the selection (bash)");
+        ensure!(
+            is_open(c, &shell)?,
+            "a press and release on the trigger didn't leave the menu open"
+        );
+        ensure!(
+            highlighted(c, &shell)? == Some(0),
+            "the menu doesn't highlight the selection (bash)"
+        );
         c.press(at).await?;
-        ensure!(!is_open(c, &shell)?, "a press on the trigger of an open menu didn't close it");
-        ensure!(c.layers()? == 0, "{} layers open after the second press", c.layers()?);
-        ensure!(selected(c, &shell)? == Some(0) && changes(c)? == before, "the presses changed the selection");
+        ensure!(
+            !is_open(c, &shell)?,
+            "a press on the trigger of an open menu didn't close it"
+        );
+        ensure!(
+            c.layers()? == 0,
+            "{} layers open after the second press",
+            c.layers()?
+        );
+        ensure!(
+            selected(c, &shell)? == Some(0) && changes(c)? == before,
+            "the presses changed the selection"
+        );
         let trigger = trigger_handle(c, &shell)?;
         ensure!(c.focused(&trigger)?, "focus didn't return to the trigger");
         Ok(())
@@ -4382,12 +5751,25 @@ mod check {
         c.key("down").await?;
         let row = c.option_row(&shell, trigger, 2).await?;
         c.key("escape").await?;
-        ensure!(!is_open(c, &shell)?, "escape didn't close the menu opened to find the row");
+        ensure!(
+            !is_open(c, &shell)?,
+            "escape didn't close the menu opened to find the row"
+        );
         c.drag(center(trigger), row).await?;
-        ensure!(!is_open(c, &shell)?, "the release over foot didn't close the menu");
-        ensure!(selected(c, &shell)? == Some(2), "the gesture didn't pick foot");
+        ensure!(
+            !is_open(c, &shell)?,
+            "the release over foot didn't close the menu"
+        );
+        ensure!(
+            selected(c, &shell)? == Some(2),
+            "the gesture didn't pick foot"
+        );
         let changes = changes(c)?;
-        ensure!(changes[before..] == [2], "the owner heard {:?}", &changes[before..]);
+        ensure!(
+            changes[before..] == [2],
+            "the owner heard {:?}",
+            &changes[before..]
+        );
         let handle = trigger_handle(c, &shell)?;
         ensure!(c.focused(&handle)?, "focus didn't return to the trigger");
         Ok(())
@@ -4404,16 +5786,37 @@ mod check {
         let bounds = c.recorded("shell")?;
         let behind = center(c.recorded("behind")?);
         c.drag(center(bounds), behind).await?;
-        ensure!(!is_open(c, &shell)?, "the release away from the menu didn't close it");
-        ensure!(selected(c, &shell)? == Some(0) && changes(c)? == before, "the release changed the selection");
-        ensure!(c.clicks("behind")? == clicks, "the release clicked the button under it");
+        ensure!(
+            !is_open(c, &shell)?,
+            "the release away from the menu didn't close it"
+        );
+        ensure!(
+            selected(c, &shell)? == Some(0) && changes(c)? == before,
+            "the release changed the selection"
+        );
+        ensure!(
+            c.clicks("behind")? == clicks,
+            "the release clicked the button under it"
+        );
         // Along the trigger, well past 10px, and released on it.
         let y = bounds.center().y;
-        let (from, to) = (point(bounds.left() + px(8.), y), point(bounds.right() - px(8.), y));
-        ensure!(to.x - from.x > px(20.), "the trigger is too narrow to drag along");
+        let (from, to) = (
+            point(bounds.left() + px(8.), y),
+            point(bounds.right() - px(8.), y),
+        );
+        ensure!(
+            to.x - from.x > px(20.),
+            "the trigger is too narrow to drag along"
+        );
         c.drag(from, to).await?;
-        ensure!(!is_open(c, &shell)?, "a dragged release over the trigger didn't close the menu");
-        ensure!(selected(c, &shell)? == Some(0) && changes(c)? == before, "the release changed the selection");
+        ensure!(
+            !is_open(c, &shell)?,
+            "a dragged release over the trigger didn't close the menu"
+        );
+        ensure!(
+            selected(c, &shell)? == Some(0) && changes(c)? == before,
+            "the release changed the selection"
+        );
         Ok(())
     }
 
@@ -4427,8 +5830,14 @@ mod check {
         let before = c.clicks("behind")?;
         let at = center(c.recorded("behind")?);
         c.press(at).await?;
-        ensure!(!is_open(c, &shell)?, "the outside press didn't close the menu");
-        ensure!(c.clicks("behind")? == before, "the outside press clicked the button beneath");
+        ensure!(
+            !is_open(c, &shell)?,
+            "the outside press didn't close the menu"
+        );
+        ensure!(
+            c.clicks("behind")? == before,
+            "the outside press clicked the button beneath"
+        );
         let trigger = trigger_handle(c, &shell)?;
         ensure!(c.focused(&trigger)?, "focus didn't return to the trigger");
         ensure!(!c.focused_name("behind")?, "the button beneath took focus");
@@ -4439,10 +5848,21 @@ mod check {
         let shell = shell_focused(c).await?;
         c.key("down").await?;
         // bash, fish, foot, zsh (disabled), nu
-        for (key, expected) in [("down", 1), ("down", 2), ("down", 4), ("down", 4), ("home", 0), ("end", 4), ("up", 2)] {
+        for (key, expected) in [
+            ("down", 1),
+            ("down", 2),
+            ("down", 4),
+            ("down", 4),
+            ("home", 0),
+            ("end", 4),
+            ("up", 2),
+        ] {
             c.key(key).await?;
             let highlight = highlighted(c, &shell)?;
-            ensure!(highlight == Some(expected), "{key} highlighted {highlight:?}, expected {expected}");
+            ensure!(
+                highlight == Some(expected),
+                "{key} highlighted {highlight:?}, expected {expected}"
+            );
         }
         Ok(())
     }
@@ -4452,14 +5872,24 @@ mod check {
         let before = changes(c)?.len();
         c.key("down").await?;
         c.key("down").await?;
-        ensure!(highlighted(c, &shell)? == Some(1), "down didn't highlight fish");
+        ensure!(
+            highlighted(c, &shell)? == Some(1),
+            "down didn't highlight fish"
+        );
         c.key("enter").await?;
         ensure!(!is_open(c, &shell)?, "enter didn't close the menu");
         ensure!(selected(c, &shell)? == Some(1), "fish isn't selected");
         let changes = changes(c)?;
-        ensure!(changes.len() == before + 1 && changes.last() == Some(&1), "the owner heard {:?}", &changes[before..]);
+        ensure!(
+            changes.len() == before + 1 && changes.last() == Some(&1),
+            "the owner heard {:?}",
+            &changes[before..]
+        );
         let trigger = trigger_handle(c, &shell)?;
-        ensure!(c.focused(&trigger)?, "the trigger isn't focused after the pick");
+        ensure!(
+            c.focused(&trigger)?,
+            "the trigger isn't focused after the pick"
+        );
         Ok(())
     }
 
@@ -4471,7 +5901,10 @@ mod check {
         if !c.key_up("enter").await? {
             return Err(Failure::Skip(NO_KEY_UP.to_string()));
         }
-        ensure!(!is_open(c, &shell)?, "the enter key-up reopened the menu through a keyboard click");
+        ensure!(
+            !is_open(c, &shell)?,
+            "the enter key-up reopened the menu through a keyboard click"
+        );
         ensure!(c.layers()? == 0, "a layer is open after the key-up");
         Ok(())
     }
@@ -4483,7 +5916,10 @@ mod check {
         let trigger = c.recorded("shell")?;
         let at = c.option_row(&shell, trigger, 0).await?;
         c.press(at).await?;
-        ensure!(!is_open(c, &shell)?, "clicking the selected option didn't close the menu");
+        ensure!(
+            !is_open(c, &shell)?,
+            "clicking the selected option didn't close the menu"
+        );
         ensure!(selected(c, &shell)? == Some(0), "the selection changed");
         ensure!(changes(c)? == before, "the owner was told of a change");
         Ok(())
@@ -4496,10 +5932,16 @@ mod check {
         c.key("down").await?;
         c.key("escape").await?;
         ensure!(!is_open(c, &shell)?, "escape didn't close the menu");
-        ensure!(selected(c, &shell)? == Some(0), "escape changed the selection");
+        ensure!(
+            selected(c, &shell)? == Some(0),
+            "escape changed the selection"
+        );
         ensure!(changes(c)? == before, "the owner was told of a change");
         let trigger = trigger_handle(c, &shell)?;
-        ensure!(c.focused(&trigger)?, "the trigger isn't focused after escape");
+        ensure!(
+            c.focused(&trigger)?,
+            "the trigger isn't focused after escape"
+        );
         Ok(())
     }
 
@@ -4507,10 +5949,16 @@ mod check {
         let shell = shell_focused(c).await?;
         c.key("down").await?;
         c.key("f").await?;
-        ensure!(highlighted(c, &shell)? == Some(1), "f didn't highlight fish");
+        ensure!(
+            highlighted(c, &shell)? == Some(1),
+            "f didn't highlight fish"
+        );
         c.cx.background_executor().timer(TYPEAHEAD_GAP).await;
         c.key("f").await?;
-        ensure!(highlighted(c, &shell)? == Some(2), "f again, later, didn't cycle to foot");
+        ensure!(
+            highlighted(c, &shell)? == Some(2),
+            "f again, later, didn't cycle to foot"
+        );
         c.key("escape").await?;
         Ok(())
     }
@@ -4523,9 +5971,16 @@ mod check {
         ensure!(selected(c, &shell)? == Some(1), "f didn't select fish");
         c.cx.background_executor().timer(TYPEAHEAD_GAP).await;
         c.key("f").await?;
-        ensure!(selected(c, &shell)? == Some(2), "f again, later, didn't select foot");
+        ensure!(
+            selected(c, &shell)? == Some(2),
+            "f again, later, didn't select foot"
+        );
         let changes = changes(c)?;
-        ensure!(changes[before..] == [1, 2], "the owner heard {:?}", &changes[before..]);
+        ensure!(
+            changes[before..] == [1, 2],
+            "the owner heard {:?}",
+            &changes[before..]
+        );
         Ok(())
     }
 
@@ -4536,15 +5991,31 @@ mod check {
         let trigger = trigger_handle(c, &shell)?;
         ensure!(c.focused(&trigger)?, "tab didn't reach the dialog's select");
         c.key("down").await?;
-        ensure!(is_open(c, &shell)?, "down didn't open the menu in the dialog");
-        ensure!(c.layers()? == 2, "the menu isn't a second layer ({} open)", c.layers()?);
+        ensure!(
+            is_open(c, &shell)?,
+            "down didn't open the menu in the dialog"
+        );
+        ensure!(
+            c.layers()? == 2,
+            "the menu isn't a second layer ({} open)",
+            c.layers()?
+        );
         c.key("escape").await?;
         ensure!(!is_open(c, &shell)?, "escape didn't close the menu");
-        ensure!(c.with(|gallery, _, _| gallery.dialog.is_open())?, "escape closed the dialog too");
+        ensure!(
+            c.with(|gallery, _, _| gallery.dialog.is_open())?,
+            "escape closed the dialog too"
+        );
         ensure!(c.layers()? == 1, "the dialog isn't the one layer left");
-        ensure!(c.focused(&trigger)?, "focus didn't return to the select's trigger");
+        ensure!(
+            c.focused(&trigger)?,
+            "focus didn't return to the select's trigger"
+        );
         c.key("escape").await?;
-        ensure!(!c.with(|gallery, _, _| gallery.dialog.is_open())?, "a second escape didn't close the dialog");
+        ensure!(
+            !c.with(|gallery, _, _| gallery.dialog.is_open())?,
+            "a second escape didn't close the dialog"
+        );
         Ok(())
     }
 
@@ -4556,16 +6027,30 @@ mod check {
         ensure!(c.layers()? == 2, "the menu didn't open over the dialog");
         let viewport = c.viewport()?;
         c.press(backdrop_point(viewport)).await?;
-        ensure!(!is_open(c, &shell)?, "the backdrop press didn't close the menu");
-        ensure!(c.with(|gallery, _, _| gallery.dialog.is_open())?, "the backdrop press closed the dialog too");
-        ensure!(c.layers()? == 1, "{} layers open, expected the dialog alone", c.layers()?);
+        ensure!(
+            !is_open(c, &shell)?,
+            "the backdrop press didn't close the menu"
+        );
+        ensure!(
+            c.with(|gallery, _, _| gallery.dialog.is_open())?,
+            "the backdrop press closed the dialog too"
+        );
+        ensure!(
+            c.layers()? == 1,
+            "{} layers open, expected the dialog alone",
+            c.layers()?
+        );
         Ok(())
     }
 
     async fn select_in_dialog_option_press(c: &mut Checker) -> Check {
         let dialog = open_dialog(c, false).await?;
-        let (shell, bounds) = c.read(&dialog, |dialog, _| (dialog.shell.clone(), dialog.shell_bounds.get()))?;
-        let Some(trigger_bounds) = bounds else { fail!("the dialog's select recorded no painted bounds") };
+        let (shell, bounds) = c.read(&dialog, |dialog, _| {
+            (dialog.shell.clone(), dialog.shell_bounds.get())
+        })?;
+        let Some(trigger_bounds) = bounds else {
+            fail!("the dialog's select recorded no painted bounds")
+        };
         c.key("tab").await?;
         c.key("down").await?;
         let trigger = trigger_handle(c, &shell)?;
@@ -4573,7 +6058,10 @@ mod check {
         c.press(at).await?;
         ensure!(!is_open(c, &shell)?, "the press didn't close the menu");
         ensure!(selected(c, &shell)? == Some(2), "foot wasn't chosen");
-        ensure!(c.with(|gallery, _, _| gallery.dialog.is_open())?, "the dialog closed");
+        ensure!(
+            c.with(|gallery, _, _| gallery.dialog.is_open())?,
+            "the dialog closed"
+        );
         ensure!(c.focused(&trigger)?, "focus didn't return to the trigger");
         Ok(())
     }
@@ -4585,9 +6073,15 @@ mod check {
         c.focus(&name).await?;
         c.key("enter").await?;
         c.key_up("enter").await?;
-        ensure!(c.layers()? == 1, "enter on the trigger didn't open the popover ({} layers)", c.layers()?);
+        ensure!(
+            c.layers()? == 1,
+            "enter on the trigger didn't open the popover ({} layers)",
+            c.layers()?
+        );
         let panel = c.with(move |gallery, _, _| gallery.corners[corner].get())?;
-        let Some(panel) = panel else { fail!("the popover's panel recorded no bounds") };
+        let Some(panel) = panel else {
+            fail!("the popover's panel recorded no bounds")
+        };
         let trigger = c.recorded(&name)?;
         let viewport = c.viewport()?;
         let margin = px(8.);
@@ -4599,11 +6093,20 @@ mod check {
             "the panel {panel:?} leaves the window less its margin ({viewport:?})"
         );
         if corner < 2 {
-            ensure!(panel.top() >= trigger.bottom(), "a top-edge popover {panel:?} isn't below its trigger {trigger:?}");
+            ensure!(
+                panel.top() >= trigger.bottom(),
+                "a top-edge popover {panel:?} isn't below its trigger {trigger:?}"
+            );
         } else {
-            ensure!(panel.bottom() <= trigger.top(), "a bottom-edge popover {panel:?} didn't flip above its trigger {trigger:?}");
+            ensure!(
+                panel.bottom() <= trigger.top(),
+                "a bottom-edge popover {panel:?} didn't flip above its trigger {trigger:?}"
+            );
         }
-        ensure!(c.modality()? == Modality::Keyboard, "opening by key didn't keep the keyboard modality");
+        ensure!(
+            c.modality()? == Modality::Keyboard,
+            "opening by key didn't keep the keyboard modality"
+        );
         c.key("escape").await?;
         ensure!(c.layers()? == 0, "escape didn't close the popover");
         ensure!(c.focused_name(&name)?, "focus didn't return to the trigger");
@@ -4618,18 +6121,33 @@ mod check {
         let before = c.clicks("behind")?;
         let at = center(c.recorded("behind")?);
         c.press(at).await?;
-        ensure!(c.layers()? == 0, "an outside press didn't close the popover");
-        ensure!(c.clicks("behind")? == before + 1, "the pressed control didn't run its click");
-        ensure!(c.focused_name("corner-0")?, "focus didn't return to the trigger (design.md: the restore is unconditional)");
+        ensure!(
+            c.layers()? == 0,
+            "an outside press didn't close the popover"
+        );
+        ensure!(
+            c.clicks("behind")? == before + 1,
+            "the pressed control didn't run its click"
+        );
+        ensure!(
+            c.focused_name("corner-0")?,
+            "focus didn't return to the trigger (design.md: the restore is unconditional)"
+        );
         Ok(())
     }
 
     async fn popover_trigger_toggles(c: &mut Checker) -> Check {
         let at = center(c.recorded("corner-1")?);
         c.press(at).await?;
-        ensure!(c.layers()? == 1, "a press on the trigger didn't open the popover");
+        ensure!(
+            c.layers()? == 1,
+            "a press on the trigger didn't open the popover"
+        );
         c.press(at).await?;
-        ensure!(c.layers()? == 0, "a press on the trigger didn't close the open popover (or reopened it on release)");
+        ensure!(
+            c.layers()? == 0,
+            "a press on the trigger didn't close the open popover (or reopened it on release)"
+        );
         c.tick().await;
         ensure!(c.layers()? == 0, "the popover reopened after the release");
         c.press(at).await?;
@@ -4644,10 +6162,16 @@ mod check {
         ensure!(c.layers()? == 1, "the popover didn't open");
         // The content's first stop, its Close button, has focus.
         let trigger = c.handle("corner-2")?;
-        ensure!(!c.focused(&trigger)?, "focus stayed on the trigger instead of moving into the popover");
+        ensure!(
+            !c.focused(&trigger)?,
+            "focus stayed on the trigger instead of moving into the popover"
+        );
         c.key("enter").await?;
         c.key_up("enter").await?;
-        ensure!(c.layers()? == 0, "enter on the content's Close didn't close the popover, or the key-up reopened it");
+        ensure!(
+            c.layers()? == 0,
+            "enter on the content's Close didn't close the popover, or the key-up reopened it"
+        );
         ensure!(c.focused(&trigger)?, "focus didn't return to the trigger");
         Ok(())
     }
@@ -4656,7 +6180,9 @@ mod check {
 
     async fn command_focused(c: &mut Checker) -> Result<Entity<brindle_ui::Command>, Failure> {
         let command = c.with(|gallery, _, cx| {
-            gallery.command.update(cx, |command, cx| command.set_query("", cx));
+            gallery
+                .command
+                .update(cx, |command, cx| command.set_query("", cx));
             gallery.command.clone()
         })?;
         let handle = c.read(&command, |command, cx| command.focus_handle(cx))?;
@@ -4671,10 +6197,17 @@ mod check {
         }
         let (query, matches, highlighted) = c.with(move |_, _, cx| {
             let command = command.read(cx);
-            (command.query(cx), command.rows().matches().to_vec(), command.highlighted())
+            (
+                command.query(cx),
+                command.rows().matches().to_vec(),
+                command.highlighted(),
+            )
         })?;
         ensure!(query == "spr", "the filter reads {query:?}");
-        ensure!(matches == [2], "the matches are {matches:?}, expected Split Right alone");
+        ensure!(
+            matches == [2],
+            "the matches are {matches:?}, expected Split Right alone"
+        );
         ensure!(highlighted == Some(2), "Split Right isn't highlighted");
         Ok(())
     }
@@ -4688,7 +6221,10 @@ mod check {
             let rows = command.read(cx).rows();
             (rows.is_empty(), rows.rows().len())
         })?;
-        ensure!(empty && rows == 0, "nothing should match, but {rows} rows are listed");
+        ensure!(
+            empty && rows == 0,
+            "nothing should match, but {rows} rows are listed"
+        );
         Ok(())
     }
 
@@ -4698,12 +6234,27 @@ mod check {
             let command = command.clone();
             c.with(move |_, _, cx| command.read(cx).highlighted())
         };
-        ensure!(read(c)? == Some(0), "the first item isn't highlighted at the start");
+        ensure!(
+            read(c)? == Some(0),
+            "the first item isn't highlighted at the start"
+        );
         // 0 New Tab, 1 Close Tab, 2 Split Right, 3 Split Down, 4 Attach (disabled), 5 Reload Config.
-        for (key, expected) in [("down", 1), ("down", 2), ("down", 3), ("down", 5), ("down", 0), ("up", 5), ("ctrl-p", 3), ("ctrl-n", 5)] {
+        for (key, expected) in [
+            ("down", 1),
+            ("down", 2),
+            ("down", 3),
+            ("down", 5),
+            ("down", 0),
+            ("up", 5),
+            ("ctrl-p", 3),
+            ("ctrl-n", 5),
+        ] {
             c.key(key).await?;
             let highlight = read(c)?;
-            ensure!(highlight == Some(expected), "{key} highlighted {highlight:?}, expected {expected}");
+            ensure!(
+                highlight == Some(expected),
+                "{key} highlighted {highlight:?}, expected {expected}"
+            );
         }
         Ok(())
     }
@@ -4733,17 +6284,33 @@ mod check {
         let command = command_focused(c).await?;
         let result = command_items_replaced_in(c, &command).await;
         let groups = super::command_groups();
-        c.with(move |_, _, cx| command.update(cx, |command, cx| command.set_groups(groups, None, cx)))?;
+        c.with(move |_, _, cx| {
+            command.update(cx, |command, cx| command.set_groups(groups, None, cx))
+        })?;
         result
     }
 
-    async fn command_items_replaced_in(c: &mut Checker, command: &Entity<brindle_ui::Command>) -> Check {
+    async fn command_items_replaced_in(
+        c: &mut Checker,
+        command: &Entity<brindle_ui::Command>,
+    ) -> Check {
         command_replace(c, command, &["alpha", "beta", "gamma"], None)?;
         c.key("down").await?;
         let highlighted = c.read(command, |command, _| command.highlighted())?;
-        ensure!(highlighted == Some(1), "down highlighted {highlighted:?}, expected beta (1)");
-        let (query, highlighted) = command_replace(c, command, &["alpha", "beta", "delta", "gamma"], Some("beta"))?;
-        ensure!(highlighted == Some(1), "beta isn't highlighted after the items were replaced: {highlighted:?}");
+        ensure!(
+            highlighted == Some(1),
+            "down highlighted {highlighted:?}, expected beta (1)"
+        );
+        let (query, highlighted) = command_replace(
+            c,
+            command,
+            &["alpha", "beta", "delta", "gamma"],
+            Some("beta"),
+        )?;
+        ensure!(
+            highlighted == Some(1),
+            "beta isn't highlighted after the items were replaced: {highlighted:?}"
+        );
         ensure!(query.is_empty(), "the filter text changed to {query:?}");
         Ok(())
     }
@@ -4764,14 +6331,25 @@ mod check {
         result
     }
 
-    async fn command_named_item_filtered_out_in(c: &mut Checker, command: &Entity<brindle_ui::Command>) -> Check {
+    async fn command_named_item_filtered_out_in(
+        c: &mut Checker,
+        command: &Entity<brindle_ui::Command>,
+    ) -> Check {
         command_replace(c, command, &["alpha", "beta", "gamma"], None)?;
         for key in ["g", "a"] {
             c.key(key).await?;
         }
-        let (query, highlighted) = command_replace(c, command, &["alpha", "beta", "delta", "gamma"], Some("beta"))?;
+        let (query, highlighted) = command_replace(
+            c,
+            command,
+            &["alpha", "beta", "delta", "gamma"],
+            Some("beta"),
+        )?;
         ensure!(query == "ga", "the filter text changed to {query:?}");
-        ensure!(highlighted == Some(3), "gamma (3) isn't highlighted under `ga`: {highlighted:?}");
+        ensure!(
+            highlighted == Some(3),
+            "gamma (3) isn't highlighted under `ga`: {highlighted:?}"
+        );
         Ok(())
     }
 
@@ -4781,32 +6359,55 @@ mod check {
     /// while the padding at the left stays clear.
     async fn command_rows_fill_the_width(c: &mut Checker) -> Check {
         let command = c.with(|gallery, _, cx| {
-            gallery.command.update(cx, |command, cx| command.set_query("", cx));
+            gallery
+                .command
+                .update(cx, |command, cx| command.set_query("", cx));
             gallery.command.clone()
         })?;
-        ensure!(c.read(&command, |command, _| command.highlighted())? == Some(0), "New Tab isn't highlighted");
+        ensure!(
+            c.read(&command, |command, _| command.highlighted())? == Some(0),
+            "New Tab isn't highlighted"
+        );
         let (popover, accent, border) = c.with(|_, _, cx| {
             let t = cx.ui_theme();
             (t.popover, t.accent, t.border)
         })?;
-        let (accent, border, panel) = (over(accent, popover), over(border, popover), over(popover, popover));
+        let (accent, border, panel) = (
+            over(accent, popover),
+            over(border, popover),
+            over(popover, popover),
+        );
         let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
         let frame = c.reveal("command").await?;
         // The frame's 1px border, then the filter row: h-9 with a 1px
         // border at its bottom.
         let under_filter = point(frame.center().x, frame.top() + px(1. + 35.5));
         let line = c.pixel(under_filter).await?;
-        ensure!(close(line, border), "no border under the filter: {line:?} at {under_filter:?}, the border is {border:?}");
+        ensure!(
+            close(line, border),
+            "no border under the filter: {line:?} at {under_filter:?}, the border is {border:?}"
+        );
         // Down the list, near the right edge and inside the left padding.
         let (right, left) = (frame.right() - px(10.), frame.left() + px(3.));
-        let ys: Vec<Pixels> = (0..40).map(|step| frame.top() + px(40. + 2. * step as f32)).collect();
-        let points: Vec<_> = ys.iter().flat_map(|&y| [point(right, y), point(left, y)]).collect();
+        let ys: Vec<Pixels> = (0..40)
+            .map(|step| frame.top() + px(40. + 2. * step as f32))
+            .collect();
+        let points: Vec<_> = ys
+            .iter()
+            .flat_map(|&y| [point(right, y), point(left, y)])
+            .collect();
         let shown = c.pixels(&points).await?;
         for (at, colour) in points.iter().zip(&shown).skip(1).step_by(2) {
-            ensure!(!close(*colour, accent) || accent == panel, "the highlight reaches into the group's padding at {at:?}");
+            ensure!(
+                !close(*colour, accent) || accent == panel,
+                "the highlight reaches into the group's padding at {at:?}"
+            );
         }
         let highlight_right = shown.iter().step_by(2).any(|colour| close(*colour, accent));
-        ensure!(highlight_right, "the highlighted row's background doesn't reach the list's right side (x = {right:?})");
+        ensure!(
+            highlight_right,
+            "the highlighted row's background doesn't reach the list's right side (x = {right:?})"
+        );
         Ok(())
     }
 
@@ -4816,17 +6417,29 @@ mod check {
     /// (shadcn's `-mx-1`), where the highlight stops short.
     async fn command_separator_spans_the_list(c: &mut Checker) -> Check {
         let command = c.with(|gallery, _, cx| {
-            gallery.command.update(cx, |command, cx| command.set_query("", cx));
+            gallery
+                .command
+                .update(cx, |command, cx| command.set_query("", cx));
             gallery.command.clone()
         })?;
         let rows = c.read(&command, |command, _| command.rows().rows().to_vec())?;
-        ensure!(rows.contains(&brindle_ui::CommandRow::Separator(1)), "no separator is listed above Panes: {rows:?}");
-        ensure!(c.read(&command, |command, _| command.highlighted())? == Some(0), "New Tab isn't highlighted");
+        ensure!(
+            rows.contains(&brindle_ui::CommandRow::Separator(1)),
+            "no separator is listed above Panes: {rows:?}"
+        );
+        ensure!(
+            c.read(&command, |command, _| command.highlighted())? == Some(0),
+            "New Tab isn't highlighted"
+        );
         let (popover, accent, border) = c.with(|_, _, cx| {
             let t = cx.ui_theme();
             (t.popover, t.accent, t.border)
         })?;
-        let (accent, border, panel) = (over(accent, popover), over(border, popover), over(popover, popover));
+        let (accent, border, panel) = (
+            over(accent, popover),
+            over(border, popover),
+            over(popover, popover),
+        );
         let close = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
         let frame = c.reveal("command").await?;
         // Every device row from below the filter's line (the frame's 1px
@@ -4835,16 +6448,29 @@ mod check {
         // the groups' 4px p-1.
         let scale = c.scale;
         let top = frame.top() + px(1. + 36. + 1.);
-        let ys: Vec<Pixels> = (0..(200. * scale) as usize).map(|step| top + px(step as f32 / scale)).collect();
-        let (left, centre, right) = (frame.left() + px(3.), frame.center().x, frame.right() - px(3.));
-        let points: Vec<_> = ys.iter().flat_map(|&y| [point(left, y), point(centre, y), point(right, y)]).collect();
+        let ys: Vec<Pixels> = (0..(200. * scale) as usize)
+            .map(|step| top + px(step as f32 / scale))
+            .collect();
+        let (left, centre, right) = (
+            frame.left() + px(3.),
+            frame.center().x,
+            frame.right() - px(3.),
+        );
+        let points: Vec<_> = ys
+            .iter()
+            .flat_map(|&y| [point(left, y), point(centre, y), point(right, y)])
+            .collect();
         let shown = c.pixels(&points).await?;
         let lines: Vec<&[[u8; 3]]> = shown.chunks(3).collect();
         let Some(highlight) = lines.iter().position(|line| close(line[1], accent)) else {
             fail!("the highlighted New Tab wasn't found at x = {centre:?} below {top:?}")
         };
         let border_across = |line: &&[[u8; 3]]| line.iter().all(|&colour| close(colour, border));
-        let found = lines.iter().enumerate().skip(highlight).find(|(_, line)| border_across(line));
+        let found = lines
+            .iter()
+            .enumerate()
+            .skip(highlight)
+            .find(|(_, line)| border_across(line));
         let Some((at, _)) = found else {
             let seen: Vec<_> = lines[highlight..]
                 .iter()
@@ -4859,7 +6485,10 @@ mod check {
         // A line, not a box: 2px above and below it, the groups' padding
         // shows the panel.
         let margin = (2. * scale).round() as usize;
-        let (above, below) = (at.checked_sub(margin).and_then(|row| lines.get(row)), lines.get(at + margin));
+        let (above, below) = (
+            at.checked_sub(margin).and_then(|row| lines.get(row)),
+            lines.get(at + margin),
+        );
         for (side, line) in [("above", above), ("below", below)] {
             let colour = line.map(|line| line[1]);
             ensure!(
@@ -4878,10 +6507,18 @@ mod check {
         }
         c.key("enter").await?;
         let log = c.with(|gallery, _, _| gallery.command_log.clone())?;
-        ensure!(log.last().map(String::as_str) == Some("confirmed:Split Right"), "enter reported {:?}", log.last());
+        ensure!(
+            log.last().map(String::as_str) == Some("confirmed:Split Right"),
+            "enter reported {:?}",
+            log.last()
+        );
         c.key("escape").await?;
         let log = c.with(|gallery, _, _| gallery.command_log.clone())?;
-        ensure!(log.last().map(String::as_str) == Some("cancelled"), "escape reported {:?}", log.last());
+        ensure!(
+            log.last().map(String::as_str) == Some("cancelled"),
+            "escape reported {:?}",
+            log.last()
+        );
         ensure!(c.layers()? == 0, "an inline command list opened a layer");
         Ok(())
     }
@@ -4891,10 +6528,15 @@ mod check {
         c.key("enter").await?;
         c.key_up("enter").await?;
         let host = c.with(|gallery, _, _| gallery.command_dialog.view().cloned())?;
-        let Some(host) = host else { fail!("enter didn't open the command dialog") };
+        let Some(host) = host else {
+            fail!("enter didn't open the command dialog")
+        };
         let command = c.read(&host, |host, _| host.command.clone())?;
         let filter = c.read(&command, |command, cx| command.focus_handle(cx))?;
-        ensure!(c.focused(&filter)?, "the command's filter isn't focused in the dialog");
+        ensure!(
+            c.focused(&filter)?,
+            "the command's filter isn't focused in the dialog"
+        );
         c.key("c").await?;
         c.key("l").await?;
         let query = c.with({
@@ -4903,22 +6545,41 @@ mod check {
         })?;
         ensure!(query == "cl", "typing gave {query:?}");
         c.key("escape").await?;
-        ensure!(!c.with(|gallery, _, _| gallery.command_dialog.is_open())?, "escape (Cancelled) didn't close the dialog");
-        ensure!(c.focused_name("open-command-dialog")?, "focus didn't return to the opener");
+        ensure!(
+            !c.with(|gallery, _, _| gallery.command_dialog.is_open())?,
+            "escape (Cancelled) didn't close the dialog"
+        );
+        ensure!(
+            c.focused_name("open-command-dialog")?,
+            "focus didn't return to the opener"
+        );
         // Again, confirming this time.
         let before = c.with(|gallery, _, _| gallery.confirmed.borrow().len())?;
         c.key("enter").await?;
         c.key_up("enter").await?;
-        ensure!(c.with(|gallery, _, _| gallery.command_dialog.is_open())?, "enter didn't reopen the command dialog");
+        ensure!(
+            c.with(|gallery, _, _| gallery.command_dialog.is_open())?,
+            "enter didn't reopen the command dialog"
+        );
         for key in ["s", "p", "r"] {
             c.key(key).await?;
         }
         c.key("enter").await?;
-        ensure!(!c.with(|gallery, _, _| gallery.command_dialog.is_open())?, "enter didn't close the dialog");
+        ensure!(
+            !c.with(|gallery, _, _| gallery.command_dialog.is_open())?,
+            "enter didn't close the dialog"
+        );
         let confirmed = c.with(|gallery, _, _| gallery.confirmed.borrow().clone())?;
-        ensure!(confirmed.len() == before + 1 && confirmed.last().map(String::as_str) == Some("Split Right"), "the host recorded {confirmed:?}");
+        ensure!(
+            confirmed.len() == before + 1
+                && confirmed.last().map(String::as_str) == Some("Split Right"),
+            "the host recorded {confirmed:?}"
+        );
         if c.key_up("enter").await? {
-            ensure!(!c.with(|gallery, _, _| gallery.command_dialog.is_open())?, "the enter key-up reopened the dialog");
+            ensure!(
+                !c.with(|gallery, _, _| gallery.command_dialog.is_open())?,
+                "the enter key-up reopened the dialog"
+            );
         }
         Ok(())
     }
@@ -4930,22 +6591,38 @@ mod check {
         c.focus("command-popover").await?;
         c.key("enter").await?;
         c.key_up("enter").await?;
-        ensure!(c.layers()? == 1, "enter on the trigger didn't open the command popover ({} layers)", c.layers()?);
-        ensure!(!c.focused_name("command-popover")?, "focus stayed on the trigger instead of the filter");
+        ensure!(
+            c.layers()? == 1,
+            "enter on the trigger didn't open the command popover ({} layers)",
+            c.layers()?
+        );
+        ensure!(
+            !c.focused_name("command-popover")?,
+            "focus stayed on the trigger instead of the filter"
+        );
         for key in ["s", "p", "r"] {
             c.key(key).await?;
         }
         let before = c.with(|gallery, _, _| gallery.confirmed.borrow().len())?;
         c.key("enter").await?;
         let confirmed = c.with(|gallery, _, _| gallery.confirmed.borrow().clone())?;
-        ensure!(confirmed.len() == before + 1, "enter didn't confirm ({confirmed:?})");
+        ensure!(
+            confirmed.len() == before + 1,
+            "enter didn't confirm ({confirmed:?})"
+        );
         ensure!(c.layers()? == 0, "the host didn't close on Confirmed");
-        ensure!(c.focused_name("command-popover")?, "focus didn't return to the trigger");
+        ensure!(
+            c.focused_name("command-popover")?,
+            "focus didn't return to the trigger"
+        );
         if !c.key_up("enter").await? {
             return Err(Failure::Skip(NO_KEY_UP.to_string()));
         }
         c.tick().await;
-        ensure!(c.layers()? == 0, "the enter key-up clicked the trigger and reopened the popover");
+        ensure!(
+            c.layers()? == 0,
+            "the enter key-up clicked the trigger and reopened the popover"
+        );
         Ok(())
     }
 
@@ -4988,7 +6665,11 @@ mod check {
     fn entry_bounds(c: &mut Checker, which: Which, ix: usize) -> Result<Bounds<Pixels>, Failure> {
         let menu = the_menu(c, which)?;
         c.read(&menu, move |menu, _| menu.entry_bounds(ix))?
-            .ok_or_else(|| Failure::Fail(format!("entry {ix} of the {which:?} menu painted no bounds")))
+            .ok_or_else(|| {
+                Failure::Fail(format!(
+                    "entry {ix} of the {which:?} menu painted no bounds"
+                ))
+            })
     }
 
     fn menu_log(c: &mut Checker) -> Result<Vec<String>, Failure> {
@@ -5001,7 +6682,11 @@ mod check {
             Which::Long => gallery.long_dropdown.read(cx).trigger_bounds(),
             _ => gallery.dropdown.read(cx).trigger_bounds(),
         })?
-        .ok_or_else(|| Failure::Fail(format!("the {which:?} dropdown's trigger painted no bounds")))
+        .ok_or_else(|| {
+            Failure::Fail(format!(
+                "the {which:?} dropdown's trigger painted no bounds"
+            ))
+        })
     }
 
     /// Within a pixel, for positions that went through a message's whole
@@ -5027,7 +6712,11 @@ mod check {
         c.with(move |gallery, window, cx| gallery.open_context_menu(at, window, cx))?;
         c.tick().await;
         c.tick().await;
-        ensure!(c.layers()? == 1, "the context menu isn't the one layer ({} open)", c.layers()?);
+        ensure!(
+            c.layers()? == 1,
+            "the context menu isn't the one layer ({} open)",
+            c.layers()?
+        );
         Ok(())
     }
 
@@ -5044,13 +6733,19 @@ mod check {
             bounds.origin
         );
         let highlight = menu_highlight(c, Which::Context)?;
-        ensure!(highlight.is_none(), "the menu opened highlighting {highlight:?}");
+        ensure!(
+            highlight.is_none(),
+            "the menu opened highlighting {highlight:?}"
+        );
         let menu = the_menu(c, Which::Context)?;
         let own = c.read(&menu, |menu, cx| menu.focus_handle(cx))?;
         ensure!(c.focused(&own)?, "the open menu doesn't have focus");
         c.key("down").await?;
         let highlight = menu_highlight(c, Which::Context)?;
-        ensure!(highlight == Some(0), "the first down highlighted {highlight:?}, not Rename Tab");
+        ensure!(
+            highlight == Some(0),
+            "the first down highlighted {highlight:?}, not Rename Tab"
+        );
         Ok(())
     }
 
@@ -5066,22 +6761,37 @@ mod check {
         for at in [right, bottom, corner] {
             open_context_at(c, at).await?;
             let bounds = menu_bounds(c, Which::Context)?;
-            ensure!(inside(bounds, viewport, margin), "the menu opened at {at:?} leaves the window: {bounds:?} in {viewport:?}");
+            ensure!(
+                inside(bounds, viewport, margin),
+                "the menu opened at {at:?} leaves the window: {bounds:?} in {viewport:?}"
+            );
             if at.x == right.x {
                 ensure!(
                     close_to(bounds.right(), at.x),
                     "near the right edge the menu {bounds:?} isn't just to the left of the pointer at {at:?}"
                 );
             } else {
-                ensure!(close_to(bounds.left(), at.x), "the menu {bounds:?} isn't at the pointer's x ({at:?})");
+                ensure!(
+                    close_to(bounds.left(), at.x),
+                    "the menu {bounds:?} isn't at the pointer's x ({at:?})"
+                );
             }
             if at.y == right.y {
-                ensure!(close_to(bounds.top(), at.y), "the menu {bounds:?} isn't at the pointer's y ({at:?})");
+                ensure!(
+                    close_to(bounds.top(), at.y),
+                    "the menu {bounds:?} isn't at the pointer's y ({at:?})"
+                );
             } else {
-                ensure!(bounds.top() < at.y, "near the bottom the menu {bounds:?} wasn't shifted up from {at:?}");
+                ensure!(
+                    bounds.top() < at.y,
+                    "near the bottom the menu {bounds:?} wasn't shifted up from {at:?}"
+                );
             }
             c.key("escape").await?;
-            ensure!(c.layers()? == 0, "escape didn't close the menu opened at {at:?}");
+            ensure!(
+                c.layers()? == 0,
+                "escape didn't close the menu opened at {at:?}"
+            );
         }
         Ok(())
     }
@@ -5113,16 +6823,26 @@ mod check {
         for (key, expected) in keys {
             c.key(key).await?;
             let highlight = menu_highlight(c, Which::Context)?;
-            ensure!(highlight == Some(expected), "{key} highlighted {highlight:?}, expected {expected}");
+            ensure!(
+                highlight == Some(expected),
+                "{key} highlighted {highlight:?}, expected {expected}"
+            );
         }
         for (key, expected) in [("m", 2), ("c", 4), ("r", 0)] {
             c.cx.background_executor().timer(TYPEAHEAD_GAP).await;
             c.key(key).await?;
             let highlight = menu_highlight(c, Which::Context)?;
-            ensure!(highlight == Some(expected), "typing {key} highlighted {highlight:?}, expected {expected}");
+            ensure!(
+                highlight == Some(expected),
+                "typing {key} highlighted {highlight:?}, expected {expected}"
+            );
         }
         ensure!(c.layers()? == 1, "a key closed the menu");
-        ensure!(menu_log(c)? == before, "a key selected {:?}", &menu_log(c)?[before.len()..]);
+        ensure!(
+            menu_log(c)? == before,
+            "a key selected {:?}",
+            &menu_log(c)?[before.len()..]
+        );
         Ok(())
     }
 
@@ -5136,11 +6856,24 @@ mod check {
         c.key("down").await?;
         c.key("down").await?;
         c.key("enter").await?;
-        ensure!(c.layers()? == 0 && open_menu(c, Which::Context)?.is_none(), "enter didn't close the menu");
+        ensure!(
+            c.layers()? == 0 && open_menu(c, Which::Context)?.is_none(),
+            "enter didn't close the menu"
+        );
         let log = menu_log(c)?;
-        ensure!(log[before..] == ["context:Move Tab Right"], "the owner heard {:?}", &log[before..]);
-        ensure!(c.focused_name("open-dialog")?, "focus didn't return to the button that had it");
-        ensure!(!c.with(|gallery, _, _| gallery.dialog.is_open())?, "the enter reached the button and opened the dialog");
+        ensure!(
+            log[before..] == ["context:Move Tab Right"],
+            "the owner heard {:?}",
+            &log[before..]
+        );
+        ensure!(
+            c.focused_name("open-dialog")?,
+            "focus didn't return to the button that had it"
+        );
+        ensure!(
+            !c.with(|gallery, _, _| gallery.dialog.is_open())?,
+            "the enter reached the button and opened the dialog"
+        );
         Ok(())
     }
 
@@ -5150,16 +6883,32 @@ mod check {
         let before = menu_log(c)?.len();
         open_context_at(c, point(px(200.), px(40.))).await?;
         c.key("m").await?;
-        ensure!(menu_highlight(c, Which::Context)? == Some(2), "m didn't highlight Move Tab Right");
+        ensure!(
+            menu_highlight(c, Which::Context)? == Some(2),
+            "m didn't highlight Move Tab Right"
+        );
         c.key("space").await?;
-        ensure!(c.layers()? == 1, "a space during the search closed the menu");
-        ensure!(menu_log(c)?.len() == before, "a space during the search selected");
-        ensure!(menu_highlight(c, Which::Context)? == Some(2), "a space during the search moved the highlight");
+        ensure!(
+            c.layers()? == 1,
+            "a space during the search closed the menu"
+        );
+        ensure!(
+            menu_log(c)?.len() == before,
+            "a space during the search selected"
+        );
+        ensure!(
+            menu_highlight(c, Which::Context)? == Some(2),
+            "a space during the search moved the highlight"
+        );
         c.cx.background_executor().timer(TYPEAHEAD_GAP).await;
         c.key("space").await?;
         ensure!(c.layers()? == 0, "space didn't select and close the menu");
         let log = menu_log(c)?;
-        ensure!(log[before..] == ["context:Move Tab Right"], "the owner heard {:?}", &log[before..]);
+        ensure!(
+            log[before..] == ["context:Move Tab Right"],
+            "the owner heard {:?}",
+            &log[before..]
+        );
         Ok(())
     }
 
@@ -5171,9 +6920,19 @@ mod check {
         open_context_at(c, point(px(200.), px(40.))).await?;
         c.key("down").await?;
         c.key("escape").await?;
-        ensure!(c.layers()? == 0 && open_menu(c, Which::Context)?.is_none(), "escape didn't close the menu");
-        ensure!(c.focused_name("open-dialog")?, "focus isn't back on the button that had it");
-        ensure!(menu_log(c)? == before, "escape selected {:?}", &menu_log(c)?[before.len()..]);
+        ensure!(
+            c.layers()? == 0 && open_menu(c, Which::Context)?.is_none(),
+            "escape didn't close the menu"
+        );
+        ensure!(
+            c.focused_name("open-dialog")?,
+            "focus isn't back on the button that had it"
+        );
+        ensure!(
+            menu_log(c)? == before,
+            "escape selected {:?}",
+            &menu_log(c)?[before.len()..]
+        );
         Ok(())
     }
 
@@ -5187,7 +6946,9 @@ mod check {
         let low = dropdown_trigger(c, Which::Dropdown)?;
         c.with(move |gallery, window, _| {
             let offset = gallery.scroll.offset();
-            gallery.scroll.set_offset(point(offset.x, offset.y - (low.top() - px(120.))));
+            gallery
+                .scroll
+                .set_offset(point(offset.x, offset.y - (low.top() - px(120.))));
             window.refresh();
         })?;
         c.tick().await;
@@ -5197,19 +6958,32 @@ mod check {
         for key in ["enter", "space", "down"] {
             c.focus("dropdown-trigger").await?;
             c.key(key).await?;
-            ensure!(c.layers()? == 1 && open_menu(c, Which::Dropdown)?.is_some(), "{key} on the trigger didn't open the menu");
+            ensure!(
+                c.layers()? == 1 && open_menu(c, Which::Dropdown)?.is_some(),
+                "{key} on the trigger didn't open the menu"
+            );
             c.tick().await;
             let highlight = menu_highlight(c, Which::Dropdown)?;
-            ensure!(highlight.is_none(), "{key}: the menu opened highlighting {highlight:?}");
+            ensure!(
+                highlight.is_none(),
+                "{key}: the menu opened highlighting {highlight:?}"
+            );
             let bounds = menu_bounds(c, Which::Dropdown)?;
             ensure!(
-                close_to(bounds.left(), trigger.left()) && close_to(bounds.top(), trigger.bottom() + px(4.)),
+                close_to(bounds.left(), trigger.left())
+                    && close_to(bounds.top(), trigger.bottom() + px(4.)),
                 "{key}: the menu {bounds:?} isn't 4px below the trigger {trigger:?}, aligned to its start"
             );
-            ensure!(c.modality()? == Modality::Keyboard, "{key} didn't count as keyboard input");
+            ensure!(
+                c.modality()? == Modality::Keyboard,
+                "{key} didn't count as keyboard input"
+            );
             c.key("escape").await?;
             ensure!(c.layers()? == 0, "escape after {key} didn't close the menu");
-            ensure!(c.focused(&handle)?, "escape after {key} didn't give focus back to the trigger");
+            ensure!(
+                c.focused(&handle)?,
+                "escape after {key} didn't give focus back to the trigger"
+            );
         }
         for key in ["up", "left", "right", "home", "end", "ctrl-n"] {
             c.focus("dropdown-trigger").await?;
@@ -5229,25 +7003,40 @@ mod check {
         c.key("down").await?;
         c.key("t").await?;
         let highlight = menu_highlight(c, Which::Dropdown)?;
-        ensure!(highlight == Some(2), "t highlighted {highlight:?}, not toolbox");
-        let (bash, fish, toolbox) =
-            (entry_bounds(c, Which::Dropdown, 0)?, entry_bounds(c, Which::Dropdown, 1)?, entry_bounds(c, Which::Dropdown, 2)?);
+        ensure!(
+            highlight == Some(2),
+            "t highlighted {highlight:?}, not toolbox"
+        );
+        let (bash, fish, toolbox) = (
+            entry_bounds(c, Which::Dropdown, 0)?,
+            entry_bounds(c, Which::Dropdown, 1)?,
+            entry_bounds(c, Which::Dropdown, 2)?,
+        );
         ensure!(
             toolbox.size.height > fish.size.height + px(8.),
             "the toolbox row ({:?} tall) holds no second line beside fish's ({:?})",
             toolbox.size.height,
             fish.size.height
         );
-        ensure!(close_to(bash.size.height, toolbox.size.height), "the described rows differ in height");
+        ensure!(
+            close_to(bash.size.height, toolbox.size.height),
+            "the described rows differ in height"
+        );
         c.cx.background_executor().timer(TYPEAHEAD_GAP).await;
         c.key("s").await?;
         let highlight = menu_highlight(c, Which::Dropdown)?;
-        ensure!(highlight == Some(5), "s highlighted {highlight:?}, not Settings… past the disabled zsh");
+        ensure!(
+            highlight == Some(5),
+            "s highlighted {highlight:?}, not Settings… past the disabled zsh"
+        );
         c.cx.background_executor().timer(TYPEAHEAD_GAP).await;
         // "not installed", zsh's description: no label starts with n.
         c.key("n").await?;
         let highlight = menu_highlight(c, Which::Dropdown)?;
-        ensure!(highlight == Some(5), "n, which only a description starts with, moved the highlight to {highlight:?}");
+        ensure!(
+            highlight == Some(5),
+            "n, which only a description starts with, moved the highlight to {highlight:?}"
+        );
         Ok(())
     }
 
@@ -5268,18 +7057,33 @@ mod check {
             "the menu is {:?} tall, not the {limit:?} the window allows",
             bounds.size.height
         );
-        ensure!(inside(bounds, viewport, px(8.)), "the menu {bounds:?} leaves the window {viewport:?}");
+        ensure!(
+            inside(bounds, viewport, px(8.)),
+            "the menu {bounds:?} leaves the window {viewport:?}"
+        );
         c.key("down").await?;
-        ensure!(menu_highlight(c, Which::Long)? == Some(0), "down didn't highlight the first profile");
+        ensure!(
+            menu_highlight(c, Which::Long)? == Some(0),
+            "down didn't highlight the first profile"
+        );
         let last = entry_bounds(c, Which::Long, 39)?;
-        ensure!(!in_view(last, bounds), "the last profile {last:?} is in view at the start: nothing to scroll");
+        ensure!(
+            !in_view(last, bounds),
+            "the last profile {last:?} is in view at the start: nothing to scroll"
+        );
         for (key, ix) in [("end", 39), ("home", 0), ("pagedown", 39), ("up", 38)] {
             c.key(key).await?;
             c.tick().await;
             let highlight = menu_highlight(c, Which::Long)?;
-            ensure!(highlight == Some(ix), "{key} highlighted {highlight:?}, not {ix}");
+            ensure!(
+                highlight == Some(ix),
+                "{key} highlighted {highlight:?}, not {ix}"
+            );
             let row = entry_bounds(c, Which::Long, ix)?;
-            ensure!(in_view(row, bounds), "after {key} the highlighted row {row:?} is outside the menu's view {bounds:?}");
+            ensure!(
+                in_view(row, bounds),
+                "after {key} the highlighted row {row:?} is outside the menu's view {bounds:?}"
+            );
         }
         Ok(())
     }
@@ -5300,8 +7104,15 @@ mod check {
         );
         let release = point(at.x + px(8.), at.y + px(8.));
         c.button_up(MouseButton::Right, release).await?;
-        ensure!(open_menu(c, Which::Context)?.is_some(), "the release within 10px closed the menu");
-        ensure!(menu_log(c)? == before, "the release within 10px selected {:?}", &menu_log(c)?[before.len()..]);
+        ensure!(
+            open_menu(c, Which::Context)?.is_some(),
+            "the release within 10px closed the menu"
+        );
+        ensure!(
+            menu_log(c)? == before,
+            "the release within 10px selected {:?}",
+            &menu_log(c)?[before.len()..]
+        );
         Ok(())
     }
 
@@ -5313,14 +7124,27 @@ mod check {
         c.button_down(MouseButton::Right, at).await?;
         c.tick().await;
         let row = center(entry_bounds(c, Which::Context, 2)?);
-        ensure!(row.y - at.y > px(10.), "Move Tab Right at {row:?} is within 10px of the press at {at:?}");
+        ensure!(
+            row.y - at.y > px(10.),
+            "Move Tab Right at {row:?} is within 10px of the press at {at:?}"
+        );
         c.button_move(MouseButton::Right, row).await?;
         let highlight = menu_highlight(c, Which::Context)?;
-        ensure!(highlight == Some(2), "moving onto Move Tab Right with the button held highlighted {highlight:?}");
+        ensure!(
+            highlight == Some(2),
+            "moving onto Move Tab Right with the button held highlighted {highlight:?}"
+        );
         c.button_up(MouseButton::Right, row).await?;
-        ensure!(c.layers()? == 0, "the release on Move Tab Right didn't close the menu");
+        ensure!(
+            c.layers()? == 0,
+            "the release on Move Tab Right didn't close the menu"
+        );
         let log = menu_log(c)?;
-        ensure!(log[before..] == ["context:Move Tab Right"], "the owner heard {:?}", &log[before..]);
+        ensure!(
+            log[before..] == ["context:Move Tab Right"],
+            "the owner heard {:?}",
+            &log[before..]
+        );
         Ok(())
     }
 
@@ -5338,12 +7162,22 @@ mod check {
             c.hover(row).await?;
             c.tick().await;
             let highlight = menu_highlight(c, Which::Context)?;
-            ensure!(highlight == expected, "the pointer at {row:?} highlighted {highlight:?}, expected {expected:?}");
+            ensure!(
+                highlight == expected,
+                "the pointer at {row:?} highlighted {highlight:?}, expected {expected:?}"
+            );
         }
         c.press(rows[2]).await?;
-        ensure!(c.layers()? == 0, "the click on Move Tab Right didn't close the menu");
+        ensure!(
+            c.layers()? == 0,
+            "the click on Move Tab Right didn't close the menu"
+        );
         let log = menu_log(c)?;
-        ensure!(log[before..] == ["context:Move Tab Right"], "the owner heard {:?}", &log[before..]);
+        ensure!(
+            log[before..] == ["context:Move Tab Right"],
+            "the owner heard {:?}",
+            &log[before..]
+        );
         Ok(())
     }
 
@@ -5355,8 +7189,15 @@ mod check {
         for (ix, what) in [(1, "the disabled Move Tab Left"), (3, "the separator")] {
             let at = center(entry_bounds(c, Which::Context, ix)?);
             c.press(at).await?;
-            ensure!(open_menu(c, Which::Context)?.is_some(), "a click on {what} closed the menu");
-            ensure!(menu_log(c)? == before, "a click on {what} selected {:?}", &menu_log(c)?[before.len()..]);
+            ensure!(
+                open_menu(c, Which::Context)?.is_some(),
+                "a click on {what} closed the menu"
+            );
+            ensure!(
+                menu_log(c)? == before,
+                "a click on {what} selected {:?}",
+                &menu_log(c)?[before.len()..]
+            );
         }
         Ok(())
     }
@@ -5372,13 +7213,26 @@ mod check {
         let clicks = c.clicks("behind")?;
         c.press(behind).await?;
         ensure!(c.layers()? == 0, "the outside press didn't close the menu");
-        ensure!(c.clicks("behind")? == clicks, "the outside press clicked the button beneath");
-        ensure!(c.focused_name("open-dialog")?, "focus didn't return to the button that had it");
+        ensure!(
+            c.clicks("behind")? == clicks,
+            "the outside press clicked the button beneath"
+        );
+        ensure!(
+            c.focused_name("open-dialog")?,
+            "focus didn't return to the button that had it"
+        );
         open_context_at(c, point(px(200.), px(40.))).await?;
         c.button_down(MouseButton::Right, target).await?;
         c.button_up(MouseButton::Right, target).await?;
-        ensure!(c.layers()? == 0, "the secondary press outside left {} layers open (it reached the target)", c.layers()?);
-        ensure!(c.focused_name("open-dialog")?, "focus didn't return after the secondary press");
+        ensure!(
+            c.layers()? == 0,
+            "the secondary press outside left {} layers open (it reached the target)",
+            c.layers()?
+        );
+        ensure!(
+            c.focused_name("open-dialog")?,
+            "focus didn't return after the secondary press"
+        );
         Ok(())
     }
 
@@ -5390,15 +7244,28 @@ mod check {
         let at = center(dropdown_trigger(c, Which::Dropdown)?);
         let before = menu_log(c)?;
         c.press(at).await?;
-        ensure!(c.layers()? == 1 && open_menu(c, Which::Dropdown)?.is_some(), "the first press didn't leave the menu open");
+        ensure!(
+            c.layers()? == 1 && open_menu(c, Which::Dropdown)?.is_some(),
+            "the first press didn't leave the menu open"
+        );
         let highlight = menu_highlight(c, Which::Dropdown)?;
-        ensure!(highlight.is_none(), "the press opened the menu highlighting {highlight:?}");
+        ensure!(
+            highlight.is_none(),
+            "the press opened the menu highlighting {highlight:?}"
+        );
         c.press(at).await?;
         ensure!(c.layers()? == 0, "the second press didn't close the menu");
         c.tick().await;
         ensure!(c.layers()? == 0, "the menu reopened after the second press");
-        ensure!(c.focused_name("dropdown-trigger")?, "focus isn't on the trigger after the menu closed");
-        ensure!(menu_log(c)? == before, "the presses selected {:?}", &menu_log(c)?[before.len()..]);
+        ensure!(
+            c.focused_name("dropdown-trigger")?,
+            "focus isn't on the trigger after the menu closed"
+        );
+        ensure!(
+            menu_log(c)? == before,
+            "the presses selected {:?}",
+            &menu_log(c)?[before.len()..]
+        );
         Ok(())
     }
 
@@ -5411,13 +7278,26 @@ mod check {
         c.key("down").await?;
         let row = center(entry_bounds(c, Which::Dropdown, 2)?);
         c.key("escape").await?;
-        ensure!(c.layers()? == 0, "escape didn't close the menu opened to find the row");
+        ensure!(
+            c.layers()? == 0,
+            "escape didn't close the menu opened to find the row"
+        );
         let before = menu_log(c)?.len();
         c.drag(center(trigger), row).await?;
-        ensure!(c.layers()? == 0, "the release on toolbox didn't close the menu");
+        ensure!(
+            c.layers()? == 0,
+            "the release on toolbox didn't close the menu"
+        );
         let log = menu_log(c)?;
-        ensure!(log[before..] == ["dropdown:toolbox"], "the owner heard {:?}", &log[before..]);
-        ensure!(c.focused_name("dropdown-trigger")?, "focus didn't return to the trigger");
+        ensure!(
+            log[before..] == ["dropdown:toolbox"],
+            "the owner heard {:?}",
+            &log[before..]
+        );
+        ensure!(
+            c.focused_name("dropdown-trigger")?,
+            "focus didn't return to the trigger"
+        );
         Ok(())
     }
 
@@ -5432,8 +7312,15 @@ mod check {
         c.key("enter").await?;
         ensure!(c.layers()? == 0, "enter didn't select and close");
         let log = menu_log(c)?;
-        ensure!(log[before..] == ["dropdown:bash"], "the owner heard {:?}", &log[before..]);
-        ensure!(c.focused_name("dropdown-trigger")?, "focus didn't return to the trigger");
+        ensure!(
+            log[before..] == ["dropdown:bash"],
+            "the owner heard {:?}",
+            &log[before..]
+        );
+        ensure!(
+            c.focused_name("dropdown-trigger")?,
+            "focus didn't return to the trigger"
+        );
         if !c.key_up("enter").await? {
             return Err(Failure::Skip(NO_KEY_UP.to_string()));
         }
@@ -5454,7 +7341,11 @@ mod check {
     }
 
     fn tab_labels(c: &mut Checker, name: &'static str) -> Result<Vec<String>, Failure> {
-        Ok(tabs_of(c, name)?.tabs.iter().map(|tab| tab.label.to_string()).collect())
+        Ok(tabs_of(c, name)?
+            .tabs
+            .iter()
+            .map(|tab| tab.label.to_string())
+            .collect())
     }
 
     fn tab_log(c: &mut Checker) -> Result<Vec<String>, Failure> {
@@ -5484,11 +7375,21 @@ mod check {
         let before = tab_log(c)?.len();
         c.key("right").await?;
         let active = tab_active(c, "plain")?;
-        ensure!(active == 2, "right on the second of four made trigger {active} active, not the third");
+        ensure!(
+            active == 2,
+            "right on the second of four made trigger {active} active, not the third"
+        );
         ensure!(c.focused_name("tabs-plain")?, "focus left the list");
-        ensure!(c.modality()? == Modality::Keyboard, "right didn't count as keyboard input (no ring would show)");
+        ensure!(
+            c.modality()? == Modality::Keyboard,
+            "right didn't count as keyboard input (no ring would show)"
+        );
         let log = tab_log(c)?;
-        ensure!(log[before..] == ["plain:activate:2:keyboard"], "the owner heard {:?}", &log[before..]);
+        ensure!(
+            log[before..] == ["plain:activate:2:keyboard"],
+            "the owner heard {:?}",
+            &log[before..]
+        );
         Ok(())
     }
 
@@ -5499,11 +7400,17 @@ mod check {
         c.focus("tabs-plain").await?;
         c.key("right").await?;
         let active = tab_active(c, "plain")?;
-        ensure!(active == 0, "right on the last trigger made {active} active, not the first");
+        ensure!(
+            active == 0,
+            "right on the last trigger made {active} active, not the first"
+        );
         ensure!(c.focused_name("tabs-plain")?, "focus left the list");
         c.key("left").await?;
         let active = tab_active(c, "plain")?;
-        ensure!(active == 3, "left on the first trigger made {active} active, not the last");
+        ensure!(
+            active == 3,
+            "left on the first trigger made {active} active, not the last"
+        );
         Ok(())
     }
 
@@ -5515,10 +7422,16 @@ mod check {
         let before = tab_log(c)?.len();
         c.key("right").await?;
         let active = tab_active(c, "default")?;
-        ensure!(active == 3, "right past the disabled Billing made {active} active, not Settings");
+        ensure!(
+            active == 3,
+            "right past the disabled Billing made {active} active, not Settings"
+        );
         c.key("left").await?;
         let active = tab_active(c, "default")?;
-        ensure!(active == 1, "left past the disabled Billing made {active} active, not Password");
+        ensure!(
+            active == 1,
+            "left past the disabled Billing made {active} active, not Password"
+        );
         let log = tab_log(c)?;
         ensure!(
             log[before..] == ["default:activate:3:keyboard", "default:activate:1:keyboard"],
@@ -5537,17 +7450,37 @@ mod check {
         for (key, expected) in [("end", 3), ("home", 0), ("pagedown", 3), ("pageup", 0)] {
             c.key(key).await?;
             let active = tab_active(c, "plain")?;
-            ensure!(active == expected, "{key} made {active} active, not {expected}");
+            ensure!(
+                active == expected,
+                "{key} made {active} active, not {expected}"
+            );
         }
         let before = tab_log(c)?.len();
-        for key in ["up", "down", "shift-right", "ctrl-right", "alt-left", "shift-end", "enter", "space", "escape"] {
+        for key in [
+            "up",
+            "down",
+            "shift-right",
+            "ctrl-right",
+            "alt-left",
+            "shift-end",
+            "enter",
+            "space",
+            "escape",
+        ] {
             c.key(key).await?;
             let active = tab_active(c, "plain")?;
             ensure!(active == 0, "{key} made {active} active");
-            ensure!(c.focused_name("tabs-plain")?, "{key} moved focus off the list");
+            ensure!(
+                c.focused_name("tabs-plain")?,
+                "{key} moved focus off the list"
+            );
         }
         let log = tab_log(c)?;
-        ensure!(log.len() == before, "the other keys asked for {:?}", &log[before..]);
+        ensure!(
+            log.len() == before,
+            "the other keys asked for {:?}",
+            &log[before..]
+        );
         Ok(())
     }
 
@@ -5562,9 +7495,15 @@ mod check {
         // Past the last list, on to the next stop: the prompt input.
         c.key("tab").await?;
         let prompt = c.with(|gallery, _, cx| gallery.prompt.focus_handle(cx))?;
-        ensure!(c.focused(&prompt)?, "Tab didn't move on past the strip list to the prompt input");
+        ensure!(
+            c.focused(&prompt)?,
+            "Tab didn't move on past the strip list to the prompt input"
+        );
         c.key("shift-tab").await?;
-        ensure!(c.focused_name("tabs-strip")?, "shift-Tab didn't come back to the strip list");
+        ensure!(
+            c.focused_name("tabs-strip")?,
+            "shift-Tab didn't come back to the strip list"
+        );
         Ok(())
     }
 
@@ -5577,9 +7516,15 @@ mod check {
         let (plain, badged) = (f32::from(bash.size.height), f32::from(build.size.height));
         let close = |a: f32, b: f32| (a - b).abs() < 0.5;
         let within = |a: f32, limit: f32| a < limit + 0.5;
-        ensure!(close(plain, badged), "the badged trigger is {badged}px tall, the others {plain}px");
+        ensure!(
+            close(plain, badged),
+            "the badged trigger is {badged}px tall, the others {plain}px"
+        );
         let width = f32::from(build.size.width);
-        ensure!(within(width, max), "the badged trigger is {width}px wide, past the {max}px maximum");
+        ensure!(
+            within(width, max),
+            "the badged trigger is {width}px wide, past the {max}px maximum"
+        );
         Ok(())
     }
 
@@ -5592,12 +7537,21 @@ mod check {
         let (min, max) = (limits.min().0 * rem, limits.max().0 * rem);
         let close = |a: f32, b: f32| (a - b).abs() < 0.5;
         let long = f32::from(trigger(c, "strip", 1).await?.size.width);
-        ensure!(close(long, max), "the long title's trigger is {long}px wide, not the {max}px maximum");
+        ensure!(
+            close(long, max),
+            "the long title's trigger is {long}px wide, not the {max}px maximum"
+        );
         let ssh = f32::from(trigger(c, "strip", 2).await?.size.width);
-        ensure!(ssh > min + 0.5 && ssh < max - 0.5, "the ssh trigger is {ssh}px wide, not its own width within {min}..{max}");
+        ensure!(
+            ssh > min + 0.5 && ssh < max - 0.5,
+            "the ssh trigger is {ssh}px wide, not its own width within {min}..{max}"
+        );
         for ix in 0..6 {
             let width = f32::from(trigger(c, "crowded", ix).await?.size.width);
-            ensure!(close(width, min), "crowded trigger {ix} is {width}px wide, not the {min}px minimum");
+            ensure!(
+                close(width, min),
+                "crowded trigger {ix} is {width}px wide, not the {min}px minimum"
+            );
         }
         Ok(())
     }
@@ -5609,20 +7563,37 @@ mod check {
         set_tab_active(c, "plain", 1).await?;
         c.focus("tabs-default").await?;
         c.key("tab").await?;
-        ensure!(c.focused_name("tabs-plain")?, "Tab didn't reach the plain list");
+        ensure!(
+            c.focused_name("tabs-plain")?,
+            "Tab didn't reach the plain list"
+        );
         let (background, ring) = c.with(|_, _, cx| {
             // The muted token is opaque.
             let t = &cx.ui_theme();
-            (over(t.muted, t.background), over(brindle_ui::focus_ring(t), t.muted))
+            (
+                over(t.muted, t.background),
+                over(brindle_ui::focus_ring(t), t.muted),
+            )
         })?;
         let (active, other) = (trigger(c, "plain", 1).await?, trigger(c, "plain", 0).await?);
         let above = |bounds: Bounds<Pixels>| point(bounds.center().x, bounds.top() - px(1.5));
         let shown = c.pixels(&[above(active), above(other)]).await?;
-        ensure!(near(shown[0], ring), "above the active trigger shows {:?}, not the ring {ring:?}", shown[0]);
-        ensure!(near(shown[1], background), "an inactive trigger shows a ring ({:?})", shown[1]);
+        ensure!(
+            near(shown[0], ring),
+            "above the active trigger shows {:?}, not the ring {ring:?}",
+            shown[0]
+        );
+        ensure!(
+            near(shown[1], background),
+            "an inactive trigger shows a ring ({:?})",
+            shown[1]
+        );
         c.key("tab").await?;
         let after = c.pixel(above(active)).await?;
-        ensure!(near(after, background), "the ring stayed after Tab moved on ({after:?})");
+        ensure!(
+            near(after, background),
+            "the ring stayed after Tab moved on ({after:?})"
+        );
         Ok(())
     }
 
@@ -5638,10 +7609,17 @@ mod check {
         let (raised, muted, primary) = c.with(|_, _, cx| {
             let t = &cx.ui_theme();
             let tab = brindle_ui::tab_style(true, Default::default(), t);
-            let raised = tab.background.map_or(over(t.muted, t.background), |b| over(b, t.muted));
-            (raised, over(t.muted, t.background), over(t.primary, t.background))
+            let raised = tab
+                .background
+                .map_or(over(t.muted, t.background), |b| over(b, t.muted));
+            (
+                raised,
+                over(t.muted, t.background),
+                over(t.primary, t.background),
+            )
         })?;
-        let (bash_surface, bash_text, nvim_surface) = ([0x1a, 0x1b, 0x26], [0xc0, 0xca, 0xf5], [0xfd, 0xf6, 0xe3]);
+        let (bash_surface, bash_text, nvim_surface) =
+            ([0x1a, 0x1b, 0x26], [0xc0, 0xca, 0xf5], [0xfd, 0xf6, 0xe3]);
         // How light a pixel is, and the lightest a label's glyphs get: the
         // text colour where they cover a pixel, 60% of it over the surface
         // while inactive. Edges blend towards the surface, so the label is
@@ -5649,22 +7627,46 @@ mod check {
         let light = |p: [u8; 3]| p.iter().map(|&c| c as u32).sum::<u32>();
         let dim = (light(bash_text) as f32 * 0.6 + light(bash_surface) as f32 * 0.4) as u32;
         let lightest = |row: &[[u8; 3]]| row.iter().copied().map(light).max().unwrap_or(0);
-        let inside = |bounds: Bounds<Pixels>| point(bounds.left() + px(6.), bounds.bottom() - px(4.));
+        let inside =
+            |bounds: Bounds<Pixels>| point(bounds.left() + px(6.), bounds.bottom() - px(4.));
         let top = |bounds: Bounds<Pixels>| point(bounds.center().x, bounds.top() + px(1.5));
         // The label's pixels: a row through the text's middle, from the left
         // padding to the trigger's middle.
         let label_row = |bounds: Bounds<Pixels>| -> Vec<Point<Pixels>> {
             let (left, right) = (f32::from(bounds.left()) + 8., f32::from(bounds.center().x));
-            (0..((right - left) as usize)).map(|dx| point(px(left + dx as f32), bounds.center().y)).collect()
+            (0..((right - left) as usize))
+                .map(|dx| point(px(left + dx as f32), bounds.center().y))
+                .collect()
         };
         let (bash, nvim) = (trigger(c, "strip", 0).await?, trigger(c, "strip", 1).await?);
-        let shown = c.pixels(&[inside(bash), top(bash), inside(nvim), top(nvim)]).await?;
-        ensure!(near(shown[0], bash_surface), "the active trigger's surface is {:?}, not #1a1b26", shown[0]);
-        ensure!(near(shown[1], bash_surface), "the active trigger's top edge is {:?}, not its surface (a line?)", shown[1]);
-        ensure!(near(shown[2], nvim_surface), "an inactive trigger with a surface is drawn on {:?}, not #fdf6e3", shown[2]);
-        ensure!(!near(shown[3], primary) && near(shown[3], nvim_surface), "an inactive trigger's top edge is {:?}", shown[3]);
+        let shown = c
+            .pixels(&[inside(bash), top(bash), inside(nvim), top(nvim)])
+            .await?;
+        ensure!(
+            near(shown[0], bash_surface),
+            "the active trigger's surface is {:?}, not #1a1b26",
+            shown[0]
+        );
+        ensure!(
+            near(shown[1], bash_surface),
+            "the active trigger's top edge is {:?}, not its surface (a line?)",
+            shown[1]
+        );
+        ensure!(
+            near(shown[2], nvim_surface),
+            "an inactive trigger with a surface is drawn on {:?}, not #fdf6e3",
+            shown[2]
+        );
+        ensure!(
+            !near(shown[3], primary) && near(shown[3], nvim_surface),
+            "an inactive trigger's top edge is {:?}",
+            shown[3]
+        );
         let text = lightest(&c.pixels(&label_row(bash)).await?);
-        ensure!(text > dim + 24, "the active bash label is at most {text} light, not #c0caf5 at full opacity (60% is {dim})");
+        ensure!(
+            text > dim + 24,
+            "the active bash label is at most {text} light, not #c0caf5 at full opacity (60% is {dim})"
+        );
         // The close button's X crosses at its centre, in the text colour:
         // judged by the lightest pixel of the 3x3 round the centre, since
         // where the centre falls on the pixel grid depends on the display
@@ -5672,8 +7674,11 @@ mod check {
         // measured a 75% blend on the one pixel this used to read).
         let rem = c.with(|_, window, _| f32::from(window.rem_size()))?;
         let centre = close_button(bash, rem);
-        let around: Vec<Point<Pixels>> =
-            (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| point(centre.x + px(dx as f32), centre.y + px(dy as f32)))).collect();
+        let around: Vec<Point<Pixels>> = (-1..=1)
+            .flat_map(|dy| {
+                (-1..=1).map(move |dx| point(centre.x + px(dx as f32), centre.y + px(dy as f32)))
+            })
+            .collect();
         let x = lightest(&c.pixels(&around).await?);
         ensure!(
             x > dim + 24,
@@ -5681,18 +7686,41 @@ mod check {
         );
         set_tab_active(c, "strip", 2).await?;
         let (bash, ssh) = (trigger(c, "strip", 0).await?, trigger(c, "strip", 2).await?);
-        let shown = c.pixels(&[inside(ssh), top(ssh), inside(bash), top(bash)]).await?;
-        ensure!(near(shown[0], raised), "a trigger without colours is active on {:?}, not the raised pill {raised:?}", shown[0]);
-        ensure!(near(shown[1], raised), "its top edge is {:?}, not the raised pill (a line?)", shown[1]);
-        ensure!(near(shown[2], bash_surface), "the inactive bash trigger lost its surface ({:?})", shown[2]);
-        ensure!(near(shown[3], bash_surface), "the inactive bash trigger's top edge is {:?}", shown[3]);
+        let shown = c
+            .pixels(&[inside(ssh), top(ssh), inside(bash), top(bash)])
+            .await?;
+        ensure!(
+            near(shown[0], raised),
+            "a trigger without colours is active on {:?}, not the raised pill {raised:?}",
+            shown[0]
+        );
+        ensure!(
+            near(shown[1], raised),
+            "its top edge is {:?}, not the raised pill (a line?)",
+            shown[1]
+        );
+        ensure!(
+            near(shown[2], bash_surface),
+            "the inactive bash trigger lost its surface ({:?})",
+            shown[2]
+        );
+        ensure!(
+            near(shown[3], bash_surface),
+            "the inactive bash trigger's top edge is {:?}",
+            shown[3]
+        );
         let text = lightest(&c.pixels(&label_row(bash)).await?);
         ensure!(
             text <= dim + 12 && text > light(bash_surface) + 120,
             "the inactive bash label is at most {text} light, not #c0caf5 at 60% ({dim})"
         );
-        let below = c.pixel(point(bash.center().x, bash.bottom() + px(1.5))).await?;
-        ensure!(near(below, muted), "the list round the triggers is {below:?}, not the muted pill {muted:?}");
+        let below = c
+            .pixel(point(bash.center().x, bash.bottom() + px(1.5)))
+            .await?;
+        ensure!(
+            near(below, muted),
+            "the list round the triggers is {below:?}, not the muted pill {muted:?}"
+        );
         Ok(())
     }
 
@@ -5708,15 +7736,35 @@ mod check {
         let active = tab_active(c, "plain")?;
         ensure!(active == 3, "a press on Notifications made {active} active");
         let log = tab_log(c)?;
-        ensure!(log[before..] == ["plain:activate:3:pointer"], "the owner heard {:?}", &log[before..]);
-        ensure!(c.focused_name("toggle")?, "the press moved focus off the toggle");
+        ensure!(
+            log[before..] == ["plain:activate:3:pointer"],
+            "the owner heard {:?}",
+            &log[before..]
+        );
+        ensure!(
+            c.focused_name("toggle")?,
+            "the press moved focus off the toggle"
+        );
         ensure!(!c.focused_name("tabs-plain")?, "the press focused the list");
-        ensure!(c.modality()? == Modality::Pointer, "the press didn't set the pointer modality");
+        ensure!(
+            c.modality()? == Modality::Pointer,
+            "the press didn't set the pointer modality"
+        );
         let list = c.recorded("tabs:plain")?;
-        c.press(point(list.left() + px(1.5), list.center().y)).await?;
-        ensure!(tab_active(c, "plain")? == 3, "a press in the list's padding changed the active trigger");
-        ensure!(tab_log(c)?.len() == before + 1, "a press in the list's padding asked for something");
-        ensure!(c.focused_name("toggle")?, "a press in the list's padding moved focus");
+        c.press(point(list.left() + px(1.5), list.center().y))
+            .await?;
+        ensure!(
+            tab_active(c, "plain")? == 3,
+            "a press in the list's padding changed the active trigger"
+        );
+        ensure!(
+            tab_log(c)?.len() == before + 1,
+            "a press in the list's padding asked for something"
+        );
+        ensure!(
+            c.focused_name("toggle")?,
+            "a press in the list's padding moved focus"
+        );
         Ok(())
     }
 
@@ -5726,9 +7774,18 @@ mod check {
         c.focus("toggle").await?;
         let before = tab_log(c)?.len();
         c.press(at).await?;
-        ensure!(tab_active(c, "default")? == 1, "a press on the disabled Billing activated it");
-        ensure!(tab_log(c)?.len() == before, "a press on a disabled trigger asked for something");
-        ensure!(c.focused_name("toggle")?, "a press on a disabled trigger moved focus");
+        ensure!(
+            tab_active(c, "default")? == 1,
+            "a press on the disabled Billing activated it"
+        );
+        ensure!(
+            tab_log(c)?.len() == before,
+            "a press on a disabled trigger asked for something"
+        );
+        ensure!(
+            c.focused_name("toggle")?,
+            "a press on a disabled trigger moved focus"
+        );
         Ok(())
     }
 
@@ -5751,15 +7808,30 @@ mod check {
         let before = tab_log(c)?.len();
         c.press(at).await?;
         let log = tab_log(c)?;
-        ensure!(log[before..] == ["strip:close:1"], "the close button's press made the owner hear {:?}", &log[before..]);
+        ensure!(
+            log[before..] == ["strip:close:1"],
+            "the close button's press made the owner hear {:?}",
+            &log[before..]
+        );
         let mut expected = labels.clone();
         expected.remove(1);
-        ensure!(tab_labels(c, "strip")? == expected, "the tabs are {:?} after closing the second", tab_labels(c, "strip")?);
-        ensure!(tab_active(c, "strip")? == 0, "closing the second tab changed the active one");
+        ensure!(
+            tab_labels(c, "strip")? == expected,
+            "the tabs are {:?} after closing the second",
+            tab_labels(c, "strip")?
+        );
+        ensure!(
+            tab_active(c, "strip")? == 0,
+            "closing the second tab changed the active one"
+        );
         let at = close_button(trigger(c, "strip", 0).await?, rem);
         c.press(at).await?;
         let log = tab_log(c)?;
-        ensure!(log[before + 1..] == ["strip:close:0"], "the active trigger's close button made the owner hear {:?}", &log[before + 1..]);
+        ensure!(
+            log[before + 1..] == ["strip:close:0"],
+            "the active trigger's close button made the owner hear {:?}",
+            &log[before + 1..]
+        );
         Ok(())
     }
 
@@ -5775,17 +7847,34 @@ mod check {
         c.button_down(MouseButton::Middle, at).await?;
         c.button_up(MouseButton::Middle, at).await?;
         let log = tab_log(c)?;
-        ensure!(log[before..] == ["strip:close:2"], "the middle press made the owner hear {:?}", &log[before..]);
+        ensure!(
+            log[before..] == ["strip:close:2"],
+            "the middle press made the owner hear {:?}",
+            &log[before..]
+        );
         let mut expected = labels.clone();
         expected.remove(2);
-        ensure!(tab_labels(c, "strip")? == expected, "the tabs are {:?} after the middle press", tab_labels(c, "strip")?);
+        ensure!(
+            tab_labels(c, "strip")? == expected,
+            "the tabs are {:?} after the middle press",
+            tab_labels(c, "strip")?
+        );
         ensure!(c.focused_name("toggle")?, "the middle press moved focus");
         let at = center(trigger(c, "plain", 0).await?);
         c.button_down(MouseButton::Middle, at).await?;
         c.button_up(MouseButton::Middle, at).await?;
-        ensure!(tab_log(c)?.len() == before + 1, "a middle press on a trigger that doesn't close asked for something");
-        ensure!(tabs_of(c, "plain")?.tabs.len() == 4, "a middle press closed a trigger that doesn't close");
-        ensure!(c.focused_name("toggle")?, "the middle press on the plain list moved focus");
+        ensure!(
+            tab_log(c)?.len() == before + 1,
+            "a middle press on a trigger that doesn't close asked for something"
+        );
+        ensure!(
+            tabs_of(c, "plain")?.tabs.len() == 4,
+            "a middle press closed a trigger that doesn't close"
+        );
+        ensure!(
+            c.focused_name("toggle")?,
+            "the middle press on the plain list moved focus"
+        );
         Ok(())
     }
 
@@ -5802,8 +7891,15 @@ mod check {
         c.button_down(MouseButton::Right, at).await?;
         c.tick().await;
         let log = tab_log(c)?;
-        ensure!(log[before..] == ["strip:menu:2"], "the secondary press made the owner hear {:?}", &log[before..]);
-        ensure!(open_menu(c, Which::Context)?.is_some(), "the secondary press opened no menu");
+        ensure!(
+            log[before..] == ["strip:menu:2"],
+            "the secondary press made the owner hear {:?}",
+            &log[before..]
+        );
+        ensure!(
+            open_menu(c, Which::Context)?.is_some(),
+            "the secondary press opened no menu"
+        );
         let bounds = menu_bounds(c, Which::Context)?;
         ensure!(
             close_to(bounds.left(), at.x) && close_to(bounds.top(), at.y),
@@ -5811,16 +7907,34 @@ mod check {
             bounds.origin
         );
         c.button_up(MouseButton::Right, at).await?;
-        ensure!(open_menu(c, Which::Context)?.is_some(), "the release of the opening press closed the menu");
-        ensure!(tab_active(c, "strip")? == 0, "the secondary press activated a trigger");
+        ensure!(
+            open_menu(c, Which::Context)?.is_some(),
+            "the release of the opening press closed the menu"
+        );
+        ensure!(
+            tab_active(c, "strip")? == 0,
+            "the secondary press activated a trigger"
+        );
         c.key("escape").await?;
-        ensure!(open_menu(c, Which::Context)?.is_none(), "escape left the menu open");
-        ensure!(c.focused_name("toggle")?, "escape didn't give focus back to the toggle");
+        ensure!(
+            open_menu(c, Which::Context)?.is_none(),
+            "escape left the menu open"
+        );
+        ensure!(
+            c.focused_name("toggle")?,
+            "escape didn't give focus back to the toggle"
+        );
         let at = center(trigger(c, "plain", 0).await?);
         c.button_down(MouseButton::Right, at).await?;
         c.button_up(MouseButton::Right, at).await?;
-        ensure!(tab_log(c)?.len() == before + 1, "a secondary press on a list without a menu asked for something");
-        ensure!(open_menu(c, Which::Context)?.is_none(), "a secondary press on a list without a menu opened one");
+        ensure!(
+            tab_log(c)?.len() == before + 1,
+            "a secondary press on a list without a menu asked for something"
+        );
+        ensure!(
+            open_menu(c, Which::Context)?.is_none(),
+            "a secondary press on a list without a menu opened one"
+        );
         Ok(())
     }
 
@@ -5839,25 +7953,46 @@ mod check {
         let primary = c.with(|_, _, cx| over(cx.ui_theme().primary, cx.ui_theme().primary))?;
         let before = tab_log(c)?.len();
         c.button_down(MouseButton::Left, from).await?;
-        c.button_move(MouseButton::Left, point(from.x + px(8.), from.y)).await?;
+        c.button_move(MouseButton::Left, point(from.x + px(8.), from.y))
+            .await?;
         c.button_move(MouseButton::Left, to).await?;
         let dragging = c.with(|_, _, cx| cx.has_active_drag())?;
         // As the target is drawn now, with the bar.
         let target = c.recorded("tab:strip:2")?;
-        let bar = c.pixel(point(target.right() - px(1.), target.center().y)).await;
+        let bar = c
+            .pixel(point(target.right() - px(1.), target.center().y))
+            .await;
         c.button_up(MouseButton::Left, to).await?;
-        ensure!(dragging, "pressing the first trigger and moving onto the third started no drag");
+        ensure!(
+            dragging,
+            "pressing the first trigger and moving onto the third started no drag"
+        );
         let bar = bar?;
-        ensure!(near(bar, primary), "the third trigger's right edge shows {bar:?} while dragged over, not the primary bar");
+        ensure!(
+            near(bar, primary),
+            "the third trigger's right edge shows {bar:?} while dragged over, not the primary bar"
+        );
         let log = tab_log(c)?;
         ensure!(
             log[before..] == ["strip:activate:0:pointer", "strip:move:0->2"],
             "the owner heard {:?}",
             &log[before..]
         );
-        let expected = vec![labels[1].clone(), labels[2].clone(), labels[0].clone(), labels[3].clone()];
-        ensure!(tab_labels(c, "strip")? == expected, "the tabs are {:?} after the drop", tab_labels(c, "strip")?);
-        ensure!(tab_active(c, "strip")? == 2, "the moved tab didn't stay active");
+        let expected = vec![
+            labels[1].clone(),
+            labels[2].clone(),
+            labels[0].clone(),
+            labels[3].clone(),
+        ];
+        ensure!(
+            tab_labels(c, "strip")? == expected,
+            "the tabs are {:?} after the drop",
+            tab_labels(c, "strip")?
+        );
+        ensure!(
+            tab_active(c, "strip")? == 2,
+            "the moved tab didn't stay active"
+        );
         Ok(())
     }
 
@@ -5869,7 +8004,10 @@ mod check {
         let sample = tooltip_point(at);
         rest(c, at).await?;
         let shown = c.pixel(sample).await?;
-        ensure!(near(shown, tooltip), "resting on a trigger showed {shown:?} at {sample:?}, not the tooltip {tooltip:?}");
+        ensure!(
+            near(shown, tooltip),
+            "resting on a trigger showed {shown:?} at {sample:?}, not the tooltip {tooltip:?}"
+        );
         Ok(())
     }
 
@@ -5879,14 +8017,20 @@ mod check {
 
     /// Whether two laid-out boxes match, within a pixel on each edge.
     fn same_box(a: Bounds<Pixels>, b: Bounds<Pixels>) -> bool {
-        close_to(a.left(), b.left()) && close_to(a.top(), b.top()) && close_to(a.right(), b.right()) && close_to(a.bottom(), b.bottom())
+        close_to(a.left(), b.left())
+            && close_to(a.top(), b.top())
+            && close_to(a.right(), b.right())
+            && close_to(a.bottom(), b.bottom())
     }
 
     /// `bounds` less `inset` on every side.
     fn inset(bounds: Bounds<Pixels>, inset: Pixels) -> Bounds<Pixels> {
         Bounds {
             origin: point(bounds.left() + inset, bounds.top() + inset),
-            size: gpui::size(bounds.size.width - inset * 2., bounds.size.height - inset * 2.),
+            size: gpui::size(
+                bounds.size.width - inset * 2.,
+                bounds.size.height - inset * 2.,
+            ),
         }
     }
 
@@ -5898,7 +8042,12 @@ mod check {
     /// The pixel of `row` that stands out most from `surface`: a glyph's
     /// core, where its colour is least blended with what is behind it.
     fn strongest(row: &[[u8; 3]], surface: [u8; 3]) -> [u8; 3] {
-        let distance = |p: &[u8; 3]| p.iter().zip(surface).map(|(a, b)| a.abs_diff(b) as u32).sum::<u32>();
+        let distance = |p: &[u8; 3]| {
+            p.iter()
+                .zip(surface)
+                .map(|(a, b)| a.abs_diff(b) as u32)
+                .sum::<u32>()
+        };
         row.iter().copied().max_by_key(distance).unwrap_or(surface)
     }
 
@@ -5906,7 +8055,9 @@ mod check {
     /// the leading dot to the header's middle.
     fn title_row(header: Bounds<Pixels>) -> Vec<Point<Pixels>> {
         let (left, right) = (f32::from(header.left()) + 24., f32::from(header.center().x));
-        (0..((right - left) as usize)).map(|dx| point(px(left + dx as f32), header.center().y)).collect()
+        (0..((right - left) as usize))
+            .map(|dx| point(px(left + dx as f32), header.center().y))
+            .collect()
     }
 
     /// The spec's "Header optional": a card drawn without a header has its
@@ -5915,7 +8066,10 @@ mod check {
         let card = c.reveal("card:plain").await?;
         let content = c.recorded("card:plain:content")?;
         let inner = inset(card, CARD_BORDER);
-        ensure!(same_box(content, inner), "the headerless card's content is laid out at {content:?}, not {inner:?} (inside the border)");
+        ensure!(
+            same_box(content, inner),
+            "the headerless card's content is laid out at {content:?}, not {inner:?} (inside the border)"
+        );
         Ok(())
     }
 
@@ -5926,7 +8080,9 @@ mod check {
         let header = c.recorded("card:default:header")?;
         let inner = inset(card, CARD_BORDER);
         ensure!(
-            close_to(header.top(), inner.top()) && close_to(header.left(), inner.left()) && close_to(header.right(), inner.right()),
+            close_to(header.top(), inner.top())
+                && close_to(header.left(), inner.left())
+                && close_to(header.right(), inner.right()),
             "the header is at {header:?}, not along the top of {inner:?}"
         );
         ensure!(
@@ -5965,14 +8121,29 @@ mod check {
             let card = c.reveal("card:owner").await?;
             let header = c.recorded("card:owner:header")?;
             let s = c.with(move |_, _, cx| card_style(&cx.ui_theme()).with_colors(owner))?;
-            card_colours(c, card, header, s, if dark { "owner (dark set)" } else { "owner (light set)" }).await?;
+            card_colours(
+                c,
+                card,
+                header,
+                s,
+                if dark {
+                    "owner (dark set)"
+                } else {
+                    "owner (light set)"
+                },
+            )
+            .await?;
             // The inactive card's title is muted, not in the text colour.
             let inactive = c.recorded("card:owner-inactive")?;
             let inactive_header = Bounds {
                 origin: point(inactive.left() + CARD_BORDER, inactive.top() + CARD_BORDER),
                 size: gpui::size(inactive.size.width - CARD_BORDER * 2., CARD_HEADER_HEIGHT),
             };
-            let (surface, text, muted) = (over(s.surface, s.surface), over(s.text, s.surface), over(s.muted, s.surface));
+            let (surface, text, muted) = (
+                over(s.surface, s.surface),
+                over(s.text, s.surface),
+                over(s.muted, s.surface),
+            );
             let shown = strongest(&c.pixels(&title_row(inactive_header)).await?, surface);
             ensure!(
                 within(shown, muted, 32) && !within(shown, text, 32),
@@ -5992,7 +8163,11 @@ mod check {
     ) -> Check {
         // The surfaces are opaque, in the tokens and the owner's colours.
         let surface = over(s.surface, s.surround);
-        let (text, border, surround) = (over(s.text, s.surface), over(s.border, s.surface), over(s.surround, s.surround));
+        let (text, border, surround) = (
+            over(s.text, s.surface),
+            over(s.border, s.surface),
+            over(s.surround, s.surround),
+        );
         let samples = [
             // The content's empty bottom middle.
             point(card.center().x, card.bottom() - px(8.)),
@@ -6004,12 +8179,31 @@ mod check {
             point(card.left() + px(1.5), card.top() + px(1.5)),
         ];
         let shown = c.pixels(&samples).await?;
-        ensure!(near(shown[0], surface), "the {which} card's surface is {:?}, not {surface:?}", shown[0]);
-        ensure!(near(shown[1], border), "the {which} card's border is {:?}, not {border:?}", shown[1]);
-        ensure!(near(shown[2], border), "the {which} card's header line is {:?}, not {border:?}", shown[2]);
-        ensure!(near(shown[3], surround), "the {which} card's corner is {:?}, not the surround {surround:?}", shown[3]);
+        ensure!(
+            near(shown[0], surface),
+            "the {which} card's surface is {:?}, not {surface:?}",
+            shown[0]
+        );
+        ensure!(
+            near(shown[1], border),
+            "the {which} card's border is {:?}, not {border:?}",
+            shown[1]
+        );
+        ensure!(
+            near(shown[2], border),
+            "the {which} card's header line is {:?}, not {border:?}",
+            shown[2]
+        );
+        ensure!(
+            near(shown[3], surround),
+            "the {which} card's corner is {:?}, not the surround {surround:?}",
+            shown[3]
+        );
         let title = strongest(&c.pixels(&title_row(header)).await?, surface);
-        ensure!(within(title, text, 32), "the {which} card's title is at most {title:?}, not the text {text:?}");
+        ensure!(
+            within(title, text, 32),
+            "the {which} card's title is at most {title:?}, not the text {text:?}"
+        );
         Ok(())
     }
 
@@ -6020,17 +8214,30 @@ mod check {
         let off = c.reveal("card:ring-off").await?;
         let on = c.recorded("card:ring-on")?;
         ensure!(
-            close_to(on.size.width, off.size.width) && close_to(on.size.height, off.size.height) && close_to(on.top(), off.top()),
+            close_to(on.size.width, off.size.width)
+                && close_to(on.size.height, off.size.height)
+                && close_to(on.top(), off.top()),
             "the ringed card is laid out at {on:?}, the plain one at {off:?}: the ring took room"
         );
         let (background, ring) = c.with(|_, _, cx| {
             let t = &cx.ui_theme();
-            (over(t.background, t.background), over(brindle_ui::focus_ring(t), t.background))
+            (
+                over(t.background, t.background),
+                over(brindle_ui::focus_ring(t), t.background),
+            )
         })?;
         let above = |bounds: Bounds<Pixels>| point(bounds.center().x, bounds.top() - px(1.5));
         let shown = c.pixels(&[above(on), above(off)]).await?;
-        ensure!(near(shown[0], ring), "above the ringed card shows {:?}, not the ring {ring:?}", shown[0]);
-        ensure!(near(shown[1], background), "above the plain card shows {:?}, not the background {background:?}", shown[1]);
+        ensure!(
+            near(shown[0], ring),
+            "above the ringed card shows {:?}, not the ring {ring:?}",
+            shown[0]
+        );
+        ensure!(
+            near(shown[1], background),
+            "above the plain card shows {:?}, not the background {background:?}",
+            shown[1]
+        );
         Ok(())
     }
 
@@ -6045,7 +8252,11 @@ mod check {
         })?;
         let square = {
             let rgb = gpui::rgb(super::CARD_SQUARE);
-            [(rgb.r * 255.).round() as u8, (rgb.g * 255.).round() as u8, (rgb.b * 255.).round() as u8]
+            [
+                (rgb.r * 255.).round() as u8,
+                (rgb.g * 255.).round() as u8,
+                (rgb.b * 255.).round() as u8,
+            ]
         };
         let d = px(1.5);
         let corners = [
@@ -6065,8 +8276,16 @@ mod check {
                 shown[ix]
             );
         }
-        ensure!(near(shown[4], square), "the content shows {:?}, not its square {square:?}", shown[4]);
-        ensure!(near(shown[5], border), "the border over the content is {:?}, not {border:?}", shown[5]);
+        ensure!(
+            near(shown[4], square),
+            "the content shows {:?}, not its square {square:?}",
+            shown[4]
+        );
+        ensure!(
+            near(shown[5], border),
+            "the border over the content is {:?}, not {border:?}",
+            shown[5]
+        );
         Ok(())
     }
 
@@ -6078,7 +8297,11 @@ mod check {
     fn prompt_state(c: &mut Checker) -> Result<(String, usize, Vec<String>), Failure> {
         c.with(|gallery, _, cx| {
             let area = gallery.prompt.read(cx).area().read(cx);
-            (area.text().to_string(), area.cursor(), gallery.prompt_log.clone())
+            (
+                area.text().to_string(),
+                area.cursor(),
+                gallery.prompt_log.clone(),
+            )
         })
     }
 
@@ -6103,14 +8326,23 @@ mod check {
         c.key("shift-enter").await?;
         type_text(c, "d").await?;
         let (text, cursor, _) = prompt_state(c)?;
-        ensure!(text == "abc\nd" && cursor == 5, "shift-enter and d gave {text:?} at {cursor}");
+        ensure!(
+            text == "abc\nd" && cursor == 5,
+            "shift-enter and d gave {text:?} at {cursor}"
+        );
         c.key("up").await?;
         let (_, cursor, _) = prompt_state(c)?;
-        ensure!(cursor == 1, "up from the second line's column 1 went to {cursor}, not 1");
+        ensure!(
+            cursor == 1,
+            "up from the second line's column 1 went to {cursor}, not 1"
+        );
         c.key("end").await?;
         c.key("down").await?;
         let (_, cursor, _) = prompt_state(c)?;
-        ensure!(cursor == 5, "down from the end of `abc` went to {cursor}, not the end of `d` (5)");
+        ensure!(
+            cursor == 5,
+            "down from the end of `abc` went to {cursor}, not the end of `d` (5)"
+        );
         Ok(())
     }
 
@@ -6128,10 +8360,21 @@ mod check {
         type_text(c, "hi").await?;
         c.key("enter").await?;
         let (text, _, log) = prompt_state(c)?;
-        ensure!(log == [" hi"].map(|t| format!("submit:{t}")), "enter with text asked {log:?}");
+        ensure!(
+            log == [" hi"].map(|t| format!("submit:{t}")),
+            "enter with text asked {log:?}"
+        );
         ensure!(text.is_empty(), "the owner's clear left {text:?}");
-        let after = c.with(|gallery, _, cx| (gallery.conversation_items.borrow().len(), gallery.conversation.read(cx).follow()))?;
-        ensure!(after == (items + 1, Follow::AtEnd), "the conversation is {after:?}, not one longer and at its end");
+        let after = c.with(|gallery, _, cx| {
+            (
+                gallery.conversation_items.borrow().len(),
+                gallery.conversation.read(cx).follow(),
+            )
+        })?;
+        ensure!(
+            after == (items + 1, Follow::AtEnd),
+            "the conversation is {after:?}, not one longer and at its end"
+        );
         Ok(())
     }
 
@@ -6139,20 +8382,36 @@ mod check {
     /// area and enter on the stop button ask to stop; ready, escape asks
     /// nothing.
     async fn prompt_stop_while_streaming(c: &mut Checker) -> Check {
-        c.with(|gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_status(PromptStatus::Streaming, cx)))?;
+        c.with(|gallery, _, cx| {
+            gallery.prompt.update(cx, |prompt, cx| {
+                prompt.set_status(PromptStatus::Streaming, cx)
+            })
+        })?;
         focus_prompt(c).await?;
         c.key("escape").await?;
         let stop = c.with(|gallery, _, cx| gallery.prompt.read(cx).stop_button())?;
-        let Some(stop) = stop else { fail!("streaming, the prompt input has no stop button") };
+        let Some(stop) = stop else {
+            fail!("streaming, the prompt input has no stop button")
+        };
         // The stop button is the last stop before the corners: Tab from the
         // permission's last button lands on it.
         c.focus("confirm-reject").await?;
         c.key("tab").await?;
-        ensure!(c.focused(&stop)?, "Tab from the permission's last button didn't reach the stop button");
+        ensure!(
+            c.focused(&stop)?,
+            "Tab from the permission's last button didn't reach the stop button"
+        );
         c.key("enter").await?;
         let (_, _, log) = prompt_state(c)?;
-        ensure!(log == ["stop", "stop"], "escape and enter on the stop button asked {log:?}");
-        c.with(|gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_status(PromptStatus::Ready, cx)))?;
+        ensure!(
+            log == ["stop", "stop"],
+            "escape and enter on the stop button asked {log:?}"
+        );
+        c.with(|gallery, _, cx| {
+            gallery
+                .prompt
+                .update(cx, |prompt, cx| prompt.set_status(PromptStatus::Ready, cx))
+        })?;
         focus_prompt(c).await?;
         c.key("escape").await?;
         let (_, _, log) = prompt_state(c)?;
@@ -6166,26 +8425,57 @@ mod check {
     async fn prompt_queue_row(c: &mut Checker) -> Check {
         focus_prompt(c).await?;
         type_text(c, "draft").await?;
-        let held = Queued::Held { text: "next".into(), reason: "the turn was stopped".into(), resend: Resend::Available };
-        c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_queued(Some(held), cx)))?;
+        let held = Queued::Held {
+            text: "next".into(),
+            reason: "the turn was stopped".into(),
+            resend: Resend::Available,
+        };
+        c.with(move |gallery, _, cx| {
+            gallery
+                .prompt
+                .update(cx, |prompt, cx| prompt.set_queued(Some(held), cx))
+        })?;
         c.tick().await;
         let stops = c.with(|gallery, _, cx| gallery.prompt.read(cx).row_stops())?;
-        ensure!(stops.len() == 2, "a held row has {} stops, not send again and discard", stops.len());
+        ensure!(
+            stops.len() == 2,
+            "a held row has {} stops, not send again and discard",
+            stops.len()
+        );
         c.key("tab").await?;
-        ensure!(c.focused(&stops[0])?, "Tab from the text area didn't reach send again");
+        ensure!(
+            c.focused(&stops[0])?,
+            "Tab from the text area didn't reach send again"
+        );
         c.key("space").await?;
         c.key("tab").await?;
-        ensure!(c.focused(&stops[1])?, "Tab from send again didn't reach discard");
+        ensure!(
+            c.focused(&stops[1])?,
+            "Tab from send again didn't reach discard"
+        );
         c.key("enter").await?;
-        let waiting = Queued::Waiting { text: "next".into() };
-        c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_queued(Some(waiting), cx)))?;
+        let waiting = Queued::Waiting {
+            text: "next".into(),
+        };
+        c.with(move |gallery, _, cx| {
+            gallery
+                .prompt
+                .update(cx, |prompt, cx| prompt.set_queued(Some(waiting), cx))
+        })?;
         c.tick().await;
         let stops = c.with(|gallery, _, cx| gallery.prompt.read(cx).row_stops())?;
-        ensure!(stops.len() == 1, "a waiting row has {} stops, not its remove button", stops.len());
+        ensure!(
+            stops.len() == 1,
+            "a waiting row has {} stops, not its remove button",
+            stops.len()
+        );
         c.focus_handle(&stops[0]).await?;
         c.key("space").await?;
         let (text, _, log) = prompt_state(c)?;
-        ensure!(log == ["resend", "remove", "remove"], "the row's buttons asked {log:?}");
+        ensure!(
+            log == ["resend", "remove", "remove"],
+            "the row's buttons asked {log:?}"
+        );
         ensure!(text == "draft", "the row changed the draft to {text:?}");
         Ok(())
     }
@@ -6206,15 +8496,27 @@ mod check {
         })?;
         c.tick().await;
         let stop = c.with(|gallery, _, cx| gallery.prompt.read(cx).action_stop())?;
-        let Some(stop) = stop else { fail!("with an action, the prompt input has no action stop") };
+        let Some(stop) = stop else {
+            fail!("with an action, the prompt input has no action stop")
+        };
         c.key("tab").await?;
-        ensure!(c.focused(&stop)?, "Tab from the text area didn't reach the action");
+        ensure!(
+            c.focused(&stop)?,
+            "Tab from the text area didn't reach the action"
+        );
         c.key("enter").await?;
         c.key("space").await?;
         let (text, _, log) = prompt_state(c)?;
-        ensure!(log == ["action", "action"], "enter and space on the action asked {log:?}");
+        ensure!(
+            log == ["action", "action"],
+            "enter and space on the action asked {log:?}"
+        );
         ensure!(text == "draft", "the action changed the draft to {text:?}");
-        c.with(|gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_action(None, cx)))?;
+        c.with(|gallery, _, cx| {
+            gallery
+                .prompt
+                .update(cx, |prompt, cx| prompt.set_action(None, cx))
+        })?;
         c.tick().await;
         let stop = c.with(|gallery, _, cx| gallery.prompt.read(cx).action_stop())?;
         ensure!(stop.is_none(), "the action taken away is still a stop");
@@ -6234,8 +8536,15 @@ mod check {
             hint: None,
             description: Some("a command".into()),
         };
-        let rows = brindle_ui::Suggestions { rows: vec![row("compact"), row("context")], highlighted: 0 };
-        c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_suggestions(Some(rows), cx)))?;
+        let rows = brindle_ui::Suggestions {
+            rows: vec![row("compact"), row("context")],
+            highlighted: 0,
+        };
+        c.with(move |gallery, _, cx| {
+            gallery
+                .prompt
+                .update(cx, |prompt, cx| prompt.set_suggestions(Some(rows), cx))
+        })?;
         c.tick().await;
         for key in ["down", "tab", "enter", "escape"] {
             c.key(key).await?;
@@ -6245,14 +8554,28 @@ mod check {
         ensure!(log == asked, "the keys asked {log:?}");
         ensure!(text == "/co", "the keys changed the text to {text:?}");
         let area = c.with(|gallery, _, cx| gallery.prompt.focus_handle(cx))?;
-        ensure!(c.focused(&area)?, "the text area lost focus to the suggestions");
-        c.with(|gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_suggestions(None, cx)))?;
+        ensure!(
+            c.focused(&area)?,
+            "the text area lost focus to the suggestions"
+        );
+        c.with(|gallery, _, cx| {
+            gallery
+                .prompt
+                .update(cx, |prompt, cx| prompt.set_suggestions(None, cx))
+        })?;
         c.tick().await;
         let stops = c.with(|gallery, _, cx| {
             let prompt = gallery.prompt.read(cx);
-            (prompt.row_stops().len(), prompt.action_stops().len(), prompt.footer().len())
+            (
+                prompt.row_stops().len(),
+                prompt.action_stops().len(),
+                prompt.footer().len(),
+            )
         })?;
-        ensure!(stops == (0, 0, 3), "the footer's items are {stops:?}, not three items and no stops");
+        ensure!(
+            stops == (0, 0, 3),
+            "the footer's items are {stops:?}, not three items and no stops"
+        );
         Ok(())
     }
 
@@ -6261,15 +8584,37 @@ mod check {
     /// stops are the same with them as without.
     async fn prompt_attachments_add_no_stops(c: &mut Checker) -> Check {
         use brindle_ui::FocusStops as _;
-        let (shown, with) = c.with(|gallery, _, cx| (gallery.prompt.read(cx).attachments().to_vec(), gallery.stops(cx)))?;
-        ensure!(shown.len() == 2, "the prompt shows {} attachments, not 2", shown.len());
+        let (shown, with) = c.with(|gallery, _, cx| {
+            (
+                gallery.prompt.read(cx).attachments().to_vec(),
+                gallery.stops(cx),
+            )
+        })?;
+        ensure!(
+            shown.len() == 2,
+            "the prompt shows {} attachments, not 2",
+            shown.len()
+        );
         let restore = shown.clone();
-        c.with(|gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_attachments(Vec::new(), cx)))?;
+        c.with(|gallery, _, cx| {
+            gallery
+                .prompt
+                .update(cx, |prompt, cx| prompt.set_attachments(Vec::new(), cx))
+        })?;
         c.tick().await;
         let without = c.with(|gallery, _, cx| gallery.stops(cx))?;
-        c.with(move |gallery, _, cx| gallery.prompt.update(cx, |prompt, cx| prompt.set_attachments(restore, cx)))?;
+        c.with(move |gallery, _, cx| {
+            gallery
+                .prompt
+                .update(cx, |prompt, cx| prompt.set_attachments(restore, cx))
+        })?;
         c.tick().await;
-        ensure!(with == without, "the attachments changed the stops: {} with, {} without", with.len(), without.len());
+        ensure!(
+            with == without,
+            "the attachments changed the stops: {} with, {} without",
+            with.len(),
+            without.len()
+        );
         Ok(())
     }
 
@@ -6279,10 +8624,14 @@ mod check {
     async fn confirmation_space_on_reject(c: &mut Checker) -> Check {
         c.focus("confirm-reject").await?;
         c.key("space").await?;
-        let (log, state) = c.with(|gallery, _, _| (gallery.permission_log.clone(), gallery.permission.clone()))?;
+        let (log, state) =
+            c.with(|gallery, _, _| (gallery.permission_log.clone(), gallery.permission.clone()))?;
         ensure!(log == ["Reject"], "space on Reject asked {log:?}");
         ensure!(
-            state == ConfirmationState::Rejected { label: "Reject".into() },
+            state
+                == ConfirmationState::Rejected {
+                    label: "Reject".into()
+                },
             "the permission is {state:?}, not rejected with Reject"
         );
         let reject = c.handle("confirm-reject")?;
@@ -6301,22 +8650,39 @@ mod check {
     async fn confirmation_destructive_answered(c: &mut Checker) -> Check {
         use brindle_ui::{ConfirmationState, ConfirmationTone, confirmation_frame};
         let tokens = c.with(|_, _, cx| cx.window_theme())?;
-        let requested = confirmation_frame(ConfirmationTone::Destructive, &ConfirmationState::Requested, &tokens);
+        let requested = confirmation_frame(
+            ConfirmationTone::Destructive,
+            &ConfirmationState::Requested,
+            &tokens,
+        );
         ensure!(
-            requested.warning && requested.background == tokens.destructive_tint && requested.border == tokens.destructive,
+            requested.warning
+                && requested.background == tokens.destructive_tint
+                && requested.border == tokens.destructive,
             "a requested destructive confirmation draws {requested:?}"
         );
-        let answered = ConfirmationState::Accepted { label: "Allow once".into() };
+        let answered = ConfirmationState::Accepted {
+            label: "Allow once".into(),
+        };
         let frame = confirmation_frame(ConfirmationTone::Destructive, &answered, &tokens);
         let plain = confirmation_frame(ConfirmationTone::Default, &answered, &tokens);
-        ensure!(frame == plain, "an answered destructive confirmation draws {frame:?}, not the default {plain:?}");
+        ensure!(
+            frame == plain,
+            "an answered destructive confirmation draws {frame:?}, not the default {plain:?}"
+        );
         let bounds = c.reveal("permission-answered").await?;
         // Inside the border, in the padding left of the title.
-        let sample = point(bounds.left() + px(4.), bounds.top() + bounds.size.height / 2.);
+        let sample = point(
+            bounds.left() + px(4.),
+            bounds.top() + bounds.size.height / 2.,
+        );
         match c.pixel(sample).await {
             Ok(shown) => {
                 let expected = over(tokens.card, tokens.background);
-                ensure!(near(shown, expected), "the answered row at {sample:?} is {shown:?}, not the card {expected:?}");
+                ensure!(
+                    near(shown, expected),
+                    "the answered row at {sample:?} is {shown:?}, not the card {expected:?}"
+                );
                 Ok(())
             }
             // No pixel reads on Linux: the frame's decision is checked.
@@ -6340,15 +8706,23 @@ mod check {
         c.key("tab").await?;
         let key = c.handle("login-key")?;
         let google = c.handle("login-google")?;
-        let past = c.with(move |_, window, _| !key.is_focused(window) && !google.is_focused(window))?;
-        ensure!(past, "tab from API Key stayed in the login choice: the disabled action took focus");
+        let past =
+            c.with(move |_, window, _| !key.is_focused(window) && !google.is_focused(window))?;
+        ensure!(
+            past,
+            "tab from API Key stayed in the login choice: the disabled action took focus"
+        );
         Ok(())
     }
 
     /// The spec's "Scrolled away": paged up, an item added at the end
     /// leaves the list's position alone; the end follows again after.
     async fn scroller_keeps_the_view_while_away(c: &mut Checker) -> Check {
-        c.with(|gallery, _, cx| gallery.conversation.update(cx, |s, cx| s.scroll_page(PageDirection::Up, cx)))?;
+        c.with(|gallery, _, cx| {
+            gallery
+                .conversation
+                .update(cx, |s, cx| s.scroll_page(PageDirection::Up, cx))
+        })?;
         c.tick().await;
         let top = |c: &mut Checker| {
             c.with(|gallery, _, cx| {
@@ -6358,7 +8732,10 @@ mod check {
             })
         };
         let before = top(c)?;
-        ensure!(before.0 == Follow::Away, "a page up left the scroller following its end");
+        ensure!(
+            before.0 == Follow::Away,
+            "a page up left the scroller following its end"
+        );
         c.with(|gallery, _, cx| {
             let count = {
                 let mut items = gallery.conversation_items.borrow_mut();
@@ -6369,15 +8746,23 @@ mod check {
                 ));
                 items.len()
             };
-            gallery.conversation.update(cx, |s, cx| s.splice(count - 1..count - 1, 1, cx));
+            gallery
+                .conversation
+                .update(cx, |s, cx| s.splice(count - 1..count - 1, 1, cx));
         })?;
         c.tick().await;
         let after = top(c)?;
-        ensure!(after == before, "an item added while away moved the list from {before:?} to {after:?}");
+        ensure!(
+            after == before,
+            "an item added while away moved the list from {before:?} to {after:?}"
+        );
         c.with(|gallery, _, cx| gallery.conversation.update(cx, |s, cx| s.scroll_to_end(cx)))?;
         c.tick().await;
         let end = top(c)?;
-        ensure!(end.0 == Follow::AtEnd, "scrolling to the end didn't follow it ({end:?})");
+        ensure!(
+            end.0 == Follow::AtEnd,
+            "scrolling to the end didn't follow it ({end:?})"
+        );
         Ok(())
     }
 
@@ -6397,11 +8782,18 @@ mod check {
             if before.0 == Follow::Away && before.2 > px(0.) && before.1 > 0 {
                 break;
             }
-            c.with(|gallery, _, cx| gallery.conversation.update(cx, |s, cx| s.scroll_page(PageDirection::Up, cx)))?;
+            c.with(|gallery, _, cx| {
+                gallery
+                    .conversation
+                    .update(cx, |s, cx| s.scroll_page(PageDirection::Up, cx))
+            })?;
             c.tick().await;
             before = top(c)?;
         }
-        ensure!(before.0 == Follow::Away && before.2 > px(0.) && before.1 > 0, "no item's middle at the top: {before:?}");
+        ensure!(
+            before.0 == Follow::Away && before.2 > px(0.) && before.1 > 0,
+            "no item's middle at the top: {before:?}"
+        );
         c.with(|gallery, _, cx| {
             // The list's item 0 is the top row: the owner's index is one less.
             let ix = before.1 - 1;
@@ -6410,12 +8802,17 @@ mod check {
                 brindle_ui::BubblePart::Whole,
                 "A message that grew while it was read, ".repeat(40).into(),
             );
-            gallery.conversation.update(cx, |s, cx| s.splice(ix..ix + 1, 1, cx));
+            gallery
+                .conversation
+                .update(cx, |s, cx| s.splice(ix..ix + 1, 1, cx));
         })?;
         c.tick().await;
         c.tick().await;
         let after = top(c)?;
-        ensure!(after == before, "the item at the top grew and the view moved from {before:?} to {after:?}");
+        ensure!(
+            after == before,
+            "the item at the top grew and the view moved from {before:?} to {after:?}"
+        );
         c.with(|gallery, _, cx| gallery.conversation.update(cx, |s, cx| s.scroll_to_end(cx)))?;
         c.tick().await;
         Ok(())
@@ -6424,13 +8821,22 @@ mod check {
     /// Paging up from the end reaches the top row ("Earlier messages"),
     /// which says so; scrolling to the end takes it out of view again.
     async fn scroller_pages_up_to_the_top_row(c: &mut Checker) -> Check {
-        let in_view = |c: &mut Checker| c.with(|gallery, _, cx| gallery.conversation.read(cx).top_row_in_view());
-        ensure!(!in_view(c)?, "the top row is in view at the conversation's end");
+        let in_view = |c: &mut Checker| {
+            c.with(|gallery, _, cx| gallery.conversation.read(cx).top_row_in_view())
+        };
+        ensure!(
+            !in_view(c)?,
+            "the top row is in view at the conversation's end"
+        );
         for _ in 0..20 {
             if in_view(c)? {
                 break;
             }
-            c.with(|gallery, _, cx| gallery.conversation.update(cx, |s, cx| s.scroll_page(PageDirection::Up, cx)))?;
+            c.with(|gallery, _, cx| {
+                gallery
+                    .conversation
+                    .update(cx, |s, cx| s.scroll_page(PageDirection::Up, cx))
+            })?;
             c.tick().await;
         }
         ensure!(in_view(c)?, "paging up never brought the top row into view");
@@ -6448,12 +8854,18 @@ mod check {
         // Taller than the window, so not revealed: painted is enough.
         let response = c.recorded("response")?;
         let block = c.recorded("code-block")?;
-        ensure!(response.size.width > px(500.), "the response's bubble is {response:?}, narrower than its row");
+        ensure!(
+            response.size.width > px(500.),
+            "the response's bubble is {response:?}, narrower than its row"
+        );
         ensure!(
             response.size.height > block.size.height * 4.,
             "the response ({response:?}) isn't much taller than one code block ({block:?})"
         );
-        ensure!(block.size.width <= px(320.), "the code block ({block:?}) outgrew its 320px column");
+        ensure!(
+            block.size.width <= px(320.),
+            "the code block ({block:?}) outgrew its 320px column"
+        );
         Ok(())
     }
 
@@ -6472,7 +8884,10 @@ mod check {
             log == ["copy:cargo run -p brindle-ui --example gallery\n"],
             "the copy button told the gallery {log:?}"
         );
-        ensure!(c.focused_name("behind")?, "the press on the copy button moved focus");
+        ensure!(
+            c.focused_name("behind")?,
+            "the press on the copy button moved focus"
+        );
         Ok(())
     }
 
@@ -6485,11 +8900,23 @@ mod check {
         let middle = c.recorded("table-piece:middle")?;
         let last = c.recorded("table-piece:last")?;
         for (above, below) in [(first, middle), (middle, last)] {
-            ensure!((below.top() - above.bottom()).abs() <= HALF, "a gap between pieces: {above:?} {below:?}");
-            ensure!((below.left() - above.left()).abs() <= HALF, "the pieces' edges differ: {above:?} {below:?}");
-            ensure!((below.size.width - above.size.width).abs() <= HALF, "the pieces' widths differ: {above:?} {below:?}");
+            ensure!(
+                (below.top() - above.bottom()).abs() <= HALF,
+                "a gap between pieces: {above:?} {below:?}"
+            );
+            ensure!(
+                (below.left() - above.left()).abs() <= HALF,
+                "the pieces' edges differ: {above:?} {below:?}"
+            );
+            ensure!(
+                (below.size.width - above.size.width).abs() <= HALF,
+                "the pieces' widths differ: {above:?} {below:?}"
+            );
         }
-        ensure!(first.size.height > last.size.height, "the first piece ({first:?}) has no head over the last's ({last:?}) rows");
+        ensure!(
+            first.size.height > last.size.height,
+            "the first piece ({first:?}) has no head over the last's ({last:?}) rows"
+        );
         Ok(())
     }
 
@@ -6511,14 +8938,27 @@ mod check {
         let user = c.recorded("parts:user")?;
         // Inside the agent's 1px border and px-4 padding on each side.
         let inside = px(super::LAYOUT_ROW - 2. * (1. + 16.));
-        ensure!((short.size.width - inside).abs() <= HALF, "the short part is {short:?}, not the row's width");
         ensure!(
-            (short.left() - long.left()).abs() <= HALF && (short.right() - long.right()).abs() <= HALF,
+            (short.size.width - inside).abs() <= HALF,
+            "the short part is {short:?}, not the row's width"
+        );
+        ensure!(
+            (short.left() - long.left()).abs() <= HALF
+                && (short.right() - long.right()).abs() <= HALF,
             "the parts' edges don't line up: {short:?} over {long:?}"
         );
-        ensure!(long.size.height > short.size.height, "the long part ({long:?}) didn't wrap");
-        ensure!(user.size.width < px(super::LAYOUT_ROW / 2.), "the person's ok is {user:?}, wider than half the row");
-        ensure!(user.right() > short.right(), "the person's ok ({user:?}) isn't at the row's end ({short:?})");
+        ensure!(
+            long.size.height > short.size.height,
+            "the long part ({long:?}) didn't wrap"
+        );
+        ensure!(
+            user.size.width < px(super::LAYOUT_ROW / 2.),
+            "the person's ok is {user:?}, wider than half the row"
+        );
+        ensure!(
+            user.right() > short.right(),
+            "the person's ok ({user:?}) isn't at the row's end ({short:?})"
+        );
         Ok(())
     }
 
@@ -6541,7 +8981,10 @@ mod check {
             (long.size.height - none_narrow.size.height).abs() <= SNAPPED,
             "with a long label it is {long:?}, unlabelled {none_narrow:?}: the label wrapped"
         );
-        ensure!(long.size.width <= px(super::LAYOUT_NARROW) + HALF, "the long label pushed the block to {long:?}");
+        ensure!(
+            long.size.width <= px(super::LAYOUT_NARROW) + HALF,
+            "the long label pushed the block to {long:?}"
+        );
         Ok(())
     }
 
@@ -6557,7 +9000,10 @@ mod check {
             long.size.height <= short.size.height + line.size.height + HALF,
             "the reason's input is {long:?}, more than a line ({line:?}) taller than a one-letter reason's ({short:?})"
         );
-        ensure!(long.size.width <= px(super::LAYOUT_NARROW) + HALF, "the reason pushed its input to {long:?}");
+        ensure!(
+            long.size.width <= px(super::LAYOUT_NARROW) + HALF,
+            "the reason pushed its input to {long:?}"
+        );
         Ok(())
     }
 }

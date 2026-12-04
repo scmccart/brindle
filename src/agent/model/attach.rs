@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent::transcript::{
-    Attachment, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT, clean, image_type,
+    Attachment, EntryId, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS, PROMPT_IMAGES, UPLOAD_LIMIT,
+    clean, image_type,
 };
 use brindle_remote_protocol::client::{PromptAttachment, UploadKind};
 
@@ -44,16 +45,29 @@ impl fmt::Debug for Bytes {
 /// host, or a text or an image Brindle holds until the prompt goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Draft {
-    Link { path: String, name: String },
-    Text { name: String, text: String },
-    Image { name: String, kind: ImageType, bytes: Bytes },
+    Link {
+        path: String,
+        name: String,
+    },
+    Text {
+        name: String,
+        text: String,
+    },
+    Image {
+        name: String,
+        kind: ImageType,
+        bytes: Bytes,
+    },
 }
 
 impl Draft {
     /// A link to `path`, as typed, named by its last part.
     pub fn link(path: &str) -> Self {
         let path = clean(path);
-        Self::Link { name: file_name(&path).to_string(), path }
+        Self::Link {
+            name: file_name(&path).to_string(),
+            path,
+        }
     }
 
     /// `text`, named `name`. The name is cleaned as a prompt is; the text
@@ -61,7 +75,10 @@ impl Draft {
     /// it only where it is shown or embedded (`agents-prompt-images`,
     /// decision 3).
     pub fn text(name: &str, text: &str) -> Self {
-        Self::Text { name: clean(name), text: text.to_string() }
+        Self::Text {
+            name: clean(name),
+            text: text.to_string(),
+        }
     }
 
     /// `bytes`, named `name`, as the image its first bytes say it is; none
@@ -69,7 +86,11 @@ impl Draft {
     /// decides).
     pub fn image(name: &str, bytes: Vec<u8>) -> Option<Self> {
         let kind = image_type(&bytes)?;
-        Some(Self::Image { name: clean(name), kind, bytes: Bytes::new(bytes) })
+        Some(Self::Image {
+            name: clean(name),
+            kind,
+            bytes: Bytes::new(bytes),
+        })
     }
 
     pub fn name(&self) -> &str {
@@ -102,15 +123,28 @@ impl Draft {
     /// its id is the server's.
     pub fn same(&self, attachment: &Attachment) -> bool {
         match (self, attachment) {
-            (Self::Link { path, name }, Attachment::Link { path: kept, name: kept_name }) => {
-                path == kept && name == kept_name
-            }
-            (Self::Text { name, text }, Attachment::Text { name: kept, bytes, .. }) => {
-                name == kept && text.len() as u64 == *bytes
-            }
-            (Self::Image { name, kind, bytes }, Attachment::Image { name: kept, kind: kept_kind, bytes: kept_bytes, .. }) => {
-                name == kept && kind == kept_kind && bytes.len() == *kept_bytes
-            }
+            (
+                Self::Link { path, name },
+                Attachment::Link {
+                    path: kept,
+                    name: kept_name,
+                },
+            ) => path == kept && name == kept_name,
+            (
+                Self::Text { name, text },
+                Attachment::Text {
+                    name: kept, bytes, ..
+                },
+            ) => name == kept && text.len() as u64 == *bytes,
+            (
+                Self::Image { name, kind, bytes },
+                Attachment::Image {
+                    name: kept,
+                    kind: kept_kind,
+                    bytes: kept_bytes,
+                    ..
+                },
+            ) => name == kept && kind == kept_kind && bytes.len() == *kept_bytes,
             (Self::Link { .. }, Attachment::Text { .. } | Attachment::Image { .. })
             | (Self::Text { .. }, Attachment::Link { .. } | Attachment::Image { .. })
             | (Self::Image { .. }, Attachment::Link { .. } | Attachment::Text { .. }) => false,
@@ -120,7 +154,11 @@ impl Draft {
 
 /// Whether `drafts` are `attachments`, one for one in order.
 pub fn same_attachments(drafts: &[Draft], attachments: &[Attachment]) -> bool {
-    drafts.len() == attachments.len() && drafts.iter().zip(attachments).all(|(draft, kept)| draft.same(kept))
+    drafts.len() == attachments.len()
+        && drafts
+            .iter()
+            .zip(attachments)
+            .all(|(draft, kept)| draft.same(kept))
 }
 
 /// The last part of `path`, split at `/` and at `\` (a Windows host's
@@ -145,7 +183,11 @@ pub fn size(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     let scaled = |unit: u64, name: &str| {
         let tenths = (bytes * 10 + unit / 2) / unit;
-        if tenths.is_multiple_of(10) { format!("{} {name}", tenths / 10) } else { format!("{}.{} {name}", tenths / 10, tenths % 10) }
+        if tenths.is_multiple_of(10) {
+            format!("{} {name}", tenths / 10)
+        } else {
+            format!("{}.{} {name}", tenths / 10, tenths % 10)
+        }
     };
     if bytes < KIB {
         format!("{bytes} bytes")
@@ -189,7 +231,11 @@ impl AttachRefusal {
         match self {
             Self::TooMany => format!("a prompt takes at most {MAX_ATTACHMENTS} attachments"),
             Self::TooLong { bytes, limit } => {
-                format!("{what} is {}, and an attachment takes at most {}", size(*bytes), size(*limit))
+                format!(
+                    "{what} is {}, and an attachment takes at most {}",
+                    size(*bytes),
+                    size(*limit)
+                )
             }
             Self::TooManyImageBytes { bytes, limit } => format!(
                 "{what} would bring the prompt's images to {}, and a prompt takes at most {} of images",
@@ -247,16 +293,27 @@ pub fn send_plan(text: &str, draft: &[Draft]) -> SendPlan {
     let parts = draft
         .iter()
         .map(|item| match item {
-            Draft::Link { path, name } => PlanPart::Link { path: path.clone(), name: name.clone() },
-            Draft::Text { name, text } => {
-                upload(Upload { kind: UploadKind::Text, name: name.clone(), bytes: Bytes::new(text.as_bytes().to_vec()) })
-            }
-            Draft::Image { name, kind, bytes } => {
-                upload(Upload { kind: upload_kind(*kind), name: name.clone(), bytes: bytes.clone() })
-            }
+            Draft::Link { path, name } => PlanPart::Link {
+                path: path.clone(),
+                name: name.clone(),
+            },
+            Draft::Text { name, text } => upload(Upload {
+                kind: UploadKind::Text,
+                name: name.clone(),
+                bytes: Bytes::new(text.as_bytes().to_vec()),
+            }),
+            Draft::Image { name, kind, bytes } => upload(Upload {
+                kind: upload_kind(*kind),
+                name: name.clone(),
+                bytes: bytes.clone(),
+            }),
         })
         .collect();
-    SendPlan { text: text.to_string(), uploads, parts }
+    SendPlan {
+        text: text.to_string(),
+        uploads,
+        parts,
+    }
 }
 
 impl SendPlan {
@@ -266,8 +323,13 @@ impl SendPlan {
         self.parts
             .iter()
             .filter_map(|part| match part {
-                PlanPart::Link { path, name } => Some(PromptAttachment::Link { path: path.clone(), name: name.clone() }),
-                PlanPart::Upload(index) => numbers.get(*index).map(|upload| PromptAttachment::Upload { upload: *upload }),
+                PlanPart::Link { path, name } => Some(PromptAttachment::Link {
+                    path: path.clone(),
+                    name: name.clone(),
+                }),
+                PlanPart::Upload(index) => numbers
+                    .get(*index)
+                    .map(|upload| PromptAttachment::Upload { upload: *upload }),
             })
             .collect()
     }
@@ -285,7 +347,10 @@ pub enum SendStep {
     /// whose id is its number.
     Upload(Upload),
     /// Every upload is kept: the prompt naming them.
-    Prompt { text: String, attachments: Vec<PromptAttachment> },
+    Prompt {
+        text: String,
+        attachments: Vec<PromptAttachment>,
+    },
 }
 
 /// A send in progress (decision 6): the uploads done, by number, the one
@@ -307,7 +372,10 @@ impl Sending {
     fn next(&self) -> SendStep {
         match self.plan.uploads.get(self.numbers.len()) {
             Some(upload) => SendStep::Upload(upload.clone()),
-            None => SendStep::Prompt { text: self.plan.text.clone(), attachments: self.plan.attachments(&self.numbers) },
+            None => SendStep::Prompt {
+                text: self.plan.text.clone(),
+                attachments: self.plan.attachments(&self.numbers),
+            },
         }
     }
 }
@@ -336,11 +404,19 @@ pub const UNDRAWABLE: &str = "the image can't be drawn";
 pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     let be16 = |at: usize| Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]) as u32);
     let le16 = |at: usize| Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]) as u32);
-    let le24 = |at: usize| Some(u32::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?, *bytes.get(at + 2)?, 0]));
+    let le24 = |at: usize| {
+        Some(u32::from_le_bytes([
+            *bytes.get(at)?,
+            *bytes.get(at + 1)?,
+            *bytes.get(at + 2)?,
+            0,
+        ]))
+    };
     let byte = |at: usize| bytes.get(at).map(|b| *b as u32);
     let found = match image_type(bytes)? {
         ImageType::Png => {
-            let word = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+            let word =
+                |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
             (bytes.get(12..16)? == b"IHDR").then_some(())?;
             (word(16)?, word(20)?)
         }
@@ -350,7 +426,10 @@ pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
             b"VP8L" => {
                 // After the chunk's size and its signature byte, 0x2f.
                 let (b1, b2, b3, b4) = (byte(21)?, byte(22)?, byte(23)?, byte(24)?);
-                (1 + (b1 | ((b2 & 0x3f) << 8)), 1 + ((b2 >> 6) | (b3 << 2) | ((b4 & 0x0f) << 10)))
+                (
+                    1 + (b1 | ((b2 & 0x3f) << 8)),
+                    1 + ((b2 >> 6) | (b3 << 2) | ((b4 & 0x0f) << 10)),
+                )
             }
             b"VP8X" => (1 + le24(24)?, 1 + le24(27)?),
             _ => return None,
@@ -365,7 +444,9 @@ pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
                 match marker {
                     // A start of frame, but not a table or arithmetic
                     // coding's conditioning.
-                    0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => break (be16(at + 7)?, be16(at + 5)?),
+                    0xc0..=0xcf if !matches!(marker, 0xc4 | 0xc8 | 0xcc) => {
+                        break (be16(at + 7)?, be16(at + 5)?);
+                    }
                     // Fill bytes and markers without a length.
                     0xff => at += 1,
                     0x01 | 0xd0..=0xd7 => at += 2,
@@ -453,7 +534,10 @@ pub enum DropRefusal {
     Directory,
     /// Neither text nor an image, for an agent on another host.
     Neither,
-    TooLong { bytes: u64, limit: u64 },
+    TooLong {
+        bytes: u64,
+        limit: u64,
+    },
     Unreadable(String),
 }
 
@@ -463,7 +547,11 @@ impl DropRefusal {
         match self {
             Self::Directory => format!("{name} is a directory, which can't be attached"),
             Self::Neither => format!("{name} is neither text nor an image that can be attached"),
-            Self::TooLong { bytes, limit } => AttachRefusal::TooLong { bytes: *bytes, limit: *limit }.text(name),
+            Self::TooLong { bytes, limit } => AttachRefusal::TooLong {
+                bytes: *bytes,
+                limit: *limit,
+            }
+            .text(name),
             Self::Unreadable(why) => format!("{name} can't be read: {why}"),
         }
     }
@@ -479,9 +567,15 @@ pub fn drop_plan(paths: &[Dropped]) -> Vec<DropStep> {
             let shown = dropped.path.to_string_lossy();
             let name = file_name(&shown).to_string();
             if dropped.dir {
-                DropStep::Refuse { name, why: DropRefusal::Directory }
+                DropStep::Refuse {
+                    name,
+                    why: DropRefusal::Directory,
+                }
             } else {
-                DropStep::Read { path: dropped.path.clone(), name }
+                DropStep::Read {
+                    path: dropped.path.clone(),
+                    name,
+                }
             }
         })
         .collect()
@@ -527,7 +621,13 @@ pub fn drop_read(head: &[u8], local: bool) -> ReadFor {
 /// [`ReadFor::read_limit`]) or why it couldn't be, `size` its length on
 /// disk, `path` its path as shown. Refused when it is longer than an
 /// attachment takes, or, read as text, isn't UTF-8.
-pub fn dropped_file(name: &str, path: &str, read_for: ReadFor, size: u64, read: Result<Vec<u8>, String>) -> Result<Draft, DropRefusal> {
+pub fn dropped_file(
+    name: &str,
+    path: &str,
+    read_for: ReadFor,
+    size: u64,
+    read: Result<Vec<u8>, String>,
+) -> Result<Draft, DropRefusal> {
     let limit = match read_for {
         ReadFor::Link => return Ok(Draft::link(path)),
         ReadFor::Image(_) => IMAGE_LIMIT as u64,
@@ -535,7 +635,10 @@ pub fn dropped_file(name: &str, path: &str, read_for: ReadFor, size: u64, read: 
     };
     let bytes = read.map_err(DropRefusal::Unreadable)?;
     if size > limit || bytes.len() as u64 > limit {
-        return Err(DropRefusal::TooLong { bytes: size.max(bytes.len() as u64), limit });
+        return Err(DropRefusal::TooLong {
+            bytes: size.max(bytes.len() as u64),
+            limit,
+        });
     }
     match read_for {
         ReadFor::Image(_) => Draft::image(name, bytes).ok_or(DropRefusal::Neither),
@@ -580,7 +683,10 @@ impl PasteRefusal {
     pub fn text(self) -> String {
         match self {
             Self::NoImage => "the clipboard holds no image".into(),
-            Self::Unsupported => format!("the clipboard's image can't be attached: {} images can", image_types()),
+            Self::Unsupported => format!(
+                "the clipboard's image can't be attached: {} images can",
+                image_types()
+            ),
         }
     }
 }
@@ -611,7 +717,10 @@ pub fn paste_plan(clipboard: Clipboard, image_only: bool) -> Paste {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowPress {
     /// Read the kept attachment `id` from `offset` (`AGENT_READ_ATTACHMENT`).
-    Read { id: u64, offset: u64 },
+    Read {
+        id: u64,
+        offset: u64,
+    },
     Nothing,
 }
 
@@ -636,7 +745,10 @@ impl ChatModel {
 
     /// The attachments the next prompt takes.
     pub fn drafts(&self) -> Vec<Draft> {
-        self.attached.iter().map(|attached| attached.draft.clone()).collect()
+        self.attached
+            .iter()
+            .map(|attached| attached.draft.clone())
+            .collect()
     }
 
     /// Adds `draft` to the next prompt's attachments, or says why not.
@@ -652,12 +764,23 @@ impl ChatModel {
         if bytes > limit {
             return Err(AttachRefusal::TooLong { bytes, limit });
         }
-        let images: u64 = self.attached.iter().map(|attached| attached.draft.image_bytes()).sum::<u64>() + draft.image_bytes();
+        let images: u64 = self
+            .attached
+            .iter()
+            .map(|attached| attached.draft.image_bytes())
+            .sum::<u64>()
+            + draft.image_bytes();
         if draft.image_bytes() > 0 && images > PROMPT_IMAGES as u64 {
-            return Err(AttachRefusal::TooManyImageBytes { bytes: images, limit: PROMPT_IMAGES as u64 });
+            return Err(AttachRefusal::TooManyImageBytes {
+                bytes: images,
+                limit: PROMPT_IMAGES as u64,
+            });
         }
         self.next_draft += 1;
-        self.attached.push(Attached { key: DraftKey(self.next_draft), draft });
+        self.attached.push(Attached {
+            key: DraftKey(self.next_draft),
+            draft,
+        });
         Ok(())
     }
 
@@ -689,7 +812,14 @@ impl ChatModel {
     pub fn start_send(&mut self, text: &str) -> SendStep {
         let plan = send_plan(text, &self.drafts());
         let total = plan.total();
-        let sending = Sending { plan, numbers: Vec::new(), current: None, done: 0, sent: 0, total };
+        let sending = Sending {
+            plan,
+            numbers: Vec::new(),
+            current: None,
+            done: 0,
+            sent: 0,
+            total,
+        };
         let step = sending.next();
         if matches!(step, SendStep::Upload(_)) {
             self.sending = Some(sending);
@@ -720,7 +850,11 @@ impl ChatModel {
         let sending = self.sending.as_mut()?;
         let number = sending.current.take()?;
         let index = sending.numbers.len();
-        sending.done += sending.plan.uploads.get(index).map_or(0, |upload| upload.bytes.len());
+        sending.done += sending
+            .plan
+            .uploads
+            .get(index)
+            .map_or(0, |upload| upload.bytes.len());
         sending.sent = sending.done;
         sending.numbers.push(number);
         let step = sending.next();
@@ -750,15 +884,20 @@ impl ChatModel {
 
     /// The bytes sent of the total while a send is in progress.
     pub fn sending(&self) -> Option<(u64, u64)> {
-        self.sending.as_ref().map(|sending| (sending.sent, sending.total))
+        self.sending
+            .as_ref()
+            .map(|sending| (sending.sent, sending.total))
     }
 
     /// The images the zone draws: the draft's and the shown rows'.
     pub fn drawn_images(&self) -> Vec<Bytes> {
-        let drafts = self.attached.iter().filter_map(|attached| match &attached.draft {
-            Draft::Image { bytes, .. } => Some(bytes.clone()),
-            Draft::Link { .. } | Draft::Text { .. } => None,
-        });
+        let drafts = self
+            .attached
+            .iter()
+            .filter_map(|attached| match &attached.draft {
+                Draft::Image { bytes, .. } => Some(bytes.clone()),
+                Draft::Link { .. } | Draft::Text { .. } => None,
+            });
         let rows = self.rows.values().filter_map(|state| match state {
             AttachedState::Image(bytes) => Some(bytes.clone()),
             AttachedState::Closed
@@ -772,7 +911,9 @@ impl ChatModel {
 
     /// The row of user entry `entry`'s attachment `index`, as it is drawn.
     pub fn row_state(&self, entry: EntryId, index: usize) -> &AttachedState {
-        self.rows.get(&(entry, index)).unwrap_or(&AttachedState::Closed)
+        self.rows
+            .get(&(entry, index))
+            .unwrap_or(&AttachedState::Closed)
     }
 
     /// A press on the row of user entry `entry`'s kept attachment `index`:
@@ -788,7 +929,8 @@ impl ChatModel {
             self.rows.remove(&(entry, index));
             RowPress::Nothing
         } else {
-            self.rows.insert((entry, index), AttachedState::Loading { got: 0, total });
+            self.rows
+                .insert((entry, index), AttachedState::Loading { got: 0, total });
             RowPress::Read { id, offset: 0 }
         }
     }
@@ -805,7 +947,9 @@ impl ChatModel {
     /// `index`.
     fn kept_id(&self, entry: EntryId, index: usize) -> Option<(u64, u64)> {
         match self.held(entry)?.attachments().get(index)? {
-            Attachment::Text { id, bytes, .. } | Attachment::Image { id, bytes, .. } => Some((id.0, *bytes)),
+            Attachment::Text { id, bytes, .. } | Attachment::Image { id, bytes, .. } => {
+                Some((id.0, *bytes))
+            }
             Attachment::Link { .. } => None,
         }
     }
@@ -843,14 +987,23 @@ impl ChatModel {
     /// waits for it, and is shown once whole (a text: once it has
     /// [`TEXT_VIEW`]); the next piece is asked for until then. An answer
     /// for a row closed meanwhile, or out of place, is dropped.
-    pub fn attachment_piece(&mut self, request: RequestId, offset: u64, total: u64, data: &[u8]) -> RowPress {
+    pub fn attachment_piece(
+        &mut self,
+        request: RequestId,
+        offset: u64,
+        total: u64,
+        data: &[u8],
+    ) -> RowPress {
         let Some(super::Sent::Read { entry, index }) = self.pending.remove(&request) else {
             return RowPress::Nothing;
         };
         let Some((id, kept)) = self.kept_id(entry, index) else {
             return RowPress::Nothing;
         };
-        let image = match self.held(entry).and_then(|held| held.attachments().get(index)) {
+        let image = match self
+            .held(entry)
+            .and_then(|held| held.attachments().get(index))
+        {
             Some(Attachment::Image { kind, .. }) => Some(*kind),
             Some(Attachment::Text { .. } | Attachment::Link { .. }) | None => None,
         };
@@ -874,7 +1027,8 @@ impl ChatModel {
             // Out of step with what is kept: the row says so, and asks no
             // further.
             self.fetched.remove(&key);
-            self.rows.insert(key, AttachedState::Gone(UNREADABLE_ANSWER.into()));
+            self.rows
+                .insert(key, AttachedState::Gone(UNREADABLE_ANSWER.into()));
             return RowPress::Nothing;
         }
         let take = data.len().min(cap.saturating_sub(got) as usize);
@@ -882,14 +1036,20 @@ impl ChatModel {
         bytes.extend_from_slice(&data[..take]);
         let got = bytes.len() as u64;
         if got < cap {
-            self.rows.insert(key, AttachedState::Loading { got, total: kept });
+            self.rows
+                .insert(key, AttachedState::Loading { got, total: kept });
             return RowPress::Read { id, offset: got };
         }
         let bytes = self.fetched.remove(&key).unwrap_or_default();
         let state = match image {
-            Some(kind) if image_type(&bytes) == Some(kind) => AttachedState::Image(Bytes::new(bytes)),
+            Some(kind) if image_type(&bytes) == Some(kind) => {
+                AttachedState::Image(Bytes::new(bytes))
+            }
             Some(_) => AttachedState::Undrawable,
-            None => AttachedState::Text { text: text_start(&bytes), total: kept },
+            None => AttachedState::Text {
+                text: text_start(&bytes),
+                total: kept,
+            },
         };
         self.rows.insert(key, state);
         RowPress::Nothing
@@ -930,9 +1090,15 @@ mod tests {
     /// numbers (decision 11: drawn when a piece goes or comes).
     #[test]
     fn progress_and_the_long_text_line_read_as_sizes() {
-        assert_eq!(sending_text(MIB as u64, 5 * MIB as u64), "sending attachments: 1 MiB of 5 MiB");
+        assert_eq!(
+            sending_text(MIB as u64, 5 * MIB as u64),
+            "sending attachments: 1 MiB of 5 MiB"
+        );
         assert_eq!(loading_text(0, 2150), "Loading… 0 bytes of 2.1 KiB");
-        assert_eq!(long_text_line(TEXT_VIEW, 3 * MIB as u64).as_deref(), Some("the first 256 KiB of 3 MiB"));
+        assert_eq!(
+            long_text_line(TEXT_VIEW, 3 * MIB as u64).as_deref(),
+            Some("the first 256 KiB of 3 MiB")
+        );
         assert_eq!(long_text_line(10, 10), None, "a text shown whole has none");
     }
 
@@ -955,14 +1121,26 @@ mod tests {
             bytes
         };
         // Lossy: a frame tag, the start code, then 14-bit sizes.
-        assert_eq!(image_size(&riff(b"VP8 ", b"\0\0\0\x9d\x01\x2a\x80\x02\xe0\x01")), Some((640, 480)));
+        assert_eq!(
+            image_size(&riff(b"VP8 ", b"\0\0\0\x9d\x01\x2a\x80\x02\xe0\x01")),
+            Some((640, 480))
+        );
         // Lossless: 0x2f, then width-1 and height-1 in 14 bits each:
         // 639 = 0x27f, 479 = 0x1df.
         let (w, h) = (639u32, 479u32);
         let bits = w | (h << 14);
-        let lossless = [0x2f, bits as u8, (bits >> 8) as u8, (bits >> 16) as u8, (bits >> 24) as u8];
+        let lossless = [
+            0x2f,
+            bits as u8,
+            (bits >> 8) as u8,
+            (bits >> 16) as u8,
+            (bits >> 24) as u8,
+        ];
         assert_eq!(image_size(&riff(b"VP8L", &lossless)), Some((640, 480)));
-        assert_eq!(image_size(&riff(b"VP8X", b"\0\0\0\0\x7f\x02\0\xdf\x01\0")), Some((640, 480)));
+        assert_eq!(
+            image_size(&riff(b"VP8X", b"\0\0\0\0\x7f\x02\0\xdf\x01\0")),
+            Some((640, 480))
+        );
         assert_eq!(image_size(&riff(b"ALPH", b"\0\0\0\0\0\0")), None);
         // A JPEG: an APP0 segment skipped, then the frame (SOF0).
         let mut jpeg = b"\xff\xd8\xff\xe0\0\x04ab".to_vec();
@@ -982,11 +1160,23 @@ mod tests {
     /// (`agents-prompt-images`, decision 3).
     #[test]
     fn a_link_is_named_by_its_last_part_and_a_text_is_kept_as_given() {
-        assert_eq!(Draft::link("src/main.rs"), Draft::Link { path: "src/main.rs".into(), name: "main.rs".into() });
+        assert_eq!(
+            Draft::link("src/main.rs"),
+            Draft::Link {
+                path: "src/main.rs".into(),
+                name: "main.rs".into()
+            }
+        );
         assert_eq!(Draft::link("C:\\w\\a.rs").name(), "a.rs");
         assert_eq!(Draft::link("docs/").name(), "docs");
         assert_eq!(Draft::link("/").name(), "/");
-        assert_eq!(Draft::text("out\u{1b}", "a\u{7}b\n"), Draft::Text { name: "out\u{fffd}".into(), text: "a\u{7}b\n".into() });
+        assert_eq!(
+            Draft::text("out\u{1b}", "a\u{7}b\n"),
+            Draft::Text {
+                name: "out\u{fffd}".into(),
+                text: "a\u{7}b\n".into()
+            }
+        );
     }
 
     /// Task 4.2: an image is one by its bytes, named and sized for its row.
@@ -996,7 +1186,11 @@ mod tests {
         assert_eq!(draft.name(), "shot.png");
         assert_eq!(draft.detail(), "PNG · 2.1 KiB");
         assert_eq!(draft.image_bytes(), 2150);
-        assert_eq!(Draft::image("notes.png", b"just text, honestly".to_vec()), None, "a name never decides");
+        assert_eq!(
+            Draft::image("notes.png", b"just text, honestly".to_vec()),
+            None,
+            "a name never decides"
+        );
         assert_eq!(format!("{:?}", Bytes::new(png(9))), "9 bytes");
     }
 
@@ -1009,8 +1203,14 @@ mod tests {
         for n in 0..MAX_ATTACHMENTS {
             assert_eq!(zone.model.attach(Draft::link(&format!("f{n}"))), Ok(()));
         }
-        assert_eq!(zone.model.attach(Draft::link("f8")), Err(AttachRefusal::TooMany));
-        assert_eq!(AttachRefusal::TooMany.text("f8"), "a prompt takes at most 8 attachments");
+        assert_eq!(
+            zone.model.attach(Draft::link("f8")),
+            Err(AttachRefusal::TooMany)
+        );
+        assert_eq!(
+            AttachRefusal::TooMany.text("f8"),
+            "a prompt takes at most 8 attachments"
+        );
         assert_eq!(zone.model.attachments().len(), 8);
 
         let mut zone = Zone::ready();
@@ -1018,13 +1218,32 @@ mod tests {
         assert_eq!(zone.model.attach(Draft::text("whole", &whole)), Ok(()));
         let over = "x".repeat(UPLOAD_LIMIT + 1);
         let refused = zone.model.attach(Draft::text("over", &over));
-        assert_eq!(refused, Err(AttachRefusal::TooLong { bytes: 5 * MIB as u64 + 1, limit: 5 * MIB as u64 }));
-        let words = AttachRefusal::TooLong { bytes: 6 * MIB as u64, limit: UPLOAD_LIMIT as u64 }.text("the output");
-        assert_eq!(words, "the output is 6 MiB, and an attachment takes at most 5 MiB");
+        assert_eq!(
+            refused,
+            Err(AttachRefusal::TooLong {
+                bytes: 5 * MIB as u64 + 1,
+                limit: 5 * MIB as u64
+            })
+        );
+        let words = AttachRefusal::TooLong {
+            bytes: 6 * MIB as u64,
+            limit: UPLOAD_LIMIT as u64,
+        }
+        .text("the output");
+        assert_eq!(
+            words,
+            "the output is 6 MiB, and an attachment takes at most 5 MiB"
+        );
         assert_eq!(zone.model.drafts(), [Draft::text("whole", &whole)]);
 
         let refused = zone.model.attach(image("big.png", IMAGE_LIMIT + 1));
-        assert_eq!(refused, Err(AttachRefusal::TooLong { bytes: IMAGE_LIMIT as u64 + 1, limit: IMAGE_LIMIT as u64 }));
+        assert_eq!(
+            refused,
+            Err(AttachRefusal::TooLong {
+                bytes: IMAGE_LIMIT as u64 + 1,
+                limit: IMAGE_LIMIT as u64
+            })
+        );
 
         // Two 3 MiB images, then a third would pass 8 MiB; exactly 8 MiB
         // is taken.
@@ -1032,13 +1251,27 @@ mod tests {
         zone.model.attach(image("a.png", 3 * MIB)).unwrap();
         zone.model.attach(image("b.png", 3 * MIB)).unwrap();
         let refused = zone.model.attach(image("c.png", 3 * MIB));
-        assert_eq!(refused, Err(AttachRefusal::TooManyImageBytes { bytes: 9 * MIB as u64, limit: 8 * MIB as u64 }));
+        assert_eq!(
+            refused,
+            Err(AttachRefusal::TooManyImageBytes {
+                bytes: 9 * MIB as u64,
+                limit: 8 * MIB as u64
+            })
+        );
         assert_eq!(
             refused.unwrap_err().text("pasted image"),
             "pasted image would bring the prompt's images to 9 MiB, and a prompt takes at most 8 MiB of images"
         );
-        assert_eq!(zone.model.attach(Draft::text("notes", "n\n")), Ok(()), "a text isn't an image's bytes");
-        assert_eq!(zone.model.attach(image("d.png", 2 * MIB)), Ok(()), "8 MiB exactly");
+        assert_eq!(
+            zone.model.attach(Draft::text("notes", "n\n")),
+            Ok(()),
+            "a text isn't an image's bytes"
+        );
+        assert_eq!(
+            zone.model.attach(image("d.png", 2 * MIB)),
+            Ok(()),
+            "8 MiB exactly"
+        );
         assert_eq!(zone.model.attachments().len(), 4);
     }
 
@@ -1055,7 +1288,10 @@ mod tests {
         assert!(zone.model.backspace_at_start(true, false));
         assert_eq!(zone.model.drafts(), [Draft::link("a")]);
         assert!(zone.model.backspace_at_start(true, false));
-        assert!(!zone.model.backspace_at_start(true, false), "none left: the input's");
+        assert!(
+            !zone.model.backspace_at_start(true, false),
+            "none left: the input's"
+        );
     }
 
     /// Task 6.1: a remove mark names its item by key, so a press removes
@@ -1067,7 +1303,12 @@ mod tests {
         for name in ["a", "b", "c"] {
             zone.model.attach(Draft::link(name)).unwrap();
         }
-        let keys: Vec<DraftKey> = zone.model.attachments().iter().map(|attached| attached.key).collect();
+        let keys: Vec<DraftKey> = zone
+            .model
+            .attachments()
+            .iter()
+            .map(|attached| attached.key)
+            .collect();
         zone.model.backspace_at_start(true, false);
         zone.model.remove_attachment(keys[1]);
         assert_eq!(zone.model.drafts(), [Draft::link("a")]);
@@ -1075,7 +1316,10 @@ mod tests {
         zone.model.remove_attachment(keys[2]);
         assert_eq!(zone.model.drafts(), [Draft::link("a")]);
         zone.model.attach(Draft::link("d")).unwrap();
-        assert!(!keys.contains(&zone.model.attachments()[1].key), "a new key");
+        assert!(
+            !keys.contains(&zone.model.attachments()[1].key),
+            "a new key"
+        );
         zone.model.attach(Draft::link("c")).unwrap();
         zone.model.clear_attachments();
         assert!(zone.model.attachments().is_empty());
@@ -1086,16 +1330,33 @@ mod tests {
     #[test]
     fn the_send_plan_uploads_each_text_and_image_then_prompts_naming_them() {
         let shot = image("shot.png", 100);
-        let draft = [Draft::text("one", "1\n"), Draft::link("src/a.rs"), shot.clone()];
+        let draft = [
+            Draft::text("one", "1\n"),
+            Draft::link("src/a.rs"),
+            shot.clone(),
+        ];
         let plan = send_plan("why?", &draft);
-        let kinds: Vec<_> = plan.uploads.iter().map(|upload| (upload.kind, upload.name.as_str(), upload.bytes.len())).collect();
-        assert_eq!(kinds, [(UploadKind::Text, "one", 2), (UploadKind::Png, "shot.png", 100)]);
+        let kinds: Vec<_> = plan
+            .uploads
+            .iter()
+            .map(|upload| (upload.kind, upload.name.as_str(), upload.bytes.len()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (UploadKind::Text, "one", 2),
+                (UploadKind::Png, "shot.png", 100)
+            ]
+        );
         assert_eq!(plan.total(), 102);
         assert_eq!(
             plan.attachments(&[41, 42]),
             [
                 PromptAttachment::Upload { upload: 41 },
-                PromptAttachment::Link { path: "src/a.rs".into(), name: "a.rs".into() },
+                PromptAttachment::Link {
+                    path: "src/a.rs".into(),
+                    name: "a.rs".into()
+                },
                 PromptAttachment::Upload { upload: 42 },
             ]
         );
@@ -1109,12 +1370,20 @@ mod tests {
     #[test]
     fn a_send_goes_upload_by_upload_with_its_progress_then_prompts() {
         let mut zone = Zone::ready();
-        assert_eq!(zone.model.start_send("hi"), SendStep::Prompt { text: "hi".into(), attachments: Vec::new() });
+        assert_eq!(
+            zone.model.start_send("hi"),
+            SendStep::Prompt {
+                text: "hi".into(),
+                attachments: Vec::new()
+            }
+        );
         assert_eq!(zone.model.sending(), None);
 
         zone.model.attach(Draft::text("out", "ok\n")).unwrap();
         zone.model.attach(image("shot.png", 97)).unwrap();
-        let SendStep::Upload(first) = zone.model.start_send("why?") else { panic!("an upload first") };
+        let SendStep::Upload(first) = zone.model.start_send("why?") else {
+            panic!("an upload first")
+        };
         assert_eq!((first.kind, first.bytes.len()), (UploadKind::Text, 3));
         assert_eq!(zone.model.sending(), Some((0, 100)));
         zone.model.uploading(7);
@@ -1125,22 +1394,35 @@ mod tests {
         // row's loading).
         assert_eq!(zone.model.working_row(), None);
         assert_eq!(*zone.model.turn(), TurnState::Idle);
-        let SendStep::Upload(second) = zone.model.uploaded().unwrap() else { panic!("the image next") };
+        let SendStep::Upload(second) = zone.model.uploaded().unwrap() else {
+            panic!("the image next")
+        };
         assert_eq!(second.kind, UploadKind::Png);
         zone.model.uploading(8);
         zone.model.upload_progress(6, 50);
-        assert_eq!(zone.model.sending(), Some((3, 100)), "another upload's progress is no one's");
+        assert_eq!(
+            zone.model.sending(),
+            Some((3, 100)),
+            "another upload's progress is no one's"
+        );
         zone.model.upload_progress(8, 50);
         assert_eq!(zone.model.sending(), Some((53, 100)));
         assert_eq!(
             zone.model.uploaded(),
             Some(SendStep::Prompt {
                 text: "why?".into(),
-                attachments: vec![PromptAttachment::Upload { upload: 7 }, PromptAttachment::Upload { upload: 8 }],
+                attachments: vec![
+                    PromptAttachment::Upload { upload: 7 },
+                    PromptAttachment::Upload { upload: 8 }
+                ],
             })
         );
         assert_eq!(zone.model.sending(), None, "the send ends with its prompt");
-        assert_eq!(zone.model.attachments().len(), 2, "the draft stays until the prompt is taken");
+        assert_eq!(
+            zone.model.attachments().len(),
+            2,
+            "the draft stays until the prompt is taken"
+        );
     }
 
     /// Task 4.3: a refusal at each step ends the send, the reason shown and
@@ -1160,7 +1442,11 @@ mod tests {
             }
             let request = refused_at + 1;
             let why = "session 4: upload 2's bytes are a JPEG image, not a PNG";
-            assert_eq!(zone.model.replied(request, Err(ReplyError::Failed(why.into()))), Replied::Nothing);
+            assert_eq!(
+                zone.model
+                    .replied(request, Err(ReplyError::Failed(why.into()))),
+                Replied::Nothing
+            );
             assert_eq!(zone.model.sending(), None, "{refused_at}");
             assert_eq!(zone.model.refusal(), Some(why));
             assert_eq!(zone.model.attachments().len(), 2);
@@ -1169,7 +1455,8 @@ mod tests {
         let mut zone = Zone::ready();
         zone.model.attach(Draft::text("one", "1\n")).unwrap();
         zone.model.start_send("why?");
-        zone.model.not_sent(Sent::Upload, super::super::NotSent::Gone);
+        zone.model
+            .not_sent(Sent::Upload, super::super::NotSent::Gone);
         assert_eq!(zone.model.sending(), None);
         assert_eq!(zone.model.attachments().len(), 1);
     }
@@ -1183,14 +1470,23 @@ mod tests {
         zone.model.start_send("look");
         zone.model.uploading(3);
         zone.model.upload_progress(3, MIB as u64);
-        assert!(!zone.model.backspace_at_start(true, false), "the draft holds still while it goes");
+        assert!(
+            !zone.model.backspace_at_start(true, false),
+            "the draft holds still while it goes"
+        );
         assert_eq!(zone.model.stop_send(), Some(3));
         assert_eq!(zone.model.sending(), None);
         assert_eq!(zone.model.attachments().len(), 1);
         assert_eq!(zone.model.refusal(), None);
-        let late = zone.model.replied(3, Err(ReplyError::Failed("upload 3 is incomplete".into())));
+        let late = zone
+            .model
+            .replied(3, Err(ReplyError::Failed("upload 3 is incomplete".into())));
         assert_eq!(late, Replied::Nothing);
-        assert_eq!(zone.model.refusal(), None, "a stopped upload's answer is no one's");
+        assert_eq!(
+            zone.model.refusal(),
+            None,
+            "a stopped upload's answer is no one's"
+        );
         assert_eq!(zone.model.stop_send(), None, "once");
     }
 
@@ -1201,7 +1497,9 @@ mod tests {
         zone.model.attach(Draft::text("out", "ok\n")).unwrap();
         zone.model.start_send("why?");
         zone.model.uploading(3);
-        let Replied::Send(SendStep::Prompt { .. }) = zone.model.replied(3, Ok(())) else { panic!("the prompt") };
+        let Replied::Send(SendStep::Prompt { .. }) = zone.model.replied(3, Ok(())) else {
+            panic!("the prompt")
+        };
         zone.model.sent(4, zone.model.sent_prompt("why?", false));
         assert_eq!(zone.model.replied(4, Ok(())), Replied::ClearDraft);
         assert_eq!(zone.model.refusal(), None);
@@ -1213,17 +1511,32 @@ mod tests {
     #[test]
     fn a_drop_reads_each_file_and_refuses_a_directory() {
         let dropped = [
-            Dropped { path: PathBuf::from("/home/u/a.rs"), dir: false },
-            Dropped { path: PathBuf::from("/home/u/src"), dir: true },
+            Dropped {
+                path: PathBuf::from("/home/u/a.rs"),
+                dir: false,
+            },
+            Dropped {
+                path: PathBuf::from("/home/u/src"),
+                dir: true,
+            },
         ];
         assert_eq!(
             drop_plan(&dropped),
             [
-                DropStep::Read { path: PathBuf::from("/home/u/a.rs"), name: "a.rs".into() },
-                DropStep::Refuse { name: "src".into(), why: DropRefusal::Directory },
+                DropStep::Read {
+                    path: PathBuf::from("/home/u/a.rs"),
+                    name: "a.rs".into()
+                },
+                DropStep::Refuse {
+                    name: "src".into(),
+                    why: DropRefusal::Directory
+                },
             ]
         );
-        assert_eq!(DropRefusal::Directory.text("src"), "src is a directory, which can't be attached");
+        assert_eq!(
+            DropRefusal::Directory.text("src"),
+            "src is a directory, which can't be attached"
+        );
     }
 
     /// Task 4.2: an image is one by its first bytes for every host; else a
@@ -1244,30 +1557,91 @@ mod tests {
     /// the limit is refused with both sizes.
     #[test]
     fn a_dropped_file_is_text_an_image_or_refused() {
-        let text = |name, bytes: &[u8]| dropped_file(name, name, ReadFor::Text, bytes.len() as u64, Ok(bytes.to_vec()));
-        assert_eq!(text("notes.md", b"hi\n"), Ok(Draft::text("notes.md", "hi\n")));
-        assert_eq!(text("notes.png", b"hi\n"), Ok(Draft::text("notes.png", "hi\n")), "a name that lies");
+        let text = |name, bytes: &[u8]| {
+            dropped_file(
+                name,
+                name,
+                ReadFor::Text,
+                bytes.len() as u64,
+                Ok(bytes.to_vec()),
+            )
+        };
+        assert_eq!(
+            text("notes.md", b"hi\n"),
+            Ok(Draft::text("notes.md", "hi\n"))
+        );
+        assert_eq!(
+            text("notes.png", b"hi\n"),
+            Ok(Draft::text("notes.png", "hi\n")),
+            "a name that lies"
+        );
         assert_eq!(text("empty", b""), Ok(Draft::text("empty", "")));
-        assert_eq!(text("archive.zip", b"PK\x03\x04\xff\xfe"), Err(DropRefusal::Neither));
+        assert_eq!(
+            text("archive.zip", b"PK\x03\x04\xff\xfe"),
+            Err(DropRefusal::Neither)
+        );
         assert_eq!(
             DropRefusal::Neither.text("archive.zip"),
             "archive.zip is neither text nor an image that can be attached"
         );
-        let shot = dropped_file("logo.png", "/home/u/logo.png", ReadFor::Image(ImageType::Png), 20, Ok(png(20)));
+        let shot = dropped_file(
+            "logo.png",
+            "/home/u/logo.png",
+            ReadFor::Image(ImageType::Png),
+            20,
+            Ok(png(20)),
+        );
         assert_eq!(shot, Ok(image("logo.png", 20)));
-        assert_eq!(dropped_file("a.rs", "/home/u/a.rs", ReadFor::Link, 3, Ok(Vec::new())), Ok(Draft::link("/home/u/a.rs")));
+        assert_eq!(
+            dropped_file("a.rs", "/home/u/a.rs", ReadFor::Link, 3, Ok(Vec::new())),
+            Ok(Draft::link("/home/u/a.rs"))
+        );
 
         let limit = UPLOAD_LIMIT as u64;
-        let refused = dropped_file("big.log", "big.log", ReadFor::Text, 7 * MIB as u64, Ok(vec![b'x'; UPLOAD_LIMIT + 1]));
-        assert_eq!(refused, Err(DropRefusal::TooLong { bytes: 7 * MIB as u64, limit }));
+        let refused = dropped_file(
+            "big.log",
+            "big.log",
+            ReadFor::Text,
+            7 * MIB as u64,
+            Ok(vec![b'x'; UPLOAD_LIMIT + 1]),
+        );
         assert_eq!(
-            DropRefusal::TooLong { bytes: 7 * MIB as u64, limit }.text("big.log"),
+            refused,
+            Err(DropRefusal::TooLong {
+                bytes: 7 * MIB as u64,
+                limit
+            })
+        );
+        assert_eq!(
+            DropRefusal::TooLong {
+                bytes: 7 * MIB as u64,
+                limit
+            }
+            .text("big.log"),
             "big.log is 7 MiB, and an attachment takes at most 5 MiB"
         );
-        let refused = dropped_file("big.png", "big.png", ReadFor::Image(ImageType::Png), 6 * MIB as u64, Ok(png(IMAGE_LIMIT + 1)));
-        assert_eq!(refused, Err(DropRefusal::TooLong { bytes: 6 * MIB as u64, limit: IMAGE_LIMIT as u64 }));
+        let refused = dropped_file(
+            "big.png",
+            "big.png",
+            ReadFor::Image(ImageType::Png),
+            6 * MIB as u64,
+            Ok(png(IMAGE_LIMIT + 1)),
+        );
         assert_eq!(
-            dropped_file("gone", "gone", ReadFor::Text, 0, Err("permission denied".into())),
+            refused,
+            Err(DropRefusal::TooLong {
+                bytes: 6 * MIB as u64,
+                limit: IMAGE_LIMIT as u64
+            })
+        );
+        assert_eq!(
+            dropped_file(
+                "gone",
+                "gone",
+                ReadFor::Text,
+                0,
+                Err("permission denied".into())
+            ),
             Err(DropRefusal::Unreadable("permission denied".into()))
         );
     }
@@ -1278,14 +1652,34 @@ mod tests {
     /// bytes.
     #[test]
     fn a_paste_is_text_an_image_nothing_or_refused() {
-        let clip = |text: Option<&str>, image: Option<Vec<u8>>| Clipboard { text: text.map(str::to_string), image };
+        let clip = |text: Option<&str>, image: Option<Vec<u8>>| Clipboard {
+            text: text.map(str::to_string),
+            image,
+        };
         let shot = || Some(png(64));
-        assert_eq!(paste_plan(clip(Some("hi"), None), false), Paste::Text("hi".into()));
-        assert_eq!(paste_plan(clip(None, shot()), false), Paste::Image(image(PASTED_IMAGE, 64)));
-        assert_eq!(paste_plan(clip(Some("hi"), shot()), false), Paste::Text("hi".into()), "text wins a plain paste");
-        assert_eq!(paste_plan(clip(Some("hi"), shot()), true), Paste::Image(image(PASTED_IMAGE, 64)), "Paste Image");
+        assert_eq!(
+            paste_plan(clip(Some("hi"), None), false),
+            Paste::Text("hi".into())
+        );
+        assert_eq!(
+            paste_plan(clip(None, shot()), false),
+            Paste::Image(image(PASTED_IMAGE, 64))
+        );
+        assert_eq!(
+            paste_plan(clip(Some("hi"), shot()), false),
+            Paste::Text("hi".into()),
+            "text wins a plain paste"
+        );
+        assert_eq!(
+            paste_plan(clip(Some("hi"), shot()), true),
+            Paste::Image(image(PASTED_IMAGE, 64)),
+            "Paste Image"
+        );
         assert_eq!(paste_plan(clip(None, None), false), Paste::Nothing);
-        assert_eq!(paste_plan(clip(Some("hi"), None), true), Paste::Refused(PasteRefusal::NoImage));
+        assert_eq!(
+            paste_plan(clip(Some("hi"), None), true),
+            Paste::Refused(PasteRefusal::NoImage)
+        );
         assert_eq!(PasteRefusal::NoImage.text(), "the clipboard holds no image");
 
         // Each of GPUI's clipboard formats, by its bytes.
@@ -1301,8 +1695,15 @@ mod tests {
         for (format, head, kind) in heads {
             let plan = paste_plan(clip(None, Some(head.to_vec())), true);
             match kind {
-                Some(kind) => assert!(matches!(plan, Paste::Image(Draft::Image { kind: got, .. }) if got == kind), "{format:?}"),
-                None => assert_eq!(plan, Paste::Refused(PasteRefusal::Unsupported), "{format:?}"),
+                Some(kind) => assert!(
+                    matches!(plan, Paste::Image(Draft::Image { kind: got, .. }) if got == kind),
+                    "{format:?}"
+                ),
+                None => assert_eq!(
+                    plan,
+                    Paste::Refused(PasteRefusal::Unsupported),
+                    "{format:?}"
+                ),
             }
         }
         assert_eq!(
@@ -1312,11 +1713,20 @@ mod tests {
     }
 
     fn kept(id: u64, name: &str, bytes: u64) -> Attachment {
-        Attachment::Text { id: AttachmentId(id), name: name.into(), bytes }
+        Attachment::Text {
+            id: AttachmentId(id),
+            name: name.into(),
+            bytes,
+        }
     }
 
     fn kept_image(id: u64, name: &str, bytes: u64) -> Attachment {
-        Attachment::Image { id: AttachmentId(id), name: name.into(), kind: ImageType::Png, bytes }
+        Attachment::Image {
+            id: AttachmentId(id),
+            name: name.into(),
+            kind: ImageType::Png,
+            bytes,
+        }
     }
 
     /// Task 4.2 (design decision 13, and `agents-prompt-images`' decision
@@ -1329,21 +1739,64 @@ mod tests {
         use crate::agent::transcript::Slot;
         let sent = PromptSent {
             text: "why?".into(),
-            attachments: vec![Draft::text("cargo test", "ok\n"), Draft::link("src/a.rs"), image("shot.png", 40)],
+            attachments: vec![
+                Draft::text("cargo test", "ok\n"),
+                Draft::link("src/a.rs"),
+                image("shot.png", 40),
+            ],
             after: None,
         };
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-        let logged = |attachments: Vec<Attachment>| vec![(EntryId(1), user_with("why?", attachments))];
-        let same = logged(vec![kept(1, "cargo test", 3), link.clone(), kept_image(2, "shot.png", 40)]);
+        let link = Attachment::Link {
+            path: "src/a.rs".into(),
+            name: "a.rs".into(),
+        };
+        let logged =
+            |attachments: Vec<Attachment>| vec![(EntryId(1), user_with("why?", attachments))];
+        let same = logged(vec![
+            kept(1, "cargo test", 3),
+            link.clone(),
+            kept_image(2, "shot.png", 40),
+        ]);
         assert_eq!(taken(&sent, &same, None, &Slot::Empty), Taken::Yes);
         let fewer = logged(vec![kept(1, "cargo test", 3), link.clone()]);
-        assert_eq!(taken(&sent, &fewer, None, &Slot::Empty), Taken::No, "one fewer");
-        let other = logged(vec![kept(1, "cargo test", 3), link.clone(), kept_image(2, "shot.png", 41)]);
-        assert_eq!(taken(&sent, &other, None, &Slot::Empty), Taken::No, "another size");
-        let text = logged(vec![kept(1, "cargo test", 3), link.clone(), kept(2, "shot.png", 40)]);
-        assert_eq!(taken(&sent, &text, None, &Slot::Empty), Taken::No, "a text, not an image");
-        assert_eq!(taken(&sent, &logged(Vec::new()), None, &Slot::Empty), Taken::No, "the text alone");
-        let waiting = Slot::Waiting { text: "why?".into(), attachments: vec![kept(1, "cargo test", 3), link, kept_image(2, "shot.png", 40)] };
+        assert_eq!(
+            taken(&sent, &fewer, None, &Slot::Empty),
+            Taken::No,
+            "one fewer"
+        );
+        let other = logged(vec![
+            kept(1, "cargo test", 3),
+            link.clone(),
+            kept_image(2, "shot.png", 41),
+        ]);
+        assert_eq!(
+            taken(&sent, &other, None, &Slot::Empty),
+            Taken::No,
+            "another size"
+        );
+        let text = logged(vec![
+            kept(1, "cargo test", 3),
+            link.clone(),
+            kept(2, "shot.png", 40),
+        ]);
+        assert_eq!(
+            taken(&sent, &text, None, &Slot::Empty),
+            Taken::No,
+            "a text, not an image"
+        );
+        assert_eq!(
+            taken(&sent, &logged(Vec::new()), None, &Slot::Empty),
+            Taken::No,
+            "the text alone"
+        );
+        let waiting = Slot::Waiting {
+            text: "why?".into(),
+            attachments: vec![
+                kept(1, "cargo test", 3),
+                link,
+                kept_image(2, "shot.png", 40),
+            ],
+        };
         assert_eq!(taken(&sent, &[], None, &waiting), Taken::Yes);
     }
 
@@ -1356,7 +1809,11 @@ mod tests {
             .map(|block| {
                 let what = match &block.body {
                     BlockBody::UserText { text } => format!("text {text}"),
-                    BlockBody::Attached { index, attachment, state } => {
+                    BlockBody::Attached {
+                        index,
+                        attachment,
+                        state,
+                    } => {
                         format!("attached {index} {} {}", attachment.name(), state.name())
                     }
                     other => format!("{other:?}"),
@@ -1373,8 +1830,18 @@ mod tests {
     #[test]
     fn a_user_message_draws_its_attachments_under_its_text() {
         let mut zone = Zone::ready();
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-        let message = user_with("why?", vec![kept(5, "cargo test", 3), link, kept_image(6, "shot.png", 20)]);
+        let link = Attachment::Link {
+            path: "src/a.rs".into(),
+            name: "a.rs".into(),
+        };
+        let message = user_with(
+            "why?",
+            vec![
+                kept(5, "cargo test", 3),
+                link,
+                kept_image(6, "shot.png", 20),
+            ],
+        );
         zone.feed(&[added(1, message.clone())]);
         let closed = [
             (0, false, "text why?".to_string()),
@@ -1384,17 +1851,33 @@ mod tests {
         ];
         assert_eq!(drawn(&zone), closed);
 
-        assert_eq!(zone.model.press_row(EntryId(1), 0), RowPress::Read { id: 5, offset: 0 });
-        zone.model.sent(3, Sent::Read { entry: EntryId(1), index: 0 });
+        assert_eq!(
+            zone.model.press_row(EntryId(1), 0),
+            RowPress::Read { id: 5, offset: 0 }
+        );
+        zone.model.sent(
+            3,
+            Sent::Read {
+                entry: EntryId(1),
+                index: 0,
+            },
+        );
         let splices = zone.model.draw(Due::All);
         assert!(!splices.is_empty(), "the row is drawn again");
         assert_eq!(drawn(&zone)[1].2, "attached 0 cargo test loading");
-        assert_eq!(zone.model.attachment_piece(3, 0, 3, b"ok\n"), RowPress::Nothing);
+        assert_eq!(
+            zone.model.attachment_piece(3, 0, 3, b"ok\n"),
+            RowPress::Nothing
+        );
         zone.model.draw(Due::All);
         assert_eq!(drawn(&zone)[1].2, "attached 0 cargo test shown");
 
         zone.replay(&[ready(), added(1, message)]);
-        assert_eq!(drawn(&zone)[1].2, "attached 0 cargo test shown", "the same conversation: the row stays open");
+        assert_eq!(
+            drawn(&zone)[1].2,
+            "attached 0 cargo test shown",
+            "the same conversation: the row stays open"
+        );
         assert_eq!(drawn(&zone).len(), 4);
     }
 
@@ -1404,32 +1887,76 @@ mod tests {
     #[test]
     fn a_rows_text_is_asked_for_shown_and_dropped_on_closing() {
         let mut zone = Zone::ready();
-        let link = Attachment::Link { path: "src/a.rs".into(), name: "a.rs".into() };
-        zone.feed(&[added(1, user_with("why?", vec![kept(5, "cargo test", 3), link]))]);
+        let link = Attachment::Link {
+            path: "src/a.rs".into(),
+            name: "a.rs".into(),
+        };
+        zone.feed(&[added(
+            1,
+            user_with("why?", vec![kept(5, "cargo test", 3), link]),
+        )]);
         let entry = EntryId(1);
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
-        assert_eq!(zone.model.press_row(entry, 1), RowPress::Nothing, "a link has no text to open");
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 });
+        assert_eq!(
+            zone.model.press_row(entry, 1),
+            RowPress::Nothing,
+            "a link has no text to open"
+        );
+        assert_eq!(
+            zone.model.press_row(entry, 0),
+            RowPress::Read { id: 5, offset: 0 }
+        );
         zone.model.sent(9, Sent::Read { entry, index: 0 });
-        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 0, total: 3 });
+        assert_eq!(
+            *zone.model.row_state(entry, 0),
+            AttachedState::Loading { got: 0, total: 3 }
+        );
         zone.model.attachment_piece(9, 0, 3, b"ok\n");
-        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Text { text: "ok\n".into(), total: 3 });
+        assert_eq!(
+            *zone.model.row_state(entry, 0),
+            AttachedState::Text {
+                text: "ok\n".into(),
+                total: 3
+            }
+        );
         assert_eq!(zone.model.press_row(entry, 0), RowPress::Nothing);
-        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed, "closed, its text dropped");
+        assert_eq!(
+            *zone.model.row_state(entry, 0),
+            AttachedState::Closed,
+            "closed, its text dropped"
+        );
 
         // Closed before the answer: the answer is dropped.
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 });
+        assert_eq!(
+            zone.model.press_row(entry, 0),
+            RowPress::Read { id: 5, offset: 0 }
+        );
         zone.model.sent(10, Sent::Read { entry, index: 0 });
         zone.model.press_row(entry, 0);
-        assert_eq!(zone.model.attachment_piece(10, 0, 3, b"late\n"), RowPress::Nothing);
+        assert_eq!(
+            zone.model.attachment_piece(10, 0, 3, b"late\n"),
+            RowPress::Nothing
+        );
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
 
         // Gone from the server.
         zone.model.press_row(entry, 0);
         zone.model.sent(11, Sent::Read { entry, index: 0 });
-        zone.model.replied(11, Err(ReplyError::Failed("session 8: attachment 5 is no longer kept".into())));
-        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Gone(NO_LONGER_KEPT.into()));
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 }, "a gone row asks again");
+        zone.model.replied(
+            11,
+            Err(ReplyError::Failed(
+                "session 8: attachment 5 is no longer kept".into(),
+            )),
+        );
+        assert_eq!(
+            *zone.model.row_state(entry, 0),
+            AttachedState::Gone(NO_LONGER_KEPT.into())
+        );
+        assert_eq!(
+            zone.model.press_row(entry, 0),
+            RowPress::Read { id: 5, offset: 0 },
+            "a gone row asks again"
+        );
     }
 
     /// Task 4.4: an image row fetches piece by piece, loading with what
@@ -1439,17 +1966,41 @@ mod tests {
     fn an_image_row_loads_piece_by_piece_and_shows_once_whole() {
         let mut zone = Zone::ready();
         let shot = png(10);
-        zone.feed(&[added(1, user_with("look", vec![kept_image(6, "shot.png", 10), kept_image(7, "lie.png", 4)]))]);
+        zone.feed(&[added(
+            1,
+            user_with(
+                "look",
+                vec![kept_image(6, "shot.png", 10), kept_image(7, "lie.png", 4)],
+            ),
+        )]);
         let entry = EntryId(1);
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 6, offset: 0 });
+        assert_eq!(
+            zone.model.press_row(entry, 0),
+            RowPress::Read { id: 6, offset: 0 }
+        );
         zone.model.sent(1, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(1, 0, 10, &shot[..6]), RowPress::Read { id: 6, offset: 6 });
-        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 6, total: 10 });
+        assert_eq!(
+            zone.model.attachment_piece(1, 0, 10, &shot[..6]),
+            RowPress::Read { id: 6, offset: 6 }
+        );
+        assert_eq!(
+            *zone.model.row_state(entry, 0),
+            AttachedState::Loading { got: 6, total: 10 }
+        );
         zone.model.sent(2, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(2, 6, 10, &shot[6..]), RowPress::Nothing);
-        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Image(Bytes::new(shot.clone())));
+        assert_eq!(
+            zone.model.attachment_piece(2, 6, 10, &shot[6..]),
+            RowPress::Nothing
+        );
+        assert_eq!(
+            *zone.model.row_state(entry, 0),
+            AttachedState::Image(Bytes::new(shot.clone()))
+        );
 
-        assert_eq!(zone.model.press_row(entry, 1), RowPress::Read { id: 7, offset: 0 });
+        assert_eq!(
+            zone.model.press_row(entry, 1),
+            RowPress::Read { id: 7, offset: 0 }
+        );
         zone.model.sent(3, Sent::Read { entry, index: 1 });
         zone.model.attachment_piece(3, 0, 4, b"oops");
         assert_eq!(*zone.model.row_state(entry, 1), AttachedState::Undrawable);
@@ -1457,12 +2008,21 @@ mod tests {
 
         // Closed while loading: the next piece's answer is dropped.
         zone.model.press_row(entry, 0);
-        assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 6, offset: 0 });
+        assert_eq!(
+            zone.model.press_row(entry, 0),
+            RowPress::Read { id: 6, offset: 0 }
+        );
         zone.model.sent(4, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(4, 0, 10, &shot[..6]), RowPress::Read { id: 6, offset: 6 });
+        assert_eq!(
+            zone.model.attachment_piece(4, 0, 10, &shot[..6]),
+            RowPress::Read { id: 6, offset: 6 }
+        );
         zone.model.sent(5, Sent::Read { entry, index: 0 });
         zone.model.press_row(entry, 0);
-        assert_eq!(zone.model.attachment_piece(5, 6, 10, &shot[6..]), RowPress::Nothing);
+        assert_eq!(
+            zone.model.attachment_piece(5, 6, 10, &shot[6..]),
+            RowPress::Nothing
+        );
         assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
     }
 
@@ -1480,12 +2040,23 @@ mod tests {
         let mut first = vec![b'a'; 200 * 1024];
         first[0] = b'#';
         zone.model.sent(1, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(1, 0, total, &first), RowPress::Read { id: 5, offset: 200 * 1024 });
+        assert_eq!(
+            zone.model.attachment_piece(1, 0, total, &first),
+            RowPress::Read {
+                id: 5,
+                offset: 200 * 1024
+            }
+        );
         let mut second = vec![b'b'; 56 * 1024 - 1];
         second.extend_from_slice("é".as_bytes());
         zone.model.sent(2, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(2, 200 * 1024, total, &second), RowPress::Nothing);
-        let AttachedState::Text { text, total: whole } = zone.model.row_state(entry, 0) else { panic!("shown") };
+        assert_eq!(
+            zone.model.attachment_piece(2, 200 * 1024, total, &second),
+            RowPress::Nothing
+        );
+        let AttachedState::Text { text, total: whole } = zone.model.row_state(entry, 0) else {
+            panic!("shown")
+        };
         assert_eq!(*whole, total);
         assert_eq!(text.len(), 256 * 1024 - 1, "the cut character is left out");
         assert!(text.starts_with('#') && text.ends_with('b'));
@@ -1501,10 +2072,22 @@ mod tests {
         let entry = EntryId(1);
         zone.model.press_row(entry, 0);
         zone.model.sent(1, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(99, 0, 6, b"abc"), RowPress::Nothing);
-        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Loading { got: 0, total: 6 });
-        assert_eq!(zone.model.attachment_piece(1, 3, 6, b"abc"), RowPress::Nothing);
-        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Gone(UNREADABLE_ANSWER.into()));
+        assert_eq!(
+            zone.model.attachment_piece(99, 0, 6, b"abc"),
+            RowPress::Nothing
+        );
+        assert_eq!(
+            *zone.model.row_state(entry, 0),
+            AttachedState::Loading { got: 0, total: 6 }
+        );
+        assert_eq!(
+            zone.model.attachment_piece(1, 3, 6, b"abc"),
+            RowPress::Nothing
+        );
+        assert_eq!(
+            *zone.model.row_state(entry, 0),
+            AttachedState::Gone(UNREADABLE_ANSWER.into())
+        );
     }
 
     /// A security review: an answer claiming a total far above the
@@ -1516,13 +2099,25 @@ mod tests {
     #[test]
     fn an_answer_past_the_recorded_size_stops_at_its_cap() {
         let mut zone = Zone::ready();
-        zone.feed(&[added(1, user_with("look", vec![kept_image(6, "shot.png", 10), kept(7, "log", 3 * MIB as u64)]))]);
+        zone.feed(&[added(
+            1,
+            user_with(
+                "look",
+                vec![
+                    kept_image(6, "shot.png", 10),
+                    kept(7, "log", 3 * MIB as u64),
+                ],
+            ),
+        )]);
         let entry = EntryId(1);
         let gone = AttachedState::Gone(UNREADABLE_ANSWER.into());
         // A claimed total of 1 TiB: nothing is kept, nothing more asked.
         zone.model.press_row(entry, 0);
         zone.model.sent(1, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(1, 0, 1 << 40, &png(6)), RowPress::Nothing);
+        assert_eq!(
+            zone.model.attachment_piece(1, 0, 1 << 40, &png(6)),
+            RowPress::Nothing
+        );
         assert_eq!(*zone.model.row_state(entry, 0), gone);
         assert!(zone.model.fetched.is_empty(), "nothing buffered");
 
@@ -1530,24 +2125,39 @@ mod tests {
         // buffering past the recorded 10 bytes.
         zone.model.press_row(entry, 0);
         zone.model.sent(2, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(2, 0, 10, &png(8)), RowPress::Read { id: 6, offset: 8 });
+        assert_eq!(
+            zone.model.attachment_piece(2, 0, 10, &png(8)),
+            RowPress::Read { id: 6, offset: 8 }
+        );
         zone.model.sent(3, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(3, 8, 10, &[0; 1024]), RowPress::Nothing);
+        assert_eq!(
+            zone.model.attachment_piece(3, 8, 10, &[0; 1024]),
+            RowPress::Nothing
+        );
         assert_eq!(*zone.model.row_state(entry, 0), gone);
         assert!(zone.model.fetched.is_empty(), "its buffer dropped");
 
         // An empty piece before the end: not left loading.
         zone.model.press_row(entry, 0);
         zone.model.sent(4, Sent::Read { entry, index: 0 });
-        assert_eq!(zone.model.attachment_piece(4, 0, 10, &[]), RowPress::Nothing);
+        assert_eq!(
+            zone.model.attachment_piece(4, 0, 10, &[]),
+            RowPress::Nothing
+        );
         assert_eq!(*zone.model.row_state(entry, 0), gone);
 
         // A text that keeps coming is taken only to its view: the buffer
         // holds 256 KiB however much a piece carries.
         zone.model.press_row(entry, 1);
         zone.model.sent(5, Sent::Read { entry, index: 1 });
-        assert_eq!(zone.model.attachment_piece(5, 0, 3 * MIB as u64, &vec![b'x'; MIB]), RowPress::Nothing);
-        let AttachedState::Text { text, total } = zone.model.row_state(entry, 1) else { panic!("shown") };
+        assert_eq!(
+            zone.model
+                .attachment_piece(5, 0, 3 * MIB as u64, &vec![b'x'; MIB]),
+            RowPress::Nothing
+        );
+        let AttachedState::Text { text, total } = zone.model.row_state(entry, 1) else {
+            panic!("shown")
+        };
         assert_eq!((text.len() as u64, *total), (TEXT_VIEW, 3 * MIB as u64));
     }
 
@@ -1559,18 +2169,34 @@ mod tests {
     fn an_answer_with_another_total_is_refused() {
         let mut zone = Zone::ready();
         let huge = (IMAGE_LIMIT as u64) * 4;
-        zone.feed(&[added(1, user_with("look", vec![kept_image(6, "shot.png", 10), kept_image(8, "huge.png", huge)]))]);
+        zone.feed(&[added(
+            1,
+            user_with(
+                "look",
+                vec![
+                    kept_image(6, "shot.png", 10),
+                    kept_image(8, "huge.png", huge),
+                ],
+            ),
+        )]);
         let entry = EntryId(1);
         let gone = AttachedState::Gone(UNREADABLE_ANSWER.into());
         for (request, total) in [(1, 9), (2, 11)] {
             zone.model.press_row(entry, 0);
             zone.model.sent(request, Sent::Read { entry, index: 0 });
-            assert_eq!(zone.model.attachment_piece(request, 0, total, &png(4)), RowPress::Nothing, "total {total}");
+            assert_eq!(
+                zone.model.attachment_piece(request, 0, total, &png(4)),
+                RowPress::Nothing,
+                "total {total}"
+            );
             assert_eq!(*zone.model.row_state(entry, 0), gone, "total {total}");
         }
         zone.model.press_row(entry, 1);
         zone.model.sent(3, Sent::Read { entry, index: 1 });
-        assert_eq!(zone.model.attachment_piece(3, 0, huge, &png(1024)), RowPress::Nothing);
+        assert_eq!(
+            zone.model.attachment_piece(3, 0, huge, &png(1024)),
+            RowPress::Nothing
+        );
         assert_eq!(*zone.model.row_state(entry, 1), gone);
         assert!(zone.model.fetched.is_empty());
     }

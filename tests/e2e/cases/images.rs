@@ -21,13 +21,14 @@ const IMAGES: &str = r#"{"promptCapabilities":{"embeddedContext":true,"image":tr
 
 /// An 8×8 PNG, a red and green gradient on blue: a picture GPUI draws.
 const SHOT: [u8; 166] = [
-    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0, 75, 109, 41,
-    220, 0, 0, 0, 109, 73, 68, 65, 84, 120, 218, 21, 206, 81, 17, 0, 81, 8, 66, 81, 163, 24, 133, 40, 68, 49, 202, 141,
-    66, 20, 162, 236, 91, 63, 57, 12, 227, 204, 176, 131, 6, 15, 55, 48, 100, 232, 48, 179, 236, 162, 197, 203, 45, 44,
-    89, 186, 15, 196, 10, 9, 139, 19, 136, 136, 234, 129, 89, 35, 99, 115, 6, 19, 83, 63, 56, 246, 208, 225, 227, 14,
-    142, 28, 189, 7, 255, 236, 27, 120, 213, 23, 254, 23, 232, 123, 98, 194, 6, 5, 135, 203, 31, 39, 52, 15, 202, 22,
-    21, 151, 235, 95, 78, 105, 249, 0, 222, 168, 96, 1, 180, 155, 180, 109, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
-    130,
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0,
+    0, 0, 75, 109, 41, 220, 0, 0, 0, 109, 73, 68, 65, 84, 120, 218, 21, 206, 81, 17, 0, 81, 8, 66,
+    81, 163, 24, 133, 40, 68, 49, 202, 141, 66, 20, 162, 236, 91, 63, 57, 12, 227, 204, 176, 131,
+    6, 15, 55, 48, 100, 232, 48, 179, 236, 162, 197, 203, 45, 44, 89, 186, 15, 196, 10, 9, 139, 19,
+    136, 136, 234, 129, 89, 35, 99, 115, 6, 19, 83, 63, 56, 246, 208, 225, 227, 14, 142, 28, 189,
+    7, 255, 236, 27, 120, 213, 23, 254, 23, 232, 123, 98, 194, 6, 5, 135, 203, 31, 39, 52, 15, 202,
+    22, 21, 151, 235, 95, 78, 105, 249, 0, 222, 168, 96, 1, 180, 155, 180, 109, 0, 0, 0, 0, 73, 69,
+    78, 68, 174, 66, 96, 130,
 ];
 
 const MIB: usize = 1024 * 1024;
@@ -35,7 +36,9 @@ const MIB: usize = 1024 * 1024;
 /// The fake agent's hash of bytes (`script::hash`): 64-bit FNV-1a, as 16
 /// hex digits.
 fn hash(bytes: &[u8]) -> String {
-    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
     format!("{hash:016x}")
 }
 
@@ -81,7 +84,12 @@ const DONE: &str = "agent \"Done.\"";
 
 /// `script`'s agent answering each of `turns` prompts with `Done.`.
 fn answering(script: Script, turns: usize) -> Script {
-    (0..turns).fold(script, |script, _| script.step("expect session/prompt").step(says("Done.")).step(stop("end_turn")))
+    (0..turns).fold(script, |script, _| {
+        script
+            .step("expect session/prompt")
+            .step(says("Done."))
+            .step(stop("end_turn"))
+    })
 }
 
 /// The prompts the agent summed up in `prompts`, each its parts.
@@ -110,10 +118,19 @@ fn profile(ctx: &Ctx, label: &str, script: Script) -> Result<String> {
 fn kept_files(ctx: &Ctx) -> Vec<PathBuf> {
     let root = crate::common::server::cache_dir(&ctx.server_dir).join("attachments");
     let mut files = Vec::new();
-    let Ok(stores) = std::fs::read_dir(&root) else { return files };
+    let Ok(stores) = std::fs::read_dir(&root) else {
+        return files;
+    };
     for store in stores.flatten() {
-        let Ok(entries) = std::fs::read_dir(store.path()) else { continue };
-        files.extend(entries.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n != "expires")));
+        let Ok(entries) = std::fs::read_dir(store.path()) else {
+            continue;
+        };
+        files.extend(
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.file_name().is_some_and(|n| n != "expires")),
+        );
     }
     files.sort();
     files
@@ -121,7 +138,11 @@ fn kept_files(ctx: &Ctx) -> Vec<PathBuf> {
 
 /// The kept files' hashes, sorted.
 fn kept_hashes(ctx: &Ctx) -> Vec<String> {
-    let mut hashes: Vec<String> = kept_files(ctx).iter().filter_map(|p| std::fs::read(p).ok()).map(|b| hash(&b)).collect();
+    let mut hashes: Vec<String> = kept_files(ctx)
+        .iter()
+        .filter_map(|p| std::fs::read(p).ok())
+        .map(|b| hash(&b))
+        .collect();
     hashes.sort();
     hashes
 }
@@ -148,7 +169,11 @@ pub fn attach(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(12.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"what is it?\""), "entries {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_entry(1) == Some("user attachments=1 \"what is it?\""),
+        "entries {:?}",
+        out.dump.agent
+    );
     let attached = out.dump.agent_attached(1);
     ensure!(
         attached.len() == 1
@@ -156,20 +181,45 @@ pub fn attach(ctx: &Ctx) -> Result<Outcome> {
             && attached[0].ends_with(r#"type=png name="shot.png" bytes=166 state=closed"#),
         "attached {attached:?}"
     );
-    ensure!(out.dump.agent_draft().is_empty(), "the draft stayed {:?}", out.dump.agent);
-    ensure!(out.dump.agent.iter().all(|line| !line.starts_with("working")), "a working row: {:?}", out.dump.agent);
-    ensure!(out.dump.motion.as_deref() == Some("stopped"), "motion {:?}", out.dump.motion);
-    let sent = summaries(&prompts)?;
-    let [parts] = sent.as_slice() else { return Err(format!("prompts {sent:?}")) };
-    let images = of(parts, "image");
-    let [image] = images.as_slice() else { return Err(format!("parts {parts:?}")) };
     ensure!(
-        image["mimeType"] == "image/png" && image["bytes"] == SHOT.len() && image["hash"] == hash(&SHOT).as_str(),
+        out.dump.agent_draft().is_empty(),
+        "the draft stayed {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump
+            .agent
+            .iter()
+            .all(|line| !line.starts_with("working")),
+        "a working row: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.motion.as_deref() == Some("stopped"),
+        "motion {:?}",
+        out.dump.motion
+    );
+    let sent = summaries(&prompts)?;
+    let [parts] = sent.as_slice() else {
+        return Err(format!("prompts {sent:?}"));
+    };
+    let images = of(parts, "image");
+    let [image] = images.as_slice() else {
+        return Err(format!("parts {parts:?}"));
+    };
+    ensure!(
+        image["mimeType"] == "image/png"
+            && image["bytes"] == SHOT.len()
+            && image["hash"] == hash(&SHOT).as_str(),
         "image {image}, expected {}",
         hash(&SHOT)
     );
     ensure!(of(parts, "text").len() == 1, "parts {parts:?}");
-    ensure!(kept_hashes(ctx) == [hash(&SHOT)], "kept {:?}", kept_files(ctx));
+    ensure!(
+        kept_hashes(ctx) == [hash(&SHOT)],
+        "kept {:?}",
+        kept_files(ctx)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -183,16 +233,31 @@ pub fn attach(ctx: &Ctx) -> Result<Outcome> {
 pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
     let big = file(ctx, "big.png", &png(5 * MIB + 1, 1))?;
     let config = profile(ctx, "big", ready(&ctx.dir.join("big.jsonl"), IMAGES))?;
-    let out = Run::new(ctx, "big").config(&config).agent("Fake").wait_for(READY).attach_file(&big).dump_after_last_step(NOTICE_SHOWN).run()?;
+    let out = Run::new(ctx, "big")
+        .config(&config)
+        .agent("Fake")
+        .wait_for(READY)
+        .attach_file(&big)
+        .dump_after_last_step(NOTICE_SHOWN)
+        .run()?;
     waited(&out)?;
-    ensure!(out.dump.agent_draft().is_empty(), "big: draft {:?}", out.dump.agent);
     ensure!(
-        out.dump.config.as_deref() == Some("big.png is 5 MiB, and an attachment takes at most 5 MiB"),
+        out.dump.agent_draft().is_empty(),
+        "big: draft {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.config.as_deref()
+            == Some("big.png is 5 MiB, and an attachment takes at most 5 MiB"),
         "big: config line {:?}",
         out.dump.config
     );
 
-    let (a, b, c) = (file(ctx, "a.png", &png(3 * MIB, 2))?, file(ctx, "b.png", &png(3 * MIB, 3))?, file(ctx, "c.png", &png(3 * MIB, 4))?);
+    let (a, b, c) = (
+        file(ctx, "a.png", &png(3 * MIB, 2))?,
+        file(ctx, "b.png", &png(3 * MIB, 3))?,
+        file(ctx, "c.png", &png(3 * MIB, 4))?,
+    );
     let tiff = file(ctx, "scan.tiff", b"II*\0\x08\0\0\0 a TIFF's header")?;
     let config = profile(ctx, "third", ready(&ctx.dir.join("third.jsonl"), IMAGES))?;
     let out = Run::new(ctx, "third")
@@ -211,12 +276,19 @@ pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
     waited(&out)?;
     let draft = out.dump.agent_draft();
     ensure!(
-        draft.len() == 3 && draft[2] == format!(r#"index=2 kind=link path="{}" name="scan.tiff""#, tiff.display()),
+        draft.len() == 3
+            && draft[2]
+                == format!(
+                    r#"index=2 kind=link path="{}" name="scan.tiff""#,
+                    tiff.display()
+                ),
         "third: draft {draft:?}"
     );
     ensure!(
         out.dump.config.as_deref()
-            == Some("c.png would bring the prompt's images to 9 MiB, and a prompt takes at most 8 MiB of images"),
+            == Some(
+                "c.png would bring the prompt's images to 9 MiB, and a prompt takes at most 8 MiB of images"
+            ),
         "third: config line {:?}",
         out.dump.config
     );
@@ -245,15 +317,27 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .send("two")
         .key("enter")
         .wait_for("queued waiting attachments=1 \"two\"");
-    let out = from_shell(run, &format!("touch '{}'", g1.display()), true).wait_for(DONE).dump_at(16.0).run()?;
+    let out = from_shell(run, &format!("touch '{}'", g1.display()), true)
+        .wait_for(DONE)
+        .dump_at(16.0)
+        .run()?;
     waited(&out)?;
     let sent = summaries(&prompts)?;
-    ensure!(sent.len() == 2 && of(&sent[0], "image").is_empty(), "queue: prompts {sent:?}");
+    ensure!(
+        sent.len() == 2 && of(&sent[0], "image").is_empty(),
+        "queue: prompts {sent:?}"
+    );
     let images = of(&sent[1], "image");
-    ensure!(images.len() == 1 && images[0]["hash"] == hash(&SHOT).as_str(), "queue: second prompt {:?}", sent[1]);
+    ensure!(
+        images.len() == 1 && images[0]["hash"] == hash(&SHOT).as_str(),
+        "queue: second prompt {:?}",
+        sent[1]
+    );
 
     let prompts = ctx.dir.join("discard.jsonl");
-    let script = ready(&prompts, IMAGES).step("expect session/prompt").step(format!("wait-file {}", gate(ctx, "never").display()));
+    let script = ready(&prompts, IMAGES)
+        .step("expect session/prompt")
+        .step(format!("wait-file {}", gate(ctx, "never").display()));
     let config = profile(ctx, "discard", script)?;
     let lone = file(ctx, "lone.png", &png(4096, 5))?;
     let out = Run::new(ctx, "discard")
@@ -270,9 +354,16 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(10.0)
         .run()?;
     waited(&out)?;
-    ensure!(!out.dump.agent.iter().any(|l| l.starts_with("queued")), "discard: queued {:?}", out.dump.agent);
+    ensure!(
+        !out.dump.agent.iter().any(|l| l.starts_with("queued")),
+        "discard: queued {:?}",
+        out.dump.agent
+    );
     let lone_hash = hash(&png(4096, 5));
-    ctx.scale().eventually(5.0, "the discarded image removed", || !kept_hashes(ctx).contains(&lone_hash))?;
+    ctx.scale()
+        .eventually(5.0, "the discarded image removed", || {
+            !kept_hashes(ctx).contains(&lone_hash)
+        })?;
     Ok(Outcome::Pass)
 }
 
@@ -282,7 +373,9 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
 /// shows both references, and both files are still kept.
 pub fn restore(ctx: &Ctx) -> Result<Outcome> {
     let prompts = ctx.dir.join("restore.jsonl");
-    let script = ready(&prompts, IMAGES).step("expect session/prompt").step(format!("wait-file {}", gate(ctx, "never").display()));
+    let script = ready(&prompts, IMAGES)
+        .step("expect session/prompt")
+        .step(format!("wait-file {}", gate(ctx, "never").display()));
     let config = profile(ctx, "restore", script)?;
     let (one, two) = (png(2048, 6), png(3072, 7));
     let (first, second) = (file(ctx, "one.png", &one)?, file(ctx, "two.png", &two)?);
@@ -305,18 +398,36 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
-    let out = Run::new(ctx, "restored").config(&config).restore().wait_for(waiting).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "restored")
+        .config(&config)
+        .restore()
+        .wait_for(waiting)
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
-    ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"one\""), "restored: entries {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_entry(1) == Some("user attachments=1 \"one\""),
+        "restored: entries {:?}",
+        out.dump.agent
+    );
     let attached = out.dump.agent_attached(1);
     ensure!(
-        attached.len() == 1 && attached[0].ends_with(r#"type=png name="one.png" bytes=2048 state=closed"#),
+        attached.len() == 1
+            && attached[0].ends_with(r#"type=png name="one.png" bytes=2048 state=closed"#),
         "restored: attached {attached:?}"
     );
     let mut expected = vec![hash(&one), hash(&two)];
     expected.sort();
-    ensure!(kept_hashes(ctx) == expected, "restored: kept {:?}", kept_files(ctx));
-    ensure!(summaries(&prompts)?.len() == 1, "restored: prompts {:?}", summaries(&prompts)?);
+    ensure!(
+        kept_hashes(ctx) == expected,
+        "restored: kept {:?}",
+        kept_files(ctx)
+    );
+    ensure!(
+        summaries(&prompts)?.len() == 1,
+        "restored: prompts {:?}",
+        summaries(&prompts)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -334,7 +445,11 @@ pub fn text_large(ctx: &Ctx) -> Result<Outcome> {
     let config = profile(ctx, "large", answering(ready(&prompts, EMBEDS), 1))?;
     // 17,477 lines of 60 bytes are a little over 1 MiB, past the default
     // 10,000 lines of scrollback.
-    let run = Run::new(ctx, "large").top("scrollback_lines = 20000").config(&config).agent("Fake").wait_for(READY);
+    let run = Run::new(ctx, "large")
+        .top("scrollback_lines = 20000")
+        .config(&config)
+        .agent("Fake")
+        .wait_for(READY);
     let lines = 17_477;
     let out = send_output(ctx, run, true, 2, &zeros(lines), "gen-done")
         .wait_for("draft index=0 kind=text")
@@ -345,18 +460,33 @@ pub fn text_large(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     let sent = summaries(&prompts)?;
-    let [parts] = sent.as_slice() else { return Err(format!("prompts {sent:?}")) };
+    let [parts] = sent.as_slice() else {
+        return Err(format!("prompts {sent:?}"));
+    };
     ensure!(of(parts, "resource").is_empty(), "embedded {parts:?}");
     let links = of(parts, "resource_link");
-    let [link] = links.as_slice() else { return Err(format!("parts {parts:?}")) };
-    let path = link["uri"].as_str().and_then(|uri| uri.strip_prefix("file://")).ok_or_else(|| format!("link {link}"))?;
-    let size = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.len();
+    let [link] = links.as_slice() else {
+        return Err(format!("parts {parts:?}"));
+    };
+    let path = link["uri"]
+        .as_str()
+        .and_then(|uri| uri.strip_prefix("file://"))
+        .ok_or_else(|| format!("link {link}"))?;
+    let size = std::fs::metadata(path)
+        .map_err(|e| format!("{path}: {e}"))?
+        .len();
     // The zeros, then `gen-done` (8 bytes), its newline left out or not by
     // the grid's text.
     let whole = (lines * 60 + 8) as u64;
-    ensure!((whole..=whole + 1).contains(&size) && size > MIB as u64, "kept {size} bytes at {path}, expected {whole}");
+    ensure!(
+        (whole..=whole + 1).contains(&size) && size > MIB as u64,
+        "kept {size} bytes at {path}, expected {whole}"
+    );
     let attached = out.dump.agent_attached(1);
-    ensure!(attached.len() == 1 && attached[0].contains(&format!(" bytes={size} ")), "attached {attached:?} for {size} bytes");
+    ensure!(
+        attached.len() == 1 && attached[0].contains(&format!(" bytes={size} ")),
+        "attached {attached:?} for {size} bytes"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -364,10 +494,21 @@ pub fn text_large(ctx: &Ctx) -> Result<Outcome> {
 /// matches the fake agent's (FNV-1a's published values), and the
 /// generated images are PNGs by their bytes, each its own.
 pub fn self_test() -> Result {
-    ensure!(hash(b"") == "cbf29ce484222325" && hash(b"a") == "af63dc4c8601ec8c", "{} {}", hash(b""), hash(b"a"));
+    ensure!(
+        hash(b"") == "cbf29ce484222325" && hash(b"a") == "af63dc4c8601ec8c",
+        "{} {}",
+        hash(b""),
+        hash(b"a")
+    );
     let (one, two) = (png(64, 1), png(64, 2));
-    ensure!(one.starts_with(b"\x89PNG\r\n\x1a\n") && one.len() == 64, "{one:?}");
+    ensure!(
+        one.starts_with(b"\x89PNG\r\n\x1a\n") && one.len() == 64,
+        "{one:?}"
+    );
     ensure!(one != two && png(64, 1) == one, "seeded");
-    ensure!(SHOT.starts_with(b"\x89PNG\r\n\x1a\n") && SHOT.ends_with(b"IEND\xaeB`\x82"), "the 8×8 PNG");
+    ensure!(
+        SHOT.starts_with(b"\x89PNG\r\n\x1a\n") && SHOT.ends_with(b"IEND\xaeB`\x82"),
+        "the 8×8 PNG"
+    );
     Ok(())
 }

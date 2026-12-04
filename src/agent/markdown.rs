@@ -16,7 +16,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use brindle_ui::{
-    Code, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece, RichBlock, RunStyle, Table, Task,
+    Code, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece, RichBlock,
+    RunStyle, Table, Task,
 };
 use gpui::SharedString;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
@@ -116,7 +117,9 @@ impl InlineBuf {
     /// The inline, with bare URLs in its plain text linked.
     fn finish(mut self) -> Inline {
         for range in std::mem::take(&mut self.plain) {
-            let Some(slice) = self.text.get(range.clone()) else { continue };
+            let Some(slice) = self.text.get(range.clone()) else {
+                continue;
+            };
             // Every scheme ends in a colon: most text has none to look at.
             if !slice.contains(':') {
                 continue;
@@ -124,9 +127,13 @@ impl InlineBuf {
             let starts: Vec<usize> = slice.char_indices().map(|(at, _)| at).collect();
             let chars: Vec<char> = slice.chars().collect();
             for url in links::find_urls(&chars) {
-                let Some(&from) = starts.get(url.start) else { continue };
+                let Some(&from) = starts.get(url.start) else {
+                    continue;
+                };
                 let to = starts.get(url.end).copied().unwrap_or(slice.len());
-                let Some(target) = slice.get(from..to) else { continue };
+                let Some(target) = slice.get(from..to) else {
+                    continue;
+                };
                 let link = InlineLink {
                     range: range.start + from..range.start + to,
                     target: target.to_string().into(),
@@ -154,7 +161,10 @@ impl InlineBuf {
 enum Leaf {
     Paragraph(InlineBuf),
     Heading(HeadingLevel, InlineBuf),
-    Code { label: Option<SharedString>, text: String },
+    Code {
+        label: Option<SharedString>,
+        text: String,
+    },
     Html(String),
     Table(TableBuf),
 }
@@ -171,8 +181,14 @@ struct TableBuf {
 /// A container being built.
 enum Frame {
     Quote(Vec<RichBlock>),
-    List { kind: ListKind, items: Vec<ListItem> },
-    Item { task: Option<Task>, blocks: Vec<RichBlock> },
+    List {
+        kind: ListKind,
+        items: Vec<ListItem>,
+    },
+    Item {
+        task: Option<Task>,
+        blocks: Vec<RichBlock>,
+    },
 }
 
 /// A link whose text is being built: where it starts in the inline, and
@@ -339,9 +355,10 @@ impl<'a> Walk<'a> {
             }
             Event::Html(html) => match &mut self.leaf {
                 Some(Leaf::Html(text)) => text.push_str(&html),
-                Some(Leaf::Paragraph(_) | Leaf::Heading(..) | Leaf::Code { .. } | Leaf::Table(_)) | None => {
-                    self.inline(&html, self.style(), false)
-                }
+                Some(
+                    Leaf::Paragraph(_) | Leaf::Heading(..) | Leaf::Code { .. } | Leaf::Table(_),
+                )
+                | None => self.inline(&html, self.style(), false),
             },
             Event::InlineHtml(html) => self.inline(&html, self.style(), false),
             Event::SoftBreak => self.inline(" ", self.style(), true),
@@ -361,7 +378,12 @@ impl<'a> Walk<'a> {
     }
 
     fn style(&self) -> RunStyle {
-        RunStyle { strong: self.strong > 0, emphasis: self.emphasis > 0, strike: self.strike > 0, ..RunStyle::default() }
+        RunStyle {
+            strong: self.strong > 0,
+            emphasis: self.emphasis > 0,
+            strike: self.strike > 0,
+            ..RunStyle::default()
+        }
     }
 
     fn depth(&self) -> usize {
@@ -396,10 +418,16 @@ impl<'a> Walk<'a> {
             Tag::CodeBlock(kind) => {
                 self.begin_block(range);
                 let label = match kind {
-                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().map(|word| word.to_string().into()),
+                    CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .map(|word| word.to_string().into()),
                     CodeBlockKind::Indented => None,
                 };
-                self.leaf = Some(Leaf::Code { label, text: String::new() });
+                self.leaf = Some(Leaf::Code {
+                    label,
+                    text: String::new(),
+                });
             }
             Tag::HtmlBlock => {
                 self.begin_block(range);
@@ -418,7 +446,10 @@ impl<'a> Walk<'a> {
                     Some(start) => ListKind::Numbered { start },
                     None => ListKind::Bullet,
                 };
-                self.open_container(Frame::List { kind, items: Vec::new() });
+                self.open_container(Frame::List {
+                    kind,
+                    items: Vec::new(),
+                });
             }
             Tag::Item => {
                 self.close_leaf();
@@ -428,7 +459,10 @@ impl<'a> Walk<'a> {
                     if let [Frame::List { .. }] = self.frames.as_slice() {
                         self.item_starts.push(range.start);
                     }
-                    self.frames.push(Frame::Item { task: None, blocks: Vec::new() });
+                    self.frames.push(Frame::Item {
+                        task: None,
+                        blocks: Vec::new(),
+                    });
                 }
             }
             Tag::Table(aligns) => {
@@ -442,7 +476,10 @@ impl<'a> Walk<'a> {
                     self.wide_table = 1;
                 } else {
                     let columns = aligns.iter().map(column_align).collect();
-                    self.leaf = Some(Leaf::Table(TableBuf { columns, ..TableBuf::default() }));
+                    self.leaf = Some(Leaf::Table(TableBuf {
+                        columns,
+                        ..TableBuf::default()
+                    }));
                 }
             }
             Tag::TableHead | Tag::TableRow => {
@@ -461,19 +498,34 @@ impl<'a> Walk<'a> {
             Tag::Emphasis => self.emphasis += 1,
             Tag::Strong => self.strong += 1,
             Tag::Strikethrough => self.strike += 1,
-            Tag::Link { link_type, dest_url, .. } => {
+            Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            } => {
                 if self.link.is_some() || self.image.is_some() {
                     self.inner_links += 1;
                 } else {
                     let start = self.inline_len();
-                    self.link = Some(OpenLink { start, target: link_target(link_type, &dest_url) });
+                    self.link = Some(OpenLink {
+                        start,
+                        target: link_target(link_type, &dest_url),
+                    });
                 }
             }
-            Tag::Image { link_type, dest_url, .. } => match &mut self.image {
+            Tag::Image {
+                link_type,
+                dest_url,
+                ..
+            } => match &mut self.image {
                 Some(image) => image.depth += 1,
                 None => {
                     let target = link_target(link_type, &dest_url);
-                    self.image = Some(OpenImage { target, alt: String::new(), depth: 1 });
+                    self.image = Some(OpenImage {
+                        target,
+                        alt: String::new(),
+                        depth: 1,
+                    });
                 }
             },
             // Never produced under these options: their content flows into
@@ -499,9 +551,11 @@ impl<'a> Walk<'a> {
 
     fn end(&mut self, end: TagEnd) {
         match end {
-            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::HtmlBlock | TagEnd::Table => {
-                self.close_leaf()
-            }
+            TagEnd::Paragraph
+            | TagEnd::Heading(_)
+            | TagEnd::CodeBlock
+            | TagEnd::HtmlBlock
+            | TagEnd::Table => self.close_leaf(),
             TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item => {
                 self.close_leaf();
                 if self.skipped > 0 {
@@ -574,12 +628,19 @@ impl<'a> Walk<'a> {
         let differs = buf.text.get(start..end).unwrap_or_default() != link.target;
         let target = self.shared(link.target);
         let tooltip = differs.then(|| target.clone());
-        self.buf().links.push(InlineLink { range: start..end, target, tooltip });
+        self.buf().links.push(InlineLink {
+            range: start..end,
+            target,
+            tooltip,
+        });
     }
 
     fn close_image(&mut self, image: OpenImage) {
         let text = image_text(&image.alt, &image.target);
-        let style = RunStyle { muted: true, ..self.style() };
+        let style = RunStyle {
+            muted: true,
+            ..self.style()
+        };
         let linked = self.link.is_none();
         let target = self.shared(image.target);
         let buf = self.buf();
@@ -587,7 +648,11 @@ impl<'a> Walk<'a> {
         buf.push(&text, style, false);
         if linked {
             let end = buf.text.len();
-            buf.links.push(InlineLink { range: start..end, target: target.clone(), tooltip: Some(target) });
+            buf.links.push(InlineLink {
+                range: start..end,
+                target: target.clone(),
+                tooltip: Some(target),
+            });
         }
     }
 
@@ -595,9 +660,21 @@ impl<'a> Walk<'a> {
     /// is, else a run (`code` for a code span).
     fn text(&mut self, text: &str, code: bool) {
         match &mut self.leaf {
-            Some(Leaf::Code { text: own, .. }) | Some(Leaf::Html(own)) if !code => own.push_str(text),
-            Some(Leaf::Code { .. } | Leaf::Html(_) | Leaf::Paragraph(_) | Leaf::Heading(..) | Leaf::Table(_)) | None => {
-                let style = RunStyle { code, ..self.style() };
+            Some(Leaf::Code { text: own, .. }) | Some(Leaf::Html(own)) if !code => {
+                own.push_str(text)
+            }
+            Some(
+                Leaf::Code { .. }
+                | Leaf::Html(_)
+                | Leaf::Paragraph(_)
+                | Leaf::Heading(..)
+                | Leaf::Table(_),
+            )
+            | None => {
+                let style = RunStyle {
+                    code,
+                    ..self.style()
+                };
                 self.inline(text, style, !code);
             }
         }
@@ -652,12 +729,22 @@ impl<'a> Walk<'a> {
         (self.strong, self.emphasis, self.strike) = (0, 0, 0);
         let block = match leaf {
             Leaf::Paragraph(buf) => RichBlock::Paragraph(buf.finish()),
-            Leaf::Heading(level, buf) => RichBlock::Heading { level, text: buf.finish() },
+            Leaf::Heading(level, buf) => RichBlock::Heading {
+                level,
+                text: buf.finish(),
+            },
             Leaf::Code { label, text } => RichBlock::Code(Code::new(label, text)),
-            Leaf::Html(text) => RichBlock::Paragraph(Inline::plain(text.trim_end_matches('\n').to_string())),
+            Leaf::Html(text) => {
+                RichBlock::Paragraph(Inline::plain(text.trim_end_matches('\n').to_string()))
+            }
             Leaf::Table(table) => match self.runs(table.rows.len(), TABLE_ROWS, &self.row_starts) {
                 Some(bounds) => {
-                    let TableBuf { columns, head, rows, .. } = table;
+                    let TableBuf {
+                        columns,
+                        head,
+                        rows,
+                        ..
+                    } = table;
                     let count = bounds.len() - 1;
                     let mut rows = rows.into_iter();
                     let pieces = (0..count).map(|k| {
@@ -667,7 +754,9 @@ impl<'a> Walk<'a> {
                             (false, true) => Piece::Last,
                         };
                         let run: Vec<Vec<Inline>> = rows.by_ref().take(TABLE_ROWS).collect();
-                        RichBlock::Table(Table::new(columns.clone(), head.clone(), run).with_piece(piece))
+                        RichBlock::Table(
+                            Table::new(columns.clone(), head.clone(), run).with_piece(piece),
+                        )
                     });
                     let pieces: Vec<RichBlock> = pieces.collect();
                     self.push_runs(&bounds, pieces);
@@ -692,7 +781,10 @@ impl<'a> Walk<'a> {
         let mut bounds = vec![range.start];
         bounds.extend(starts.iter().skip(bound).step_by(bound).copied());
         bounds.push(range.end);
-        bounds.windows(2).all(|pair| pair[0] < pair[1]).then_some(bounds)
+        bounds
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+            .then_some(bounds)
     }
 
     /// One part per run, the top-level block's range cut at `bounds`.
@@ -700,30 +792,39 @@ impl<'a> Walk<'a> {
         self.top = None;
         for (k, block) in blocks.into_iter().enumerate() {
             let range = bounds[k]..bounds[k + 1];
-            self.parts.push(Part { range, block: Arc::new(block), continues: k > 0 });
+            self.parts.push(Part {
+                range,
+                block: Arc::new(block),
+                continues: k > 0,
+            });
         }
     }
 
     fn close_frame(&mut self, frame: Frame) {
         match frame {
             Frame::Quote(blocks) => self.emit(RichBlock::Quote(blocks)),
-            Frame::List { kind, items } => match self.runs(items.len(), LIST_ITEMS, &self.item_starts) {
-                Some(bounds) => {
-                    let mut items = items.into_iter();
-                    let runs = (0..bounds.len() - 1).map(|k| {
-                        let kind = match kind {
-                            ListKind::Numbered { start } => {
-                                ListKind::Numbered { start: start.saturating_add((k * LIST_ITEMS) as u64) }
+            Frame::List { kind, items } => {
+                match self.runs(items.len(), LIST_ITEMS, &self.item_starts) {
+                    Some(bounds) => {
+                        let mut items = items.into_iter();
+                        let runs = (0..bounds.len() - 1).map(|k| {
+                            let kind = match kind {
+                                ListKind::Numbered { start } => ListKind::Numbered {
+                                    start: start.saturating_add((k * LIST_ITEMS) as u64),
+                                },
+                                ListKind::Bullet => ListKind::Bullet,
+                            };
+                            RichBlock::List {
+                                kind,
+                                items: items.by_ref().take(LIST_ITEMS).collect(),
                             }
-                            ListKind::Bullet => ListKind::Bullet,
-                        };
-                        RichBlock::List { kind, items: items.by_ref().take(LIST_ITEMS).collect() }
-                    });
-                    let runs: Vec<RichBlock> = runs.collect();
-                    self.push_runs(&bounds, runs);
+                        });
+                        let runs: Vec<RichBlock> = runs.collect();
+                        self.push_runs(&bounds, runs);
+                    }
+                    None => self.emit(RichBlock::List { kind, items }),
                 }
-                None => self.emit(RichBlock::List { kind, items }),
-            },
+            }
             Frame::Item { task, blocks } => match self.frames.last_mut() {
                 Some(Frame::List { items, .. }) => items.push(ListItem { task, blocks }),
                 Some(Frame::Quote(_) | Frame::Item { .. }) | None => {
@@ -739,10 +840,17 @@ impl<'a> Walk<'a> {
     fn emit(&mut self, block: RichBlock) {
         match self.frames.last_mut() {
             Some(Frame::Quote(blocks) | Frame::Item { blocks, .. }) => blocks.push(block),
-            Some(Frame::List { items, .. }) => items.push(ListItem { task: None, blocks: vec![block] }),
+            Some(Frame::List { items, .. }) => items.push(ListItem {
+                task: None,
+                blocks: vec![block],
+            }),
             None => {
                 let range = self.top.take().unwrap_or_else(|| self.last.clone());
-                self.parts.push(Part { range, block: Arc::new(block), continues: false });
+                self.parts.push(Part {
+                    range,
+                    block: Arc::new(block),
+                    continues: false,
+                });
             }
         }
     }
@@ -755,7 +863,11 @@ impl<'a> Walk<'a> {
         }
         if self.parts.is_empty() {
             let block = RichBlock::Paragraph(Inline::default());
-            self.parts.push(Part { range: 0..self.source.len(), block: Arc::new(block), continues: false });
+            self.parts.push(Part {
+                range: 0..self.source.len(),
+                block: Arc::new(block),
+                continues: false,
+            });
         }
         self.parts
     }
@@ -826,7 +938,11 @@ pub fn kind_word(block: &RichBlock) -> String {
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '#' | '.' | '_' | '-'))
                 .collect();
-            if lang.is_empty() { "code".into() } else { format!("code:{lang}") }
+            if lang.is_empty() {
+                "code".into()
+            } else {
+                format!("code:{lang}")
+            }
         }
         RichBlock::List { .. } => "list".into(),
         RichBlock::Quote(_) => "quote".into(),
@@ -849,7 +965,9 @@ pub fn shown_text(block: &RichBlock) -> String {
             for (index, item) in items.iter().enumerate() {
                 let marker = match kind {
                     ListKind::Bullet => "- ".to_string(),
-                    ListKind::Numbered { start } => format!("{}. ", start.saturating_add(index as u64)),
+                    ListKind::Numbered { start } => {
+                        format!("{}. ", start.saturating_add(index as u64))
+                    }
                 };
                 let task = match item.task {
                     None => "",
@@ -858,20 +976,35 @@ pub fn shown_text(block: &RichBlock) -> String {
                 };
                 let body = blocks_text(&item.blocks);
                 for (at, line) in body.split('\n').enumerate() {
-                    lines.push(if at == 0 { format!("{marker}{task}{line}") } else { format!("  {line}") });
+                    lines.push(if at == 0 {
+                        format!("{marker}{task}{line}")
+                    } else {
+                        format!("  {line}")
+                    });
                 }
             }
             lines.join("\n")
         }
-        RichBlock::Quote(blocks) => {
-            blocks_text(blocks).split('\n').map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n")
-        }
+        RichBlock::Quote(blocks) => blocks_text(blocks)
+            .split('\n')
+            .map(|line| format!("> {line}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
         // A later piece of a split table leaves its head to the first, so
         // the pieces' texts joined are the whole table's.
         RichBlock::Table(table) => {
-            let row = |cells: &[Inline]| cells.iter().map(|cell| cell.text().as_ref()).collect::<Vec<_>>().join(" | ");
+            let row = |cells: &[Inline]| {
+                cells
+                    .iter()
+                    .map(|cell| cell.text().as_ref())
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            };
             let head = table_head_shown(table).then(|| row(table.head()));
-            head.into_iter().chain(table.rows().iter().map(|cells| row(cells))).collect::<Vec<_>>().join("\n")
+            head.into_iter()
+                .chain(table.rows().iter().map(|cells| row(cells)))
+                .collect::<Vec<_>>()
+                .join("\n")
         }
         RichBlock::Rule => String::new(),
     }
@@ -908,7 +1041,10 @@ pub fn block_links(block: &RichBlock) -> Vec<(&InlineLink, &str)> {
 
 fn inline_links<'b>(inline: &'b Inline, found: &mut Vec<(&'b InlineLink, &'b str)>) {
     for link in inline.links() {
-        found.push((link, inline.text().get(link.range.clone()).unwrap_or_default()));
+        found.push((
+            link,
+            inline.text().get(link.range.clone()).unwrap_or_default(),
+        ));
     }
 }
 
@@ -927,7 +1063,11 @@ fn collect_links<'b>(block: &'b RichBlock, found: &mut Vec<(&'b InlineLink, &'b 
             }
         }
         RichBlock::Table(table) => {
-            let head = if table_head_shown(table) { table.head() } else { &[] };
+            let head = if table_head_shown(table) {
+                table.head()
+            } else {
+                &[]
+            };
             for cell in head.iter().chain(table.rows().iter().flatten()) {
                 inline_links(cell, found);
             }
@@ -939,9 +1079,16 @@ fn collect_links<'b>(block: &'b RichBlock, found: &mut Vec<(&'b InlineLink, &'b 
 pub fn last_code(block: &RichBlock) -> Option<&Code> {
     match block {
         RichBlock::Code(code) => Some(code),
-        RichBlock::List { items, .. } => items.iter().rev().flat_map(|item| item.blocks.iter().rev()).find_map(last_code),
+        RichBlock::List { items, .. } => items
+            .iter()
+            .rev()
+            .flat_map(|item| item.blocks.iter().rev())
+            .find_map(last_code),
         RichBlock::Quote(blocks) => blocks.iter().rev().find_map(last_code),
-        RichBlock::Paragraph(_) | RichBlock::Heading { .. } | RichBlock::Table(_) | RichBlock::Rule => None,
+        RichBlock::Paragraph(_)
+        | RichBlock::Heading { .. }
+        | RichBlock::Table(_)
+        | RichBlock::Rule => None,
     }
 }
 
@@ -952,7 +1099,10 @@ mod tests {
 
     /// Each part's kind and shown text.
     fn kinds(source: &str) -> Vec<(String, String)> {
-        render(source).iter().map(|part| (kind_word(&part.block), shown_text(&part.block))).collect()
+        render(source)
+            .iter()
+            .map(|part| (kind_word(&part.block), shown_text(&part.block)))
+            .collect()
     }
 
     fn pair(kind: &str, text: &str) -> (String, String) {
@@ -995,7 +1145,11 @@ mod tests {
             .iter()
             .map(|link| {
                 let shown = inline.text()[link.range.clone()].to_string();
-                (shown, link.target.to_string(), link.tooltip.as_ref().map(|t| t.to_string()))
+                (
+                    shown,
+                    link.target.to_string(),
+                    link.tooltip.as_ref().map(|t| t.to_string()),
+                )
             })
             .collect()
     }
@@ -1010,7 +1164,11 @@ mod tests {
     fn check(block: &RichBlock, depth: usize) {
         assert!(depth <= MAX_DEPTH, "nested {depth} deep");
         let inline_ok = |inline: &Inline| {
-            let again = Inline::new(inline.text().clone(), inline.runs().to_vec(), inline.links().to_vec());
+            let again = Inline::new(
+                inline.text().clone(),
+                inline.runs().to_vec(),
+                inline.links().to_vec(),
+            );
             assert_eq!(again.as_ref(), Ok(inline), "{inline:?}");
         };
         match block {
@@ -1042,11 +1200,18 @@ mod tests {
         assert!(!parts.is_empty(), "{source:?}");
         let mut end = 0;
         for part in &parts {
-            assert!(part.range.start >= end && part.range.end <= source.len().max(end), "{source:?}: {parts:?}");
+            assert!(
+                part.range.start >= end && part.range.end <= source.len().max(end),
+                "{source:?}: {parts:?}"
+            );
             end = part.range.end;
             check(&part.block, 0);
             // The dump's words never panic either.
-            let _ = (shown_text(&part.block), kind_word(&part.block), block_links(&part.block));
+            let _ = (
+                shown_text(&part.block),
+                kind_word(&part.block),
+                block_links(&part.block),
+            );
         }
     }
 
@@ -1056,7 +1221,11 @@ mod tests {
             let parts = render(source);
             assert_eq!(
                 parts,
-                [Part { range: 0..source.len(), block: Arc::new(RichBlock::Paragraph(Inline::default())), continues: false }]
+                [Part {
+                    range: 0..source.len(),
+                    block: Arc::new(RichBlock::Paragraph(Inline::default())),
+                    continues: false
+                }]
             );
         }
     }
@@ -1067,17 +1236,35 @@ mod tests {
         let parts = render(source);
         assert_eq!(
             kinds(source),
-            [pair("paragraph", "Try:"), pair("code:rust", "fn main() {}\n"), pair("paragraph", "See docs.")]
+            [
+                pair("paragraph", "Try:"),
+                pair("code:rust", "fn main() {}\n"),
+                pair("paragraph", "See docs.")
+            ]
         );
-        let texts: Vec<&str> = parts.iter().map(|part| source[part.range.clone()].trim_end()).collect();
-        assert_eq!(texts, ["Try:", "```rust\nfn main() {}\n```", "See [docs](https://example.com)."]);
+        let texts: Vec<&str> = parts
+            .iter()
+            .map(|part| source[part.range.clone()].trim_end())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Try:",
+                "```rust\nfn main() {}\n```",
+                "See [docs](https://example.com)."
+            ]
+        );
     }
 
     #[test]
     fn paragraphs_keep_tabs_and_read_soft_breaks_as_spaces_and_hard_breaks_as_line_breaks() {
         assert_eq!(
             kinds("one\n\ntwo\tthree\n\nfour"),
-            [pair("paragraph", "one"), pair("paragraph", "two\tthree"), pair("paragraph", "four")]
+            [
+                pair("paragraph", "one"),
+                pair("paragraph", "two\tthree"),
+                pair("paragraph", "four")
+            ]
         );
         assert_eq!(para("a\nb").text().as_ref(), "a b");
         assert_eq!(para("a  \nb").text().as_ref(), "a\nb");
@@ -1086,8 +1273,17 @@ mod tests {
 
     #[test]
     fn headings_atx_and_setext() {
-        assert_eq!(one("## Plan"), RichBlock::Heading { level: HeadingLevel::H2, text: Inline::plain("Plan") });
-        assert_eq!(kinds("# a\n\n###### f"), [pair("heading:1", "a"), pair("heading:6", "f")]);
+        assert_eq!(
+            one("## Plan"),
+            RichBlock::Heading {
+                level: HeadingLevel::H2,
+                text: Inline::plain("Plan")
+            }
+        );
+        assert_eq!(
+            kinds("# a\n\n###### f"),
+            [pair("heading:1", "a"), pair("heading:6", "f")]
+        );
         assert_eq!(kinds("Title\n====="), [pair("heading:1", "Title")]);
         assert_eq!(kinds("Title\n---"), [pair("heading:2", "Title")]);
     }
@@ -1095,43 +1291,80 @@ mod tests {
     #[test]
     fn code_blocks_keep_their_text_and_take_the_info_strings_first_word() {
         let code = |label: Option<&str>, text: &str| {
-            RichBlock::Code(Code::new(label.map(|l| l.to_string().into()), text.to_string()))
+            RichBlock::Code(Code::new(
+                label.map(|l| l.to_string().into()),
+                text.to_string(),
+            ))
         };
-        assert_eq!(one("```rust\nfn main() {}\n```"), code(Some("rust"), "fn main() {}\n"));
-        assert_eq!(one("```rust ignore\n  a\n\n  b\n```"), code(Some("rust"), "  a\n\n  b\n"));
+        assert_eq!(
+            one("```rust\nfn main() {}\n```"),
+            code(Some("rust"), "fn main() {}\n")
+        );
+        assert_eq!(
+            one("```rust ignore\n  a\n\n  b\n```"),
+            code(Some("rust"), "  a\n\n  b\n")
+        );
         assert_eq!(one("```\nx\n```"), code(None, "x\n"));
         assert_eq!(one("~~~py\nx\n~~~"), code(Some("py"), "x\n"));
         assert_eq!(one("    a\n      b\n"), code(None, "a\n  b\n"));
-        assert_eq!(one("    a"), code(None, "a"), "the parser's text exactly, at the end of input too");
+        assert_eq!(
+            one("    a"),
+            code(None, "a"),
+            "the parser's text exactly, at the end of input too"
+        );
         assert_eq!(one("```\n```"), code(None, ""));
     }
 
     #[test]
     fn lists_bulleted_numbered_tasks_and_nested() {
-        let RichBlock::List { kind, items } = one("3. a\n4. b\n   - c") else { panic!() };
+        let RichBlock::List { kind, items } = one("3. a\n4. b\n   - c") else {
+            panic!()
+        };
         assert_eq!(kind, ListKind::Numbered { start: 3 });
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].blocks, [RichBlock::Paragraph(Inline::plain("a"))]);
-        assert!(matches!(&items[1].blocks[1], RichBlock::List { kind: ListKind::Bullet, items } if items.len() == 1));
-        assert_eq!(kinds("3. a\n4. b\n   - c"), [pair("list", "3. a\n4. b\n  - c")]);
+        assert!(
+            matches!(&items[1].blocks[1], RichBlock::List { kind: ListKind::Bullet, items } if items.len() == 1)
+        );
+        assert_eq!(
+            kinds("3. a\n4. b\n   - c"),
+            [pair("list", "3. a\n4. b\n  - c")]
+        );
 
-        let RichBlock::List { kind, items } = one("- [x] build\n- [ ] test\n- plain") else { panic!() };
+        let RichBlock::List { kind, items } = one("- [x] build\n- [ ] test\n- plain") else {
+            panic!()
+        };
         assert_eq!(kind, ListKind::Bullet);
         let tasks: Vec<Option<Task>> = items.iter().map(|item| item.task).collect();
         assert_eq!(tasks, [Some(Task::Done), Some(Task::Open), None]);
-        assert_eq!(kinds("- [x] build\n- [ ] test"), [pair("list", "- [x] build\n- [ ] test")]);
+        assert_eq!(
+            kinds("- [x] build\n- [ ] test"),
+            [pair("list", "- [x] build\n- [ ] test")]
+        );
 
         // A loose list's items hold paragraphs; blank lines inside stay one part.
-        assert_eq!(kinds("- a\n\n- b\n\n  more"), [pair("list", "- a\n- b\n  more")]);
+        assert_eq!(
+            kinds("- a\n\n- b\n\n  more"),
+            [pair("list", "- a\n- b\n  more")]
+        );
         assert_eq!(kinds("* a\n* b"), [pair("list", "- a\n- b")]);
-        assert_eq!(kinds("1. a\n\n```\nx\n```"), [pair("list", "1. a"), pair("code", "x\n")]);
+        assert_eq!(
+            kinds("1. a\n\n```\nx\n```"),
+            [pair("list", "1. a"), pair("code", "x\n")]
+        );
         assert_eq!(kinds("- ```\n  x\n  ```"), [pair("list", "- x")]);
     }
 
     #[test]
     fn quotes_hold_their_blocks() {
-        assert_eq!(one("> a\n> b"), RichBlock::Quote(vec![RichBlock::Paragraph(Inline::plain("a b"))]));
-        assert_eq!(kinds("> a\n>\n> - b\n> > c"), [pair("quote", "> a\n> - b\n> > c")]);
+        assert_eq!(
+            one("> a\n> b"),
+            RichBlock::Quote(vec![RichBlock::Paragraph(Inline::plain("a b"))])
+        );
+        assert_eq!(
+            kinds("> a\n>\n> - b\n> > c"),
+            [pair("quote", "> a\n> - b\n> > c")]
+        );
         // GitHub's alert tags are text.
         assert_eq!(kinds("> [!NOTE]\n> x"), [pair("quote", "> [!NOTE] x")]);
     }
@@ -1139,27 +1372,66 @@ mod tests {
     #[test]
     fn tables_with_their_alignments() {
         let source = "| name | size | x |\n| :--- | ---: | :-: |\n| a | 1 |\n| b | 2 | 3 | 4 |";
-        let RichBlock::Table(table) = one(source) else { panic!() };
-        assert_eq!(table.columns(), [ColumnAlign::Start, ColumnAlign::End, ColumnAlign::Center]);
-        assert_eq!(table.head(), [Inline::plain("name"), Inline::plain("size"), Inline::plain("x")]);
-        assert_eq!(table.rows()[0], [Inline::plain("a"), Inline::plain("1"), Inline::default()]);
-        assert_eq!(table.rows()[1], [Inline::plain("b"), Inline::plain("2"), Inline::plain("3")]);
-        assert_eq!(kinds(source), [pair("table", "name | size | x\na | 1 | \nb | 2 | 3")]);
-        let RichBlock::Table(table) = one("| **a** |\n| --- |\n| `b` |") else { panic!() };
-        assert_eq!(runs(&table.head()[0]), [("a".to_string(), style(|s| s.strong = true))]);
-        assert_eq!(runs(&table.rows()[0][0]), [("b".to_string(), style(|s| s.code = true))]);
+        let RichBlock::Table(table) = one(source) else {
+            panic!()
+        };
+        assert_eq!(
+            table.columns(),
+            [ColumnAlign::Start, ColumnAlign::End, ColumnAlign::Center]
+        );
+        assert_eq!(
+            table.head(),
+            [
+                Inline::plain("name"),
+                Inline::plain("size"),
+                Inline::plain("x")
+            ]
+        );
+        assert_eq!(
+            table.rows()[0],
+            [Inline::plain("a"), Inline::plain("1"), Inline::default()]
+        );
+        assert_eq!(
+            table.rows()[1],
+            [Inline::plain("b"), Inline::plain("2"), Inline::plain("3")]
+        );
+        assert_eq!(
+            kinds(source),
+            [pair("table", "name | size | x\na | 1 | \nb | 2 | 3")]
+        );
+        let RichBlock::Table(table) = one("| **a** |\n| --- |\n| `b` |") else {
+            panic!()
+        };
+        assert_eq!(
+            runs(&table.head()[0]),
+            [("a".to_string(), style(|s| s.strong = true))]
+        );
+        assert_eq!(
+            runs(&table.rows()[0][0]),
+            [("b".to_string(), style(|s| s.code = true))]
+        );
     }
 
     #[test]
     fn rules() {
-        assert_eq!(kinds("a\n\n---\n\nb"), [pair("paragraph", "a"), pair("rule", ""), pair("paragraph", "b")]);
+        assert_eq!(
+            kinds("a\n\n---\n\nb"),
+            [
+                pair("paragraph", "a"),
+                pair("rule", ""),
+                pair("paragraph", "b")
+            ]
+        );
         assert_eq!(one("***"), RichBlock::Rule);
     }
 
     #[test]
     fn emphasis_strong_strikethrough_and_inline_code() {
         let inline = para("Run **cargo test** and *read* the ~~old~~ `log` ***both***");
-        assert_eq!(inline.text().as_ref(), "Run cargo test and read the old log both");
+        assert_eq!(
+            inline.text().as_ref(),
+            "Run cargo test and read the old log both"
+        );
         assert_eq!(
             runs(&inline),
             [
@@ -1172,48 +1444,105 @@ mod tests {
                 (" ".to_string(), RunStyle::default()),
                 ("log".to_string(), style(|s| s.code = true)),
                 (" ".to_string(), RunStyle::default()),
-                ("both".to_string(), style(|s| (s.strong, s.emphasis) = (true, true))),
+                (
+                    "both".to_string(),
+                    style(|s| (s.strong, s.emphasis) = (true, true))
+                ),
             ]
         );
-        assert_eq!(runs(&para("**a `b`**"))[1], ("b".to_string(), style(|s| (s.strong, s.code) = (true, true))));
+        assert_eq!(
+            runs(&para("**a `b`**"))[1],
+            (
+                "b".to_string(),
+                style(|s| (s.strong, s.code) = (true, true))
+            )
+        );
     }
 
     #[test]
     fn links_and_email_autolinks() {
-        let inline = para("[docs](https://example.com/docs) <https://example.com> <dev@example.com> [r][d]\n\n[d]: https://r.example");
+        let inline = para(
+            "[docs](https://example.com/docs) <https://example.com> <dev@example.com> [r][d]\n\n[d]: https://r.example",
+        );
         assert_eq!(
             links_of(&inline),
             [
-                ("docs".into(), "https://example.com/docs".into(), Some("https://example.com/docs".into())),
-                ("https://example.com".into(), "https://example.com".into(), None),
-                ("dev@example.com".into(), "mailto:dev@example.com".into(), Some("mailto:dev@example.com".into())),
-                ("r".into(), "https://r.example".into(), Some("https://r.example".into())),
+                (
+                    "docs".into(),
+                    "https://example.com/docs".into(),
+                    Some("https://example.com/docs".into())
+                ),
+                (
+                    "https://example.com".into(),
+                    "https://example.com".into(),
+                    None
+                ),
+                (
+                    "dev@example.com".into(),
+                    "mailto:dev@example.com".into(),
+                    Some("mailto:dev@example.com".into())
+                ),
+                (
+                    "r".into(),
+                    "https://r.example".into(),
+                    Some("https://r.example".into())
+                ),
             ]
         );
-        assert_eq!(inline.text().as_ref(), "docs https://example.com dev@example.com r");
+        assert_eq!(
+            inline.text().as_ref(),
+            "docs https://example.com dev@example.com r"
+        );
         // An empty link shows its target.
-        assert_eq!(links_of(&para("[](https://x.example)")), [("https://x.example".into(), "https://x.example".into(), None)]);
+        assert_eq!(
+            links_of(&para("[](https://x.example)")),
+            [("https://x.example".into(), "https://x.example".into(), None)]
+        );
         // Styled link text keeps its styles.
         let inline = para("[**a** b](https://x.example)");
-        assert_eq!(runs(&inline)[0], ("a".to_string(), style(|s| s.strong = true)));
+        assert_eq!(
+            runs(&inline)[0],
+            ("a".to_string(), style(|s| s.strong = true))
+        );
         assert_eq!(links_of(&inline)[0].0, "a b");
     }
 
     #[test]
     fn html_is_text_as_written() {
         let inline = para("a <b>bold</b> claim <script>x()</script>");
-        assert_eq!(inline.text().as_ref(), "a <b>bold</b> claim <script>x()</script>");
-        assert!(inline.runs().iter().all(|(_, style)| !style.strong), "{inline:?}");
-        assert_eq!(kinds("<div>\n<b>x</b>\n</div>\n\nafter"), [pair("paragraph", "<div>\n<b>x</b>\n</div>"), pair("paragraph", "after")]);
+        assert_eq!(
+            inline.text().as_ref(),
+            "a <b>bold</b> claim <script>x()</script>"
+        );
+        assert!(
+            inline.runs().iter().all(|(_, style)| !style.strong),
+            "{inline:?}"
+        );
+        assert_eq!(
+            kinds("<div>\n<b>x</b>\n</div>\n\nafter"),
+            [
+                pair("paragraph", "<div>\n<b>x</b>\n</div>"),
+                pair("paragraph", "after")
+            ]
+        );
         assert_eq!(kinds("<!-- note -->"), [pair("paragraph", "<!-- note -->")]);
     }
 
     #[test]
     fn images_are_muted_text_linked_to_their_whole_target() {
         let inline = para("see ![chart](https://example.com/c.png) now");
-        assert_eq!(inline.text().as_ref(), "see [image: chart] https://example.com/c.png now");
+        assert_eq!(
+            inline.text().as_ref(),
+            "see [image: chart] https://example.com/c.png now"
+        );
         let muted = style(|s| s.muted = true);
-        assert_eq!(runs(&inline)[1], ("[image: chart] https://example.com/c.png".to_string(), muted));
+        assert_eq!(
+            runs(&inline)[1],
+            (
+                "[image: chart] https://example.com/c.png".to_string(),
+                muted
+            )
+        );
         assert_eq!(
             links_of(&inline),
             [(
@@ -1235,9 +1564,21 @@ mod tests {
 
     #[test]
     fn footnotes_math_and_smart_quotes_stay_as_written() {
-        assert_eq!(kinds("See [^1]\n\n[^1]: the note"), [pair("paragraph", "See [^1]"), pair("paragraph", "[^1]: the note")]);
-        assert_eq!(kinds("$x^2$ and $$y$$"), [pair("paragraph", "$x^2$ and $$y$$")]);
-        assert_eq!(kinds("\"quoted\" -- 'it's' ..."), [pair("paragraph", "\"quoted\" -- 'it's' ...")]);
+        assert_eq!(
+            kinds("See [^1]\n\n[^1]: the note"),
+            [
+                pair("paragraph", "See [^1]"),
+                pair("paragraph", "[^1]: the note")
+            ]
+        );
+        assert_eq!(
+            kinds("$x^2$ and $$y$$"),
+            [pair("paragraph", "$x^2$ and $$y$$")]
+        );
+        assert_eq!(
+            kinds("\"quoted\" -- 'it's' ..."),
+            [pair("paragraph", "\"quoted\" -- 'it's' ...")]
+        );
         assert_eq!(kinds("# H {#id}"), [pair("heading:1", "H {#id}")]);
         assert_eq!(kinds("H~2~O ^x^"), [pair("paragraph", "H~2~O ^x^")]);
     }
@@ -1245,10 +1586,20 @@ mod tests {
     #[test]
     fn bare_urls_link_in_plain_text_only() {
         let inline = para("see https://example.com/a for more");
-        assert_eq!(links_of(&inline), [("https://example.com/a".into(), "https://example.com/a".into(), None)]);
+        assert_eq!(
+            links_of(&inline),
+            [(
+                "https://example.com/a".into(),
+                "https://example.com/a".into(),
+                None
+            )]
+        );
         let inline = para("(see https://example.com/a), and https://b.example/x_(y).");
         assert_eq!(
-            links_of(&inline).into_iter().map(|(shown, ..)| shown).collect::<Vec<_>>(),
+            links_of(&inline)
+                .into_iter()
+                .map(|(shown, ..)| shown)
+                .collect::<Vec<_>>(),
             ["https://example.com/a", "https://b.example/x_(y)"]
         );
         assert_eq!(links_of(&para("[https://example.com/a]")).len(), 1);
@@ -1256,13 +1607,31 @@ mod tests {
         assert!(block_links(&one("```\nhttps://example.com\n```")).is_empty());
         assert!(block_links(&one("    https://example.com")).is_empty());
         let inline = para("[see https://a.example](https://b.example)");
-        assert_eq!(links_of(&inline), [("see https://a.example".into(), "https://b.example".into(), Some("https://b.example".into()))]);
+        assert_eq!(
+            links_of(&inline),
+            [(
+                "see https://a.example".into(),
+                "https://b.example".into(),
+                Some("https://b.example".into())
+            )]
+        );
         assert_eq!(links_of(&para("www.example.com and a@example.com")), []);
         // Across styles and in a list.
         assert_eq!(links_of(&para("**https://example.com/a**")).len(), 1);
-        let RichBlock::List { items, .. } = one("- https://example.com/a_b_c") else { panic!() };
-        let RichBlock::Paragraph(inline) = &items[0].blocks[0] else { panic!() };
-        assert_eq!(links_of(inline), [("https://example.com/a_b_c".into(), "https://example.com/a_b_c".into(), None)]);
+        let RichBlock::List { items, .. } = one("- https://example.com/a_b_c") else {
+            panic!()
+        };
+        let RichBlock::Paragraph(inline) = &items[0].blocks[0] else {
+            panic!()
+        };
+        assert_eq!(
+            links_of(inline),
+            [(
+                "https://example.com/a_b_c".into(),
+                "https://example.com/a_b_c".into(),
+                None
+            )]
+        );
         // Multi-byte text before a URL keeps the ranges on char boundaries.
         let inline = para("é → https://example.com/ü ok");
         assert_eq!(links_of(&inline)[0].0, "https://example.com/ü");
@@ -1298,15 +1667,26 @@ mod tests {
 
     #[test]
     fn a_table_past_max_columns_is_its_source_as_code() {
-        let head = format!("|{}\n|{}\n|{}", " h |".repeat(MAX_COLUMNS + 1), " - |".repeat(MAX_COLUMNS + 1), " c |".repeat(MAX_COLUMNS + 1));
+        let head = format!(
+            "|{}\n|{}\n|{}",
+            " h |".repeat(MAX_COLUMNS + 1),
+            " - |".repeat(MAX_COLUMNS + 1),
+            " c |".repeat(MAX_COLUMNS + 1)
+        );
         let source = format!("before\n\n{head}\n\nafter");
         let parts = render(&source);
         assert_eq!(parts.len(), 3);
-        let RichBlock::Code(code) = &*parts[1].block else { panic!("{parts:?}") };
+        let RichBlock::Code(code) = &*parts[1].block else {
+            panic!("{parts:?}")
+        };
         assert_eq!(code.label(), None);
         assert_eq!(code.copy_text().trim_end(), head);
         assert_eq!(kind_word(&parts[2].block), "paragraph");
-        let fits = format!("|{}\n|{}", " h |".repeat(MAX_COLUMNS), " - |".repeat(MAX_COLUMNS));
+        let fits = format!(
+            "|{}\n|{}",
+            " h |".repeat(MAX_COLUMNS),
+            " - |".repeat(MAX_COLUMNS)
+        );
         assert!(matches!(one(&fits), RichBlock::Table(table) if table.width() == MAX_COLUMNS));
     }
 
@@ -1318,7 +1698,12 @@ mod tests {
             "- ".repeat(100) + "x",
             "> ".repeat(100) + "x",
             "1. ".repeat(100) + "x",
-            format!("|{}\n|{}\n|{}", " a |".repeat(100), " - |".repeat(100), " b |".repeat(100)),
+            format!(
+                "|{}\n|{}\n|{}",
+                " a |".repeat(100),
+                " - |".repeat(100),
+                " b |".repeat(100)
+            ),
             "| a | b |\n| - | - |\n| c".into(),
             "<div>\n<script>alert(1)</script>\n<b>x".into(),
             "a\0b\0\0[\0](\0)".into(),
@@ -1351,7 +1736,10 @@ mod tests {
         for link in links {
             assert_eq!(link.target.as_ref(), "https://example.com/docs");
             assert_eq!(link.target.as_ptr(), first, "one target");
-            let tooltip = link.tooltip.as_ref().expect("its text differs from its target");
+            let tooltip = link
+                .tooltip
+                .as_ref()
+                .expect("its text differs from its target");
             assert_eq!(tooltip.as_ptr(), first, "the tooltip is the target");
         }
     }
@@ -1368,8 +1756,42 @@ mod tests {
     #[test]
     fn random_markdown_renders() {
         let alphabet: Vec<&str> = vec![
-            "*", "_", "`", "~", "#", ">", "-", "+", "=", "|", ":", "[", "]", "(", ")", "!", "<", ">", "\\", "\n", "\n\n",
-            " ", "  ", "\t", "1.", "a", "é", "&", ";", "```", "- [ ] ", "https://x.example/", "<b>", "\r\n", "\0", "🎉",
+            "*",
+            "_",
+            "`",
+            "~",
+            "#",
+            ">",
+            "-",
+            "+",
+            "=",
+            "|",
+            ":",
+            "[",
+            "]",
+            "(",
+            ")",
+            "!",
+            "<",
+            ">",
+            "\\",
+            "\n",
+            "\n\n",
+            " ",
+            "  ",
+            "\t",
+            "1.",
+            "a",
+            "é",
+            "&",
+            ";",
+            "```",
+            "- [ ] ",
+            "https://x.example/",
+            "<b>",
+            "\r\n",
+            "\0",
+            "🎉",
         ];
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut next = || {
@@ -1380,7 +1802,9 @@ mod tests {
         };
         for _ in 0..10_000 {
             let len = (next() % 40) as usize;
-            let source: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let source: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
             renders_cleanly(&source);
         }
     }
@@ -1399,18 +1823,43 @@ mod tests {
         assert_eq!(action("mailto:dev@example.com"), LinkAction::Confirm);
         assert_eq!(action("ftp://example.com/x"), LinkAction::Confirm);
         assert_eq!(action("file:///tmp/x"), LinkAction::Confirm);
-        assert_eq!(action("javascript:void"), LinkAction::Refuse(Refusal::Scheme("javascript".into())));
-        assert_eq!(action("file://otherhost/share/x"), LinkAction::Refuse(Refusal::OtherHost("otherhost".into())));
+        assert_eq!(
+            action("javascript:void"),
+            LinkAction::Refuse(Refusal::Scheme("javascript".into()))
+        );
+        assert_eq!(
+            action("file://otherhost/share/x"),
+            LinkAction::Refuse(Refusal::OtherHost("otherhost".into()))
+        );
         assert_eq!(action("no scheme"), LinkAction::Refuse(Refusal::NoScheme));
         let windows = here(true);
         let action = |target: &str| link_action(target, windows(target));
-        assert_eq!(action("file:///C:/x"), LinkAction::Confirm, "a Reveal confirms");
-        assert_eq!(action("file:///etc/hosts"), LinkAction::Refuse(Refusal::NoDrive));
+        assert_eq!(
+            action("file:///C:/x"),
+            LinkAction::Confirm,
+            "a Reveal confirms"
+        );
+        assert_eq!(
+            action("file:///etc/hosts"),
+            LinkAction::Refuse(Refusal::NoDrive)
+        );
         // Every plan variant, whatever the target says.
-        assert_eq!(link_action("https://x", Plan::Open("https://x".into())), LinkAction::Open);
-        assert_eq!(link_action("https://x", Plan::Reveal("C:\\x".into())), LinkAction::Open);
-        assert_eq!(link_action("ftp://x", Plan::Open("ftp://x".into())), LinkAction::Confirm);
-        assert_eq!(link_action("https://x", Plan::Refuse(Refusal::NoDrive)), LinkAction::Refuse(Refusal::NoDrive));
+        assert_eq!(
+            link_action("https://x", Plan::Open("https://x".into())),
+            LinkAction::Open
+        );
+        assert_eq!(
+            link_action("https://x", Plan::Reveal("C:\\x".into())),
+            LinkAction::Open
+        );
+        assert_eq!(
+            link_action("ftp://x", Plan::Open("ftp://x".into())),
+            LinkAction::Confirm
+        );
+        assert_eq!(
+            link_action("https://x", Plan::Refuse(Refusal::NoDrive)),
+            LinkAction::Refuse(Refusal::NoDrive)
+        );
     }
 
     #[test]
@@ -1426,7 +1875,17 @@ mod tests {
         .iter()
         .map(action_word)
         .collect();
-        assert_eq!(words, ["open", "confirm", "refuse:no-scheme", "refuse:scheme", "refuse:other-host", "refuse:no-drive"]);
+        assert_eq!(
+            words,
+            [
+                "open",
+                "confirm",
+                "refuse:no-scheme",
+                "refuse:scheme",
+                "refuse:other-host",
+                "refuse:no-drive"
+            ]
+        );
     }
 
     #[test]
@@ -1436,14 +1895,39 @@ mod tests {
         };
         assert_eq!(kind_word(&code(Some("c++ \"x\""))), "code:c++x");
         assert_eq!(kind_word(&code(Some("C#"))), "code:C#");
-        assert_eq!(kind_word(&code(Some("objective-c.v2_x"))), "code:objective-c.v2_x");
+        assert_eq!(
+            kind_word(&code(Some("objective-c.v2_x"))),
+            "code:objective-c.v2_x"
+        );
         assert_eq!(kind_word(&code(Some("\"é\""))), "code");
         assert_eq!(kind_word(&code(None)), "code");
-        assert_eq!(kind_word(&RichBlock::Paragraph(Inline::default())), "paragraph");
-        assert_eq!(kind_word(&RichBlock::Heading { level: HeadingLevel::H3, text: Inline::default() }), "heading:3");
-        assert_eq!(kind_word(&RichBlock::List { kind: ListKind::Bullet, items: Vec::new() }), "list");
+        assert_eq!(
+            kind_word(&RichBlock::Paragraph(Inline::default())),
+            "paragraph"
+        );
+        assert_eq!(
+            kind_word(&RichBlock::Heading {
+                level: HeadingLevel::H3,
+                text: Inline::default()
+            }),
+            "heading:3"
+        );
+        assert_eq!(
+            kind_word(&RichBlock::List {
+                kind: ListKind::Bullet,
+                items: Vec::new()
+            }),
+            "list"
+        );
         assert_eq!(kind_word(&RichBlock::Quote(Vec::new())), "quote");
-        assert_eq!(kind_word(&RichBlock::Table(Table::new(Vec::new(), Vec::new(), Vec::new()))), "table");
+        assert_eq!(
+            kind_word(&RichBlock::Table(Table::new(
+                Vec::new(),
+                Vec::new(),
+                Vec::new()
+            ))),
+            "table"
+        );
         assert_eq!(kind_word(&RichBlock::Rule), "rule");
         // A fence's info string as written gives the label's first word.
         assert_eq!(kinds("``` c++ \"x\"\ny\n```"), [pair("code:c++", "y\n")]);
@@ -1453,10 +1937,16 @@ mod tests {
     fn the_dumps_shown_text() {
         assert_eq!(shown_text(&one("a *b* `c`")), "a b c");
         assert_eq!(shown_text(&one("```\n  x\n\ny\n```")), "  x\n\ny\n");
-        assert_eq!(shown_text(&one("- a\n  - b\n    - c\n- d")), "- a\n  - b\n    - c\n- d");
+        assert_eq!(
+            shown_text(&one("- a\n  - b\n    - c\n- d")),
+            "- a\n  - b\n    - c\n- d"
+        );
         assert_eq!(shown_text(&one("7. a\n8. [x] b")), "7. a\n8. [x] b");
         assert_eq!(shown_text(&one("> a\n>\n> b")), "> a\n> b");
-        assert_eq!(shown_text(&one("| a | b |\n| - | - |\n| 1 | 2 |")), "a | b\n1 | 2");
+        assert_eq!(
+            shown_text(&one("| a | b |\n| - | - |\n| 1 | 2 |")),
+            "a | b\n1 | 2"
+        );
         assert_eq!(shown_text(&RichBlock::Rule), "");
         // The dump escapes quotes and line breaks with `{:?}`.
         let text = shown_text(&one("say \"hi\"  \nthere"));
@@ -1466,16 +1956,36 @@ mod tests {
     #[test]
     fn links_in_document_order_through_lists_quotes_and_tables() {
         let block = one("- [a](https://a.example)\n  > [b](https://b.example) https://c.example");
-        let found: Vec<(&str, &str)> = block_links(&block).into_iter().map(|(link, text)| (link.target.as_ref(), text)).collect();
-        assert_eq!(found, [("https://a.example", "a"), ("https://b.example", "b"), ("https://c.example", "https://c.example")]);
+        let found: Vec<(&str, &str)> = block_links(&block)
+            .into_iter()
+            .map(|(link, text)| (link.target.as_ref(), text))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("https://a.example", "a"),
+                ("https://b.example", "b"),
+                ("https://c.example", "https://c.example")
+            ]
+        );
         let table = one("| [h](https://h.example) |\n| - |\n| https://r.example |");
         assert_eq!(block_links(&table).len(), 2);
     }
 
     #[test]
     fn the_last_code_block_at_any_depth() {
-        assert_eq!(last_code(&one("```\na\n```")).map(Code::copy_text).as_deref(), Some("a\n"));
-        assert_eq!(last_code(&one("- ```\n  a\n  ```\n- > ```\n  > b\n  > ```")).map(Code::copy_text).as_deref(), Some("b\n"));
+        assert_eq!(
+            last_code(&one("```\na\n```"))
+                .map(Code::copy_text)
+                .as_deref(),
+            Some("a\n")
+        );
+        assert_eq!(
+            last_code(&one("- ```\n  a\n  ```\n- > ```\n  > b\n  > ```"))
+                .map(Code::copy_text)
+                .as_deref(),
+            Some("b\n")
+        );
         assert_eq!(last_code(&one("plain")), None);
     }
 
@@ -1511,16 +2021,30 @@ mod tests {
     fn a_long_table_renders_as_parts_of_fifty_rows() {
         let parts = render(&long_table(120));
         assert_eq!(parts.len(), 3, "{parts:#?}");
-        let rows: Vec<usize> = parts.iter().map(|part| table_of(part).rows().len()).collect();
+        let rows: Vec<usize> = parts
+            .iter()
+            .map(|part| table_of(part).rows().len())
+            .collect();
         assert_eq!(rows, [TABLE_ROWS, TABLE_ROWS, 20]);
         let pieces: Vec<Piece> = parts.iter().map(|part| table_of(part).piece()).collect();
         assert_eq!(pieces, [Piece::First, Piece::Middle, Piece::Last]);
         for part in &parts {
-            let head: Vec<&str> = table_of(part).head().iter().map(|cell| cell.text().as_ref()).collect();
-            assert_eq!(head, ["a", "b"], "every piece keeps the head, for its width");
+            let head: Vec<&str> = table_of(part)
+                .head()
+                .iter()
+                .map(|cell| cell.text().as_ref())
+                .collect();
+            assert_eq!(
+                head,
+                ["a", "b"],
+                "every piece keeps the head, for its width"
+            );
         }
         assert_eq!(table_of(&parts[1]).rows()[0][0].text().as_ref(), "r 51");
-        assert_eq!(parts.iter().map(|part| part.continues).collect::<Vec<_>>(), [false, true, true]);
+        assert_eq!(
+            parts.iter().map(|part| part.continues).collect::<Vec<_>>(),
+            [false, true, true]
+        );
         // At the bound, one part.
         let whole = render(&long_table(TABLE_ROWS));
         assert_eq!(whole.len(), 1);
@@ -1542,43 +2066,96 @@ mod tests {
                 (ListKind::Numbered { start: 103 }, 20)
             ]
         );
-        assert!(shown_text(&parts[1].block).starts_with("53. item 50\n"), "{}", shown_text(&parts[1].block));
+        assert!(
+            shown_text(&parts[1].block).starts_with("53. item 50\n"),
+            "{}",
+            shown_text(&parts[1].block)
+        );
         assert!(shown_text(&parts[2].block).ends_with("122. item 119"));
-        assert_eq!(render(&source[..source.find("51. ").unwrap_or(0)]).len(), 1, "48 items: one part");
+        assert_eq!(
+            render(&source[..source.find("51. ").unwrap_or(0)]).len(),
+            1,
+            "48 items: one part"
+        );
     }
 
     #[test]
     fn a_bullet_list_of_120_items_is_three_parts_of_the_same_kind() {
         let bullets: String = (0..120).map(|n| format!("- item {n}\n")).collect();
         let parts = render(&bullets);
-        assert_eq!(parts.iter().map(list_of).collect::<Vec<_>>(), [(ListKind::Bullet, 50), (ListKind::Bullet, 50), (ListKind::Bullet, 20)]);
-        let tasks: String = (0..120).map(|n| format!("- [{}] task {n}\n", if n % 2 == 0 { "x" } else { " " })).collect();
+        assert_eq!(
+            parts.iter().map(list_of).collect::<Vec<_>>(),
+            [
+                (ListKind::Bullet, 50),
+                (ListKind::Bullet, 50),
+                (ListKind::Bullet, 20)
+            ]
+        );
+        let tasks: String = (0..120)
+            .map(|n| format!("- [{}] task {n}\n", if n % 2 == 0 { "x" } else { " " }))
+            .collect();
         let parts = render(&tasks);
         assert_eq!(parts.len(), 3);
-        assert!(shown_text(&parts[1].block).starts_with("- [x] task 50\n- [ ] task 51"), "{}", shown_text(&parts[1].block));
+        assert!(
+            shown_text(&parts[1].block).starts_with("- [x] task 50\n- [ ] task 51"),
+            "{}",
+            shown_text(&parts[1].block)
+        );
     }
 
     #[test]
     fn continuation_parts_cover_the_block_in_order() {
         let list: String = (0..120).map(|n| format!("- item {n}\n")).collect();
-        let source = format!("Before.\n\n{}\nBetween.\n\n{list}\nAfter.\n", long_table(120));
+        let source = format!(
+            "Before.\n\n{}\nBetween.\n\n{list}\nAfter.\n",
+            long_table(120)
+        );
         let parts = render(&source);
         let whole = render_whole(&source);
         assert_eq!(whole.len(), 5, "{whole:#?}");
-        assert_eq!(parts.len(), 9, "a paragraph, three table parts, a paragraph, three list parts, a paragraph");
+        assert_eq!(
+            parts.len(),
+            9,
+            "a paragraph, three table parts, a paragraph, three list parts, a paragraph"
+        );
         for (block, at) in [(&whole[1], 1), (&whole[3], 5)] {
             let run = &parts[at..at + 3];
-            assert_eq!(run[0].range.start, block.range.start, "the first part starts with the block");
+            assert_eq!(
+                run[0].range.start, block.range.start,
+                "the first part starts with the block"
+            );
             assert_eq!(run[2].range.end, block.range.end, "the last ends with it");
             for pair in run.windows(2) {
-                assert_eq!(pair[0].range.end, pair[1].range.start, "contiguous: {:?}", pair);
+                assert_eq!(
+                    pair[0].range.end, pair[1].range.start,
+                    "contiguous: {:?}",
+                    pair
+                );
             }
-            assert_eq!(run.iter().map(|part| part.continues).collect::<Vec<_>>(), [false, true, true]);
+            assert_eq!(
+                run.iter().map(|part| part.continues).collect::<Vec<_>>(),
+                [false, true, true]
+            );
         }
-        assert_eq!(&source[parts[2].range.clone()][..9], "| r 51 | ", "a part starts at its first row");
-        assert_eq!(&source[parts[6].range.clone()][..9], "- item 50", "or its first item");
+        assert_eq!(
+            &source[parts[2].range.clone()][..9],
+            "| r 51 | ",
+            "a part starts at its first row"
+        );
+        assert_eq!(
+            &source[parts[6].range.clone()][..9],
+            "- item 50",
+            "or its first item"
+        );
         for at in [0, 4, 8] {
-            assert_eq!(parts[at], Part { continues: false, ..whole[at / 2].clone() }, "other blocks are as they were");
+            assert_eq!(
+                parts[at],
+                Part {
+                    continues: false,
+                    ..whole[at / 2].clone()
+                },
+                "other blocks are as they were"
+            );
         }
     }
 
@@ -1587,7 +2164,10 @@ mod tests {
         let whole_text = format!("Rows:\n\n{}", long_table(120));
         let whole = render(&whole_text);
         let head_end = "Rows:\n\n| a | b |\n| - | - |\n".len();
-        let ends = whole_text.match_indices('\n').map(|(at, _)| at + 1).filter(|end| *end > head_end);
+        let ends = whole_text
+            .match_indices('\n')
+            .map(|(at, _)| at + 1)
+            .filter(|end| *end > head_end);
         for end in ends {
             let parts = render(&whole_text[..end]);
             let kept = parts.len().saturating_sub(2);
@@ -1600,23 +2180,37 @@ mod tests {
         let nested: String = (0..120).map(|n| format!("  - inner {n}\n")).collect();
         let parts = render(&format!("- outer\n{nested}- last\n"));
         assert_eq!(parts.len(), 1, "a top-level list of two items");
-        let quoted: String = long_table(120).lines().map(|line| format!("> {line}\n")).collect();
+        let quoted: String = long_table(120)
+            .lines()
+            .map(|line| format!("> {line}\n"))
+            .collect();
         let parts = render(&quoted);
         assert_eq!(parts.len(), 1);
         assert_eq!(kind_word(&parts[0].block), "quote");
         // A thought's or a tool text item's Markdown isn't split.
         assert_eq!(render_whole(&long_table(120)).len(), 1);
-        assert_eq!(table_of(&render_whole(&long_table(120))[0]).piece(), Piece::Whole);
+        assert_eq!(
+            table_of(&render_whole(&long_table(120))[0]).piece(),
+            Piece::Whole
+        );
     }
 
     #[test]
     fn a_split_tables_shown_text_is_the_whole_tables() {
         let source = long_table(120);
-        let joined = render(&source).iter().map(|part| shown_text(&part.block)).collect::<Vec<_>>().join("\n");
+        let joined = render(&source)
+            .iter()
+            .map(|part| shown_text(&part.block))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert_eq!(joined, shown_text(&render_whole(&source)[0].block));
         assert_eq!(joined.matches("a | b").count(), 1, "the head once");
         let list: String = (0..120).map(|n| format!("{}. item\n", n + 1)).collect();
-        let joined = render(&list).iter().map(|part| shown_text(&part.block)).collect::<Vec<_>>().join("\n");
+        let joined = render(&list)
+            .iter()
+            .map(|part| shown_text(&part.block))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert_eq!(joined, shown_text(&render_whole(&list)[0].block));
     }
 
@@ -1624,11 +2218,19 @@ mod tests {
     fn a_continued_table_piece_lists_its_rows_links_only() {
         let mut source = String::from("| [h](https://h.example) | b |\n| - | - |\n");
         for n in 1..=120 {
-            source.push_str(&format!("| r {n} | {} |\n", if n == 60 { "https://r.example" } else { "c" }));
+            source.push_str(&format!(
+                "| r {n} | {} |\n",
+                if n == 60 { "https://r.example" } else { "c" }
+            ));
         }
         let targets: Vec<String> = render(&source)
             .iter()
-            .flat_map(|part| block_links(&part.block).into_iter().map(|(link, _)| link.target.to_string()).collect::<Vec<_>>())
+            .flat_map(|part| {
+                block_links(&part.block)
+                    .into_iter()
+                    .map(|(link, _)| link.target.to_string())
+                    .collect::<Vec<_>>()
+            })
             .collect();
         assert_eq!(targets, ["https://h.example", "https://r.example"]);
     }

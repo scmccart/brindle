@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use brindle_remote_protocol::client::{AgentConversation, ListedConversation, SpawnStart, StartingOption};
+use brindle_remote_protocol::client::{
+    AgentConversation, ListedConversation, SpawnStart, StartingOption,
+};
 
 use crate::config::{AgentConfig, Profile};
 use crate::server::Host;
@@ -84,7 +86,9 @@ impl std::fmt::Display for StartFailure {
         match self {
             Self::NoServer(cause) => write!(f, "no terminal server: {cause}"),
             Self::TooOld { endpoint } => f.write_str(&too_old_text(endpoint)),
-            Self::Refused { command, cause } => write!(f, "the agent {command} didn't start: {cause}"),
+            Self::Refused { command, cause } => {
+                write!(f, "the agent {command} didn't start: {cause}")
+            }
         }
     }
 }
@@ -98,13 +102,17 @@ pub fn agent_start(protocol: u32, endpoint: &str) -> Result<(), StartFailure> {
     if protocol >= AGENT_PROTOCOL {
         Ok(())
     } else {
-        Err(StartFailure::TooOld { endpoint: endpoint.to_string() })
+        Err(StartFailure::TooOld {
+            endpoint: endpoint.to_string(),
+        })
     }
 }
 
 /// The words for a server too old for agent sessions.
 pub fn too_old_text(endpoint: &str) -> String {
-    format!("the terminal server on {endpoint} is too old for agent sessions; it will update once its terminals have ended")
+    format!(
+        "the terminal server on {endpoint} is too old for agent sessions; it will update once its terminals have ended"
+    )
 }
 
 /// Where an agent session keeps attached text, and for how long.
@@ -133,7 +141,10 @@ impl Keeping {
                 .and_then(|remote| remote.attachments_dir())
                 .map(str::to_owned),
         };
-        Self { dir, keep_days: Some(agent.keep_days()) }
+        Self {
+            dir,
+            keep_days: Some(agent.keep_days()),
+        }
     }
 }
 
@@ -182,7 +193,11 @@ impl AgentSpawnRequest {
     /// instead of starting a conversation. A new one chosen gets the
     /// starting values.
     pub fn choosing(self) -> Self {
-        Self { start: Some(SpawnStart::Choose), conversation: None, ..self }
+        Self {
+            start: Some(SpawnStart::Choose),
+            conversation: None,
+            ..self
+        }
     }
 
     /// This start continuing the listed conversation `id` of directory
@@ -192,7 +207,10 @@ impl AgentSpawnRequest {
     pub fn continuing_listed(self, id: &str, cwd: &str) -> Self {
         Self {
             cwd: Some(cwd.to_string()),
-            conversation: Some(AgentConversation { id: id.to_string(), cwd: cwd.to_string() }),
+            conversation: Some(AgentConversation {
+                id: id.to_string(),
+                cwd: cwd.to_string(),
+            }),
             start: None,
             options: Vec::new(),
             ..self
@@ -203,7 +221,12 @@ impl AgentSpawnRequest {
     /// command, its arguments and its environment. The session keeps its
     /// directory, the conversation's.
     pub fn restart(self) -> AgentRestartRequest {
-        AgentRestartRequest { command: self.command, args: self.args, env: self.env, terminals: self.terminals }
+        AgentRestartRequest {
+            command: self.command,
+            args: self.args,
+            env: self.env,
+            terminals: self.terminals,
+        }
     }
 }
 
@@ -256,7 +279,13 @@ mod tests {
         assert_eq!(agent_start(4, "this machine"), Ok(()));
         assert_eq!(agent_start(5, "this machine"), Ok(()));
         for old in [1, 2, 3] {
-            assert_eq!(agent_start(old, "A8"), Err(StartFailure::TooOld { endpoint: "A8".into() }), "protocol {old}");
+            assert_eq!(
+                agent_start(old, "A8"),
+                Err(StartFailure::TooOld {
+                    endpoint: "A8".into()
+                }),
+                "protocol {old}"
+            );
         }
         assert_eq!(
             too_old_text("A8"),
@@ -284,9 +313,13 @@ mod tests {
         .unwrap()
         .config;
         // A zone's host is its profile's endpoint, without the directory.
-        let remote = |i: usize| Host::Remote(config.profiles[i].remote.as_ref().unwrap().endpoint());
+        let remote =
+            |i: usize| Host::Remote(config.profiles[i].remote.as_ref().unwrap().endpoint());
         let of = |host: &Host, i: usize| Keeping::of(host, &config.profiles[i], &config.agent);
-        let keeping = |dir: Option<&str>| Keeping { dir: dir.map(str::to_owned), keep_days: Some(3) };
+        let keeping = |dir: Option<&str>| Keeping {
+            dir: dir.map(str::to_owned),
+            keep_days: Some(3),
+        };
         assert_eq!(of(&Host::Local, 1), keeping(Some("~/local-att")));
         assert_eq!(of(&remote(0), 0), keeping(Some("/srv/att")));
         // Never the local directory for a remote.
@@ -296,7 +329,13 @@ mod tests {
         // the old one.
         assert_eq!(of(&remote(2), 0), keeping(None));
         let defaults = AgentConfig::default();
-        assert_eq!(Keeping::of(&Host::Local, &config.profiles[1], &defaults), Keeping { dir: None, keep_days: Some(14) });
+        assert_eq!(
+            Keeping::of(&Host::Local, &config.profiles[1], &defaults),
+            Keeping {
+                dir: None,
+                keep_days: Some(14)
+            }
+        );
     }
 
     #[test]
@@ -310,10 +349,18 @@ mod tests {
             conversation: None,
             start: None,
             keeping: Keeping::default(),
-            options: vec![StartingOption { option: "mode".into(), value: StartingValue::Text { text: "plan".into() } }],
+            options: vec![StartingOption {
+                option: "mode".into(),
+                value: StartingValue::Text {
+                    text: "plan".into(),
+                },
+            }],
             terminals: true,
         };
-        let keeping = Keeping { dir: Some("/att".into()), keep_days: Some(7) };
+        let keeping = Keeping {
+            dir: Some("/att".into()),
+            keep_days: Some(7),
+        };
         assert_eq!(base.clone().keeping(keeping.clone()).keeping, keeping);
 
         let choosing = base.clone().choosing();
@@ -323,13 +370,24 @@ mod tests {
         let listed = choosing.continuing_listed("s7", "/home/u/api");
         assert_eq!(listed.start, None);
         assert_eq!(listed.cwd.as_deref(), Some("/home/u/api"));
-        assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into() }));
+        assert_eq!(
+            listed.conversation,
+            Some(AgentConversation {
+                id: "s7".into(),
+                cwd: "/home/u/api".into()
+            })
+        );
         assert!(listed.options.is_empty());
 
         let restart = base.clone().restart();
         assert_eq!(
             restart,
-            AgentRestartRequest { command: base.command, args: base.args, env: base.env, terminals: true }
+            AgentRestartRequest {
+                command: base.command,
+                args: base.args,
+                env: base.env,
+                terminals: true
+            }
         );
     }
 }

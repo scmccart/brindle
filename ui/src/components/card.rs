@@ -26,9 +26,10 @@
 //! (a gap between cards).
 
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement, ParentElement,
-    PathBuilder, Pixels, Point, Refineable, RenderOnce, SharedString, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, canvas, div, point, prelude::FluentBuilder, px, FontWeight,
+    AnyElement, App, Bounds, Div, ElementId, FontWeight, Hsla, InteractiveElement, Interactivity,
+    IntoElement, ParentElement, PathBuilder, Pixels, Point, Refineable, RenderOnce, SharedString,
+    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, canvas, div, point,
+    prelude::FluentBuilder, px,
 };
 
 use crate::components::badge::{Badge, TitleText, title_and_badge};
@@ -112,8 +113,19 @@ impl CardHeader {
 
     /// The header row in style `s`.
     fn build(self, s: &CardStyle, window: &mut Window, cx: &App) -> Stateful<Div> {
-        let Self { mut base, leading, title, title_muted, actions, edge_bar, badge } = self;
-        let text = TitleText { size: s.text_size, weight: FontWeight::NORMAL };
+        let Self {
+            mut base,
+            leading,
+            title,
+            title_muted,
+            actions,
+            edge_bar,
+            badge,
+        } = self;
+        let text = TitleText {
+            size: s.text_size,
+            weight: FontWeight::NORMAL,
+        };
         let (title, badge) = title_and_badge(title, badge, text, window, cx);
         // The owner's refinements (a cursor), applied over the header's own.
         let owner = std::mem::take(base.style());
@@ -135,7 +147,16 @@ impl CardHeader {
             .when(!actions.is_empty(), |d| {
                 // At the end, whether the title fills the row or (beside a
                 // badge) only its own width.
-                d.child(div().flex().flex_none().ml_auto().items_center().gap_0p5().text_color(s.muted).children(actions))
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .ml_auto()
+                        .items_center()
+                        .gap_0p5()
+                        .text_color(s.muted)
+                        .children(actions),
+                )
             })
             // Over the bottom edge, above the border line; the header's
             // bottom corners are square.
@@ -206,7 +227,8 @@ impl Card {
     }
 
     pub fn children(mut self, elements: impl IntoIterator<Item = impl IntoElement>) -> Self {
-        self.content.extend(elements.into_iter().map(IntoElement::into_any_element));
+        self.content
+            .extend(elements.into_iter().map(IntoElement::into_any_element));
         self
     }
 
@@ -225,7 +247,10 @@ impl Card {
     /// Told where the header was laid out, in window coordinates, on every
     /// frame it is drawn (during prepaint, so it must not notify): for
     /// placing a menu below it, say.
-    pub fn on_header_bounds(mut self, handler: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_header_bounds(
+        mut self,
+        handler: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_header_bounds = Some(Box::new(handler));
         self
     }
@@ -245,15 +270,25 @@ impl RenderOnce for Card {
         let surround = s.surround;
         let has_header = self.header.is_some();
         let on_header_bounds = self.on_header_bounds.filter(|_| has_header);
-        let content = div().relative().flex_1().w_full().min_w_0().min_h_0().overflow_hidden().children(self.content);
+        let content = div()
+            .relative()
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .children(self.content);
         // Last, so it paints above the content; the border is painted after
         // every child, above it.
-        let cutouts = canvas(|_, _, _| {}, move |bounds, (), window, _| paint_cutouts(bounds, radius, border, surround, window))
-            .absolute()
-            .top(-border)
-            .right(-border)
-            .bottom(-border)
-            .left(-border);
+        let cutouts = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| paint_cutouts(bounds, radius, border, surround, window),
+        )
+        .absolute()
+        .top(-border)
+        .right(-border)
+        .bottom(-border)
+        .left(-border);
         let mut card = div()
             .when_some(on_header_bounds, |d, on_bounds| {
                 d.on_children_prepainted(move |bounds, window, cx| {
@@ -271,7 +306,9 @@ impl RenderOnce for Card {
             .border(border)
             .border_color(s.border)
             .rounded(radius)
-            .when_some(self.header, |d, header| d.child(header.build(&s, window, cx)))
+            .when_some(self.header, |d, header| {
+                d.child(header.build(&s, window, cx))
+            })
             .child(content)
             .child(cutouts);
         // The owner's layout refinements win over the component's.
@@ -308,7 +345,9 @@ pub struct CornerCutout {
 /// arc's anti-aliased edge and no seam shows between the two. Without a
 /// radius there is nothing to cut.
 pub fn corner_cutouts(bounds: Bounds<Pixels>, radius: Pixels, border: Pixels) -> Vec<CornerCutout> {
-    let radius = radius.min(bounds.size.width / 2.).min(bounds.size.height / 2.);
+    let radius = radius
+        .min(bounds.size.width / 2.)
+        .min(bounds.size.height / 2.);
     if radius <= px(0.) {
         return Vec::new();
     }
@@ -339,7 +378,13 @@ pub fn corner_cutouts(bounds: Bounds<Pixels>, radius: Pixels, border: Pixels) ->
 }
 
 /// Fills the [`corner_cutouts`] of `bounds` in `color`.
-fn paint_cutouts(bounds: Bounds<Pixels>, radius: Pixels, border: Pixels, color: Hsla, window: &mut Window) {
+fn paint_cutouts(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    border: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) {
     let cutouts = corner_cutouts(bounds, radius, border);
     if cutouts.is_empty() || color.is_transparent() {
         return;
@@ -349,7 +394,13 @@ fn paint_cutouts(bounds: Bounds<Pixels>, radius: Pixels, border: Pixels, color: 
         path.move_to(cut.corner);
         path.line_to(cut.along_edge);
         path.line_to(cut.arc_from);
-        path.arc_to(point(cut.arc_radius, cut.arc_radius), px(0.), false, cut.sweep, cut.arc_to);
+        path.arc_to(
+            point(cut.arc_radius, cut.arc_radius),
+            px(0.),
+            false,
+            cut.sweep,
+            cut.arc_to,
+        );
         path.line_to(cut.down_edge);
         path.close();
     }
@@ -364,7 +415,10 @@ mod tests {
     use gpui::size;
 
     fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
-        Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) }
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        }
     }
 
     /// Each corner's piece starts at the box's corner, runs `radius` along
@@ -395,17 +449,37 @@ mod tests {
         assert!(cuts[1].sweep && cuts[3].sweep);
         // Every point stays inside the box and inside its corner's square.
         for cut in &cuts {
-            for p in [cut.corner, cut.along_edge, cut.arc_from, cut.arc_to, cut.down_edge] {
-                assert!(b.contains(&p) || p.x == b.right() || p.y == b.bottom(), "{p:?} outside {b:?}");
-                assert!((p.x - cut.corner.x).abs() <= px(10.) && (p.y - cut.corner.y).abs() <= px(10.), "{p:?}");
+            for p in [
+                cut.corner,
+                cut.along_edge,
+                cut.arc_from,
+                cut.arc_to,
+                cut.down_edge,
+            ] {
+                assert!(
+                    b.contains(&p) || p.x == b.right() || p.y == b.bottom(),
+                    "{p:?} outside {b:?}"
+                );
+                assert!(
+                    (p.x - cut.corner.x).abs() <= px(10.) && (p.y - cut.corner.y).abs() <= px(10.),
+                    "{p:?}"
+                );
             }
             // The arc's ends lie straight above and beside the quarter
             // disc's centre, its radius away.
             let centre = point(cut.along_edge.x, cut.down_edge.y);
             for end in [cut.arc_from, cut.arc_to] {
                 let (dx, dy) = ((end.x - centre.x).abs(), (end.y - centre.y).abs());
-                assert_eq!(dx.max(dy), px(9.5), "{end:?} isn't on the arc round {centre:?}");
-                assert_eq!(dx.min(dy), px(0.), "{end:?} isn't on the arc round {centre:?}");
+                assert_eq!(
+                    dx.max(dy),
+                    px(9.5),
+                    "{end:?} isn't on the arc round {centre:?}"
+                );
+                assert_eq!(
+                    dx.min(dy),
+                    px(0.),
+                    "{end:?} isn't on the arc round {centre:?}"
+                );
             }
         }
     }

@@ -39,7 +39,10 @@ impl Workspace {
                     .map(|facts| AgentTarget {
                         at: facts.at,
                         tab_title: tab.title.to_string(),
-                        zone_title: zones.zone(facts.at.zone).map(|zone| zone.title.to_string()).unwrap_or_default(),
+                        zone_title: zones
+                            .zone(facts.at.zone)
+                            .map(|zone| zone.title.to_string())
+                            .unwrap_or_default(),
                         recency: facts.recency,
                     })
                     .collect::<Vec<_>>()
@@ -51,24 +54,48 @@ impl Workspace {
     /// only agent zone takes it, or the window asks which, or the notice
     /// line says there is none; or, with no output to send, the notice line
     /// says why.
-    pub(super) fn send_output(&mut self, tab: TabId, send: &SendOutput, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send_output(
+        &mut self,
+        tab: TabId,
+        send: &SendOutput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (command, text) = match send {
             SendOutput::Output { command, text } => (command, text),
             SendOutput::Nothing(why) => return self.show_notice(why.notice().into(), cx),
         };
-        let title = self.tabs.iter().find(|t| t.id == tab).map(|t| t.title.to_string()).unwrap_or_default();
-        let output = Output { name: output_name(command.as_deref(), &title), text: text.clone() };
+        let title = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .map(|t| t.title.to_string())
+            .unwrap_or_default();
+        let output = Output {
+            name: output_name(command.as_deref(), &title),
+            text: text.clone(),
+        };
         match target_plan(self.agent_targets(cx)) {
             Target::None => self.show_notice(NO_AGENT_ZONE.into(), cx),
             Target::One(at) => self.attach_output(at, output, window, cx),
             Target::Ask(targets) => {
                 let rows = targets
                     .iter()
-                    .map(|target| PaletteRow { label: target.label().into(), detail: None, shortcut: None, disabled: false })
+                    .map(|target| PaletteRow {
+                        label: target.label().into(),
+                        detail: None,
+                        shortcut: None,
+                        disabled: false,
+                    })
                     .collect();
                 let palette = cx.new(|cx| Palette::list(rows, "Send the output to…", cx));
                 let targets = targets.into_iter().map(|target| target.at).collect();
-                self.show_palette(palette, PaletteKind::AgentTarget { targets, output }, window, cx);
+                self.show_palette(
+                    palette,
+                    PaletteKind::AgentTarget { targets, output },
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -76,8 +103,17 @@ impl Workspace {
     /// `output` joins zone `at`'s draft, and that zone is shown with its
     /// prompt input focused; or its refusal shows on the notice line and
     /// focus stays where it was. Nothing is sent.
-    pub(super) fn attach_output(&mut self, at: ZoneAt, output: Output, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(agent) = self.tab_zones(at.tab).and_then(|zones| zones.read(cx).agent_of(at.zone, cx)) else {
+    pub(super) fn attach_output(
+        &mut self,
+        at: ZoneAt,
+        output: Output,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(agent) = self
+            .tab_zones(at.tab)
+            .and_then(|zones| zones.read(cx).agent_of(at.zone, cx))
+        else {
             return;
         };
         let draft = Draft::text(&output.name, &output.text);
@@ -88,8 +124,16 @@ impl Workspace {
 
     /// Attach File…: asks for a path on zone `at`'s host and attaches it,
     /// as typed, as a link; a blank one attaches nothing.
-    pub(super) fn ask_attach_file(&mut self, at: ZoneAt, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(agent) = self.tab_zones(at.tab).and_then(|zones| zones.read(cx).agent_of(at.zone, cx)) else {
+    pub(super) fn ask_attach_file(
+        &mut self,
+        at: ZoneAt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(agent) = self
+            .tab_zones(at.tab)
+            .and_then(|zones| zones.read(cx).agent_of(at.zone, cx))
+        else {
             return;
         };
         let agent = agent.downgrade();
@@ -100,9 +144,19 @@ impl Workspace {
             }
             let draft = Draft::link(path);
             let name = draft.name().to_string();
-            agent.update(cx, |agent, cx| agent.attach_draft(draft, &name, cx)).ok();
+            agent
+                .update(cx, |agent, cx| agent.attach_draft(draft, &name, cx))
+                .ok();
         });
         let label = "Attach file (a path on the agent's host)".into();
-        self.open_prompt(PromptRequest { label, initial: String::new(), submit }, window, cx);
+        self.open_prompt(
+            PromptRequest {
+                label,
+                initial: String::new(),
+                submit,
+            },
+            window,
+            cx,
+        );
     }
 }

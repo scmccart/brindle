@@ -42,7 +42,11 @@ struct Probe {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
-    Done { output: Duration, paint: Duration, frame: Duration },
+    Done {
+        output: Duration,
+        paint: Duration,
+        frame: Duration,
+    },
     Timeout,
 }
 
@@ -50,7 +54,11 @@ impl Outcome {
     /// Output, paint and frame times, unless it timed out.
     fn stages(&self) -> Option<[Duration; 3]> {
         match *self {
-            Outcome::Done { output, paint, frame } => Some([output, paint, frame]),
+            Outcome::Done {
+                output,
+                paint,
+                frame,
+            } => Some([output, paint, frame]),
             Outcome::Timeout => None,
         }
     }
@@ -109,7 +117,13 @@ pub struct Probes {
 
 impl Probes {
     /// A key reached `terminal`, whose output generation is `generation`.
-    pub fn start(&mut self, terminal: EntityId, label: String, generation: u64, now: Instant) -> u64 {
+    pub fn start(
+        &mut self,
+        terminal: EntityId,
+        label: String,
+        generation: u64,
+        now: Instant,
+    ) -> u64 {
         self.next_id += 1;
         self.started += 1;
         let probe = Probe {
@@ -143,7 +157,13 @@ impl Probes {
     /// `terminal` painted a grid as of `generation` at `at`. `output_at` is
     /// when that generation's output arrived, for probes whose output event
     /// hasn't been handled yet. Returns the probes now waiting for a frame.
-    pub fn painted(&mut self, terminal: EntityId, generation: u64, output_at: Instant, at: Instant) -> Vec<u64> {
+    pub fn painted(
+        &mut self,
+        terminal: EntityId,
+        generation: u64,
+        output_at: Instant,
+        at: Instant,
+    ) -> Vec<u64> {
         let mut ready = Vec::new();
         for probe in self.pending.get_mut(&terminal).into_iter().flatten() {
             if probe.output.is_none() && generation > probe.start_generation {
@@ -185,11 +205,18 @@ impl Probes {
     pub fn expire(&mut self, now: Instant) {
         for queue in self.pending.values_mut() {
             queue.retain(|probe| {
-                let limit = if probe.paint.is_some() { TIMEOUT * 2 } else { TIMEOUT };
+                let limit = if probe.paint.is_some() {
+                    TIMEOUT * 2
+                } else {
+                    TIMEOUT
+                };
                 if now.duration_since(probe.start) < limit {
                     return true;
                 }
-                self.finished.push(Sample { label: probe.label.clone(), outcome: Outcome::Timeout });
+                self.finished.push(Sample {
+                    label: probe.label.clone(),
+                    outcome: Outcome::Timeout,
+                });
                 false
             });
         }
@@ -224,14 +251,21 @@ fn ms(d: Duration) -> String {
 /// stage.
 pub fn summary(window: &Window) -> String {
     let samples = &window.samples;
-    let timeouts = samples.iter().filter(|s| s.outcome == Outcome::Timeout).count();
+    let timeouts = samples
+        .iter()
+        .filter(|s| s.outcome == Outcome::Timeout)
+        .count();
     let mut out = format!("--- latency samples={} timeouts={timeouts}", samples.len());
     if window.dropped > 0 {
         out.push_str(&format!(" dropped={}", window.dropped));
     }
     out.push('\n');
     for (ix, name) in ["output", "paint", "frame"].into_iter().enumerate() {
-        let mut values: Vec<Duration> = samples.iter().filter_map(|s| s.outcome.stages()).map(|t| t[ix]).collect();
+        let mut values: Vec<Duration> = samples
+            .iter()
+            .filter_map(|s| s.outcome.stages())
+            .map(|t| t[ix])
+            .collect();
         values.sort();
         out.push_str(&format!(
             "{name:<6} min={} p50={} p95={} p99={} max={}\n",
@@ -251,7 +285,9 @@ fn json_string(s: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 || c == '\u{7f}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32))
+            }
             c => out.push(c),
         }
     }
@@ -262,14 +298,21 @@ fn json_string(s: &str) -> String {
 /// One `--latency-log` line.
 pub fn json_line(sample: &Sample) -> String {
     match &sample.outcome {
-        Outcome::Done { output, paint, frame } => format!(
+        Outcome::Done {
+            output,
+            paint,
+            frame,
+        } => format!(
             "{{\"key\":{},\"output_ms\":{},\"paint_ms\":{},\"frame_ms\":{}}}\n",
             json_string(&sample.label),
             ms(*output),
             ms(*paint),
             ms(*frame)
         ),
-        Outcome::Timeout => format!("{{\"key\":{},\"timeout\":true}}\n", json_string(&sample.label)),
+        Outcome::Timeout => format!(
+            "{{\"key\":{},\"timeout\":true}}\n",
+            json_string(&sample.label)
+        ),
     }
 }
 
@@ -287,7 +330,10 @@ impl<W: Write> LogState<W> {
         if let LogState::Writing { file, path } = self
             && let Err(error) = file.write_all(line.as_bytes())
         {
-            *self = LogState::Stopped { path: std::mem::take(path), error: error.to_string() };
+            *self = LogState::Stopped {
+                path: std::mem::take(path),
+                error: error.to_string(),
+            };
         }
     }
 
@@ -295,7 +341,10 @@ impl<W: Write> LogState<W> {
     pub fn stopped_line(&self) -> Option<String> {
         match self {
             LogState::Writing { .. } => None,
-            LogState::Stopped { path, error } => Some(format!("--- latency-log stopped \"{}\": {error}\n", path.display())),
+            LogState::Stopped { path, error } => Some(format!(
+                "--- latency-log stopped \"{}\": {error}\n",
+                path.display()
+            )),
         }
     }
 }
@@ -304,7 +353,9 @@ impl<W: Write> LogState<W> {
 /// saying the log stopped early after its header when it did.
 pub fn log_summary<W: Write>(window: &Window, log: &LogState<W>) -> String {
     let text = summary(window);
-    let Some(stopped) = log.stopped_line() else { return text };
+    let Some(stopped) = log.stopped_line() else {
+        return text;
+    };
     let (header, stages) = text.split_once('\n').unwrap_or((&text, ""));
     format!("{header}\n{stopped}{stages}")
 }
@@ -328,8 +379,14 @@ impl Latency {
     pub fn install(log: Option<&Path>, cx: &mut App) -> std::io::Result<()> {
         let log = log
             .map(|path| {
-                let file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-                Ok::<_, std::io::Error>(LogState::Writing { file, path: path.to_path_buf() })
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)?;
+                Ok::<_, std::io::Error>(LogState::Writing {
+                    file,
+                    path: path.to_path_buf(),
+                })
             })
             .transpose()?;
         cx.set_global(Latency::with_log(log));
@@ -341,14 +398,16 @@ impl Latency {
     }
 
     fn get(cx: &mut App) -> Option<&mut Latency> {
-        cx.has_global::<Latency>().then(|| cx.global_mut::<Latency>())
+        cx.has_global::<Latency>()
+            .then(|| cx.global_mut::<Latency>())
     }
 
     /// Hook: a terminal view received a keystroke.
     pub fn key(terminal: EntityId, label: impl FnOnce() -> String, generation: u64, cx: &mut App) {
         if let Some(this) = Self::get(cx) {
             this.collect(Instant::now());
-            this.probes.start(terminal, label(), generation, Instant::now());
+            this.probes
+                .start(terminal, label(), generation, Instant::now());
         }
     }
 
@@ -360,11 +419,20 @@ impl Latency {
     }
 
     /// Hook: a terminal finished painting a grid as of `generation`.
-    pub fn painted(terminal: EntityId, generation: u64, output_at: Instant, window: &mut gpui::Window, cx: &mut App) {
+    pub fn painted(
+        terminal: EntityId,
+        generation: u64,
+        output_at: Instant,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) {
         let Some(this) = Self::get(cx) else {
             return;
         };
-        for id in this.probes.painted(terminal, generation, output_at, Instant::now()) {
+        for id in this
+            .probes
+            .painted(terminal, generation, output_at, Instant::now())
+        {
             window.on_next_frame(move |_, cx| {
                 if let Some(this) = Latency::get(cx) {
                     this.probes.frame(id, Instant::now());
@@ -383,7 +451,8 @@ impl Latency {
     }
 
     pub fn started(cx: &App) -> u64 {
-        cx.try_global::<Latency>().map_or(0, |this| this.probes.started())
+        cx.try_global::<Latency>()
+            .map_or(0, |this| this.probes.started())
     }
 
     /// Drops the samples gathered so far (benchmark warm-up).
@@ -396,7 +465,9 @@ impl Latency {
     /// The summary of samples since the last reset.
     pub fn summary(cx: &mut App) -> String {
         Self::poll(cx);
-        cx.try_global::<Latency>().map(|this| summary(&this.samples)).unwrap_or_default()
+        cx.try_global::<Latency>()
+            .map(|this| summary(&this.samples))
+            .unwrap_or_default()
     }
 
     /// The summary of the samples since startup, for the log at quit, which
@@ -404,13 +475,20 @@ impl Latency {
     pub fn log_summary(cx: &mut App) -> Option<String> {
         Self::poll(cx);
         let this = cx.try_global::<Latency>()?;
-        this.log.as_ref().map(|log| log_summary(&this.all_samples, log))
+        this.log
+            .as_ref()
+            .map(|log| log_summary(&this.all_samples, log))
     }
 }
 
 impl<W: Write> Latency<W> {
     fn with_log(log: Option<LogState<W>>) -> Self {
-        Latency { probes: Probes::default(), log, samples: Window::default(), all_samples: Window::default() }
+        Latency {
+            probes: Probes::default(),
+            log,
+            samples: Window::default(),
+            all_samples: Window::default(),
+        }
     }
 
     /// Expires old probes and moves finished samples into the totals and
@@ -458,8 +536,18 @@ mod tests {
     #[test]
     fn summary_lists_each_stage() {
         let samples: Window = [
-            Sample { label: "x".into(), outcome: Outcome::Done { output: ms(1), paint: ms(3), frame: ms(5) } },
-            Sample { label: "x".into(), outcome: Outcome::Timeout },
+            Sample {
+                label: "x".into(),
+                outcome: Outcome::Done {
+                    output: ms(1),
+                    paint: ms(3),
+                    frame: ms(5),
+                },
+            },
+            Sample {
+                label: "x".into(),
+                outcome: Outcome::Timeout,
+            },
         ]
         .into_iter()
         .collect();
@@ -474,7 +562,14 @@ mod tests {
 
     /// A finished sample labelled `n`, its stages `n` ms each.
     fn numbered(n: u64) -> Sample {
-        Sample { label: n.to_string(), outcome: Outcome::Done { output: ms(n), paint: ms(n), frame: ms(n) } }
+        Sample {
+            label: n.to_string(),
+            outcome: Outcome::Done {
+                output: ms(n),
+                paint: ms(n),
+                frame: ms(n),
+            },
+        }
     }
 
     #[test]
@@ -483,26 +578,55 @@ mod tests {
         for n in 0..SAMPLE_WINDOW as u64 {
             window.push(numbered(n));
         }
-        assert_eq!((window.samples.len(), window.dropped), (SAMPLE_WINDOW, 0), "full, nothing dropped yet");
+        assert_eq!(
+            (window.samples.len(), window.dropped),
+            (SAMPLE_WINDOW, 0),
+            "full, nothing dropped yet"
+        );
         for n in SAMPLE_WINDOW as u64..SAMPLE_WINDOW as u64 + 5 {
             window.push(numbered(n));
         }
         assert_eq!((window.samples.len(), window.dropped), (SAMPLE_WINDOW, 5));
-        assert_eq!(window.samples.front(), Some(&numbered(5)), "the oldest went");
-        assert_eq!(window.samples.back(), Some(&numbered(SAMPLE_WINDOW as u64 + 4)), "the newest stayed");
-        assert_eq!(window.taken(), SAMPLE_WINDOW + 5, "a benchmark counts every sample taken");
+        assert_eq!(
+            window.samples.front(),
+            Some(&numbered(5)),
+            "the oldest went"
+        );
+        assert_eq!(
+            window.samples.back(),
+            Some(&numbered(SAMPLE_WINDOW as u64 + 4)),
+            "the newest stayed"
+        );
+        assert_eq!(
+            window.taken(),
+            SAMPLE_WINDOW + 5,
+            "a benchmark counts every sample taken"
+        );
     }
 
     #[test]
     fn the_summary_names_dropped_samples_only_when_there_are_some() {
-        let header = |window: &Window| summary(window).lines().next().unwrap_or_default().to_string();
+        let header = |window: &Window| {
+            summary(window)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        };
         let few: Window = (1..=3).map(numbered).collect();
         assert_eq!(header(&few), "--- latency samples=3 timeouts=0");
 
         let many: Window = (0..SAMPLE_WINDOW as u64 + 7).map(numbered).collect();
-        assert_eq!(header(&many), format!("--- latency samples={SAMPLE_WINDOW} timeouts=0 dropped=7"));
+        assert_eq!(
+            header(&many),
+            format!("--- latency samples={SAMPLE_WINDOW} timeouts=0 dropped=7")
+        );
         // The stages are the kept samples': the 7 smallest went.
-        let output = summary(&many).lines().nth(1).unwrap_or_default().to_string();
+        let output = summary(&many)
+            .lines()
+            .nth(1)
+            .unwrap_or_default()
+            .to_string();
         assert!(output.starts_with("output min=7.00 "), "{output}");
     }
 
@@ -521,17 +645,28 @@ mod tests {
 
     #[test]
     fn a_failed_write_stops_the_log_and_keeps_timing() {
-        let mut latency = Latency::with_log(Some(LogState::Writing { file: Full, path: "/full/lat.jsonl".into() }));
+        let mut latency = Latency::with_log(Some(LogState::Writing {
+            file: Full,
+            path: "/full/lat.jsonl".into(),
+        }));
         let t0 = Instant::now();
         for key in ["a", "b"] {
             latency.probes.start(terminal(), key.into(), 5, t0);
             latency.collect(t0 + TIMEOUT);
         }
         assert_eq!(latency.all_samples.taken(), 2, "both keys are timed");
-        let Some(LogState::Stopped { path, error }) = &latency.log else { panic!("{:?}", latency.log) };
-        assert_eq!((path.as_path(), error.as_str()), (Path::new("/full/lat.jsonl"), "no space left on device"));
+        let Some(LogState::Stopped { path, error }) = &latency.log else {
+            panic!("{:?}", latency.log)
+        };
+        assert_eq!(
+            (path.as_path(), error.as_str()),
+            (Path::new("/full/lat.jsonl"), "no space left on device")
+        );
 
-        let mut writing = LogState::Writing { file: Vec::new(), path: "/l".into() };
+        let mut writing = LogState::Writing {
+            file: Vec::new(),
+            path: "/l".into(),
+        };
         writing.append("x\n");
         assert!(matches!(&writing, LogState::Writing { file, .. } if file == b"x\n"));
         assert_eq!(writing.stopped_line(), None);
@@ -540,25 +675,54 @@ mod tests {
     #[test]
     fn the_summary_names_the_stopped_log() {
         let samples: Window = (1..=2).map(numbered).collect();
-        let stopped: LogState<Full> = LogState::Stopped { path: "/full/lat.jsonl".into(), error: "no space left on device".into() };
+        let stopped: LogState<Full> = LogState::Stopped {
+            path: "/full/lat.jsonl".into(),
+            error: "no space left on device".into(),
+        };
         let text = log_summary(&samples, &stopped);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "--- latency samples=2 timeouts=0", "the header stays first, for the perf suite");
-        assert_eq!(lines[1], "--- latency-log stopped \"/full/lat.jsonl\": no space left on device");
+        assert_eq!(
+            lines[0], "--- latency samples=2 timeouts=0",
+            "the header stays first, for the perf suite"
+        );
+        assert_eq!(
+            lines[1],
+            "--- latency-log stopped \"/full/lat.jsonl\": no space left on device"
+        );
         assert!(lines[2].starts_with("output "), "{text}");
-        let writing = LogState::Writing { file: Vec::new(), path: "/l".into() };
-        assert_eq!(log_summary(&samples, &writing), summary(&samples), "a log still writing adds nothing");
+        let writing = LogState::Writing {
+            file: Vec::new(),
+            path: "/l".into(),
+        };
+        assert_eq!(
+            log_summary(&samples, &writing),
+            summary(&samples),
+            "a log still writing adds nothing"
+        );
     }
 
     #[test]
     fn json_lines() {
         let done = Sample {
             label: "backspace".into(),
-            outcome: Outcome::Done { output: ms(1), paint: Duration::from_micros(2500), frame: ms(9) },
+            outcome: Outcome::Done {
+                output: ms(1),
+                paint: Duration::from_micros(2500),
+                frame: ms(9),
+            },
         };
-        assert_eq!(json_line(&done), "{\"key\":\"backspace\",\"output_ms\":1.00,\"paint_ms\":2.50,\"frame_ms\":9.00}\n");
-        let timeout = Sample { label: "\"\n".into(), outcome: Outcome::Timeout };
-        assert_eq!(json_line(&timeout), "{\"key\":\"\\\"\\u000a\",\"timeout\":true}\n");
+        assert_eq!(
+            json_line(&done),
+            "{\"key\":\"backspace\",\"output_ms\":1.00,\"paint_ms\":2.50,\"frame_ms\":9.00}\n"
+        );
+        let timeout = Sample {
+            label: "\"\n".into(),
+            outcome: Outcome::Timeout,
+        };
+        assert_eq!(
+            json_line(&timeout),
+            "{\"key\":\"\\\"\\u000a\",\"timeout\":true}\n"
+        );
     }
 
     #[test]
@@ -572,7 +736,14 @@ mod tests {
         assert!(p.is_idle());
         assert_eq!(
             p.take_finished(),
-            vec![Sample { label: "x".into(), outcome: Outcome::Done { output: ms(2), paint: ms(4), frame: ms(10) } }]
+            vec![Sample {
+                label: "x".into(),
+                outcome: Outcome::Done {
+                    output: ms(2),
+                    paint: ms(4),
+                    frame: ms(10)
+                }
+            }]
         );
     }
 
@@ -599,8 +770,22 @@ mod tests {
         p.frame(a, t0 + ms(9));
         let finished = p.take_finished();
         assert_eq!(finished.len(), 2);
-        assert_eq!(finished[0].outcome, Outcome::Done { output: ms(2), paint: ms(4), frame: ms(8) });
-        assert_eq!(finished[1].outcome, Outcome::Done { output: ms(3), paint: ms(5), frame: ms(9) });
+        assert_eq!(
+            finished[0].outcome,
+            Outcome::Done {
+                output: ms(2),
+                paint: ms(4),
+                frame: ms(8)
+            }
+        );
+        assert_eq!(
+            finished[1].outcome,
+            Outcome::Done {
+                output: ms(3),
+                paint: ms(5),
+                frame: ms(9)
+            }
+        );
     }
 
     #[test]
@@ -613,7 +798,14 @@ mod tests {
         assert_eq!(p.painted(terminal(), 6, t0 + ms(2), t0 + ms(3)), vec![id]);
         p.output(terminal(), 6, t0 + ms(4));
         p.frame(id, t0 + ms(7));
-        assert_eq!(p.take_finished()[0].outcome, Outcome::Done { output: ms(2), paint: ms(3), frame: ms(7) });
+        assert_eq!(
+            p.take_finished()[0].outcome,
+            Outcome::Done {
+                output: ms(2),
+                paint: ms(3),
+                frame: ms(7)
+            }
+        );
     }
 
     #[test]
@@ -622,7 +814,10 @@ mod tests {
         let mut p = Probes::default();
         p.start(terminal(), "x".into(), 5, t0);
         p.output(EntityId::from(2u64), 9, t0 + ms(1));
-        assert!(p.painted(EntityId::from(2u64), 9, t0, t0 + ms(2)).is_empty());
+        assert!(
+            p.painted(EntityId::from(2u64), 9, t0, t0 + ms(2))
+                .is_empty()
+        );
         assert!(!p.is_idle());
     }
 
@@ -635,6 +830,12 @@ mod tests {
         assert!(!p.is_idle());
         p.expire(t0 + TIMEOUT);
         assert!(p.is_idle());
-        assert_eq!(p.take_finished(), vec![Sample { label: "f13".into(), outcome: Outcome::Timeout }]);
+        assert_eq!(
+            p.take_finished(),
+            vec![Sample {
+                label: "f13".into(),
+                outcome: Outcome::Timeout
+            }]
+        );
     }
 }

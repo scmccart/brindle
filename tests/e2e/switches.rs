@@ -50,7 +50,9 @@ impl TestSwitch {
 
     pub fn host(self) -> SwitchHost {
         match self {
-            TestSwitch::SinkPanic | TestSwitch::LaunchListing | TestSwitch::SessionStartDelay => SwitchHost::Brindle,
+            TestSwitch::SinkPanic | TestSwitch::LaunchListing | TestSwitch::SessionStartDelay => {
+                SwitchHost::Brindle
+            }
             TestSwitch::HolderPanic => SwitchHost::Helper,
         }
     }
@@ -67,14 +69,21 @@ pub struct Listing {
 impl Listing {
     /// A host no selected case needs: never consulted, so never probed.
     pub fn unasked(binary: &Path) -> Self {
-        Listing { binary: binary.to_path_buf(), switches: Ok(BTreeSet::new()) }
+        Listing {
+            binary: binary.to_path_buf(),
+            switches: Ok(BTreeSet::new()),
+        }
     }
 }
 
 /// The switches `--list-fault-switches`' output names: one per line, blank
 /// lines ignored.
 pub fn parse_listing(text: &str) -> BTreeSet<String> {
-    text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect()
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Whether a case can run.
@@ -90,7 +99,12 @@ pub enum Readiness {
 /// Whether a case needing `needs` can run against these binaries. A missing
 /// switch, or a binary that couldn't say, skips the case, or fails it when
 /// `required`.
-pub fn readiness(needs: &[TestSwitch], brindle: &Listing, helper: &Listing, required: bool) -> Readiness {
+pub fn readiness(
+    needs: &[TestSwitch],
+    brindle: &Listing,
+    helper: &Listing,
+    required: bool,
+) -> Readiness {
     for switch in needs {
         let listing = match switch.host() {
             SwitchHost::Brindle => brindle,
@@ -108,9 +122,17 @@ pub fn readiness(needs: &[TestSwitch], brindle: &Listing, helper: &Listing, requ
                     SwitchHost::Helper => crate::common::server::HELPER_VARIABLE,
                 }
             ),
-            Err(why) => format!("needs {}, and {} couldn't say whether it has it: {why}", switch.name(), listing.binary.display()),
+            Err(why) => format!(
+                "needs {}, and {} couldn't say whether it has it: {why}",
+                switch.name(),
+                listing.binary.display()
+            ),
         };
-        return if required { Readiness::Fail(why) } else { Readiness::Skip(why) };
+        return if required {
+            Readiness::Fail(why)
+        } else {
+            Readiness::Skip(why)
+        };
     }
     Readiness::Run
 }
@@ -123,7 +145,9 @@ pub fn undeclared(key: &str, needs: &[TestSwitch]) -> Option<String> {
     if !key.starts_with(PREFIX) || needs.iter().any(|switch| switch.name() == key) {
         return None;
     }
-    Some(format!("the case sets {key} but doesn't declare it in its `needs` (tests/e2e/switches.rs)"))
+    Some(format!(
+        "the case sets {key} but doesn't declare it in its `needs` (tests/e2e/switches.rs)"
+    ))
 }
 
 /// The harness's own checks of this module (`--self-test`).
@@ -134,77 +158,161 @@ pub fn self_test() -> Result {
     };
     let debug_brindle = listing(
         "/debug/brindle",
-        &["BRINDLE_TEST_SINK_PANIC", "BRINDLE_TEST_LAUNCH_LISTING", "BRINDLE_TEST_SESSION_START_DELAY"],
+        &[
+            "BRINDLE_TEST_SINK_PANIC",
+            "BRINDLE_TEST_LAUNCH_LISTING",
+            "BRINDLE_TEST_SESSION_START_DELAY",
+        ],
     );
-    let debug_helper = listing("/debug/brindle-remote", &["BRINDLE_TEST_HOLDER_PANIC", "BRINDLE_TEST_FEED_PANIC"]);
+    let debug_helper = listing(
+        "/debug/brindle-remote",
+        &["BRINDLE_TEST_HOLDER_PANIC", "BRINDLE_TEST_FEED_PANIC"],
+    );
     let release_brindle = listing("/release/brindle", &[]);
     let release_helper = listing("/release/brindle-remote", &[]);
-    let all = [TestSwitch::SinkPanic, TestSwitch::LaunchListing, TestSwitch::SessionStartDelay, TestSwitch::HolderPanic];
+    let all = [
+        TestSwitch::SinkPanic,
+        TestSwitch::LaunchListing,
+        TestSwitch::SessionStartDelay,
+        TestSwitch::HolderPanic,
+    ];
 
     // A listed switch runs, whatever the other host has; no needs always run.
-    ensure!(readiness(&all, &debug_brindle, &debug_helper, true) == Readiness::Run, "debug binaries didn't run");
     ensure!(
-        readiness(&[TestSwitch::SinkPanic], &debug_brindle, &release_helper, false) == Readiness::Run,
+        readiness(&all, &debug_brindle, &debug_helper, true) == Readiness::Run,
+        "debug binaries didn't run"
+    );
+    ensure!(
+        readiness(
+            &[TestSwitch::SinkPanic],
+            &debug_brindle,
+            &release_helper,
+            false
+        ) == Readiness::Run,
         "a Brindle switch needed the helper's listing"
     );
     ensure!(
-        readiness(&[TestSwitch::HolderPanic], &release_brindle, &debug_helper, false) == Readiness::Run,
+        readiness(
+            &[TestSwitch::HolderPanic],
+            &release_brindle,
+            &debug_helper,
+            false
+        ) == Readiness::Run,
         "a helper switch needed Brindle's listing"
     );
     ensure!(
-        readiness(&[TestSwitch::SessionStartDelay], &debug_brindle, &release_helper, false) == Readiness::Run,
+        readiness(
+            &[TestSwitch::SessionStartDelay],
+            &debug_brindle,
+            &release_helper,
+            false
+        ) == Readiness::Run,
         "the session start delay is Brindle's"
     );
     ensure!(
-        matches!(readiness(&[TestSwitch::SessionStartDelay], &release_brindle, &debug_helper, false), Readiness::Skip(_)),
+        matches!(
+            readiness(
+                &[TestSwitch::SessionStartDelay],
+                &release_brindle,
+                &debug_helper,
+                false
+            ),
+            Readiness::Skip(_)
+        ),
         "a release Brindle has no session start delay"
     );
-    ensure!(readiness(&[], &release_brindle, &release_helper, true) == Readiness::Run, "no needs didn't run");
+    ensure!(
+        readiness(&[], &release_brindle, &release_helper, true) == Readiness::Run,
+        "no needs didn't run"
+    );
 
     // A missing one skips, naming the switch, the binary and the remedy.
-    let skipped = readiness(&[TestSwitch::SinkPanic], &release_brindle, &release_helper, false);
+    let skipped = readiness(
+        &[TestSwitch::SinkPanic],
+        &release_brindle,
+        &release_helper,
+        false,
+    );
     let Readiness::Skip(why) = &skipped else {
         return Err(format!("a missing switch gave {skipped:?}, not a skip"));
     };
     ensure!(
-        why.contains("BRINDLE_TEST_SINK_PANIC") && why.contains("/release/brindle") && why.contains("--release") && why.contains("BRINDLE_E2E_BIN"),
+        why.contains("BRINDLE_TEST_SINK_PANIC")
+            && why.contains("/release/brindle")
+            && why.contains("--release")
+            && why.contains("BRINDLE_E2E_BIN"),
         "the skip says {why:?}"
     );
-    let skipped = readiness(&[TestSwitch::HolderPanic], &release_brindle, &release_helper, false);
+    let skipped = readiness(
+        &[TestSwitch::HolderPanic],
+        &release_brindle,
+        &release_helper,
+        false,
+    );
     let Readiness::Skip(why) = &skipped else {
-        return Err(format!("a missing helper switch gave {skipped:?}, not a skip"));
+        return Err(format!(
+            "a missing helper switch gave {skipped:?}, not a skip"
+        ));
     };
     ensure!(
-        why.contains("BRINDLE_TEST_HOLDER_PANIC") && why.contains("/release/brindle-remote") && why.contains(crate::common::server::HELPER_VARIABLE),
+        why.contains("BRINDLE_TEST_HOLDER_PANIC")
+            && why.contains("/release/brindle-remote")
+            && why.contains(crate::common::server::HELPER_VARIABLE),
         "the skip says {why:?}"
     );
     // One of several missing is enough.
     ensure!(
-        matches!(readiness(&all, &debug_brindle, &release_helper, false), Readiness::Skip(_)),
+        matches!(
+            readiness(&all, &debug_brindle, &release_helper, false),
+            Readiness::Skip(_)
+        ),
         "a missing helper switch among others didn't skip"
     );
 
     // Required turns the skip into a failure with the same reason.
     ensure!(
-        readiness(&[TestSwitch::SinkPanic], &release_brindle, &release_helper, true)
-            == Readiness::Fail(why_of(&readiness(&[TestSwitch::SinkPanic], &release_brindle, &release_helper, false))?),
+        readiness(
+            &[TestSwitch::SinkPanic],
+            &release_brindle,
+            &release_helper,
+            true
+        ) == Readiness::Fail(why_of(&readiness(
+            &[TestSwitch::SinkPanic],
+            &release_brindle,
+            &release_helper,
+            false
+        ))?),
         "required didn't fail with the skip's reason"
     );
 
     // A probe that failed says why, and the case isn't run.
-    let broken = Listing { binary: PathBuf::from("/old/brindle"), switches: Err("exited with status 2".into()) };
+    let broken = Listing {
+        binary: PathBuf::from("/old/brindle"),
+        switches: Err("exited with status 2".into()),
+    };
     let skipped = readiness(&[TestSwitch::LaunchListing], &broken, &debug_helper, false);
     let Readiness::Skip(why) = &skipped else {
         return Err(format!("a failed probe gave {skipped:?}, not a skip"));
     };
-    ensure!(why.contains("/old/brindle") && why.contains("exited with status 2"), "the skip says {why:?}");
     ensure!(
-        matches!(readiness(&[TestSwitch::LaunchListing], &broken, &debug_helper, true), Readiness::Fail(_)),
+        why.contains("/old/brindle") && why.contains("exited with status 2"),
+        "the skip says {why:?}"
+    );
+    ensure!(
+        matches!(
+            readiness(&[TestSwitch::LaunchListing], &broken, &debug_helper, true),
+            Readiness::Fail(_)
+        ),
         "a failed probe didn't fail when required"
     );
     // A host no case needs is never consulted.
     ensure!(
-        readiness(&[TestSwitch::SinkPanic], &debug_brindle, &Listing::unasked(Path::new("/x")), true) == Readiness::Run,
+        readiness(
+            &[TestSwitch::SinkPanic],
+            &debug_brindle,
+            &Listing::unasked(Path::new("/x")),
+            true
+        ) == Readiness::Run,
         "an unasked host was consulted"
     );
 
@@ -212,21 +320,42 @@ pub fn self_test() -> Result {
     ensure!(parse_listing("").is_empty(), "an empty listing has names");
     ensure!(
         parse_listing("BRINDLE_TEST_SINK_PANIC\r\n\n  BRINDLE_TEST_LAUNCH_LISTING \n")
-            == ["BRINDLE_TEST_SINK_PANIC", "BRINDLE_TEST_LAUNCH_LISTING"].map(String::from).into_iter().collect(),
+            == ["BRINDLE_TEST_SINK_PANIC", "BRINDLE_TEST_LAUNCH_LISTING"]
+                .map(String::from)
+                .into_iter()
+                .collect(),
         "the listing parsed wrongly"
     );
 
     // An undeclared switch is a message; anything else is None.
-    ensure!(undeclared("BRINDLE_TEST_SINK_PANIC", &[TestSwitch::SinkPanic]).is_none(), "a declared switch was refused");
+    ensure!(
+        undeclared("BRINDLE_TEST_SINK_PANIC", &[TestSwitch::SinkPanic]).is_none(),
+        "a declared switch was refused"
+    );
     let message = undeclared("BRINDLE_TEST_SINK_PANIC", &[]);
-    ensure!(message.as_deref().is_some_and(|m| m.contains("BRINDLE_TEST_SINK_PANIC")), "undeclared said {message:?}");
-    ensure!(undeclared("BRINDLE_TEST_SINK_PANIC", &[TestSwitch::HolderPanic]).is_some(), "another switch declared it");
-    ensure!(undeclared("BRINDLE_NOTIFY_LOG", &[]).is_none(), "another variable was refused");
+    ensure!(
+        message
+            .as_deref()
+            .is_some_and(|m| m.contains("BRINDLE_TEST_SINK_PANIC")),
+        "undeclared said {message:?}"
+    );
+    ensure!(
+        undeclared("BRINDLE_TEST_SINK_PANIC", &[TestSwitch::HolderPanic]).is_some(),
+        "another switch declared it"
+    );
+    ensure!(
+        undeclared("BRINDLE_NOTIFY_LOG", &[]).is_none(),
+        "another variable was refused"
+    );
     ensure!(undeclared("HOME", &[]).is_none(), "HOME was refused");
 
     // Every switch's name is a fault switch's.
     for switch in all {
-        ensure!(switch.name().starts_with(PREFIX), "{switch:?} is named {}", switch.name());
+        ensure!(
+            switch.name().starts_with(PREFIX),
+            "{switch:?} is named {}",
+            switch.name()
+        );
     }
     Ok(())
 }

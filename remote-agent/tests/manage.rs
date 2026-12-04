@@ -104,7 +104,10 @@ fn with_no_server_running_nothing_is_printed_and_nothing_starts() {
     let dir = TempDir::new("cli-none");
     for args in [&["list"][..], &["list", "--json"]] {
         let output = succeeded(cli(&dir.path, args));
-        assert!(output.stdout.is_empty() && output.stderr.is_empty(), "{output:?}");
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{output:?}"
+        );
     }
     let output = succeeded(cli(&dir.path, &["status"]));
     assert_eq!(stdout(&output), "no server is running\n");
@@ -210,17 +213,48 @@ fn list_shows_one_line_per_session() {
     }
     assert_eq!(detached_for[0], "-", "attached");
     assert!(within(&detached_for[1]), "{detached_for:?}, after {ran}s");
-    let line = |session: u32, pid: u32, state: &str, owner: &str, policy: &str, command: &str, cwd: &str| {
-        [&*session.to_string(), &*pid.to_string(), state, owner, policy, &title(session), command, cwd]
-            .map(String::from)
-            .to_vec()
+    let line = |session: u32,
+                pid: u32,
+                state: &str,
+                owner: &str,
+                policy: &str,
+                command: &str,
+                cwd: &str| {
+        [
+            &*session.to_string(),
+            &*pid.to_string(),
+            state,
+            owner,
+            policy,
+            &title(session),
+            command,
+            cwd,
+        ]
+        .map(String::from)
+        .to_vec()
     };
     assert_eq!(
         lines,
         [
-            line(first, first_pid, "attached", "-", "kill", &first_command, &first_dir),
+            line(
+                first,
+                first_pid,
+                "attached",
+                "-",
+                "kill",
+                &first_command,
+                &first_dir
+            ),
             // Its client let it go, so it has no owner.
-            line(second, second_pid, "detached", "unowned", "detach", &second_command, &second_dir),
+            line(
+                second,
+                second_pid,
+                "detached",
+                "unowned",
+                "detach",
+                &second_command,
+                &second_dir
+            ),
         ]
     );
     // Nothing titles a Linux session here.
@@ -231,7 +265,10 @@ fn list_shows_one_line_per_session() {
     let unclocked = |sessions: Vec<SessionInfo>| -> Vec<SessionInfo> {
         sessions
             .into_iter()
-            .map(|session| SessionInfo { detached_secs: 0, ..session })
+            .map(|session| SessionInfo {
+                detached_secs: 0,
+                ..session
+            })
             .collect()
     };
     let output = succeeded(cli(&dir.path, &["list", "--json"]));
@@ -260,7 +297,9 @@ fn list_shows_whether_a_detached_sessions_owner_may_come_back() {
             .collect()
     };
     assert!(
-        eventually(TIMEOUT, || listed().iter().all(|line| line[2] == "detached")),
+        eventually(TIMEOUT, || listed()
+            .iter()
+            .all(|line| line[2] == "detached")),
         "{:?}",
         listed()
     );
@@ -269,21 +308,33 @@ fn list_shows_whether_a_detached_sessions_owner_may_come_back() {
         let output = succeeded(cli(&dir.path, &["list", "--json"]));
         serde_json::from_slice(&output.stdout).unwrap()
     };
-    let (lines, sessions) = until("both sessions listed as detached for a second", TIMEOUT, || {
-        let lines = listed();
-        let sessions = listed_json();
-        let text_ticked = lines.iter().all(|line| line[4] != "0s");
-        let json_ticked = sessions
+    let (lines, sessions) = until(
+        "both sessions listed as detached for a second",
+        TIMEOUT,
+        || {
+            let lines = listed();
+            let sessions = listed_json();
+            let text_ticked = lines.iter().all(|line| line[4] != "0s");
+            let json_ticked = sessions
+                .iter()
+                .all(|info| info["detached_secs"].as_u64().is_some_and(|secs| secs >= 1));
+            (text_ticked && json_ticked).then_some((lines, sessions))
+        },
+    );
+    let line = |session: u32| {
+        lines
             .iter()
-            .all(|info| info["detached_secs"].as_u64().is_some_and(|secs| secs >= 1));
-        (text_ticked && json_ticked).then_some((lines, sessions))
-    });
-    let line = |session: u32| lines.iter().find(|line| line[0] == session.to_string()).unwrap();
+            .find(|line| line[0] == session.to_string())
+            .unwrap()
+    };
     assert_eq!(line(dropped)[3], "owned", "{lines:?}");
     assert_eq!(line(released)[3], "unowned", "{lines:?}");
     for session in [dropped, released] {
         let detached = &line(session)[4];
-        assert!(duration_column(detached).is_some_and(|secs| secs >= 1), "{lines:?}");
+        assert!(
+            duration_column(detached).is_some_and(|secs| secs >= 1),
+            "{lines:?}"
+        );
     }
 
     let json = |session: u32| {
@@ -293,9 +344,17 @@ fn list_shows_whether_a_detached_sessions_owner_may_come_back() {
             .unwrap()
     };
     assert_eq!(json(dropped)["owned"], true, "{sessions:?}");
-    assert!(json(released).get("owned").is_none(), "false is left out: {sessions:?}");
+    assert!(
+        json(released).get("owned").is_none(),
+        "false is left out: {sessions:?}"
+    );
     for session in [dropped, released] {
-        assert!(json(session)["detached_secs"].as_u64().is_some_and(|secs| secs >= 1), "{sessions:?}");
+        assert!(
+            json(session)["detached_secs"]
+                .as_u64()
+                .is_some_and(|secs| secs >= 1),
+            "{sessions:?}"
+        );
     }
 }
 
@@ -339,8 +398,14 @@ fn status_shows_the_core_and_each_holder() {
     assert_eq!(status["running"], true);
     assert_eq!(status["core_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(status["core_build"], welcome.core_build.as_str());
-    assert_eq!(status["protocols"], serde_json::json!({ "min": 1, "max": 4 }));
-    assert_eq!(status["holder_protocols"], serde_json::json!({ "min": 1, "max": 3 }));
+    assert_eq!(
+        status["protocols"],
+        serde_json::json!({ "min": 1, "max": 4 })
+    );
+    assert_eq!(
+        status["holder_protocols"],
+        serde_json::json!({ "min": 1, "max": 3 })
+    );
     assert_eq!(status["pid"], client.core_pid());
     assert!(status["uptime_secs"].is_u64());
     // The test client and the command's own connection.
@@ -398,7 +463,10 @@ fn stop_ends_every_session_the_core_and_the_holders() {
 /// request `perm-1` until its stdin closes. Gives its `SPAWN_AGENT`.
 fn asks_and_waits(dir: &TempDir, name: &str) -> client::SpawnAgent {
     let (mut script, _) = started(&dir.path, name);
-    script.step("expect session/prompt").step(ask("perm-1")).step(r#"expect-response "perm-1""#);
+    script
+        .step("expect session/prompt")
+        .step(ask("perm-1"))
+        .step(r#"expect-response "perm-1""#);
     client_agent(&script.write())
 }
 
@@ -410,7 +478,11 @@ fn idles(dir: &TempDir, name: &str) -> client::SpawnAgent {
 
 /// Starts an agent session, tracking its agent, and waits until it is
 /// ready.
-fn agent_session(client: &mut TestClient, dir: &mut TempDir, spawn: client::SpawnAgent) -> (SessionId, u32) {
+fn agent_session(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    spawn: client::SpawnAgent,
+) -> (SessionId, u32) {
     let (id, pid) = client.spawn_agent(spawn);
     dir.track(pid);
     client.transcript_until(id, "is ready", |log| {
@@ -425,7 +497,9 @@ fn blocked_agent(client: &mut TestClient, dir: &mut TempDir, name: &str) -> (Ses
     let spawn = asks_and_waits(dir, name);
     let (id, pid) = agent_session(client, dir, spawn);
     client.prompt(id, "write").unwrap();
-    client.transcript_until(id, "waits on the permission", |log| *log.turn() == TurnState::Blocked);
+    client.transcript_until(id, "waits on the permission", |log| {
+        *log.turn() == TurnState::Blocked
+    });
     (id, pid)
 }
 
@@ -458,7 +532,13 @@ fn list_shows_an_agent_sessions_activity_in_its_titles_place() {
     say(&mut client, shell, "up");
     let (agent, agent_pid) = blocked_agent(&mut client, &mut dir, "list");
     let listed = client.list();
-    let info = |session| listed.iter().find(|info: &&SessionInfo| info.session == session).unwrap().clone();
+    let info = |session| {
+        listed
+            .iter()
+            .find(|info: &&SessionInfo| info.session == session)
+            .unwrap()
+            .clone()
+    };
     let agent_info = info(agent);
 
     let output = succeeded(cli(&dir.path, &["list"]));
@@ -466,32 +546,71 @@ fn list_shows_an_agent_sessions_activity_in_its_titles_place() {
         .lines()
         .map(|line| line.split('\t').map(String::from).collect())
         .collect();
-    let line = |session: SessionId| lines.iter().find(|line| line[0] == session.to_string()).unwrap();
+    let line = |session: SessionId| {
+        lines
+            .iter()
+            .find(|line| line[0] == session.to_string())
+            .unwrap()
+    };
     assert_eq!(lines.len(), 2, "{lines:?}");
     // The terminal's line is as before: its title, or `-`.
     let shell_title = info(shell).title;
-    let shell_title = if shell_title.is_empty() { "-".to_string() } else { shell_title };
+    let shell_title = if shell_title.is_empty() {
+        "-".to_string()
+    } else {
+        shell_title
+    };
     let shell_line = line(shell);
     assert_eq!(
         [&shell_line[..4], &shell_line[5..6], &shell_line[7..]].concat(),
-        [&*shell.to_string(), &*shell_pid.to_string(), "attached", "-", "kill", &shell_title, &terminal_command, &terminal_dir]
+        [
+            &*shell.to_string(),
+            &*shell_pid.to_string(),
+            "attached",
+            "-",
+            "kill",
+            &shell_title,
+            &terminal_command,
+            &terminal_dir
+        ]
     );
     // The agent's shows its activity where the title goes, then its
     // command and its absolute directory.
     let agent_line = line(agent);
     assert_eq!(
         [&agent_line[..4], &agent_line[5..6], &agent_line[7..8]].concat(),
-        [&*agent.to_string(), &*agent_pid.to_string(), "attached", "-", "kill", "agent: blocked"]
+        [
+            &*agent.to_string(),
+            &*agent_pid.to_string(),
+            "attached",
+            "-",
+            "kill",
+            "agent: blocked"
+        ]
     );
     assert_eq!(agent_line[8], agent_info.command);
-    assert!(agent_line[8].contains("brindle-fake-acp-agent"), "{agent_line:?}");
+    assert!(
+        agent_line[8].contains("brindle-fake-acp-agent"),
+        "{agent_line:?}"
+    );
     assert_eq!(Some(agent_line[9].clone()), agent_info.cwd);
 
     let output = succeeded(cli(&dir.path, &["list", "--json"]));
     let sessions: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
-    let entry = |session: SessionId| sessions.iter().find(|entry| entry["session"] == session).unwrap();
-    assert_eq!(entry(agent)["agent"], json!({ "activity": "blocked", "name": "fake" }));
-    assert_eq!((&entry(agent)["cols"], &entry(agent)["rows"]), (&json!(0), &json!(0)));
+    let entry = |session: SessionId| {
+        sessions
+            .iter()
+            .find(|entry| entry["session"] == session)
+            .unwrap()
+    };
+    assert_eq!(
+        entry(agent)["agent"],
+        json!({ "activity": "blocked", "name": "fake" })
+    );
+    assert_eq!(
+        (&entry(agent)["cols"], &entry(agent)["rows"]),
+        (&json!(0), &json!(0))
+    );
     assert!(entry(shell).get("agent").is_none(), "{sessions:?}");
     // The same entries the core lists to a client.
     let decoded: Vec<SessionInfo> = serde_json::from_slice(&output.stdout).unwrap();
@@ -508,7 +627,8 @@ fn list_shows_an_agent_sessions_conversation_title() {
     script.step(title(Some("Hello.txt file creation")));
     let (agent, _) = agent_session(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(agent, "is titled", |log| {
-        log.conversation().is_some_and(|conversation| conversation.title.is_some())
+        log.conversation()
+            .is_some_and(|conversation| conversation.title.is_some())
     });
 
     let output = succeeded(cli(&dir.path, &["list"]));
@@ -523,7 +643,10 @@ fn list_shows_an_agent_sessions_conversation_title() {
 
     let output = succeeded(cli(&dir.path, &["list", "--json"]));
     let sessions: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
-    let entry = sessions.iter().find(|entry| entry["session"] == agent).expect("listed");
+    let entry = sessions
+        .iter()
+        .find(|entry| entry["session"] == agent)
+        .expect("listed");
     assert_eq!(
         entry["agent"],
         json!({"activity": "idle", "name": "fake", "title": "Hello.txt file creation"})
@@ -539,7 +662,10 @@ fn kill_ends_an_agent_session_mid_turn_without_asking() {
 
     // Mid-turn, with a permission request pending: nothing is asked.
     let output = succeeded(cli(&dir.path, &["kill", &blocked.to_string()]));
-    assert!(output.stdout.is_empty() && output.stderr.is_empty(), "{output:?}");
+    assert!(
+        output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
     exits(&mut client, &[blocked]);
     assert!(gone(blocked_pid));
     assert!(alive(idle_pid));
@@ -559,14 +685,20 @@ fn stop_ends_agent_sessions_with_the_rest() {
     let (mut dir, mut client) = core("cli-agent-stop");
     let core_pid = client.core_pid();
     let (blocked, blocked_pid) = blocked_agent(&mut client, &mut dir, "stop-blocked");
-    let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..idles(&dir, "stop-detached") };
+    let spawn = client::SpawnAgent {
+        policy: client::Policy::Detach,
+        ..idles(&dir, "stop-detached")
+    };
     let (kept, kept_pid) = agent_session(&mut client, &mut dir, spawn);
     let (shell, shell_pid) = client.spawn(programs::echoer());
     say(&mut client, shell, "up");
     let holder = parent(blocked_pid).unwrap();
 
     let output = succeeded(cli(&dir.path, &["stop"]));
-    assert!(output.stdout.is_empty() && output.stderr.is_empty(), "{output:?}");
+    assert!(
+        output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
     let codes = exits(&mut client, &[blocked, kept, shell]);
     assert_hung_up(shell, codes[2]);
     assert!(client.closes());

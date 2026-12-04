@@ -23,8 +23,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder, px, rems,
+    App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder, px, rems,
 };
 
 use crate::components::tooltip::TooltipFor;
@@ -92,7 +92,14 @@ pub struct Diff {
 impl Diff {
     /// `id` is unique among its siblings.
     pub fn new(id: impl Into<ElementId>, rows: impl IntoIterator<Item = DiffRowData>) -> Self {
-        Self { id: id.into(), header: None, rows: rows.into_iter().collect(), font: None, joined: (false, false), on_copy: None }
+        Self {
+            id: id.into(),
+            header: None,
+            rows: rows.into_iter().collect(),
+            font: None,
+            joined: (false, false),
+            on_copy: None,
+        }
     }
 
     /// The header: the operation's word (`Modified`), the path and, for a
@@ -150,11 +157,18 @@ fn number(line: Option<u32>) -> SharedString {
 impl RenderOnce for Diff {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
-        let line_height = whole_pixel_line_height(window.rem_size() * LINE_TEXT, window.scale_factor());
+        let line_height =
+            whole_pixel_line_height(window.rem_size() * LINE_TEXT, window.scale_factor());
         let (above, below) = self.joined;
         let radius = t.radius_md();
         let numbers = |text: SharedString| {
-            div().flex_none().w(rems(2.5)).pr_2().text_right().text_color(t.muted_foreground).child(text)
+            div()
+                .flex_none()
+                .w(rems(2.5))
+                .pr_2()
+                .text_right()
+                .text_color(t.muted_foreground)
+                .child(text)
         };
         let lines = self.rows.into_iter().enumerate().map(|(n, row)| {
             div()
@@ -166,8 +180,22 @@ impl RenderOnce for Diff {
                 .when(row.hunk_start, |d| d.border_t_1().border_color(t.border))
                 .child(numbers(number(row.old)))
                 .child(numbers(number(row.new)))
-                .child(div().flex_none().w(rems(1.25)).text_color(t.foreground).child(row.sign.mark()))
-                .child(div().flex_1().min_w_0().pr_3().text_color(t.foreground).whitespace_normal().child(row.text))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(rems(1.25))
+                        .text_color(t.foreground)
+                        .child(row.sign.mark()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pr_3()
+                        .text_color(t.foreground)
+                        .whitespace_normal()
+                        .child(row.text),
+                )
         });
         let header = self.header.map(|(op, path, from)| {
             let path = match from {
@@ -178,7 +206,9 @@ impl RenderOnce for Diff {
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::IconXs)
                 .tooltip_for(COPY_DIFF, None)
-                .when_some(self.on_copy, |button, on_copy| button.on_click(move |_, window, cx| on_copy(window, cx)));
+                .when_some(self.on_copy, |button, on_copy| {
+                    button.on_click(move |_, window, cx| on_copy(window, cx))
+                });
             div()
                 .flex()
                 .items_center()
@@ -187,8 +217,18 @@ impl RenderOnce for Diff {
                 .pr_1()
                 .py_1()
                 .text_size(rems(0.75))
-                .child(div().debug_selector(|| "diff-op".into()).flex_none().text_color(t.muted_foreground).child(op))
-                .child(trigger_label(path).debug_selector(|| "diff-path".into()).text_color(t.foreground))
+                .child(
+                    div()
+                        .debug_selector(|| "diff-op".into())
+                        .flex_none()
+                        .text_color(t.muted_foreground)
+                        .child(op),
+                )
+                .child(
+                    trigger_label(path)
+                        .debug_selector(|| "diff-path".into())
+                        .text_color(t.foreground),
+                )
                 .child(
                     // Pointer-only: nothing around it takes focus either.
                     div()
@@ -236,7 +276,13 @@ mod tests {
     use crate::test_support;
 
     fn rows() -> Vec<DiffRowData> {
-        let row = |sign, old, new, text: &str, hunk_start| DiffRowData { sign, old, new, text: text.to_string().into(), hunk_start };
+        let row = |sign, old, new, text: &str, hunk_start| DiffRowData {
+            sign,
+            old,
+            new,
+            text: text.to_string().into(),
+            hunk_start,
+        };
         vec![
             row(DiffSign::Context, Some(10), Some(12), "fn main() {", false),
             row(DiffSign::Removed, Some(11), None, "    old();", false),
@@ -248,7 +294,10 @@ mod tests {
     #[test]
     fn signs_and_backgrounds_mark_each_line() {
         let t = Tokens::neutral_dark();
-        assert_eq!([DiffSign::Context, DiffSign::Added, DiffSign::Removed].map(DiffSign::mark), [" ", "+", "\u{2212}"]);
+        assert_eq!(
+            [DiffSign::Context, DiffSign::Added, DiffSign::Removed].map(DiffSign::mark),
+            [" ", "+", "\u{2212}"]
+        );
         assert_eq!(diff_line_background(DiffSign::Context, &t), t.muted);
         assert_eq!(diff_line_background(DiffSign::Added, &t), t.diff_added);
         assert_eq!(diff_line_background(DiffSign::Removed, &t), t.diff_removed);
@@ -283,7 +332,10 @@ mod tests {
         cx.run_until_parked();
         let lines = cx.debug_bounds("diff-lines").expect("drawn");
         let path = cx.debug_bounds("diff-path").expect("drawn");
-        assert!(path.bottom() <= lines.top(), "the header is above the lines");
+        assert!(
+            path.bottom() <= lines.top(),
+            "the header is above the lines"
+        );
         let copy = cx.debug_bounds("diff-copy").expect("drawn");
         cx.simulate_click(copy.center(), Modifiers::none());
         cx.run_until_parked();
@@ -302,13 +354,16 @@ mod tests {
 
     impl Render for Offset {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let rows = COPILOT_NOTES.lines().enumerate().map(|(n, text)| DiffRowData {
-                sign: DiffSign::Added,
-                old: None,
-                new: Some(n as u32 + 1),
-                text: text.to_string().into(),
-                hunk_start: false,
-            });
+            let rows = COPILOT_NOTES
+                .lines()
+                .enumerate()
+                .map(|(n, text)| DiffRowData {
+                    sign: DiffSign::Added,
+                    old: None,
+                    new: Some(n as u32 + 1),
+                    text: text.to_string().into(),
+                    hunk_start: false,
+                });
             div()
                 .w(px(1500.))
                 .child(div().h(px(self.0)))
@@ -324,16 +379,31 @@ mod tests {
     fn wrapped_lines_meet_at_any_offset() {
         let count = COPILOT_NOTES.lines().count();
         assert_eq!(count, 13);
-        let selectors: Vec<&'static str> =
-            (0..count).map(|n| &*Box::leak(format!("diff-line-{n}").into_boxed_str())).collect();
+        let selectors: Vec<&'static str> = (0..count)
+            .map(|n| &*Box::leak(format!("diff-line-{n}").into_boxed_str()))
+            .collect();
         for offset in [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.3] {
             let mut app = test_support::app();
             let (_, cx) = app.add_window_view(move |_, _| Offset(offset));
             cx.run_until_parked();
-            let lines: Vec<_> = selectors.iter().map(|name| cx.debug_bounds(name).expect("drawn")).collect();
-            assert!(lines.iter().any(|line| line.size.height > lines[0].size.height), "a line wraps");
+            let lines: Vec<_> = selectors
+                .iter()
+                .map(|name| cx.debug_bounds(name).expect("drawn"))
+                .collect();
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.size.height > lines[0].size.height),
+                "a line wraps"
+            );
             for (n, pair) in lines.windows(2).enumerate() {
-                assert_eq!(pair[0].bottom(), pair[1].top(), "offset {offset}: lines {} and {}", n + 1, n + 2);
+                assert_eq!(
+                    pair[0].bottom(),
+                    pair[1].top(),
+                    "offset {offset}: lines {} and {}",
+                    n + 1,
+                    n + 2
+                );
             }
         }
     }
@@ -353,11 +423,19 @@ mod tests {
     impl Render for Scoped {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let seen = self.seen.clone();
-            let scoped = Tokens { diff_added: gpui::red(), ..Tokens::neutral_dark() };
-            let probe = gpui::canvas(|_, _, _| {}, move |_, _, _, cx| seen.set(Some(cx.ui_theme().diff_added)));
+            let scoped = Tokens {
+                diff_added: gpui::red(),
+                ..Tokens::neutral_dark()
+            };
+            let probe = gpui::canvas(
+                |_, _, _| {},
+                move |_, _, _, cx| seen.set(Some(cx.ui_theme().diff_added)),
+            );
             div().w(px(400.)).child(ThemeScope::new(
                 scoped,
-                div().child(Diff::new("diff", rows())).child(probe.h(px(1.)).w_full()),
+                div()
+                    .child(Diff::new("diff", rows()))
+                    .child(probe.h(px(1.)).w_full()),
             ))
         }
     }
@@ -372,7 +450,11 @@ mod tests {
         let (_, cx) = app.add_window_view(move |_, _| Scoped { seen: shared });
         cx.run_until_parked();
         assert!(cx.debug_bounds("diff-line-0").is_some());
-        assert_eq!(seen.get(), Some(gpui::red()), "the scope's set is the active one beside the diff");
+        assert_eq!(
+            seen.get(),
+            Some(gpui::red()),
+            "the scope's set is the active one beside the diff"
+        );
         let outside = cx.update(|_, cx| cx.ui_theme().diff_added);
         assert_ne!(outside, gpui::red(), "and only inside it");
     }

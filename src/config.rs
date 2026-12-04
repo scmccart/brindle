@@ -23,12 +23,23 @@ pub enum ConfigFinding {
     /// A theme name that is neither built in nor under `[themes]`: the
     /// default theme is used. `profile` is the profile that names it, or
     /// `None` for the global `theme`.
-    UnknownTheme { name: String, profile: Option<String> },
+    UnknownTheme {
+        name: String,
+        profile: Option<String>,
+    },
     /// A value outside its range, clamped to `used`.
-    Clamped { key: &'static str, given: f32, used: f32 },
+    Clamped {
+        key: &'static str,
+        given: f32,
+        used: f32,
+    },
     /// A removed key the file still sets, which is ignored. `hint` says what
     /// to do instead.
-    Removed { key: String, profile: Option<String>, hint: Option<&'static str> },
+    Removed {
+        key: String,
+        profile: Option<String>,
+        hint: Option<&'static str>,
+    },
     /// The default file couldn't be written where the config belongs.
     DefaultNotWritten { path: PathBuf, error: String },
     /// A keybinding to a name that is no action: ignored.
@@ -50,7 +61,9 @@ impl fmt::Display for ConfigFinding {
                 }
                 write!(f, ", using {DEFAULT_THEME}")
             }
-            Self::Clamped { key, given, used } => write!(f, "{key} {given} is out of range, using {used}"),
+            Self::Clamped { key, given, used } => {
+                write!(f, "{key} {given} is out of range, using {used}")
+            }
             Self::Removed { key, profile, hint } => {
                 if let Some(profile) = profile {
                     write!(f, "profile {profile:?}: ")?;
@@ -62,14 +75,26 @@ impl fmt::Display for ConfigFinding {
                 }
             }
             Self::DefaultNotWritten { path, error } => {
-                write!(f, "the default config could not be written to {}: {error}", path.display())
+                write!(
+                    f,
+                    "the default config could not be written to {}: {error}",
+                    path.display()
+                )
             }
             Self::UnknownAction { keys, action } => {
-                write!(f, "keybinding {keys:?} names an unknown action {action:?}, ignored")
+                write!(
+                    f,
+                    "keybinding {keys:?} names an unknown action {action:?}, ignored"
+                )
             }
-            Self::InvalidKeys { keys, error } => write!(f, "keybinding {keys:?} is invalid ({error}), ignored"),
+            Self::InvalidKeys { keys, error } => {
+                write!(f, "keybinding {keys:?} is invalid ({error}), ignored")
+            }
             Self::AgentOnly { key, profile } => {
-                write!(f, "profile {profile:?}: {key} is ignored: only an agent profile takes it")
+                write!(
+                    f,
+                    "profile {profile:?}: {key} is ignored: only an agent profile takes it"
+                )
             }
         }
     }
@@ -98,8 +123,16 @@ pub struct ConfigReport {
 /// otherwise the findings follow `Config: `. `notices` are window notices
 /// that aren't about the config (Brindle can't save its session, say), and
 /// come last.
-pub fn config_line(error: Option<&str>, findings: &[ConfigFinding], notices: &[String]) -> Option<String> {
-    let found = findings.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
+pub fn config_line(
+    error: Option<&str>,
+    findings: &[ConfigFinding],
+    notices: &[String],
+) -> Option<String> {
+    let found = findings
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ");
     let mut line = match (error, found.is_empty()) {
         (Some(error), true) => format!("Config error (using defaults): {error}"),
         (Some(error), false) => format!("Config error (using defaults): {error}; {found}"),
@@ -250,7 +283,8 @@ impl RightClick {
     /// `None` for a word it refuses.
     pub fn from_word(word: &str) -> Option<Self> {
         use serde::de::IntoDeserializer as _;
-        let word: serde::de::value::StrDeserializer<'_, serde::de::value::Error> = word.into_deserializer();
+        let word: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
+            word.into_deserializer();
         Self::deserialize(word).ok()
     }
 }
@@ -273,7 +307,10 @@ pub struct CursorConfig {
 
 impl Default for CursorConfig {
     fn default() -> Self {
-        Self { shape: CursorShapeConfig::Block, blink: true }
+        Self {
+            shape: CursorShapeConfig::Block,
+            blink: true,
+        }
     }
 }
 
@@ -335,7 +372,10 @@ pub enum Shown {
 impl Shown {
     /// The value `key` holds, or an error naming the key and both values
     /// (the config line's text for a bad one: TOML's own names neither).
-    fn read<'de, D: serde::Deserializer<'de>>(key: &str, deserializer: D) -> Result<Self, D::Error> {
+    fn read<'de, D: serde::Deserializer<'de>>(
+        key: &str,
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
         let value = toml::Value::deserialize(deserializer)?;
         match value.as_str() {
             Some("open") => Ok(Self::Open),
@@ -351,7 +391,9 @@ fn tool_details<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Sho
     Shown::read("tool_details", deserializer)
 }
 
-fn tool_details_when_done<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Shown, D::Error> {
+fn tool_details_when_done<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Shown, D::Error> {
     Shown::read("tool_details_when_done", deserializer)
 }
 
@@ -406,7 +448,11 @@ impl Default for AgentConfig {
 impl AgentConfig {
     /// The keep time, as normalized (0–3650).
     pub fn keep_days(&self) -> u32 {
-        u32::try_from(self.attachments_keep_days.clamp(0, MAX_ATTACHMENTS_KEEP_DAYS)).unwrap_or_default()
+        u32::try_from(
+            self.attachments_keep_days
+                .clamp(0, MAX_ATTACHMENTS_KEEP_DAYS),
+        )
+        .unwrap_or_default()
     }
 }
 
@@ -455,7 +501,12 @@ impl RemoteTarget {
     /// connection (`remote-connections`' "Connecting at launch").
     pub fn connects_at_launch(&self) -> bool {
         match self {
-            Self::Ssh { connect_at_launch, .. } | Self::Container { connect_at_launch, .. } => *connect_at_launch,
+            Self::Ssh {
+                connect_at_launch, ..
+            }
+            | Self::Container {
+                connect_at_launch, ..
+            } => *connect_at_launch,
         }
     }
 
@@ -464,7 +515,12 @@ impl RemoteTarget {
     /// remote user's cache directory (`None`).
     pub fn attachments_dir(&self) -> Option<&str> {
         match self {
-            Self::Ssh { attachments_dir, .. } | Self::Container { attachments_dir, .. } => attachments_dir.as_deref(),
+            Self::Ssh {
+                attachments_dir, ..
+            }
+            | Self::Container {
+                attachments_dir, ..
+            } => attachments_dir.as_deref(),
         }
     }
 
@@ -474,8 +530,16 @@ impl RemoteTarget {
     pub fn endpoint(&self) -> Self {
         let mut target = self.clone();
         match &mut target {
-            Self::Ssh { connect_at_launch, attachments_dir, .. }
-            | Self::Container { connect_at_launch, attachments_dir, .. } => {
+            Self::Ssh {
+                connect_at_launch,
+                attachments_dir,
+                ..
+            }
+            | Self::Container {
+                connect_at_launch,
+                attachments_dir,
+                ..
+            } => {
                 *connect_at_launch = false;
                 *attachments_dir = None;
             }
@@ -507,15 +571,25 @@ impl ProfileKey {
     /// item's key carries; `None` for any other text.
     pub fn parse(text: &str) -> Option<Self> {
         let (nth, name) = text.split_once(':')?;
-        Some(Self { name: name.to_string(), nth: nth.parse().ok()? })
+        Some(Self {
+            name: name.to_string(),
+            nth: nth.parse().ok()?,
+        })
     }
 
     /// The key of the `ix`th of `names`, a profile list in order: its name,
     /// and how many names before it match it. `None` past the last.
     pub fn of<'a>(names: impl IntoIterator<Item = &'a str> + Clone, ix: usize) -> Option<Self> {
         let name = names.clone().into_iter().nth(ix)?;
-        let nth = names.into_iter().take(ix).filter(|n| n.eq_ignore_ascii_case(name)).count();
-        Some(Self { name: name.to_string(), nth })
+        let nth = names
+            .into_iter()
+            .take(ix)
+            .filter(|n| n.eq_ignore_ascii_case(name))
+            .count();
+        Some(Self {
+            name: name.to_string(),
+            nth,
+        })
     }
 
     /// Where the profile this key names is among `names`: the key's `nth`
@@ -593,17 +667,25 @@ pub enum OptionSetting {
 }
 
 impl<'de> Deserialize<'de> for OptionSetting {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         struct Setting;
         impl serde::de::Visitor<'_> for Setting {
             type Value = OptionSetting;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a string or true/false")
             }
-            fn visit_str<E: serde::de::Error>(self, text: &str) -> std::result::Result<OptionSetting, E> {
+            fn visit_str<E: serde::de::Error>(
+                self,
+                text: &str,
+            ) -> std::result::Result<OptionSetting, E> {
                 Ok(OptionSetting::Text(text.to_owned()))
             }
-            fn visit_bool<E: serde::de::Error>(self, on: bool) -> std::result::Result<OptionSetting, E> {
+            fn visit_bool<E: serde::de::Error>(
+                self,
+                on: bool,
+            ) -> std::result::Result<OptionSetting, E> {
                 Ok(OptionSetting::Flag(on))
             }
         }
@@ -638,7 +720,10 @@ fn options_error(profile: &Profile) -> Option<String> {
         })
     };
     let why = if options.len() > MAX_STARTING_OPTIONS {
-        format!("options has {} entries; at most {MAX_STARTING_OPTIONS} are allowed", options.len())
+        format!(
+            "options has {} entries; at most {MAX_STARTING_OPTIONS} are allowed",
+            options.len()
+        )
     } else if options.keys().any(String::is_empty) {
         "options has an empty key".to_owned()
     } else if texts().any(|text| text.len() > MAX_STARTING_TEXT) {
@@ -665,7 +750,10 @@ pub enum ProfileKind {
 
 impl Profile {
     pub fn default_shell() -> Self {
-        Self { name: "Shell".into(), ..Default::default() }
+        Self {
+            name: "Shell".into(),
+            ..Default::default()
+        }
     }
 
     /// The kind of tab the profile opens, from its `type` key.
@@ -686,7 +774,10 @@ impl Profile {
     fn runnable(&self) -> bool {
         match self.kind {
             ProfileKind::Terminal => true,
-            ProfileKind::Agent => self.command.as_deref().is_some_and(|command| !command.trim().is_empty()),
+            ProfileKind::Agent => self
+                .command
+                .as_deref()
+                .is_some_and(|command| !command.trim().is_empty()),
         }
     }
 
@@ -700,8 +791,13 @@ impl Profile {
             None => String::new(),
         };
         let base = match self.kind {
-            ProfileKind::Terminal => self.command.clone().unwrap_or_else(|| "default shell".into()),
-            ProfileKind::Agent => format!("agent · {}", self.command.as_deref().unwrap_or_default()),
+            ProfileKind::Terminal => self
+                .command
+                .clone()
+                .unwrap_or_else(|| "default shell".into()),
+            ProfileKind::Agent => {
+                format!("agent · {}", self.command.as_deref().unwrap_or_default())
+            }
         };
         format!("{target_prefix}{base}")
     }
@@ -710,7 +806,11 @@ impl Profile {
     /// profile. A remote profile's is the endpoint's to expand.
     pub fn working_directory(&self, home: Option<&Path>) -> Option<PathBuf> {
         self.cwd.as_deref().map(|path| {
-            if self.remote.is_some() { PathBuf::from(path) } else { expand_tilde(path, home) }
+            if self.remote.is_some() {
+                PathBuf::from(path)
+            } else {
+                expand_tilde(path, home)
+            }
         })
     }
 }
@@ -754,20 +854,38 @@ impl Config {
         if !path.exists()
             && let Err(err) = write_default(path)
         {
-            findings.push(ConfigFinding::DefaultNotWritten { path: path.to_path_buf(), error: format!("{err:#}") });
+            findings.push(ConfigFinding::DefaultNotWritten {
+                path: path.to_path_buf(),
+                error: format!("{err:#}"),
+            });
         }
         match Self::load(path) {
-            Ok(Loaded { config, findings: found }) => {
+            Ok(Loaded {
+                config,
+                findings: found,
+            }) => {
                 findings.extend(found);
                 findings.extend(config.findings());
-                (config, ConfigReport { error: None, findings })
+                (
+                    config,
+                    ConfigReport {
+                        error: None,
+                        findings,
+                    },
+                )
             }
             Err(err) => {
                 let message = format!("{err:#}");
                 log::error!("{message}");
                 let (config, clamped) = Self::default().normalized();
                 findings.extend(clamped);
-                (config, ConfigReport { error: Some(message), findings })
+                (
+                    config,
+                    ConfigReport {
+                        error: Some(message),
+                        findings,
+                    },
+                )
             }
         }
     }
@@ -790,7 +908,10 @@ impl Config {
         let mut findings = config.removed_findings();
         let (config, clamped) = config.normalized();
         if let Some(profile) = config.profiles.iter().find(|profile| !profile.runnable()) {
-            bail!("profile {:?}: an agent profile needs a command", profile.name);
+            bail!(
+                "profile {:?}: an agent profile needs a command",
+                profile.name
+            );
         }
         if let Some(error) = config.profiles.iter().find_map(options_error) {
             bail!(error);
@@ -799,16 +920,27 @@ impl Config {
             profile.terminals_key.is_some() && profile.kind == ProfileKind::Terminal
         });
         if let Some(profile) = terminal_with_key {
-            bail!("profile {:?}: `terminals` applies only to agent profiles", profile.name);
+            bail!(
+                "profile {:?}: `terminals` applies only to agent profiles",
+                profile.name
+            );
         }
         findings.extend(clamped);
         // A terminal profile's starting values are ignored (decision 10).
-        findings.extend(config.profiles.iter().filter_map(|profile| match profile.kind {
-            ProfileKind::Terminal if !profile.options.is_empty() => {
-                Some(ConfigFinding::AgentOnly { key: "options", profile: profile.name.clone() })
-            }
-            ProfileKind::Terminal | ProfileKind::Agent => None,
-        }));
+        findings.extend(
+            config
+                .profiles
+                .iter()
+                .filter_map(|profile| match profile.kind {
+                    ProfileKind::Terminal if !profile.options.is_empty() => {
+                        Some(ConfigFinding::AgentOnly {
+                            key: "options",
+                            profile: profile.name.clone(),
+                        })
+                    }
+                    ProfileKind::Terminal | ProfileKind::Agent => None,
+                }),
+        );
         Ok(Loaded { config, findings })
     }
 
@@ -827,7 +959,11 @@ impl Config {
             });
         }
         if self.removed_tmux_session_end.is_some() {
-            found.push(ConfigFinding::Removed { key: "tmux_session_end".into(), profile: None, hint: Some(GONE) });
+            found.push(ConfigFinding::Removed {
+                key: "tmux_session_end".into(),
+                profile: None,
+                hint: Some(GONE),
+            });
         }
         for profile in &self.profiles {
             let keys = [
@@ -854,11 +990,17 @@ impl Config {
         let known = |name: &str| self.themes.contains_key(name) || builtin_theme(name).is_some();
         let mut found = Vec::new();
         if !known(&self.theme) {
-            found.push(ConfigFinding::UnknownTheme { name: self.theme.clone(), profile: None });
+            found.push(ConfigFinding::UnknownTheme {
+                name: self.theme.clone(),
+                profile: None,
+            });
         }
         for profile in &self.profiles {
             if let Some(name) = profile.theme.as_deref().filter(|name| !known(name)) {
-                found.push(ConfigFinding::UnknownTheme { name: name.into(), profile: Some(profile.name.clone()) });
+                found.push(ConfigFinding::UnknownTheme {
+                    name: name.into(),
+                    profile: Some(profile.name.clone()),
+                });
             }
         }
         found
@@ -878,18 +1020,30 @@ impl Config {
         let mut clamped = Vec::new();
         let size = self.font.size.clamp(4.0, 96.0);
         if size != self.font.size {
-            clamped.push(ConfigFinding::Clamped { key: "font.size", given: self.font.size, used: size });
+            clamped.push(ConfigFinding::Clamped {
+                key: "font.size",
+                given: self.font.size,
+                used: size,
+            });
         }
         let line_height = self.font.line_height.clamp(0.8, 3.0);
         if line_height != self.font.line_height {
-            clamped.push(ConfigFinding::Clamped { key: "font.line_height", given: self.font.line_height, used: line_height });
+            clamped.push(ConfigFinding::Clamped {
+                key: "font.line_height",
+                given: self.font.line_height,
+                used: line_height,
+            });
         }
         self.font.size = size;
         self.font.line_height = line_height;
         let days = self.agent.attachments_keep_days;
         let kept = days.clamp(0, MAX_ATTACHMENTS_KEEP_DAYS);
         if kept != days {
-            clamped.push(ConfigFinding::Clamped { key: "agent.attachments_keep_days", given: days as f32, used: kept as f32 });
+            clamped.push(ConfigFinding::Clamped {
+                key: "agent.attachments_keep_days",
+                given: days as f32,
+                used: kept as f32,
+            });
             self.agent.attachments_keep_days = kept;
         }
         (self, clamped)
@@ -903,7 +1057,9 @@ impl Config {
     }
 
     pub fn profile_index(&self, name: &str) -> Option<usize> {
-        self.profiles.iter().position(|p| p.name.eq_ignore_ascii_case(name))
+        self.profiles
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(name))
     }
 
     pub fn profile(&self, name: &str) -> Option<&Profile> {
@@ -918,7 +1074,9 @@ impl Config {
 
     /// Every profile's key, in configuration order.
     pub fn profile_keys(&self) -> Vec<ProfileKey> {
-        (0..self.profiles.len()).filter_map(|ix| self.profile_key(ix)).collect()
+        (0..self.profiles.len())
+            .filter_map(|ix| self.profile_key(ix))
+            .collect()
     }
 
     /// The index of the profile `key` names in this config: the key's
@@ -963,7 +1121,10 @@ pub fn write_replacing(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
 
     let Some(name) = path.file_name() else {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} names no file", path.display())));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} names no file", path.display()),
+        ));
     };
     let mut temp_name = name.to_os_string();
     temp_name.push(format!(".{}.tmp", std::process::id()));
@@ -1006,8 +1167,10 @@ mod tests {
 
     /// The names of the files in `dir`, sorted.
     fn files_in(dir: &Path) -> Vec<String> {
-        let mut names: Vec<String> =
-            std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into())
+            .collect();
         names.sort();
         names
     }
@@ -1051,7 +1214,10 @@ mod tests {
     fn default_config_file_parses() {
         let config = parsed(DEFAULT_CONFIG).unwrap();
         assert!(!config.profiles.is_empty());
-        assert_eq!(config.profiles[config.default_profile_index()].name, "Shell");
+        assert_eq!(
+            config.profiles[config.default_profile_index()].name,
+            "Shell"
+        );
     }
 
     #[test]
@@ -1079,23 +1245,51 @@ mod tests {
     #[test]
     fn profile_keys_tell_duplicate_names_apart() {
         let names = |names: &[&str]| {
-            let profiles = names.iter().map(|name| Profile { name: (*name).into(), ..Default::default() }).collect();
-            Config { profiles, ..Config::default() }
+            let profiles = names
+                .iter()
+                .map(|name| Profile {
+                    name: (*name).into(),
+                    ..Default::default()
+                })
+                .collect();
+            Config {
+                profiles,
+                ..Config::default()
+            }
         };
-        let key = |name: &str, nth| ProfileKey { name: name.into(), nth };
+        let key = |name: &str, nth| ProfileKey {
+            name: name.into(),
+            nth,
+        };
         let config = names(&["Shell", "Work", "shell", "Shell"]);
-        assert_eq!(config.profile_keys(), [key("Shell", 0), key("Work", 0), key("shell", 1), key("Shell", 2)]);
+        assert_eq!(
+            config.profile_keys(),
+            [
+                key("Shell", 0),
+                key("Work", 0),
+                key("shell", 1),
+                key("Shell", 2)
+            ]
+        );
         assert_eq!(config.profile_key(4), None);
         for (ix, key) in config.profile_keys().iter().enumerate() {
             assert_eq!(config.find_profile(key), Some(ix), "{key}");
         }
-        assert_eq!(config.find_profile(&key("SHELL", 1)), Some(2), "ignoring case");
+        assert_eq!(
+            config.find_profile(&key("SHELL", 1)),
+            Some(2),
+            "ignoring case"
+        );
         assert_eq!(config.find_profile(&key("Shell", 3)), None);
         assert_eq!(config.find_profile(&key("Logs", 0)), None);
 
         // A reload: a profile is added first, and the second Shell is removed.
         let reloaded = names(&["Logs", "Shell", "Work", "Shell"]);
-        assert_eq!(reloaded.find_profile(&key("Work", 0)), Some(2), "found by name, not place");
+        assert_eq!(
+            reloaded.find_profile(&key("Work", 0)),
+            Some(2),
+            "found by name, not place"
+        );
         assert_eq!(reloaded.find_profile(&key("Shell", 0)), Some(1));
         assert_eq!(reloaded.find_profile(&key("shell", 1)), Some(3));
         assert_eq!(reloaded.find_profile(&key("Shell", 2)), None, "gone");
@@ -1105,13 +1299,33 @@ mod tests {
     #[test]
     fn a_profile_key_reads_back_its_text() {
         for key in [
-            ProfileKey { name: "Shell".into(), nth: 0 },
-            ProfileKey { name: "logs: prod".into(), nth: 2 },
-            ProfileKey { name: String::new(), nth: 1 },
+            ProfileKey {
+                name: "Shell".into(),
+                nth: 0,
+            },
+            ProfileKey {
+                name: "logs: prod".into(),
+                nth: 2,
+            },
+            ProfileKey {
+                name: String::new(),
+                nth: 1,
+            },
         ] {
-            assert_eq!(ProfileKey::parse(&key.to_string()), Some(key.clone()), "{key}");
+            assert_eq!(
+                ProfileKey::parse(&key.to_string()),
+                Some(key.clone()),
+                "{key}"
+            );
         }
-        assert_eq!(ProfileKey { name: "Work".into(), nth: 1 }.to_string(), "1:Work");
+        assert_eq!(
+            ProfileKey {
+                name: "Work".into(),
+                nth: 1
+            }
+            .to_string(),
+            "1:Work"
+        );
         for text in ["Shell", "x:Shell", "-1:Shell", ""] {
             assert_eq!(ProfileKey::parse(text), None, "{text:?}");
         }
@@ -1147,7 +1361,10 @@ mod tests {
         assert_eq!(config.default_profile_index(), 1);
         let work = &config.profiles[1];
         assert_eq!(work.env.get("FOO").map(String::as_str), Some("bar"));
-        assert_eq!(work.working_directory(Some(Path::new("/home/u"))), Some(PathBuf::from("/home/u/src")));
+        assert_eq!(
+            work.working_directory(Some(Path::new("/home/u"))),
+            Some(PathBuf::from("/home/u/src"))
+        );
         assert_eq!(config.font.size, 96.0);
         let theme = config.theme(None);
         assert_eq!(theme.background.to_string(), "#000000");
@@ -1183,7 +1400,15 @@ mod tests {
         .unwrap();
         assert_eq!(config.profiles.len(), 2);
         match &config.profiles[0].remote {
-            Some(RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch, attachments_dir: None }) => {
+            Some(RemoteTarget::Ssh {
+                host,
+                user,
+                port,
+                identity_file,
+                ssh_args,
+                connect_at_launch,
+                attachments_dir: None,
+            }) => {
                 assert_eq!(host, "A8");
                 assert_eq!(user.as_deref(), Some("ubuntu"));
                 assert_eq!(*port, Some(2222));
@@ -1194,7 +1419,13 @@ mod tests {
             _ => panic!("expected ssh remote"),
         }
         match &config.profiles[1].remote {
-            Some(RemoteTarget::Container { engine, container, user, connect_at_launch, attachments_dir: None }) => {
+            Some(RemoteTarget::Container {
+                engine,
+                container,
+                user,
+                connect_at_launch,
+                attachments_dir: None,
+            }) => {
                 assert_eq!(engine, "docker");
                 assert_eq!(container, "rust-box");
                 assert_eq!(user, &None);
@@ -1203,8 +1434,14 @@ mod tests {
             _ => panic!("expected container remote"),
         }
         assert_eq!(config.profiles[0].description(), "ssh:A8 · default shell");
-        assert_eq!(config.profiles[1].description(), "container:rust-box · default shell");
-        assert_eq!(config.profiles[0].working_directory(Some(Path::new("/home/u"))), Some(PathBuf::from("~/src")));
+        assert_eq!(
+            config.profiles[1].description(),
+            "container:rust-box · default shell"
+        );
+        assert_eq!(
+            config.profiles[0].working_directory(Some(Path::new("/home/u"))),
+            Some(PathBuf::from("~/src"))
+        );
         assert!(parsed(
             "[[profiles]]\nname = \"bad\"\nremote = { type = \"ssh\", host = \"A8\", password = \"secret\" }"
         )
@@ -1235,8 +1472,15 @@ mod tests {
             "##,
         )
         .unwrap();
-        let eager: Vec<bool> =
-            config.profiles.iter().map(|p| p.remote.as_ref().is_some_and(RemoteTarget::connects_at_launch)).collect();
+        let eager: Vec<bool> = config
+            .profiles
+            .iter()
+            .map(|p| {
+                p.remote
+                    .as_ref()
+                    .is_some_and(RemoteTarget::connects_at_launch)
+            })
+            .collect();
         assert_eq!(eager, [true, true, false, false]);
         for profile in &config.profiles {
             let target = profile.remote.as_ref().unwrap();
@@ -1267,18 +1511,28 @@ mod tests {
     #[test]
     fn the_readme_agent_example_parses() {
         let readme = include_str!("../README.md");
-        let start = readme.find("\n### Agent tabs\n").expect("the agent section");
+        let start = readme
+            .find("\n### Agent tabs\n")
+            .expect("the agent section");
         let section = &readme[start..];
         let block = &section[section.find("```toml\n").expect("its example") + 8..];
         let toml = &block[..block.find("```").expect("the example's end")];
         let config = parsed(toml).unwrap();
-        let [profile, claude] = &config.profiles[..] else { panic!("two profiles: {:?}", config.profiles) };
+        let [profile, claude] = &config.profiles[..] else {
+            panic!("two profiles: {:?}", config.profiles)
+        };
         assert_eq!(profile.kind(), ProfileKind::Agent);
-        assert_eq!((profile.name.as_str(), profile.command.as_deref()), ("Agent", Some("my-acp-agent")));
+        assert_eq!(
+            (profile.name.as_str(), profile.command.as_deref()),
+            ("Agent", Some("my-acp-agent"))
+        );
         assert_eq!(profile.args, ["--acp"]);
         assert_eq!(profile.description(), "agent · my-acp-agent");
         assert_eq!(claude.kind(), ProfileKind::Agent);
-        assert_eq!((claude.name.as_str(), claude.command.as_deref()), ("Claude", Some("npx")));
+        assert_eq!(
+            (claude.name.as_str(), claude.command.as_deref()),
+            ("Claude", Some("npx"))
+        );
         assert_eq!(claude.args, ["-y", "@agentclientprotocol/claude-agent-acp"]);
     }
 
@@ -1289,13 +1543,33 @@ mod tests {
     #[test]
     fn the_readme_notifications_example_names_every_key() {
         let readme = include_str!("../README.md");
-        let start = readme.find("```toml\n[notifications]\n").expect("the notifications example") + 8;
+        let start = readme
+            .find("```toml\n[notifications]\n")
+            .expect("the notifications example")
+            + 8;
         let toml = &readme[start..start + readme[start..].find("```").expect("the example's end")];
         let config = parsed(toml).unwrap();
         assert_eq!(config.notifications, NotificationConfig::default());
-        let NotificationConfig { bell: _, osc9: _, osc777: _, osc99: _, osc7501: _, agent: _, when: _ } = config.notifications;
-        let keys: Vec<&str> = toml.lines().skip(1).filter_map(|line| line.split_once(" =").map(|(key, _)| key)).collect();
-        assert_eq!(keys, ["bell", "osc9", "osc777", "osc99", "osc7501", "agent", "when"]);
+        let NotificationConfig {
+            bell: _,
+            osc9: _,
+            osc777: _,
+            osc99: _,
+            osc7501: _,
+            agent: _,
+            when: _,
+        } = config.notifications;
+        let keys: Vec<&str> = toml
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(" =").map(|(key, _)| key))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "bell", "osc9", "osc777", "osc99", "osc7501", "agent", "when"
+            ]
+        );
     }
 
     /// 8.5: the config examples in the README's remote section, together,
@@ -1303,9 +1577,13 @@ mod tests {
     #[test]
     fn the_readme_remote_examples_parse() {
         let readme = include_str!("../README.md");
-        let start = readme.find("\n## Remote hosts and containers\n").expect("the remote section");
+        let start = readme
+            .find("\n## Remote hosts and containers\n")
+            .expect("the remote section");
         let section = &readme[start + 1..];
-        let section = &section[..section.find("\n### Terminal server\n").expect("the section's end")];
+        let section = &section[..section
+            .find("\n### Terminal server\n")
+            .expect("the section's end")];
         let mut toml = String::new();
         let mut in_block = false;
         for line in section.lines() {
@@ -1324,7 +1602,10 @@ mod tests {
             .profiles
             .iter()
             .map(|p| {
-                let target = p.remote.as_ref().unwrap_or_else(|| panic!("{} has no remote", p.name));
+                let target = p
+                    .remote
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{} has no remote", p.name));
                 let kind = match target {
                     RemoteTarget::Ssh { .. } => "ssh",
                     RemoteTarget::Container { .. } => "container",
@@ -1381,7 +1662,14 @@ mod tests {
         )
         .unwrap();
         let kinds: Vec<ProfileKind> = config.profiles.iter().map(Profile::kind).collect();
-        assert_eq!(kinds, [ProfileKind::Terminal, ProfileKind::Agent, ProfileKind::Terminal]);
+        assert_eq!(
+            kinds,
+            [
+                ProfileKind::Terminal,
+                ProfileKind::Agent,
+                ProfileKind::Terminal
+            ]
+        );
         assert_eq!(config.profiles[1].command.as_deref(), Some("agent-acp"));
         assert_eq!(config.profiles[1].args, ["--stdio"]);
         assert_eq!(Profile::default().kind(), ProfileKind::Terminal);
@@ -1391,10 +1679,14 @@ mod tests {
     /// 1.1: a `type` outside the two is an error naming both values.
     #[test]
     fn an_unknown_profile_type_names_both_kinds() {
-        let error = parsed("[[profiles]]\nname = \"Chat\"\ntype = \"chat\"\ncommand = \"x\"").unwrap_err();
+        let error =
+            parsed("[[profiles]]\nname = \"Chat\"\ntype = \"chat\"\ncommand = \"x\"").unwrap_err();
         let text = format!("{error:#}");
         assert!(text.contains("chat"), "{text}");
-        assert!(text.contains("terminal") && text.contains("agent"), "{text}");
+        assert!(
+            text.contains("terminal") && text.contains("agent"),
+            "{text}"
+        );
         // Case matters: the key is lowercase.
         assert!(parsed("[[profiles]]\nname = \"A\"\ntype = \"Agent\"\ncommand = \"x\"").is_err());
     }
@@ -1409,7 +1701,11 @@ mod tests {
             "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Agent\"\ntype = \"agent\"\nargs = [\"--stdio\"]",
         ] {
             let error = parsed(text).unwrap_err();
-            assert_eq!(format!("{error:#}"), "profile \"Agent\": an agent profile needs a command", "{text}");
+            assert_eq!(
+                format!("{error:#}"),
+                "profile \"Agent\": an agent profile needs a command",
+                "{text}"
+            );
         }
         assert!(parsed("[[profiles]]\nname = \"Shell\"\ntype = \"terminal\"").is_ok());
     }
@@ -1420,11 +1716,16 @@ mod tests {
     /// the table's sorted order.
     #[test]
     fn an_agent_profile_takes_starting_option_values() {
-        let loaded = Config::parse(&format!("{AGENT}options = {{ mode = \"plan\", model = \"Sonnet\", fast = true }}"))
-            .expect("it loads");
+        let loaded = Config::parse(&format!(
+            "{AGENT}options = {{ mode = \"plan\", model = \"Sonnet\", fast = true }}"
+        ))
+        .expect("it loads");
         assert!(loaded.findings.is_empty(), "{:?}", loaded.findings);
-        let options: Vec<(&str, &OptionSetting)> =
-            loaded.config.profiles[0].options.iter().map(|(key, value)| (key.as_str(), value)).collect();
+        let options: Vec<(&str, &OptionSetting)> = loaded.config.profiles[0]
+            .options
+            .iter()
+            .map(|(key, value)| (key.as_str(), value))
+            .collect();
         assert_eq!(
             options,
             [
@@ -1434,7 +1735,11 @@ mod tests {
             ]
         );
         // A profile without the key has none.
-        assert!(parsed(AGENT).expect("it loads").profiles[0].options.is_empty());
+        assert!(
+            parsed(AGENT).expect("it loads").profiles[0]
+                .options
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1447,27 +1752,57 @@ mod tests {
         }
         let many: Vec<String> = (0..=32).map(|n| format!("o{n} = true")).collect();
         let cases = [
-            (format!("options = {{ {} }}", many.join(", ")), "options has 33 entries; at most 32 are allowed"),
-            ("options = { \"\" = \"plan\" }".to_owned(), "options has an empty key"),
-            (format!("options = {{ mode = \"{}\" }}", "p".repeat(1025)), "options has a key or value over 1 KiB"),
-            (format!("options = {{ {} = true }}", "m".repeat(1025)), "options has a key or value over 1 KiB"),
-            ("options = { mode = \"pl\\u001ban\" }".to_owned(), "options has a key or value holding a control character"),
-            ("options = { \"mo\\nde\" = true }".to_owned(), "options has a key or value holding a control character"),
+            (
+                format!("options = {{ {} }}", many.join(", ")),
+                "options has 33 entries; at most 32 are allowed",
+            ),
+            (
+                "options = { \"\" = \"plan\" }".to_owned(),
+                "options has an empty key",
+            ),
+            (
+                format!("options = {{ mode = \"{}\" }}", "p".repeat(1025)),
+                "options has a key or value over 1 KiB",
+            ),
+            (
+                format!("options = {{ {} = true }}", "m".repeat(1025)),
+                "options has a key or value over 1 KiB",
+            ),
+            (
+                "options = { mode = \"pl\\u001ban\" }".to_owned(),
+                "options has a key or value holding a control character",
+            ),
+            (
+                "options = { \"mo\\nde\" = true }".to_owned(),
+                "options has a key or value holding a control character",
+            ),
         ];
         for (line, why) in cases {
             let error = parsed(&format!("{AGENT}{line}")).unwrap_err();
-            assert_eq!(format!("{error:#}"), format!("profile \"Agent\": {why}"), "{line}");
+            assert_eq!(
+                format!("{error:#}"),
+                format!("profile \"Agent\": {why}"),
+                "{line}"
+            );
         }
         // At the bounds it loads.
-        let line = format!("options = {{ {} = \"{}\" }}", "m".repeat(1024), "é".repeat(512));
+        let line = format!(
+            "options = {{ {} = \"{}\" }}",
+            "m".repeat(1024),
+            "é".repeat(512)
+        );
         assert!(parsed(&format!("{AGENT}{line}")).is_ok());
     }
 
     #[test]
     fn a_terminal_profiles_starting_values_are_ignored_and_said() {
-        let loaded = Config::parse("[[profiles]]\nname = \"work\"\noptions = { mode = \"plan\" }").expect("it loads");
+        let loaded = Config::parse("[[profiles]]\nname = \"work\"\noptions = { mode = \"plan\" }")
+            .expect("it loads");
         let lines: Vec<String> = loaded.findings.iter().map(ToString::to_string).collect();
-        assert_eq!(lines, ["profile \"work\": options is ignored: only an agent profile takes it"]);
+        assert_eq!(
+            lines,
+            ["profile \"work\": options is ignored: only an agent profile takes it"]
+        );
     }
 
     /// `agents-client-terminals` decision 1: an agent profile offers its
@@ -1475,15 +1810,24 @@ mod tests {
     #[test]
     fn an_agent_profile_says_whether_its_agent_runs_commands() {
         let agent = |extra: &str| {
-            let text = format!("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\n{extra}");
+            let text =
+                format!("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\n{extra}");
             parsed(&text).unwrap().profiles.remove(0)
         };
         assert!(agent("").terminals());
         assert!(agent("terminals = true").terminals());
         assert!(!agent("terminals = false").terminals());
-        assert!(parsed("[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\nterminals = \"no\"").is_err());
+        assert!(
+            parsed(
+                "[[profiles]]\nname = \"A\"\ntype = \"agent\"\ncommand = \"x\"\nterminals = \"no\""
+            )
+            .is_err()
+        );
         let error = parsed("[[profiles]]\nname = \"Shell\"\nterminals = false").unwrap_err();
-        assert_eq!(format!("{error:#}"), "profile \"Shell\": `terminals` applies only to agent profiles");
+        assert_eq!(
+            format!("{error:#}"),
+            "profile \"Shell\": `terminals` applies only to agent profiles"
+        );
     }
 
     /// 1.1: the profile's `type` and its remote target's live apart: the
@@ -1568,9 +1912,15 @@ mod tests {
         let findings = findings_of(text);
         let lines: Vec<String> = findings.iter().map(ToString::to_string).collect();
         assert_eq!(lines.len(), 4, "{lines:?}");
-        assert!(lines[0].starts_with("tmux_session_end is ignored"), "{lines:?}");
+        assert!(
+            lines[0].starts_with("tmux_session_end is ignored"),
+            "{lines:?}"
+        );
         for (line, key) in lines[1..].iter().zip(["tmux", "tmux_session", "tmux_args"]) {
-            assert!(line.starts_with(&format!("profile \"work\": {key} is ignored")), "{line}");
+            assert!(
+                line.starts_with(&format!("profile \"work\": {key} is ignored")),
+                "{line}"
+            );
         }
         assert!(lines[1].contains("command = \"tmux\""), "{}", lines[1]);
         // The profile runs the default shell, not tmux.
@@ -1587,15 +1937,23 @@ mod tests {
         let findings = findings_of("restore_session = true\n[[profiles]]\nname = \"w\"\ntmux = 1");
         let lines: Vec<String> = findings.iter().map(ToString::to_string).collect();
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[0].starts_with("restore_session is ignored: "), "{lines:?}");
-        assert!(lines[1].starts_with("profile \"w\": tmux is ignored: "), "{lines:?}");
+        assert!(
+            lines[0].starts_with("restore_session is ignored: "),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("profile \"w\": tmux is ignored: "),
+            "{lines:?}"
+        );
     }
 
     #[test]
     fn a_valid_config_has_no_findings() {
         assert!(findings_of("").is_empty());
         assert!(findings_of(DEFAULT_CONFIG).is_empty());
-        assert!(findings_of("theme = \"mine\"\n[themes.mine]\nbackground = \"#000000\"").is_empty());
+        assert!(
+            findings_of("theme = \"mine\"\n[themes.mine]\nbackground = \"#000000\"").is_empty()
+        );
         assert!(findings_of("[font]\nsize = 4\nline_height = 3.0").is_empty());
         assert!(findings_of("[[profiles]]\nname = \"w\"\ntheme = \"tokyo-night\"").is_empty());
     }
@@ -1604,25 +1962,61 @@ mod tests {
     fn a_clamped_font_size_is_a_finding() {
         let loaded = Config::parse("[font]\nsize = 200").unwrap();
         assert_eq!(loaded.config.font.size, 96.0);
-        assert_eq!(loaded.findings, [ConfigFinding::Clamped { key: "font.size", given: 200.0, used: 96.0 }]);
-        assert_eq!(loaded.findings[0].to_string(), "font.size 200 is out of range, using 96");
+        assert_eq!(
+            loaded.findings,
+            [ConfigFinding::Clamped {
+                key: "font.size",
+                given: 200.0,
+                used: 96.0
+            }]
+        );
+        assert_eq!(
+            loaded.findings[0].to_string(),
+            "font.size 200 is out of range, using 96"
+        );
         let loaded = Config::parse("[font]\nsize = 1").unwrap();
-        assert_eq!(loaded.findings, [ConfigFinding::Clamped { key: "font.size", given: 1.0, used: 4.0 }]);
+        assert_eq!(
+            loaded.findings,
+            [ConfigFinding::Clamped {
+                key: "font.size",
+                given: 1.0,
+                used: 4.0
+            }]
+        );
     }
 
     #[test]
     fn a_clamped_line_height_is_a_finding() {
         let loaded = Config::parse("[font]\nline_height = 9.5").unwrap();
         assert_eq!(loaded.config.font.line_height, 3.0);
-        assert_eq!(loaded.findings, [ConfigFinding::Clamped { key: "font.line_height", given: 9.5, used: 3.0 }]);
-        assert_eq!(loaded.findings[0].to_string(), "font.line_height 9.5 is out of range, using 3");
+        assert_eq!(
+            loaded.findings,
+            [ConfigFinding::Clamped {
+                key: "font.line_height",
+                given: 9.5,
+                used: 3.0
+            }]
+        );
+        assert_eq!(
+            loaded.findings[0].to_string(),
+            "font.line_height 9.5 is out of range, using 3"
+        );
     }
 
     #[test]
     fn an_unknown_theme_is_a_finding() {
         let loaded = Config::parse("theme = \"tokyonight\"").unwrap();
-        assert_eq!(loaded.config.findings(), [ConfigFinding::UnknownTheme { name: "tokyonight".into(), profile: None }]);
-        assert_eq!(loaded.config.findings()[0].to_string(), "unknown theme \"tokyonight\", using brindle-dark");
+        assert_eq!(
+            loaded.config.findings(),
+            [ConfigFinding::UnknownTheme {
+                name: "tokyonight".into(),
+                profile: None
+            }]
+        );
+        assert_eq!(
+            loaded.config.findings()[0].to_string(),
+            "unknown theme \"tokyonight\", using brindle-dark"
+        );
     }
 
     #[test]
@@ -1630,21 +2024,44 @@ mod tests {
         let config = parsed("[[profiles]]\nname = \"Work\"\ntheme = \"gruvbox\"\n[[profiles]]\nname = \"Ok\"\ntheme = \"gruvbox-dark\"")
             .unwrap();
         let findings = config.findings();
-        assert_eq!(findings, [ConfigFinding::UnknownTheme { name: "gruvbox".into(), profile: Some("Work".into()) }]);
-        assert_eq!(findings[0].to_string(), "unknown theme \"gruvbox\" (profile Work), using brindle-dark");
+        assert_eq!(
+            findings,
+            [ConfigFinding::UnknownTheme {
+                name: "gruvbox".into(),
+                profile: Some("Work".into())
+            }]
+        );
+        assert_eq!(
+            findings[0].to_string(),
+            "unknown theme \"gruvbox\" (profile Work), using brindle-dark"
+        );
     }
 
     #[test]
     fn each_finding_says_what_was_used() {
         let findings = [
-            ConfigFinding::UnknownTheme { name: "x".into(), profile: None },
-            ConfigFinding::Clamped { key: "font.size", given: 200.0, used: 96.0 },
-            ConfigFinding::DefaultNotWritten { path: PathBuf::from("/c/config.toml"), error: "denied".into() },
+            ConfigFinding::UnknownTheme {
+                name: "x".into(),
+                profile: None,
+            },
+            ConfigFinding::Clamped {
+                key: "font.size",
+                given: 200.0,
+                used: 96.0,
+            },
+            ConfigFinding::DefaultNotWritten {
+                path: PathBuf::from("/c/config.toml"),
+                error: "denied".into(),
+            },
         ];
         let lines: Vec<String> = findings.iter().map(ToString::to_string).collect();
         assert!(lines[0].ends_with("using brindle-dark"), "{}", lines[0]);
         assert!(lines[1].ends_with("using 96"), "{}", lines[1]);
-        assert!(lines[2].contains("/c/config.toml") && lines[2].ends_with("denied"), "{}", lines[2]);
+        assert!(
+            lines[2].contains("/c/config.toml") && lines[2].ends_with("denied"),
+            "{}",
+            lines[2]
+        );
     }
 
     #[test]
@@ -1655,23 +2072,40 @@ mod tests {
     #[test]
     fn findings_are_joined_after_an_error() {
         let findings = [
-            ConfigFinding::Clamped { key: "font.size", given: 200.0, used: 96.0 },
-            ConfigFinding::UnknownTheme { name: "x".into(), profile: None },
+            ConfigFinding::Clamped {
+                key: "font.size",
+                given: 200.0,
+                used: 96.0,
+            },
+            ConfigFinding::UnknownTheme {
+                name: "x".into(),
+                profile: None,
+            },
         ];
         assert_eq!(
             config_line(Some("bad key"), &findings, &[]).as_deref(),
-            Some("Config error (using defaults): bad key; font.size 200 is out of range, using 96; unknown theme \"x\", using brindle-dark")
+            Some(
+                "Config error (using defaults): bad key; font.size 200 is out of range, using 96; unknown theme \"x\", using brindle-dark"
+            )
         );
         assert_eq!(
             config_line(None, &findings, &[]).as_deref(),
-            Some("Config: font.size 200 is out of range, using 96; unknown theme \"x\", using brindle-dark")
+            Some(
+                "Config: font.size 200 is out of range, using 96; unknown theme \"x\", using brindle-dark"
+            )
         );
-        assert_eq!(config_line(Some("bad key"), &[], &[]).as_deref(), Some("Config error (using defaults): bad key"));
+        assert_eq!(
+            config_line(Some("bad key"), &[], &[]).as_deref(),
+            Some("Config error (using defaults): bad key")
+        );
     }
 
     #[test]
     fn notices_come_last() {
-        let findings = [ConfigFinding::UnknownTheme { name: "x".into(), profile: None }];
+        let findings = [ConfigFinding::UnknownTheme {
+            name: "x".into(),
+            profile: None,
+        }];
         let notices = ["can't save".to_string()];
         assert_eq!(
             config_line(None, &findings, &notices).as_deref(),
@@ -1679,10 +2113,15 @@ mod tests {
         );
         assert_eq!(
             config_line(Some("e"), &findings, &notices).as_deref(),
-            Some("Config error (using defaults): e; unknown theme \"x\", using brindle-dark; can't save")
+            Some(
+                "Config error (using defaults): e; unknown theme \"x\", using brindle-dark; can't save"
+            )
         );
         // A notice alone isn't a config problem: no `Config:` prefix.
-        assert_eq!(config_line(None, &[], &notices).as_deref(), Some("can't save"));
+        assert_eq!(
+            config_line(None, &[], &notices).as_deref(),
+            Some("can't save")
+        );
     }
 
     #[test]
@@ -1708,12 +2147,19 @@ mod tests {
     fn notification_settings() {
         let config = parsed("").unwrap();
         assert_eq!(config.notifications, NotificationConfig::default());
-        assert!(config.notifications.bell && config.notifications.osc9 && config.notifications.osc777);
-        assert!(config.notifications.osc7501 && config.notifications.osc99 && config.notifications.agent);
+        assert!(
+            config.notifications.bell && config.notifications.osc9 && config.notifications.osc777
+        );
+        assert!(
+            config.notifications.osc7501
+                && config.notifications.osc99
+                && config.notifications.agent
+        );
         let config = parsed("[notifications]\nagent = false").unwrap();
         assert!(!config.notifications.agent);
         assert!(config.notifications.osc7501 && config.notifications.bell);
-        let config = parsed("[notifications]\nbell = false\nosc7501 = false\nwhen = \"always\"").unwrap();
+        let config =
+            parsed("[notifications]\nbell = false\nosc7501 = false\nwhen = \"always\"").unwrap();
         assert!(config.notifications.agent);
         assert!(!config.notifications.bell);
         assert!(config.notifications.osc9 && config.notifications.osc99);
@@ -1721,7 +2167,11 @@ mod tests {
         assert_eq!(config.notifications.when, NotifyWhen::Always);
         let config = parsed("[notifications]\nosc99 = false").unwrap();
         assert!(!config.notifications.osc99);
-        assert!(config.notifications.osc9 && config.notifications.osc777 && config.notifications.osc7501);
+        assert!(
+            config.notifications.osc9
+                && config.notifications.osc777
+                && config.notifications.osc7501
+        );
         assert!(parsed("[notifications]\nwhen = \"sometimes\"").is_err());
         assert!(parsed("[notifications]\nsound = true").is_err());
     }
@@ -1742,7 +2192,11 @@ mod tests {
         assert_eq!(AgentConfig::default(), defaults);
         assert_eq!(parsed("").unwrap().agent, defaults);
         assert_eq!(parsed("[agent]").unwrap().agent, defaults);
-        assert_eq!(parsed(DEFAULT_CONFIG).unwrap().agent, defaults, "the shipped config says the defaults");
+        assert_eq!(
+            parsed(DEFAULT_CONFIG).unwrap().agent,
+            defaults,
+            "the shipped config says the defaults"
+        );
     }
 
     #[test]
@@ -1762,9 +2216,15 @@ mod tests {
     #[test]
     fn a_bad_tool_details_value_names_the_key_and_its_values() {
         for key in ["tool_details", "tool_details_when_done"] {
-            let err = format!("{:#}", parsed(&format!("[agent]\n{key} = \"maybe\"")).unwrap_err());
+            let err = format!(
+                "{:#}",
+                parsed(&format!("[agent]\n{key} = \"maybe\"")).unwrap_err()
+            );
             assert!(err.contains(&format!("agent.{key}")), "{err}");
-            assert!(err.contains("maybe") && err.contains("`open`") && err.contains("`closed`"), "{err}");
+            assert!(
+                err.contains("maybe") && err.contains("`open`") && err.contains("`closed`"),
+                "{err}"
+            );
         }
         let err = format!("{:#}", parsed("[agent]\ntool_details = true").unwrap_err());
         assert!(err.contains("agent.tool_details"), "{err}");
@@ -1775,15 +2235,28 @@ mod tests {
     #[test]
     fn agent_plan_details_default_closed_and_take_open_and_closed() {
         assert_eq!(AgentConfig::default().plan_details, Shown::Closed);
-        assert_eq!(parsed(DEFAULT_CONFIG).unwrap().agent.plan_details, Shown::Closed);
+        assert_eq!(
+            parsed(DEFAULT_CONFIG).unwrap().agent.plan_details,
+            Shown::Closed
+        );
         for (word, shown) in [("open", Shown::Open), ("closed", Shown::Closed)] {
             let config = parsed(&format!("[agent]\nplan_details = {word:?}")).unwrap();
             assert_eq!(config.agent.plan_details, shown);
-            assert_eq!(config.agent.tool_details, Shown::Closed, "the rows' keys are their own");
+            assert_eq!(
+                config.agent.tool_details,
+                Shown::Closed,
+                "the rows' keys are their own"
+            );
         }
-        let err = format!("{:#}", parsed("[agent]\nplan_details = \"auto\"").unwrap_err());
+        let err = format!(
+            "{:#}",
+            parsed("[agent]\nplan_details = \"auto\"").unwrap_err()
+        );
         assert!(err.contains("agent.plan_details"), "{err}");
-        assert!(err.contains("auto") && err.contains("`open`") && err.contains("`closed`"), "{err}");
+        assert!(
+            err.contains("auto") && err.contains("`open`") && err.contains("`closed`"),
+            "{err}"
+        );
     }
 
     // agents-prompt-context 1.6b: where attached text is kept, and for how
@@ -1791,16 +2264,28 @@ mod tests {
 
     #[test]
     fn attachments_settings_take_each_value_and_clamp_the_keep_time() {
-        let config = parsed("[agent]\nattachments_dir = \"~/att\"\nattachments_keep_days = 0").unwrap();
+        let config =
+            parsed("[agent]\nattachments_dir = \"~/att\"\nattachments_keep_days = 0").unwrap();
         assert_eq!(config.agent.attachments_dir.as_deref(), Some("~/att"));
         assert_eq!(config.agent.keep_days(), 0);
-        assert_eq!(parsed("[agent]\nattachments_keep_days = 3650").unwrap().agent.keep_days(), 3650);
+        assert_eq!(
+            parsed("[agent]\nattachments_keep_days = 3650")
+                .unwrap()
+                .agent
+                .keep_days(),
+            3650
+        );
         for (given, used) in [(9999, 3650.0), (-5, 0.0)] {
-            let loaded = Config::parse(&format!("[agent]\nattachments_keep_days = {given}")).unwrap();
+            let loaded =
+                Config::parse(&format!("[agent]\nattachments_keep_days = {given}")).unwrap();
             assert_eq!(loaded.config.agent.keep_days(), used as u32);
             assert_eq!(
                 loaded.findings,
-                [ConfigFinding::Clamped { key: "agent.attachments_keep_days", given: given as f32, used }]
+                [ConfigFinding::Clamped {
+                    key: "agent.attachments_keep_days",
+                    given: given as f32,
+                    used
+                }]
             );
             assert_eq!(
                 loaded.findings[0].to_string(),
@@ -1820,7 +2305,10 @@ mod tests {
         .unwrap();
         let [a, b, c] = [0, 1, 2].map(|i| config.profiles[i].remote.clone().unwrap());
         assert_eq!(a.attachments_dir(), Some("/srv/att"));
-        assert_eq!((b.attachments_dir(), c.attachments_dir()), (None, Some("~/a")));
+        assert_eq!(
+            (b.attachments_dir(), c.attachments_dir()),
+            (None, Some("~/a"))
+        );
         assert_ne!(a, b);
         assert_eq!(a.endpoint(), b.endpoint());
         assert_eq!(c.endpoint().attachments_dir(), None);
@@ -1830,15 +2318,24 @@ mod tests {
 
     #[test]
     fn an_unknown_key_under_agent_is_an_error() {
-        let err = format!("{:#}", parsed("[agent]\ntool_detail = \"open\"").unwrap_err());
+        let err = format!(
+            "{:#}",
+            parsed("[agent]\ntool_detail = \"open\"").unwrap_err()
+        );
         assert!(err.contains("tool_detail"), "{err}");
     }
 
     #[test]
     fn right_click_parses_none_and_paste() {
         assert_eq!(parsed("").unwrap().right_click, RightClick::Nothing);
-        assert_eq!(parsed("right_click = \"none\"").unwrap().right_click, RightClick::Nothing);
-        assert_eq!(parsed("right_click = \"paste\"").unwrap().right_click, RightClick::Paste);
+        assert_eq!(
+            parsed("right_click = \"none\"").unwrap().right_click,
+            RightClick::Nothing
+        );
+        assert_eq!(
+            parsed("right_click = \"paste\"").unwrap().right_click,
+            RightClick::Paste
+        );
     }
 
     /// Each value's word is the one a load reads back as it, and the words
@@ -1857,7 +2354,10 @@ mod tests {
     #[test]
     fn an_unknown_right_click_value_is_a_config_error() {
         let err = format!("{:#}", parsed("right_click = \"menu\"").unwrap_err());
-        assert!(err.contains("menu") && err.contains("none") && err.contains("paste"), "{err}");
+        assert!(
+            err.contains("menu") && err.contains("none") && err.contains("paste"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1873,6 +2373,9 @@ mod tests {
     fn unknown_theme_falls_back() {
         let config = parsed("theme = \"nope\"").unwrap();
         let theme = config.theme(None);
-        assert_eq!(theme.background, builtin_theme("brindle-dark").unwrap().background);
+        assert_eq!(
+            theme.background,
+            builtin_theme("brindle-dark").unwrap().background
+        );
     }
 }

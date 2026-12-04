@@ -132,7 +132,11 @@ pub struct Limits {
 /// the wrong type left `None`; with no `unifiedWindows`, the top level
 /// makes one window named by `rateLimitType`. Never panics.
 pub fn claude_limits(usage: &serde_json::Map<String, serde_json::Value>) -> Option<Limits> {
-    let limit = usage.get("_meta")?.as_object()?.get("_claude/rateLimit")?.as_object()?;
+    let limit = usage
+        .get("_meta")?
+        .as_object()?
+        .get("_claude/rateLimit")?
+        .as_object()?;
     let nearest_kind = text(limit, "rateLimitType").map(WindowName);
     let mut windows: Vec<LimitWindow> = limit
         .get("unifiedWindows")
@@ -140,7 +144,9 @@ pub fn claude_limits(usage: &serde_json::Map<String, serde_json::Value>) -> Opti
         .map(|unified| {
             unified
                 .iter()
-                .filter_map(|(name, window)| Some(window_of(WindowName(name.clone()), window.as_object()?)))
+                .filter_map(|(name, window)| {
+                    Some(window_of(WindowName(name.clone()), window.as_object()?))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -151,25 +157,39 @@ pub fn claude_limits(usage: &serde_json::Map<String, serde_json::Value>) -> Opti
     }
     let overage = Overage {
         status: text(limit, "overageStatus"),
-        using: limit.get("isUsingOverage").and_then(serde_json::Value::as_bool),
+        using: limit
+            .get("isUsingOverage")
+            .and_then(serde_json::Value::as_bool),
         reason: text(limit, "overageDisabledReason"),
     };
     let overage = (overage != Overage::default()).then_some(overage);
     if windows.is_empty() && overage.is_none() {
         return None;
     }
-    Some(Limits { windows, nearest_kind, overage })
+    Some(Limits {
+        windows,
+        nearest_kind,
+        overage,
+    })
 }
 
 /// A window from an object with `utilization`, `resetsAt` and `status`.
 fn window_of(name: WindowName, fields: &serde_json::Map<String, serde_json::Value>) -> LimitWindow {
-    let used = fields.get("utilization").and_then(serde_json::Value::as_f64).and_then(Share::from_fraction);
+    let used = fields
+        .get("utilization")
+        .and_then(serde_json::Value::as_f64)
+        .and_then(Share::from_fraction);
     let resets_at = fields.get("resetsAt").and_then(epoch_seconds);
     let status = fields
         .get("status")
         .and_then(serde_json::Value::as_str)
         .map_or(WindowStatus::Allowed, WindowStatus::parse);
-    LimitWindow { name, used, resets_at, status }
+    LimitWindow {
+        name,
+        used,
+        resets_at,
+        status,
+    }
 }
 
 /// A time in epoch seconds: a whole number, or a non-negative fraction
@@ -178,12 +198,17 @@ fn epoch_seconds(value: &serde_json::Value) -> Option<EpochSeconds> {
     if let Some(seconds) = value.as_u64() {
         return Some(EpochSeconds(seconds));
     }
-    let seconds = value.as_f64().filter(|seconds| seconds.is_finite() && *seconds >= 0.0)?;
+    let seconds = value
+        .as_f64()
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)?;
     Some(EpochSeconds(seconds as u64))
 }
 
 fn text(fields: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
-    fields.get(key).and_then(serde_json::Value::as_str).map(str::to_string)
+    fields
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
 }
 
 /// The window the row under the prompt input shows.
@@ -216,7 +241,11 @@ const DAY: u64 = 86_400;
 /// and a reset after `now`; the one shown has the largest share, then is
 /// the one the agent names as nearest, then resets first, then comes first.
 pub fn limits_note(limits: &Limits, now: EpochSeconds) -> LimitsView {
-    let expired = limits.windows.iter().map(|window| window.resets_at.is_some_and(|reset| reset <= now)).collect();
+    let expired = limits
+        .windows
+        .iter()
+        .map(|window| window.resets_at.is_some_and(|reset| reset <= now))
+        .collect();
     let candidates: Vec<(usize, &LimitWindow, Share, EpochSeconds)> = limits
         .windows
         .iter()
@@ -228,10 +257,17 @@ pub fn limits_note(limits: &Limits, now: EpochSeconds) -> LimitsView {
         .collect();
     let named = |window: &LimitWindow| limits.nearest_kind.as_ref() == Some(&window.name);
     let nearest = candidates.iter().min_by(|a, b| {
-        b.2.cmp(&a.2).then_with(|| named(b.1).cmp(&named(a.1))).then_with(|| a.3.cmp(&b.3)).then_with(|| a.0.cmp(&b.0))
+        b.2.cmp(&a.2)
+            .then_with(|| named(b.1).cmp(&named(a.1)))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.0.cmp(&b.0))
     });
     let Some(&(index, window, used, reset)) = nearest else {
-        return LimitsView { shown: None, expired, next_change: None };
+        return LimitsView {
+            shown: None,
+            expired,
+            next_change: None,
+        };
     };
     let left = reset.0 - now.0;
     let (count, unit, step) = if left < HOUR {
@@ -252,13 +288,32 @@ pub fn limits_note(limits: &Limits, now: EpochSeconds) -> LimitsView {
         WindowStatus::Allowed => false,
         WindowStatus::Warning | WindowStatus::Rejected | WindowStatus::Other(_) => true,
     };
-    let level = if warns || used.percent() >= HIGH_USAGE_PERCENT { UsageLevel::High } else { UsageLevel::Normal };
+    let level = if warns || used.percent() >= HIGH_USAGE_PERCENT {
+        UsageLevel::High
+    } else {
+        UsageLevel::Normal
+    };
     // The text steps when the time left drops under `count` units; `1m`
     // holds until the reset itself.
-    let step_at = if unit == "m" && count <= 1 { reset.0 } else { reset.0 - count * step + 1 };
-    let others = candidates.iter().filter(|candidate| candidate.0 != index).map(|candidate| candidate.3.0);
+    let step_at = if unit == "m" && count <= 1 {
+        reset.0
+    } else {
+        reset.0 - count * step + 1
+    };
+    let others = candidates
+        .iter()
+        .filter(|candidate| candidate.0 != index)
+        .map(|candidate| candidate.3.0);
     let next_change = others.chain([step_at, reset.0]).min().map(EpochSeconds);
-    LimitsView { shown: Some(ShownLimit { index, label, level }), expired, next_change }
+    LimitsView {
+        shown: Some(ShownLimit {
+            index,
+            label,
+            level,
+        }),
+        expired,
+        next_change,
+    }
 }
 
 impl ChatModel {
@@ -291,7 +346,12 @@ mod tests {
         claude_limits(&usage(rate_limit)).expect("limits")
     }
 
-    fn window(name: &str, used: Option<f64>, resets: Option<u64>, status: WindowStatus) -> LimitWindow {
+    fn window(
+        name: &str,
+        used: Option<f64>,
+        resets: Option<u64>,
+        status: WindowStatus,
+    ) -> LimitWindow {
         LimitWindow {
             name: WindowName(name.into()),
             used: used.and_then(Share::from_fraction),
@@ -319,8 +379,18 @@ mod tests {
             read,
             Limits {
                 windows: vec![
-                    window("five_hour", Some(0.53), Some(1_795_894_200), WindowStatus::Allowed),
-                    window("seven_day", Some(0.59), Some(1_796_356_800), WindowStatus::Allowed),
+                    window(
+                        "five_hour",
+                        Some(0.53),
+                        Some(1_795_894_200),
+                        WindowStatus::Allowed
+                    ),
+                    window(
+                        "seven_day",
+                        Some(0.59),
+                        Some(1_796_356_800),
+                        WindowStatus::Allowed
+                    ),
                 ],
                 nearest_kind: Some(WindowName("seven_day".into())),
                 overage: claude_overage(),
@@ -334,8 +404,20 @@ mod tests {
         let read = limits(
             r#"{"status":"allowed_warning","resetsAt":1796356800,"rateLimitType":"seven_day","utilization":0.81,"overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"surpassedThreshold":0.75,"unifiedWindows":{"five_hour":{"utilization":0.15,"resetsAt":1795986000,"status":"allowed"},"seven_day":{"utilization":0.81,"resetsAt":1796356800,"status":"allowed_warning","surpassedThreshold":0.75}}}"#,
         );
-        assert_eq!(read.windows[1], window("seven_day", Some(0.81), Some(1_796_356_800), WindowStatus::Warning));
-        assert_eq!(read.windows[1].used.map(Share::percent), Some(81), "0.81 is 81%, not 80%");
+        assert_eq!(
+            read.windows[1],
+            window(
+                "seven_day",
+                Some(0.81),
+                Some(1_796_356_800),
+                WindowStatus::Warning
+            )
+        );
+        assert_eq!(
+            read.windows[1].used.map(Share::percent),
+            Some(81),
+            "0.81 is 81%, not 80%"
+        );
         assert_eq!(read.windows[0].status, WindowStatus::Allowed);
     }
 
@@ -354,7 +436,11 @@ mod tests {
     fn what_isnt_an_object_reads_as_no_limits() {
         assert_eq!(claude_limits(&usage(r#""busy""#)), None);
         assert_eq!(claude_limits(&usage("[]")), None);
-        assert_eq!(claude_limits(&usage("{}")), None, "neither a window nor an overage");
+        assert_eq!(
+            claude_limits(&usage("{}")),
+            None,
+            "neither a window nor an overage"
+        );
         assert_eq!(claude_limits(&serde_json::Map::new()), None);
         let other: serde_json::Map<String, serde_json::Value> =
             serde_json::from_str(r#"{"_meta":"x"}"#).expect("json");
@@ -370,7 +456,12 @@ mod tests {
             read.windows,
             vec![
                 window("five_hour", None, None, WindowStatus::Allowed),
-                window("seven_day", Some(0.4), Some(1_796_356_800), WindowStatus::Allowed),
+                window(
+                    "seven_day",
+                    Some(0.4),
+                    Some(1_796_356_800),
+                    WindowStatus::Allowed
+                ),
             ],
             "a window that isn't an object is left out"
         );
@@ -380,11 +471,33 @@ mod tests {
 
     #[test]
     fn with_no_windows_the_top_level_is_one() {
-        let read = limits(r#"{"status":"allowed","rateLimitType":"five_hour","utilization":0.3,"resetsAt":1000}"#);
-        assert_eq!(read.windows, vec![window("five_hour", Some(0.3), Some(1_000), WindowStatus::Allowed)]);
+        let read = limits(
+            r#"{"status":"allowed","rateLimitType":"five_hour","utilization":0.3,"resetsAt":1000}"#,
+        );
+        assert_eq!(
+            read.windows,
+            vec![window(
+                "five_hour",
+                Some(0.3),
+                Some(1_000),
+                WindowStatus::Allowed
+            )]
+        );
         let read = limits(r#"{"status":"allowed","rateLimitType":"five_hour","resetsAt":1000}"#);
-        assert_eq!(read.windows, vec![window("five_hour", None, Some(1_000), WindowStatus::Allowed)]);
-        assert_eq!(claude_limits(&usage(r#"{"utilization":0.3,"resetsAt":1000}"#)), None, "no name, no window");
+        assert_eq!(
+            read.windows,
+            vec![window(
+                "five_hour",
+                None,
+                Some(1_000),
+                WindowStatus::Allowed
+            )]
+        );
+        assert_eq!(
+            claude_limits(&usage(r#"{"utilization":0.3,"resetsAt":1000}"#)),
+            None,
+            "no name, no window"
+        );
     }
 
     #[test]
@@ -392,10 +505,17 @@ mod tests {
         let read = limits(
             r#"{"unifiedWindows":{"five_hour":{"utilization":1.25,"resetsAt":1000,"status":"throttled"},"seven_day":{"utilization":-0.5,"resetsAt":1000,"status":"rejected"}}}"#,
         );
-        assert_eq!(read.windows[0].status, WindowStatus::Other("throttled".into()));
+        assert_eq!(
+            read.windows[0].status,
+            WindowStatus::Other("throttled".into())
+        );
         assert_eq!(read.windows[0].status.word(), "other:throttled");
         assert_eq!(read.windows[0].used.map(Share::percent), Some(125));
-        assert_eq!(read.windows[1].used.map(Share::percent), Some(0), "a negative share is none used");
+        assert_eq!(
+            read.windows[1].used.map(Share::percent),
+            Some(0),
+            "a negative share is none used"
+        );
         assert_eq!(read.windows[1].status.word(), "rejected");
         assert_eq!(WindowStatus::Warning.word(), "warning");
         assert_eq!(WindowStatus::Allowed.word(), "allowed");
@@ -407,7 +527,10 @@ mod tests {
     fn short_names() {
         assert_eq!(WindowName("five_hour".into()).short(), "5h");
         assert_eq!(WindowName("seven_day".into()).short(), "Week");
-        assert_eq!(WindowName("seven_day_opus".into()).short(), "seven_day_opus");
+        assert_eq!(
+            WindowName("seven_day_opus".into()).short(),
+            "seven_day_opus"
+        );
     }
 
     const NOW: EpochSeconds = EpochSeconds(1_800_000_000);
@@ -416,7 +539,11 @@ mod tests {
         Some(NOW.0 + seconds)
     }
 
-    fn two(five: (f64, u64, WindowStatus), week: (f64, u64, WindowStatus), nearest: Option<&str>) -> Limits {
+    fn two(
+        five: (f64, u64, WindowStatus),
+        week: (f64, u64, WindowStatus),
+        nearest: Option<&str>,
+    ) -> Limits {
         Limits {
             windows: vec![
                 window("five_hour", Some(five.0), at(five.1), five.2),
@@ -428,7 +555,9 @@ mod tests {
     }
 
     fn shown(limits: &Limits, now: EpochSeconds) -> Option<(usize, String, UsageLevel)> {
-        limits_note(limits, now).shown.map(|shown| (shown.index, shown.label, shown.level))
+        limits_note(limits, now)
+            .shown
+            .map(|shown| (shown.index, shown.label, shown.level))
     }
 
     const DAYS_2_HOURS_5: u64 = 2 * DAY + 5 * HOUR;
@@ -436,35 +565,100 @@ mod tests {
     /// The spec's "Shown" and "The nearer window changes".
     #[test]
     fn the_largest_share_shows() {
-        let read = two((0.17, 3 * HOUR + 20 * MINUTE, WindowStatus::Allowed), (0.81, DAYS_2_HOURS_5, WindowStatus::Warning), None);
-        assert_eq!(shown(&read, NOW), Some((1, "Week 81% · resets 2d".into(), UsageLevel::High)));
-        let read = two((0.92, 40 * MINUTE, WindowStatus::Allowed), (0.85, DAYS_2_HOURS_5, WindowStatus::Allowed), None);
-        assert_eq!(shown(&read, NOW), Some((0, "5h 92% · resets 40m".into(), UsageLevel::High)));
+        let read = two(
+            (0.17, 3 * HOUR + 20 * MINUTE, WindowStatus::Allowed),
+            (0.81, DAYS_2_HOURS_5, WindowStatus::Warning),
+            None,
+        );
+        assert_eq!(
+            shown(&read, NOW),
+            Some((1, "Week 81% · resets 2d".into(), UsageLevel::High))
+        );
+        let read = two(
+            (0.92, 40 * MINUTE, WindowStatus::Allowed),
+            (0.85, DAYS_2_HOURS_5, WindowStatus::Allowed),
+            None,
+        );
+        assert_eq!(
+            shown(&read, NOW),
+            Some((0, "5h 92% · resets 40m".into(), UsageLevel::High))
+        );
     }
 
     /// The spec's "A tie": the named window, then the earlier reset, then
     /// the first.
     #[test]
     fn ties_go_to_the_named_window_then_the_earlier_reset_then_the_first() {
-        let read = two((0.5, HOUR, WindowStatus::Allowed), (0.5, 3 * DAY, WindowStatus::Allowed), Some("seven_day"));
+        let read = two(
+            (0.5, HOUR, WindowStatus::Allowed),
+            (0.5, 3 * DAY, WindowStatus::Allowed),
+            Some("seven_day"),
+        );
         assert_eq!(shown(&read, NOW).map(|shown| shown.0), Some(1));
-        let read = two((0.5, 3 * DAY, WindowStatus::Allowed), (0.5, HOUR, WindowStatus::Allowed), None);
-        assert_eq!(shown(&read, NOW).map(|shown| shown.0), Some(1), "the earlier reset");
-        let read = two((0.5, 3 * DAY, WindowStatus::Allowed), (0.5, HOUR, WindowStatus::Allowed), Some("other"));
-        assert_eq!(shown(&read, NOW).map(|shown| shown.0), Some(1), "a name no window has is no tie-break");
-        let read = two((0.5, HOUR, WindowStatus::Allowed), (0.5, HOUR, WindowStatus::Allowed), None);
+        let read = two(
+            (0.5, 3 * DAY, WindowStatus::Allowed),
+            (0.5, HOUR, WindowStatus::Allowed),
+            None,
+        );
+        assert_eq!(
+            shown(&read, NOW).map(|shown| shown.0),
+            Some(1),
+            "the earlier reset"
+        );
+        let read = two(
+            (0.5, 3 * DAY, WindowStatus::Allowed),
+            (0.5, HOUR, WindowStatus::Allowed),
+            Some("other"),
+        );
+        assert_eq!(
+            shown(&read, NOW).map(|shown| shown.0),
+            Some(1),
+            "a name no window has is no tie-break"
+        );
+        let read = two(
+            (0.5, HOUR, WindowStatus::Allowed),
+            (0.5, HOUR, WindowStatus::Allowed),
+            None,
+        );
         assert_eq!(shown(&read, NOW).map(|shown| shown.0), Some(0), "the first");
     }
 
     /// The spec's "Only the top level" and "A window without a share".
     #[test]
     fn only_a_window_with_a_share_and_a_reset_shows() {
-        let top = limits(&format!(r#"{{"rateLimitType":"five_hour","utilization":0.3,"resetsAt":{}}}"#, NOW.0 + 2 * HOUR));
-        assert_eq!(shown(&top, NOW), Some((0, "5h 30% · resets 2h".into(), UsageLevel::Normal)));
-        let bare = limits(&format!(r#"{{"rateLimitType":"five_hour","resetsAt":{}}}"#, NOW.0 + 2 * HOUR));
-        assert_eq!(limits_note(&bare, NOW), LimitsView { shown: None, expired: vec![false], next_change: None });
-        let no_reset = Limits { windows: vec![window("five_hour", Some(0.3), None, WindowStatus::Allowed)], nearest_kind: None, overage: None };
-        assert_eq!(limits_note(&no_reset, NOW), LimitsView { shown: None, expired: vec![false], next_change: None });
+        let top = limits(&format!(
+            r#"{{"rateLimitType":"five_hour","utilization":0.3,"resetsAt":{}}}"#,
+            NOW.0 + 2 * HOUR
+        ));
+        assert_eq!(
+            shown(&top, NOW),
+            Some((0, "5h 30% · resets 2h".into(), UsageLevel::Normal))
+        );
+        let bare = limits(&format!(
+            r#"{{"rateLimitType":"five_hour","resetsAt":{}}}"#,
+            NOW.0 + 2 * HOUR
+        ));
+        assert_eq!(
+            limits_note(&bare, NOW),
+            LimitsView {
+                shown: None,
+                expired: vec![false],
+                next_change: None
+            }
+        );
+        let no_reset = Limits {
+            windows: vec![window("five_hour", Some(0.3), None, WindowStatus::Allowed)],
+            nearest_kind: None,
+            overage: None,
+        };
+        assert_eq!(
+            limits_note(&no_reset, NOW),
+            LimitsView {
+                shown: None,
+                expired: vec![false],
+                next_change: None
+            }
+        );
     }
 
     /// The spec's "One bad window".
@@ -475,14 +669,26 @@ mod tests {
             NOW.0 + HOUR,
             NOW.0 + 3 * DAY
         ));
-        assert_eq!(shown(&read, NOW), Some((1, "Week 40% · resets 3d".into(), UsageLevel::Normal)));
+        assert_eq!(
+            shown(&read, NOW),
+            Some((1, "Week 40% · resets 3d".into(), UsageLevel::Normal))
+        );
     }
 
     /// The spec's "Units", and the boundaries either side.
     #[test]
     fn the_reset_reads_in_whole_units_rounded_down() {
         let label = |left: u64| {
-            let read = Limits { windows: vec![window("five_hour", Some(0.4), at(left), WindowStatus::Allowed)], nearest_kind: None, overage: None };
+            let read = Limits {
+                windows: vec![window(
+                    "five_hour",
+                    Some(0.4),
+                    at(left),
+                    WindowStatus::Allowed,
+                )],
+                nearest_kind: None,
+                overage: None,
+            };
             shown(&read, NOW).map(|shown| shown.1)
         };
         for (left, text) in [
@@ -508,65 +714,151 @@ mod tests {
     #[test]
     fn a_rejected_window_says_its_limit_is_reached() {
         let read = Limits {
-            windows: vec![window("five_hour", Some(1.0), at(2 * HOUR + 10 * MINUTE), WindowStatus::Rejected)],
+            windows: vec![window(
+                "five_hour",
+                Some(1.0),
+                at(2 * HOUR + 10 * MINUTE),
+                WindowStatus::Rejected,
+            )],
             nearest_kind: None,
             overage: None,
         };
-        assert_eq!(shown(&read, NOW), Some((0, "5h limit reached · resets 2h".into(), UsageLevel::High)));
+        assert_eq!(
+            shown(&read, NOW),
+            Some((0, "5h limit reached · resets 2h".into(), UsageLevel::High))
+        );
     }
 
     /// The spec's "Claude warns" and "Nearly used", and an unknown status.
     #[test]
     fn levels() {
         let level = |used: f64, status: WindowStatus| {
-            let read = Limits { windows: vec![window("seven_day", Some(used), at(DAY), status)], nearest_kind: None, overage: None };
+            let read = Limits {
+                windows: vec![window("seven_day", Some(used), at(DAY), status)],
+                nearest_kind: None,
+                overage: None,
+            };
             shown(&read, NOW).map(|shown| shown.2)
         };
-        assert_eq!(level(0.77, WindowStatus::Warning), Some(UsageLevel::High), "Claude warns");
-        assert_eq!(level(0.8, WindowStatus::Allowed), Some(UsageLevel::High), "80%");
-        assert_eq!(level(0.79, WindowStatus::Allowed), Some(UsageLevel::Normal), "79%");
-        assert_eq!(level(0.1, WindowStatus::Other("throttled".into())), Some(UsageLevel::High), "an unknown status warns");
+        assert_eq!(
+            level(0.77, WindowStatus::Warning),
+            Some(UsageLevel::High),
+            "Claude warns"
+        );
+        assert_eq!(
+            level(0.8, WindowStatus::Allowed),
+            Some(UsageLevel::High),
+            "80%"
+        );
+        assert_eq!(
+            level(0.79, WindowStatus::Allowed),
+            Some(UsageLevel::Normal),
+            "79%"
+        );
+        assert_eq!(
+            level(0.1, WindowStatus::Other("throttled".into())),
+            Some(UsageLevel::High),
+            "an unknown status warns"
+        );
         assert_eq!(level(0.1, WindowStatus::Rejected), Some(UsageLevel::High));
     }
 
     /// The spec's "The nearer window reset", and every window expired.
     #[test]
     fn a_window_past_its_reset_gives_way() {
-        let read = two((0.92, MINUTE, WindowStatus::Allowed), (0.85, DAYS_2_HOURS_5, WindowStatus::Allowed), None);
-        assert_eq!(shown(&read, NOW).map(|shown| shown.1).as_deref(), Some("5h 92% · resets 1m"));
+        let read = two(
+            (0.92, MINUTE, WindowStatus::Allowed),
+            (0.85, DAYS_2_HOURS_5, WindowStatus::Allowed),
+            None,
+        );
+        assert_eq!(
+            shown(&read, NOW).map(|shown| shown.1).as_deref(),
+            Some("5h 92% · resets 1m")
+        );
         let later = EpochSeconds(NOW.0 + MINUTE);
         let view = limits_note(&read, later);
-        assert_eq!(view.shown.map(|shown| shown.label).as_deref(), Some("Week 85% · resets 2d"));
+        assert_eq!(
+            view.shown.map(|shown| shown.label).as_deref(),
+            Some("Week 85% · resets 2d")
+        );
         assert_eq!(view.expired, vec![true, false], "expired at its reset");
         let gone = EpochSeconds(NOW.0 + DAYS_2_HOURS_5);
-        assert_eq!(limits_note(&read, gone), LimitsView { shown: None, expired: vec![true, true], next_change: None });
+        assert_eq!(
+            limits_note(&read, gone),
+            LimitsView {
+                shown: None,
+                expired: vec![true, true],
+                next_change: None
+            }
+        );
     }
 
     /// The spec's "Time passes", and the next change for each unit.
     #[test]
     fn the_next_change_is_the_texts_next_step_or_a_reset() {
-        let one = |left: u64| Limits { windows: vec![window("five_hour", Some(0.4), at(left), WindowStatus::Allowed)], nearest_kind: None, overage: None };
-        let next = |left: u64| limits_note(&one(left), NOW).next_change.map(|at| at.0 - NOW.0);
+        let one = |left: u64| Limits {
+            windows: vec![window(
+                "five_hour",
+                Some(0.4),
+                at(left),
+                WindowStatus::Allowed,
+            )],
+            nearest_kind: None,
+            overage: None,
+        };
+        let next = |left: u64| {
+            limits_note(&one(left), NOW)
+                .next_change
+                .map(|at| at.0 - NOW.0)
+        };
         // `2h` holds while 7,200 s or more are left: from 2h 30m, 30m 1s on.
         assert_eq!(next(2 * HOUR + 30 * MINUTE), Some(30 * MINUTE + 1));
         assert_eq!(next(2 * HOUR), Some(1), "at exactly 2h, a second later");
         let read = one(2 * HOUR);
-        assert_eq!(shown(&read, EpochSeconds(NOW.0 + 2 * MINUTE)).map(|shown| shown.1).as_deref(), Some("5h 40% · resets 1h"));
-        assert_eq!(shown(&read, EpochSeconds(NOW.0 + HOUR)).map(|shown| shown.1).as_deref(), Some("5h 40% · resets 1h"));
-        assert_eq!(shown(&read, EpochSeconds(NOW.0 + HOUR + 1)).map(|shown| shown.1).as_deref(), Some("5h 40% · resets 59m"));
+        assert_eq!(
+            shown(&read, EpochSeconds(NOW.0 + 2 * MINUTE))
+                .map(|shown| shown.1)
+                .as_deref(),
+            Some("5h 40% · resets 1h")
+        );
+        assert_eq!(
+            shown(&read, EpochSeconds(NOW.0 + HOUR))
+                .map(|shown| shown.1)
+                .as_deref(),
+            Some("5h 40% · resets 1h")
+        );
+        assert_eq!(
+            shown(&read, EpochSeconds(NOW.0 + HOUR + 1))
+                .map(|shown| shown.1)
+                .as_deref(),
+            Some("5h 40% · resets 59m")
+        );
         assert_eq!(next(5 * MINUTE + 30), Some(31), "minutes: at 4m 59s left");
         assert_eq!(next(90), Some(90), "1m holds to the reset");
         assert_eq!(next(2 * DAY + 5 * HOUR), Some(5 * HOUR + 1), "days");
         assert_eq!(next(HOUR), Some(1), "1h becomes 59m a second later");
         // Another candidate's earlier reset comes first.
-        let read = two((0.1, 30, WindowStatus::Allowed), (0.85, DAYS_2_HOURS_5, WindowStatus::Allowed), None);
-        assert_eq!(limits_note(&read, NOW).next_change, Some(EpochSeconds(NOW.0 + 30)));
+        let read = two(
+            (0.1, 30, WindowStatus::Allowed),
+            (0.85, DAYS_2_HOURS_5, WindowStatus::Allowed),
+            None,
+        );
+        assert_eq!(
+            limits_note(&read, NOW).next_change,
+            Some(EpochSeconds(NOW.0 + 30))
+        );
     }
 
     #[test]
     fn epoch_seconds_from_json() {
-        assert_eq!(epoch_seconds(&serde_json::json!(12)), Some(EpochSeconds(12)));
-        assert_eq!(epoch_seconds(&serde_json::json!(12.9)), Some(EpochSeconds(12)));
+        assert_eq!(
+            epoch_seconds(&serde_json::json!(12)),
+            Some(EpochSeconds(12))
+        );
+        assert_eq!(
+            epoch_seconds(&serde_json::json!(12.9)),
+            Some(EpochSeconds(12))
+        );
         assert_eq!(epoch_seconds(&serde_json::json!(-1)), None);
         assert_eq!(epoch_seconds(&serde_json::json!("12")), None);
     }

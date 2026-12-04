@@ -14,8 +14,8 @@
 use std::ops::Range;
 
 use gpui::{
-    App, HighlightStyle, Hsla, IntoElement, ParentElement, RenderOnce, Rgba, SharedString, Styled, StyledText, Window,
-    div,
+    App, HighlightStyle, Hsla, IntoElement, ParentElement, RenderOnce, Rgba, SharedString, Styled,
+    StyledText, Window, div,
 };
 
 use crate::theme::ActiveTheme;
@@ -77,7 +77,13 @@ pub fn levels(len: usize, position: f32) -> Vec<(Range<usize>, Level)> {
 fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
     let (a, b) = (Rgba::from(from), Rgba::from(to));
     let lerp = |x: f32, y: f32| x + (y - x) * t;
-    Rgba { r: lerp(a.r, b.r), g: lerp(a.g, b.g), b: lerp(a.b, b.b), a: lerp(a.a, b.a) }.into()
+    Rgba {
+        r: lerp(a.r, b.r),
+        g: lerp(a.g, b.g),
+        b: lerp(a.b, b.b),
+        a: lerp(a.a, b.a),
+    }
+    .into()
 }
 
 /// The colour of `level` between `muted` and `full`.
@@ -97,7 +103,10 @@ pub struct Shimmer {
 
 impl Shimmer {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), position: f32::NEG_INFINITY }
+        Self {
+            text: text.into(),
+            position: f32::NEG_INFINITY,
+        }
     }
 
     /// The band's centre, in characters from the text's start (before the
@@ -111,16 +120,27 @@ impl Shimmer {
 impl RenderOnce for Shimmer {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
-        let starts: Vec<usize> =
-            self.text.char_indices().map(|(at, _)| at).chain(std::iter::once(self.text.len())).collect();
-        let highlights: Vec<(Range<usize>, HighlightStyle)> = levels(starts.len() - 1, self.position)
-            .into_iter()
-            .filter(|(_, level)| *level != Level::Muted)
-            .map(|(range, level)| {
-                let color = level_color(level, t.muted_foreground, t.foreground);
-                (starts[range.start]..starts[range.end], HighlightStyle { color: Some(color), ..Default::default() })
-            })
+        let starts: Vec<usize> = self
+            .text
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain(std::iter::once(self.text.len()))
             .collect();
+        let highlights: Vec<(Range<usize>, HighlightStyle)> =
+            levels(starts.len() - 1, self.position)
+                .into_iter()
+                .filter(|(_, level)| *level != Level::Muted)
+                .map(|(range, level)| {
+                    let color = level_color(level, t.muted_foreground, t.foreground);
+                    (
+                        starts[range.start]..starts[range.end],
+                        HighlightStyle {
+                            color: Some(color),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect();
         div()
             .w_full()
             .min_w_0()
@@ -139,7 +159,9 @@ mod tests {
     use crate::theme::Tokens;
 
     fn shown(runs: &[(Range<usize>, Level)]) -> Vec<(usize, usize, Level)> {
-        runs.iter().map(|(range, level)| (range.start, range.end, *level)).collect()
+        runs.iter()
+            .map(|(range, level)| (range.start, range.end, *level))
+            .collect()
     }
 
     /// The spec's "The band moves with the owner's position": at the start
@@ -150,7 +172,12 @@ mod tests {
         // `Working…` is 8 characters.
         assert_eq!(
             shown(&levels(8, 0.)),
-            [(0, 1, Level::Full), (1, 2, Level::High), (2, 3, Level::Low), (3, 8, Level::Muted)]
+            [
+                (0, 1, Level::Full),
+                (1, 2, Level::High),
+                (2, 3, Level::Low),
+                (3, 8, Level::Muted)
+            ]
         );
         assert_eq!(
             shown(&levels(8, 4.)),
@@ -166,7 +193,12 @@ mod tests {
         );
         assert_eq!(
             shown(&levels(8, 8.)),
-            [(0, 5, Level::Muted), (5, 6, Level::Low), (6, 7, Level::High), (7, 8, Level::Full)]
+            [
+                (0, 5, Level::Muted),
+                (5, 6, Level::Low),
+                (6, 7, Level::High),
+                (7, 8, Level::Full)
+            ]
         );
     }
 
@@ -197,7 +229,12 @@ mod tests {
                 .map(|level| level_color(level, muted, full).l)
                 .collect();
             let towards = (full.l - muted.l).signum();
-            assert!(lightness.windows(2).all(|pair| (pair[1] - pair[0]) * towards >= 0.), "{lightness:?}");
+            assert!(
+                lightness
+                    .windows(2)
+                    .all(|pair| (pair[1] - pair[0]) * towards >= 0.),
+                "{lightness:?}"
+            );
         }
     }
 }

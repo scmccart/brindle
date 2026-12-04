@@ -161,7 +161,9 @@ fn login_asked(args: &[String]) -> Result<bool, String> {
     match args {
         [] => Ok(false),
         [arg] if arg == LOGIN_ENVIRONMENT_ARG => Ok(true),
-        _ => Err(format!("usage: brindle-remote relay [{LOGIN_ENVIRONMENT_ARG}]")),
+        _ => Err(format!(
+            "usage: brindle-remote relay [{LOGIN_ENVIRONMENT_ARG}]"
+        )),
     }
 }
 
@@ -248,11 +250,15 @@ fn capture(
     };
     let helper = std::env::current_exe()
         .map_err(|error| spawn_failed(format!("can't find this helper: {error}")))?;
-    let helper = helper
-        .to_str()
-        .ok_or_else(|| spawn_failed(format!("this helper's path {} isn't UTF-8", helper.display())))?;
+    let helper = helper.to_str().ok_or_else(|| {
+        spawn_failed(format!(
+            "this helper's path {} isn't UTF-8",
+            helper.display()
+        ))
+    })?;
     let command = login_env::invocation(&shell, helper)?;
-    let started = LoginShell::spawn(&command, env).map_err(|error| spawn_failed(error.to_string()))?;
+    let started =
+        LoginShell::spawn(&command, env).map_err(|error| spawn_failed(error.to_string()))?;
     started.read(deadline, limit, env)
 }
 
@@ -352,7 +358,10 @@ impl LoginShell {
                 self.kill();
                 return Err(LoginEnvFailure::TimedOut { after: limit });
             }
-            let wait = (deadline - now).as_millis().saturating_add(1).min(i32::MAX as u128) as i32;
+            let wait = (deadline - now)
+                .as_millis()
+                .saturating_add(1)
+                .min(i32::MAX as u128) as i32;
             let fd = |file: &File, open: bool| if open { file.as_raw_fd() } else { -1 };
             let mut fds = [
                 pollfd(fd(&self.dump, dump_open)),
@@ -372,7 +381,9 @@ impl LoginShell {
                 });
             }
             if fds[1].revents != 0 {
-                stderr_open = drain(&mut self.stderr, |bytes| login_env::keep_tail(&mut tail, bytes));
+                stderr_open = drain(&mut self.stderr, |bytes| {
+                    login_env::keep_tail(&mut tail, bytes)
+                });
             }
             if fds[0].revents != 0 {
                 dump_open = drain(&mut self.dump, |bytes| dump.extend_from_slice(bytes));
@@ -388,7 +399,9 @@ impl LoginShell {
             if fds[2].revents != 0 {
                 // It exited: what it wrote is in the pipes already.
                 drain(&mut self.dump, |bytes| dump.extend_from_slice(bytes));
-                drain(&mut self.stderr, |bytes| login_env::keep_tail(&mut tail, bytes));
+                drain(&mut self.stderr, |bytes| {
+                    login_env::keep_tail(&mut tail, bytes)
+                });
                 let status = match self.status.recv() {
                     Ok(Ok(status)) => {
                         use std::os::unix::process::ExitStatusExt as _;
@@ -450,7 +463,8 @@ fn set_nonblocking(fd: &OwnedFd) -> io::Result<()> {
     // SAFETY: flag queries and changes on an open fd.
     unsafe {
         let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
-        if flags == -1 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
+        if flags == -1 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) == -1
+        {
             return Err(io::Error::last_os_error());
         }
     }
@@ -563,8 +577,8 @@ impl Reached {
     /// The host frame, with `env`, the relay's own environment with the
     /// passwd basics.
     fn host(&self, env: BTreeMap<String, String>) -> RelayHost {
-        let passwd_shell = crate::pty::passwd_entry()
-            .map(|entry| entry.shell.to_string_lossy().into_owned());
+        let passwd_shell =
+            crate::pty::passwd_entry().map(|entry| entry.shell.to_string_lossy().into_owned());
         // No shell is the wire's empty field (`types R9`).
         let shell = login_shell(env.get("SHELL").cloned(), passwd_shell).unwrap_or_default();
         let home = crate::pty::home_dir(&BTreeMap::new())
@@ -768,7 +782,10 @@ impl Server {
         let pipe = match ready {
             ReadyRead::Listening => return Ok(()),
             ReadyRead::Ended => None,
-            ReadyRead::Pending => Some(format!("no ready signal within {} s", START_LIMIT.as_secs())),
+            ReadyRead::Pending => Some(format!(
+                "no ready signal within {} s",
+                START_LIMIT.as_secs()
+            )),
             ReadyRead::Failed(error) => Some(format!("reading the ready pipe failed: {error}")),
         };
         let said = output
@@ -1141,7 +1158,12 @@ mod tests {
 
     #[test]
     fn the_relay_takes_only_the_login_environment_argument() {
-        let args = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+        let args = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| item.to_string())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(login_asked(&args(&[])), Ok(false));
         assert_eq!(login_asked(&args(&["--login-environment"])), Ok(true));
         for bad in [
@@ -1186,7 +1208,10 @@ mod tests {
     #[test]
     fn the_login_shell_is_shell_then_the_passwd_database() {
         let some = |shell: &str| Some(shell.to_string());
-        assert_eq!(login_shell(some("/bin/zsh"), some("/bin/bash")), some("/bin/zsh"));
+        assert_eq!(
+            login_shell(some("/bin/zsh"), some("/bin/bash")),
+            some("/bin/zsh")
+        );
         assert_eq!(login_shell(some("/bin/zsh"), None), some("/bin/zsh"));
         assert_eq!(login_shell(some(""), some("/bin/bash")), some("/bin/bash"));
         assert_eq!(login_shell(None, some("/bin/bash")), some("/bin/bash"));
@@ -1262,14 +1287,29 @@ mod tests {
 
         // A scope for a lingering user: nothing to say.
         let choice = decide_scope(outcome(scoped(), true), true);
-        assert_eq!(choice, ScopeChoice { decision: scoped(), note: None });
+        assert_eq!(
+            choice,
+            ScopeChoice {
+                decision: scoped(),
+                note: None
+            }
+        );
 
         // A user manager but no linger: plain, and the warning.
         let choice = decide_scope(outcome(scoped(), true), false);
-        assert_eq!(choice.decision, scope::Decision::Plain("the user doesn't linger"));
+        assert_eq!(
+            choice.decision,
+            scope::Decision::Plain("the user doesn't linger")
+        );
         let note = choice.note.expect("a note");
-        assert!(note.contains("without a scope of its own (the user doesn't linger)"), "{note}");
-        assert!(note.contains(WARNING) && note.contains("enable-linger"), "{note}");
+        assert!(
+            note.contains("without a scope of its own (the user doesn't linger)"),
+            "{note}"
+        );
+        assert!(
+            note.contains(WARNING) && note.contains("enable-linger"),
+            "{note}"
+        );
 
         // A user manager but no systemd-run: plain, and the warning, whatever
         // the linger file says.
@@ -1278,7 +1318,10 @@ mod tests {
             let choice = decide_scope(outcome(missing.clone(), true), lingers);
             assert_eq!(choice.decision, missing);
             let note = choice.note.expect("a note");
-            assert!(note.contains("systemd-run isn't on PATH") && note.contains(WARNING), "{note}");
+            assert!(
+                note.contains("systemd-run isn't on PATH") && note.contains(WARNING),
+                "{note}"
+            );
         }
 
         // No user manager (a container): plain with its reason, no warning,
@@ -1299,7 +1342,10 @@ mod tests {
         let choice = decide_scope(outcome(off.clone(), false), true);
         assert_eq!(choice.decision, off);
         let note = choice.note.expect("a note");
-        assert!(note.contains("BRINDLE_NO_SCOPE=1") && !note.contains(WARNING), "{note}");
+        assert!(
+            note.contains("BRINDLE_NO_SCOPE=1") && !note.contains(WARNING),
+            "{note}"
+        );
     }
 
     #[test]

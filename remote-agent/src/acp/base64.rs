@@ -61,10 +61,15 @@ mod tests {
     fn every_symbol_and_every_byte_value_encode() {
         let every: Vec<u8> = (0u8..=255).collect();
         let encoded = encode(&every);
-        assert!(encoded.starts_with("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4v"));
+        assert!(
+            encoded.starts_with("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4v")
+        );
         assert!(encoded.ends_with("+/w=="), "{encoded}");
         assert_eq!(encode(&[0xfb, 0xff, 0xbf]), "+/+/");
-        assert_eq!(encode(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']), "iVBORw0KGgo=");
+        assert_eq!(
+            encode(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']),
+            "iVBORw0KGgo="
+        );
     }
 
     /// Every length modulo 3: the length is four symbols per three bytes,
@@ -73,10 +78,17 @@ mod tests {
     #[test]
     fn every_length_modulo_3_pads_as_it_should_and_reads_back() {
         let decode = |text: &str| -> Vec<u8> {
-            let value = |c: u8| ALPHABET.iter().position(|a| *a == c).map_or(0, |at| at as u32);
+            let value = |c: u8| {
+                ALPHABET
+                    .iter()
+                    .position(|a| *a == c)
+                    .map_or(0, |at| at as u32)
+            };
             let mut out = Vec::new();
             for quad in text.as_bytes().chunks(4) {
-                let n = quad.iter().fold(0, |n, c| n << 6 | if *c == b'=' { 0 } else { value(*c) });
+                let n = quad
+                    .iter()
+                    .fold(0, |n, c| n << 6 | if *c == b'=' { 0 } else { value(*c) });
                 let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
                 let pad = quad.iter().filter(|c| **c == b'=').count();
                 out.extend_from_slice(&bytes[..3 - pad]);
@@ -92,7 +104,10 @@ mod tests {
                 1 => "==",
                 _ => "=",
             };
-            assert!(text.ends_with(pad) && !text.trim_end_matches('=').contains('='), "{len}: {text}");
+            assert!(
+                text.ends_with(pad) && !text.trim_end_matches('=').contains('='),
+                "{len}: {text}"
+            );
             assert_eq!(decode(&text), bytes, "{len}");
         }
         assert_eq!(encoded_len(5 * 1024 * 1024), 6_990_508);

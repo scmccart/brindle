@@ -47,7 +47,9 @@ pub fn prepare(window: &Window, cx: &mut App) {
     };
     let starts = ATTACHMENT.with_borrow_mut(|attachment| match attachment {
         Attachment::Unused => {
-            *attachment = Attachment::Pending { waiting: Vec::new() };
+            *attachment = Attachment::Pending {
+                waiting: Vec::new(),
+            };
             true
         }
         Attachment::Pending { .. } | Attachment::Ready(_) | Attachment::Failed(_) => false,
@@ -71,17 +73,24 @@ pub fn prepare(window: &Window, cx: &mut App) {
 /// attachment is made; while it is being made, the raise waits for it.
 /// `cx` keeps one signature on every platform.
 pub fn raise(window: &mut Window, token: Option<&str>, _cx: &mut App) {
-    ATTACHMENT.with_borrow_mut(|attachment| match (policy::raise_plan(attachment.state(), token.is_some()), token) {
-        (RaisePlan::WithToken, Some(token)) => raise_with_token(attachment, window, token),
-        (RaisePlan::AfterAttach, Some(token)) => raise_after_attach(attachment, window, token),
-        (RaisePlan::Plain, Some(_)) => {
-            if let Attachment::Failed(why) = attachment {
-                log::debug!("raising the window without its activation token: {why}");
+    ATTACHMENT.with_borrow_mut(|attachment| {
+        match (
+            policy::raise_plan(attachment.state(), token.is_some()),
+            token,
+        ) {
+            (RaisePlan::WithToken, Some(token)) => raise_with_token(attachment, window, token),
+            (RaisePlan::AfterAttach, Some(token)) => raise_after_attach(attachment, window, token),
+            (RaisePlan::Plain, Some(_)) => {
+                if let Attachment::Failed(why) = attachment {
+                    log::debug!("raising the window without its activation token: {why}");
+                }
+                window.activate_window();
             }
-            window.activate_window();
+            // A plan with a token always has one.
+            (RaisePlan::WithToken | RaisePlan::AfterAttach | RaisePlan::Plain, None) => {
+                window.activate_window()
+            }
         }
-        // A plan with a token always has one.
-        (RaisePlan::WithToken | RaisePlan::AfterAttach | RaisePlan::Plain, None) => window.activate_window(),
     });
 }
 
@@ -114,7 +123,9 @@ fn raise_after_attach(attachment: &mut Attachment, window: &mut Window, token: &
             waiting.push((Window::window_handle(window), token.to_string()));
         }
         // Not reached: the plan waits only while the attachment is pending.
-        Attachment::Unused | Attachment::Ready(_) | Attachment::Failed(_) => window.activate_window(),
+        Attachment::Unused | Attachment::Ready(_) | Attachment::Failed(_) => {
+            window.activate_window()
+        }
     }
 }
 
@@ -145,7 +156,9 @@ fn settle(attached: Result<Attached, String>, cx: &mut App) {
         Attachment::Ready(_) | Attachment::Failed(_) => Vec::new(),
     });
     for (window, token) in waiting {
-        window.update(cx, |_, window, cx| raise(window, Some(&token), cx)).ok();
+        window
+            .update(cx, |_, window, cx| raise(window, Some(&token), cx))
+            .ok();
     }
 }
 
@@ -160,11 +173,17 @@ fn wayland_pointers(window: &Window) -> anyhow::Result<Option<(*mut c_void, *mut
     if gpui::guess_compositor() != "Wayland" {
         return Ok(None);
     }
-    let display = match HasDisplayHandle::display_handle(window).map_err(|e| anyhow::anyhow!("{e:?}"))?.as_raw() {
+    let display = match HasDisplayHandle::display_handle(window)
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?
+        .as_raw()
+    {
         RawDisplayHandle::Wayland(handle) => handle.display.as_ptr(),
         _ => return Ok(None),
     };
-    let surface = match HasWindowHandle::window_handle(window).map_err(|e| anyhow::anyhow!("{e:?}"))?.as_raw() {
+    let surface = match HasWindowHandle::window_handle(window)
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?
+        .as_raw()
+    {
         RawWindowHandle::Wayland(handle) => handle.surface.as_ptr(),
         _ => return Ok(None),
     };
@@ -173,8 +192,13 @@ fn wayland_pointers(window: &Window) -> anyhow::Result<Option<(*mut c_void, *mut
 
 /// Returns `Ok(false)` when the window isn't a Wayland window.
 fn activate_with_token(attached: &Attached, window: &Window, token: &str) -> anyhow::Result<bool> {
-    let Some((display, surface)) = wayland_pointers(window)? else { return Ok(false) };
-    anyhow::ensure!(display as usize == attached.display, "the window isn't on the display Brindle attached to");
+    let Some((display, surface)) = wayland_pointers(window)? else {
+        return Ok(false);
+    };
+    anyhow::ensure!(
+        display as usize == attached.display,
+        "the window isn't on the display Brindle attached to"
+    );
     // SAFETY: `surface` comes from GPUI's live window, which outlives this
     // call (we're inside its update), and is only used here.
     let surface = unsafe { surface_proxy(attached, surface)? };
@@ -187,11 +211,27 @@ fn activate_with_token(attached: &Attached, window: &Window, token: &str) -> any
 struct State;
 
 impl Dispatch<WlRegistry, GlobalListContents> for State {
-    fn event(_: &mut Self, _: &WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 impl Dispatch<XdgActivationV1, ()> for State {
-    fn event(_: &mut Self, _: &XdgActivationV1, _: xdg_activation_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &XdgActivationV1,
+        _: xdg_activation_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 /// Our attachment to GPUI's display, made once: binding needs a registry
@@ -210,7 +250,9 @@ enum Attachment {
     Unused,
     /// Being made on the background executor; the windows to raise with
     /// their tokens once it is made (or has failed).
-    Pending { waiting: Vec<(AnyWindowHandle, String)> },
+    Pending {
+        waiting: Vec<(AnyWindowHandle, String)>,
+    },
     Ready(Attached),
     /// Making it failed (logged once, in [`settle`]).
     Failed(String),
@@ -244,7 +286,11 @@ unsafe fn attach(display: usize) -> anyhow::Result<Attached> {
     let connection = Connection::from_backend(backend);
     let (globals, queue) = registry_queue_init::<State>(&connection)?;
     let activation: XdgActivationV1 = globals.bind(&queue.handle(), 1..=1, ())?;
-    Ok(Attached { display, connection, activation })
+    Ok(Attached {
+        display,
+        connection,
+        activation,
+    })
 }
 
 /// `surface`'s proxy on our connection.

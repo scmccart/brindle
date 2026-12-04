@@ -13,10 +13,10 @@ use crate::agent::spawn::{self, OpenedBy};
 use crate::config::{Profile, ProfileKey};
 use crate::ids::TabId;
 use crate::palette_rows::PaletteRow;
-use brindle_remote_protocol::client::ListedConversation;
 use crate::server::Host;
 use crate::server::agent::ConversationPage;
 use crate::zone_tree::{ZoneId, split_target};
+use brindle_remote_protocol::client::ListedConversation;
 
 /// One conversation an agent listed: its id, and its title and last
 /// activity when the agent gave them (`updated` as the agent's text).
@@ -43,7 +43,10 @@ impl Page {
             .into_iter()
             .map(|ListedConversation { id, title, updated }| Listed { id, title, updated })
             .collect();
-        Self { conversations, next: listed.next }
+        Self {
+            conversations,
+            next: listed.next,
+        }
     }
 }
 
@@ -98,14 +101,20 @@ pub struct ZoneFacts {
 
 impl ZoneFacts {
     fn of_profile(&self, profile: &str, host: &Host) -> bool {
-        self.run != ZoneRun::Terminal && self.profile.eq_ignore_ascii_case(profile) && self.host == *host
+        self.run != ZoneRun::Terminal
+            && self.profile.eq_ignore_ascii_case(profile)
+            && self.host == *host
     }
 }
 
 /// Whether two directories are one, compared without a trailing separator
 /// and nothing else (as the server's filter compares them, flag 9).
 pub fn same_dir(a: Option<&Path>, b: Option<&Path>) -> bool {
-    let trim = |dir: &Path| dir.to_string_lossy().trim_end_matches(['/', '\\']).to_string();
+    let trim = |dir: &Path| {
+        dir.to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_string()
+    };
     match (a, b) {
         (Some(a), Some(b)) => trim(a) == trim(b),
         (None, None) => true,
@@ -127,8 +136,15 @@ pub enum Lister {
 /// agent is ready, `from` itself when it is one (or when it is choosing: its
 /// agent is that profile's, waiting in that directory), else the one that
 /// had focus last; otherwise an agent started for it.
-pub fn lister_plan(profile: &str, host: &Host, dir: Option<&Path>, from: ZoneAt, zones: &[ZoneFacts]) -> Lister {
-    let lists = |zone: &ZoneFacts| zone.of_profile(profile, host) && same_dir(zone.dir.as_deref(), dir);
+pub fn lister_plan(
+    profile: &str,
+    host: &Host,
+    dir: Option<&Path>,
+    from: ZoneAt,
+    zones: &[ZoneFacts],
+) -> Lister {
+    let lists =
+        |zone: &ZoneFacts| zone.of_profile(profile, host) && same_dir(zone.dir.as_deref(), dir);
     if let Some(zone) = zones.iter().find(|zone| zone.at == from)
         && lists(zone)
         && matches!(zone.run, ZoneRun::Ready | ZoneRun::Choosing)
@@ -156,7 +172,12 @@ pub struct Pane<'a> {
 /// [`spawn::directory`]), so the list and the split can't drift. `home` is
 /// this machine's home directory.
 pub fn list_dir(pane: Pane<'_>, profile: &Profile, home: Option<&Path>) -> (Host, Option<PathBuf>) {
-    let (host, cwd) = split_target(pane.profile, pane.host, pane.dir.map(Path::to_path_buf), profile);
+    let (host, cwd) = split_target(
+        pane.profile,
+        pane.host,
+        pane.dir.map(Path::to_path_buf),
+        profile,
+    );
     let dir = spawn::directory(profile, &host, cwd, &OpenedBy::Window, home);
     (host, dir)
 }
@@ -168,7 +189,11 @@ pub fn shown_dir(dir: Option<&Path>, home: Option<&Path>) -> String {
     let Some(dir) = dir else { return "~".into() };
     if let Some(rest) = home.and_then(|home| dir.strip_prefix(home).ok()) {
         let rest = rest.to_string_lossy();
-        return if rest.is_empty() { "~".into() } else { format!("~/{}", rest.replace('\\', "/")) };
+        return if rest.is_empty() {
+            "~".into()
+        } else {
+            format!("~/{}", rest.replace('\\', "/"))
+        };
     }
     dir.to_string_lossy().into_owned()
 }
@@ -176,7 +201,12 @@ pub fn shown_dir(dir: Option<&Path>, home: Option<&Path>) -> String {
 /// Whether a zone shows the conversation `id` of `profile` on `host` with
 /// an agent that may run: the row is marked "open" and choosing it shows
 /// the zone.
-fn showing<'a>(id: &str, profile: &str, host: &Host, zones: &'a [ZoneFacts]) -> Option<&'a ZoneFacts> {
+fn showing<'a>(
+    id: &str,
+    profile: &str,
+    host: &Host,
+    zones: &'a [ZoneFacts],
+) -> Option<&'a ZoneFacts> {
     zones.iter().find(|zone| {
         zone.of_profile(profile, host)
             && zone.conversation.as_deref() == Some(id)
@@ -280,7 +310,11 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// without fractional seconds, `Z` or an offset), to the second; `None`
 /// for anything else (flag 6).
 pub fn rfc3339(text: &str) -> Option<i64> {
-    let digits = |s: &str| -> Option<i64> { s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok())? };
+    let digits = |s: &str| -> Option<i64> {
+        s.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| s.parse().ok())?
+    };
     let (date, rest) = text.split_once(['T', 't'])?;
     let mut date_parts = date.splitn(3, '-');
     let (y, m, d) = (date_parts.next()?, date_parts.next()?, date_parts.next()?);
@@ -294,7 +328,11 @@ pub fn rfc3339(text: &str) -> Option<i64> {
     let zone_at = rest.find(['Z', 'z', '+', '-'])?;
     let (time, zone) = rest.split_at(zone_at);
     let time = time.split_once('.').map_or(time, |(whole, fraction)| {
-        if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) { whole } else { "" }
+        if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) {
+            whole
+        } else {
+            ""
+        }
     });
     let mut time_parts = time.splitn(3, ':');
     let (hh, mm, ss) = (time_parts.next()?, time_parts.next()?, time_parts.next()?);
@@ -326,7 +364,13 @@ pub fn rfc3339(text: &str) -> Option<i64> {
 pub fn ago(now: i64, updated: &str) -> Option<String> {
     let then = rfc3339(updated)?;
     let secs = now - then;
-    let plural = |n: i64, unit: &str| if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") };
+    let plural = |n: i64, unit: &str| {
+        if n == 1 {
+            format!("1 {unit} ago")
+        } else {
+            format!("{n} {unit}s ago")
+        }
+    };
     Some(if secs < 60 {
         "just now".into()
     } else if secs < 3600 {
@@ -364,7 +408,10 @@ pub enum More {
     Available(String),
     Loading(String),
     /// Asking for more failed; the row asks again.
-    Failed { cursor: String, why: String },
+    Failed {
+        cursor: String,
+        why: String,
+    },
     /// The palette holds [`HELD_LIMIT`]: the row says so.
     Capped,
 }
@@ -436,7 +483,11 @@ impl ConversationsModel {
         Self {
             profile: profile.into(),
             dir: dir.into(),
-            state: if starting { ListState::Starting } else { ListState::Listing },
+            state: if starting {
+                ListState::Starting
+            } else {
+                ListState::Listing
+            },
             conversations: Vec::new(),
             more: More::None,
             open: Vec::new(),
@@ -471,7 +522,8 @@ impl ConversationsModel {
     pub fn page(&mut self, page: Page) {
         let room = HELD_LIMIT.saturating_sub(self.conversations.len());
         let over = page.conversations.len() > room;
-        self.conversations.extend(page.conversations.into_iter().take(room));
+        self.conversations
+            .extend(page.conversations.into_iter().take(room));
         let full = self.conversations.len() >= HELD_LIMIT;
         self.more = match page.next {
             Some(_) if full => More::Capped,
@@ -488,12 +540,21 @@ impl ConversationsModel {
         let why = why.into();
         match (&self.state, &self.more) {
             // A listed page's next one failed: the page stays.
-            (ListState::Listed, More::Loading(cursor)) => self.more = More::Failed { cursor: cursor.clone(), why },
+            (ListState::Listed, More::Loading(cursor)) => {
+                self.more = More::Failed {
+                    cursor: cursor.clone(),
+                    why,
+                }
+            }
             // Anything else fails the list (the pair above reaches its arm
             // first).
             (
                 ListState::Starting | ListState::Listing | ListState::Listed | ListState::Failed(_),
-                More::None | More::Available(_) | More::Loading(_) | More::Failed { .. } | More::Capped,
+                More::None
+                | More::Available(_)
+                | More::Loading(_)
+                | More::Failed { .. }
+                | More::Capped,
             ) => self.state = ListState::Failed(why),
         }
     }
@@ -524,9 +585,10 @@ impl ConversationsModel {
             disabled,
         };
         match &self.stage {
-            Stage::Ask { splits, .. } => {
-                Place::ALL.iter().map(|place| row(place.label().into(), None, place.splits() && !splits)).collect()
-            }
+            Stage::Ask { splits, .. } => Place::ALL
+                .iter()
+                .map(|place| row(place.label().into(), None, place.splits() && !splits))
+                .collect(),
             Stage::List => {
                 if self.state != ListState::Listed {
                     return Vec::new();
@@ -535,10 +597,17 @@ impl ConversationsModel {
                     .conversations
                     .iter()
                     .map(|listed| {
-                        let time = listed.updated.as_deref().and_then(|updated| ago(now, updated));
+                        let time = listed
+                            .updated
+                            .as_deref()
+                            .and_then(|updated| ago(now, updated));
                         let open = self.open.contains(&listed.id).then(|| "open".to_string());
                         let detail: Vec<String> = time.into_iter().chain(open).collect();
-                        row(conversation_label(listed), (!detail.is_empty()).then(|| detail.join(" · ")), false)
+                        row(
+                            conversation_label(listed),
+                            (!detail.is_empty()).then(|| detail.join(" · ")),
+                            false,
+                        )
                     })
                     .collect();
                 rows.extend(match &self.more {
@@ -546,9 +615,14 @@ impl ConversationsModel {
                     More::Available(_) => Some(row("More…".into(), None, false)),
                     More::Loading(_) => Some(row("Listing more…".into(), None, true)),
                     More::Failed { why, .. } => Some(row("More…".into(), Some(why.clone()), false)),
-                    More::Capped => {
-                        Some(row(format!("Only the first {} conversations are shown", grouped(HELD_LIMIT)), None, true))
-                    }
+                    More::Capped => Some(row(
+                        format!(
+                            "Only the first {} conversations are shown",
+                            grouped(HELD_LIMIT)
+                        ),
+                        None,
+                        true,
+                    )),
                 });
                 rows
             }
@@ -562,7 +636,9 @@ impl ConversationsModel {
             (Stage::Ask { .. }, _) => None,
             (Stage::List, ListState::Starting) => Some(format!("starting {}…", self.profile)),
             (Stage::List, ListState::Listing) => Some("listing…".into()),
-            (Stage::List, ListState::Listed) => Some(format!("no earlier conversation in {}", self.dir)),
+            (Stage::List, ListState::Listed) => {
+                Some(format!("no earlier conversation in {}", self.dir))
+            }
             (Stage::List, ListState::Failed(why)) => Some(why.clone()),
         }
     }
@@ -608,13 +684,20 @@ impl ConversationsModel {
             ListState::Listed => "listed",
             ListState::Failed(_) => "failed",
         };
-        let more = if page_has_more(&self.more) { "yes" } else { "no" };
+        let more = if page_has_more(&self.more) {
+            "yes"
+        } else {
+            "no"
+        };
         // A failure's words, which the palette shows in place of rows.
         let why = match &self.state {
             ListState::Failed(why) => format!(" why={why:?}"),
             ListState::Starting | ListState::Listing | ListState::Listed => String::new(),
         };
-        format!("--- palette conversations profile={:?} dir={:?} state={state} more={more}{why}\n", self.profile, self.dir)
+        format!(
+            "--- palette conversations profile={:?} dir={:?} state={state} more={more}{why}\n",
+            self.profile, self.dir
+        )
     }
 }
 
@@ -641,7 +724,11 @@ fn grouped(n: usize) -> String {
 
 /// A row's label: the title, else "Untitled" and the start of the id.
 pub fn conversation_label(listed: &Listed) -> String {
-    match listed.title.as_deref().filter(|title| !title.trim().is_empty()) {
+    match listed
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+    {
         Some(title) => title.to_string(),
         None => format!("Untitled {}", listed.id.chars().take(6).collect::<String>()),
     }
@@ -653,11 +740,18 @@ mod tests {
     use crate::config::Config;
 
     fn listed(id: &str, title: Option<&str>, updated: Option<&str>) -> Listed {
-        Listed { id: id.into(), title: title.map(Into::into), updated: updated.map(Into::into) }
+        Listed {
+            id: id.into(),
+            title: title.map(Into::into),
+            updated: updated.map(Into::into),
+        }
     }
 
     fn at(tab: u64, zone: u64) -> ZoneAt {
-        ZoneAt { tab: TabId(tab), zone: ZoneId(zone) }
+        ZoneAt {
+            tab: TabId(tab),
+            zone: ZoneId(zone),
+        }
     }
 
     fn facts(at: ZoneAt, profile: &str, dir: &str, run: ZoneRun) -> ZoneFacts {
@@ -688,20 +782,62 @@ mod tests {
         let here = facts(from, "Claude", "/src/app", ZoneRun::Ready);
         let host = Host::Local;
         let dir = Some(Path::new("/src/app/"));
-        assert_eq!(lister_plan("claude", &host, dir, from, std::slice::from_ref(&here)), Lister::Zone(from));
-        let choosing = ZoneFacts { run: ZoneRun::Choosing, ..here.clone() };
-        assert_eq!(lister_plan("Claude", &host, dir, from, std::slice::from_ref(&choosing)), Lister::Zone(from));
+        assert_eq!(
+            lister_plan("claude", &host, dir, from, std::slice::from_ref(&here)),
+            Lister::Zone(from)
+        );
+        let choosing = ZoneFacts {
+            run: ZoneRun::Choosing,
+            ..here.clone()
+        };
+        assert_eq!(
+            lister_plan("Claude", &host, dir, from, std::slice::from_ref(&choosing)),
+            Lister::Zone(from)
+        );
         let elsewhere = facts(at(2, 3), "Claude", "/src/other", ZoneRun::Ready);
-        assert_eq!(lister_plan("Claude", &host, dir, at(1, 9), &[elsewhere]), Lister::Chooser, "another directory");
-        let older = ZoneFacts { recency: 1, ..facts(at(2, 1), "Claude", "/src/app", ZoneRun::Ready) };
-        let newer = ZoneFacts { recency: 5, ..facts(at(3, 1), "Claude", "/src/app", ZoneRun::Ready) };
-        let busy = ZoneFacts { recency: 9, ..facts(at(4, 1), "Claude", "/src/app", ZoneRun::Busy) };
+        assert_eq!(
+            lister_plan("Claude", &host, dir, at(1, 9), &[elsewhere]),
+            Lister::Chooser,
+            "another directory"
+        );
+        let older = ZoneFacts {
+            recency: 1,
+            ..facts(at(2, 1), "Claude", "/src/app", ZoneRun::Ready)
+        };
+        let newer = ZoneFacts {
+            recency: 5,
+            ..facts(at(3, 1), "Claude", "/src/app", ZoneRun::Ready)
+        };
+        let busy = ZoneFacts {
+            recency: 9,
+            ..facts(at(4, 1), "Claude", "/src/app", ZoneRun::Busy)
+        };
         let shell = facts(at(5, 1), "Shell", "/src/app", ZoneRun::Terminal);
-        let other = ZoneFacts { recency: 9, ..facts(at(6, 1), "Codex", "/src/app", ZoneRun::Ready) };
-        let zones = [older, newer, busy, shell, other, ZoneFacts { at: at(7, 1), ..choosing }];
-        assert_eq!(lister_plan("Claude", &host, dir, at(5, 1), &zones), Lister::Zone(at(3, 1)));
+        let other = ZoneFacts {
+            recency: 9,
+            ..facts(at(6, 1), "Codex", "/src/app", ZoneRun::Ready)
+        };
+        let zones = [
+            older,
+            newer,
+            busy,
+            shell,
+            other,
+            ZoneFacts {
+                at: at(7, 1),
+                ..choosing
+            },
+        ];
+        assert_eq!(
+            lister_plan("Claude", &host, dir, at(5, 1), &zones),
+            Lister::Zone(at(3, 1))
+        );
         let remote = Host::of(&profiles(TWO)[2]);
-        assert_eq!(lister_plan("Claude", &remote, dir, at(5, 1), &zones), Lister::Chooser, "another host");
+        assert_eq!(
+            lister_plan("Claude", &remote, dir, at(5, 1), &zones),
+            Lister::Chooser,
+            "another host"
+        );
     }
 
     /// The directory listed is the split rule's: an agent zone's own; a
@@ -714,18 +850,63 @@ mod tests {
         let home = Path::new("/home/u");
         let local = Host::Local;
         let api = Path::new("/home/u/src/api");
-        let from_shell = Pane { profile: shell, host: &local, dir: Some(api) };
-        assert_eq!(list_dir(from_shell, claude, Some(home)), (Host::Local, Some(api.to_path_buf())));
-        let from_agent = Pane { profile: claude, host: &local, dir: Some(Path::new("/srv/x")) };
-        assert_eq!(list_dir(from_agent, claude, Some(home)).1, Some(PathBuf::from("/srv/x")));
+        let from_shell = Pane {
+            profile: shell,
+            host: &local,
+            dir: Some(api),
+        };
+        assert_eq!(
+            list_dir(from_shell, claude, Some(home)),
+            (Host::Local, Some(api.to_path_buf()))
+        );
+        let from_agent = Pane {
+            profile: claude,
+            host: &local,
+            dir: Some(Path::new("/srv/x")),
+        };
+        assert_eq!(
+            list_dir(from_agent, claude, Some(home)).1,
+            Some(PathBuf::from("/srv/x"))
+        );
         let (host, dir) = list_dir(from_shell, far, Some(home));
-        assert_eq!((host.is_local(), dir), (false, None), "a remote profile's home there");
-        let unknown = Pane { profile: shell, host: &local, dir: None };
-        assert_eq!(list_dir(unknown, claude, Some(home)).1, Some(home.to_path_buf()), "home here");
+        assert_eq!(
+            (host.is_local(), dir),
+            (false, None),
+            "a remote profile's home there"
+        );
+        let unknown = Pane {
+            profile: shell,
+            host: &local,
+            dir: None,
+        };
+        assert_eq!(
+            list_dir(unknown, claude, Some(home)).1,
+            Some(home.to_path_buf()),
+            "home here"
+        );
         let with_cwd = &profiles_with_cwd();
-        assert_eq!(list_dir(Pane { dir: None, ..from_shell }, with_cwd, Some(home)).1, Some(PathBuf::from("/srv/proj")));
-        let far_pane = Pane { profile: far, host: &Host::of(far), dir: Some(Path::new("/remote/dir")) };
-        assert_eq!(list_dir(far_pane, far, Some(home)).1, Some(PathBuf::from("/remote/dir")), "the zone's own");
+        assert_eq!(
+            list_dir(
+                Pane {
+                    dir: None,
+                    ..from_shell
+                },
+                with_cwd,
+                Some(home)
+            )
+            .1,
+            Some(PathBuf::from("/srv/proj"))
+        );
+        let far_pane = Pane {
+            profile: far,
+            host: &Host::of(far),
+            dir: Some(Path::new("/remote/dir")),
+        };
+        assert_eq!(
+            list_dir(far_pane, far, Some(home)).1,
+            Some(PathBuf::from("/remote/dir")),
+            "the zone's own"
+        );
     }
 
     fn profiles_with_cwd() -> Profile {
@@ -736,11 +917,21 @@ mod tests {
     /// the active zone's first when it is one of them.
     #[test]
     fn the_profile_question_puts_the_active_zones_first() {
-        let key = |name: &str, nth| ProfileKey { name: name.into(), nth };
+        let key = |name: &str, nth| ProfileKey {
+            name: name.into(),
+            nth,
+        };
         let agents = vec![key("Claude", 0), key("Codex", 0), key("Claude", 1)];
         assert_eq!(ask_order(agents.clone(), None), agents);
-        assert_eq!(ask_order(agents.clone(), Some(&key("Claude", 1))), [key("Claude", 1), key("Claude", 0), key("Codex", 0)]);
-        assert_eq!(ask_order(agents.clone(), Some(&key("Shell", 0))), agents, "a terminal's profile isn't asked");
+        assert_eq!(
+            ask_order(agents.clone(), Some(&key("Claude", 1))),
+            [key("Claude", 1), key("Claude", 0), key("Codex", 0)]
+        );
+        assert_eq!(
+            ask_order(agents.clone(), Some(&key("Shell", 0))),
+            agents,
+            "a terminal's profile isn't asked"
+        );
     }
 
     /// A directory under home shows with `~`; others as they are; none is
@@ -748,7 +939,10 @@ mod tests {
     #[test]
     fn a_directory_shows_under_home_with_a_tilde() {
         let home = Some(Path::new("/home/u"));
-        assert_eq!(shown_dir(Some(Path::new("/home/u/src/brindle")), home), "~/src/brindle");
+        assert_eq!(
+            shown_dir(Some(Path::new("/home/u/src/brindle")), home),
+            "~/src/brindle"
+        );
         assert_eq!(shown_dir(Some(Path::new("/home/u")), home), "~");
         assert_eq!(shown_dir(Some(Path::new("/srv")), home), "/srv");
         assert_eq!(shown_dir(None, home), "~");
@@ -761,22 +955,62 @@ mod tests {
     #[test]
     fn a_choice_opens_where_the_users_rule_says() {
         let host = Host::Local;
-        let shown = ZoneFacts { conversation: Some("s7".into()), ..facts(at(2, 4), "Claude", "/a", ZoneRun::Ready) };
-        let stopped = ZoneFacts { conversation: Some("s1".into()), ..facts(at(1, 1), "Claude", "/a", ZoneRun::Stopped) };
+        let shown = ZoneFacts {
+            conversation: Some("s7".into()),
+            ..facts(at(2, 4), "Claude", "/a", ZoneRun::Ready)
+        };
+        let stopped = ZoneFacts {
+            conversation: Some("s1".into()),
+            ..facts(at(1, 1), "Claude", "/a", ZoneRun::Stopped)
+        };
         let choosing = facts(at(1, 2), "Claude", "/a", ZoneRun::Choosing);
-        let running = ZoneFacts { conversation: Some("s2".into()), ..facts(at(1, 3), "Claude", "/a", ZoneRun::Ready) };
+        let running = ZoneFacts {
+            conversation: Some("s2".into()),
+            ..facts(at(1, 3), "Claude", "/a", ZoneRun::Ready)
+        };
         let shell = facts(at(1, 5), "Shell", "/a", ZoneRun::Terminal);
         let codex = facts(at(1, 6), "Codex", "/a", ZoneRun::Stopped);
         let zones = [shown, stopped, choosing, running, shell, codex];
-        assert_eq!(open_plan("s7", "Claude", &host, at(1, 5), &zones), Open::Show(at(2, 4)), "already open");
+        assert_eq!(
+            open_plan("s7", "Claude", &host, at(1, 5), &zones),
+            Open::Show(at(2, 4)),
+            "already open"
+        );
         assert!(open_mark("s7", "claude", &host, &zones));
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 1), &zones), Open::Here(at(1, 1)), "a stopped zone");
-        assert_eq!(open_plan("s1", "Claude", &host, at(1, 1), &zones), Open::Here(at(1, 1)), "its own, stopped");
-        assert!(!open_mark("s1", "Claude", &host, &zones), "a stopped zone's isn't open");
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 2), &zones), Open::Here(at(1, 2)), "a choosing zone");
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 3), &zones), Open::Ask, "a running agent");
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 5), &zones), Open::Ask, "a shell");
-        assert_eq!(open_plan("s9", "Claude", &host, at(1, 6), &zones), Open::Ask, "another profile's zone");
+        assert_eq!(
+            open_plan("s9", "Claude", &host, at(1, 1), &zones),
+            Open::Here(at(1, 1)),
+            "a stopped zone"
+        );
+        assert_eq!(
+            open_plan("s1", "Claude", &host, at(1, 1), &zones),
+            Open::Here(at(1, 1)),
+            "its own, stopped"
+        );
+        assert!(
+            !open_mark("s1", "Claude", &host, &zones),
+            "a stopped zone's isn't open"
+        );
+        assert_eq!(
+            open_plan("s9", "Claude", &host, at(1, 2), &zones),
+            Open::Here(at(1, 2)),
+            "a choosing zone"
+        );
+        assert_eq!(
+            open_plan("s9", "Claude", &host, at(1, 3), &zones),
+            Open::Ask,
+            "a running agent"
+        );
+        assert_eq!(
+            open_plan("s9", "Claude", &host, at(1, 5), &zones),
+            Open::Ask,
+            "a shell"
+        );
+        assert_eq!(
+            open_plan("s9", "Claude", &host, at(1, 6), &zones),
+            Open::Ask,
+            "another profile's zone"
+        );
     }
 
     /// The latest is the newest `updated`, whatever the order; the first
@@ -790,9 +1024,15 @@ mod tests {
             listed("mid", None, Some("2026-11-25T00:00:00.500+01:00")),
         ];
         assert_eq!(latest_plan(&antigravity), Latest::Continue("new".into()));
-        let unparsed = [listed("a", None, Some("yesterday")), listed("b", None, None)];
+        let unparsed = [
+            listed("a", None, Some("yesterday")),
+            listed("b", None, None),
+        ];
         assert_eq!(latest_plan(&unparsed), Latest::Continue("a".into()));
-        let tie = [listed("x", None, Some("2026-11-26T00:00:00Z")), listed("y", None, Some("2026-11-26T00:00:00Z"))];
+        let tie = [
+            listed("x", None, Some("2026-11-26T00:00:00Z")),
+            listed("y", None, Some("2026-11-26T00:00:00Z")),
+        ];
         assert_eq!(latest_plan(&tie), Latest::Continue("x".into()));
     }
 
@@ -800,10 +1040,24 @@ mod tests {
     #[test]
     fn rfc3339_times_read_to_the_second() {
         assert_eq!(rfc3339("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(rfc3339("2026-11-26T20:35:14.000Z"), rfc3339("2026-11-26T20:35:14Z"));
-        assert_eq!(rfc3339("2026-11-26T21:35:14+01:00"), rfc3339("2026-11-26T20:35:14Z"));
+        assert_eq!(
+            rfc3339("2026-11-26T20:35:14.000Z"),
+            rfc3339("2026-11-26T20:35:14Z")
+        );
+        assert_eq!(
+            rfc3339("2026-11-26T21:35:14+01:00"),
+            rfc3339("2026-11-26T20:35:14Z")
+        );
         assert_eq!(rfc3339("2000-03-01T00:00:00Z"), Some(951_868_800));
-        for bad in ["", "2026-11-26", "2026-11-26T20:35Z", "2026-13-01T00:00:00Z", "26-11-26T00:00:00Z", "2026-11-26T20:35:14", "2026-11-26T20:35:14.Z"] {
+        for bad in [
+            "",
+            "2026-11-26",
+            "2026-11-26T20:35Z",
+            "2026-13-01T00:00:00Z",
+            "26-11-26T00:00:00Z",
+            "2026-11-26T20:35:14",
+            "2026-11-26T20:35:14.Z",
+        ] {
             assert_eq!(rfc3339(bad), None, "{bad:?}");
         }
     }
@@ -813,24 +1067,53 @@ mod tests {
     #[test]
     fn ago_reads_as_a_row_shows_it() {
         let now = rfc3339("2026-11-26T12:00:00Z").unwrap();
-        assert_eq!(ago(now, "2026-11-26T11:59:30Z").as_deref(), Some("just now"));
-        assert_eq!(ago(now, "2026-11-26T11:55:00Z").as_deref(), Some("5 minutes ago"));
-        assert_eq!(ago(now, "2026-11-26T11:59:00Z").as_deref(), Some("1 minute ago"));
-        assert_eq!(ago(now, "2026-11-26T10:00:00Z").as_deref(), Some("2 hours ago"));
-        assert_eq!(ago(now, "2026-11-25T08:00:00Z").as_deref(), Some("yesterday"));
-        assert_eq!(ago(now, "2026-11-03T08:00:00Z").as_deref(), Some("2026-11-03"));
-        assert_eq!(ago(now, "2026-11-27T08:00:00Z").as_deref(), Some("just now"), "a clock ahead");
+        assert_eq!(
+            ago(now, "2026-11-26T11:59:30Z").as_deref(),
+            Some("just now")
+        );
+        assert_eq!(
+            ago(now, "2026-11-26T11:55:00Z").as_deref(),
+            Some("5 minutes ago")
+        );
+        assert_eq!(
+            ago(now, "2026-11-26T11:59:00Z").as_deref(),
+            Some("1 minute ago")
+        );
+        assert_eq!(
+            ago(now, "2026-11-26T10:00:00Z").as_deref(),
+            Some("2 hours ago")
+        );
+        assert_eq!(
+            ago(now, "2026-11-25T08:00:00Z").as_deref(),
+            Some("yesterday")
+        );
+        assert_eq!(
+            ago(now, "2026-11-03T08:00:00Z").as_deref(),
+            Some("2026-11-03")
+        );
+        assert_eq!(
+            ago(now, "2026-11-27T08:00:00Z").as_deref(),
+            Some("just now"),
+            "a clock ahead"
+        );
         assert_eq!(ago(now, "soon"), None);
     }
 
     fn page(ids: &[&str], next: Option<&str>) -> Page {
-        Page { conversations: ids.iter().map(|id| listed(id, Some(id), None)).collect(), next: next.map(Into::into) }
+        Page {
+            conversations: ids.iter().map(|id| listed(id, Some(id), None)).collect(),
+            next: next.map(Into::into),
+        }
     }
 
     fn labels(rows: &[PaletteRow]) -> Vec<String> {
         rows.iter()
             .map(|row| match &row.detail {
-                Some(detail) => format!("{}  {detail}{}", row.label, if row.disabled { " [off]" } else { "" }),
+                Some(detail) => format!(
+                    "{}  {detail}{}",
+                    row.label,
+                    if row.disabled { " [off]" } else { "" }
+                ),
                 None => format!("{}{}", row.label, if row.disabled { " [off]" } else { "" }),
             })
             .collect()
@@ -842,20 +1125,38 @@ mod tests {
         let mut model = ConversationsModel::new("Claude", "~/src/brindle", true);
         assert_eq!(model.title(), "Claude conversations in ~/src/brindle");
         assert_eq!(model.empty_text().as_deref(), Some("starting Claude…"));
-        assert!(model.describe().contains("profile=\"Claude\" dir=\"~/src/brindle\" state=starting more=no"));
+        assert!(
+            model
+                .describe()
+                .contains("profile=\"Claude\" dir=\"~/src/brindle\" state=starting more=no")
+        );
         model.listing();
         assert_eq!(model.empty_text().as_deref(), Some("listing…"));
         assert!(model.describe().contains("state=listing"));
         model.page(page(&[], None));
-        assert_eq!(model.empty_text().as_deref(), Some("no earlier conversation in ~/src/brindle"));
+        assert_eq!(
+            model.empty_text().as_deref(),
+            Some("no earlier conversation in ~/src/brindle")
+        );
         assert!(model.describe().contains("state=empty more=no"));
         assert!(model.rows(0).is_empty());
         let mut failed = ConversationsModel::new("Claude", "~", false);
         failed.failed("the agent can't list conversations");
-        assert_eq!(failed.empty_text().as_deref(), Some("the agent can't list conversations"));
-        assert!(failed.describe().ends_with("state=failed more=no why=\"the agent can't list conversations\"\n"));
+        assert_eq!(
+            failed.empty_text().as_deref(),
+            Some("the agent can't list conversations")
+        );
+        assert!(
+            failed
+                .describe()
+                .ends_with("state=failed more=no why=\"the agent can't list conversations\"\n")
+        );
         let quoted = ConversationsModel::new("A \"b\"", "~/x", false);
-        assert!(quoted.describe().contains(r#"profile="A \"b\"""#), "escaped: {}", quoted.describe());
+        assert!(
+            quoted.describe().contains(r#"profile="A \"b\"""#),
+            "escaped: {}",
+            quoted.describe()
+        );
     }
 
     /// Rows show the title (else Untitled and the id's start), the time and
@@ -867,7 +1168,11 @@ mod tests {
         let mut model = ConversationsModel::new("Claude", "~", false);
         model.page(Page {
             conversations: vec![
-                listed("a1", Some("Fix the upload test"), Some("2026-11-26T10:00:00Z")),
+                listed(
+                    "a1",
+                    Some("Fix the upload test"),
+                    Some("2026-11-26T10:00:00Z"),
+                ),
                 listed("7f3a9c0d", None, Some("2026-11-25T09:00:00Z")),
                 listed("c3", Some(" "), Some("never")),
             ],
@@ -876,10 +1181,18 @@ mod tests {
         model.set_open(vec!["7f3a9c0d".into()]);
         assert_eq!(
             labels(&model.rows(now)),
-            ["Fix the upload test  2 hours ago", "Untitled 7f3a9c  yesterday · open", "Untitled c3", "More…"]
+            [
+                "Fix the upload test  2 hours ago",
+                "Untitled 7f3a9c  yesterday · open",
+                "Untitled c3",
+                "More…"
+            ]
         );
         assert!(model.describe().contains("state=listed more=yes"));
-        assert_eq!(model.confirm(1), Pick::Conversation(listed("7f3a9c0d", None, Some("2026-11-25T09:00:00Z"))));
+        assert_eq!(
+            model.confirm(1),
+            Pick::Conversation(listed("7f3a9c0d", None, Some("2026-11-25T09:00:00Z")))
+        );
         assert_eq!(model.confirm(3), Pick::More("p2".into()));
         assert_eq!(labels(&model.rows(now))[3], "Listing more… [off]");
         assert_eq!(model.confirm(3), Pick::Nothing, "already loading");
@@ -904,7 +1217,10 @@ mod tests {
         model.page(page(&first[..100], Some("again")));
         let rows = model.rows(0);
         assert_eq!(rows.len(), HELD_LIMIT + 1);
-        assert_eq!(labels(&rows[HELD_LIMIT..]), ["Only the first 1,024 conversations are shown [off]"]);
+        assert_eq!(
+            labels(&rows[HELD_LIMIT..]),
+            ["Only the first 1,024 conversations are shown [off]"]
+        );
         assert!(model.describe().contains("more=no"));
         assert_eq!(model.confirm(HELD_LIMIT), Pick::Nothing);
     }
@@ -917,12 +1233,25 @@ mod tests {
         model.page(page(&["a"], None));
         let chosen = listed("a", Some("a"), None);
         model.ask(chosen.clone(), true);
-        assert_eq!(labels(&model.rows(0)), ["Split Right", "Split Down", "New Tab"]);
-        assert_eq!(model.describe(), "", "the question prints as a palette list");
+        assert_eq!(
+            labels(&model.rows(0)),
+            ["Split Right", "Split Down", "New Tab"]
+        );
+        assert_eq!(
+            model.describe(),
+            "",
+            "the question prints as a palette list"
+        );
         assert_eq!(model.empty_text(), None);
-        assert_eq!(model.confirm(0), Pick::Place(chosen.clone(), Place::SplitRight));
+        assert_eq!(
+            model.confirm(0),
+            Pick::Place(chosen.clone(), Place::SplitRight)
+        );
         model.ask(chosen.clone(), false);
-        assert_eq!(labels(&model.rows(0)), ["Split Right [off]", "Split Down [off]", "New Tab"]);
+        assert_eq!(
+            labels(&model.rows(0)),
+            ["Split Right [off]", "Split Down [off]", "New Tab"]
+        );
         assert_eq!(model.confirm(1), Pick::Nothing);
         assert_eq!(model.confirm(2), Pick::Place(chosen, Place::NewTab));
         assert!(model.back());

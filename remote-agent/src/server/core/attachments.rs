@@ -59,7 +59,11 @@ const DAY: u64 = 24 * 60 * 60;
 /// `%LOCALAPPDATA%\brindle\cache`, elsewhere `$XDG_CACHE_HOME/brindle` (an
 /// absolute one) and then `~/.cache/brindle`. `var` reads the core's
 /// environment (empty counts as unset); `home` is its home.
-pub fn cache_dir(var: impl Fn(&str) -> Option<String>, home: Option<&str>, windows: bool) -> Option<String> {
+pub fn cache_dir(
+    var: impl Fn(&str) -> Option<String>,
+    home: Option<&str>,
+    windows: bool,
+) -> Option<String> {
     let set = |name: &str| var(name).filter(|value| !value.is_empty());
     if let Some(dir) = set("BRINDLE_CACHE_DIR") {
         return Some(dir);
@@ -90,7 +94,9 @@ pub fn attachments_root(
             match (tilde, home) {
                 (true, Some(home)) if dir.len() > 2 => Ok(join(home, &dir[2..], windows)),
                 (true, Some(home)) => Ok(home.to_owned()),
-                (true, None) => Err(format!("the attachments directory {dir:?} names a home this host doesn't have")),
+                (true, None) => Err(format!(
+                    "the attachments directory {dir:?} names a home this host doesn't have"
+                )),
                 (false, _) => Ok(dir.to_owned()),
             }
         }
@@ -120,7 +126,9 @@ pub fn is_store_name(name: &str) -> bool {
     bytes.len() == 25
         && bytes[..8].iter().all(u8::is_ascii_digit)
         && bytes[8] == b'-'
-        && bytes[9..].iter().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && bytes[9..]
+            .iter()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// The day `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`).
@@ -180,7 +188,12 @@ impl Kind {
     pub fn attachment(self, id: AttachmentId, name: String, bytes: u64) -> Attachment {
         match self {
             Self::Text => Attachment::Text { id, name, bytes },
-            Self::Image(kind) => Attachment::Image { id, name, kind, bytes },
+            Self::Image(kind) => Attachment::Image {
+                id,
+                name,
+                kind,
+                bytes,
+            },
         }
     }
 }
@@ -266,21 +279,33 @@ impl std::fmt::Display for UploadRefusal {
                 "upload {upload} is still being sent on this connection; one upload goes at a time"
             ),
             Self::Incomplete { upload, got, bytes } => {
-                write!(f, "upload {upload} is incomplete: {got} of its {bytes} bytes arrived")
+                write!(
+                    f,
+                    "upload {upload} is incomplete: {got} of its {bytes} bytes arrived"
+                )
             }
-            Self::PastLength { upload, bytes } => write!(f, "upload {upload} got more than its {bytes} bytes"),
+            Self::PastLength { upload, bytes } => {
+                write!(f, "upload {upload} got more than its {bytes} bytes")
+            }
             Self::WrongType {
                 upload,
                 declared,
                 found: Some(found),
-            } => write!(f, "upload {upload}'s bytes are a {found} image, not a {declared}"),
+            } => write!(
+                f,
+                "upload {upload}'s bytes are a {found} image, not a {declared}"
+            ),
             Self::WrongType {
                 upload,
                 declared,
                 found: None,
             } => write!(f, "upload {upload}'s bytes aren't a {declared} image"),
-            Self::NotText { upload } => write!(f, "upload {upload} isn't text: its bytes aren't UTF-8"),
-            Self::Ended { upload } => write!(f, "upload {upload} has already ended, so it is dropped"),
+            Self::NotText { upload } => {
+                write!(f, "upload {upload} isn't text: its bytes aren't UTF-8")
+            }
+            Self::Ended { upload } => {
+                write!(f, "upload {upload} has already ended, so it is dropped")
+            }
             Self::Unwritable { upload, why } => write!(f, "upload {upload} can't be kept: {why}"),
         }
     }
@@ -324,7 +349,9 @@ impl<C: Ord + Copy> Uploads<C> {
             return Some(if sending.number == upload {
                 UploadRefusal::Taken { upload }
             } else {
-                UploadRefusal::InProgress { upload: sending.number }
+                UploadRefusal::InProgress {
+                    upload: sending.number,
+                }
             });
         }
         self.held
@@ -365,11 +392,16 @@ impl<C: Ord + Copy> Uploads<C> {
         let id = sending.upload.id;
         let bytes = sending.upload.bytes;
         if sending.got + data.len() as u64 > bytes {
-            sending.failed = Some(UploadRefusal::PastLength { upload: number, bytes });
+            sending.failed = Some(UploadRefusal::PastLength {
+                upload: number,
+                bytes,
+            });
             return Piece::Failed { id };
         }
         sending.got += data.len() as u64;
-        let room = IMAGE_HEAD.saturating_sub(sending.head.len()).min(data.len());
+        let room = IMAGE_HEAD
+            .saturating_sub(sending.head.len())
+            .min(data.len());
         sending.head.extend_from_slice(&data[..room]);
         let failed = match sending.upload.kind {
             Kind::Image(declared) => {
@@ -455,7 +487,9 @@ impl<C: Ord + Copy> Uploads<C> {
                     found,
                 })
             }
-            (None, Kind::Text) => (!sending.carry.is_empty()).then_some(UploadRefusal::NotText { upload: number }),
+            (None, Kind::Text) => {
+                (!sending.carry.is_empty()).then_some(UploadRefusal::NotText { upload: number })
+            }
         };
         match refusal {
             Some(refusal) => Err((Some(id), refusal)),
@@ -471,13 +505,22 @@ impl<C: Ord + Copy> Uploads<C> {
     /// session's), the refusal, with the session's others it names gone,
     /// as any refused prompt's are (decision 3). A number named twice is
     /// missing the second time.
-    pub fn take(&mut self, client: C, session: u32, uploads: &[u64]) -> Result<Vec<Upload>, UploadRefusal> {
+    pub fn take(
+        &mut self,
+        client: C,
+        session: u32,
+        uploads: &[u64],
+    ) -> Result<Vec<Upload>, UploadRefusal> {
         let mut seen = BTreeSet::new();
         for upload in uploads {
-            let held = self.held.get(&(client, *upload)).filter(|held| held.session == session);
+            let held = self
+                .held
+                .get(&(client, *upload))
+                .filter(|held| held.session == session);
             if held.is_none() || !seen.insert(*upload) {
-                self.held
-                    .retain(|(holder, number), held| !(*holder == client && held.session == session && uploads.contains(number)));
+                self.held.retain(|(holder, number), held| {
+                    !(*holder == client && held.session == session && uploads.contains(number))
+                });
                 return Err(UploadRefusal::Missing { upload: *upload });
             }
         }
@@ -496,7 +539,11 @@ impl<C: Ord + Copy> Uploads<C> {
             .partition(|((holder, _), held)| *holder == client && of(held));
         self.held = kept;
         let mut gone: Vec<Upload> = gone.into_values().collect();
-        if self.sending.get(&client).is_some_and(|sending| of(&sending.upload)) {
+        if self
+            .sending
+            .get(&client)
+            .is_some_and(|sending| of(&sending.upload))
+        {
             gone.extend(self.sending.remove(&client).map(|sending| sending.upload));
         }
         gone
@@ -550,7 +597,11 @@ pub enum StoreEvent<'a> {
     /// `AGENT_UPLOAD_BEGIN` (`agents-prompt-images`, decision 3), given
     /// the id the store's [`Store::take_id`] gave, checked before any byte
     /// arrives.
-    Begin { id: AttachmentId, kind: Kind, bytes: u64 },
+    Begin {
+        id: AttachmentId,
+        kind: Kind,
+        bytes: u64,
+    },
     /// What the session references changed: a prompt took uploads or was
     /// refused, a queued or held prompt was discarded or sent, log entries
     /// were trimmed, a connection closed. Unreferenced texts go.
@@ -569,26 +620,53 @@ pub enum StoreEvent<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// Make the attachments directory and the store's, private.
-    MakeDirs { root: String, dir: String },
+    MakeDirs {
+        root: String,
+        dir: String,
+    },
     /// Make the upload's file, empty, for its pieces to be appended to and
     /// then sealed read-only.
-    Create { id: AttachmentId, file: String },
+    Create {
+        id: AttachmentId,
+        file: String,
+    },
     /// A kept text, with its size, known again after an adoption.
-    Know { id: AttachmentId, bytes: u64 },
-    Remove { id: AttachmentId, file: String },
+    Know {
+        id: AttachmentId,
+        bytes: u64,
+    },
+    Remove {
+        id: AttachmentId,
+        file: String,
+    },
     /// Write the marker with this text.
-    Mark { file: String, text: String },
-    RemoveDir { dir: String },
+    Mark {
+        file: String,
+        text: String,
+    },
+    RemoveDir {
+        dir: String,
+    },
 }
 
 /// Why an attach is refused (decision 11), as the client is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    TooLong { kind: Kind, bytes: u64 },
-    StoreFull { held: u64 },
+    TooLong {
+        kind: Kind,
+        bytes: u64,
+    },
+    StoreFull {
+        held: u64,
+    },
     /// The session has no store directory, or it isn't absolute.
-    NoStore { why: String },
-    DirectoryNotPrivate { path: String, why: String },
+    NoStore {
+        why: String,
+    },
+    DirectoryNotPrivate {
+        path: String,
+        why: String,
+    },
 }
 
 impl std::fmt::Display for Refusal {
@@ -658,7 +736,11 @@ pub fn plan(state: StoreState<'_>, event: StoreEvent<'_>, now: u64) -> Result<Ve
                 Step::Create { id, file },
             ])
         }
-        StoreEvent::Changed => Ok(unreferenced(store, state.kept.keys().copied(), state.referenced)),
+        StoreEvent::Changed => Ok(unreferenced(
+            store,
+            state.kept.keys().copied(),
+            state.referenced,
+        )),
         StoreEvent::Adopted { listing } => {
             let ids: Vec<(AttachmentId, u64)> = listing
                 .iter()
@@ -668,9 +750,16 @@ pub fn plan(state: StoreState<'_>, event: StoreEvent<'_>, now: u64) -> Result<Ve
             let mut steps: Vec<Step> = ids
                 .iter()
                 .filter(|(id, _)| state.referenced.contains(id))
-                .map(|(id, bytes)| Step::Know { id: *id, bytes: *bytes })
+                .map(|(id, bytes)| Step::Know {
+                    id: *id,
+                    bytes: *bytes,
+                })
                 .collect();
-            steps.extend(unreferenced(store, ids.iter().map(|(id, _)| *id), state.referenced));
+            steps.extend(unreferenced(
+                store,
+                ids.iter().map(|(id, _)| *id),
+                state.referenced,
+            ));
             Ok(steps)
         }
         StoreEvent::Ended => Ok(match store.dir() {
@@ -722,12 +811,16 @@ pub fn sweep(found: &[Found], live: &BTreeSet<String>, now: u64) -> Vec<Step> {
         .iter()
         .filter(|found| !live.contains(&found.dir))
         .filter(|found| {
-            let due = found
-                .marker
-                .or_else(|| found.newest.map(|newest| newest + u64::from(DEFAULT_KEEP_DAYS) * DAY));
+            let due = found.marker.or_else(|| {
+                found
+                    .newest
+                    .map(|newest| newest + u64::from(DEFAULT_KEEP_DAYS) * DAY)
+            });
             due.is_some_and(|due| due <= now)
         })
-        .map(|found| Step::RemoveDir { dir: found.dir.clone() })
+        .map(|found| Step::RemoveDir {
+            dir: found.dir.clone(),
+        })
         .collect()
 }
 
@@ -754,7 +847,10 @@ mod tests {
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let pairs: BTreeMap<String, String> = pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
+        let pairs: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
         move |name| pairs.get(name).cloned()
     }
 
@@ -793,7 +889,10 @@ mod tests {
     }
 
     fn kept(pairs: &[(u64, u64)]) -> BTreeMap<AttachmentId, u64> {
-        pairs.iter().map(|(id, bytes)| (AttachmentId(*id), *bytes)).collect()
+        pairs
+            .iter()
+            .map(|(id, bytes)| (AttachmentId(*id), *bytes))
+            .collect()
     }
 
     // --- where -----------------------------------------------------------
@@ -801,18 +900,43 @@ mod tests {
     #[test]
     fn the_cache_directory_follows_each_rule_on_each_platform() {
         let home = Some("/home/u");
-        assert_eq!(cache_dir(env(&[("BRINDLE_CACHE_DIR", "/t/c")]), home, false).as_deref(), Some("/t/c"));
         assert_eq!(
-            cache_dir(env(&[("BRINDLE_CACHE_DIR", "C:\\t"), ("LOCALAPPDATA", "C:\\L")]), None, true).as_deref(),
+            cache_dir(env(&[("BRINDLE_CACHE_DIR", "/t/c")]), home, false).as_deref(),
+            Some("/t/c")
+        );
+        assert_eq!(
+            cache_dir(
+                env(&[("BRINDLE_CACHE_DIR", "C:\\t"), ("LOCALAPPDATA", "C:\\L")]),
+                None,
+                true
+            )
+            .as_deref(),
             Some("C:\\t")
         );
-        assert_eq!(cache_dir(env(&[("XDG_CACHE_HOME", "/x")]), home, false).as_deref(), Some("/x/brindle"));
+        assert_eq!(
+            cache_dir(env(&[("XDG_CACHE_HOME", "/x")]), home, false).as_deref(),
+            Some("/x/brindle")
+        );
         // A relative XDG_CACHE_HOME is ignored, as the spec says.
-        assert_eq!(cache_dir(env(&[("XDG_CACHE_HOME", "x")]), home, false).as_deref(), Some("/home/u/.cache/brindle"));
-        assert_eq!(cache_dir(env(&[("BRINDLE_CACHE_DIR", "")]), home, false).as_deref(), Some("/home/u/.cache/brindle"));
+        assert_eq!(
+            cache_dir(env(&[("XDG_CACHE_HOME", "x")]), home, false).as_deref(),
+            Some("/home/u/.cache/brindle")
+        );
+        assert_eq!(
+            cache_dir(env(&[("BRINDLE_CACHE_DIR", "")]), home, false).as_deref(),
+            Some("/home/u/.cache/brindle")
+        );
         assert_eq!(cache_dir(env(&[]), None, false), None);
         assert_eq!(
-            cache_dir(env(&[("LOCALAPPDATA", "C:\\Users\\u\\AppData\\Local"), ("XDG_CACHE_HOME", "/x")]), home, true).as_deref(),
+            cache_dir(
+                env(&[
+                    ("LOCALAPPDATA", "C:\\Users\\u\\AppData\\Local"),
+                    ("XDG_CACHE_HOME", "/x")
+                ]),
+                home,
+                true
+            )
+            .as_deref(),
             Some("C:\\Users\\u\\AppData\\Local\\brindle\\cache")
         );
         assert_eq!(cache_dir(env(&[]), Some("C:\\Users\\u"), true), None);
@@ -822,12 +946,27 @@ mod tests {
     fn a_sessions_attachments_directory_is_its_spawns_else_the_caches() {
         let cache = Some("/home/u/.cache/brindle");
         let home = Some("/home/u");
-        assert_eq!(attachments_root(None, cache, home, false), Ok("/home/u/.cache/brindle/attachments".into()));
-        assert_eq!(attachments_root(Some(""), cache, home, false), Ok("/home/u/.cache/brindle/attachments".into()));
-        assert_eq!(attachments_root(Some("~/att"), cache, home, false), Ok("/home/u/att".into()));
-        assert_eq!(attachments_root(Some("/srv/att"), cache, home, false), Ok("/srv/att".into()));
+        assert_eq!(
+            attachments_root(None, cache, home, false),
+            Ok("/home/u/.cache/brindle/attachments".into())
+        );
+        assert_eq!(
+            attachments_root(Some(""), cache, home, false),
+            Ok("/home/u/.cache/brindle/attachments".into())
+        );
+        assert_eq!(
+            attachments_root(Some("~/att"), cache, home, false),
+            Ok("/home/u/att".into())
+        );
+        assert_eq!(
+            attachments_root(Some("/srv/att"), cache, home, false),
+            Ok("/srv/att".into())
+        );
         // A relative one is kept, and refuses attaches.
-        assert_eq!(attachments_root(Some("att"), cache, home, false), Ok("att".into()));
+        assert_eq!(
+            attachments_root(Some("att"), cache, home, false),
+            Ok("att".into())
+        );
         assert!(attachments_root(Some("~/att"), cache, None, false).is_err());
         assert!(attachments_root(None, None, home, false).is_err());
         assert_eq!(
@@ -858,7 +997,14 @@ mod tests {
         // 2000-02-29 (a leap day) and 2100-03-01.
         assert_eq!(&store_name(951_782_400, 0)[..8], "20000229");
         assert_eq!(&store_name(4_107_542_400, 0)[..8], "21000301");
-        for other in ["20261128-00000000000000AB", "2026112800000000000000ab0", "x", "20261128-0000000000000ab", "expires", "1"] {
+        for other in [
+            "20261128-00000000000000AB",
+            "2026112800000000000000ab0",
+            "x",
+            "20261128-0000000000000ab",
+            "expires",
+            "1",
+        ] {
             assert!(!is_store_name(other), "{other}");
         }
     }
@@ -900,7 +1046,10 @@ mod tests {
         fn add(&mut self, client: u32, number: u64, upload: Upload) {
             let (session, id) = (upload.session, upload.id);
             self.begin(client, number, upload);
-            assert_eq!(self.piece(client, session, number, b"ok\n"), Piece::Append { id });
+            assert_eq!(
+                self.piece(client, session, number, b"ok\n"),
+                Piece::Append { id }
+            );
             assert_eq!(self.end(client, session, number), Ok(id));
         }
     }
@@ -912,7 +1061,11 @@ mod tests {
         let mut uploads = Uploads::default();
         let id = AttachmentId(1);
         uploads.begin(1, 7, image(5, 1, 20));
-        assert_eq!(uploads.of_session(5).collect::<Vec<_>>(), [id], "an upload being sent is referenced");
+        assert_eq!(
+            uploads.of_session(5).collect::<Vec<_>>(),
+            [id],
+            "an upload being sent is referenced"
+        );
         assert_eq!(uploads.piece(1, 5, 7, &PNG[..5]), Piece::Append { id });
         assert_eq!(uploads.piece(1, 5, 7, &PNG[5..]), Piece::Append { id });
         assert_eq!(uploads.piece(1, 5, 7, &[0; 4]), Piece::Append { id });
@@ -921,7 +1074,9 @@ mod tests {
         let taken = uploads.take(1, 5, &[7]).unwrap();
         assert_eq!(taken, [image(5, 1, 20)]);
         assert_eq!(
-            taken[0].kind.attachment(taken[0].id, taken[0].name.clone(), taken[0].bytes),
+            taken[0]
+                .kind
+                .attachment(taken[0].id, taken[0].name.clone(), taken[0].bytes),
             Attachment::Image {
                 id,
                 name: "u1".into(),
@@ -937,8 +1092,14 @@ mod tests {
     fn a_second_upload_on_a_connection_waits_for_the_first() {
         let mut uploads = Uploads::default();
         uploads.begin(1, 7, image(5, 1, 20));
-        assert_eq!(uploads.refusal(1, 8), Some(UploadRefusal::InProgress { upload: 7 }));
-        assert_eq!(uploads.refusal(1, 7), Some(UploadRefusal::Taken { upload: 7 }));
+        assert_eq!(
+            uploads.refusal(1, 8),
+            Some(UploadRefusal::InProgress { upload: 7 })
+        );
+        assert_eq!(
+            uploads.refusal(1, 7),
+            Some(UploadRefusal::Taken { upload: 7 })
+        );
         assert_eq!(uploads.refusal(2, 7), None);
         assert_eq!(
             UploadRefusal::InProgress { upload: 7 }.to_string(),
@@ -956,10 +1117,17 @@ mod tests {
         assert_eq!(uploads.piece(1, 5, 7, &PNG[..8]), Piece::Append { id });
         assert_eq!(uploads.piece(1, 5, 7, b"!"), Piece::Failed { id });
         assert_eq!(uploads.piece(1, 5, 7, b"!"), Piece::Dropped { known: true });
-        let refusal = UploadRefusal::PastLength { upload: 7, bytes: 8 };
+        let refusal = UploadRefusal::PastLength {
+            upload: 7,
+            bytes: 8,
+        };
         assert_eq!(uploads.end(1, 5, 7), Err((Some(id), refusal.clone())));
         assert_eq!(refusal.to_string(), "upload 7 got more than its 8 bytes");
-        assert_eq!(uploads.of_session(5).count(), 0, "nothing of it is referenced");
+        assert_eq!(
+            uploads.of_session(5).count(),
+            0,
+            "nothing of it is referenced"
+        );
     }
 
     /// Task 2.1: an end with too few bytes is incomplete, and its file goes.
@@ -967,14 +1135,25 @@ mod tests {
     fn an_end_with_too_few_bytes_is_incomplete() {
         let mut uploads = Uploads::default();
         uploads.begin(1, 7, image(5, 1, 2_097_152));
-        assert_eq!(uploads.piece(1, 5, 7, b"\x89PNG\r\n"), Piece::Append { id: AttachmentId(1) });
+        assert_eq!(
+            uploads.piece(1, 5, 7, b"\x89PNG\r\n"),
+            Piece::Append {
+                id: AttachmentId(1)
+            }
+        );
         let refusal = UploadRefusal::Incomplete {
             upload: 7,
             got: 6,
             bytes: 2_097_152,
         };
-        assert_eq!(uploads.end(1, 5, 7), Err((Some(AttachmentId(1)), refusal.clone())));
-        assert_eq!(refusal.to_string(), "upload 7 is incomplete: 6 of its 2097152 bytes arrived");
+        assert_eq!(
+            uploads.end(1, 5, 7),
+            Err((Some(AttachmentId(1)), refusal.clone()))
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "upload 7 is incomplete: 6 of its 2097152 bytes arrived"
+        );
         assert_eq!(uploads.of_session(5).count(), 0);
     }
 
@@ -985,19 +1164,35 @@ mod tests {
         let mut uploads = Uploads::default();
         let id = AttachmentId(1);
         uploads.begin(1, 7, image(5, 1, 4));
-        assert_eq!(uploads.piece(1, 5, 7, b"\xff\xd8\xff\xe0"), Piece::Failed { id });
+        assert_eq!(
+            uploads.piece(1, 5, 7, b"\xff\xd8\xff\xe0"),
+            Piece::Failed { id }
+        );
         let jpeg = UploadRefusal::WrongType {
             upload: 7,
             declared: ImageType::Png,
             found: Some(ImageType::Jpeg),
         };
         assert_eq!(uploads.end(1, 5, 7), Err((Some(id), jpeg.clone())));
-        assert_eq!(jpeg.to_string(), "upload 7's bytes are a JPEG image, not a PNG");
+        assert_eq!(
+            jpeg.to_string(),
+            "upload 7's bytes are a JPEG image, not a PNG"
+        );
 
         // Twelve bytes that are no image: refused with its twelfth byte.
         let id = AttachmentId(2);
-        uploads.begin(1, 8, Upload { kind: Kind::Image(ImageType::Webp), ..image(5, 2, 40) });
-        assert_eq!(uploads.piece(1, 5, 8, b"RIFF\0\0\0\0WAV"), Piece::Append { id });
+        uploads.begin(
+            1,
+            8,
+            Upload {
+                kind: Kind::Image(ImageType::Webp),
+                ..image(5, 2, 40)
+            },
+        );
+        assert_eq!(
+            uploads.piece(1, 5, 8, b"RIFF\0\0\0\0WAV"),
+            Piece::Append { id }
+        );
         assert_eq!(uploads.piece(1, 5, 8, b"E"), Piece::Failed { id });
         let none = UploadRefusal::WrongType {
             upload: 8,
@@ -1009,7 +1204,10 @@ mod tests {
 
         // An empty image ends as no image.
         uploads.begin(1, 9, image(5, 3, 0));
-        assert!(matches!(uploads.end(1, 5, 9), Err((Some(_), UploadRefusal::WrongType { found: None, .. }))));
+        assert!(matches!(
+            uploads.end(1, 5, 9),
+            Err((Some(_), UploadRefusal::WrongType { found: None, .. }))
+        ));
     }
 
     /// Task 2.1: a text's bytes are checked as UTF-8 across piece
@@ -1024,20 +1222,56 @@ mod tests {
         };
         let euro = "€".as_bytes();
         uploads.begin(1, 1, text(1, 7));
-        assert_eq!(uploads.piece(1, 5, 1, &[b'a', euro[0]]), Piece::Append { id: AttachmentId(1) });
-        assert_eq!(uploads.piece(1, 5, 1, &euro[1..2]), Piece::Append { id: AttachmentId(1) });
-        assert_eq!(uploads.piece(1, 5, 1, &[euro[2], b'b', b'c', b'\n']), Piece::Append { id: AttachmentId(1) });
+        assert_eq!(
+            uploads.piece(1, 5, 1, &[b'a', euro[0]]),
+            Piece::Append {
+                id: AttachmentId(1)
+            }
+        );
+        assert_eq!(
+            uploads.piece(1, 5, 1, &euro[1..2]),
+            Piece::Append {
+                id: AttachmentId(1)
+            }
+        );
+        assert_eq!(
+            uploads.piece(1, 5, 1, &[euro[2], b'b', b'c', b'\n']),
+            Piece::Append {
+                id: AttachmentId(1)
+            }
+        );
         assert_eq!(uploads.end(1, 5, 1), Ok(AttachmentId(1)));
 
         uploads.begin(1, 2, text(2, 2));
-        assert_eq!(uploads.piece(1, 5, 2, &[b'a', euro[0]]), Piece::Append { id: AttachmentId(2) });
+        assert_eq!(
+            uploads.piece(1, 5, 2, &[b'a', euro[0]]),
+            Piece::Append {
+                id: AttachmentId(2)
+            }
+        );
         let open = UploadRefusal::NotText { upload: 2 };
-        assert_eq!(uploads.end(1, 5, 2), Err((Some(AttachmentId(2)), open.clone())));
-        assert_eq!(open.to_string(), "upload 2 isn't text: its bytes aren't UTF-8");
+        assert_eq!(
+            uploads.end(1, 5, 2),
+            Err((Some(AttachmentId(2)), open.clone()))
+        );
+        assert_eq!(
+            open.to_string(),
+            "upload 2 isn't text: its bytes aren't UTF-8"
+        );
 
         uploads.begin(1, 3, text(3, 4));
-        assert_eq!(uploads.piece(1, 5, 3, &[euro[0]]), Piece::Append { id: AttachmentId(3) });
-        assert_eq!(uploads.piece(1, 5, 3, b"abc"), Piece::Failed { id: AttachmentId(3) });
+        assert_eq!(
+            uploads.piece(1, 5, 3, &[euro[0]]),
+            Piece::Append {
+                id: AttachmentId(3)
+            }
+        );
+        assert_eq!(
+            uploads.piece(1, 5, 3, b"abc"),
+            Piece::Failed {
+                id: AttachmentId(3)
+            }
+        );
 
         assert_eq!(utf8_carry(b"", b"\xff"), Err(()));
         assert_eq!(utf8_carry(&euro[..1], &euro[1..2]), Ok(euro[..2].to_vec()));
@@ -1050,16 +1284,43 @@ mod tests {
     #[test]
     fn pieces_and_ends_of_unknown_uploads_are_refused() {
         let mut uploads = Uploads::default();
-        assert_eq!(uploads.piece(1, 5, 7, b"x"), Piece::Dropped { known: false });
+        assert_eq!(
+            uploads.piece(1, 5, 7, b"x"),
+            Piece::Dropped { known: false }
+        );
         uploads.begin(1, 7, upload(5, 1));
-        assert_eq!(uploads.piece(1, 6, 7, b"x"), Piece::Dropped { known: false });
-        assert_eq!(uploads.piece(1, 5, 8, b"x"), Piece::Dropped { known: false });
-        assert_eq!(uploads.piece(2, 5, 7, b"x"), Piece::Dropped { known: false });
-        assert_eq!(uploads.end(1, 5, 8), Err((None, UploadRefusal::Missing { upload: 8 })));
-        assert_eq!(uploads.piece(1, 5, 7, b"ok\n"), Piece::Append { id: AttachmentId(1) });
+        assert_eq!(
+            uploads.piece(1, 6, 7, b"x"),
+            Piece::Dropped { known: false }
+        );
+        assert_eq!(
+            uploads.piece(1, 5, 8, b"x"),
+            Piece::Dropped { known: false }
+        );
+        assert_eq!(
+            uploads.piece(2, 5, 7, b"x"),
+            Piece::Dropped { known: false }
+        );
+        assert_eq!(
+            uploads.end(1, 5, 8),
+            Err((None, UploadRefusal::Missing { upload: 8 }))
+        );
+        assert_eq!(
+            uploads.piece(1, 5, 7, b"ok\n"),
+            Piece::Append {
+                id: AttachmentId(1)
+            }
+        );
         assert_eq!(uploads.end(1, 5, 7), Ok(AttachmentId(1)));
-        assert_eq!(uploads.end(1, 5, 7), Err((Some(AttachmentId(1)), UploadRefusal::Ended { upload: 7 })));
-        assert_eq!(uploads.of_session(5).count(), 0, "an upload ended twice is dropped");
+        assert_eq!(
+            uploads.end(1, 5, 7),
+            Err((Some(AttachmentId(1)), UploadRefusal::Ended { upload: 7 }))
+        );
+        assert_eq!(
+            uploads.of_session(5).count(),
+            0,
+            "an upload ended twice is dropped"
+        );
         assert_eq!(
             UploadRefusal::Ended { upload: 7 }.to_string(),
             "upload 7 has already ended, so it is dropped"
@@ -1073,7 +1334,10 @@ mod tests {
         assert_eq!(uploads.fail(1, "disk full".into()), None);
         uploads.begin(1, 7, upload(5, 1));
         assert_eq!(uploads.fail(1, "disk full".into()), Some(AttachmentId(1)));
-        assert_eq!(uploads.piece(1, 5, 7, b"ok\n"), Piece::Dropped { known: true });
+        assert_eq!(
+            uploads.piece(1, 5, 7, b"ok\n"),
+            Piece::Dropped { known: true }
+        );
         let (_, refusal) = uploads.end(1, 5, 7).unwrap_err();
         assert_eq!(refusal.to_string(), "upload 7 can't be kept: disk full");
     }
@@ -1084,25 +1348,52 @@ mod tests {
         uploads.add(1, 1, upload(5, 1));
         uploads.add(1, 2, upload(5, 2));
         uploads.add(2, 1, upload(5, 3));
-        assert_eq!(uploads.refusal(1, 1), Some(UploadRefusal::Taken { upload: 1 }));
-        assert_eq!(UploadRefusal::Taken { upload: 1 }.to_string(), "upload 1 is already on this connection");
+        assert_eq!(
+            uploads.refusal(1, 1),
+            Some(UploadRefusal::Taken { upload: 1 })
+        );
+        assert_eq!(
+            UploadRefusal::Taken { upload: 1 }.to_string(),
+            "upload 1 is already on this connection"
+        );
         assert_eq!(uploads.refusal(1, 3), None);
         // Another session's is missing, and that one is left alone.
-        assert_eq!(uploads.take(1, 6, &[1]), Err(UploadRefusal::Missing { upload: 1 }));
+        assert_eq!(
+            uploads.take(1, 6, &[1]),
+            Err(UploadRefusal::Missing { upload: 1 })
+        );
         assert_eq!(uploads.of_session(5).count(), 3);
         // In the prompt's order.
-        assert_eq!(uploads.take(1, 5, &[2, 1]), Ok(vec![upload(5, 2), upload(5, 1)]));
-        assert_eq!(uploads.take(1, 5, &[1]), Err(UploadRefusal::Missing { upload: 1 }));
+        assert_eq!(
+            uploads.take(1, 5, &[2, 1]),
+            Ok(vec![upload(5, 2), upload(5, 1)])
+        );
+        assert_eq!(
+            uploads.take(1, 5, &[1]),
+            Err(UploadRefusal::Missing { upload: 1 })
+        );
         assert_eq!(uploads.of_session(5).collect::<Vec<_>>(), [AttachmentId(3)]);
 
         // One missing: the prompt is refused, and its others go with it.
         uploads.add(1, 4, upload(5, 4));
         uploads.add(1, 5, upload(5, 5));
-        assert_eq!(uploads.take(1, 5, &[4, 7]), Err(UploadRefusal::Missing { upload: 7 }));
-        assert_eq!(UploadRefusal::Missing { upload: 7 }.to_string(), "this connection holds no upload 7");
-        assert_eq!(uploads.of_session(5).collect::<BTreeSet<_>>(), BTreeSet::from([AttachmentId(3), AttachmentId(5)]));
+        assert_eq!(
+            uploads.take(1, 5, &[4, 7]),
+            Err(UploadRefusal::Missing { upload: 7 })
+        );
+        assert_eq!(
+            UploadRefusal::Missing { upload: 7 }.to_string(),
+            "this connection holds no upload 7"
+        );
+        assert_eq!(
+            uploads.of_session(5).collect::<BTreeSet<_>>(),
+            BTreeSet::from([AttachmentId(3), AttachmentId(5)])
+        );
         // So does one named twice.
-        assert_eq!(uploads.take(1, 5, &[5, 5]), Err(UploadRefusal::Missing { upload: 5 }));
+        assert_eq!(
+            uploads.take(1, 5, &[5, 5]),
+            Err(UploadRefusal::Missing { upload: 5 })
+        );
         assert_eq!(uploads.of_session(5).collect::<Vec<_>>(), [AttachmentId(3)]);
     }
 
@@ -1127,7 +1418,10 @@ mod tests {
         assert_eq!(uploads.refusal(3, 10), None);
         uploads.begin(3, 10, image(5, 7, 20));
         assert_eq!(uploads.drop_session(5), [image(5, 7, 20)]);
-        assert_eq!(uploads.piece(3, 5, 10, PNG), Piece::Dropped { known: false });
+        assert_eq!(
+            uploads.piece(3, 5, 10, PNG),
+            Piece::Dropped { known: false }
+        );
     }
 
     // --- plan ------------------------------------------------------------
@@ -1175,14 +1469,28 @@ mod tests {
             assert_eq!(kind.limit(), limit);
             assert!(plan(state(&store, &none, &referenced), begin(kind, limit), 0).is_ok());
             let refused = plan(state(&store, &none, &referenced), begin(kind, limit + 1), 0);
-            assert_eq!(refused, Err(Refusal::TooLong { kind, bytes: limit + 1 }));
+            assert_eq!(
+                refused,
+                Err(Refusal::TooLong {
+                    kind,
+                    bytes: limit + 1
+                })
+            );
         }
         assert_eq!(
-            Refusal::TooLong { kind: Kind::Text, bytes: 6_291_456 }.to_string(),
+            Refusal::TooLong {
+                kind: Kind::Text,
+                bytes: 6_291_456
+            }
+            .to_string(),
             "the attached text is 6291456 bytes, over the limit of 5242880 (5 MiB)"
         );
         assert_eq!(
-            Refusal::TooLong { kind: png, bytes: 5_242_881 }.to_string(),
+            Refusal::TooLong {
+                kind: png,
+                bytes: 5_242_881
+            }
+            .to_string(),
             "the attached image is 5242881 bytes, over the limit of 5242880 (5 MiB)"
         );
         assert_eq!(STORE_LIMIT, 64 * 1024 * 1024);
@@ -1190,7 +1498,9 @@ mod tests {
         assert!(plan(state(&store, &full, &referenced), begin(png, 10), 0).is_ok());
         assert_eq!(
             plan(state(&store, &full, &referenced), begin(png, 11), 0),
-            Err(Refusal::StoreFull { held: STORE_LIMIT - 10 })
+            Err(Refusal::StoreFull {
+                held: STORE_LIMIT - 10
+            })
         );
         assert_eq!(
             Refusal::StoreFull { held: 3 }.to_string(),
@@ -1206,13 +1516,19 @@ mod tests {
             kind: Kind::Text,
             bytes: 1,
         };
-        let relative = Store { root: "att".into(), ..store() };
+        let relative = Store {
+            root: "att".into(),
+            ..store()
+        };
         assert!(matches!(
             plan(state(&relative, &kept, &referenced), attach, 0),
             Err(Refusal::NoStore { why }) if why.contains("isn't absolute")
         ));
         let none = Store::default();
-        assert!(matches!(plan(state(&none, &kept, &referenced), attach, 0), Err(Refusal::NoStore { .. })));
+        assert!(matches!(
+            plan(state(&none, &kept, &referenced), attach, 0),
+            Err(Refusal::NoStore { .. })
+        ));
         let store = store();
         let open = StoreState {
             private: Err("its mode is 0755; it must be 0700"),
@@ -1235,13 +1551,25 @@ mod tests {
         assert_eq!(
             plan(state(&store, &kept, &referenced), StoreEvent::Changed, 0),
             Ok(vec![
-                Step::Remove { id: AttachmentId(1), file: file(1) },
-                Step::Remove { id: AttachmentId(2), file: file(2) },
-                Step::Remove { id: AttachmentId(4), file: file(4) },
+                Step::Remove {
+                    id: AttachmentId(1),
+                    file: file(1)
+                },
+                Step::Remove {
+                    id: AttachmentId(2),
+                    file: file(2)
+                },
+                Step::Remove {
+                    id: AttachmentId(4),
+                    file: file(4)
+                },
             ])
         );
         let all = ids(&[1, 2, 3, 4]);
-        assert_eq!(plan(state(&store, &kept, &all), StoreEvent::Changed, 0), Ok(vec![]));
+        assert_eq!(
+            plan(state(&store, &kept, &all), StoreEvent::Changed, 0),
+            Ok(vec![])
+        );
     }
 
     #[test]
@@ -1265,11 +1593,24 @@ mod tests {
             listed("4", false),
         ];
         assert_eq!(
-            plan(state(&store, &none, &referenced), StoreEvent::Adopted { listing: &listing }, 0),
+            plan(
+                state(&store, &none, &referenced),
+                StoreEvent::Adopted { listing: &listing },
+                0
+            ),
             Ok(vec![
-                Step::Know { id: AttachmentId(2), bytes: 5 },
-                Step::Remove { id: AttachmentId(1), file: file(1) },
-                Step::Remove { id: AttachmentId(4), file: file(4) },
+                Step::Know {
+                    id: AttachmentId(2),
+                    bytes: 5
+                },
+                Step::Remove {
+                    id: AttachmentId(1),
+                    file: file(1)
+                },
+                Step::Remove {
+                    id: AttachmentId(4),
+                    file: file(4)
+                },
             ])
         );
     }
@@ -1285,13 +1626,19 @@ mod tests {
                 text: format!("{}\n", 100 + 14 * DAY)
             }])
         );
-        let now = Store { keep_days: 0, ..store.clone() };
+        let now = Store {
+            keep_days: 0,
+            ..store.clone()
+        };
         assert_eq!(
             plan(state(&now, &kept, &referenced), StoreEvent::Ended, 100),
             Ok(vec![Step::RemoveDir { dir: DIR.into() }])
         );
         let none = Store::default();
-        assert_eq!(plan(state(&none, &kept, &referenced), StoreEvent::Ended, 100), Ok(vec![]));
+        assert_eq!(
+            plan(state(&none, &kept, &referenced), StoreEvent::Ended, 100),
+            Ok(vec![])
+        );
     }
 
     /// Decision 4 (refresh, task 2.6): an agent's exit isn't an event of
@@ -1301,9 +1648,15 @@ mod tests {
     /// log still references.
     #[test]
     fn an_agents_exit_writes_no_marker_and_removes_nothing() {
-        let store = Store { keep_days: 0, ..store() };
+        let store = Store {
+            keep_days: 0,
+            ..store()
+        };
         let (kept, referenced) = (kept(&[(1, 1)]), ids(&[1]));
-        assert_eq!(plan(state(&store, &kept, &referenced), StoreEvent::Changed, 100), Ok(vec![]));
+        assert_eq!(
+            plan(state(&store, &kept, &referenced), StoreEvent::Changed, 100),
+            Ok(vec![])
+        );
         assert_eq!(
             plan(state(&store, &kept, &referenced), StoreEvent::Ended, 100),
             Ok(vec![Step::RemoveDir { dir: DIR.into() }])
@@ -1342,9 +1695,17 @@ mod tests {
 
     #[test]
     fn a_core_sweeps_the_default_directory_and_a_session_its_own() {
-        assert_eq!(sweep_root(SweepAt::CoreStart { default: Some("/c/attachments") }), Some("/c/attachments"));
+        assert_eq!(
+            sweep_root(SweepAt::CoreStart {
+                default: Some("/c/attachments")
+            }),
+            Some("/c/attachments")
+        );
         assert_eq!(sweep_root(SweepAt::CoreStart { default: None }), None);
-        assert_eq!(sweep_root(SweepAt::Session { root: "/srv/att" }), Some("/srv/att"));
+        assert_eq!(
+            sweep_root(SweepAt::Session { root: "/srv/att" }),
+            Some("/srv/att")
+        );
         assert_eq!(sweep_root(SweepAt::Session { root: "" }), None);
     }
 }

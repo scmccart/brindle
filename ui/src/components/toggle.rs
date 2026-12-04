@@ -24,13 +24,16 @@
 //! [`Button`]: crate::components::Button
 
 use gpui::{
-    App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable,
-    RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Refineable, RenderOnce, SharedString, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 
 use crate::components::checkbox::{ToggleHandler, toggle_request};
 use crate::components::tooltip::{Tooltip, TooltipFor, TooltipHandler, attach};
-use crate::components::{ACTIVATION_KEYS, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction};
+use crate::components::{
+    ACTIVATION_KEYS, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction,
+};
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::style::{ToggleSize, ToggleVariant, toggle_style};
@@ -74,7 +77,11 @@ impl Toggle {
 
     /// A toggle showing only `icon`: a square, from the size's min width.
     pub fn icon_only(id: impl Into<ElementId>, icon: Icon) -> Self {
-        Self { label: None, icon: Some(icon), ..Self::new(id, "") }
+        Self {
+            label: None,
+            icon: Some(icon),
+            ..Self::new(id, "")
+        }
     }
 
     /// A leading icon before the label.
@@ -138,7 +145,9 @@ impl RenderOnce for Toggle {
         let style = toggle_style(self.variant, self.size, self.pressed, &cx.ui_theme());
         let (pressed, disabled) = (self.pressed, self.disabled);
         let (focus, on_click) = interaction(disabled, self.focus, self.on_click);
-        let focused = focus.as_ref().is_some_and(|handle| handle.is_focused(window));
+        let focused = focus
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window));
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         let tooltip = self.tooltip.filter(|_| !disabled);
         let takes_focus = focus.is_some();
@@ -159,11 +168,15 @@ impl RenderOnce for Toggle {
             .text_color(style.foreground)
             .when_some(style.background, |d, background| d.bg(background))
             .when_some(style.border, |d, border| d.border_1().border_color(border))
-            .when(ring_shown, |d| d.when_some(style.focus_border, |d, border| d.border_color(border)))
+            .when(ring_shown, |d| {
+                d.when_some(style.focus_border, |d, border| d.border_color(border))
+            })
             .when(disabled, |d| d.opacity(DISABLED_OPACITY))
             .when(!disabled, |d| {
-                d.cursor_pointer()
-                    .hover(move |s| s.bg(style.hover_background).text_color(style.hover_foreground))
+                d.cursor_pointer().hover(move |s| {
+                    s.bg(style.hover_background)
+                        .text_color(style.hover_foreground)
+                })
             })
             // Without a handle the press moves focus nowhere, not even to
             // an ancestor that tracks focus.
@@ -172,7 +185,9 @@ impl RenderOnce for Toggle {
             // and space reach it through the tracked handle.
             .when_some(focus, |d, handle| {
                 d.track_focus(&handle)
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_from_pointer(&handle, window, cx))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        focus_from_pointer(&handle, window, cx)
+                    })
             })
             .when_some(on_click, |d, on_click| {
                 activates(
@@ -203,11 +218,16 @@ mod tests {
     fn a_toggle_starts_unpressed_default_and_unfocusable() {
         let toggle = Toggle::new("case", "Aa");
         assert!(!toggle.pressed);
-        assert_eq!((toggle.variant, toggle.size), (ToggleVariant::Default, ToggleSize::Default));
+        assert_eq!(
+            (toggle.variant, toggle.size),
+            (ToggleVariant::Default, ToggleSize::Default)
+        );
         // No handle: it can't take focus, and a press moves focus nowhere.
         assert!(toggle.focus.is_none());
         assert!(toggle.tooltip.is_none());
-        let toggle = Toggle::icon_only("bold", Icon::Check).pressed(true).size(ToggleSize::Sm);
+        let toggle = Toggle::icon_only("bold", Icon::Check)
+            .pressed(true)
+            .size(ToggleSize::Sm);
         assert!(toggle.pressed);
         assert_eq!((toggle.label, toggle.icon), (None, Some(Icon::Check)));
     }
@@ -219,14 +239,21 @@ mod tests {
         assert_eq!(toggle_request(false, false), Some(true));
         assert_eq!(toggle_request(true, false), Some(false));
         assert_eq!(toggle_request(false, true), None);
-        assert_eq!(interaction(true, Some("handle"), Some("on_click")), (None, None));
+        assert_eq!(
+            interaction(true, Some("handle"), Some("on_click")),
+            (None, None)
+        );
         // Enabled without a handle: it still clicks, and takes no focus.
-        assert_eq!(interaction(false, None::<&str>, Some("on_click")), (None, Some("on_click")));
+        assert_eq!(
+            interaction(false, None::<&str>, Some("on_click")),
+            (None, Some("on_click"))
+        );
     }
 
     #[test]
     fn the_tooltip_is_kept_until_render() {
-        let toggle = Toggle::new("regex", ".*").tooltip_for("Regular expression", Some("alt-r".into()));
+        let toggle =
+            Toggle::new("regex", ".*").tooltip_for("Regular expression", Some("alt-r".into()));
         assert!(toggle.tooltip.is_some());
     }
 }

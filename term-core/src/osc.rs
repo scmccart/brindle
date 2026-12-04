@@ -53,7 +53,11 @@ impl Found {
         match self {
             Found::Progress(report) => progress::apply(current, *report),
             Found::PromptStart | Found::Reset => None,
-            Found::Notice(_) | Found::Kitty(_) | Found::Status(_) | Found::Context(_) | Found::Pointer(_) => current,
+            Found::Notice(_)
+            | Found::Kitty(_)
+            | Found::Status(_)
+            | Found::Context(_)
+            | Found::Pointer(_) => current,
         }
     }
 }
@@ -78,9 +82,13 @@ enum State {
     /// After `ESC ]`, reading the OSC number.
     Number,
     /// In the payload of a wanted OSC (`collect`), or of any other OSC.
-    Payload { collect: bool },
+    Payload {
+        collect: bool,
+    },
     /// ESC inside an OSC: `\` completes it, anything else cancels it.
-    PayloadEsc { collect: bool },
+    PayloadEsc {
+        collect: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -95,7 +103,13 @@ pub struct Scanner {
 
 impl Default for Scanner {
     fn default() -> Self {
-        Self { state: State::Ground, number: 0, digits: 0, payload: Vec::new(), overflow: false }
+        Self {
+            state: State::Ground,
+            number: 0,
+            digits: 0,
+            payload: Vec::new(),
+            overflow: false,
+        }
     }
 }
 
@@ -106,7 +120,10 @@ impl Scanner {
 
     /// Scans the next chunk of output and returns what completed in it.
     pub fn scan(&mut self, bytes: &[u8]) -> Vec<Found> {
-        self.scan_positions(bytes).into_iter().map(|(_, found)| found).collect()
+        self.scan_positions(bytes)
+            .into_iter()
+            .map(|(_, found)| found)
+            .collect()
     }
 
     /// [`Scanner::scan`], with the offset just past the byte that completed
@@ -203,7 +220,11 @@ impl Scanner {
                 self.state = State::Payload { collect };
                 if collect {
                     // OSC 99 limits its payload, not its metadata with it.
-                    let limit = if self.number == 99 { kitty::MAX_BODY } else { MAX_PAYLOAD };
+                    let limit = if self.number == 99 {
+                        kitty::MAX_BODY
+                    } else {
+                        MAX_PAYLOAD
+                    };
                     if self.payload.len() < limit {
                         self.payload.push(byte);
                     } else {
@@ -228,7 +249,9 @@ impl Scanner {
             99 => kitty::parse(&payload).map(Found::Kitty),
             777 => parse_osc777(&payload).map(Found::Notice),
             // `133;A` (or VS Code's `633;A`) may carry options after a `;`.
-            133 | 633 => (payload == b"A" || payload.starts_with(b"A;")).then_some(Found::PromptStart),
+            133 | 633 => {
+                (payload == b"A" || payload.starts_with(b"A;")).then_some(Found::PromptStart)
+            }
             7501 => status::parse(&payload).map(Found::Status),
             3008 => context::parse(&payload).map(Found::Context),
             _ => None,
@@ -250,7 +273,11 @@ pub fn parse_osc9(payload: &[u8]) -> Option<Notice> {
         return None;
     }
     let body = clean(&text, MAX_BODY_CHARS);
-    (!body.is_empty()).then(|| Notice { source: Source::Osc9, title: String::new(), body })
+    (!body.is_empty()).then(|| Notice {
+        source: Source::Osc9,
+        title: String::new(),
+        body,
+    })
 }
 
 /// `OSC 777 ; notify ; <title> ; <body>`; the body may contain `;`.
@@ -265,7 +292,11 @@ pub fn parse_osc777(payload: &[u8]) -> Option<Notice> {
     if title.is_empty() && body.is_empty() {
         return None;
     }
-    Some(Notice { source: Source::Osc777, title, body })
+    Some(Notice {
+        source: Source::Osc777,
+        title,
+        body,
+    })
 }
 
 /// Removes control characters, trims, and shortens to `max` characters.
@@ -293,11 +324,19 @@ mod tests {
     }
 
     fn osc9(body: &str) -> Found {
-        Found::Notice(Notice { source: Source::Osc9, title: String::new(), body: body.into() })
+        Found::Notice(Notice {
+            source: Source::Osc9,
+            title: String::new(),
+            body: body.into(),
+        })
     }
 
     fn osc777(title: &str, body: &str) -> Found {
-        Found::Notice(Notice { source: Source::Osc777, title: title.into(), body: body.into() })
+        Found::Notice(Notice {
+            source: Source::Osc777,
+            title: title.into(),
+            body: body.into(),
+        })
     }
 
     fn body(found: &Found) -> &str {
@@ -316,7 +355,8 @@ mod tests {
 
     #[test]
     fn several_in_one_chunk_among_other_output() {
-        let out = b"\x1b[31mred\x1b[0m\x1b]0;title\x07\x1b]9;one\x07text\x1b]777;notify;Two;2\x1b\\";
+        let out =
+            b"\x1b[31mred\x1b[0m\x1b]0;title\x07\x1b]9;one\x07text\x1b]777;notify;Two;2\x1b\\";
         assert_eq!(scan(out), [osc9("one"), osc777("Two", "2")]);
     }
 
@@ -327,11 +367,18 @@ mod tests {
             let mut scanner = Scanner::new();
             let mut found = scanner.scan(&input[..split]);
             found.extend(scanner.scan(&input[split..]));
-            assert_eq!(found, [osc777("Tests", "12 passed; 0 failed"), osc9("done")], "split at {split}");
+            assert_eq!(
+                found,
+                [osc777("Tests", "12 passed; 0 failed"), osc9("done")],
+                "split at {split}"
+            );
         }
         // And one byte at a time.
         let mut scanner = Scanner::new();
-        let found: Vec<Found> = input.iter().flat_map(|b| scanner.scan(std::slice::from_ref(b))).collect();
+        let found: Vec<Found> = input
+            .iter()
+            .flat_map(|b| scanner.scan(std::slice::from_ref(b)))
+            .collect();
         assert_eq!(found.len(), 2);
     }
 
@@ -348,8 +395,13 @@ mod tests {
 
     #[test]
     fn other_oscs_are_ignored() {
-        assert!(scan(b"\x1b]0;9;x\x07\x1b]99;x\x07\x1b]7770;notify;a;b\x07\x1b]52;c;aGk=\x07").is_empty());
-        assert!(scan(b"\x1b]0009;x\x07\x1b]07501;state=idle\x07\x1b]75010;state=idle\x07").is_empty());
+        assert!(
+            scan(b"\x1b]0;9;x\x07\x1b]99;x\x07\x1b]7770;notify;a;b\x07\x1b]52;c;aGk=\x07")
+                .is_empty()
+        );
+        assert!(
+            scan(b"\x1b]0009;x\x07\x1b]07501;state=idle\x07\x1b]75010;state=idle\x07").is_empty()
+        );
         // A number with no payload.
         assert!(scan(b"\x1b]9\x07").is_empty());
     }
@@ -367,8 +419,21 @@ mod tests {
     fn conemu_subcommands_are_not_messages() {
         // `4;…` with a known state is progress (below); the rest are not
         // messages.
-        for seq in ["4", "4;", "4;7;50", "4;x", "9;/home/me", "1;100", "12", "2;box", "3;tab"] {
-            assert!(scan(format!("\x1b]9;{seq}\x07").as_bytes()).is_empty(), "{seq}");
+        for seq in [
+            "4",
+            "4;",
+            "4;7;50",
+            "4;x",
+            "9;/home/me",
+            "1;100",
+            "12",
+            "2;box",
+            "3;tab",
+        ] {
+            assert!(
+                scan(format!("\x1b]9;{seq}\x07").as_bytes()).is_empty(),
+                "{seq}"
+            );
         }
         assert_eq!(scan(b"\x1b]9;42\x07"), [osc9("42")]);
         assert_eq!(scan(b"\x1b]9;0\x07"), [osc9("0")]);
@@ -378,7 +443,9 @@ mod tests {
     }
 
     fn normal(percent: u64) -> Found {
-        Found::Progress(Report::Set(progress::Reported::Normal(Some(progress::Percent::clamped(percent)))))
+        Found::Progress(Report::Set(progress::Reported::Normal(Some(
+            progress::Percent::clamped(percent),
+        ))))
     }
 
     #[test]
@@ -388,11 +455,16 @@ mod tests {
         assert_eq!(scan(b"\x1b]9;4;0\x07"), [Found::Progress(Report::Clear)]);
         assert_eq!(
             scan(b"\x1b]9;4;3\x07"),
-            [Found::Progress(Report::Set(progress::Reported::Indeterminate))]
+            [Found::Progress(Report::Set(
+                progress::Reported::Indeterminate
+            ))]
         );
         // `9;4` is progress, `9;9` a directory (shell integration's), and
         // `9;42` a message.
-        assert_eq!(scan(b"\x1b]9;4;1;5\x07\x1b]9;9;/home\x07\x1b]9;42\x07"), [normal(5), osc9("42")]);
+        assert_eq!(
+            scan(b"\x1b]9;4;1;5\x07\x1b]9;9;/home\x07\x1b]9;42\x07"),
+            [normal(5), osc9("42")]
+        );
     }
 
     #[test]
@@ -417,14 +489,21 @@ mod tests {
 
     #[test]
     fn progress_follows_reports_prompts_and_resets() {
-        let fold = |bytes: &[u8]| scan(bytes).iter().fold(None, |current, found| found.progress_after(current));
+        let fold = |bytes: &[u8]| {
+            scan(bytes)
+                .iter()
+                .fold(None, |current, found| found.progress_after(current))
+        };
         let p = |n| Some(Progress::Normal(progress::Percent::clamped(n)));
         assert_eq!(fold(b"\x1b]9;4;1;40\x07"), p(40));
         assert_eq!(fold(b"\x1b]9;4;1;40\x07\x1b]133;A\x07"), None);
         assert_eq!(fold(b"\x1b]9;4;1;40\x07\x1b]633;A\x07"), None);
         assert_eq!(fold(b"\x1b]9;4;1;40\x07\x1bc"), None);
         // Notices, status reports and other marks leave it.
-        assert_eq!(fold(b"\x1b]9;4;1;40\x07\x1b]9;hi\x07\x1b]7501;state=working\x07\x1b]133;B\x07"), p(40));
+        assert_eq!(
+            fold(b"\x1b]9;4;1;40\x07\x1b]9;hi\x07\x1b]7501;state=working\x07\x1b]133;B\x07"),
+            p(40)
+        );
         // A report after the prompt sets it again.
         assert_eq!(fold(b"\x1b]133;A\x07\x1b]9;4;1;7\x07"), p(7));
         // A context start leaves it.
@@ -452,8 +531,12 @@ mod tests {
 
     #[test]
     fn a_context_sequence_split_at_every_byte_is_found_once() {
-        let input = b"x\x1b]3008;start=c1;type=container;container=web\\x3bdb\x1b\\y\x1b]3008;end=c1\x07";
-        let want = [context(b"start=c1;type=container;container=web\\x3bdb"), context(b"end=c1")];
+        let input =
+            b"x\x1b]3008;start=c1;type=container;container=web\\x3bdb\x1b\\y\x1b]3008;end=c1\x07";
+        let want = [
+            context(b"start=c1;type=container;container=web\\x3bdb"),
+            context(b"end=c1"),
+        ];
         for split in 0..=input.len() {
             let mut scanner = Scanner::new();
             let mut found = scanner.scan(&input[..split]);
@@ -484,14 +567,16 @@ mod tests {
         assert_eq!(scan(b"\x1b]22;crosshair\x07"), [pointer(b"crosshair")]);
         // The empty body is a set of "no shape", and a pop and a query
         // are found too.
-        assert_eq!(scan(b"\x1b]22;\x1b\\\x1b]22;<\x07\x1b]22;?__current__\x07"), [
-            pointer(b""),
-            pointer(b"<"),
-            pointer(b"?__current__")
-        ]);
+        assert_eq!(
+            scan(b"\x1b]22;\x1b\\\x1b]22;<\x07\x1b]22;?__current__\x07"),
+            [pointer(b""), pointer(b"<"), pointer(b"?__current__")]
+        );
         // Nothing Brindle shows, or the number not written as is: nothing.
         assert!(scan(b"\x1b]22;zoom-in\x07\x1b]22;>wait\x07").is_empty());
-        assert!(scan(b"\x1b]022;pointer\x07\x1b]2;pointer\x07\x1b]222;pointer\x07\x1b]22\x07").is_empty());
+        assert!(
+            scan(b"\x1b]022;pointer\x07\x1b]2;pointer\x07\x1b]222;pointer\x07\x1b]22\x07")
+                .is_empty()
+        );
         // Among other output, and other progress-keeping finds.
         assert_eq!(scan(b"a\x1b]22;>grab\x07b"), [pointer(b">grab")]);
         assert_eq!(pointer(b">grab").progress_after(None), None);
@@ -500,7 +585,11 @@ mod tests {
     #[test]
     fn a_pointer_sequence_split_at_every_byte_is_found_once() {
         let input = b"x\x1b]22;>pointer,crosshair\x1b\\y\x1b]22;?pointer,wait\x07z\x1b]22;\x1b\\";
-        let want = [pointer(b">pointer,crosshair"), pointer(b"?pointer,wait"), pointer(b"")];
+        let want = [
+            pointer(b">pointer,crosshair"),
+            pointer(b"?pointer,wait"),
+            pointer(b""),
+        ];
         for split in 0..=input.len() {
             let mut scanner = Scanner::new();
             let mut found = scanner.scan(&input[..split]);
@@ -508,7 +597,11 @@ mod tests {
             assert_eq!(found, want, "split at {split}");
         }
         // The offsets point just past each terminator.
-        let positions: Vec<usize> = Scanner::new().scan_positions(input).into_iter().map(|(at, _)| at).collect();
+        let positions: Vec<usize> = Scanner::new()
+            .scan_positions(input)
+            .into_iter()
+            .map(|(at, _)| at)
+            .collect();
         assert_eq!(positions, [26, 46, 54]);
     }
 
@@ -531,10 +624,19 @@ mod tests {
 
     #[test]
     fn kitty_chunks_with_either_terminator() {
-        assert_eq!(scan(b"\x1b]99;;Hello world\x1b\\"), [kitty(b";Hello world")]);
-        assert_eq!(scan(b"\x1b]99;i=1:d=0;Hello\x07"), [kitty(b"i=1:d=0;Hello")]);
+        assert_eq!(
+            scan(b"\x1b]99;;Hello world\x1b\\"),
+            [kitty(b";Hello world")]
+        );
+        assert_eq!(
+            scan(b"\x1b]99;i=1:d=0;Hello\x07"),
+            [kitty(b"i=1:d=0;Hello")]
+        );
         // The U+2028 between button labels survives the scanner.
-        assert_eq!(scan("\x1b]99;p=buttons;A\u{2028}B\x07".as_bytes()), [kitty("p=buttons;A\u{2028}B".as_bytes())]);
+        assert_eq!(
+            scan("\x1b]99;p=buttons;A\u{2028}B\x07".as_bytes()),
+            [kitty("p=buttons;A\u{2028}B".as_bytes())]
+        );
         // Ignored ones, and the number not written as is: nothing.
         assert!(scan(b"\x1b]99;i=a b;x\x07\x1b]99;no second\x07").is_empty());
         assert!(scan(b"\x1b]099;;x\x07\x1b]9;9;;x\x07\x1b]999;;x\x07").is_empty());
@@ -543,8 +645,12 @@ mod tests {
 
     #[test]
     fn a_kitty_chunk_split_at_every_byte_is_found_once() {
-        let input = "x\x1b]99;i=b:d=0:p=buttons;Allow\u{2028}Deny\x1b\\y\x1b]99;i=b:e=1;SGk=\x07".as_bytes();
-        let want = [kitty("i=b:d=0:p=buttons;Allow\u{2028}Deny".as_bytes()), kitty(b"i=b:e=1;SGk=")];
+        let input = "x\x1b]99;i=b:d=0:p=buttons;Allow\u{2028}Deny\x1b\\y\x1b]99;i=b:e=1;SGk=\x07"
+            .as_bytes();
+        let want = [
+            kitty("i=b:d=0:p=buttons;Allow\u{2028}Deny".as_bytes()),
+            kitty(b"i=b:e=1;SGk="),
+        ];
         for split in 0..=input.len() {
             let mut scanner = Scanner::new();
             let mut found = scanner.scan(&input[..split]);
@@ -559,7 +665,10 @@ mod tests {
         assert!(scan(b"\x1b]99;;hi\x1a").is_empty());
         assert!(scan(b"\x1b]99;;hi\x1b[0m").is_empty());
         // A whole payload fits beside its metadata...
-        let full = format!("\x1b]99;i=long:d=0:a=report;{}\x07", "a".repeat(crate::kitty::MAX_PAYLOAD));
+        let full = format!(
+            "\x1b]99;i=long:d=0:a=report;{}\x07",
+            "a".repeat(crate::kitty::MAX_PAYLOAD)
+        );
         assert_eq!(scan(full.as_bytes()).len(), 1);
         // ...and one past the scanner's limit is dropped, the next kept.
         let mut big = b"\x1b]99;;".to_vec();
@@ -571,10 +680,19 @@ mod tests {
 
     #[test]
     fn osc777_forms() {
-        assert_eq!(scan(b"\x1b]777;notify;;only body\x07"), [osc777("", "only body")]);
-        assert_eq!(scan(b"\x1b]777;notify;only title\x07"), [osc777("only title", "")]);
+        assert_eq!(
+            scan(b"\x1b]777;notify;;only body\x07"),
+            [osc777("", "only body")]
+        );
+        assert_eq!(
+            scan(b"\x1b]777;notify;only title\x07"),
+            [osc777("only title", "")]
+        );
         assert!(scan(b"\x1b]777;notify;;\x07").is_empty());
-        assert!(scan(b"\x1b]777;precmd\x07\x1b]777;preexec\x07\x1b]777;container;push;x\x07").is_empty());
+        assert!(
+            scan(b"\x1b]777;precmd\x07\x1b]777;preexec\x07\x1b]777;container;push;x\x07")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -582,7 +700,10 @@ mod tests {
         // C0 bytes inside the payload are dropped by the scanner; other
         // control characters (C1, DEL) by the clean-up.
         assert_eq!(scan(b"\x1b]9; a\x01b\x7f\xc2\x85c \x07"), [osc9("abc")]);
-        assert_eq!(scan(b"\x1b]9;caf\xc3\xa9 \xff\x07"), [osc9("café \u{fffd}")]);
+        assert_eq!(
+            scan(b"\x1b]9;caf\xc3\xa9 \xff\x07"),
+            [osc9("café \u{fffd}")]
+        );
         let long = "x".repeat(MAX_BODY_CHARS + 10);
         let notice = parse_osc9(long.as_bytes()).unwrap();
         assert_eq!(notice.body.chars().count(), MAX_BODY_CHARS);
@@ -603,10 +724,19 @@ mod tests {
                 msg: None,
             },
         });
-        assert_eq!(scan(b"\x1b]7501;state=working:app=x\x1b\\"), std::slice::from_ref(&report));
-        assert_eq!(scan(b"\x1b]7501;state=working:app=x\x07"), std::slice::from_ref(&report));
+        assert_eq!(
+            scan(b"\x1b]7501;state=working:app=x\x1b\\"),
+            std::slice::from_ref(&report)
+        );
+        assert_eq!(
+            scan(b"\x1b]7501;state=working:app=x\x07"),
+            std::slice::from_ref(&report)
+        );
         assert_eq!(scan(b"\x1b]7501;?\x1b\\"), [Found::Status(Message::Query)]);
-        assert_eq!(scan(b"\x1b]7501;state=clear\x07"), [Found::Status(Message::Clear { id: None })]);
+        assert_eq!(
+            scan(b"\x1b]7501;state=clear\x07"),
+            [Found::Status(Message::Clear { id: None })]
+        );
         // Ignored reports yield nothing, and don't disturb what follows.
         assert_eq!(scan(b"\x1b]7501;state=odd\x07\x1b]9;hi\x07"), [osc9("hi")]);
         // Split anywhere.
@@ -627,7 +757,10 @@ mod tests {
         // VS Code's prompt start is the same, and its other kinds are not.
         assert_eq!(scan(b"\x1b]633;A\x07"), [Found::PromptStart]);
         assert!(scan(b"\x1b]633;E;A\x07\x1b]633;P;Cwd=/A\x07\x1b]6330;A\x07").is_empty());
-        assert_eq!(scan(b"a\x1bcb\x1b[0m\x1b]9;x\x07"), [Found::Reset, osc9("x")]);
+        assert_eq!(
+            scan(b"a\x1bcb\x1b[0m\x1b]9;x\x07"),
+            [Found::Reset, osc9("x")]
+        );
         // `ESC c` inside an OSC cancels it, as any other ESC does.
         assert_eq!(scan(b"\x1b]9;lost\x1bc"), [Found::Reset]);
         assert!(scan(b"\x1b[c").is_empty(), "DA, not RIS");

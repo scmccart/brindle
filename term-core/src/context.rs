@@ -187,9 +187,10 @@ impl Fields {
     fn badge(&self) -> Option<Badge> {
         let text = |field: &Option<Text>| field.as_ref().map(|t| t.as_str().to_owned());
         let (kind, label) = match self.kind? {
-            Kind::Elevate | Kind::Chpriv => {
-                (BadgeKind::Privileged, text(&self.targetuser).unwrap_or_else(|| "elevated".into()))
-            }
+            Kind::Elevate | Kind::Chpriv => (
+                BadgeKind::Privileged,
+                text(&self.targetuser).unwrap_or_else(|| "elevated".into()),
+            ),
             Kind::Remote => {
                 let label = match (&self.targetuser, &self.targethost) {
                     (Some(user), Some(host)) => format!("{}@{}", user.as_str(), host.as_str()),
@@ -198,8 +199,14 @@ impl Fields {
                 };
                 (BadgeKind::Elsewhere, label)
             }
-            Kind::Container => (BadgeKind::Elsewhere, text(&self.container).unwrap_or_else(|| "container".into())),
-            Kind::Vm => (BadgeKind::Elsewhere, text(&self.vm).unwrap_or_else(|| "vm".into())),
+            Kind::Container => (
+                BadgeKind::Elsewhere,
+                text(&self.container).unwrap_or_else(|| "container".into()),
+            ),
+            Kind::Vm => (
+                BadgeKind::Elsewhere,
+                text(&self.vm).unwrap_or_else(|| "vm".into()),
+            ),
             // run0 reports its root login as a session, never as an
             // elevate, and never ends it; only a root target is notable.
             Kind::Session => match self.targetuser.as_ref().map(Text::as_str) {
@@ -213,7 +220,10 @@ impl Fields {
             | Kind::Boot
             | Kind::App => return None,
         };
-        Some(Badge { kind, label: shorten(&label) })
+        Some(Badge {
+            kind,
+            label: shorten(&label),
+        })
     }
 }
 
@@ -276,7 +286,9 @@ fn decode(raw: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn hex(byte: u8) -> Option<u8> {
-    char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok())
+    char::from(byte)
+        .to_digit(16)
+        .and_then(|digit| u8::try_from(digit).ok())
 }
 
 /// `text` for a payload: `;`, `\` and bytes outside 0x20–0x7E as `\xHH`,
@@ -365,7 +377,10 @@ pub enum Elevation {
 /// ([`Contexts::notable`]), if any.
 pub fn badge(notable: Option<Badge>, elevation: Elevation) -> Option<Badge> {
     match elevation {
-        Elevation::Elevated => Some(Badge { kind: BadgeKind::Privileged, label: ELEVATED_LABEL.to_owned() }),
+        Elevation::Elevated => Some(Badge {
+            kind: BadgeKind::Privileged,
+            label: ELEVATED_LABEL.to_owned(),
+        }),
         Elevation::Standard | Elevation::Unknown => notable,
     }
 }
@@ -426,7 +441,10 @@ impl Contexts {
     /// The badge of the innermost context of a notable kind (`elevate`,
     /// `chpriv`, `remote`, `container`, `vm`), if any.
     pub fn notable(&self) -> Option<Badge> {
-        self.stack.iter().rev().find_map(|(_, fields)| fields.badge())
+        self.stack
+            .iter()
+            .rev()
+            .find_map(|(_, fields)| fields.badge())
     }
 
     /// One `OSC 3008` payload per open context, outermost first: fed in
@@ -463,7 +481,10 @@ impl Contexts {
             .iter()
             .map(|(id, fields)| {
                 let kind = fields.kind.map_or("none", Kind::name);
-                let label = fields.badge().map(|badge| format!(" label={:?}", badge.label)).unwrap_or_default();
+                let label = fields
+                    .badge()
+                    .map(|badge| format!(" label={:?}", badge.label))
+                    .unwrap_or_default();
                 format!("--- context id={:?} type={kind}{label}\n", id.as_str())
             })
             .collect()
@@ -494,7 +515,10 @@ mod tests {
     }
 
     fn active(contexts: &Contexts) -> Option<(&str, &Fields)> {
-        contexts.iter().last().map(|(id, fields)| (id.as_str(), fields))
+        contexts
+            .iter()
+            .last()
+            .map(|(id, fields)| (id.as_str(), fields))
     }
 
     fn text(value: &str) -> Option<Text> {
@@ -517,7 +541,10 @@ mod tests {
         assert_eq!(parse(b""), None);
         assert_eq!(parse(b"start"), None);
         assert_eq!(parse(b"begin=a1"), None);
-        assert_eq!(parse(b"end=a1;exit=failure;status=1"), Some(Message::End(ContextId("a1".into()))));
+        assert_eq!(
+            parse(b"end=a1;exit=failure;status=1"),
+            Some(Message::End(ContextId("a1".into())))
+        );
         assert!(after(&["type=elevate;start=a1"]).is_empty());
     }
 
@@ -535,13 +562,27 @@ mod tests {
     fn bad_ids_are_ignored() {
         let long = format!("start={}", "x".repeat(65));
         let longest = format!("start={}", "x".repeat(64));
-        for payload in ["start=", "start=a\\", "start=a\\x4", "start=a\\y41", "start=a\\x0a", "start=caf\\xc3\\xa9", &long] {
+        for payload in [
+            "start=",
+            "start=a\\",
+            "start=a\\x4",
+            "start=a\\y41",
+            "start=a\\x0a",
+            "start=caf\\xc3\\xa9",
+            &long,
+        ] {
             assert_eq!(parse(payload.as_bytes()), None, "{payload:?}");
         }
-        assert!(matches!(parse(longest.as_bytes()), Some(Message::Start(..))));
+        assert!(matches!(
+            parse(longest.as_bytes()),
+            Some(Message::Start(..))
+        ));
         // An escape counts as the one byte it decodes to.
         let escaped = format!("start={}", "\\x41".repeat(64));
-        assert!(matches!(parse(escaped.as_bytes()), Some(Message::Start(..))));
+        assert!(matches!(
+            parse(escaped.as_bytes()),
+            Some(Message::Start(..))
+        ));
     }
 
     #[test]
@@ -564,7 +605,10 @@ mod tests {
         let contexts = after(&[&payload]);
         let fields = active(&contexts).unwrap().1;
         assert_eq!(fields.kind, Some(Kind::Vm));
-        assert_eq!((&fields.vm, &fields.user, &fields.cwd, &fields.comm), (&None, &None, &None, &None));
+        assert_eq!(
+            (&fields.vm, &fields.user, &fields.cwd, &fields.comm),
+            (&None, &None, &None, &None)
+        );
         assert_eq!(fields.hostname, text(&longest));
         assert_eq!(fields.targethost, text("host"));
         // DEL and C1 controls count as controls.
@@ -582,7 +626,11 @@ mod tests {
 
     #[test]
     fn a_new_start_nests_under_the_active_context() {
-        let contexts = after(&["start=a;type=session", "start=b;type=shell", "start=c;type=command"]);
+        let contexts = after(&[
+            "start=a;type=session",
+            "start=b;type=shell",
+            "start=c;type=command",
+        ]);
         assert_eq!(ids(&contexts), ["a", "b", "c"]);
     }
 
@@ -603,10 +651,17 @@ mod tests {
 
     #[test]
     fn starting_a_known_id_updates_it_and_ends_its_subcontexts() {
-        let contexts = after(&["start=a;type=shell", "start=b;type=command", "start=a;type=elevate;targetuser=root"]);
+        let contexts = after(&[
+            "start=a;type=shell",
+            "start=b;type=command",
+            "start=a;type=elevate;targetuser=root",
+        ]);
         assert_eq!(ids(&contexts), ["a"]);
         let fields = active(&contexts).unwrap().1;
-        assert_eq!((fields.kind, &fields.targetuser), (Some(Kind::Elevate), &text("root")));
+        assert_eq!(
+            (fields.kind, &fields.targetuser),
+            (Some(Kind::Elevate), &text("root"))
+        );
         // The same start again changes nothing.
         let mut contexts = after(&["start=a;type=shell"]);
         assert!(!contexts.apply(parse(b"start=a;type=shell").unwrap()));
@@ -620,7 +675,10 @@ mod tests {
         assert_eq!(contexts.iter().count(), MAX_DEPTH);
         assert_eq!(active(&contexts).unwrap().0, "c32");
         assert!(!contexts.apply(parse(b"start=c34").unwrap()));
-        assert!(!contexts.apply(parse(b"end=c33").unwrap()), "the 33rd was never recorded");
+        assert!(
+            !contexts.apply(parse(b"end=c33").unwrap()),
+            "the 33rd was never recorded"
+        );
         assert!(contexts.apply(parse(b"end=c32").unwrap()));
         assert_eq!(active(&contexts).unwrap().0, "c31");
         // An update of a known one is not a new start.
@@ -637,24 +695,40 @@ mod tests {
     }
 
     fn badge(payloads: &[&str]) -> Option<(BadgeKind, String)> {
-        after(payloads).notable().map(|badge| (badge.kind(), badge.label().to_owned()))
+        after(payloads)
+            .notable()
+            .map(|badge| (badge.kind(), badge.label().to_owned()))
     }
 
     #[test]
     fn the_notable_context_is_the_innermost_notable_kind() {
         use BadgeKind::{Elsewhere, Privileged};
-        assert_eq!(badge(&["start=c;type=container;container=web", "start=s;type=shell"]), Some((Elsewhere, "web".into())));
+        assert_eq!(
+            badge(&["start=c;type=container;container=web", "start=s;type=shell"]),
+            Some((Elsewhere, "web".into()))
+        );
         assert_eq!(badge(&["start=a;type=session", "start=b;type=shell"]), None);
         assert_eq!(badge(&[]), None);
         assert_eq!(
-            badge(&["start=c;type=container;container=web", "start=e;type=elevate;targetuser=root"]),
+            badge(&[
+                "start=c;type=container;container=web",
+                "start=e;type=elevate;targetuser=root"
+            ]),
             Some((Privileged, "root".into()))
         );
         assert_eq!(
-            badge(&["start=e;type=elevate;targetuser=root", "start=c;type=container;container=web", "start=s;type=shell"]),
+            badge(&[
+                "start=e;type=elevate;targetuser=root",
+                "start=c;type=container;container=web",
+                "start=s;type=shell"
+            ]),
             Some((Elsewhere, "web".into()))
         );
-        assert_eq!(badge(&["start=x;type=spaceship;container=web"]), None, "an untyped context is not notable");
+        assert_eq!(
+            badge(&["start=x;type=spaceship;container=web"]),
+            None,
+            "an untyped context is not notable"
+        );
     }
 
     /// What systemd 259.9's `run0 bash` sends: no elevate, a root session
@@ -669,7 +743,10 @@ mod tests {
         let contexts = after(&[RUN0_SESSION]);
         let (id, fields) = active(&contexts).unwrap();
         assert_eq!(id, "bdb3ea70355040c9979877f40a12ac0a");
-        assert_eq!((fields.kind, &fields.targetuser), (Some(Kind::Session), &text("root")));
+        assert_eq!(
+            (fields.kind, &fields.targetuser),
+            (Some(Kind::Session), &text("root"))
+        );
         let notable = contexts.notable().unwrap();
         assert_eq!((notable.kind(), notable.label()), (Privileged, "root"));
         // Any other target user, or none, is an ordinary login.
@@ -696,27 +773,60 @@ mod tests {
     #[test]
     fn labels_follow_the_kind() {
         use BadgeKind::{Elsewhere, Privileged};
-        assert_eq!(badge(&["start=e;type=elevate"]), Some((Privileged, "elevated".into())));
-        assert_eq!(badge(&["start=e;type=chpriv;targetuser=nobody"]), Some((Privileged, "nobody".into())));
-        assert_eq!(badge(&["start=e;type=chpriv;user=me"]), Some((Privileged, "elevated".into())));
-        assert_eq!(badge(&["start=r;type=remote;targetuser=me;targethost=box"]), Some((Elsewhere, "me@box".into())));
-        assert_eq!(badge(&["start=r;type=remote;targethost=box"]), Some((Elsewhere, "box".into())));
-        assert_eq!(badge(&["start=r;type=remote;targetuser=me;hostname=here"]), Some((Elsewhere, "remote".into())));
-        assert_eq!(badge(&["start=c;type=container"]), Some((Elsewhere, "container".into())));
-        assert_eq!(badge(&["start=v;type=vm;vm=win11"]), Some((Elsewhere, "win11".into())));
+        assert_eq!(
+            badge(&["start=e;type=elevate"]),
+            Some((Privileged, "elevated".into()))
+        );
+        assert_eq!(
+            badge(&["start=e;type=chpriv;targetuser=nobody"]),
+            Some((Privileged, "nobody".into()))
+        );
+        assert_eq!(
+            badge(&["start=e;type=chpriv;user=me"]),
+            Some((Privileged, "elevated".into()))
+        );
+        assert_eq!(
+            badge(&["start=r;type=remote;targetuser=me;targethost=box"]),
+            Some((Elsewhere, "me@box".into()))
+        );
+        assert_eq!(
+            badge(&["start=r;type=remote;targethost=box"]),
+            Some((Elsewhere, "box".into()))
+        );
+        assert_eq!(
+            badge(&["start=r;type=remote;targetuser=me;hostname=here"]),
+            Some((Elsewhere, "remote".into()))
+        );
+        assert_eq!(
+            badge(&["start=c;type=container"]),
+            Some((Elsewhere, "container".into()))
+        );
+        assert_eq!(
+            badge(&["start=v;type=vm;vm=win11"]),
+            Some((Elsewhere, "win11".into()))
+        );
         assert_eq!(badge(&["start=v;type=vm"]), Some((Elsewhere, "vm".into())));
     }
 
     #[test]
     fn long_labels_end_in_an_ellipsis_at_24_characters() {
         let exact = "a".repeat(24);
-        assert_eq!(badge(&[&format!("start=c;type=container;container={exact}")]).unwrap().1, exact);
-        let label = badge(&["start=c;type=container;container=a-very-long-container-name-indeed"]).unwrap().1;
+        assert_eq!(
+            badge(&[&format!("start=c;type=container;container={exact}")])
+                .unwrap()
+                .1,
+            exact
+        );
+        let label = badge(&["start=c;type=container;container=a-very-long-container-name-indeed"])
+            .unwrap()
+            .1;
         assert_eq!(label, "a-very-long-container-n…");
         assert_eq!(label.chars().count(), 24);
         // Characters, not bytes.
         let wide = "é".repeat(30);
-        let label = badge(&[&format!("start=c;type=container;container={wide}")]).unwrap().1;
+        let label = badge(&[&format!("start=c;type=container;container={wide}")])
+            .unwrap()
+            .1;
         assert_eq!(label, format!("{}…", "é".repeat(23)));
     }
 
@@ -729,32 +839,54 @@ mod tests {
         ]);
         assert_eq!(contexts.iter().count(), 3);
         let payloads = contexts.encode();
-        assert!(payloads.iter().all(|p| p.bytes().all(|b| (0x20..=0x7e).contains(&b))), "{payloads:?}");
-        assert_eq!(payloads[0], "start=a\\x3bb\\x5c;type=elevate;user=me;targetuser=root");
+        assert!(
+            payloads
+                .iter()
+                .all(|p| p.bytes().all(|b| (0x20..=0x7e).contains(&b))),
+            "{payloads:?}"
+        );
+        assert_eq!(
+            payloads[0],
+            "start=a\\x3bb\\x5c;type=elevate;user=me;targetuser=root"
+        );
         let back = after(&payloads.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(back, contexts);
         assert!(Contexts::default().encode().is_empty());
     }
 
     fn badge_with(payloads: &[&str], elevation: Elevation) -> Option<(BadgeKind, String)> {
-        super::badge(after(payloads).notable(), elevation).map(|badge| (badge.kind(), badge.label().to_owned()))
+        super::badge(after(payloads).notable(), elevation)
+            .map(|badge| (badge.kind(), badge.label().to_owned()))
     }
 
     #[test]
     fn an_elevated_program_alone_gets_a_privileged_administrator_badge() {
         use BadgeKind::Privileged;
-        assert_eq!(badge_with(&[], Elevation::Elevated), Some((Privileged, "Administrator".into())));
+        assert_eq!(
+            badge_with(&[], Elevation::Elevated),
+            Some((Privileged, "Administrator".into()))
+        );
         // Contexts of no notable kind leave it so.
-        assert_eq!(badge_with(&["start=s;type=shell"], Elevation::Elevated), Some((Privileged, "Administrator".into())));
+        assert_eq!(
+            badge_with(&["start=s;type=shell"], Elevation::Elevated),
+            Some((Privileged, "Administrator".into()))
+        );
         let elevated = super::badge(None, Elevation::Elevated).unwrap();
-        assert_eq!(elevated.describe(), "kind=privileged label=\"Administrator\"");
+        assert_eq!(
+            elevated.describe(),
+            "kind=privileged label=\"Administrator\""
+        );
     }
 
     #[test]
     fn a_standard_or_unread_elevation_gives_no_badge() {
         for elevation in [Elevation::Standard, Elevation::Unknown] {
             assert_eq!(badge_with(&[], elevation), None, "{elevation:?}");
-            assert_eq!(badge_with(&["start=s;type=shell"], elevation), None, "{elevation:?}");
+            assert_eq!(
+                badge_with(&["start=s;type=shell"], elevation),
+                None,
+                "{elevation:?}"
+            );
         }
     }
 
@@ -764,10 +896,28 @@ mod tests {
     fn a_detected_elevation_wins_over_any_announced_context() {
         use BadgeKind::Privileged;
         let administrator = Some((Privileged, "Administrator".into()));
-        assert_eq!(badge_with(&["start=c1;type=container;container=web"], Elevation::Elevated), administrator);
-        assert_eq!(badge_with(&["start=e;type=elevate;targetuser=guest"], Elevation::Elevated), administrator);
-        assert_eq!(badge_with(&["start=r;type=remote;targethost=box"], Elevation::Elevated), administrator);
-        assert_eq!(badge_with(&RUN0_SESSION_STACK, Elevation::Elevated), administrator);
+        assert_eq!(
+            badge_with(
+                &["start=c1;type=container;container=web"],
+                Elevation::Elevated
+            ),
+            administrator
+        );
+        assert_eq!(
+            badge_with(
+                &["start=e;type=elevate;targetuser=guest"],
+                Elevation::Elevated
+            ),
+            administrator
+        );
+        assert_eq!(
+            badge_with(&["start=r;type=remote;targethost=box"], Elevation::Elevated),
+            administrator
+        );
+        assert_eq!(
+            badge_with(&RUN0_SESSION_STACK, Elevation::Elevated),
+            administrator
+        );
     }
 
     #[test]
@@ -784,7 +934,11 @@ mod tests {
                 Some((Privileged, "guest".into())),
                 "{elevation:?}"
             );
-            assert_eq!(badge_with(&RUN0_SESSION_STACK, elevation), Some((Privileged, "root".into())), "{elevation:?}");
+            assert_eq!(
+                badge_with(&RUN0_SESSION_STACK, elevation),
+                Some((Privileged, "root".into())),
+                "{elevation:?}"
+            );
         }
     }
 
@@ -792,15 +946,24 @@ mod tests {
 
     #[test]
     fn describe_prints_one_line_per_context() {
-        let contexts = after(&["start=s;type=session", "start=e;type=elevate;targetuser=root", "start=x\"y"]);
+        let contexts = after(&[
+            "start=s;type=session",
+            "start=e;type=elevate;targetuser=root",
+            "start=x\"y",
+        ]);
         assert_eq!(
             contexts.describe(),
             "--- context id=\"s\" type=session\n--- context id=\"e\" type=elevate label=\"root\"\n\
              --- context id=\"x\\\"y\" type=none\n"
         );
         assert_eq!(Contexts::default().describe(), "");
-        assert_eq!(contexts.notable().unwrap().describe(), "kind=privileged label=\"root\"");
-        let remote = after(&["start=r;type=remote;targethost=box"]).notable().unwrap();
+        assert_eq!(
+            contexts.notable().unwrap().describe(),
+            "kind=privileged label=\"root\""
+        );
+        let remote = after(&["start=r;type=remote;targethost=box"])
+            .notable()
+            .unwrap();
         assert_eq!(remote.describe(), "kind=elsewhere label=\"box\"");
     }
 }

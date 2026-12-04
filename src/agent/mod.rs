@@ -63,27 +63,27 @@ use gpui::{App, Context, EventEmitter, Subscription, Task};
 use parking_lot::Mutex;
 
 use crate::FirstPrompt;
+use crate::agent::commands::CompletionKey;
 use crate::agent::login::{AgentCommand, TerminalLogin};
 use crate::agent::model::{
-    Absorbed, AfterLogin, CancelLogin, ChatModel, Due, Fetch, First, KeyOutcome, LaunchChoice, Leaving, Link, ListDone,
-    ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, Replied, Sent, Splice,
-    Submit, Unqueue,
+    Absorbed, AfterLogin, CancelLogin, ChatModel, Choose, Due, Fetch, First, KeyOutcome,
+    LaunchChoice, Leaving, Link, ListDone, ListFor, LoginChoice, LoginZoneEnd, NotSent, Offer,
+    OnChoosing, ProfileFound, Replied, Sent, Splice, Submit, Unqueue,
 };
-use crate::agent::commands::CompletionKey;
-use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::shared::AgentShared;
-use crate::agent::tool::ToolPolicy;
 use crate::agent::sink::{AgentEvent, Feed, Sink, Taker};
+use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::spawn::{AgentRestartRequest, OpenedBy, agent_spawn_request, continuing_profile};
+use crate::agent::tool::ToolPolicy;
 use crate::agent::transcript::{Conversation, EntryId};
 use crate::config::{Config, Profile};
 use crate::notify::osc::{Notice, Source};
-use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind};
-use brindle_remote_protocol::{RequestId, SessionId};
 use crate::server::{AgentStart, Host, SessionKey, Unsupported};
 use crate::settings::Settings;
-use crate::zone_feed::pace::{self, Pace};
 use crate::zone_feed::ZoneEvent;
+use crate::zone_feed::pace::{self, Pace};
+use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind};
+use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_term_core::status::State;
 
 /// The requests an agent zone sends its session: the terminal server's
@@ -153,12 +153,14 @@ pub trait Requests {
 /// Opens an agent zone's session on a host (`server::agent_link`), or a
 /// test's fake: how a zone starts, attaches, and continues its conversation
 /// in a new session.
-pub(crate) type Connect = Box<dyn Fn(Host, AgentStart, Sink) -> Result<Box<dyn Requests>, Unsupported>>;
+pub(crate) type Connect =
+    Box<dyn Fn(Host, AgentStart, Sink) -> Result<Box<dyn Requests>, Unsupported>>;
 
 /// The terminal server's [`Connect`].
 fn server_connect() -> Connect {
     Box::new(|host, start, sink| {
-        crate::server::agent_link(host, start, Box::new(sink)).map(|link| Box::new(link) as Box<dyn Requests>)
+        crate::server::agent_link(host, start, Box::new(sink))
+            .map(|link| Box::new(link) as Box<dyn Requests>)
     })
 }
 
@@ -321,32 +323,50 @@ pub struct AgentListed(pub Result<conversations::Page, String>);
 /// file's first bytes read: an image is read whole, a remote agent's text
 /// too, each at most its limit and a byte; a local agent's text is a link.
 pub(crate) fn read_dropped(paths: &[PathBuf], local: bool) -> Vec<Result<model::Draft, String>> {
-    let dropped: Vec<model::Dropped> = paths.iter().map(|path| model::Dropped { path: path.clone(), dir: path.is_dir() }).collect();
+    let dropped: Vec<model::Dropped> = paths
+        .iter()
+        .map(|path| model::Dropped {
+            path: path.clone(),
+            dir: path.is_dir(),
+        })
+        .collect();
     model::drop_plan(&dropped)
         .into_iter()
         .map(|step| match step {
             model::DropStep::Refuse { name, why } => Err(why.text(&name)),
-            model::DropStep::Read { path, name } => read_dropped_file(&path, &name, local).map_err(|why| why.text(&name)),
+            model::DropStep::Read { path, name } => {
+                read_dropped_file(&path, &name, local).map_err(|why| why.text(&name))
+            }
         })
         .collect()
 }
 
 /// One dropped file's draft: its head read, then as much of it as
 /// [`model::drop_read`] says, decided by [`model::dropped_file`].
-fn read_dropped_file(path: &std::path::Path, name: &str, local: bool) -> Result<model::Draft, model::DropRefusal> {
+fn read_dropped_file(
+    path: &std::path::Path,
+    name: &str,
+    local: bool,
+) -> Result<model::Draft, model::DropRefusal> {
     use std::io::Read as _;
     let unreadable = |error: std::io::Error| model::DropRefusal::Unreadable(error.to_string());
     let mut file = std::fs::File::open(path).map_err(unreadable)?;
     let size = file.metadata().map_err(unreadable)?.len();
     let mut head = Vec::new();
-    (&mut file).take(transcript::IMAGE_HEAD as u64).read_to_end(&mut head).map_err(unreadable)?;
+    (&mut file)
+        .take(transcript::IMAGE_HEAD as u64)
+        .read_to_end(&mut head)
+        .map_err(unreadable)?;
     let read_for = model::drop_read(&head, local);
     let read = match read_for.read_limit() {
         0 => Ok(Vec::new()),
         limit => {
             let mut bytes = head;
             let rest = limit.saturating_sub(bytes.len() as u64);
-            file.take(rest).read_to_end(&mut bytes).map(|_| bytes).map_err(|error| error.to_string())
+            file.take(rest)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+                .map_err(|error| error.to_string())
         }
     };
     model::dropped_file(name, &path.to_string_lossy(), read_for, size, read)
@@ -454,19 +474,47 @@ impl Agent {
     ) -> Self {
         let home = dirs::home_dir();
         let directory = spawn::directory(profile, host, cwd.clone(), &opened, home.as_deref());
-        let model = ChatModel::choosing(profile.name.clone(), first, launch, Self::dir_shown(host, directory.as_deref()));
-        Self::spawned(model, profile, host, cwd, opened, AgentSpawnRequest::choosing, cx)
+        let model = ChatModel::choosing(
+            profile.name.clone(),
+            first,
+            launch,
+            Self::dir_shown(host, directory.as_deref()),
+        );
+        Self::spawned(
+            model,
+            profile,
+            host,
+            cwd,
+            opened,
+            AgentSpawnRequest::choosing,
+            cx,
+        )
     }
 
     /// Starts an agent of `profile` on `host` in `cwd` continuing the listed
     /// conversation `id` there (a conversation chosen from a list another
     /// zone's agent gave, decision 5): `SPAWN_AGENT` with the conversation,
     /// as a continue in a new session.
-    pub fn spawn_continuing(profile: &Profile, host: &Host, cwd: Option<PathBuf>, id: &str, cx: &mut Context<Self>) -> Self {
+    pub fn spawn_continuing(
+        profile: &Profile,
+        host: &Host,
+        cwd: Option<PathBuf>,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let home = dirs::home_dir();
-        let directory = spawn::directory(profile, host, cwd.clone(), &OpenedBy::Window, home.as_deref());
+        let directory = spawn::directory(
+            profile,
+            host,
+            cwd.clone(),
+            &OpenedBy::Window,
+            home.as_deref(),
+        );
         let model = ChatModel::new(profile.name.clone(), None);
-        let (id, dir) = (id.to_string(), directory.map(|dir| dir.to_string_lossy().into_owned()));
+        let (id, dir) = (
+            id.to_string(),
+            directory.map(|dir| dir.to_string_lossy().into_owned()),
+        );
         let shape = move |request: AgentSpawnRequest| {
             // The spawn's own directory when this machine can't say it (the
             // home directory on another host).
@@ -483,7 +531,10 @@ impl Agent {
         conversations::shown_dir(directory, home.as_deref())
     }
 
-    #[allow(clippy::too_many_arguments, reason = "a start's model, profile, host and directory, and how its request is made")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a start's model, profile, host and directory, and how its request is made"
+    )]
     fn spawned(
         model: ChatModel,
         profile: &Profile,
@@ -528,7 +579,10 @@ impl Agent {
     /// `profile`): listed now (`recorded: false`) or recorded by a restored
     /// zone (`true`). Its replay shows the conversation; an attached zone
     /// has no first prompt.
-    #[allow(clippy::too_many_arguments, reason = "the session's identity and where it was listed, each a value the caller holds")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the session's identity and where it was listed, each a value the caller holds"
+    )]
     pub fn attach(
         profile: &Profile,
         host: &Host,
@@ -541,14 +595,26 @@ impl Agent {
     ) -> Self {
         let (sink, feed) = Sink::new();
         let connect = server_connect();
-        let link = connect(host.clone(), AgentStart::Attach { session, key, recorded }, sink);
+        let link = connect(
+            host.clone(),
+            AgentStart::Attach {
+                session,
+                key,
+                recorded,
+            },
+            sink,
+        );
         let model = ChatModel::new(profile.name.clone(), None);
         let mut agent = Self::linked(model, feed, link, profile, host, directory, connect, cx);
-        agent.session_profile = started_with.filter(|name| !name.eq_ignore_ascii_case(&profile.name));
+        agent.session_profile =
+            started_with.filter(|name| !name.eq_ignore_ascii_case(&profile.name));
         agent
     }
 
-    #[allow(clippy::too_many_arguments, reason = "what spawn and attach each hold, handed on once")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "what spawn and attach each hold, handed on once"
+    )]
     fn linked(
         mut model: ChatModel,
         feed: Feed,
@@ -568,14 +634,26 @@ impl Agent {
         };
         model.set_command(agent_command(profile, host));
         let command = profile.command.clone().unwrap_or_default();
-        Self::from_parts(model, feed, requests, command, host.clone(), directory, connect, cx)
+        Self::from_parts(
+            model,
+            feed,
+            requests,
+            command,
+            host.clone(),
+            directory,
+            connect,
+            cx,
+        )
     }
 
     /// An agent over `feed` and `requests` as they are, continuing in new
     /// sessions through `connect`: what [`Self::spawn`] and
     /// [`Self::attach`] build on, and what a test gives a fake sink, fake
     /// requests and a fake connect.
-    #[allow(clippy::too_many_arguments, reason = "the zone's parts, each a value the caller holds")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the zone's parts, each a value the caller holds"
+    )]
     pub(crate) fn from_parts(
         model: ChatModel,
         feed: Feed,
@@ -628,14 +706,17 @@ impl Agent {
     /// The name of the profile a continue runs: the one the session was
     /// started with.
     fn session_profile_name(&self) -> String {
-        self.session_profile.clone().unwrap_or_else(|| self.model.profile_name().to_string())
+        self.session_profile
+            .clone()
+            .unwrap_or_else(|| self.model.profile_name().to_string())
     }
 
     /// What continuing the conversation would do now, with the config's
     /// profiles as they are (`agent_continue`, the Continue conversation
     /// button, the dump).
     pub fn offer(&self, cx: &App) -> Offer {
-        self.model.offer(&self.profile_found(&Settings::get(cx).config).0)
+        self.model
+            .offer(&self.profile_found(&Settings::get(cx).config).0)
     }
 
     /// Whether the session's agent profile is in `config`, and the profile.
@@ -655,7 +736,9 @@ impl Agent {
             return;
         }
         let (found, profile) = self.profile_found(&Settings::get(cx).config);
-        let (offer, Some(profile)) = (self.model.offer(&found), profile) else { return };
+        let (offer, Some(profile)) = (self.model.offer(&found), profile) else {
+            return;
+        };
         match offer {
             Offer::Restart => self.restart(&profile, cx),
             Offer::Respawn { conversation } => self.respawn(&profile, &conversation, cx),
@@ -701,7 +784,10 @@ impl Agent {
 
     /// Sends through the zone's session; [`NotSent::Gone`] when it has
     /// none (it never started, or the zone let it go).
-    fn through<T>(&self, send: impl FnOnce(&dyn Requests) -> Result<T, NotSent>) -> Result<T, NotSent> {
+    fn through<T>(
+        &self,
+        send: impl FnOnce(&dyn Requests) -> Result<T, NotSent>,
+    ) -> Result<T, NotSent> {
         self.requests().ok_or(NotSent::Gone).and_then(send)
     }
 
@@ -713,7 +799,13 @@ impl Agent {
         let conversation = conversation.clone();
         let directory = PathBuf::from(&conversation.cwd);
         // The server no longer has the zone's session: nothing to close.
-        self.renew(profile, directory, Box::new(move |request| crate::agent::spawn::continuing(request, &conversation)), false, cx);
+        self.renew(
+            profile,
+            directory,
+            Box::new(move |request| crate::agent::spawn::continuing(request, &conversation)),
+            false,
+            cx,
+        );
     }
 
     /// A new session of `profile`'s agent in `directory`, its request
@@ -766,7 +858,9 @@ impl Agent {
         self.hold = match link {
             Ok(requests) => Hold::Open(requests),
             Err(unsupported) => {
-                let absorbed = self.model.not_started(model::StartFailure::NoServer(unsupported.to_string()));
+                let absorbed = self
+                    .model
+                    .not_started(model::StartFailure::NoServer(unsupported.to_string()));
                 self.apply_absorbed(absorbed, cx);
                 Hold::NoServer
             }
@@ -810,8 +904,12 @@ impl Agent {
         if matches!(self.hold, Hold::Left) {
             return;
         }
-        let (_, Some(profile)) = self.profile_found(&Settings::get(cx).config) else { return };
-        let Some(directory) = self.zone_dir() else { return };
+        let (_, Some(profile)) = self.profile_found(&Settings::get(cx).config) else {
+            return;
+        };
+        let Some(directory) = self.zone_dir() else {
+            return;
+        };
         self.renew(&profile, directory, Box::new(|request| request), true, cx);
         self.model.forget_conversation();
     }
@@ -819,7 +917,11 @@ impl Agent {
     /// The zone's directory: where its session was started, else its
     /// conversation's.
     fn zone_dir(&self) -> Option<PathBuf> {
-        self.directory.clone().or_else(|| self.model.conversation().map(|conversation| PathBuf::from(&conversation.cwd)))
+        self.directory.clone().or_else(|| {
+            self.model
+                .conversation()
+                .map(|conversation| PathBuf::from(&conversation.cwd))
+        })
     }
 
     /// A stopped zone takes the listed conversation `id` of its directory
@@ -829,10 +931,20 @@ impl Agent {
         if matches!(self.hold, Hold::Left) {
             return;
         }
-        let (_, Some(profile)) = self.profile_found(&Settings::get(cx).config) else { return };
-        let Some(directory) = self.zone_dir() else { return };
+        let (_, Some(profile)) = self.profile_found(&Settings::get(cx).config) else {
+            return;
+        };
+        let Some(directory) = self.zone_dir() else {
+            return;
+        };
         let (id, cwd) = (id.to_string(), directory.to_string_lossy().into_owned());
-        self.renew(&profile, directory, Box::new(move |request| request.continuing_listed(&id, &cwd)), true, cx);
+        self.renew(
+            &profile,
+            directory,
+            Box::new(move |request| request.continuing_listed(&id, &cwd)),
+            true,
+            cx,
+        );
         self.model.forget_conversation();
     }
 
@@ -869,7 +981,10 @@ impl Agent {
                         if let Some(recovered) = taker.took(chunk.iter()) {
                             // Every agent event is merged or a life event,
                             // which the gate never drops.
-                            log::warn!("an agent zone's gate reports {} dropped events", recovered.dropped);
+                            log::warn!(
+                                "an agent zone's gate reports {} dropped events",
+                                recovered.dropped
+                            );
                         }
                         for event in chunk {
                             this.apply(event, cx);
@@ -942,11 +1057,20 @@ impl Agent {
                 self.apply_listed(done, cx);
                 return;
             }
-            AgentEvent::Attachment { request, offset, total, data } => {
+            AgentEvent::Attachment {
+                request,
+                offset,
+                total,
+                data,
+            } => {
                 let row = self.model.read_row(request);
                 let next = self.model.attachment_piece(request, offset, total, &data);
                 if let (model::RowPress::Read { id, offset }, Some((entry, index))) = (next, row) {
-                    self.send(Sent::Read { entry, index }, |requests| requests.read_attachment(id, offset), cx);
+                    self.send(
+                        Sent::Read { entry, index },
+                        |requests| requests.read_attachment(id, offset),
+                        cx,
+                    );
                 }
                 self.emit_splices(Due::All, cx);
                 cx.notify();
@@ -957,7 +1081,12 @@ impl Agent {
                 cx.notify();
                 return;
             }
-            AgentEvent::Files { request, query, paths, partial } => {
+            AgentEvent::Files {
+                request,
+                query,
+                paths,
+                partial,
+            } => {
                 if self.model.files_found(request, query, paths, partial) {
                     cx.notify();
                 }
@@ -1025,8 +1154,17 @@ impl Agent {
     fn apply_absorbed(&mut self, absorbed: Absorbed, cx: &mut Context<Self>) {
         // The queue row and the plan block are drawn from the model in
         // the next frame, which the update's notify asks for.
-        let Absorbed { splices, status, notice, title_changed, queue_changed: _, first, choosing, replied, plans_changed: _ } =
-            absorbed;
+        let Absorbed {
+            splices,
+            status,
+            notice,
+            title_changed,
+            queue_changed: _,
+            first,
+            choosing,
+            replied,
+            plans_changed: _,
+        } = absorbed;
         if let Some(replied) = replied {
             self.apply_replied(replied, cx);
         }
@@ -1039,7 +1177,11 @@ impl Agent {
             cx.emit(AgentUpdate::Splices(splices));
         }
         if status.is_some() {
-            let notice = notice.map(|notice| Notice { source: Source::Agent, title: notice.title, body: notice.body });
+            let notice = notice.map(|notice| Notice {
+                source: Source::Agent,
+                title: notice.title,
+                body: notice.body,
+            });
             cx.emit(ZoneEvent::Status(notice));
         }
         if title_changed {
@@ -1075,7 +1217,9 @@ impl Agent {
     /// the model says so.
     pub fn choose_login(&mut self, method: &str, cx: &mut Context<Self>) {
         match self.model.choose_login(method) {
-            LoginChoice::Agent(method) => self.send(Sent::Login, |requests| requests.login(&method), cx),
+            LoginChoice::Agent(method) => {
+                self.send(Sent::Login, |requests| requests.login(&method), cx)
+            }
             LoginChoice::Terminal(plan) => {
                 cx.emit(LoginZone::Open(plan));
                 cx.notify();
@@ -1107,7 +1251,8 @@ impl Agent {
             AfterLogin::Restart => match self.profile_found(&Settings::get(cx).config) {
                 (_, Some(profile)) => self.restart(&profile, cx),
                 (ProfileFound::Gone { name }, None) => {
-                    self.model.server_note(model::NoOffer::ProfileGone { name }.text());
+                    self.model
+                        .server_note(model::NoOffer::ProfileGone { name }.text());
                 }
                 (ProfileFound::Agent, None) => {}
             },
@@ -1122,9 +1267,9 @@ impl Agent {
             Replied::SetDraft(text) => cx.emit(AgentUpdate::SetDraft(text)),
             Replied::Listed(done) => self.apply_listed(done, cx),
             // Both go to the window's notice line.
-            Replied::OptionRefused(text) | Replied::TitleRefused(text) | Replied::PlanRefused(text) => {
-                cx.emit(OptionRefused(text))
-            }
+            Replied::OptionRefused(text)
+            | Replied::TitleRefused(text)
+            | Replied::PlanRefused(text) => cx.emit(OptionRefused(text)),
             Replied::Send(step) => self.send_step(step, cx),
             Replied::Nothing => {}
         }
@@ -1159,7 +1304,11 @@ impl Agent {
     pub fn prompt(&mut self, draft: &str, composing: bool, cx: &mut Context<Self>) {
         match self.model.submit(draft, composing) {
             Submit::Send(text) => self.send_prompt(text, cx),
-            Submit::Set { option, name, value } => {
+            Submit::Set {
+                option,
+                name,
+                value,
+            } => {
                 cx.emit(AgentUpdate::ClearDraft);
                 self.set_option(&option, name, value, cx);
             }
@@ -1222,7 +1371,12 @@ impl Agent {
     /// Adds `draft` to the next prompt's attachments, whether it was; a
     /// refusal goes to the window's notice line ([`AttachRefused`]), in
     /// its words for `what`.
-    pub fn attach_draft(&mut self, draft: model::Draft, what: &str, cx: &mut Context<Self>) -> bool {
+    pub fn attach_draft(
+        &mut self,
+        draft: model::Draft,
+        what: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match self.model.attach(draft) {
             Ok(()) => {
                 cx.notify();
@@ -1242,7 +1396,9 @@ impl Agent {
     /// attached, in the drop's order.
     pub fn drop_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let local = self.host.is_local();
-        let read = cx.background_executor().spawn(async move { read_dropped(&paths, local) });
+        let read = cx
+            .background_executor()
+            .spawn(async move { read_dropped(&paths, local) });
         cx.spawn(async move |this, cx| {
             let outcomes = read.await;
             this.update(cx, |agent, cx| {
@@ -1276,7 +1432,12 @@ impl Agent {
     /// Backspace in the prompt input, the cursor `at_start` and nothing
     /// `selected`: whether it removed the last attachment, which keeps the
     /// key from the input.
-    pub fn backspace_at_start(&mut self, at_start: bool, selected: bool, cx: &mut Context<Self>) -> bool {
+    pub fn backspace_at_start(
+        &mut self,
+        at_start: bool,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let removed = self.model.backspace_at_start(at_start, selected);
         if removed {
             cx.notify();
@@ -1293,7 +1454,11 @@ impl Agent {
     /// asked for when the row opens.
     pub fn press_row(&mut self, entry: EntryId, index: usize, cx: &mut Context<Self>) {
         if let model::RowPress::Read { id, offset } = self.model.press_row(entry, index) {
-            self.send(Sent::Read { entry, index }, |requests| requests.read_attachment(id, offset), cx);
+            self.send(
+                Sent::Read { entry, index },
+                |requests| requests.read_attachment(id, offset),
+                cx,
+            );
         }
         self.emit_splices(Due::All, cx);
         cx.notify();
@@ -1303,8 +1468,18 @@ impl Agent {
     /// (`AGENT_SET_OPTION`, OpenSpec change `agents-commands`): nothing
     /// shows as changed until the agent answers; a refusal goes to the
     /// window's notice line ([`OptionRefused`]).
-    pub fn set_option(&mut self, option: &str, name: String, value: OptionValue, cx: &mut Context<Self>) {
-        self.send(Sent::SetOption { name }, |requests| requests.set_option(option, value), cx);
+    pub fn set_option(
+        &mut self,
+        option: &str,
+        name: String,
+        value: OptionValue,
+        cx: &mut Context<Self>,
+    ) {
+        self.send(
+            Sent::SetOption { name },
+            |requests| requests.set_option(option, value),
+            cx,
+        );
     }
 
     /// The zone's tab was renamed to `title` by hand (OpenSpec change
@@ -1361,7 +1536,12 @@ impl Agent {
 
     /// A key the completion list takes, or a press on its row `label`
     /// (`None`: a key).
-    pub fn completion(&mut self, key: Option<CompletionKey>, label: Option<&str>, cx: &mut Context<Self>) {
+    pub fn completion(
+        &mut self,
+        key: Option<CompletionKey>,
+        label: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let outcome = match (key, label) {
             (Some(key), _) => self.model.completion_key(key),
             (None, Some(label)) => self.model.suggestion_pressed(label),
@@ -1370,7 +1550,11 @@ impl Agent {
         match outcome {
             Some(KeyOutcome::Redraw) | None => {}
             Some(KeyOutcome::Text(text, cursor)) => cx.emit(AgentUpdate::SetDraftAt(text, cursor)),
-            Some(KeyOutcome::Set { option, name, value }) => {
+            Some(KeyOutcome::Set {
+                option,
+                name,
+                value,
+            }) => {
                 cx.emit(AgentUpdate::ClearDraft);
                 self.set_option(&option, name, value, cx);
             }
@@ -1416,7 +1600,11 @@ impl Agent {
     pub fn answer(&mut self, entry: EntryId, option: &str, cx: &mut Context<Self>) {
         if self.model.answer(entry, option) {
             let option = option.to_string();
-            self.send(Sent::Answer(entry), |requests| requests.answer(entry.0, Some(option)), cx);
+            self.send(
+                Sent::Answer(entry),
+                |requests| requests.answer(entry.0, Some(option)),
+                cx,
+            );
         }
     }
 
@@ -1497,7 +1685,11 @@ impl Agent {
         if self.model.plans().is_empty() {
             return;
         }
-        self.send(Sent::DismissPlan, |requests| requests.dismiss_plan(plan.as_deref()), cx);
+        self.send(
+            Sent::DismissPlan,
+            |requests| requests.dismiss_plan(plan.as_deref()),
+            cx,
+        );
     }
 
     fn splices(&mut self, splices: Vec<Splice>, cx: &mut Context<Self>) {
@@ -1596,7 +1788,12 @@ impl Agent {
     /// What the conversations plans know of the zone's agent: what it runs
     /// and the conversation it has.
     pub fn run_facts(&self) -> (conversations::ZoneRun, Option<String>) {
-        (self.model.zone_run(), self.model.conversation().map(|conversation| conversation.id.clone()))
+        (
+            self.model.zone_run(),
+            self.model
+                .conversation()
+                .map(|conversation| conversation.id.clone()),
+        )
     }
 
     /// Keeps the core's copy of the tab's layout current while the session

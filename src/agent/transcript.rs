@@ -6,23 +6,24 @@
 //!
 //! Pure: values in, values out.
 
-pub use brindle_transcript::{
-    Activity, AgentState, Attachment, ContextUsage, Conversation, Cost, IMAGE_HEAD, IMAGE_LIMIT, ImageType, MAX_ATTACHMENTS,
-    PROMPT_IMAGES, UPLOAD_LIMIT, DiffLine, Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, image_type,
-    LoginKind, LoginMethod, NoticeLevel, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES, PermissionKind,
-    PermissionOption, PermissionOutcome, SessionOption, Slot, SlashCommand, StopReason, ToolItem, ToolKind, ToolStatus,
-    Transcript, TurnState, Window, clean,
-};
-pub use brindle_transcript::SessionDetails;
-/// The agent's plans (OpenSpec change `agents-plans`).
-pub use brindle_transcript::{ItemStatus, Plan, PlanBody, Priority};
+/// The tests' kept-text ids; the app reads them inside an [`Attachment`].
+#[cfg(test)]
+pub use brindle_transcript::AttachmentId;
 /// A plan's item, which the tests build; the app reads them inside a
 /// [`Plan`].
 #[cfg(test)]
 pub use brindle_transcript::PlanItem;
-/// The tests' kept-text ids; the app reads them inside an [`Attachment`].
-#[cfg(test)]
-pub use brindle_transcript::AttachmentId;
+pub use brindle_transcript::SessionDetails;
+pub use brindle_transcript::{
+    Activity, AgentState, Attachment, ContextUsage, Conversation, Cost, DiffLine, Entry, EntryId,
+    Event, Exit, FileChange, FileOp, HoldReason, IMAGE_HEAD, IMAGE_LIMIT, ImageType, LoginKind,
+    LoginMethod, MAX_ATTACHMENTS, NoticeLevel, OptionCategory, OptionChoice, OptionControl, Output,
+    PAGE_BYTES, PROMPT_IMAGES, PermissionKind, PermissionOption, PermissionOutcome, SessionOption,
+    SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, Transcript, TurnState,
+    UPLOAD_LIMIT, Window, clean, image_type,
+};
+/// The agent's plans (OpenSpec change `agents-plans`).
+pub use brindle_transcript::{ItemStatus, Plan, PlanBody, Priority};
 
 /// What the zone's tests build tool content with.
 #[cfg(test)]
@@ -33,8 +34,8 @@ pub use brindle_transcript::{Hunk, ITEM_LIMIT, Location};
 #[cfg(test)]
 pub use brindle_transcript::Continuation;
 
-use brindle_term_core::status::State;
 use brindle_remote_protocol::client::AgentActivity;
+use brindle_term_core::status::State;
 
 /// The status a live agent zone shows for what its transcript says the
 /// agent is doing: one to one, in program status's names.

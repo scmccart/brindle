@@ -96,7 +96,11 @@ pub fn prune_copies(build: &str) -> Pruned {
         for dir in [brindle.clone(), brindle.join("conpty-elevated")] {
             let removed = win::remove_untrusted(&dir);
             if removed.removed > 0 {
-                notes.push(format!("removed {} directories set aside in {}", removed.removed, dir.display()));
+                notes.push(format!(
+                    "removed {} directories set aside in {}",
+                    removed.removed,
+                    dir.display()
+                ));
             }
             for (path, why) in removed.kept {
                 notes.push(format!("kept {}: {why}", path.display()));
@@ -113,7 +117,10 @@ pub fn prune_copies(build: &str) -> Pruned {
     }
     let pruned = win::prune_helper_copies(&copies, build);
     if pruned.removed > 0 {
-        notes.push(format!("removed {} other build(s)' helper copies", pruned.removed));
+        notes.push(format!(
+            "removed {} other build(s)' helper copies",
+            pruned.removed
+        ));
     }
     for (path, why) in &pruned.kept {
         notes.push(format!("kept the helper copy {}: {why}", path.display()));
@@ -138,7 +145,10 @@ pub fn ensure(dir: &Path) -> io::Result<Held> {
             .map_err(|error| {
                 io::Error::new(
                     error.kind(),
-                    format!("can't use the elevated server directory {}: {error}", dir.display()),
+                    format!(
+                        "can't use the elevated server directory {}: {error}",
+                        dir.display()
+                    ),
                 )
             }),
         Protection::Private(protect) => {
@@ -160,7 +170,10 @@ fn ensure_with(dir: &Path, protect_existing: bool) -> io::Result<()> {
         let error = error.unwrap_or_else(|| io::ErrorKind::Other.into());
         io::Error::new(
             error.kind(),
-            format!("can't {what} the server directory {}: {error}", dir.display()),
+            format!(
+                "can't {what} the server directory {}: {error}",
+                dir.display()
+            ),
         )
     };
     let protect = if protect_existing {
@@ -268,7 +281,10 @@ mod tests {
         let under = file.join("dir");
         let error = ensure(&under).unwrap_err();
         let message = error.to_string();
-        assert!(message.starts_with("can't ") && message.contains("file"), "{message}");
+        assert!(
+            message.starts_with("can't ") && message.contains("file"),
+            "{message}"
+        );
     }
 
     #[test]

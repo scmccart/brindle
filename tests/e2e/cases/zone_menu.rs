@@ -15,17 +15,27 @@ fn step_time(step: usize) -> f64 {
 
 /// A bash tab split right: zone 1 on the left, zone 2 (active) on the right.
 fn split(run: Run) -> Run {
-    run.profile("Shell").default_profile("Shell").action("split_zone_right")
+    run.profile("Shell")
+        .default_profile("Shell")
+        .action("split_zone_right")
 }
 
 fn expect_focus(out: &Output, place: &str, what: &str) -> Result {
-    ensure!(out.dump.focus.as_deref() == Some(place), "{what}: focus {:?}, want {place}", out.dump.focus);
+    ensure!(
+        out.dump.focus.as_deref() == Some(place),
+        "{what}: focus {:?}, want {place}",
+        out.dump.focus
+    );
     Ok(())
 }
 
 fn expect_items(out: &Output, items: &str, what: &str) -> Result {
     let header = out.dump.menu.first().map(String::as_str);
-    ensure!(header == Some(&*format!("items={items} highlighted=none")), "{what}: menu {:?}", out.dump.menu);
+    ensure!(
+        header == Some(&*format!("items={items} highlighted=none")),
+        "{what}: menu {:?}",
+        out.dump.menu
+    );
     Ok(())
 }
 
@@ -35,7 +45,11 @@ const ITEMS: &str = "Split Terminal Right|Split Terminal Down|[Split Agent Right
                      |Split Right With Profile…|Split Down With Profile…|-|Close Zone";
 
 fn expect_closed(out: &Output, what: &str) -> Result {
-    ensure!(out.dump.menu.is_empty(), "{what}: the menu is open: {:?}", out.dump.menu);
+    ensure!(
+        out.dump.menu.is_empty(),
+        "{what}: the menu is open: {:?}",
+        out.dump.menu
+    );
     Ok(())
 }
 
@@ -44,7 +58,10 @@ fn expect_closed(out: &Output, what: &str) -> Result {
 /// the zone's terminal; a key the config binds to `open_zone_menu` opens
 /// it; and a tab of one zone has the menu too.
 pub fn items(ctx: &Ctx) -> Result<Outcome> {
-    let out = split(Run::new(ctx, "open")).action("open_zone_menu").dump_at(step_time(2) + 1.0).run()?;
+    let out = split(Run::new(ctx, "open"))
+        .action("open_zone_menu")
+        .dump_at(step_time(2) + 1.0)
+        .run()?;
     expect_items(&out, ITEMS, "two zones")?;
     let rows = &out.dump.menu[1..];
     ensure!(
@@ -60,7 +77,11 @@ pub fn items(ctx: &Ctx) -> Result<Outcome> {
         ],
         "rows: {rows:?}"
     );
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones {:?}",
+        out.dump.zones
+    );
     expect_focus(&out, "menu", "after open_zone_menu")?;
 
     let out = split(Run::new(ctx, "escape"))
@@ -70,7 +91,11 @@ pub fn items(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(4) + 1.0)
         .run()?;
     expect_closed(&out, "after escape")?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones after escape {:?}", out.dump.zones);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones after escape {:?}",
+        out.dump.zones
+    );
     expect_focus(&out, "terminal", "after escape")?;
 
     let out = split(Run::new(ctx, "bound-key"))
@@ -105,7 +130,11 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(6) + 1.5)
         .run()?;
     expect_closed(&out, "after Split Zone Down")?;
-    ensure!(out.dump.zones.as_deref() == Some("count=3 active=3"), "zones {:?}", out.dump.zones);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=3 active=3"),
+        "zones {:?}",
+        out.dump.zones
+    );
     ensure!(
         out.dump.zone_list
             == [
@@ -128,9 +157,21 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(7) + 1.5)
         .run()?;
     expect_closed(&out, "after Close Zone")?;
-    ensure!(out.dump.tabs.len() == 1, "tabs after Close Zone: {:?}", out.dump.tabs);
-    ensure!(out.dump.zones.is_none(), "zones after Close Zone: {:?}", out.dump.zones);
-    ensure!(out.dump.screen.iter().any(|l| l.contains("zone-two")), "the zone left isn't zone 2: {:?}", out.dump.screen);
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "tabs after Close Zone: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump.zones.is_none(),
+        "zones after Close Zone: {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        out.dump.screen.iter().any(|l| l.contains("zone-two")),
+        "the zone left isn't zone 2: {:?}",
+        out.dump.screen
+    );
     expect_focus(&out, "terminal", "after Close Zone")?;
     Ok(Outcome::Pass)
 }
@@ -139,13 +180,20 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
 /// the zone can't be split again, its menu has both splits disabled and
 /// Close Zone enabled.
 pub fn too_small(ctx: &Ctx) -> Result<Outcome> {
-    let mut run = Run::new(ctx, "small").profile("Shell").default_profile("Shell");
-    let splits = ["split_zone_down"; 5].into_iter().chain(["split_zone_right"; 7]);
+    let mut run = Run::new(ctx, "small")
+        .profile("Shell")
+        .default_profile("Shell");
+    let splits = ["split_zone_down"; 5]
+        .into_iter()
+        .chain(["split_zone_right"; 7]);
     let steps = splits.clone().count();
     for action in splits {
         run = run.action(action);
     }
-    let out = run.action("open_zone_menu").dump_at(step_time(steps + 1) + 1.0).run()?;
+    let out = run
+        .action("open_zone_menu")
+        .dump_at(step_time(steps + 1) + 1.0)
+        .run()?;
     expect_items(
         &out,
         "[Split Terminal Right]|[Split Terminal Down]|[Split Agent Right]|[Split Agent Down]\

@@ -154,7 +154,12 @@ impl<L: EventLoop> Core<L> {
     pub(super) fn commands_of(&self, agent: SessionId) -> Vec<SessionId> {
         self.commands
             .iter()
-            .filter(|(_, command)| command.owner.as_ref().is_some_and(|(owner, _)| *owner == agent))
+            .filter(|(_, command)| {
+                command
+                    .owner
+                    .as_ref()
+                    .is_some_and(|(owner, _)| *owner == agent)
+            })
             .map(|(&id, _)| id)
             .collect()
     }

@@ -37,20 +37,28 @@ pub fn parse_factor(value: Option<&str>) -> Result<f64, String> {
     };
     match text.trim().parse::<f64>() {
         Ok(factor) if factor.is_finite() && factor > 0.0 => Ok(factor),
-        _ => Err(format!("{SLOW_VAR} must be a positive number, not {text:?}")),
+        _ => Err(format!(
+            "{SLOW_VAR} must be a positive number, not {text:?}"
+        )),
     }
 }
 
 /// The factor, read once; a bad value is a test-setup error.
 fn factor() -> f64 {
     static FACTOR: OnceLock<f64> = OnceLock::new();
-    *FACTOR.get_or_init(|| parse_factor(variable(SLOW_VAR).as_deref()).unwrap_or_else(|error| panic!("{error}")))
+    *FACTOR.get_or_init(|| {
+        parse_factor(variable(SLOW_VAR).as_deref()).unwrap_or_else(|error| panic!("{error}"))
+    })
 }
 
 /// The variable's text, if set; one that isn't UTF-8 is a setup error.
 fn variable(name: &str) -> Option<String> {
     let value = std::env::var_os(name)?;
-    Some(value.into_string().unwrap_or_else(|value| panic!("{name} is not UTF-8: {value:?}")))
+    Some(
+        value
+            .into_string()
+            .unwrap_or_else(|value| panic!("{name} is not UTF-8: {value:?}")),
+    )
 }
 
 /// `base` scaled by [`SLOW_VAR`].
@@ -111,7 +119,9 @@ impl Quiet {
             return false;
         };
         match self.since {
-            Some((seen, since)) if seen == value => now.saturating_duration_since(since) >= self.window,
+            Some((seen, since)) if seen == value => {
+                now.saturating_duration_since(since) >= self.window
+            }
             _ => {
                 self.since = Some((value, now));
                 false
@@ -191,10 +201,19 @@ pub fn parse_required(value: Option<&str>) -> Result<Vec<Capability>, String> {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(|name| {
-            Capability::ALL.into_iter().find(|capability| capability.name() == name).ok_or_else(|| {
-                let names: Vec<_> = Capability::ALL.iter().map(|capability| capability.name()).collect();
-                format!("{REQUIRE_VAR} names {name:?}, which isn't one of {}", names.join(", "))
-            })
+            Capability::ALL
+                .into_iter()
+                .find(|capability| capability.name() == name)
+                .ok_or_else(|| {
+                    let names: Vec<_> = Capability::ALL
+                        .iter()
+                        .map(|capability| capability.name())
+                        .collect();
+                    format!(
+                        "{REQUIRE_VAR} names {name:?}, which isn't one of {}",
+                        names.join(", ")
+                    )
+                })
         })
         .collect()
 }
@@ -202,7 +221,9 @@ pub fn parse_required(value: Option<&str>) -> Result<Vec<Capability>, String> {
 /// The capabilities [`REQUIRE_VAR`] requires, read once.
 fn required() -> &'static [Capability] {
     static REQUIRED: OnceLock<Vec<Capability>> = OnceLock::new();
-    REQUIRED.get_or_init(|| parse_required(variable(REQUIRE_VAR).as_deref()).unwrap_or_else(|error| panic!("{error}")))
+    REQUIRED.get_or_init(|| {
+        parse_required(variable(REQUIRE_VAR).as_deref()).unwrap_or_else(|error| panic!("{error}"))
+    })
 }
 
 /// Records that the running test skips for want of `capability`, and why:
@@ -218,7 +239,11 @@ pub fn skip(capability: Capability, reason: &str) {
             capability.name()
         );
     }
-    let line = format!("{test}\t{}\t{}\n", capability.name(), reason.replace('\n', " "));
+    let line = format!(
+        "{test}\t{}\t{}\n",
+        capability.name(),
+        reason.replace('\n', " ")
+    );
     let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skipped.log");
     let written = OpenOptions::new()
         .create(true)
@@ -234,7 +259,11 @@ pub fn skip(capability: Capability, reason: &str) {
 /// The names in `--list-fault-switches`' output: one per line, blank lines
 /// ignored.
 pub fn parse_listing(text: &str) -> Vec<String> {
-    text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect()
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The fault switches the helper under test lists (`BIN
@@ -246,7 +275,9 @@ fn listed_switches() -> &'static Result<Vec<String>, String> {
             .arg("--list-fault-switches")
             .stdin(std::process::Stdio::null())
             .output()
-            .map_err(|error| format!("couldn't run {} --list-fault-switches: {error}", super::BIN))?;
+            .map_err(|error| {
+                format!("couldn't run {} --list-fault-switches: {error}", super::BIN)
+            })?;
         if !output.status.success() {
             return Err(format!(
                 "{} --list-fault-switches failed with {}: {}",
@@ -291,11 +322,21 @@ mod tests {
         assert_eq!(parse_required(None), Ok(vec![]));
         assert_eq!(
             parse_required(Some("scopes, packaged-conpty,fault-switches")),
-            Ok(vec![Capability::Scopes, Capability::PackagedConpty, Capability::FaultSwitches])
+            Ok(vec![
+                Capability::Scopes,
+                Capability::PackagedConpty,
+                Capability::FaultSwitches
+            ])
         );
-        assert_eq!(parse_required(Some("elevated")), Ok(vec![Capability::Elevated]));
+        assert_eq!(
+            parse_required(Some("elevated")),
+            Ok(vec![Capability::Elevated])
+        );
         let error = parse_required(Some("scopes,nope")).unwrap_err();
-        assert!(error.contains("\"nope\"") && error.contains("fault-switches"), "{error}");
+        assert!(
+            error.contains("\"nope\"") && error.contains("fault-switches"),
+            "{error}"
+        );
     }
 
     #[test]

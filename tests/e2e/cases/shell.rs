@@ -17,14 +17,18 @@ use crate::{Ctx, Outcome, Result, ensure};
 /// Typed first in every case: a plain prompt, Brindle's bash script, then a
 /// clean screen so the first marked prompt is on row 0.
 fn setup(ctx: &Ctx) -> String {
-    format!("PS1='$ '; eval \"$({} --shell-integration bash)\"; clear\\r", ctx.bin.display())
+    format!(
+        "PS1='$ '; eval \"$({} --shell-integration bash)\"; clear\\r",
+        ctx.bin.display()
+    )
 }
 
 /// Lines `seq` printed after two jumps up: the earlier prompt is on top.
 fn expect_jumped(out: &Output) -> Result {
     let screen = &out.dump.screen;
     ensure!(
-        screen.first().map(String::as_str) == Some("$ seq 1 60") && screen.get(1).map(String::as_str) == Some("1"),
+        screen.first().map(String::as_str) == Some("$ seq 1 60")
+            && screen.get(1).map(String::as_str) == Some("1"),
         "after two jumps the view should start at the first prompt; it starts {:?}",
         &screen[..screen.len().min(3)]
     );
@@ -80,7 +84,12 @@ pub fn failed_mark(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.0)
         .run()?;
     let screen = &out.dump.screen;
-    let row = |text: &str| screen.iter().position(|l| l == text).ok_or(format!("no {text:?} line in {screen:?}"));
+    let row = |text: &str| {
+        screen
+            .iter()
+            .position(|l| l == text)
+            .ok_or(format!("no {text:?} line in {screen:?}"))
+    };
     let (failed, passed) = (row("$ false")? as u16, row("$ true")? as u16);
     let grid = out.dump.grid()?;
     let cells = Cells::from_pane(grid, 0, 0);
@@ -89,14 +98,23 @@ pub fn failed_mark(ctx: &Ctx) -> Result<Outcome> {
     let gutter = |row: u16| {
         let cell = cells.rect(0, row, 1, 1);
         let px = |v: f32| (v * grid.scale).round() as u32;
-        PxRect { x0: px(grid.x - 4.0), x1: px(grid.x - 1.0), y0: cell.y0, y1: cell.y1 }
+        PxRect {
+            x0: px(grid.x - 4.0),
+            x1: px(grid.x - 1.0),
+            y0: cell.y0,
+            y1: cell.y1,
+        }
     };
     let bar = gutter(failed);
     let area = ((bar.x1 - bar.x0) * (bar.y1 - bar.y0)) as usize;
     image.expect("gutter beside `false`", bar, theme::RED, area / 2)?;
     image.expect_none("gutter beside `true`", gutter(passed), theme::RED)?;
     // Nothing red over the prompt text itself.
-    image.expect_none("first cell of the `false` prompt", cells.rect(0, failed, 1, 1), theme::RED)?;
+    image.expect_none(
+        "first cell of the `false` prompt",
+        cells.rect(0, failed, 1, 1),
+        theme::RED,
+    )?;
     Ok(Outcome::Pass)
 }
 
@@ -135,7 +153,13 @@ pub fn clear_up_down(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(9.0)
         .run()?;
     let screen = &out.dump.screen;
-    let tail: Vec<&str> = screen.iter().rev().take(2).rev().map(String::as_str).collect();
+    let tail: Vec<&str> = screen
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .map(String::as_str)
+        .collect();
     ensure!(
         tail == ["$ false", "$"],
         "after up then down the view should be back at the bottom showing the `false` prompt; \
@@ -204,7 +228,11 @@ impl Clip {
         );
         let text = std::fs::read_to_string(&self.file)
             .map_err(|e| format!("the clipboard wasn't saved to {}: {e}", self.file.display()))?;
-        ensure!(text == expected, "{}: the clipboard held {text:?}, not {expected:?}", self.name);
+        ensure!(
+            text == expected,
+            "{}: the clipboard held {text:?}, not {expected:?}",
+            self.name
+        );
         Ok(())
     }
 }
@@ -243,7 +271,9 @@ pub fn copy_line_633(ctx: &Ctx) -> Result<Outcome> {
     let run = Run::new(ctx, "run")
         .profile("Shell")
         .send("PS1='$ '; HISTFILE=; clear\\r")
-        .send(&fake_633_command(r"echo copied-$((6*7))\\x3b echo \\\\done"))
+        .send(&fake_633_command(
+            r"echo copied-$((6*7))\\x3b echo \\\\done",
+        ))
         .wait_for("fake-done");
     let out = clip.copy(run).dump_at(12.0).run()?;
     clip.expect(r"echo copied-$((6*7)); echo \done", &out)?;
@@ -266,7 +296,12 @@ pub fn cwd_633(ctx: &Ctx) -> Result<Outcome> {
             .wait_for("pwd-is:/")
             .dump_at(20.0)
             .run()?;
-        ensure!(out.dump.wait_timeouts.is_empty(), "waits {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
+        ensure!(
+            out.dump.wait_timeouts.is_empty(),
+            "waits {:?}; screen {:?}",
+            out.dump.wait_timeouts,
+            out.dump.screen
+        );
         ensure!(out.dump.tabs.len() == 2, "tabs: {:?}", out.dump.tabs);
         ensure!(
             out.dump.screen.iter().any(|l| l == "pwd-is:/tmp/a;b"),
@@ -279,7 +314,8 @@ pub fn cwd_633(ctx: &Ctx) -> Result<Outcome> {
 
 /// Whether `program` is on `PATH`.
 fn installed(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
 /// Brindle's bash script reports a line from history: Copy Last Command
@@ -293,7 +329,11 @@ pub fn script_line_bash(ctx: &Ctx) -> Result<Outcome> {
         .profile("Shell")
         .send(&format!("HISTFILE=; {}", setup(ctx)))
         .send(r#"echo "a;b" 'c\d'\r"#);
-    let run = first.copy(run).send("HISTCONTROL=ignoreboth\\r").send("echo make\\r").send(" ls -d /\\r");
+    let run = first
+        .copy(run)
+        .send("HISTCONTROL=ignoreboth\\r")
+        .send("echo make\\r")
+        .send(" ls -d /\\r");
     let out = second.copy(run).dump_at(20.0).run()?;
     first.expect(r#"echo "a;b" 'c\d'"#, &out)?;
     second.expect("ls -d /", &out)?;
@@ -308,9 +348,14 @@ pub fn script_line_zsh(ctx: &Ctx) -> Result<Outcome> {
         return Ok(Outcome::Skip("zsh isn't installed".into()));
     }
     let (first, second) = (Clip::new(ctx, "first")?, Clip::new(ctx, "second")?);
-    let setup =
-        format!("PS1='$ '; RPROMPT='right-prompt'; eval \"$({} --shell-integration zsh)\"; clear\\r", ctx.bin.display());
-    let run = Run::new(ctx, "run").command(&["zsh", "-f"]).send(&setup).send("ls -la /\\r");
+    let setup = format!(
+        "PS1='$ '; RPROMPT='right-prompt'; eval \"$({} --shell-integration zsh)\"; clear\\r",
+        ctx.bin.display()
+    );
+    let run = Run::new(ctx, "run")
+        .command(&["zsh", "-f"])
+        .send(&setup)
+        .send("ls -la /\\r");
     // `\\r` after a backslash: the line ends `one \`, and Enter continues it.
     let run = first.copy(run).send(r"echo one \\rtwo\r");
     let out = second.copy(run).dump_at(18.0).run()?;
@@ -334,8 +379,10 @@ pub fn script_line_fish(ctx: &Ctx) -> Result<Outcome> {
     // fish keeps its universal variables under these; not the user's.
     let config = format!("XDG_CONFIG_HOME={}", ctx.dir.join("fish-config").display());
     let data = format!("XDG_DATA_HOME={}", ctx.dir.join("fish-data").display());
-    let setup =
-        format!("function fish_prompt; echo -n '$ '; end; {} --shell-integration fish | source; clear\\r", ctx.bin.display());
+    let setup = format!(
+        "function fish_prompt; echo -n '$ '; end; {} --shell-integration fish | source; clear\\r",
+        ctx.bin.display()
+    );
     let run = Run::new(ctx, "run")
         .command(&["env", &config, &data, "fish", "--no-config"])
         .send(&setup)
@@ -364,7 +411,10 @@ fn last_command_rows(ctx: &Ctx, label: &'static str, line: &str) -> Result<Vec<S
         out.dump.wait_pending
     );
     ensure!(
-        out.dump.palette.first().is_some_and(|l| l.starts_with("list query=\"last command\" ")),
+        out.dump
+            .palette
+            .first()
+            .is_some_and(|l| l.starts_with("list query=\"last command\" ")),
         "{label}: palette {:?}",
         out.dump.palette
     );
@@ -381,11 +431,21 @@ fn listed(rows: &[String], title: &str) -> bool {
 /// integration lists none of them, and the same tab lists them after a
 /// printed `A` mark.
 pub fn palette_gating_633(ctx: &Ctx) -> Result<Outcome> {
-    const TITLES: [&str; 3] = ["Copy Last Command Line", "Select Last Command Output", "Copy Last Command Output"];
+    const TITLES: [&str; 3] = [
+        "Copy Last Command Line",
+        "Select Last Command Output",
+        "Copy Last Command Output",
+    ];
     let rows = last_command_rows(ctx, "plain", "PS1='$ '; clear; ")?;
-    ensure!(!TITLES.iter().any(|title| listed(&rows, title)), "listed with no prompt mark: {rows:?}");
+    ensure!(
+        !TITLES.iter().any(|title| listed(&rows, title)),
+        "listed with no prompt mark: {rows:?}"
+    );
     let rows = last_command_rows(ctx, "marked", r"PS1='$ '; clear; printf '\033]133;A\007'; ")?;
-    ensure!(TITLES.iter().all(|title| listed(&rows, title)), "not all listed after a prompt mark: {rows:?}");
+    ensure!(
+        TITLES.iter().all(|title| listed(&rows, title)),
+        "not all listed after a prompt mark: {rows:?}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -396,18 +456,32 @@ pub fn palette_gating_633(ctx: &Ctx) -> Result<Outcome> {
 pub fn palette_output_hidden_without_integration(ctx: &Ctx) -> Result<Outcome> {
     let rows = last_command_rows(ctx, "plain", "PS1='$ '; clear; ")?;
     for title in ["Select Last Command Output", "Copy Last Command Output"] {
-        ensure!(!listed(&rows, title), "{title} is listed without integration: {rows:?}");
+        ensure!(
+            !listed(&rows, title),
+            "{title} is listed without integration: {rows:?}"
+        );
     }
 
     let clip = Clip::new(ctx, "clip")?;
     let set = r"PS1='$ '; clear; printf '\033]52;c;%s\007' $(printf '%s' unchanged-42 | base64); printf '%s-%s\012' set done\r";
-    let run = Run::new(ctx, "inert").profile("Shell").send(set).wait_for("set-done").action("copy_last_output");
+    let run = Run::new(ctx, "inert")
+        .profile("Shell")
+        .send(set)
+        .wait_for("set-done")
+        .action("copy_last_output");
     let out = clip.paste(run).dump_at(14.0).run()?;
     clip.expect("unchanged-42", &out)?;
 
-    let rows = last_command_rows(ctx, "integrated", &format!("{}; ", setup(ctx).trim_end_matches("\\r")))?;
+    let rows = last_command_rows(
+        ctx,
+        "integrated",
+        &format!("{}; ", setup(ctx).trim_end_matches("\\r")),
+    )?;
     for title in ["Select Last Command Output", "Copy Last Command Output"] {
-        ensure!(listed(&rows, title), "{title} isn't listed with integration: {rows:?}");
+        ensure!(
+            listed(&rows, title),
+            "{title} isn't listed with integration: {rows:?}"
+        );
     }
     Ok(Outcome::Pass)
 }

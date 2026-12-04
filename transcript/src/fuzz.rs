@@ -175,7 +175,9 @@ fn exit(rng: &mut XorShift) -> Exit {
 /// its start.
 fn output_text(rng: &mut XorShift) -> String {
     if rng.chance(6) {
-        let line: String = (0..rng.below(200)).map(|_| CHARS[rng.below(CHARS.len())]).collect();
+        let line: String = (0..rng.below(200))
+            .map(|_| CHARS[rng.below(CHARS.len())])
+            .collect();
         let mut text = String::new();
         while text.len() < ITEM_LIMIT + rng.below(ITEM_LIMIT) {
             text.push_str(&line);
@@ -265,24 +267,22 @@ fn attachments(rng: &mut XorShift) -> Vec<Attachment> {
         return Vec::new();
     }
     (0..rng.below(MAX_ATTACHMENTS + 1))
-        .map(|_| {
-            match rng.below(3) {
-                0 => Attachment::Link {
-                    path: text(rng),
-                    name: text(rng),
-                },
-                1 => Attachment::Text {
-                    id: AttachmentId(rng.next()),
-                    name: text(rng),
-                    bytes: rng.next(),
-                },
-                _ => Attachment::Image {
-                    id: AttachmentId(rng.next()),
-                    name: text(rng),
-                    kind: ImageType::ALL[rng.below(ImageType::ALL.len())],
-                    bytes: rng.next(),
-                },
-            }
+        .map(|_| match rng.below(3) {
+            0 => Attachment::Link {
+                path: text(rng),
+                name: text(rng),
+            },
+            1 => Attachment::Text {
+                id: AttachmentId(rng.next()),
+                name: text(rng),
+                bytes: rng.next(),
+            },
+            _ => Attachment::Image {
+                id: AttachmentId(rng.next()),
+                name: text(rng),
+                kind: ImageType::ALL[rng.below(ImageType::ALL.len())],
+                bytes: rng.next(),
+            },
         })
         .collect()
 }
@@ -356,7 +356,11 @@ fn conversation(rng: &mut XorShift) -> Conversation {
         title: rng.chance(2).then(|| text(rng)),
         usage: rng.chance(2).then(|| ContextUsage {
             used: rng.below(1 << 20) as u64,
-            size: if rng.chance(8) { 0 } else { rng.below(1 << 21) as u64 },
+            size: if rng.chance(8) {
+                0
+            } else {
+                rng.below(1 << 21) as u64
+            },
         }),
         retitle: rng.chance(2),
         details: Box::new(details(rng)),
@@ -372,7 +376,9 @@ fn details(rng: &mut XorShift) -> SessionDetails {
             let value = match rng.below(4) {
                 0 => serde_json::Value::Null,
                 1 => serde_json::Value::from(text(rng)),
-                2 => serde_json::json!({"threadStatus": {"type": text(rng), "activeFlags": [text(rng)]}}),
+                2 => {
+                    serde_json::json!({"threadStatus": {"type": text(rng), "activeFlags": [text(rng)]}})
+                }
                 _ => serde_json::json!(rng.below(1 << 20) as f64 / 7.0),
             };
             map.insert(text(rng), value);
@@ -382,12 +388,17 @@ fn details(rng: &mut XorShift) -> SessionDetails {
     SessionDetails {
         updated_at: rng.chance(2).then(|| text(rng)),
         cost: rng.chance(2).then(|| Cost {
-            amount: serde_json::Number::from_f64(rng.below(1 << 20) as f64 / 1000.0).unwrap_or_else(|| 0.into()),
+            amount: serde_json::Number::from_f64(rng.below(1 << 20) as f64 / 1000.0)
+                .unwrap_or_else(|| 0.into()),
             currency: text(rng),
         }),
         info: raw(rng),
         usage: raw(rng),
-        omitted: if rng.chance(4) { rng.below(8) as u64 } else { 0 },
+        omitted: if rng.chance(4) {
+            rng.below(8) as u64
+        } else {
+            0
+        },
     }
 }
 
@@ -482,7 +493,11 @@ pub(crate) fn plan(rng: &mut XorShift) -> Plan {
                     },
                 })
                 .collect(),
-            omitted: if rng.chance(4) { rng.below(3) as u32 } else { 0 },
+            omitted: if rng.chance(4) {
+                rng.below(3) as u32
+            } else {
+                0
+            },
         }
     };
     Plan {
@@ -1045,14 +1060,18 @@ fn a_page_folds_to_the_logs_suffix_and_holds_what_it_must() {
             listed += usize::from(!log.commands().is_empty() && !log.options().is_empty());
             if copy.encoded_len() > budget {
                 assert!(
-                    copy.entries().count() == 1 || copy.entries().next().map(|(id, _)| id) == lowest,
+                    copy.entries().count() == 1
+                        || copy.entries().next().map(|(id, _)| id) == lowest,
                     "a page past its budget of {budget}"
                 );
             }
         }
     }
     assert!(paged > LOGS / 2, "only {paged} pages had a window");
-    assert!(tools > LOGS / 20, "only {tools} pending permissions named a tool entry");
+    assert!(
+        tools > LOGS / 20,
+        "only {tools} pending permissions named a tool entry"
+    );
     assert!(listed > 0, "no paged log held both commands and options");
 }
 
@@ -1205,8 +1224,7 @@ fn big_locations(rng: &mut XorShift) -> Vec<Location> {
 }
 
 fn big_raw(rng: &mut XorShift) -> Option<String> {
-    rng.chance(2)
-        .then(|| long_text(rng, 0, 3 * RAW_LIMIT))
+    rng.chance(2).then(|| long_text(rng, 0, 3 * RAW_LIMIT))
 }
 
 /// A tool entry's content, locations and raw values past their bounds, now
@@ -1247,7 +1265,9 @@ fn within_bounds(entry: &Entry) -> bool {
             bounded == *item
         })
         && locations.len() <= MAX_LOCATIONS
-        && locations.iter().all(|location| location.path.len() <= MAX_PATH)
+        && locations
+            .iter()
+            .all(|location| location.path.len() <= MAX_PATH)
         && [input, result]
             .iter()
             .all(|raw| raw.as_ref().is_none_or(|raw| raw.len() <= RAW_LIMIT))
@@ -1325,7 +1345,11 @@ fn clamping_is_the_identity_within_the_bounds_and_idempotent() {
     let mut rng = XorShift::new(0xeb_0102);
     let mut within = 0usize;
     for _ in 0..400 {
-        let entry = if rng.chance(2) { big_tool(&mut rng) } else { entry(&mut rng) };
+        let entry = if rng.chance(2) {
+            big_tool(&mut rng)
+        } else {
+            entry(&mut rng)
+        };
         let mut once = entry.clone();
         once.bound_tool();
         if within_bounds(&entry) {
@@ -1347,7 +1371,12 @@ fn folding_a_tool_calls_pieces_equals_folding_their_concatenation_past_the_bound
         let items = big_items(&mut rng);
         let header = Event::Added {
             id: EntryId(1),
-            entry: Entry::tool("call_1".into(), "t".into(), ToolKind::Edit, ToolStatus::Pending),
+            entry: Entry::tool(
+                "call_1".into(),
+                "t".into(),
+                ToolKind::Edit,
+                ToolStatus::Pending,
+            ),
         };
         let mut whole = Transcript::new();
         whole.apply(&header).unwrap();
@@ -1390,7 +1419,12 @@ fn appending_through_the_public_append_matches_the_fold() {
     for _ in 0..200 {
         let header = Event::Added {
             id: EntryId(1),
-            entry: Entry::tool("call_1".into(), "t".into(), ToolKind::Execute, ToolStatus::InProgress),
+            entry: Entry::tool(
+                "call_1".into(),
+                "t".into(),
+                ToolKind::Execute,
+                ToolStatus::InProgress,
+            ),
         };
         let mut transcript = Transcript::new();
         transcript.apply(&header).unwrap();
@@ -1480,5 +1514,8 @@ fn a_hunk_near_the_edges_decodes_numbered_within_u32_or_is_refused() {
             Err(_) => refused += 1,
         }
     }
-    assert!(decoded > 100 && refused > 100, "{decoded} decoded, {refused} refused");
+    assert!(
+        decoded > 100 && refused > 100,
+        "{decoded} decoded, {refused} refused"
+    );
 }

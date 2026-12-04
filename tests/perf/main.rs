@@ -35,10 +35,10 @@
 //! need the fake ACP agent (`tests/common/fake_agent.rs`: beside the
 //! release build, or `BRINDLE_FAKE_ACP_AGENT`) and skips without it.
 
-#[path = "../common/mod.rs"]
-mod common;
 mod agent;
 mod cases;
+#[path = "../common/mod.rs"]
+mod common;
 mod report;
 mod vtebench;
 
@@ -47,10 +47,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Instant;
 
+pub use common::Result;
 use common::Selection;
 use common::server::{Suite, private_dir};
-pub use common::Result;
-use report::{AttachResult, LatencyResult, StreamResult, Summary, ThroughputResult, ToolHeavyResult};
+use report::{
+    AttachResult, LatencyResult, StreamResult, Summary, ThroughputResult, ToolHeavyResult,
+};
 
 pub enum Measured {
     Latency(LatencyResult),
@@ -94,44 +96,87 @@ impl Ctx {
 
     /// vtebench, fetched and built on first use; `Err` says why it's missing.
     pub fn vtebench(&self) -> std::result::Result<&vtebench::Vtebench, String> {
-        self.vtebench.get_or_init(|| vtebench::resolve(&self.target_dir)).as_ref().map_err(Clone::clone)
+        self.vtebench
+            .get_or_init(|| vtebench::resolve(&self.target_dir))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 }
 
 fn cases() -> Vec<Case> {
     vec![
-        Case { name: "latency-shell", run: cases::latency_shell },
-        Case { name: "throughput-brindle", run: cases::throughput_brindle },
-        Case { name: "agent-markdown-stream", run: agent::markdown_stream },
-        Case { name: "agent-attach-long", run: agent::attach_long },
-        Case { name: "agent-tool-output", run: agent::tool_output },
-        Case { name: "agent-tool-heavy", run: agent::tool_heavy },
-        Case { name: "agent-latency-quiet", run: agent::latency_quiet },
-        Case { name: "agent-latency-trickle", run: agent::latency_trickle },
-        Case { name: "agent-latency-table", run: agent::latency_table },
+        Case {
+            name: "latency-shell",
+            run: cases::latency_shell,
+        },
+        Case {
+            name: "throughput-brindle",
+            run: cases::throughput_brindle,
+        },
+        Case {
+            name: "agent-markdown-stream",
+            run: agent::markdown_stream,
+        },
+        Case {
+            name: "agent-attach-long",
+            run: agent::attach_long,
+        },
+        Case {
+            name: "agent-tool-output",
+            run: agent::tool_output,
+        },
+        Case {
+            name: "agent-tool-heavy",
+            run: agent::tool_heavy,
+        },
+        Case {
+            name: "agent-latency-quiet",
+            run: agent::latency_quiet,
+        },
+        Case {
+            name: "agent-latency-trickle",
+            run: agent::latency_trickle,
+        },
+        Case {
+            name: "agent-latency-table",
+            run: agent::latency_table,
+        },
     ]
 }
 
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(program).args(args).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// Notes kept with the results: anything that moves the numbers.
 fn environment(bin: &std::path::Path, display: &str) -> Vec<(String, String)> {
     let manifest = env!("CARGO_MANIFEST_DIR");
-    let head = command_output("git", &["-C", manifest, "rev-parse", "--short", "HEAD"]).unwrap_or_default();
-    let dirty = command_output("git", &["-C", manifest, "status", "--porcelain"]).is_some_and(|s| !s.is_empty());
+    let head = command_output("git", &["-C", manifest, "rev-parse", "--short", "HEAD"])
+        .unwrap_or_default();
+    let dirty = command_output("git", &["-C", manifest, "status", "--porcelain"])
+        .is_some_and(|s| !s.is_empty());
     let governor = std::fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "unknown".into());
     let session = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into());
     vec![
-        ("brindle".into(), command_output(bin.to_str().unwrap_or(""), &["--version"]).unwrap_or_default()),
+        (
+            "brindle".into(),
+            command_output(bin.to_str().unwrap_or(""), &["--version"]).unwrap_or_default(),
+        ),
         ("binary".into(), bin.display().to_string()),
-        ("git".into(), format!("{head}{}", if dirty { "-dirty" } else { "" })),
+        (
+            "git".into(),
+            format!("{head}{}", if dirty { "-dirty" } else { "" }),
+        ),
         ("cpu_governor".into(), governor),
-        ("display".into(), format!("X11 {display} (session: {session})")),
+        (
+            "display".into(),
+            format!("X11 {display} (session: {session})"),
+        ),
         // Runs before this note was kept used the user's own server.
         ("server".into(), "private per case".into()),
     ]
@@ -165,7 +210,10 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| target_dir.join("release/brindle"));
     if !bin.exists() {
-        println!("perf: {} doesn't exist; run `cargo build --release` (or set BRINDLE_PERF_BIN)", bin.display());
+        println!(
+            "perf: {} doesn't exist; run `cargo build --release` (or set BRINDLE_PERF_BIN)",
+            bin.display()
+        );
         std::process::exit(1);
     }
     if cfg!(not(target_os = "linux")) {
@@ -174,7 +222,9 @@ fn main() {
     }
     // The case's local tab runs in a terminal server of its own.
     let helper = common::server::helper(&bin);
-    let default_bin = target_dir.join("release").join(format!("brindle{}", std::env::consts::EXE_SUFFIX));
+    let default_bin = target_dir
+        .join("release")
+        .join(format!("brindle{}", std::env::consts::EXE_SUFFIX));
     if let Err(why) = common::server::check_helper(&helper, &bin, &default_bin) {
         println!("perf: {why}");
         std::process::exit(1);
@@ -185,7 +235,10 @@ fn main() {
         println!("perf: no X display at {display}");
         std::process::exit(1);
     }
-    let samples = std::env::var("BRINDLE_PERF_SAMPLES").ok().and_then(|s| s.parse().ok()).unwrap_or(500);
+    let samples = std::env::var("BRINDLE_PERF_SAMPLES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(500);
     // Read before `latest` moves, so `BRINDLE_PERF_BASELINE=…/latest` works.
     let baseline = match std::env::var_os("BRINDLE_PERF_BASELINE") {
         Some(dir) => match Summary::load(&PathBuf::from(dir).join("summary.toml")) {
@@ -212,7 +265,9 @@ fn main() {
         println!("{key:<13} {value}");
         summary.meta.insert(key, value);
     }
-    summary.meta.insert("latency_samples".into(), samples.to_string());
+    summary
+        .meta
+        .insert("latency_samples".into(), samples.to_string());
     println!("results       {}\n", run_dir.display());
 
     let vtebench_cell = std::rc::Rc::new(OnceCell::new());
@@ -280,7 +335,9 @@ fn main() {
     let written = write_summary(&run_dir, &summary);
     println!("\n{}", report::render(&summary, baseline.as_ref()));
     if baseline.is_some() {
-        println!("(changes against the baseline in parentheses: ms for latency, % for throughput; lower is better)");
+        println!(
+            "(changes against the baseline in parentheses: ms for latency, % for throughput; lower is better)"
+        );
     }
     // Numbers that weren't kept can't be compared with later runs.
     if let Err(why) = written {
@@ -302,24 +359,34 @@ fn write_summary(run_dir: &std::path::Path, summary: &Summary) -> Result {
 /// A summary written into a directory that can't hold it is an error that
 /// names the file, and one into a directory that can is on disk.
 fn self_test_summary() -> Result {
-    let missing = std::env::temp_dir().join(format!("brindle-perf-self-test-{}", std::process::id())).join("absent");
+    let missing = std::env::temp_dir()
+        .join(format!("brindle-perf-self-test-{}", std::process::id()))
+        .join("absent");
     let failed = write_summary(&missing, &Summary::default());
     crate::ensure!(
-        failed.as_ref().is_err_and(|why| why.contains("summary.toml")),
+        failed
+            .as_ref()
+            .is_err_and(|why| why.contains("summary.toml")),
         "an unwritable directory should fail, naming the file: {failed:?}"
     );
-    let dir = std::env::temp_dir().join(format!("brindle-perf-self-test-{}-ok", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("brindle-perf-self-test-{}-ok", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let written = write_summary(&dir, &Summary::default());
     let on_disk = dir.join("summary.toml").is_file();
     std::fs::remove_dir_all(&dir).ok();
-    crate::ensure!(written.is_ok() && on_disk, "a writable directory should get the file: {written:?}");
+    crate::ensure!(
+        written.is_ok() && on_disk,
+        "a writable directory should get the file: {written:?}"
+    );
     Ok(())
 }
 
 fn usage(why: &str) -> ! {
     eprintln!("perf: {why}");
-    eprintln!("usage: BRINDLE_PERF=1 cargo test --test perf -- [FILTER…] [--shard K/N] [--list | --self-test]");
+    eprintln!(
+        "usage: BRINDLE_PERF=1 cargo test --test perf -- [FILTER…] [--shard K/N] [--list | --self-test]"
+    );
     std::process::exit(2);
 }
 

@@ -19,13 +19,13 @@ use parking_lot::Mutex;
 
 use super::pointer::Screen;
 use super::shell_integration::{Marks, Parser};
+use super::{ChannelEvent, GridSize, Listener};
+use crate::notify::osc::{Found, Scanner};
+use crate::server::SessionSink;
 use crate::tab_note::{self, NoteGate};
 #[cfg(debug_assertions)]
 use crate::zone_feed::SINK_PANIC;
-use super::{ChannelEvent, GridSize, Listener};
 use alacritty_terminal::grid::Dimensions as _;
-use crate::notify::osc::{Found, Scanner};
-use crate::server::SessionSink;
 
 pub struct Sink {
     term: Arc<FairMutex<Term<Listener>>>,
@@ -88,13 +88,19 @@ impl Sink {
     fn feed_replay(&mut self, bytes: &[u8]) {
         let mut parser = self.parser.lock();
         let mut term = self.term.lock_unfair();
-        let own = GridSize { cols: term.columns() as u16, rows: term.screen_lines() as u16, ..GridSize::default() };
+        let own = GridSize {
+            cols: term.columns() as u16,
+            rows: term.screen_lines() as u16,
+            ..GridSize::default()
+        };
         // Read under the term's lock, which the layout's resize takes too.
         let laid_out = self.laid_out.load(Ordering::Relaxed);
         let fit = replay_fit(own, self.replay_size.take(), laid_out);
         match fit {
             ReplayFit::AsIs => {}
-            ReplayFit::Around(size) | ReplayFit::Adopt(size) => self.marks.lock().resize(&mut *term, size),
+            ReplayFit::Around(size) | ReplayFit::Adopt(size) => {
+                self.marks.lock().resize(&mut *term, size)
+            }
         }
         inject_fault(bytes);
         parser.advance(&mut *term, &self.marks, bytes);
@@ -127,7 +133,9 @@ enum ReplayFit {
 /// recorded size is a session's decoded one (`ListedSession::size`, or the
 /// default grid for a core that lists none), never zero.
 fn replay_fit(own: GridSize, recorded: Option<GridSize>, laid_out: bool) -> ReplayFit {
-    let differs = recorded.map(GridSize::clamped).filter(|size| (size.cols, size.rows) != (own.cols, own.rows));
+    let differs = recorded
+        .map(GridSize::clamped)
+        .filter(|size| (size.cols, size.rows) != (own.cols, own.rows));
     match (differs, laid_out) {
         (None, _) => ReplayFit::AsIs,
         (Some(size), true) => ReplayFit::Around(size),
@@ -149,8 +157,15 @@ impl Sink {
     /// no pointer, so a replay holds none, and its screen isn't parsed yet.
     fn write(&mut self, bytes: &[u8]) {
         let found = self.scanner.scan_positions(bytes);
-        let split = self.replay.is_none() && found.iter().any(|(_, found)| matches!(found, Found::Pointer(_)));
-        let (first, in_stream) = if split { (Vec::new(), found) } else { (found, Vec::new()) };
+        let split = self.replay.is_none()
+            && found
+                .iter()
+                .any(|(_, found)| matches!(found, Found::Pointer(_)));
+        let (first, in_stream) = if split {
+            (Vec::new(), found)
+        } else {
+            (found, Vec::new())
+        };
         for (_, found) in first {
             if !matches!(found, Found::Pointer(_)) {
                 self.send(ChannelEvent::Osc(found));
@@ -222,7 +237,10 @@ impl SessionSink for Sink {
     }
 
     fn lost(&mut self, reason: &str) {
-        let line = format!("\r\n\x1b[0;31mSession lost:\x1b[0m {}\r\n", reason.replace('\n', "\r\n"));
+        let line = format!(
+            "\r\n\x1b[0;31mSession lost:\x1b[0m {}\r\n",
+            reason.replace('\n', "\r\n")
+        );
         self.output(line.as_bytes());
         self.send(ChannelEvent::Lost);
     }
@@ -242,7 +260,11 @@ impl SessionSink for Sink {
 
     /// A recorded session's listed size, which its replay is rendered at.
     fn replay_size(&mut self, cols: u16, rows: u16) {
-        self.replay_size = Some(GridSize { cols, rows, ..GridSize::default() });
+        self.replay_size = Some(GridSize {
+            cols,
+            rows,
+            ..GridSize::default()
+        });
     }
 
     /// A remote host reported another foreground program: the title may
@@ -268,10 +290,14 @@ impl SessionSink for Sink {
 fn inject_fault(bytes: &[u8]) {
     static MARKER: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
     let marker = MARKER.get_or_init(|| {
-        std::env::var_os(SINK_PANIC).filter(|value| !value.is_empty()).map(|value| value.into_encoded_bytes())
+        std::env::var_os(SINK_PANIC)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.into_encoded_bytes())
     });
     if let Some(marker) = marker
-        && bytes.windows(marker.len()).any(|window| window == marker.as_slice())
+        && bytes
+            .windows(marker.len())
+            .any(|window| window == marker.as_slice())
     {
         panic!("{SINK_PANIC}: the output held its marker");
     }
@@ -302,7 +328,11 @@ mod tests {
     fn sink_laid_out(laid_out: bool) -> (Sink, UnboundedReceiver<ChannelEvent>, Arc<OutputMarker>) {
         let (listener, rx) = Listener::channel();
         let marker = listener.output.clone();
-        let term = Term::new(term::Config::default(), &GridSize::default(), listener.clone());
+        let term = Term::new(
+            term::Config::default(),
+            &GridSize::default(),
+            listener.clone(),
+        );
         let sink = Sink::new(
             Arc::new(FairMutex::new(term)),
             Arc::new(Mutex::new(Parser::new(PathStyle::Posix))),
@@ -317,8 +347,12 @@ mod tests {
     /// What the terminal's event task takes, by kind, in order; the gate
     /// learns it was taken, as the task's chunks tell it.
     fn kinds(sink: &Sink, rx: &mut UnboundedReceiver<ChannelEvent>) -> Vec<&'static str> {
-        let taken: Vec<ChannelEvent> = std::iter::from_fn(|| rx.try_next().ok().flatten()).collect();
-        sink.listener.gate.lock().took(taken.iter().map(events::kind_of));
+        let taken: Vec<ChannelEvent> =
+            std::iter::from_fn(|| rx.try_next().ok().flatten()).collect();
+        sink.listener
+            .gate
+            .lock()
+            .took(taken.iter().map(events::kind_of));
         taken
             .iter()
             .map(|event| match event {
@@ -385,13 +419,18 @@ mod tests {
     fn a_pointer_op_is_tagged_with_the_screen_active_where_it_sits() {
         use crate::terminal::pointer::{Op, Shape};
         let (mut sink, mut rx, _) = sink();
-        sink.output(b"\x1b]22;>pointer\x07\x1b[?1049h\x1b]22;>crosshair\x1b\\\x1b[?1049lb\x1b]22;<\x07");
+        sink.output(
+            b"\x1b]22;>pointer\x07\x1b[?1049h\x1b]22;>crosshair\x1b\\\x1b[?1049lb\x1b]22;<\x07",
+        );
         let push = |shape| format!("{:?}", Op::Push(vec![shape]));
-        assert_eq!(pointer_ops(&mut rx), [
-            (Screen::Primary, push(Shape::Pointer)),
-            (Screen::Alternate, push(Shape::Crosshair)),
-            (Screen::Primary, format!("{:?}", Op::Pop)),
-        ]);
+        assert_eq!(
+            pointer_ops(&mut rx),
+            [
+                (Screen::Primary, push(Shape::Pointer)),
+                (Screen::Alternate, push(Shape::Crosshair)),
+                (Screen::Primary, format!("{:?}", Op::Pop)),
+            ]
+        );
         // The whole chunk was parsed, once.
         assert!(crate::terminal::screen_text(&sink.term.lock()).starts_with("b\n"));
     }
@@ -403,7 +442,10 @@ mod tests {
     fn finds_keep_their_order_around_pointer_ops() {
         let (mut sink, mut rx, _) = sink();
         sink.output(b"\x1b]9;one\x07\x1b]22;>grab\x07\x1bc\x07\x1b]22;?__current__\x07");
-        assert_eq!(kinds(&sink, &mut rx), ["notice", "pointer", "osc", "bell", "pointer", "wakeup"]);
+        assert_eq!(
+            kinds(&sink, &mut rx),
+            ["notice", "pointer", "osc", "bell", "pointer", "wakeup"]
+        );
         sink.output(b"\x1b]9;two\x07\x07");
         assert_eq!(kinds(&sink, &mut rx), ["notice", "bell", "wakeup"]);
     }
@@ -416,7 +458,10 @@ mod tests {
         sink.replay(true);
         sink.output(b"\x1b]22;>pointer\x07\x1b]9;tail\x07");
         sink.replay(false);
-        assert_eq!(kinds(&sink, &mut rx), ["replay-start", "notice", "wakeup", "replay-end"]);
+        assert_eq!(
+            kinds(&sink, &mut rx),
+            ["replay-start", "notice", "wakeup", "replay-end"]
+        );
     }
 
     #[test]
@@ -425,7 +470,10 @@ mod tests {
         sink.replay(true);
         sink.output(b"\x07\x1b]9;from the tail\x07");
         sink.replay(false);
-        assert_eq!(kinds(&sink, &mut rx), ["replay-start", "notice", "bell", "wakeup", "replay-end"]);
+        assert_eq!(
+            kinds(&sink, &mut rx),
+            ["replay-start", "notice", "bell", "wakeup", "replay-end"]
+        );
         sink.output(b"\x07");
         assert_eq!(kinds(&sink, &mut rx), ["bell", "wakeup"]);
     }
@@ -450,14 +498,21 @@ mod tests {
     #[test]
     fn a_replay_is_fed_at_the_sessions_size() {
         let (sink, _rx, _) = sink();
-        let mut sink = sink.replayed_at(GridSize { cols: 40, rows: 5, ..GridSize::default() });
+        let mut sink = sink.replayed_at(GridSize {
+            cols: 40,
+            rows: 5,
+            ..GridSize::default()
+        });
         sink.replay(true);
         sink.output(b"\x1bc1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n$ \x1b[5;3H");
         sink.replay(false);
         let term = sink.term.lock();
         assert_eq!((term.columns(), term.screen_lines()), (80, 24));
         let text = crate::terminal::screen_text(&term);
-        let prompt = text.lines().position(|line| line.starts_with('$')).expect("the prompt is on screen");
+        let prompt = text
+            .lines()
+            .position(|line| line.starts_with('$'))
+            .expect("the prompt is on screen");
         assert_eq!(term.grid().cursor.point.line.0 as usize, prompt, "{text}");
         assert_eq!(term.grid().cursor.point.column.0, 2);
     }
@@ -467,7 +522,11 @@ mod tests {
     #[test]
     fn a_replay_listed_one_column_wide_is_fed_at_min_cols() {
         let (sink, _rx, _) = sink();
-        let mut sink = sink.replayed_at(GridSize { cols: 1, rows: 5, ..GridSize::default() });
+        let mut sink = sink.replayed_at(GridSize {
+            cols: 1,
+            rows: 5,
+            ..GridSize::default()
+        });
         sink.replay(true);
         sink.output("\x1bc😀😀漢".as_bytes());
         sink.replay(false);
@@ -481,9 +540,17 @@ mod tests {
     /// out keeps the recorded size.
     #[test]
     fn a_replay_is_resized_for_only_when_its_recorded_size_differs() {
-        let size = |cols, rows| GridSize { cols, rows, ..GridSize::default() };
+        let size = |cols, rows| GridSize {
+            cols,
+            rows,
+            ..GridSize::default()
+        };
         let own = size(80, 24);
-        let other_cells = GridSize { cell_width: own.cell_width * 2, cell_height: own.cell_height * 2, ..own };
+        let other_cells = GridSize {
+            cell_width: own.cell_width * 2,
+            cell_height: own.cell_height * 2,
+            ..own
+        };
         let min = crate::terminal::MIN_COLS;
         let cases = [
             ("nothing recorded", own, None, None),
@@ -492,18 +559,46 @@ mod tests {
             ("other columns", own, Some(size(40, 24)), Some(size(40, 24))),
             ("other rows", own, Some(size(80, 5)), Some(size(80, 5))),
             ("both", own, Some(size(40, 5)), Some(size(40, 5))),
-            ("one column, clamped", own, Some(size(1, 5)), Some(size(min, 5))),
-            ("clamped to the grid's own", size(min, 5), Some(size(1, 5)), None),
-            ("past the limits, clamped", own, Some(size(u16::MAX, u16::MAX)), Some(size(2048, 1024))),
-            ("past the limits, clamped to the grid's own", size(2048, 1024), Some(size(u16::MAX, u16::MAX)), None),
+            (
+                "one column, clamped",
+                own,
+                Some(size(1, 5)),
+                Some(size(min, 5)),
+            ),
+            (
+                "clamped to the grid's own",
+                size(min, 5),
+                Some(size(1, 5)),
+                None,
+            ),
+            (
+                "past the limits, clamped",
+                own,
+                Some(size(u16::MAX, u16::MAX)),
+                Some(size(2048, 1024)),
+            ),
+            (
+                "past the limits, clamped to the grid's own",
+                size(2048, 1024),
+                Some(size(u16::MAX, u16::MAX)),
+                None,
+            ),
         ];
         for (case, own, recorded, expected) in cases {
             let (laid_out, placeholder) = match expected {
                 Some(size) => (ReplayFit::Around(size), ReplayFit::Adopt(size)),
                 None => (ReplayFit::AsIs, ReplayFit::AsIs),
             };
-            assert_eq!(replay_fit(own, recorded, true), laid_out, "{case}, laid out");
-            assert_eq!(replay_fit(own, recorded, false), placeholder, "{case}, not laid out");
+            assert_eq!(
+                replay_fit(own, recorded, true),
+                laid_out,
+                "{case}, laid out"
+            );
+            assert_eq!(
+                replay_fit(own, recorded, false),
+                placeholder,
+                "{case}, not laid out"
+            );
         }
     }
 
@@ -522,7 +617,11 @@ mod tests {
         let term = sink.term.lock();
         assert_eq!((term.columns(), term.screen_lines()), (120, 30));
         let text = crate::terminal::screen_text(&term);
-        assert_eq!(text.lines().next().and_then(|line| line.find("MARK")), Some(89), "{text}");
+        assert_eq!(
+            text.lines().next().and_then(|line| line.find("MARK")),
+            Some(89),
+            "{text}"
+        );
     }
 
     /// 7.1: a recorded session's replay is fed at the size its listing
@@ -536,7 +635,10 @@ mod tests {
         sink.replay(false);
         let term = sink.term.lock();
         let text = crate::terminal::screen_text(&term);
-        let prompt = text.lines().position(|line| line.starts_with('$')).expect("the prompt is on screen");
+        let prompt = text
+            .lines()
+            .position(|line| line.starts_with('$'))
+            .expect("the prompt is on screen");
         assert_eq!(term.grid().cursor.point.line.0 as usize, prompt, "{text}");
     }
 
@@ -556,7 +658,11 @@ mod tests {
         assert!(screen < note, "{text}");
         kinds(&sink, &mut rx);
         sink.note("the terminal server: no");
-        assert_eq!(kinds(&sink, &mut rx), Vec::<&str>::new(), "a repeat is refused");
+        assert_eq!(
+            kinds(&sink, &mut rx),
+            Vec::<&str>::new(),
+            "a repeat is refused"
+        );
         sink.output(b"x");
         sink.note("the terminal server: no");
         let text = crate::terminal::screen_text(&sink.term.lock());

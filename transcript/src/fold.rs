@@ -258,7 +258,10 @@ impl Transcript {
                     return Err(FoldError::NotATool { id: *id });
                 };
                 let Some(ToolItem::Output(output)) = content.get_mut(*item as usize) else {
-                    return Err(FoldError::NotAnOutput { id: *id, item: *item });
+                    return Err(FoldError::NotAnOutput {
+                        id: *id,
+                        item: *item,
+                    });
                 };
                 let before = output_fields_len(output);
                 let dropped = output.append(text);
@@ -638,7 +641,12 @@ mod tests {
             dropped: 2,
         });
         let transcript = fold(&events).unwrap();
-        let ids = |from: u64| -> Vec<u64> { transcript.entries_from(EntryId(from)).map(|(id, _)| id.0).collect() };
+        let ids = |from: u64| -> Vec<u64> {
+            transcript
+                .entries_from(EntryId(from))
+                .map(|(id, _)| id.0)
+                .collect()
+        };
         assert_eq!(ids(4), [4, 5, 6], "an id held");
         assert_eq!(ids(3), [3, 4, 5, 6], "the first held");
         assert_eq!(ids(1), [3, 4, 5, 6], "an id trimmed away");
@@ -660,7 +668,12 @@ mod tests {
             .apply(&changed(2, None, None, Some(ToolStatus::Completed)))
             .unwrap();
         transcript
-            .apply(&changed(1, Some("Edit notes.md"), Some(ToolKind::Edit), None))
+            .apply(&changed(
+                1,
+                Some("Edit notes.md"),
+                Some(ToolKind::Edit),
+                None,
+            ))
             .unwrap();
         assert_eq!(
             transcript.entry(EntryId(1)),
@@ -855,7 +868,11 @@ mod tests {
         };
         let rows = [
             (AgentState::Starting, TurnState::Idle, Activity::Working),
-            (AgentState::Choosing { message: None }, TurnState::Idle, Activity::Idle),
+            (
+                AgentState::Choosing { message: None },
+                TurnState::Idle,
+                Activity::Idle,
+            ),
             (ready(), TurnState::Working, Activity::Working),
             (ready(), TurnState::Cancelling, Activity::Working),
             (ready(), TurnState::Blocked, Activity::Blocked),
@@ -938,10 +955,7 @@ mod tests {
 
     #[test]
     fn the_slot_doesnt_change_the_activity() {
-        for slot in [
-            Slot::waiting("w"),
-            Slot::held("h", HoldReason::Cancelled),
-        ] {
+        for slot in [Slot::waiting("w"), Slot::held("h", HoldReason::Cancelled)] {
             let mut transcript = with(ready(), ended(StopReason::EndTurn));
             transcript.apply(&Event::Queue { slot }).unwrap();
             assert_eq!(transcript.activity(), Activity::Done);
@@ -1037,7 +1051,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(transcript.agent(), &logging_in);
-        assert_eq!(transcript.replay().last(), Some(&Event::Agent { state: logging_in }));
+        assert_eq!(
+            transcript.replay().last(),
+            Some(&Event::Agent { state: logging_in })
+        );
         assert_eq!(fold(&transcript.replay()), Ok(transcript));
     }
 
@@ -1052,7 +1069,9 @@ mod tests {
         transcript.apply(&items(1, 2, vec![diff_item()])).unwrap();
         assert_eq!(content_of(&transcript, 1).len(), 3);
         // Replaced from 1.
-        transcript.apply(&items(1, 1, vec![text_item("c")])).unwrap();
+        transcript
+            .apply(&items(1, 1, vec![text_item("c")]))
+            .unwrap();
         assert_eq!(content_of(&transcript, 1), [text_item("a"), text_item("c")]);
         assert_eq!(transcript.encoded_len(), measured(&transcript));
         // Cleared.
@@ -1060,7 +1079,9 @@ mod tests {
         assert_eq!(content_of(&transcript, 1), []);
         assert_eq!(transcript.encoded_len(), measured(&transcript));
 
-        transcript.apply(&items(1, 0, vec![output_item(None)])).unwrap();
+        transcript
+            .apply(&items(1, 0, vec![output_item(None)]))
+            .unwrap();
         let base = transcript.clone();
         for (event, error) in [
             (
@@ -1086,7 +1107,10 @@ mod tests {
                     item: 1,
                 },
             ),
-            (items(9, 0, Vec::new()), FoldError::UnknownEntry { id: EntryId(9) }),
+            (
+                items(9, 0, Vec::new()),
+                FoldError::UnknownEntry { id: EntryId(9) },
+            ),
         ] {
             let mut copy = base.clone();
             assert_eq!(copy.apply(&event), Err(error.clone()), "{event:?}");
@@ -1224,26 +1248,50 @@ mod tests {
         let design = markdown_plan("design", "# Migration", None);
         let later = checklist("", &[("a", ItemStatus::Completed)]);
         for event in [
-            Event::Plan { plan: first.clone() },
-            Event::Plan { plan: design.clone() },
-            Event::Plan { plan: later.clone() },
+            Event::Plan {
+                plan: first.clone(),
+            },
+            Event::Plan {
+                plan: design.clone(),
+            },
+            Event::Plan {
+                plan: later.clone(),
+            },
         ] {
             transcript.apply(&event).unwrap();
         }
-        assert_eq!(transcript.plans(), [later.clone(), design.clone()], "first-set order");
+        assert_eq!(
+            transcript.plans(),
+            [later.clone(), design.clone()],
+            "first-set order"
+        );
         assert_eq!(transcript.plan("design"), Some(&design));
         assert_eq!(transcript.plan("x"), None);
         // An event applied twice gives the same state.
         let before = transcript.clone();
-        transcript.apply(&Event::Plan { plan: later.clone() }).unwrap();
+        transcript
+            .apply(&Event::Plan {
+                plan: later.clone(),
+            })
+            .unwrap();
         assert_eq!(transcript, before);
         // A removal of an id no plan has changes nothing.
-        transcript.apply(&Event::PlanRemoved { id: "x".into() }).unwrap();
+        transcript
+            .apply(&Event::PlanRemoved { id: "x".into() })
+            .unwrap();
         assert_eq!(transcript, before);
-        transcript.apply(&Event::PlanRemoved { id: String::new() }).unwrap();
-        transcript.apply(&Event::PlanRemoved { id: String::new() }).unwrap();
+        transcript
+            .apply(&Event::PlanRemoved { id: String::new() })
+            .unwrap();
+        transcript
+            .apply(&Event::PlanRemoved { id: String::new() })
+            .unwrap();
         assert_eq!(transcript.plans(), [design]);
-        transcript.apply(&Event::PlanRemoved { id: "design".into() }).unwrap();
+        transcript
+            .apply(&Event::PlanRemoved {
+                id: "design".into(),
+            })
+            .unwrap();
         assert_eq!(transcript, Transcript::new());
     }
 
@@ -1261,7 +1309,10 @@ mod tests {
             })
             .unwrap();
         let replay = transcript.replay();
-        let plans: Vec<&Event> = replay.iter().filter(|event| matches!(event, Event::Plan { .. })).collect();
+        let plans: Vec<&Event> = replay
+            .iter()
+            .filter(|event| matches!(event, Event::Plan { .. }))
+            .collect();
         assert_eq!(plans.len(), 2);
         assert_eq!(fold(&replay), Ok(transcript));
     }
@@ -1311,8 +1362,9 @@ mod tests {
     fn a_fold_of_grouped_pieces_equals_a_fold_of_one_item_an_event() {
         let mut rng = XorShift::new(0xeb_0003);
         for _ in 0..300 {
-            let content: Vec<ToolItem> =
-                (0..rng.below(12)).map(|_| crate::fuzz::tool_item(&mut rng)).collect();
+            let content: Vec<ToolItem> = (0..rng.below(12))
+                .map(|_| crate::fuzz::tool_item(&mut rng))
+                .collect();
             let entry = tool_with("call_1", content, None);
             let log = fold(&[added(1, entry)]).unwrap();
             let Some(Entry::Tool { content, .. }) = log.entry(EntryId(1)) else {
@@ -1326,17 +1378,18 @@ mod tests {
             // The header's `more` is the entry's, as the replay's `Added`
             // carries it.
             if let Some(Entry::Tool { more, .. }) = log.entry(EntryId(1)) {
-                header.apply(&Event::ToolChanged {
-                    id: EntryId(1),
-                    title: None,
-                    kind: None,
-                    status: None,
-                    locations: None,
-                    input: None,
-                    result: None,
-                    more: Some(*more),
-                })
-                .unwrap();
+                header
+                    .apply(&Event::ToolChanged {
+                        id: EntryId(1),
+                        title: None,
+                        kind: None,
+                        status: None,
+                        locations: None,
+                        input: None,
+                        result: None,
+                        more: Some(*more),
+                    })
+                    .unwrap();
             }
             assert_eq!(fold(&log.replay()).unwrap(), log);
             assert_eq!(header.entry(EntryId(1)), log.entry(EntryId(1)));

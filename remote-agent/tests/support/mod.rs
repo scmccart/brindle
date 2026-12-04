@@ -36,12 +36,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::client::{self, ToClient};
-use brindle_remote_protocol::relay::{MSG_RELAY_HEARTBEAT, is_relay_type};
 use brindle_remote_protocol::endpoint::Endpoints;
 use brindle_remote_protocol::holder::{
-    self as h1, Assembler, Data, Hello, SessionRef, Spawn, SpawnMode, SpawnPipes, ToCore,
-    ToHolder, Welcome,
+    self as h1, Assembler, Data, Hello, SessionRef, Spawn, SpawnMode, SpawnPipes, ToCore, ToHolder,
+    Welcome,
 };
+use brindle_remote_protocol::relay::{MSG_RELAY_HEARTBEAT, is_relay_type};
 use brindle_remote_protocol::{Frame, RequestId, SessionId};
 use brindle_term_core::alacritty_terminal::grid::Dimensions;
 use brindle_term_core::alacritty_terminal::index::{Column, Line};
@@ -79,9 +79,15 @@ pub fn server_logs(dir: &Path) -> String {
         let skipped = lines.len().saturating_sub(FAILURE_LOG_LINES);
         text.push_str(&format!(
             "--- {} ({} lines{})\n",
-            path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default(),
+            path.file_name()
+                .map(|name| name.to_string_lossy())
+                .unwrap_or_default(),
             lines.len(),
-            if skipped > 0 { format!(", the last {FAILURE_LOG_LINES} shown") } else { String::new() }
+            if skipped > 0 {
+                format!(", the last {FAILURE_LOG_LINES} shown")
+            } else {
+                String::new()
+            }
         ));
         for line in &lines[skipped..] {
             text.push_str(line);
@@ -384,7 +390,11 @@ impl TestCore {
         }
         panic!(
             "{}",
-            self.wait_failure("the holder didn't close the connection", began, Some(TIMEOUT))
+            self.wait_failure(
+                "the holder didn't close the connection",
+                began,
+                Some(TIMEOUT)
+            )
         )
     }
 
@@ -497,7 +507,10 @@ impl TestCore {
                     let stderr = stderr.expect("no STDERR_TAIL before EXITED");
                     return (output, stderr, exited.code);
                 }
-                ToCore::Output(_) | ToCore::StderrTail(_) | ToCore::Exited(_) | ToCore::Error(_) => {
+                ToCore::Output(_)
+                | ToCore::StderrTail(_)
+                | ToCore::Exited(_)
+                | ToCore::Error(_) => {
                     assert!(stderr.is_none(), "messages between STDERR_TAIL and EXITED");
                 }
                 other => panic!("expected EXITED for {session}, got {other:?}"),
@@ -509,7 +522,8 @@ impl TestCore {
     pub fn until_closed(&mut self) -> Vec<ToCore> {
         let mut messages = Vec::new();
         let deadline = Instant::now() + TIMEOUT;
-        while let Some(message) = self.try_recv(deadline.saturating_duration_since(Instant::now())) {
+        while let Some(message) = self.try_recv(deadline.saturating_duration_since(Instant::now()))
+        {
             messages.push(message);
         }
         messages
@@ -830,9 +844,7 @@ impl Decision {
 /// written: each `core.log` line's text after its `<time> core[<pid>]: `
 /// prefix. Lines of other roles' (a check's, say) are left out.
 pub fn core_messages(dir: &TempDir) -> Vec<String> {
-    let log = dir
-        .path
-        .join(brindle_remote_protocol::server_dir::CORE_LOG);
+    let log = dir.path.join(brindle_remote_protocol::server_dir::CORE_LOG);
     let text = fs::read_to_string(log).unwrap_or_default();
     text.lines()
         .filter_map(|line| {
@@ -848,13 +860,14 @@ pub fn core_messages(dir: &TempDir) -> Vec<String> {
 #[track_caller]
 pub fn core_logged(dir: &TempDir, session: SessionId, decision: Decision) -> usize {
     let wanted = decision.message(session);
-    let found = eventually(TIMEOUT, || {
-        core_messages(dir).contains(&wanted)
-    });
+    let found = eventually(TIMEOUT, || core_messages(dir).contains(&wanted));
     let messages = core_messages(dir);
     match messages.iter().position(|message| *message == wanted) {
         Some(at) if found => at,
-        _ => panic!("the core never logged {wanted:?}; its log:\n{}", messages.join("\n")),
+        _ => panic!(
+            "the core never logged {wanted:?}; its log:\n{}",
+            messages.join("\n")
+        ),
     }
 }
 
@@ -958,7 +971,11 @@ impl TestClient {
         sessions.sort();
         for session in sessions {
             let log = &self.transcripts[&session];
-            let events = self.events.get(&session).map(Vec::as_slice).unwrap_or_default();
+            let events = self
+                .events
+                .get(&session)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
             text.push_str(&format!(
                 "session {session}: agent {:?}, turn {:?}, slot {:?}; {} events since its replay, the last:\n",
                 log.agent(),
@@ -967,7 +984,10 @@ impl TestClient {
                 events.len()
             ));
             for event in &events[events.len().saturating_sub(EVENTS)..] {
-                text.push_str(&format!("  {}\n", report::debug_cut(event, report::FAILURE_MESSAGE_CHARS)));
+                text.push_str(&format!(
+                    "  {}\n",
+                    report::debug_cut(event, report::FAILURE_MESSAGE_CHARS)
+                ));
             }
         }
         text
@@ -1115,9 +1135,16 @@ impl TestClient {
                     let event = Event::from_value(value)
                         .unwrap_or_else(|error| panic!("TRANSCRIPT event {value}: {error}"));
                     // Protocol 4's forms only: nothing the decode dropped.
-                    assert_eq!(event.to_value(), *value, "TRANSCRIPT event {value} isn't one of protocol 4's forms");
+                    assert_eq!(
+                        event.to_value(),
+                        *value,
+                        "TRANSCRIPT event {value} isn't one of protocol 4's forms"
+                    );
                     log.apply(&event).unwrap_or_else(|error| {
-                        panic!("session {}: {event:?} doesn't fold: {error}", transcript.session)
+                        panic!(
+                            "session {}: {event:?} doesn't fold: {error}",
+                            transcript.session
+                        )
                     });
                     events.push(event);
                 }
@@ -1348,12 +1375,23 @@ impl TestClient {
     }
 
     /// `SET_LAYOUT` (protocol 3) for a session this client has attached.
-    pub fn set_layout(&mut self, session: SessionId, layout: Option<brindle_remote_protocol::serde_json::Value>) {
-        self.send(client::ToCore::SetLayout(client::SetLayout { session, layout }));
+    pub fn set_layout(
+        &mut self,
+        session: SessionId,
+        layout: Option<brindle_remote_protocol::serde_json::Value>,
+    ) {
+        self.send(client::ToCore::SetLayout(client::SetLayout {
+            session,
+            layout,
+        }));
     }
 
     /// `DETACH` with a layout for the core to keep.
-    pub fn detach_with(&mut self, session: SessionId, layout: Option<brindle_remote_protocol::serde_json::Value>) {
+    pub fn detach_with(
+        &mut self,
+        session: SessionId,
+        layout: Option<brindle_remote_protocol::serde_json::Value>,
+    ) {
         self.send(client::ToCore::Detach(client::Detach { session, layout }));
     }
 
@@ -1458,7 +1496,9 @@ impl TestClient {
     /// `AGENT_PROMPT`: `text` for the agent, sent now or queued.
     pub fn prompt(&mut self, session: SessionId, text: &str) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
-        self.send(client::ToCore::AgentPrompt(client::AgentPrompt::text(req, session, text)));
+        self.send(client::ToCore::AgentPrompt(client::AgentPrompt::text(
+            req, session, text,
+        )));
         self.agent_reply(req)
     }
 
@@ -1512,9 +1552,17 @@ impl TestClient {
     }
 
     /// `AGENT_UPLOAD_END`: the upload complete, or the refusal.
-    pub fn upload_end(&mut self, session: SessionId, upload: u64) -> Result<(), client::ErrorMessage> {
+    pub fn upload_end(
+        &mut self,
+        session: SessionId,
+        upload: u64,
+    ) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
-        self.send(client::ToCore::AgentUploadEnd(client::AgentUploadEnd { req, session, upload }));
+        self.send(client::ToCore::AgentUploadEnd(client::AgentUploadEnd {
+            req,
+            session,
+            upload,
+        }));
         self.agent_reply(req)
     }
 
@@ -1534,18 +1582,45 @@ impl TestClient {
     }
 
     /// `text` kept for the session as upload `upload`.
-    pub fn attach_text(&mut self, session: SessionId, upload: u64, name: &str, text: &str) -> Result<(), client::ErrorMessage> {
-        self.upload(session, upload, client::UploadKind::Text, name, text.as_bytes())
+    pub fn attach_text(
+        &mut self,
+        session: SessionId,
+        upload: u64,
+        name: &str,
+        text: &str,
+    ) -> Result<(), client::ErrorMessage> {
+        self.upload(
+            session,
+            upload,
+            client::UploadKind::Text,
+            name,
+            text.as_bytes(),
+        )
     }
 
     /// One `AGENT_READ_ATTACHMENT` from `offset`: the piece and the whole
     /// length, or the refusal.
-    pub fn read_piece(&mut self, session: SessionId, id: u64, offset: u64) -> Result<(Vec<u8>, u64), client::ErrorMessage> {
+    pub fn read_piece(
+        &mut self,
+        session: SessionId,
+        id: u64,
+        offset: u64,
+    ) -> Result<(Vec<u8>, u64), client::ErrorMessage> {
         let req = self.take_req();
-        self.send(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id, offset }));
+        self.send(client::ToCore::AgentReadAttachment(
+            client::AgentReadAttachment {
+                req,
+                session,
+                id,
+                offset,
+            },
+        ));
         match self.reply(req) {
             ToClient::Attachment(answer) => {
-                assert_eq!((answer.session, answer.id, answer.offset), (session, id, offset));
+                assert_eq!(
+                    (answer.session, answer.id, answer.offset),
+                    (session, id, offset)
+                );
                 Ok((answer.data, answer.total))
             }
             ToClient::Error(error) => Err(error),
@@ -1555,7 +1630,11 @@ impl TestClient {
 
     /// The kept attachment `id`'s bytes, read a piece at a time, or the
     /// refusal.
-    pub fn read_bytes(&mut self, session: SessionId, id: u64) -> Result<Vec<u8>, client::ErrorMessage> {
+    pub fn read_bytes(
+        &mut self,
+        session: SessionId,
+        id: u64,
+    ) -> Result<Vec<u8>, client::ErrorMessage> {
         let mut bytes = Vec::new();
         loop {
             let (piece, total) = self.read_piece(session, id, bytes.len() as u64)?;
@@ -1568,14 +1647,22 @@ impl TestClient {
     }
 
     /// The kept text `id`, or the refusal.
-    pub fn read_attachment(&mut self, session: SessionId, id: u64) -> Result<String, client::ErrorMessage> {
+    pub fn read_attachment(
+        &mut self,
+        session: SessionId,
+        id: u64,
+    ) -> Result<String, client::ErrorMessage> {
         self.read_bytes(session, id)
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// `AGENT_FIND_FILES`: the session's directory searched for `query`
     /// (OpenSpec change `agents-file-mentions`).
-    pub fn find_files(&mut self, session: SessionId, query: &str) -> Result<client::AgentFiles, client::ErrorMessage> {
+    pub fn find_files(
+        &mut self,
+        session: SessionId,
+        query: &str,
+    ) -> Result<client::AgentFiles, client::ErrorMessage> {
         let req = self.start_find_files(session, query);
         self.files_reply(session, req)
     }
@@ -1584,12 +1671,20 @@ impl TestClient {
     /// later with [`TestClient::files_reply`].
     pub fn start_find_files(&mut self, session: SessionId, query: &str) -> RequestId {
         let req = self.take_req();
-        self.send(client::ToCore::AgentFindFiles(client::AgentFindFiles { req, session, query: query.into() }));
+        self.send(client::ToCore::AgentFindFiles(client::AgentFindFiles {
+            req,
+            session,
+            query: query.into(),
+        }));
         req
     }
 
     /// The answer to the `AGENT_FIND_FILES` numbered `req`.
-    pub fn files_reply(&mut self, session: SessionId, req: RequestId) -> Result<client::AgentFiles, client::ErrorMessage> {
+    pub fn files_reply(
+        &mut self,
+        session: SessionId,
+        req: RequestId,
+    ) -> Result<client::AgentFiles, client::ErrorMessage> {
         match self.reply(req) {
             ToClient::AgentFiles(answer) => {
                 assert_eq!(answer.session, session);
@@ -1603,20 +1698,30 @@ impl TestClient {
     /// `AGENT_UNQUEUE`: the prompt in the slot is discarded.
     pub fn unqueue(&mut self, session: SessionId) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
-        self.send(client::ToCore::AgentUnqueue(client::AgentRequest { req, session }));
+        self.send(client::ToCore::AgentUnqueue(client::AgentRequest {
+            req,
+            session,
+        }));
         self.agent_reply(req)
     }
 
     /// `AGENT_RESEND`: a held prompt is sent again.
     pub fn resend(&mut self, session: SessionId) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
-        self.send(client::ToCore::AgentResend(client::AgentRequest { req, session }));
+        self.send(client::ToCore::AgentResend(client::AgentRequest {
+            req,
+            session,
+        }));
         self.agent_reply(req)
     }
 
     /// `AGENT_RESTART` (change `agents-session-recovery`): the ended agent
     /// is started again as the fake ACP agent playing `script`.
-    pub fn restart(&mut self, session: SessionId, script: &Path) -> Result<(), client::ErrorMessage> {
+    pub fn restart(
+        &mut self,
+        session: SessionId,
+        script: &Path,
+    ) -> Result<(), client::ErrorMessage> {
         self.restart_with(session, FAKE_AGENT, &[&script.display().to_string()])
     }
 
@@ -1654,7 +1759,11 @@ impl TestClient {
     /// login method `method`.
     pub fn login(&mut self, session: SessionId, method: &str) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
-        self.send(client::ToCore::AgentLogin(client::AgentLogin { req, session, method: method.into() }));
+        self.send(client::ToCore::AgentLogin(client::AgentLogin {
+            req,
+            session,
+            method: method.into(),
+        }));
         self.agent_reply(req)
     }
 
@@ -1690,7 +1799,11 @@ impl TestClient {
 
     /// `AGENT_CHOOSE` (`agents-session-list`): continue `conversation`, or
     /// start a new one with `None`.
-    pub fn choose(&mut self, session: SessionId, conversation: Option<&str>) -> Result<(), client::ErrorMessage> {
+    pub fn choose(
+        &mut self,
+        session: SessionId,
+        conversation: Option<&str>,
+    ) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
         self.send(client::ToCore::AgentChoose(client::AgentChoose {
             req,
@@ -1720,7 +1833,11 @@ impl TestClient {
 
     /// `AGENT_SET_TITLE` (OpenSpec change `agents-session-info`): name the
     /// session's conversation `title`.
-    pub fn set_title(&mut self, session: SessionId, title: &str) -> Result<(), client::ErrorMessage> {
+    pub fn set_title(
+        &mut self,
+        session: SessionId,
+        title: &str,
+    ) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
         self.send(client::ToCore::AgentSetTitle(client::AgentSetTitle {
             req,
@@ -1732,7 +1849,11 @@ impl TestClient {
 
     /// `AGENT_DISMISS_PLAN` (`agents-plans`): plan `plan` put away, or
     /// every plan with `None`.
-    pub fn dismiss_plan(&mut self, session: SessionId, plan: Option<&str>) -> Result<(), client::ErrorMessage> {
+    pub fn dismiss_plan(
+        &mut self,
+        session: SessionId,
+        plan: Option<&str>,
+    ) -> Result<(), client::ErrorMessage> {
         let req = self.take_req();
         self.send(client::ToCore::AgentDismissPlan(client::AgentDismissPlan {
             req,
@@ -1792,7 +1913,11 @@ impl TestClient {
                     for value in &page.events {
                         let event = Event::from_value(value)
                             .unwrap_or_else(|error| panic!("AGENT_PAGE event {value}: {error}"));
-                        assert_eq!(event.to_value(), *value, "AGENT_PAGE event {value} isn't one of protocol 4's forms");
+                        assert_eq!(
+                            event.to_value(),
+                            *value,
+                            "AGENT_PAGE event {value} isn't one of protocol 4's forms"
+                        );
                         events.push(event);
                     }
                     if let Some(last) = page.last {
@@ -1823,8 +1948,19 @@ impl TestClient {
         let fetch = self.take_req();
         let mut bytes = Vec::new();
         for message in [
-            client::ToCore::Attach(client::Attach { req: attach, session, cols: 0, rows: 0, page: None }),
-            client::ToCore::AgentFetch(client::AgentFetch { req: fetch, session, before, max_bytes }),
+            client::ToCore::Attach(client::Attach {
+                req: attach,
+                session,
+                cols: 0,
+                rows: 0,
+                page: None,
+            }),
+            client::ToCore::AgentFetch(client::AgentFetch {
+                req: fetch,
+                session,
+                before,
+                max_bytes,
+            }),
         ] {
             message.encode().unwrap().write_to(&mut bytes).unwrap();
         }
@@ -1841,7 +1977,10 @@ impl TestClient {
                     }
                 }
                 ToClient::ReplayStart(replay) if replay.req == Some(attach) => {
-                    assert!(answer.is_some(), "the replay started before the fetch was answered");
+                    assert!(
+                        answer.is_some(),
+                        "the replay started before the fetch was answered"
+                    );
                     start = Some(replay);
                 }
                 ToClient::Transcript(transcript) if transcript.session == session => {}
@@ -1851,7 +1990,10 @@ impl TestClient {
         }
         kept.extend(self.backlog.drain(..));
         self.backlog = kept.into();
-        (answer.expect("the fetch's answer"), start.expect("the replay's start"))
+        (
+            answer.expect("the fetch's answer"),
+            start.expect("the replay's start"),
+        )
     }
 
     /// Fetches the pages before the session's log's window, a whole page
@@ -1861,7 +2003,11 @@ impl TestClient {
     pub fn fetch_to_start(&mut self, session: SessionId) -> Transcript {
         while let Some(window) = self.transcript(session).window() {
             let (events, more) = self
-                .fetch(session, window.from.0, brindle_transcript::PAGE_BYTES as u32)
+                .fetch(
+                    session,
+                    window.from.0,
+                    brindle_transcript::PAGE_BYTES as u32,
+                )
                 .unwrap_or_else(|error| panic!("the fetch was refused: {}", error.message));
             self.transcripts
                 .entry(session)
@@ -2101,7 +2247,11 @@ pub fn inherited_env(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
     std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .filter(|(name, _)| !set(name))
-        .chain(extra.iter().map(|(name, value)| (name.to_string(), value.to_string())))
+        .chain(
+            extra
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string())),
+        )
         .collect()
 }
 
@@ -2254,7 +2404,9 @@ pub fn fixture_spawn(dir: &TempDir, name: &str, bytes: &[u8], scrollback: u32) -
 pub fn full_screen_fixture(frame: u32) -> Vec<u8> {
     let mut out = b"before the program\r\n\x1b]2;htop-like\x07".to_vec();
     out.extend_from_slice(b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1h\x1b=\x1b[?25l");
-    out.extend_from_slice(b"\x1b[H\x1b[2J\x1b[1;37;44m  PID USER      CPU%  MEM%  COMMAND\x1b[K\x1b[0m");
+    out.extend_from_slice(
+        b"\x1b[H\x1b[2J\x1b[1;37;44m  PID USER      CPU%  MEM%  COMMAND\x1b[K\x1b[0m",
+    );
     for row in 0..20u32 {
         let pid = 1000 + row * 7 + frame;
         let cpu = (row * 13 + frame) % 100;
@@ -2271,8 +2423,10 @@ pub fn full_screen_fixture(frame: u32) -> Vec<u8> {
         );
     }
     out.extend_from_slice(
-        format!("\x1b[24;1H\x1b[30;46mF1\x1b[0mHelp  \x1b[30;46mF10\x1b[0mQuit frame {frame}\x1b[12;30H")
-            .as_bytes(),
+        format!(
+            "\x1b[24;1H\x1b[30;46mF1\x1b[0mHelp  \x1b[30;46mF10\x1b[0mQuit frame {frame}\x1b[12;30H"
+        )
+        .as_bytes(),
     );
     out
 }

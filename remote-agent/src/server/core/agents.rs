@@ -398,7 +398,8 @@ pub(super) fn encoded_events(events: &[Event]) -> io::Result<Vec<JsonObject>> {
         .iter()
         .map(|event| {
             let bytes = serde_json::to_vec(event)?;
-            JsonObject::new(bytes).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused.to_string()))
+            JsonObject::new(bytes)
+                .map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused.to_string()))
         })
         .collect()
 }
@@ -642,8 +643,9 @@ impl<L: EventLoop> Core<L> {
         let refusal = policy::agent_spawn_refusal(&spawn.command, &spawn.options)
             .map(str::to_owned)
             .or_else(|| {
-                (spawn.conversation.is_some() && spawn.start.is_some())
-                    .then(|| "SPAWN_AGENT can't both continue a conversation and choose one".to_owned())
+                (spawn.conversation.is_some() && spawn.start.is_some()).then(|| {
+                    "SPAWN_AGENT can't both continue a conversation and choose one".to_owned()
+                })
             });
         if let Some(refusal) = refusal {
             return self.send_client(client, error(Some(spawn.req), None, refusal));
@@ -688,7 +690,11 @@ impl<L: EventLoop> Core<L> {
             Acp::Running(acp) => acp.transcript().conversation().map(|c| c.cwd.clone()),
             Acp::Adopting { .. } => None,
         };
-        let cwd = if needs_login { cwd.or(session_cwd) } else { cwd };
+        let cwd = if needs_login {
+            cwd.or(session_cwd)
+        } else {
+            cwd
+        };
         let refusal = if stopping {
             Some("the server is stopping; try again".to_owned())
         } else {
@@ -720,7 +726,11 @@ impl<L: EventLoop> Core<L> {
                 "session {id}: its agent is hung up to start again after its login ({:?})",
                 restart.command
             );
-            if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+            if let Some(agent) = self
+                .sessions
+                .get_mut(&id)
+                .and_then(|session| session.agent())
+            {
                 agent.login_restart = Some(LoginRestart { restart, cwd });
             }
             return self.send_client(client, ToClient::Ok(client::Request { req }));
@@ -747,7 +757,9 @@ impl<L: EventLoop> Core<L> {
         match client {
             Some(_) if !stopping => Some(restart),
             Some(_) | None => {
-                log!("session {id}: its restart after a login is dropped: no client to start it for");
+                log!(
+                    "session {id}: its restart after a login is dropped: no client to start it for"
+                );
                 None
             }
         }
@@ -817,7 +829,10 @@ impl<L: EventLoop> Core<L> {
                 }
             }
             Some(Err(refused)) => {
-                self.send_client(client, error(req, Some(id), format!("session {id}: {refused}")));
+                self.send_client(
+                    client,
+                    error(req, Some(id), format!("session {id}: {refused}")),
+                );
             }
             // The step panicked: the command wasn't taken, and the log
             // says the handling failed.
@@ -857,7 +872,8 @@ impl<L: EventLoop> Core<L> {
         else {
             return;
         };
-        let frames = encoded_events(&events).and_then(|events| client::page_frames(req, id, &events, more));
+        let frames =
+            encoded_events(&events).and_then(|events| client::page_frames(req, id, &events, more));
         match frames {
             Ok(frames) => {
                 for frame in &frames {
@@ -878,7 +894,11 @@ impl<L: EventLoop> Core<L> {
     /// client attached, which asked on a link since gone.
     fn send_listed(&mut self, id: SessionId, answer: ListAnswer) {
         let ListAnswer { req, result } = answer;
-        let Some(client) = self.sessions.get(&id).and_then(|session| session.ownership.client()) else {
+        let Some(client) = self
+            .sessions
+            .get(&id)
+            .and_then(|session| session.ownership.client())
+        else {
             return log!("session {id}: a list of its conversations answered no client");
         };
         match result {
@@ -898,7 +918,10 @@ impl<L: EventLoop> Core<L> {
                 self.send_client(client, ToClient::AgentConversations(listed));
             }
             Err(message) => {
-                self.send_client(client, error(Some(req), Some(id), format!("session {id}: {message}")));
+                self.send_client(
+                    client,
+                    error(Some(req), Some(id), format!("session {id}: {message}")),
+                );
             }
         }
     }
@@ -928,7 +951,11 @@ impl<L: EventLoop> Core<L> {
     /// its events, and an attached client not waiting for a replay is sent
     /// a fresh one, the log as the server holds it.
     fn agent_faulted(&mut self, id: SessionId, output: Output) -> Option<Result<(), Refused>> {
-        if let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) {
+        if let Some(agent) = self
+            .sessions
+            .get_mut(&id)
+            .and_then(|session| session.agent())
+        {
             agent.forget_stored();
         }
         let reply = self.agent_apply(id, output, Delivery::Replay);
@@ -1034,7 +1061,12 @@ impl<L: EventLoop> Core<L> {
     /// reducer emits, replays or pages encodes within `MAX_EVENT`, which
     /// leaves `TRANSCRIPT_ENVELOPE` of the frame for the batch. The events
     /// come encoded once ([`encoded_events`]), and are packed as they are.
-    pub(super) fn send_transcript(&mut self, client: Token, id: SessionId, events: io::Result<Vec<JsonObject>>) {
+    pub(super) fn send_transcript(
+        &mut self,
+        client: Token,
+        id: SessionId,
+        events: io::Result<Vec<JsonObject>>,
+    ) {
         match events.and_then(|events| client::transcript_frames(id, &events)) {
             Ok(frames) => {
                 for frame in &frames {
@@ -1043,7 +1075,8 @@ impl<L: EventLoop> Core<L> {
             }
             Err(failure) => {
                 log!("session {id}: can't send its transcript: {failure}");
-                let message = format!("the terminal server couldn't send its transcript: {failure}");
+                let message =
+                    format!("the terminal server couldn't send its transcript: {failure}");
                 self.send_client(client, error(None, Some(id), message));
             }
         }
@@ -1074,7 +1107,11 @@ impl<L: EventLoop> Core<L> {
             .holders
             .get(&holder)
             .map_or(policy::Adoption::Drain, |holder| holder.adoption());
-        let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
+        let Some(agent) = self
+            .sessions
+            .get_mut(&id)
+            .and_then(|session| session.agent())
+        else {
             return;
         };
         let Acp::Running(acp) = &agent.acp else {
@@ -1182,7 +1219,11 @@ impl<L: EventLoop> Core<L> {
     /// its exit is stepped with the stderr tail that came before, so the
     /// log has it before the session's `EXIT`. Nothing for a terminal.
     pub(super) fn agent_exited(&mut self, id: SessionId, code: Option<i32>) {
-        let Some(agent) = self.sessions.get_mut(&id).and_then(|session| session.agent()) else {
+        let Some(agent) = self
+            .sessions
+            .get_mut(&id)
+            .and_then(|session| session.agent())
+        else {
             return;
         };
         let stderr = agent.stderr.take().unwrap_or_default();
@@ -1319,7 +1360,10 @@ impl<L: EventLoop> Core<L> {
         session.paused = false;
         // The new agent is offered terminals as the restart says, from its
         // own environment (`agents-client-terminals` decision 1).
-        let offer = restart.restart.terminals.then(|| restart.restart.env.clone());
+        let offer = restart
+            .restart
+            .terminals
+            .then(|| restart.restart.env.clone());
         session.life = Life::Restarting {
             restart,
             stage: RestartStage::Waiting,
@@ -1376,7 +1420,14 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         if let Some(client) = session.ownership.client() {
-            self.send_client(client, ToClient::Exit(Exit { session: id, code, lost: None }));
+            self.send_client(
+                client,
+                ToClient::Exit(Exit {
+                    session: id,
+                    code,
+                    lost: None,
+                }),
+            );
         }
     }
 }
@@ -1420,7 +1471,10 @@ mod tests {
                 },
             },
         ];
-        assert_eq!(failure_line(7, &events), Some(format!("session 7: {message}")));
+        assert_eq!(
+            failure_line(7, &events),
+            Some(format!("session 7: {message}"))
+        );
         assert_eq!(failure_line(7, &events[..1]), None);
         let mut session = AgentSession::new("/w".into(), "0.3.0".into());
         let output = reduce::step(
@@ -1431,8 +1485,9 @@ mod tests {
             Instant::now(),
         );
         assert!(
-            failure_line(3, &output.events).is_some_and(|line| line.starts_with("session 3: ACP handling failed: ")
-                && line.contains("has no text to append to")),
+            failure_line(3, &output.events)
+                .is_some_and(|line| line.starts_with("session 3: ACP handling failed: ")
+                    && line.contains("has no text to append to")),
             "{:?}",
             output.events
         );
@@ -1468,16 +1523,28 @@ mod tests {
             .replay(brindle_transcript::PAGE_BYTES)
             .unwrap()
             .iter()
-            .map(|object| Event::from_value(&serde_json::from_slice(object.as_bytes()).unwrap()).unwrap())
+            .map(|object| {
+                Event::from_value(&serde_json::from_slice(object.as_bytes()).unwrap()).unwrap()
+            })
             .collect();
         assert!(
-            events.iter().any(|event| matches!(event, Event::Agent { state: AgentState::Starting })),
+            events.iter().any(|event| matches!(
+                event,
+                Event::Agent {
+                    state: AgentState::Starting
+                }
+            )),
             "{events:?}"
         );
 
         let adopting = Agent::adopting();
         assert_eq!(adopting.info().activity, AgentActivity::Working);
-        assert!(adopting.replay(brindle_transcript::PAGE_BYTES).unwrap().is_empty());
+        assert!(
+            adopting
+                .replay(brindle_transcript::PAGE_BYTES)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// `agents-session-info` decision 7: the conversation's title is
@@ -1509,7 +1576,14 @@ mod tests {
         let Acp::Running(acp) = &mut agent.acp else {
             panic!("running");
         };
-        reduce::step(acp, Input::Exited { code: Some(0), stderr: b"" }, now);
+        reduce::step(
+            acp,
+            Input::Exited {
+                code: Some(0),
+                stderr: b"",
+            },
+            now,
+        );
         let info = agent.info();
         assert_eq!((info.name, info.title), (None, title));
     }
@@ -1538,11 +1612,23 @@ mod tests {
         // is whole, never a segment on a base the log no longer matches.
         let mut agent = Agent::new("/home/u".into(), Vec::new());
         agent.stored = Stored::whole(100, checkpoint::Written::default());
-        agent.unsaved.push(Event::Agent { state: AgentState::Starting });
+        agent.unsaved.push(Event::Agent {
+            state: AgentState::Starting,
+        });
         let at = AgentCheckpoint::Stepped(Some(reduce::Moment::Stopped));
-        assert!(policy::agent_appendable(&agent.stored, at, false, policy::Adoption::Keep));
+        assert!(policy::agent_appendable(
+            &agent.stored,
+            at,
+            false,
+            policy::Adoption::Keep
+        ));
         agent.forget_stored();
-        assert!(!policy::agent_appendable(&agent.stored, at, false, policy::Adoption::Keep));
+        assert!(!policy::agent_appendable(
+            &agent.stored,
+            at,
+            false,
+            policy::Adoption::Keep
+        ));
         assert!(agent.unsaved.is_empty());
     }
 }

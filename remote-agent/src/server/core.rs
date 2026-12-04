@@ -60,8 +60,8 @@ mod clients;
 mod commands;
 mod files;
 mod finder;
-mod kept;
 mod holders;
+mod kept;
 mod manage;
 mod policy;
 mod process;
@@ -136,10 +136,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let server_dir =
         dir::from_env().map_err(|error| format!("can't set up the server directory: {error}"))?;
     let dir = server_dir.path().to_path_buf();
-    let paths = Paths::new(&dir)
-        .map_err(|error| format!("can't name the core's endpoint in {}: {error}", dir.display()))?;
-    let claimed = claim(&paths)
-        .map_err(|error| format!("can't take the core's lock {}: {error}", paths.lock.display()))?;
+    let paths = Paths::new(&dir).map_err(|error| {
+        format!(
+            "can't name the core's endpoint in {}: {error}",
+            dir.display()
+        )
+    })?;
+    let claimed = claim(&paths).map_err(|error| {
+        format!(
+            "can't take the core's lock {}: {error}",
+            paths.lock.display()
+        )
+    })?;
     let lock = match claimed {
         Claim::Core(lock) => lock,
         Claim::Running => {
@@ -724,8 +732,13 @@ mod tests {
         core.accept();
         assert!(core.pending.is_empty() && core.clients.is_empty());
         let mut rest = Vec::new();
-        peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        assert_eq!(peer.read_to_end(&mut rest).unwrap(), 0, "closed, with no answer");
+        peer.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        assert_eq!(
+            peer.read_to_end(&mut rest).unwrap(),
+            0,
+            "closed, with no answer"
+        );
         drop(core);
 
         // The same connection from its own user waits for its HELLO.
@@ -1065,7 +1078,8 @@ mod tests {
                 0
             );
             let listener =
-                Listener::bind(&dir.join(format!("holder-test-{n}.sock")), Identity::own()).unwrap();
+                Listener::bind(&dir.join(format!("holder-test-{n}.sock")), Identity::own())
+                    .unwrap();
             (lock, listener)
         }
 
@@ -1083,7 +1097,10 @@ mod tests {
                 reduce::step(&mut acp, Input::Stdout(format!("{line}\n").as_bytes()), now);
             }
             assert!(
-                matches!(acp.transcript().agent(), brindle_transcript::AgentState::Ready { .. }),
+                matches!(
+                    acp.transcript().agent(),
+                    brindle_transcript::AgentState::Ready { .. }
+                ),
                 "{:?}",
                 acp.transcript().agent()
             );
@@ -1104,7 +1121,11 @@ mod tests {
             }
 
             /// Turns the core until `done`, for a few seconds at most.
-            pub(super) fn turn_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+            pub(super) fn turn_until(
+                &mut self,
+                what: &str,
+                mut done: impl FnMut(&mut Self) -> bool,
+            ) {
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while !done(self) {
                     assert!(Instant::now() < deadline, "never happened: {what}");
@@ -1200,9 +1221,11 @@ mod tests {
 
             // A comes back to it.
             let mut a = test.client("a");
-            test.read_until(&mut a, "A's replay", |message| {
-                matches!(message, ToClient::ReplayEnd(end) if end.session == SESSION)
-            });
+            test.read_until(
+                &mut a,
+                "A's replay",
+                |message| matches!(message, ToClient::ReplayEnd(end) if end.session == SESSION),
+            );
 
             // The holder goes: the agent is lost with it, its conversation
             // kept for a continue.
@@ -1225,10 +1248,16 @@ mod tests {
                 })
                 .encode(),
             );
-            test.read_until(&mut a, "the continue's OK", |message| {
-                matches!(message, ToClient::Ok(ok) if ok.req == 9)
-            });
-            assert_eq!(test.core.waiting_restarts(), [SESSION], "the continue waits");
+            test.read_until(
+                &mut a,
+                "the continue's OK",
+                |message| matches!(message, ToClient::Ok(ok) if ok.req == 9),
+            );
+            assert_eq!(
+                test.core.waiting_restarts(),
+                [SESSION],
+                "the continue waits"
+            );
 
             // A goes before the continue is placed.
             drop(a);
@@ -1245,9 +1274,16 @@ mod tests {
             let mut b = test.client("b");
             b.send(c1::ToCore::Stop(c1::Request { req: 11 }).encode());
             test.turn_until("the STOP", |test| test.core.stopping.is_some());
-            assert_eq!(test.core.ending(), Ending::Stopping { sessions_left: false });
+            assert_eq!(
+                test.core.ending(),
+                Ending::Stopping {
+                    sessions_left: false
+                }
+            );
             assert!(test.core.should_exit(Instant::now()));
-            let Test { temp: _temp, core, .. } = test;
+            let Test {
+                temp: _temp, core, ..
+            } = test;
             core.shutdown();
             let stopped = std::iter::from_fn(|| b.message())
                 .any(|message| matches!(message, ToClient::Ok(ok) if ok.req == 11));
@@ -1320,11 +1356,15 @@ mod tests {
         }
 
         #[test]
-        fn frames_buffered_while_over_the_mark_are_handled_in_order_once_the_queue_reaches_the_low_mark() {
+        fn frames_buffered_while_over_the_mark_are_handled_in_order_once_the_queue_reaches_the_low_mark()
+         {
             let (mut test, _files, _holder, mut a, token) = accepting("core-marks-resume");
             over(&mut test, token);
             test.core.update_interests();
-            assert!(!test.core.clients[&token].interest.readable, "A is left unread");
+            assert!(
+                !test.core.clients[&token].interest.readable,
+                "A is left unread"
+            );
 
             // Read while over (a pipe's last read, say), A's frames wait in
             // its connection's buffer.
@@ -1332,22 +1372,31 @@ mod tests {
                 a.send(c1::ToCore::List(c1::Request { req }).encode());
             }
             test.core.read_client(token);
-            assert_eq!(test.core.clients[&token].conn.queued(), 0, "none was answered");
+            assert_eq!(
+                test.core.clients[&token].conn.queued(),
+                0,
+                "none was answered"
+            );
 
             // The next turn's flush finds A's queue under its low mark: its
             // frames are handled, in order, and it is read again.
             let mut answered = Vec::new();
             test.turn_until("the three answers", |_| {
-                answered.extend(std::iter::from_fn(|| a.message()).filter_map(|message| match message {
-                    ToClient::Sessions(sessions) => Some(sessions.req),
-                    _ => None,
+                answered.extend(std::iter::from_fn(|| a.message()).filter_map(|message| {
+                    match message {
+                        ToClient::Sessions(sessions) => Some(sessions.req),
+                        _ => None,
+                    }
                 }));
                 answered.len() >= 3
             });
             assert_eq!(answered, [1, 2, 3]);
             assert!(!test.core.clients[&token].over);
             test.core.update_interests();
-            assert!(test.core.clients[&token].interest.readable, "A is read again");
+            assert!(
+                test.core.clients[&token].interest.readable,
+                "A is read again"
+            );
         }
 
         #[test]
@@ -1358,7 +1407,8 @@ mod tests {
             // core's next write to it fails.
             a.send(c1::ToCore::Stop(c1::Request { req: 4 }).encode());
             drop(a);
-            test.core.send_client(token, ToClient::Ok(c1::Request { req: 5 }));
+            test.core
+                .send_client(token, ToClient::Ok(c1::Request { req: 5 }));
             test.core.flush_client(token);
             assert!(test.core.clients.is_empty(), "A is dropped");
             assert!(test.core.stopping.is_some(), "A's STOP was handled");

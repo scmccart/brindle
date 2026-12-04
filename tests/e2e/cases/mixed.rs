@@ -7,7 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::agent::{READY, Script, TERMINAL_CHOICE, TERMINAL_LOGIN, answered, prompts_sent, says, waited, with_terminal_login};
+use super::agent::{
+    READY, Script, TERMINAL_CHOICE, TERMINAL_LOGIN, answered, prompts_sent, says, waited,
+    with_terminal_login,
+};
 use crate::brindle::{Output, Run, theme};
 use crate::{Ctx, Outcome, Result, ensure};
 
@@ -40,10 +43,13 @@ fn fake(ctx: &Ctx, name: &str, label: &str, extra: &str) -> Result<(String, Path
 /// The `params` of each `session/new` the agents recording in `received`
 /// were sent: one per agent zone started. None when no agent started.
 fn sessions_started(received: &Path) -> Result<Vec<serde_json::Value>> {
-    let Ok(text) = std::fs::read_to_string(received) else { return Ok(Vec::new()) };
+    let Ok(text) = std::fs::read_to_string(received) else {
+        return Ok(Vec::new());
+    };
     let mut started = Vec::new();
     for line in text.lines() {
-        let value: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
+        let value: serde_json::Value =
+            serde_json::from_str(line).map_err(|e| format!("{line}: {e}"))?;
         if value["method"] == "session/new" {
             started.push(value["params"].clone());
         }
@@ -57,7 +63,9 @@ fn session_dirs(received: &Path) -> Result<Vec<PathBuf>> {
     sessions_started(received)?
         .iter()
         .map(|params| {
-            let cwd = params["cwd"].as_str().ok_or_else(|| format!("a session/new without a cwd: {params}"))?;
+            let cwd = params["cwd"]
+                .as_str()
+                .ok_or_else(|| format!("a session/new without a cwd: {params}"))?;
             std::fs::canonicalize(cwd).map_err(|e| format!("{cwd}: {e}"))
         })
         .collect()
@@ -72,8 +80,16 @@ fn dir(ctx: &Ctx, name: &str) -> Result<PathBuf> {
 }
 
 fn expect_zones(out: &Output, header: &str, lines: &[&str], what: &str) -> Result {
-    ensure!(out.dump.zones.as_deref() == Some(header), "{what}: zones {:?}, want {header}", out.dump.zones);
-    ensure!(out.dump.zone_list == lines, "{what}: zone lines {:#?}", out.dump.zone_list);
+    ensure!(
+        out.dump.zones.as_deref() == Some(header),
+        "{what}: zones {:?}, want {header}",
+        out.dump.zones
+    );
+    ensure!(
+        out.dump.zone_list == lines,
+        "{what}: zone lines {:#?}",
+        out.dump.zone_list
+    );
     Ok(())
 }
 
@@ -110,7 +126,11 @@ pub fn split_kinds(ctx: &Ctx) -> Result<Outcome> {
         ],
         "from a shell",
     )?;
-    ensure!(sessions_started(&received)?.len() == 2, "from a shell: {:?} agents started", sessions_started(&received)?);
+    ensure!(
+        sessions_started(&received)?.len() == 2,
+        "from a shell: {:?} agents started",
+        sessions_started(&received)?
+    );
 
     let (profile, received) = fake(ctx, "Fake", "from-agent", "")?;
     let out = Run::new(ctx, "from-agent")
@@ -141,7 +161,11 @@ pub fn split_kinds(ctx: &Ctx) -> Result<Outcome> {
         ],
         "from an agent",
     )?;
-    ensure!(sessions_started(&received)?.len() == 3, "from an agent: {:?} agents started", sessions_started(&received)?);
+    ensure!(
+        sessions_started(&received)?.len() == 3,
+        "from an agent: {:?} agents started",
+        sessions_started(&received)?
+    );
 
     let (profile, received) = fake(ctx, "Fake", "old-name", "")?;
     let out = Run::new(ctx, "old-name")
@@ -157,16 +181,27 @@ pub fn split_kinds(ctx: &Ctx) -> Result<Outcome> {
     expect_zones(
         &out,
         "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=agent profile=\"Fake\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\" active"],
+        &[
+            "id=1 rect=0,0,0.5,1 kind=agent profile=\"Fake\"",
+            "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\" active",
+        ],
         "split_zone_right",
     )?;
-    ensure!(sessions_started(&received)?.len() == 1, "split_zone_right started an agent");
+    ensure!(
+        sessions_started(&received)?.len() == 1,
+        "split_zone_right started an agent"
+    );
     Ok(Outcome::Pass)
 }
 
 /// The rows of the open palette, after its header, as `(label, detail)`.
 fn palette_rows(out: &Output) -> Vec<(&str, &str)> {
-    out.dump.palette.iter().skip(1).map(|row| row.split_once("  ").unwrap_or((row.as_str(), ""))).collect()
+    out.dump
+        .palette
+        .iter()
+        .skip(1)
+        .map(|row| row.split_once("  ").unwrap_or((row.as_str(), "")))
+        .collect()
 }
 
 /// The spec's "Several profiles of the kind" and "Split with a chosen
@@ -183,15 +218,37 @@ pub fn split_ask(ctx: &Ctx) -> Result<Outcome> {
     let work = "\n[[profiles]]\nname = \"Work\"\ncommand = \"bash\"\nargs = [\"--norc\", \"--noprofile\"]\n";
     let config = format!("{first}{second}{work}");
 
-    let out = Run::new(ctx, "ask").config(&config).key("ctrl-shift-alt-e").dump_at(3.5).run()?;
-    ensure!(out.dump.palette.first().is_some_and(|l| l == "list query=\"\" highlighted=0"), "the palette: {:?}", out.dump.palette);
+    let out = Run::new(ctx, "ask")
+        .config(&config)
+        .key("ctrl-shift-alt-e")
+        .dump_at(3.5)
+        .run()?;
+    ensure!(
+        out.dump
+            .palette
+            .first()
+            .is_some_and(|l| l == "list query=\"\" highlighted=0"),
+        "the palette: {:?}",
+        out.dump.palette
+    );
     let rows = palette_rows(&out);
     ensure!(
-        rows.len() == 2 && rows[0].0 == "Fake" && rows[1].0 == "Fake2" && rows.iter().all(|(_, d)| d.starts_with("agent · ")),
+        rows.len() == 2
+            && rows[0].0 == "Fake"
+            && rows[1].0 == "Fake2"
+            && rows.iter().all(|(_, d)| d.starts_with("agent · ")),
         "the agent profiles' rows: {rows:?}"
     );
-    ensure!(out.dump.focus.as_deref() == Some("palette"), "focus: {:?}", out.dump.focus);
-    ensure!(out.dump.zones.is_none(), "split before a choice: {:?}", out.dump.zones);
+    ensure!(
+        out.dump.focus.as_deref() == Some("palette"),
+        "focus: {:?}",
+        out.dump.focus
+    );
+    ensure!(
+        out.dump.zones.is_none(),
+        "split before a choice: {:?}",
+        out.dump.zones
+    );
 
     let out = Run::new(ctx, "choose")
         .config(&config)
@@ -202,23 +259,58 @@ pub fn split_ask(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(7.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.palette.is_empty(), "the palette is still open: {:?}", out.dump.palette);
+    ensure!(
+        out.dump.palette.is_empty(),
+        "the palette is still open: {:?}",
+        out.dump.palette
+    );
     expect_zones(
         &out,
         "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake2\" active"],
+        &[
+            "id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"",
+            "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake2\" active",
+        ],
         "Fake2 chosen",
     )?;
-    ensure!(sessions_started(&received)?.len() == 1, "Fake2's agent didn't start");
+    ensure!(
+        sessions_started(&received)?.len() == 1,
+        "Fake2's agent didn't start"
+    );
 
-    let out = Run::new(ctx, "escape").config(&config).key("ctrl-shift-alt-e").key("escape").dump_at(4.5).run()?;
-    ensure!(out.dump.palette.is_empty(), "the palette is still open: {:?}", out.dump.palette);
-    ensure!(out.dump.zones.is_none(), "escape split the zone: {:?}", out.dump.zones);
-    ensure!(out.dump.focus.as_deref() == Some("terminal"), "focus after escape: {:?}", out.dump.focus);
+    let out = Run::new(ctx, "escape")
+        .config(&config)
+        .key("ctrl-shift-alt-e")
+        .key("escape")
+        .dump_at(4.5)
+        .run()?;
+    ensure!(
+        out.dump.palette.is_empty(),
+        "the palette is still open: {:?}",
+        out.dump.palette
+    );
+    ensure!(
+        out.dump.zones.is_none(),
+        "escape split the zone: {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        out.dump.focus.as_deref() == Some("terminal"),
+        "focus after escape: {:?}",
+        out.dump.focus
+    );
 
-    let out = Run::new(ctx, "with-profile").config(&config).action("split_right_with_profile").dump_at(3.5).run()?;
+    let out = Run::new(ctx, "with-profile")
+        .config(&config)
+        .action("split_right_with_profile")
+        .dump_at(3.5)
+        .run()?;
     let labels: Vec<&str> = palette_rows(&out).iter().map(|(label, _)| *label).collect();
-    ensure!(labels == ["Shell", "Fake", "Fake2", "Work"], "Split Right With Profile…'s rows: {:?}", out.dump.palette);
+    ensure!(
+        labels == ["Shell", "Fake", "Fake2", "Work"],
+        "Split Right With Profile…'s rows: {:?}",
+        out.dump.palette
+    );
 
     let out = Run::new(ctx, "with-work")
         .config(&config)
@@ -233,15 +325,32 @@ pub fn split_ask(ctx: &Ctx) -> Result<Outcome> {
     expect_zones(
         &out,
         "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Work\" active"],
+        &[
+            "id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"",
+            "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Work\" active",
+        ],
         "Work chosen",
     )?;
 
-    let out = Run::new(ctx, "refused").key("ctrl-shift-alt-e").dump_at(3.5).run()?;
-    ensure!(out.dump.zones.is_none(), "split with no agent profile: {:?}", out.dump.zones);
-    ensure!(out.dump.palette.is_empty(), "a palette with no agent profile: {:?}", out.dump.palette);
+    let out = Run::new(ctx, "refused")
+        .key("ctrl-shift-alt-e")
+        .dump_at(3.5)
+        .run()?;
     ensure!(
-        out.dump.config.as_deref().is_some_and(|line| line.contains("no agent profile to split with")),
+        out.dump.zones.is_none(),
+        "split with no agent profile: {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        out.dump.palette.is_empty(),
+        "a palette with no agent profile: {:?}",
+        out.dump.palette
+    );
+    ensure!(
+        out.dump
+            .config
+            .as_deref()
+            .is_some_and(|line| line.contains("no agent profile to split with")),
         "the config line: {:?}",
         out.dump.config
     );
@@ -265,9 +374,16 @@ pub fn split_directory(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones: {:?}", out.dump.zones);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones: {:?}",
+        out.dump.zones
+    );
     let dirs = session_dirs(&received)?;
-    ensure!(dirs == [shell_dir.clone()], "the agent split's session started in {dirs:?}, not the shell's {shell_dir:?}");
+    ensure!(
+        dirs == [shell_dir.clone()],
+        "the agent split's session started in {dirs:?}, not the shell's {shell_dir:?}"
+    );
 
     let (profile, received) = fake(ctx, "Fake", "in-agent-dir", &extra)?;
     let out = Run::new(ctx, "terminal-split")
@@ -275,7 +391,10 @@ pub fn split_directory(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .wait_for(READY)
         .key("ctrl-shift-e")
-        .send(&format!("[ \"$(pwd -P)\" = '{}' ] && echo same-$((1+1))\r", profile_dir.display()))
+        .send(&format!(
+            "[ \"$(pwd -P)\" = '{}' ] && echo same-$((1+1))\r",
+            profile_dir.display()
+        ))
         .wait_for("same-2")
         .dump_at(7.0)
         .run()?;
@@ -283,11 +402,17 @@ pub fn split_directory(ctx: &Ctx) -> Result<Outcome> {
     expect_zones(
         &out,
         "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=agent profile=\"Fake\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\" active"],
+        &[
+            "id=1 rect=0,0,0.5,1 kind=agent profile=\"Fake\"",
+            "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Shell\" active",
+        ],
         "a terminal split of an agent",
     )?;
     let dirs = session_dirs(&received)?;
-    ensure!(dirs == [profile_dir.clone()], "the agent's session started in {dirs:?}, not its profile's {profile_dir:?}");
+    ensure!(
+        dirs == [profile_dir.clone()],
+        "the agent's session started in {dirs:?}, not its profile's {profile_dir:?}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -303,7 +428,10 @@ pub fn mixed_restore(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .restore()
         .keep_detached()
-        .send(&format!("cd '{}'; echo kept-$((2+3))\r", shell_dir.display()))
+        .send(&format!(
+            "cd '{}'; echo kept-$((2+3))\r",
+            shell_dir.display()
+        ))
         .wait_for("kept-5")
         .key("ctrl-shift-alt-e")
         .wait_for(READY)
@@ -313,8 +441,13 @@ pub fn mixed_restore(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(9.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "recorded zones: {:?}", out.dump.zones);
-    let state = std::fs::read_to_string(crate::brindle::state_dir(ctx).join("session.toml")).map_err(|e| e.to_string())?;
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "recorded zones: {:?}",
+        out.dump.zones
+    );
+    let state = std::fs::read_to_string(crate::brindle::state_dir(ctx).join("session.toml"))
+        .map_err(|e| e.to_string())?;
     ctx.save("recorded.toml", &state);
 
     let both = |active: usize| {
@@ -322,7 +455,10 @@ pub fn mixed_restore(ctx: &Ctx) -> Result<Outcome> {
             let mark = if id == active { " active" } else { "" };
             format!("id={id} {rest}{mark}")
         };
-        [line(1, "rect=0,0,0.5,1 kind=terminal profile=\"Shell\""), line(2, "rect=0.5,0,0.5,1 kind=agent profile=\"Fake\"")]
+        [
+            line(1, "rect=0,0,0.5,1 kind=terminal profile=\"Shell\""),
+            line(2, "rect=0.5,0,0.5,1 kind=agent profile=\"Fake\""),
+        ]
     };
     let out = Run::new(ctx, "restored")
         .config(&profile)
@@ -334,14 +470,33 @@ pub fn mixed_restore(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.tabs.len() == 1, "restored tabs: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "restored tabs: {:?}",
+        out.dump.tabs
+    );
     let want = both(1);
     expect_zones(&out, "count=2 active=1", &[&want[0], &want[1]], "restored")?;
-    ensure!(sessions_started(&received)?.len() == 1, "the restore started another agent");
-    ensure!(prompts_sent(&received)? == ["hi"], "restored: sent {:?}", prompts_sent(&received)?);
+    ensure!(
+        sessions_started(&received)?.len() == 1,
+        "the restore started another agent"
+    );
+    ensure!(
+        prompts_sent(&received)? == ["hi"],
+        "restored: sent {:?}",
+        prompts_sent(&received)?
+    );
 
-    let other = Run::new(ctx, "no-restore").config(&profile).keep_detached().dump_at(3.0).run()?;
-    ensure!(other.dump.tabs.len() == 1, "the no-restore run's tabs: {:?}", other.dump.tabs);
+    let other = Run::new(ctx, "no-restore")
+        .config(&profile)
+        .keep_detached()
+        .dump_at(3.0)
+        .run()?;
+    ensure!(
+        other.dump.tabs.len() == 1,
+        "the no-restore run's tabs: {:?}",
+        other.dump.tabs
+    );
     let out = Run::new(ctx, "swept")
         .config(&profile)
         .restore()
@@ -352,11 +507,22 @@ pub fn mixed_restore(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(7.0)
         .run()?;
     waited(&out)?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "swept tabs: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "swept tabs: {:?}",
+        out.dump.tabs
+    );
     let want = both(2);
     expect_zones(&out, "count=2 active=2", &[&want[0], &want[1]], "swept")?;
-    ensure!(sessions_started(&received)?.len() == 1, "the sweep started another agent");
-    ensure!(prompts_sent(&received)? == ["hi"], "swept: sent {:?}", prompts_sent(&received)?);
+    ensure!(
+        sessions_started(&received)?.len() == 1,
+        "the sweep started another agent"
+    );
+    ensure!(
+        prompts_sent(&received)? == ["hi"],
+        "swept: sent {:?}",
+        prompts_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -376,37 +542,79 @@ pub fn mixed_themes(ctx: &Ctx) -> Result<Outcome> {
         theme::ALT_BACKGROUND.hex(),
         ZONE_ACCENT.hex()
     );
-    let split = |label| Run::new(ctx, label).config(&config).key("ctrl-shift-alt-e").wait_for(READY);
+    let split = |label| {
+        Run::new(ctx, label)
+            .config(&config)
+            .key("ctrl-shift-alt-e")
+            .wait_for(READY)
+    };
     let runs = [
-        ("agent active", split("agent-active").capture_at(5.0).dump_at(5.5).run()?, theme::ALT_BACKGROUND, "active=2"),
+        (
+            "agent active",
+            split("agent-active").capture_at(5.0).dump_at(5.5).run()?,
+            theme::ALT_BACKGROUND,
+            "active=2",
+        ),
         (
             "shell active",
-            split("shell-active").action("focus_zone_left").capture_at(6.0).dump_at(6.5).run()?,
+            split("shell-active")
+                .action("focus_zone_left")
+                .capture_at(6.0)
+                .dump_at(6.5)
+                .run()?,
             theme::BACKGROUND,
             "active=1",
         ),
     ];
     for (what, out, face, active) in &runs {
         waited(out)?;
-        ensure!(out.dump.zones.as_deref() == Some(&*format!("count=2 {active}")), "{what}: zones {:?}", out.dump.zones);
+        ensure!(
+            out.dump.zones.as_deref() == Some(&*format!("count=2 {active}")),
+            "{what}: zones {:?}",
+            out.dump.zones
+        );
         let image = out.image.as_ref().ok_or("no capture")?;
         // The agent zone, on the right, has the rightmost card.
         let scale = window_scale(image, theme::ALT_CARD_BORDER)?;
-        for (line, background) in out.dump.zone_list.iter().zip([theme::BACKGROUND, theme::ALT_BACKGROUND]) {
-            let rect = parse_zone_rect(line).ok_or_else(|| format!("no rect in the zone line {line:?}"))?;
-            expect_dominant(image, &format!("{what}: the card of {line:?}"), zone_inner(image, scale, rect), background)?;
+        for (line, background) in out
+            .dump
+            .zone_list
+            .iter()
+            .zip([theme::BACKGROUND, theme::ALT_BACKGROUND])
+        {
+            let rect = parse_zone_rect(line)
+                .ok_or_else(|| format!("no rect in the zone line {line:?}"))?;
+            expect_dominant(
+                image,
+                &format!("{what}: the card of {line:?}"),
+                zone_inner(image, scale, rect),
+                background,
+            )?;
             // Between the header's title and its buttons.
             let width = image.width as f32 / scale;
             let [x, y, w, _] = rect;
             let header = Strip::window(image, scale).rect(
                 x * width + super::CARD_INSET + 60.0,
-                STRIP_HEIGHT + y * (image.height as f32 / scale - STRIP_HEIGHT) + super::CARD_INSET + 4.0,
+                STRIP_HEIGHT
+                    + y * (image.height as f32 / scale - STRIP_HEIGHT)
+                    + super::CARD_INSET
+                    + 4.0,
                 w * width - 2.0 * super::CARD_INSET - 160.0,
                 20.0,
             );
-            expect_dominant(image, &format!("{what}: the header of {line:?}"), header, background)?;
+            expect_dominant(
+                image,
+                &format!("{what}: the header of {line:?}"),
+                header,
+                background,
+            )?;
         }
-        expect_dominant(image, &format!("{what}: the tab's face"), Strip::window(image, scale).face(0), *face)?;
+        expect_dominant(
+            image,
+            &format!("{what}: the tab's face"),
+            Strip::window(image, scale).face(0),
+            *face,
+        )?;
     }
     Ok(Outcome::Pass)
 }
@@ -419,7 +627,8 @@ pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
     let env = ctx.dir.join("login.env");
     let never = ctx.dir.join("never");
     let agent = Script::login_at_start(&received, TERMINAL_LOGIN);
-    let profile = with_terminal_login(agent, &env, &[format!("wait-file {}", never.display())]).profile(ctx, "login")?;
+    let profile = with_terminal_login(agent, &env, &[format!("wait-file {}", never.display())])
+        .profile(ctx, "login")?;
     let out = Run::new(ctx, "run")
         .config(&profile)
         .agent("Fake")
@@ -435,10 +644,27 @@ pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     ensure!(env.exists(), "the login program didn't run");
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones: {:?} {:?}", out.dump.zones, out.dump.zone_list);
-    ensure!(out.dump.zone_list[1].contains(" kind=terminal "), "the login zone: {:?}", out.dump.zone_list);
-    ensure!(out.dump.palette.is_empty(), "a palette opened: {:?}", out.dump.palette);
-    ensure!(out.dump.focus.as_deref() == Some("terminal"), "focus: {:?}", out.dump.focus);
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones: {:?} {:?}",
+        out.dump.zones,
+        out.dump.zone_list
+    );
+    ensure!(
+        out.dump.zone_list[1].contains(" kind=terminal "),
+        "the login zone: {:?}",
+        out.dump.zone_list
+    );
+    ensure!(
+        out.dump.palette.is_empty(),
+        "a palette opened: {:?}",
+        out.dump.palette
+    );
+    ensure!(
+        out.dump.focus.as_deref() == Some("terminal"),
+        "focus: {:?}",
+        out.dump.focus
+    );
     Ok(Outcome::Pass)
 }
 
@@ -461,10 +687,21 @@ pub fn agent_beside_shell(ctx: &Ctx) -> Result<Outcome> {
     expect_zones(
         &out,
         "count=2 active=2",
-        &["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake\" active"],
+        &[
+            "id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"",
+            "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake\" active",
+        ],
         "an agent beside a shell",
     )?;
-    ensure!(out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["hi"], "sent: {:?}", prompts_sent(&received)?);
+    ensure!(
+        out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""],
+        "entries: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        prompts_sent(&received)? == ["hi"],
+        "sent: {:?}",
+        prompts_sent(&received)?
+    );
     Ok(Outcome::Pass)
 }

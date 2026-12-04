@@ -75,9 +75,7 @@ mod programs {
     /// Prints a flood and exits with 0. No newlines, so the PTY passes the
     /// bytes through unchanged.
     pub fn flood(_dir: &Path) -> Spawn {
-        client_shell(&format!(
-            "head -c {FLOOD} /dev/zero | tr '\\0' x; exit 0"
-        ))
+        client_shell(&format!("head -c {FLOOD} /dev/zero | tr '\\0' x; exit 0"))
     }
 
     /// Fails unless `output` is all of [`flood`]'s.
@@ -128,7 +126,8 @@ mod programs {
     /// What ends a line of input.
     pub const ENTER: &[u8] = b"\r";
     /// A program that doesn't exist, and what the error says of it.
-    pub const MISSING: (&str, &str) = (r"C:\nonexistent\brindle-no-such-program.exe", "cannot find");
+    pub const MISSING: (&str, &str) =
+        (r"C:\nonexistent\brindle-no-such-program.exe", "cannot find");
     /// How many lines [`flood`] prints: about 6 MB.
     const FLOOD_LINES: usize = 85_000;
 
@@ -255,7 +254,10 @@ fn racing_starts_leave_one_detached_core() {
     assert_ne!(parent(pid), Some(std::process::id()));
 
     let welcome = client.welcome.as_ref().unwrap();
-    assert_eq!(welcome.protocol, brindle_remote_protocol::client::PROTOCOLS.max);
+    assert_eq!(
+        welcome.protocol,
+        brindle_remote_protocol::client::PROTOCOLS.max
+    );
     assert_eq!(welcome.core_version, env!("CARGO_PKG_VERSION"));
     assert!(!welcome.core_build.is_empty());
     assert!(welcome.holder_protocols.is_empty(), "no holder yet");
@@ -265,9 +267,7 @@ fn racing_starts_leave_one_detached_core() {
 fn sessions_share_one_holder_that_is_neither_the_core_nor_the_client() {
     let (mut dir, mut client) = core("share");
     let core_pid = client.core_pid();
-    let pids: Vec<u32> = (0..3)
-        .map(|_| client.spawn(programs::waits()).1)
-        .collect();
+    let pids: Vec<u32> = (0..3).map(|_| client.spawn(programs::waits()).1).collect();
     let holder = parent(pids[0]).unwrap();
     dir.track(holder);
     assert!(pids.iter().all(|&pid| parent(pid) == Some(holder)));
@@ -281,7 +281,10 @@ fn sessions_share_one_holder_that_is_neither_the_core_nor_the_client() {
 
     // The next client hears of the holder's protocol.
     let other = TestClient::hello(&dir.path, "other");
-    assert_eq!(other.welcome.as_ref().unwrap().holder_protocols, [brindle_remote_protocol::holder::PROTOCOLS.max]);
+    assert_eq!(
+        other.welcome.as_ref().unwrap().holder_protocols,
+        [brindle_remote_protocol::holder::PROTOCOLS.max]
+    );
 }
 
 #[test]
@@ -423,7 +426,11 @@ fn a_flood_and_its_exit_reach_a_slow_client() {
     let mut since_pause = 0usize;
     let deadline = Instant::now() + Duration::from_secs(60);
     let exit = loop {
-        assert!(Instant::now() < deadline, "only {} bytes arrived", output.len());
+        assert!(
+            Instant::now() < deadline,
+            "only {} bytes arrived",
+            output.len()
+        );
         match client.recv() {
             ToClient::Data(data) if data.session == session => {
                 since_pause += data.bytes.len();
@@ -568,7 +575,10 @@ fn a_stalled_client_doesnt_delay_another_clients_session() {
     // The flood's program ends up blocked, not the core: the holder stops
     // reading its terminal once the core pauses the session.
     let holder = parent(flood_pid).unwrap();
-    assert!(stays_blocked(flood_pid, holder), "the flooding program never blocked");
+    assert!(
+        stays_blocked(flood_pid, holder),
+        "the flooding program never blocked"
+    );
     let core_rss = rss_kib(stalled.core_pid());
     assert!(core_rss < 128 * 1024, "the core holds {core_rss} KiB");
 
@@ -669,7 +679,16 @@ fn a_sigkilled_clients_kill_session_ends_with_its_children_and_detach_survives()
     let keys: Vec<&str> = meta.keys().map(String::as_str).collect();
     assert_eq!(
         keys,
-        ["command", "cwd", "key", "owner", "policy", "profile", "scrollback", "started"]
+        [
+            "command",
+            "cwd",
+            "key",
+            "owner",
+            "policy",
+            "profile",
+            "scrollback",
+            "started"
+        ]
     );
     assert_eq!(meta["policy"], "detach");
     assert_eq!(meta["owner"], "token-sigkill");
@@ -783,7 +802,11 @@ fn a_session_whose_meta_is_malformed_is_adopted_detached() {
             .into_iter()
             .find(|line| line.starts_with(&prefix) && line.contains("its owner didn't come back"))
     };
-    assert!(eventually(TIMEOUT, || decided().is_some()), "{}", dir.logs());
+    assert!(
+        eventually(TIMEOUT, || decided().is_some()),
+        "{}",
+        dir.logs()
+    );
     assert_eq!(
         decided().unwrap(),
         format!("{prefix}detached; its owner didn't come back"),
@@ -791,9 +814,8 @@ fn a_session_whose_meta_is_malformed_is_adopted_detached() {
         dir.logs()
     );
     let messages = core_messages(&dir);
-    let repaired = format!(
-        "{prefix}its stored meta is malformed (owner); adopted detached, with no owner"
-    );
+    let repaired =
+        format!("{prefix}its stored meta is malformed (owner); adopted detached, with no owner");
     assert!(messages.contains(&repaired), "{}", messages.join("\n"));
     assert!(alive(pid), "the program was ended");
 
@@ -926,9 +948,17 @@ fn a_holder_that_exits_before_listening_says_so_with_its_log() {
     let ToClient::Error(failed) = client.spawn_reply(programs::echoer()) else {
         panic!("the spawn should have failed; logs:\n{}", dir.server_logs());
     };
-    assert!(failed.message.contains("the holder exited before listening"), "{}", failed.message);
     assert!(
-        failed.message.contains("BRINDLE_TEST_HOLDER_EXIT is set: exiting before listening"),
+        failed
+            .message
+            .contains("the holder exited before listening"),
+        "{}",
+        failed.message
+    );
+    assert!(
+        failed
+            .message
+            .contains("BRINDLE_TEST_HOLDER_EXIT is set: exiting before listening"),
         "the holder's own last log line is in the failure: {}",
         failed.message
     );
@@ -936,7 +966,10 @@ fn a_holder_that_exits_before_listening_says_so_with_its_log() {
     let shown = dir.server_logs();
     assert!(shown.contains("--- core.log"), "{shown}");
     assert!(shown.contains("exiting before listening"), "{shown}");
-    assert!(shown.contains("the holder exited before listening"), "the core's own log: {shown}");
+    assert!(
+        shown.contains("the holder exited before listening"),
+        "the core's own log: {shown}"
+    );
 }
 
 #[test]
@@ -1150,7 +1183,11 @@ fn attaching_replays_contexts_until_the_program_exits() {
     dir.track(parent(pid).unwrap());
     let expected = snapshot(&replayed(fixture, 80, 24, 1000));
     let ids = |screen: &brindle_term_core::emulator::Emulator| -> Vec<String> {
-        screen.contexts().iter().map(|(id, _)| id.as_str().to_owned()).collect()
+        screen
+            .contexts()
+            .iter()
+            .map(|(id, _)| id.as_str().to_owned())
+            .collect()
     };
     let (_, screen) = client.attach_until(session, 1000, |screen| snapshot(screen) == expected);
     assert_eq!(ids(&screen), ["s1", "e1"]);
@@ -1166,16 +1203,17 @@ fn attaching_replays_contexts_until_the_program_exits() {
     other.input(session, b"x");
     other.exit_code(session);
     let mut late = TestClient::hello(&dir.path, "late");
-    assert!(late.attach(session, 80, 24).is_err(), "an exited session replayed");
+    assert!(
+        late.attach(session, 80, 24).is_err(),
+        "an exited session replayed"
+    );
 }
 
 #[cfg(unix)]
 #[test]
 fn an_attached_session_cant_be_taken_and_the_attach_size_applies() {
     let (dir, mut owner) = core("attach-refused");
-    let (session, _) = owner.spawn(detach(client_shell(
-        "while read line; do stty size; done",
-    )));
+    let (session, _) = owner.spawn(detach(client_shell("while read line; do stty size; done")));
     let mut other = TestClient::hello(&dir.path, "other");
     let refusal = other.attach(session, 100, 30).unwrap_err();
     assert_eq!(refusal.session, Some(session));
@@ -1295,7 +1333,12 @@ fn a_session_with_more_output_than_a_tail_holds_rebuilds_exactly() {
 
     kill_core_and_wait_for_another(&dir, &mut client);
     let mut other = TestClient::hello(&dir.path, "other");
-    let expected = snapshot(&replayed(&[&fixture[..], b"ack\r\n"].concat(), 80, 24, 1000));
+    let expected = snapshot(&replayed(
+        &[&fixture[..], b"ack\r\n"].concat(),
+        80,
+        24,
+        1000,
+    ));
     let (_, screen) = other.attach_until(session, 1000, |screen| snapshot(screen) == expected);
     assert_eq!(snapshot(&screen), expected);
     let logs = dir.logs();
@@ -1414,7 +1457,9 @@ fn sessions_list_their_key_title_start_and_profile_and_keys_outlive_ids() {
     let mut spawn = detach(programs::titled());
     spawn.profile = Some("Shell".into());
     let reply = client.spawn_reply(spawn);
-    let ToClient::Spawned(spawned) = reply else { panic!("{reply:?}") };
+    let ToClient::Spawned(spawned) = reply else {
+        panic!("{reply:?}")
+    };
     assert_eq!(spawned.key.len(), 32, "{spawned:?}");
     client.output_until(spawned.session, b"ready.");
     let listed = client.list();
@@ -1422,7 +1467,10 @@ fn sessions_list_their_key_title_start_and_profile_and_keys_outlive_ids() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let info = listed.iter().find(|s| s.session == spawned.session).unwrap();
+    let info = listed
+        .iter()
+        .find(|s| s.session == spawned.session)
+        .unwrap();
     assert_eq!(info.key, spawned.key);
     assert_eq!(info.title, programs::title("build"));
     assert_eq!(info.profile.as_deref(), Some("Shell"));
@@ -1439,7 +1487,9 @@ fn sessions_list_their_key_title_start_and_profile_and_keys_outlive_ids() {
     start_core(&dir.path, &[]).unwrap();
     let mut again = TestClient::hello(&dir.path, "token-keys");
     let reply = again.spawn_reply(detach(programs::echoer()));
-    let ToClient::Spawned(second) = reply else { panic!("{reply:?}") };
+    let ToClient::Spawned(second) = reply else {
+        panic!("{reply:?}")
+    };
     assert_eq!(second.session, spawned.session);
     assert_ne!(second.key, spawned.key);
     again.send(client::ToCore::Stop(client::Request { req: 901 }));
@@ -1453,11 +1503,17 @@ fn an_explicit_detach_keeps_a_kill_session_and_clears_its_owner() {
     client.detach(session);
     let listed = client.list();
     let info = listed.iter().find(|s| s.session == session).unwrap();
-    assert_eq!((info.attached, info.policy), (false, client::Policy::Detach));
+    assert_eq!(
+        (info.attached, info.policy),
+        (false, client::Policy::Detach)
+    );
     drop(client);
     // The core applies the close policies as it logs the departure.
     left(&dir, 1);
-    assert!(alive(pid), "the detached kill session ended with its client");
+    assert!(
+        alive(pid),
+        "the detached kill session ended with its client"
+    );
 
     // Its old client gets nothing back; anyone may attach it.
     let mut back = TestClient::hello(&dir.path, "token-explicit-detach");
@@ -1549,7 +1605,6 @@ fn an_oversized_layout_is_dropped_and_the_detach_applies() {
     );
 }
 
-
 /// The attached client's latest `SET_LAYOUT` is what a client that ended
 /// without detaching leaves, and it survives a core restart.
 #[test]
@@ -1566,7 +1621,10 @@ fn the_latest_set_layout_outlives_its_client_and_the_core() {
     drop(a);
     let mut b = TestClient::hello(&dir.path, "b");
     assert!(
-        eventually(TIMEOUT, || b.list().iter().any(|s| s.session == session && !s.attached)),
+        eventually(TIMEOUT, || b
+            .list()
+            .iter()
+            .any(|s| s.session == session && !s.attached)),
         "A's session never lost its client"
     );
     assert_eq!(layout_of(&mut b, session), Some(tab_layout(&["second"])));
@@ -1605,7 +1663,10 @@ fn set_layout_is_refused_from_others_and_below_protocol_3() {
     b.attach(session, 80, 24).unwrap();
     b.set_layout(session, Some(tab_layout(&["b"])));
     b.detach_with(session, Some(tab_layout(&["b", "detached"])));
-    assert_eq!(layout_of(&mut b, session), Some(tab_layout(&["b", "detached"])));
+    assert_eq!(
+        layout_of(&mut b, session),
+        Some(tab_layout(&["b", "detached"]))
+    );
 }
 
 #[test]
@@ -1628,14 +1689,20 @@ fn owner_and_policy_changes_survive_a_core_restart() {
     // Past the grace period: `left` was `kill` at spawn, and only its
     // stored policy (now `detach`) keeps it running.
     core_logged(&dir, sentinel, Decision::OwnerGone);
-    assert!(alive(left_pid), "the detached kill session ended after the restart");
+    assert!(
+        alive(left_pid),
+        "the detached kill session ended after the restart"
+    );
 
     let mut a = TestClient::hello(&dir.path, "a");
     not_given_back(&mut a, left);
     not_given_back(&mut a, taken);
     let listed = a.list();
     let info = listed.iter().find(|s| s.session == left).unwrap();
-    assert_eq!((info.attached, info.policy), (false, client::Policy::Detach));
+    assert_eq!(
+        (info.attached, info.policy),
+        (false, client::Policy::Detach)
+    );
 
     let mut b = TestClient::hello(&dir.path, "b");
     let (start, _) = b.reconnect_replay();
@@ -1801,7 +1868,10 @@ fn a_kill_session_ends_when_its_lingering_client_doesnt_return_and_at_once_witho
         departed.elapsed()
     );
     let over = core_logged(&dir, waits, Decision::LingerOver);
-    assert!(over > waiting, "the hang-up was logged before the linger began");
+    assert!(
+        over > waiting,
+        "the hang-up was logged before the linger began"
+    );
 }
 
 #[test]
@@ -1814,11 +1884,17 @@ fn the_session_list_tells_a_dropped_owner_from_an_explicit_detach() {
     let mut observer = TestClient::hello(&dir.path, "observer");
     let listed = |observer: &mut TestClient, session: SessionId| {
         let sessions = observer.list();
-        sessions.into_iter().find(|info| info.session == session).unwrap()
+        sessions
+            .into_iter()
+            .find(|info| info.session == session)
+            .unwrap()
     };
     // A client has it: neither owned for a return nor detached.
     let info = listed(&mut observer, dropped);
-    assert!(info.attached && !info.owned && info.detached_secs == 0, "{info:?}");
+    assert!(
+        info.attached && !info.owned && info.detached_secs == 0,
+        "{info:?}"
+    );
 
     let since_drop = Instant::now();
     drop(owner);
@@ -1833,12 +1909,18 @@ fn the_session_list_tells_a_dropped_owner_from_an_explicit_detach() {
         (info.detached_secs >= 2).then_some(info)
     });
     assert!(!info.attached && info.owned, "{info:?}");
-    assert!(info.detached_secs <= since_drop.elapsed().as_secs() + 1, "{info:?}");
+    assert!(
+        info.detached_secs <= since_drop.elapsed().as_secs() + 1,
+        "{info:?}"
+    );
     let info = listed(&mut observer, released);
     assert!(!info.attached && !info.owned, "{info:?}");
     // Released before the other was dropped, so detached for longer.
     assert!(info.detached_secs >= 2, "{info:?}");
-    assert!(info.detached_secs <= since_release.elapsed().as_secs() + 1, "{info:?}");
+    assert!(
+        info.detached_secs <= since_release.elapsed().as_secs() + 1,
+        "{info:?}"
+    );
 }
 
 /// How many times [`a_detach_counts_when_the_core_finds_its_client_gone_by_a_failed_write`]
@@ -2084,7 +2166,11 @@ fn a_linux_core_refuses_reparent() {
     match client.recv() {
         ToClient::Error(error) => {
             assert_eq!(error.session, Some(session));
-            assert!(error.message.contains("REPARENT is for Windows"), "{}", error.message);
+            assert!(
+                error.message.contains("REPARENT is for Windows"),
+                "{}",
+                error.message
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -2095,7 +2181,12 @@ fn a_linux_core_refuses_reparent() {
 #[cfg(unix)]
 fn unit_of(pid: u32) -> String {
     let cgroup = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-    cgroup.trim().rsplit('/').next().unwrap_or_default().to_string()
+    cgroup
+        .trim()
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_string()
 }
 
 #[cfg(unix)]
@@ -2125,14 +2216,20 @@ fn holders_and_restarted_cores_run_in_scopes_of_their_own() {
     let holder = parent(pid).unwrap();
     dir.track(holder);
     let unit = unit_of(holder);
-    assert!(unit.starts_with("brindle-hold-") && unit.ends_with(".scope"), "holder in {unit}");
+    assert!(
+        unit.starts_with("brindle-hold-") && unit.ends_with(".scope"),
+        "holder in {unit}"
+    );
     assert_eq!(unit_of(pid), unit, "the holder's programs share its scope");
 
     kill_core_and_wait_for_another(&dir, &mut client);
     let client = TestClient::hello(&dir.path, "scopes");
     dir.track(client.core_pid());
     let unit = unit_of(client.core_pid());
-    assert!(unit.starts_with("brindle-serve-") && unit.ends_with(".scope"), "core in {unit}");
+    assert!(
+        unit.starts_with("brindle-serve-") && unit.ends_with(".scope"),
+        "core in {unit}"
+    );
 }
 
 // Agent sessions kept for their conversation across core restarts
@@ -2177,7 +2274,11 @@ mod agent_recovery {
 
     /// Kills the client's core and starts another; gives its client with
     /// `token`.
-    fn kill_and_restart_core(dir: &mut TempDir, client: &mut TestClient, token: &str) -> TestClient {
+    fn kill_and_restart_core(
+        dir: &mut TempDir,
+        client: &mut TestClient,
+        token: &str,
+    ) -> TestClient {
         kill(client.core_pid());
         assert!(client.closes());
         start_core(&dir.path, &[]).unwrap();
@@ -2193,13 +2294,24 @@ mod agent_recovery {
         let mut client = kill_and_restart_core(&mut dir, &mut client, token);
         let (start, _) = client.reconnect_replay();
         assert_eq!((start.session, start.pid), (id, pid));
-        let conversation = client.transcript(id).conversation().map(|conversation| conversation.id.clone());
-        assert_eq!(conversation.as_deref(), Some("s1"), "the checkpoint kept the conversation");
+        let conversation = client
+            .transcript(id)
+            .conversation()
+            .map(|conversation| conversation.id.clone());
+        assert_eq!(
+            conversation.as_deref(),
+            Some("s1"),
+            "the checkpoint kept the conversation"
+        );
 
         gate.open();
         client.transcript_until(id, "has the agent's exit", exited);
         let listed = client.list().into_iter().find(|info| info.session == id);
-        assert_eq!(listed.map(|info| info.pid), Some(0), "kept, with no program");
+        assert_eq!(
+            listed.map(|info| info.pid),
+            Some(0),
+            "kept, with no program"
+        );
 
         let (mut again, record) = initialized(&dir.path, "adopted-again", RESUME_ONLY);
         again.step("expect session/resume").step("respond {}");
@@ -2220,7 +2332,10 @@ mod agent_recovery {
         assert!(client.list().iter().any(|info| info.session == id), "kept");
 
         let mut client = kill_and_restart_core(&mut dir, &mut client, token);
-        assert!(!client.list().iter().any(|info| info.session == id), "not listed");
+        assert!(
+            !client.list().iter().any(|info| info.session == id),
+            "not listed"
+        );
         // Nor given back: a replay would have come before the list.
         while let Recv::Message(message) = client.next(std::time::Duration::ZERO) {
             assert!(
@@ -2257,8 +2372,7 @@ mod on_windows {
 
     /// A PowerShell session running `script`.
     fn powershell(script: &str) -> client::Spawn {
-        let mut request =
-            client_spawn("powershell.exe", &["-NoProfile", "-Command", script]);
+        let mut request = client_spawn("powershell.exe", &["-NoProfile", "-Command", script]);
         request.env = inherited_env(&[]);
         request
     }
@@ -2321,7 +2435,9 @@ mod on_windows {
         let mut request = client_spawn("cmd.exe", &["/d", "/c", "set& cd"]);
         request.cols = 200;
         request.env.insert("FOO".into(), "2".into());
-        request.env.insert("HOME".into(), r"C:\nonexistent-home".into());
+        request
+            .env
+            .insert("HOME".into(), r"C:\nonexistent-home".into());
         let cwd = request.env["SystemRoot"].clone();
         request.cwd = Some(cwd.clone());
         let expected: Vec<String> = request
@@ -2404,9 +2520,15 @@ mod on_windows {
         // (`cmd`, whose `type` writes) is blocked, not the core: the core
         // holds no more of it, however long the flood goes on. The holder
         // stops reading it once the core pauses the session.
-        assert!(eventually(TIMEOUT, || flooding.exists()), "the flood never started");
+        assert!(
+            eventually(TIMEOUT, || flooding.exists()),
+            "the flood never started"
+        );
         let holder = parent(flood_pid).unwrap();
-        assert!(stays_blocked(flood_pid, holder), "the flooding program never blocked");
+        assert!(
+            stays_blocked(flood_pid, holder),
+            "the flooding program never blocked"
+        );
         let held = working_set_kib(core_pid);
         assert!(held < 128 * 1024, "the core holds {held} KiB");
 
@@ -2458,13 +2580,18 @@ mod on_windows {
         let mut output = Vec::new();
         let answered = |output: &[u8]| {
             let text = String::from_utf8_lossy(output);
-            text.split("got=").nth(1).is_some_and(|rest| rest.contains('.'))
+            text.split("got=")
+                .nth(1)
+                .is_some_and(|rest| rest.contains('.'))
         };
         while !answered(&output) {
             output.extend(client.output_until(session, b"."));
         }
         let text = String::from_utf8_lossy(&output);
-        assert!(text.contains("got=ESC]11;rgb:1010/1414/1818BEL."), "{text:?}");
+        assert!(
+            text.contains("got=ESC]11;rgb:1010/1414/1818BEL."),
+            "{text:?}"
+        );
         assert_eq!(client.exit_code(session), Some(0));
     }
 
@@ -2498,16 +2625,21 @@ mod on_windows {
         assert!(!mode.contains(TermMode::SHOW_CURSOR));
         assert_eq!(screen.title().as_deref(), Some("htop-like"));
         let text = rows(&screen);
-        assert!(text.iter().any(|row| row.contains("PID USER      CPU%")), "{text:?}");
-        assert!(text.iter().any(|row| row.ends_with("Quit frame 1")), "{text:?}");
+        assert!(
+            text.iter().any(|row| row.contains("PID USER      CPU%")),
+            "{text:?}"
+        );
+        assert!(
+            text.iter().any(|row| row.ends_with("Quit frame 1")),
+            "{text:?}"
+        );
     }
 
     #[test]
     fn attaching_replays_the_scrollback() {
         let (dir, mut client) = core("attach-scroll");
         let lines: String = (1..=500).map(|n| format!("line {n}\r\n")).collect();
-        let (session, _, seen) =
-            detached_printer(&dir, &mut client, lines.as_bytes(), b"line 500");
+        let (session, _, seen) = detached_printer(&dir, &mut client, lines.as_bytes(), b"line 500");
         let expected = snapshot(&replayed(&seen, 80, 24, 1000));
         let (_, screen) = client.attach_until(session, 1000, |screen| snapshot(screen) == expected);
         let text: Vec<String> = rows(&screen)
@@ -2598,7 +2730,11 @@ mod on_windows {
         let (start, screen) =
             other.attach_until(session, 1000, |screen| snapshot(screen) == expected);
         assert_eq!(start.pid, pid);
-        assert!(rows(&screen).iter().any(|row| row.ends_with("Quit frame 2")));
+        assert!(
+            rows(&screen)
+                .iter()
+                .any(|row| row.ends_with("Quit frame 2"))
+        );
         let logs = dir.logs();
         assert!(!logs.contains("truncated"), "{logs}");
     }
@@ -2648,7 +2784,11 @@ mod on_windows {
         let (session, pid) = client.spawn(detach(client_shell(&script)));
         dir.track(parent(pid).unwrap());
         let seen = client.output_until_quiet(session, b"all-printed", QUIET);
-        assert!(seen.len() > 1024 * 1024 + 256 * 1024, "{} bytes", seen.len());
+        assert!(
+            seen.len() > 1024 * 1024 + 256 * 1024,
+            "{} bytes",
+            seen.len()
+        );
 
         kill_core_and_wait_for_another(&dir, &mut client);
         let mut other = TestClient::hello(&dir.path, "other");
@@ -2723,7 +2863,11 @@ mod on_windows {
         screen.feed(&live);
         seen.extend(live);
         assert_eq!(snapshot(&screen), snapshot(&replayed(&seen, 80, 24, 1000)));
-        assert!(rows(&screen).iter().any(|row| row.ends_with("Quit frame 2")));
+        assert!(
+            rows(&screen)
+                .iter()
+                .any(|row| row.ends_with("Quit frame 2"))
+        );
         assert!(alive(pid));
     }
 
@@ -2733,7 +2877,10 @@ mod on_windows {
     fn reparent_reaches_the_sessions_holder() {
         // Only the packaged ConPTY can; a build without it uses Windows' own.
         if !Path::new(BIN).with_file_name("conpty.dll").exists() {
-            skip(Capability::PackagedConpty, "no conpty.dll beside the helper");
+            skip(
+                Capability::PackagedConpty,
+                "no conpty.dll beside the helper",
+            );
             return;
         }
         let (dir, mut client) = core("reparent");
@@ -2751,7 +2898,11 @@ mod on_windows {
         match other.recv() {
             ToClient::Error(error) => {
                 assert_eq!(error.session, Some(session));
-                assert!(error.message.contains("isn't attached"), "{}", error.message);
+                assert!(
+                    error.message.contains("isn't attached"),
+                    "{}",
+                    error.message
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -2763,10 +2914,14 @@ mod on_windows {
         }));
         // The host applies it a moment later.
         let wanted = window.id();
-        until(&format!("the console window's owner is {wanted:#x}"), TIMEOUT, || {
-            Window::pump();
-            (window_owner(console_window) == wanted).then_some(())
-        });
+        until(
+            &format!("the console window's owner is {wanted:#x}"),
+            TIMEOUT,
+            || {
+                Window::pump();
+                (window_owner(console_window) == wanted).then_some(())
+            },
+        );
         // It has no answer: the next message is the close's.
         client.send(client::ToCore::Close(client::SessionRef { session }));
         client.hung_up(session);

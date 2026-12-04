@@ -29,13 +29,25 @@ pub fn all() -> Vec<Case> {
         display("windows-caption", caption),
         display("windows-tab-menu-background", tab_menu_background),
         display("windows-zones", zones),
-        display("clipboard-right-click-paste", super::clipboard::right_click_paste),
-        display("clipboard-right-click-selection", super::clipboard::right_click_selection),
+        display(
+            "clipboard-right-click-paste",
+            super::clipboard::right_click_paste,
+        ),
+        display(
+            "clipboard-right-click-selection",
+            super::clipboard::right_click_selection,
+        ),
         display("clipboard-copy-to-app", super::clipboard::copy_to_app),
         display("clipboard-paste-from-app", super::clipboard::paste_from_app),
         display("clipboard-osc52-to-app", super::clipboard::osc52_to_app),
-        display("clipboard-image-pastes-nothing", super::clipboard::image_pastes_nothing),
-        display("clipboard-multiline-line-ends", super::clipboard::multiline_line_ends),
+        display(
+            "clipboard-image-pastes-nothing",
+            super::clipboard::image_pastes_nothing,
+        ),
+        display(
+            "clipboard-multiline-line-ends",
+            super::clipboard::multiline_line_ends,
+        ),
         display("links-refused", super::links::refused),
         display("links-opener-fails", super::links::opener_fails),
         display("links-notice-expires", super::links::notice_expires),
@@ -51,23 +63,48 @@ pub fn all() -> Vec<Case> {
         display("local-server-close-command", local_server::close_command),
         display("local-server-reattach-quit", local_server::reattach_quit),
         display("local-server-reattach-crash", local_server::reattach_crash),
-        display("local-server-reattach-killed", local_server::reattach_killed),
-        display("local-server-reattach-inactive", local_server::reattach_inactive),
-        display("local-server-reattach-closed-tab", local_server::reattach_closed_tab),
-        display("local-server-reattach-no-restore", local_server::reattach_no_restore),
-        display("local-server-reattach-second", local_server::reattach_second),
+        display(
+            "local-server-reattach-killed",
+            local_server::reattach_killed,
+        ),
+        display(
+            "local-server-reattach-inactive",
+            local_server::reattach_inactive,
+        ),
+        display(
+            "local-server-reattach-closed-tab",
+            local_server::reattach_closed_tab,
+        ),
+        display(
+            "local-server-reattach-no-restore",
+            local_server::reattach_no_restore,
+        ),
+        display(
+            "local-server-reattach-second",
+            local_server::reattach_second,
+        ),
         display("local-server-layout", local_server::layout),
         display("local-server-layout-live", local_server::layout_live),
         display("local-server-palette", local_server::palette),
-        display("local-server-palette-highlight", local_server::palette_highlight),
-        display("local-server-palette-unlisted", local_server::palette_unlisted),
+        display(
+            "local-server-palette-highlight",
+            local_server::palette_highlight,
+        ),
+        display(
+            "local-server-palette-unlisted",
+            local_server::palette_unlisted,
+        ),
         display("local-server-attach-flag", local_server::attach_flag),
         display("local-server-env", local_server::env),
         display("local-server-core-restart", local_server::core_restart),
         display("local-server-replay-quiet", local_server::replay_quiet),
         display("local-server-holder-lost", local_server::holder_lost),
         display("local-server-reused-id", local_server::reused_id),
-        needing("local-server-sink-panic", &[TestSwitch::SinkPanic], local_server::sink_panic),
+        needing(
+            "local-server-sink-panic",
+            &[TestSwitch::SinkPanic],
+            local_server::sink_panic,
+        ),
         display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
         display("local-server-manage", local_server::manage),
@@ -78,7 +115,11 @@ pub fn all() -> Vec<Case> {
         display("windows-elevation-badge", elevation_badge),
         display("windows-agent-turn", super::agent::turn).needs_fake_agent(),
         // OpenSpec change `agents-commands`: the completion list.
-        display("windows-agent-command-completion", super::agent_options::command_completion).needs_fake_agent(),
+        display(
+            "windows-agent-command-completion",
+            super::agent_options::command_completion,
+        )
+        .needs_fake_agent(),
         // OpenSpec change `agents-file-mentions`: an `@` word's files.
         display("windows-agent-file-mention", super::attach::mention).needs_fake_agent(),
         display("windows-agent-close-confirm", super::agent::close_confirm).needs_fake_agent(),
@@ -98,13 +139,21 @@ pub fn all() -> Vec<Case> {
         display("windows-agent-tool-diff", super::agent::permission_detail).needs_fake_agent(),
         display("windows-agent-continue", agent_continue).needs_fake_agent(),
         // `brindle agent -c` through the holder's pipe session (`agents-session-list`).
-        display("windows-agent-continue-latest", super::conversations::continue_latest).needs_fake_agent(),
+        display(
+            "windows-agent-continue-latest",
+            super::conversations::continue_latest,
+        )
+        .needs_fake_agent(),
         display("windows-agent-login", agent_login).needs_fake_agent(),
         display("windows-agent-login-withheld", agent_login_withheld).needs_fake_agent(),
         // A login program's exit status through the holder's ConPTY: 0
         // starts the agent again, 1 shows the methods with the status.
         display("windows-agent-login-terminal", super::agent::login_terminal).needs_fake_agent(),
-        display("windows-agent-login-terminal-fails", super::agent::login_terminal_fails).needs_fake_agent(),
+        display(
+            "windows-agent-login-terminal-fails",
+            super::agent::login_terminal_fails,
+        )
+        .needs_fake_agent(),
         // A named Markdown plan, opened by its action, then removed by the
         // agent (`agents-plans`).
         display("windows-agent-plan", super::agent_plans::markdown).needs_fake_agent(),
@@ -123,14 +172,22 @@ pub fn all() -> Vec<Case> {
 /// tests read `hits` (the window may not be laid out yet), it stops before
 /// the double-click and press, so a probe that is polled changes nothing.
 /// `waits` stretches the wait for each of those to take effect.
-fn caption_probe(pid: u32, scale: f32, points: &[(&str, f32, f32)], hits: &str, waits: crate::Scale) -> String {
+fn caption_probe(
+    pid: u32,
+    scale: f32,
+    points: &[(&str, f32, f32)],
+    hits: &str,
+    waits: crate::Scale,
+) -> String {
     use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindowRect, HTCAPTION, HTMAXBUTTON, IsZoomed, SendMessageW, WM_MOUSEMOVE, WM_NCHITTEST,
-        WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+        GetClientRect, GetWindowRect, HTCAPTION, HTMAXBUTTON, IsZoomed, SendMessageW, WM_MOUSEMOVE,
+        WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
     };
 
-    let Some(hwnd) = brindle_window(pid) else { return "no window".into() };
+    let Some(hwnd) = brindle_window(pid) else {
+        return "no window".into();
+    };
     let pack = |x: i32, y: i32| LPARAM(((y as u16 as isize) << 16) | (x as u16 as isize));
     // A point as the client coordinates WM_MOUSEMOVE takes and the screen
     // coordinates the caption messages take, from the window as it is now.
@@ -146,12 +203,21 @@ fn caption_probe(pid: u32, scale: f32, points: &[(&str, f32, f32)], hits: &str, 
         // (and at the top too when maximized).
         let side = ((window.right - window.left) - client.right) / 2;
         let top = (window.bottom - window.top) - client.bottom - side;
-        let x = (if x < 0.0 { client.right as f32 + x * scale } else { x * scale }) as i32;
+        let x = (if x < 0.0 {
+            client.right as f32 + x * scale
+        } else {
+            x * scale
+        }) as i32;
         let y = (y * scale) as i32;
-        (pack(x, y), pack(window.left + side + x, window.top + top + y))
+        (
+            pack(x, y),
+            pack(window.left + side + x, window.top + top + y),
+        )
     };
     // SAFETY: messages to Brindle's own window, with plain values.
-    let send = |msg, wparam: u32, lparam| unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wparam as usize)), Some(lparam)) };
+    let send = |msg, wparam: u32, lparam| unsafe {
+        SendMessageW(hwnd, msg, Some(WPARAM(wparam as usize)), Some(lparam))
+    };
     let mut out: Vec<String> = points
         .iter()
         .map(|&(name, ..)| {
@@ -168,7 +234,11 @@ fn caption_probe(pid: u32, scale: f32, points: &[(&str, f32, f32)], hits: &str, 
     let zoomed = |want: bool| {
         // SAFETY: a plain query.
         let now = || unsafe { IsZoomed(hwnd) }.as_bool();
-        let zoomed = waits.poll(2.0, "the window's zoom", || Ok((now() == want).then_some(want))).unwrap_or_else(|_| now());
+        let zoomed = waits
+            .poll(2.0, "the window's zoom", || {
+                Ok((now() == want).then_some(want))
+            })
+            .unwrap_or_else(|_| now());
         if zoomed { "maximized" } else { "windowed" }
     };
     let (client, screen) = at("strip");
@@ -188,8 +258,12 @@ fn caption_probe(pid: u32, scale: f32, points: &[(&str, f32, f32)], hits: &str, 
 /// window's physical pixels (a DPI-unaware thread gets them scaled down).
 fn brindle_window(pid: u32) -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
     use windows::core::BOOL;
 
     struct Found {
@@ -223,13 +297,19 @@ fn brindle_window(pid: u32) -> Option<windows::Win32::Foundation::HWND> {
 /// the same point, messages to its own window as the caption probe sends.
 fn right_click(pid: u32, scale: f32, x: f32, y: f32) -> String {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    };
 
-    let Some(hwnd) = brindle_window(pid) else { return "no window".into() };
+    let Some(hwnd) = brindle_window(pid) else {
+        return "no window".into();
+    };
     let (x, y) = ((x * scale) as i32, (y * scale) as i32);
     let at = LPARAM(((y as u16 as isize) << 16) | (x as u16 as isize));
     // SAFETY: messages to Brindle's own window, with plain values.
-    let send = |msg, wparam: u32| unsafe { SendMessageW(hwnd, msg, Some(WPARAM(wparam as usize)), Some(at)) };
+    let send = |msg, wparam: u32| unsafe {
+        SendMessageW(hwnd, msg, Some(WPARAM(wparam as usize)), Some(at))
+    };
     send(WM_MOUSEMOVE, 0);
     // MK_RBUTTON: the right button is down.
     send(WM_RBUTTONDOWN, 0x0002);
@@ -247,19 +327,48 @@ fn right_click(pid: u32, scale: f32, x: f32, y: f32) -> String {
 fn tab_menu_background(ctx: &Ctx) -> Result<Outcome> {
     let args = ["terminal", "cmd", "--action", "new_tab"];
     let first = run(ctx, "scale", &["terminal", "cmd"], &[], 2.0, None)?;
-    let scale = first.dump.grid.as_ref().map(|g| g.scale).ok_or("no grid in the dump")?;
+    let scale = first
+        .dump
+        .grid
+        .as_ref()
+        .map(|g| g.scale)
+        .ok_or("no grid in the dump")?;
     // The first tab's face, 40 in from its left edge; the list's 36px
     // start 6 down.
     let (x, y) = (6.0 + 40.0, 6.0 + 18.0);
     // After the step (from about a second in, one interval after start).
     let start = Instant::now();
     let after = Duration::from_secs_f64(ctx.secs(4.0));
-    let probe = move |pid| if start.elapsed() < after { "waiting".into() } else { right_click(pid, scale, x, y) };
+    let probe = move |pid| {
+        if start.elapsed() < after {
+            "waiting".into()
+        } else {
+            right_click(pid, scale, x, y)
+        }
+    };
     let clicked = |seen: &str| seen == "clicked";
-    let ran = run(ctx, "tab-menu", &args, &[], 7.0, Some(Probe { run: &probe, done: &clicked }))?;
-    ensure!(ran.during == "clicked", "never right-clicked: {}", ran.during);
+    let ran = run(
+        ctx,
+        "tab-menu",
+        &args,
+        &[],
+        7.0,
+        Some(Probe {
+            run: &probe,
+            done: &clicked,
+        }),
+    )?;
+    ensure!(
+        ran.during == "clicked",
+        "never right-clicked: {}",
+        ran.during
+    );
     let active: Vec<bool> = ran.dump.tabs.iter().map(|(_, active)| *active).collect();
-    ensure!(active == [false, true], "tabs after the right-click: {:?}", ran.dump.tabs);
+    ensure!(
+        active == [false, true],
+        "tabs after the right-click: {:?}",
+        ran.dump.tabs
+    );
     let header = ran.dump.menu.first().ok_or("no menu open")?;
     ensure!(
         header.starts_with("items=Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab "),
@@ -294,7 +403,12 @@ fn caption(ctx: &Ctx) -> Result<Outcome> {
     ];
     // The scale comes from a first run's dump.
     let first = run(ctx, "scale", &["terminal", "cmd"], &[], 2.0, None)?;
-    let scale = first.dump.grid.as_ref().map(|g| g.scale).ok_or("no grid in the dump")?;
+    let scale = first
+        .dump
+        .grid
+        .as_ref()
+        .map(|g| g.scale)
+        .ok_or("no grid in the dump")?;
     // HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTCAPTION, HTCLIENT, HTCLIENT.
     let hits = "close=20 max=9 min=8 strip=2 tab=1 new-tab=1";
     let expected = format!("{hits} double-click=maximized maximize=windowed");
@@ -302,8 +416,22 @@ fn caption(ctx: &Ctx) -> Result<Outcome> {
     let probe = move |pid| caption_probe(pid, scale, &points, hits, waits);
     // Done once it has clicked: that happens once only.
     let clicked = |seen: &str| seen.contains("double-click=");
-    let ran = run(ctx, "caption", &["terminal", "cmd"], &[], 7.0, Some(Probe { run: &probe, done: &clicked }))?;
-    ensure!(ran.during == expected, "caption at scale {scale}: {} (want {expected})", ran.during);
+    let ran = run(
+        ctx,
+        "caption",
+        &["terminal", "cmd"],
+        &[],
+        7.0,
+        Some(Probe {
+            run: &probe,
+            done: &clicked,
+        }),
+    )?;
+    ensure!(
+        ran.during == expected,
+        "caption at scale {scale}: {} (want {expected})",
+        ran.during
+    );
     Ok(Outcome::Pass)
 }
 
@@ -342,7 +470,14 @@ struct Ran {
 
 /// Runs Brindle with `args` (and `--dump-screen-after dump_at`), polling
 /// `during` with its pid while it runs.
-fn run(ctx: &Ctx, label: &str, args: &[&str], env: &[(&str, &str)], dump_at: f64, during: During) -> Result<Ran> {
+fn run(
+    ctx: &Ctx,
+    label: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    dump_at: f64,
+    during: During,
+) -> Result<Ran> {
     run_with(ctx, CONFIG, label, args, env, dump_at, during)
 }
 
@@ -392,12 +527,21 @@ fn run_keeping(
     let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
     // `brindle terminal PROFILE` alone restores the previous run's tabs
     // too; such runs start clean.
-    let no_restore: &[&str] = if args.contains(&"terminal") { &["--no-restore"] } else { &[] };
+    let no_restore: &[&str] = if args.contains(&"terminal") {
+        &["--no-restore"]
+    } else {
+        &[]
+    };
     let mut command = Command::new(&ctx.bin);
     let state = crate::brindle::state_dir(ctx);
     isolate(
         &mut command,
-        &Isolation { config: &config, state_dir: &state, server_dir: &ctx.server_dir, display: &ctx.display },
+        &Isolation {
+            config: &config,
+            state_dir: &state,
+            server_dir: &ctx.server_dir,
+            display: &ctx.display,
+        },
     );
     let mut child = command
         .args(args)
@@ -425,22 +569,39 @@ fn run_keeping(
             })
             .ok();
     }
-    if waits.poll(limit, "Brindle exiting", || child.try_wait().map_err(|e| e.to_string())).is_err() {
+    if waits
+        .poll(limit, "Brindle exiting", || {
+            child.try_wait().map_err(|e| e.to_string())
+        })
+        .is_err()
+    {
         child.kill().ok();
         return Err(format!("Brindle didn't exit; see {label}.log"));
     }
     let mut stdout = String::new();
-    child.stdout.take().unwrap().read_to_string(&mut stdout).ok();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .ok();
     ctx.save(&format!("{label}.dump"), &stdout);
     let log = std::fs::read_to_string(&log_path).unwrap_or_default();
-    Ok(Ran { dump: Dump::parse(&stdout), log, during: seen })
+    Ok(Ran {
+        dump: Dump::parse(&stdout),
+        log,
+        during: seen,
+    })
 }
 
 /// The executable names of the processes the case's holders started: their
 /// sessions' console hosts and programs.
 fn holder_children(ctx: &Ctx) -> String {
-    let holders: Vec<u32> =
-        crate::server_processes(&ctx.server_dir).into_iter().filter(|(_, role)| role == "hold").map(|(pid, _)| pid).collect();
+    let holders: Vec<u32> = crate::server_processes(&ctx.server_dir)
+        .into_iter()
+        .filter(|(_, role)| role == "hold")
+        .map(|(pid, _)| pid)
+        .collect();
     if holders.is_empty() {
         return "no holder".into();
     }
@@ -450,9 +611,22 @@ fn holder_children(ctx: &Ctx) -> String {
         Ok(all) => all,
         Err(error) => return format!("can't list processes: {error}"),
     };
-    let listed: Vec<String> = all.iter().map(|p| format!("{}\t{}\t{}\n", p.pid, p.parent, p.name)).collect();
-    ctx.save("processes.txt", format!("holders: {holders:?}\npid\tparent\tname\n{}", listed.concat()));
-    let names: Vec<String> = all.into_iter().filter(|p| holders.contains(&p.parent)).map(|p| p.name).collect();
+    let listed: Vec<String> = all
+        .iter()
+        .map(|p| format!("{}\t{}\t{}\n", p.pid, p.parent, p.name))
+        .collect();
+    ctx.save(
+        "processes.txt",
+        format!(
+            "holders: {holders:?}\npid\tparent\tname\n{}",
+            listed.concat()
+        ),
+    );
+    let names: Vec<String> = all
+        .into_iter()
+        .filter(|p| holders.contains(&p.parent))
+        .map(|p| p.name)
+        .collect();
     names.join(",")
 }
 
@@ -460,7 +634,11 @@ fn holder_children(ctx: &Ctx) -> String {
 /// sessions got. Saved as `holders.log`.
 fn holder_logs(ctx: &Ctx) -> String {
     let mut logs = String::new();
-    for entry in std::fs::read_dir(&ctx.server_dir).into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(&ctx.server_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with("holder-") && name.ends_with(".log") {
             logs.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
@@ -472,7 +650,8 @@ fn holder_logs(ctx: &Ctx) -> String {
 
 /// Whether `exe` is on `PATH`.
 fn on_path(exe: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(exe).is_file()))
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(exe).is_file()))
 }
 
 /// How many of a `host_children` list are named `name`.
@@ -489,7 +668,10 @@ fn script(ctx: &Ctx, name: &str, body: &str) -> Result<String> {
     let path = ctx.dir.join(name);
     std::fs::write(&path, body).map_err(|e| e.to_string())?;
     // Forward slashes: `--send` turns `\t`, `\e` and so on into controls.
-    Ok(format!("& '{}'\r", path.display().to_string().replace('\\', "/")))
+    Ok(format!(
+        "& '{}'\r",
+        path.display().to_string().replace('\\', "/")
+    ))
 }
 
 /// A tab's console host is the packaged `OpenConsole.exe`, started by the
@@ -501,16 +683,42 @@ fn conpty_host(ctx: &Ctx) -> Result<Outcome> {
         let holder = seen.split_once(';').map_or("", |(holder, _)| holder);
         count(holder, "OpenConsole.exe") > 0 && count(holder, "cmd.exe") > 0
     };
-    let probe = Probe { run: &hosts, done: &started };
-    let ran = run(ctx, "host", &["terminal", "cmd", "--send", "echo hello-host\r"], &[], 4.0, Some(probe))?;
+    let probe = Probe {
+        run: &hosts,
+        done: &started,
+    };
+    let ran = run(
+        ctx,
+        "host",
+        &["terminal", "cmd", "--send", "echo hello-host\r"],
+        &[],
+        4.0,
+        Some(probe),
+    )?;
     let logs = holder_logs(ctx);
     let (holder, brindle) = ran.during.split_once(';').unwrap_or_default();
-    ensure!(count(holder, "OpenConsole.exe") > 0, "under the holder: {holder}");
-    ensure!(count(holder, "conhost.exe") == 0, "a conhost under the holder: {holder}");
-    ensure!(count(holder, "cmd.exe") > 0, "the tab's program isn't the holder's: {holder}");
+    ensure!(
+        count(holder, "OpenConsole.exe") > 0,
+        "under the holder: {holder}"
+    );
+    ensure!(
+        count(holder, "conhost.exe") == 0,
+        "a conhost under the holder: {holder}"
+    );
+    ensure!(
+        count(holder, "cmd.exe") > 0,
+        "the tab's program isn't the holder's: {holder}"
+    );
     ensure!(brindle.is_empty(), "console hosts under Brindle: {brindle}");
-    ensure!(logs.contains("conpty: sessions use ConPTY "), "no packaged-ConPTY line in holders.log");
-    ensure!(screen(&ran.dump).contains("hello-host"), "screen:\n{}", screen(&ran.dump));
+    ensure!(
+        logs.contains("conpty: sessions use ConPTY "),
+        "no packaged-ConPTY line in holders.log"
+    );
+    ensure!(
+        screen(&ran.dump).contains("hello-host"),
+        "screen:\n{}",
+        screen(&ran.dump)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -521,7 +729,10 @@ fn brindle_hosts(pid: u32) -> String {
         Err(error) => return format!("can't list processes: {error}"),
     };
     let hosts = all.into_iter().filter(|p| p.parent == pid).map(|p| p.name);
-    hosts.filter(|name| name == "OpenConsole.exe" || name == "conhost.exe").collect::<Vec<_>>().join(",")
+    hosts
+        .filter(|name| name == "OpenConsole.exe" || name == "conhost.exe")
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// `BRINDLE_CONPTY=inbox` in Brindle's environment reaches the holder in
@@ -532,19 +743,43 @@ fn conpty_fallback(ctx: &Ctx) -> Result<Outcome> {
     let ran = run(
         ctx,
         "fallback",
-        &["terminal", "cmd", "--send", "echo hello-inbox\r", "--action", "new_tab"],
+        &[
+            "terminal",
+            "cmd",
+            "--send",
+            "echo hello-inbox\r",
+            "--action",
+            "new_tab",
+        ],
         &[("BRINDLE_CONPTY", "inbox")],
         6.5,
         // One host per tab: done once the second tab's is there.
-        Some(Probe { run: &hosts, done: &|seen| count(seen, "conhost.exe") >= 2 }),
+        Some(Probe {
+            run: &hosts,
+            done: &|seen| count(seen, "conhost.exe") >= 2,
+        }),
     )?;
     let logs = holder_logs(ctx);
     let conhosts = count(&ran.during, "conhost.exe");
-    ensure!(conhosts == 2, "{conhosts} conhosts under the holder for two tabs: {}", ran.during);
-    ensure!(count(&ran.during, "OpenConsole.exe") == 0, "OpenConsole under the holder: {}", ran.during);
+    ensure!(
+        conhosts == 2,
+        "{conhosts} conhosts under the holder for two tabs: {}",
+        ran.during
+    );
+    ensure!(
+        count(&ran.during, "OpenConsole.exe") == 0,
+        "OpenConsole under the holder: {}",
+        ran.during
+    );
     let lines = logs.matches("BRINDLE_CONPTY=inbox").count();
-    ensure!(lines == 1, "{lines} inbox lines for two tabs; see holders.log");
-    ensure!(!logs.contains("conpty: sessions use ConPTY "), "the packaged ConPTY was loaded; see holders.log");
+    ensure!(
+        lines == 1,
+        "{lines} inbox lines for two tabs; see holders.log"
+    );
+    ensure!(
+        !logs.contains("conpty: sessions use ConPTY "),
+        "the packaged ConPTY was loaded; see holders.log"
+    );
     ensure!(ran.dump.tabs.len() == 2, "tabs: {:?}", ran.dump.tabs);
     Ok(Outcome::Pass)
 }
@@ -574,12 +809,29 @@ while (-not ($reply.EndsWith($b) -or $reply.EndsWith("$e\")) -and (Get-Date) -lt
         ),
     )?;
     let notes_env = notes.display().to_string();
-    let ran = run(ctx, "passthrough", &["terminal", "pwsh", "--send", &send], &[("BRINDLE_NOTIFY_LOG", &notes_env)], 6.0, None)?;
+    let ran = run(
+        ctx,
+        "passthrough",
+        &["terminal", "pwsh", "--send", &send],
+        &[("BRINDLE_NOTIFY_LOG", &notes_env)],
+        6.0,
+        None,
+    )?;
     let text = screen(&ran.dump);
-    ensure!(text.contains("building") && text.contains("done"), "screen:\n{text}");
+    ensure!(
+        text.contains("building") && text.contains("done"),
+        "screen:\n{text}"
+    );
     // Brindle answers OSC 11 with the e2e theme's background (#101418).
-    ensure!(text.contains("reply=ESC]11;rgb:1010/1414/1818"), "screen:\n{text}");
-    ensure!(ran.dump.mode.contains("MOUSE_REPORT_CLICK") && ran.dump.mode.contains("SGR_MOUSE"), "mode: {}", ran.dump.mode);
+    ensure!(
+        text.contains("reply=ESC]11;rgb:1010/1414/1818"),
+        "screen:\n{text}"
+    );
+    ensure!(
+        ran.dump.mode.contains("MOUSE_REPORT_CLICK") && ran.dump.mode.contains("SGR_MOUSE"),
+        "mode: {}",
+        ran.dump.mode
+    );
     let noted = std::fs::read_to_string(&notes).unwrap_or_default();
     ensure!(noted.contains("e2e-note"), "notifications: {noted:?}");
     Ok(Outcome::Pass)
@@ -594,7 +846,14 @@ fn glyph_width(ctx: &Ctx) -> Result<Outcome> {
          [Console]::Write(\"`re$([char]0x301)\"); $accent = [Console]::CursorLeft\n\
          \"`nwidths=$heart,$accent\"\n",
     )?;
-    let ran = run(ctx, "width", &["terminal", "pwsh", "--send", &send], &[], 5.0, None)?;
+    let ran = run(
+        ctx,
+        "width",
+        &["terminal", "pwsh", "--send", &send],
+        &[],
+        5.0,
+        None,
+    )?;
     let text = screen(&ran.dump);
     ensure!(text.contains("widths=1,1"), "screen:\n{text}");
     Ok(Outcome::Pass)
@@ -605,15 +864,44 @@ fn glyph_width(ctx: &Ctx) -> Result<Outcome> {
 /// named on disk, then `pwsh` once ping exits. Elevated PowerShell (as on
 /// CI) sets a title of its own, so the default is set first.
 fn title_child(ctx: &Ctx) -> Result<Outcome> {
-    let title = |dump: &Dump| dump.tabs.first().map(|(t, _)| t.clone()).unwrap_or_default();
-    let ping = |count: u32| format!("[Console]::Title = (Get-Process -Id $PID).Path; ping -n {count} 127.0.0.1\r");
+    let title = |dump: &Dump| {
+        dump.tabs
+            .first()
+            .map(|(t, _)| t.clone())
+            .unwrap_or_default()
+    };
+    let ping = |count: u32| {
+        format!("[Console]::Title = (Get-Process -Id $PID).Path; ping -n {count} 127.0.0.1\r")
+    };
     // `ping -n N` runs for N - 1 s: past the dump (4 s, stretched), with 4 s
     // to spare.
     let lasting = ctx.secs(4.0).ceil() as u32 + 4;
-    let during = run(ctx, "during", &["terminal", "pwsh", "--send", &ping(lasting)], &[], 4.0, None)?;
-    ensure!(title(&during.dump) == "PING", "title while ping runs: {:?}", title(&during.dump));
-    let after = run(ctx, "after", &["terminal", "pwsh", "--send", &ping(1)], &[], 5.0, None)?;
-    ensure!(title(&after.dump) == "pwsh", "title after ping: {:?}", title(&after.dump));
+    let during = run(
+        ctx,
+        "during",
+        &["terminal", "pwsh", "--send", &ping(lasting)],
+        &[],
+        4.0,
+        None,
+    )?;
+    ensure!(
+        title(&during.dump) == "PING",
+        "title while ping runs: {:?}",
+        title(&during.dump)
+    );
+    let after = run(
+        ctx,
+        "after",
+        &["terminal", "pwsh", "--send", &ping(1)],
+        &[],
+        5.0,
+        None,
+    )?;
+    ensure!(
+        title(&after.dump) == "pwsh",
+        "title after ping: {:?}",
+        title(&after.dump)
+    );
     let renamed = run(
         ctx,
         "rename",
@@ -633,7 +921,11 @@ fn title_child(ctx: &Ctx) -> Result<Outcome> {
         6.5,
         None,
     )?;
-    ensure!(title(&renamed.dump) == "server", "title after rename_tab: {:?}", title(&renamed.dump));
+    ensure!(
+        title(&renamed.dump) == "server",
+        "title after rename_tab: {:?}",
+        title(&renamed.dump)
+    );
     let cleared = run(
         ctx,
         "clear-rename",
@@ -659,7 +951,11 @@ fn title_child(ctx: &Ctx) -> Result<Outcome> {
         9.5,
         None,
     )?;
-    ensure!(title(&cleared.dump) == "auto-title", "title after clearing manual title: {:?}", title(&cleared.dump));
+    ensure!(
+        title(&cleared.dump) == "auto-title",
+        "title after clearing manual title: {:?}",
+        title(&cleared.dump)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -720,9 +1016,21 @@ fn pwsh_integration(ctx: &Ctx) -> Result<Outcome> {
             None,
         )?;
         let selection = marked.dump.selection.as_deref();
-        ensure!(selection == Some("code=3"), "{shell}: the last output selected is {selection:?}; see {label}-marks.dump");
-        let top: Vec<&str> = marked.dump.screen.iter().take(2).map(String::as_str).collect();
-        ensure!(top == ["MYPROMPT> 1..60", "1"], "{shell}: after a jump the view starts {top:?}");
+        ensure!(
+            selection == Some("code=3"),
+            "{shell}: the last output selected is {selection:?}; see {label}-marks.dump"
+        );
+        let top: Vec<&str> = marked
+            .dump
+            .screen
+            .iter()
+            .take(2)
+            .map(String::as_str)
+            .collect();
+        ensure!(
+            top == ["MYPROMPT> 1..60", "1"],
+            "{shell}: after a jump the view starts {top:?}"
+        );
         // New tab: inherits the reported directory. The steps wait for the
         // prompts they need, since Windows PowerShell can take longer than a
         // step to start and load the script, and the directory is reported
@@ -751,9 +1059,19 @@ fn pwsh_integration(ctx: &Ctx) -> Result<Outcome> {
             None,
         )?;
         let text = screen(&ran.dump);
-        ensure!(ran.dump.tabs.len() == 2, "{shell}: tabs {:?}", ran.dump.tabs);
-        ensure!(text.contains("MYPROMPT> "), "{shell}: the user's prompt is gone:\n{text}");
-        ensure!(text.contains("dir=C:\\Windows"), "{shell}: the new tab's directory:\n{text}");
+        ensure!(
+            ran.dump.tabs.len() == 2,
+            "{shell}: tabs {:?}",
+            ran.dump.tabs
+        );
+        ensure!(
+            text.contains("MYPROMPT> "),
+            "{shell}: the user's prompt is gone:\n{text}"
+        );
+        ensure!(
+            text.contains("dir=C:\\Windows"),
+            "{shell}: the new tab's directory:\n{text}"
+        );
         // Restore: the session written on quit reattaches both tabs, the
         // active one in C:\Windows. Its replay already shows `dir=`, so the
         // live shell answers with `redir=` (split so the typed line doesn't
@@ -762,14 +1080,28 @@ fn pwsh_integration(ctx: &Ctx) -> Result<Outcome> {
             ctx,
             &config,
             &format!("{label}-restored"),
-            &["--wait-for", "MYPROMPT>", "--send", "'re' + \"dir=$PWD\"\r", "--wait-for", "redir="],
+            &[
+                "--wait-for",
+                "MYPROMPT>",
+                "--send",
+                "'re' + \"dir=$PWD\"\r",
+                "--wait-for",
+                "redir=",
+            ],
             &[],
             8.0,
             None,
         )?;
         let text = screen(&restored.dump);
-        ensure!(restored.dump.tabs.len() == 2, "{shell}: restored tabs {:?}", restored.dump.tabs);
-        ensure!(text.contains("redir=C:\\Windows"), "{shell}: the restored tab's directory:\n{text}");
+        ensure!(
+            restored.dump.tabs.len() == 2,
+            "{shell}: restored tabs {:?}",
+            restored.dump.tabs
+        );
+        ensure!(
+            text.contains("redir=C:\\Windows"),
+            "{shell}: the restored tab's directory:\n{text}"
+        );
         std::fs::remove_dir_all(ctx.dir.join("state")).ok();
     }
     Ok(Outcome::Pass)
@@ -825,8 +1157,15 @@ fn pwsh_line(ctx: &Ctx) -> Result<Outcome> {
             None,
         )?;
         let text = screen(&ran.dump);
-        ensure!(ran.dump.wait_timeouts.is_empty(), "{shell}: waits {:?}; see {label}.dump", ran.dump.wait_timeouts);
-        ensure!(text.contains(&format!("clip=[{typed}]")), "{shell}: the clipboard isn't the typed line:\n{text}");
+        ensure!(
+            ran.dump.wait_timeouts.is_empty(),
+            "{shell}: waits {:?}; see {label}.dump",
+            ran.dump.wait_timeouts
+        );
+        ensure!(
+            text.contains(&format!("clip=[{typed}]")),
+            "{shell}: the clipboard isn't the typed line:\n{text}"
+        );
     }
     Ok(Outcome::Pass)
 }
@@ -846,14 +1185,22 @@ fn powershell_warmup(ctx: &Ctx, bin: &str) {
     );
     let started = Instant::now();
     let outcome = match Command::new("powershell.exe")
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &command])
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &command,
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
     {
         Err(e) => format!("not started: {e}"),
-        Ok(mut child) => match ctx.scale().poll(LIMIT, "the warm-up", || child.try_wait().map_err(|e| e.to_string())) {
+        Ok(mut child) => match ctx.scale().poll(LIMIT, "the warm-up", || {
+            child.try_wait().map_err(|e| e.to_string())
+        }) {
             Ok(status) => format!("exited with {status}"),
             Err(why) => {
                 child.kill().ok();
@@ -861,7 +1208,10 @@ fn powershell_warmup(ctx: &Ctx, bin: &str) {
             }
         },
     };
-    ctx.save("powershell-warmup.txt", format!("{:.1} s, {outcome}\n", started.elapsed().as_secs_f64()));
+    ctx.save(
+        "powershell-warmup.txt",
+        format!("{:.1} s, {outcome}\n", started.elapsed().as_secs_f64()),
+    );
 }
 
 fn close_mid_output(ctx: &Ctx) -> Result<Outcome> {
@@ -897,8 +1247,27 @@ fn close_mid_output(ctx: &Ctx) -> Result<Outcome> {
 /// and the run's own limit fails the case. (A slow but unfrozen window
 /// isn't caught; the bug this guards was a freeze.)
 fn flood_responsive(ctx: &Ctx) -> Result<Outcome> {
-    let ran = run(ctx, "flood", &["terminal", "cmd", "--send", "for /L %i in (1,0,2) do @echo flood %i\r"], &[], 6.0, None)?;
-    ensure!(ran.dump.screen.iter().any(|line| line.starts_with("flood ")), "screen {:?}", ran.dump.screen);
+    let ran = run(
+        ctx,
+        "flood",
+        &[
+            "terminal",
+            "cmd",
+            "--send",
+            "for /L %i in (1,0,2) do @echo flood %i\r",
+        ],
+        &[],
+        6.0,
+        None,
+    )?;
+    ensure!(
+        ran.dump
+            .screen
+            .iter()
+            .any(|line| line.starts_with("flood ")),
+        "screen {:?}",
+        ran.dump.screen
+    );
     Ok(Outcome::Pass)
 }
 
@@ -925,7 +1294,11 @@ fn zones(ctx: &Ctx) -> Result<Outcome> {
         6.5,
         None,
     )?;
-    ensure!(split.dump.zones.as_deref() == Some("count=3 active=1"), "zones: {:?}", split.dump.zones);
+    ensure!(
+        split.dump.zones.as_deref() == Some("count=3 active=1"),
+        "zones: {:?}",
+        split.dump.zones
+    );
     let three = [
         "id=1 rect=0,0,0.5,1 kind=terminal profile=\"cmd\" active",
         "id=2 rect=0.5,0,0.5,0.5 kind=terminal profile=\"cmd\"",
@@ -936,12 +1309,23 @@ fn zones(ctx: &Ctx) -> Result<Outcome> {
         "zone_list: {:?}",
         split.dump.zone_list
     );
-    ensure!(screen(&split.dump).contains("zone1-left"), "screen: {}", screen(&split.dump));
+    ensure!(
+        screen(&split.dump).contains("zone1-left"),
+        "screen: {}",
+        screen(&split.dump)
+    );
     let state_path = ctx.dir.join("state").join("session.toml");
-    let state_toml = std::fs::read_to_string(&state_path).map_err(|e| format!("reading session.toml: {e}"))?;
+    let state_toml =
+        std::fs::read_to_string(&state_path).map_err(|e| format!("reading session.toml: {e}"))?;
     ctx.save("zones-split-session.toml", &state_toml);
-    ensure!(state_toml.contains("split = \"horizontal\""), "session.toml missing split:\n{state_toml}");
-    ensure!(state_toml.contains("active = true"), "session.toml missing active leaf:\n{state_toml}");
+    ensure!(
+        state_toml.contains("split = \"horizontal\""),
+        "session.toml missing split:\n{state_toml}"
+    );
+    ensure!(
+        state_toml.contains("active = true"),
+        "session.toml missing active leaf:\n{state_toml}"
+    );
 
     let restored = run_with(
         ctx,
@@ -952,20 +1336,36 @@ fn zones(ctx: &Ctx) -> Result<Outcome> {
         3.5,
         None,
     )?;
-    ensure!(restored.dump.zones.as_deref() == Some("count=3 active=1"), "restored zones: {:?}", restored.dump.zones);
+    ensure!(
+        restored.dump.zones.as_deref() == Some("count=3 active=1"),
+        "restored zones: {:?}",
+        restored.dump.zones
+    );
     ensure!(
         restored.dump.zone_list == three,
         "restored zone_list: {:?}",
         restored.dump.zone_list
     );
-    ensure!(screen(&restored.dump).contains("zone1-left"), "restored screen: {}", screen(&restored.dump));
     ensure!(
-        restored.dump.palette.iter().any(|r| r == "Split Terminal Right  [ctrl-shift-e]"),
+        screen(&restored.dump).contains("zone1-left"),
+        "restored screen: {}",
+        screen(&restored.dump)
+    );
+    ensure!(
+        restored
+            .dump
+            .palette
+            .iter()
+            .any(|r| r == "Split Terminal Right  [ctrl-shift-e]"),
         "palette rows: {:?}",
         restored.dump.palette
     );
     ensure!(
-        restored.dump.palette.iter().any(|r| r == "Close Zone  [ctrl-shift-x]"),
+        restored
+            .dump
+            .palette
+            .iter()
+            .any(|r| r == "Close Zone  [ctrl-shift-x]"),
         "palette rows: {:?}",
         restored.dump.palette
     );
@@ -987,8 +1387,16 @@ fn zones(ctx: &Ctx) -> Result<Outcome> {
         5.5,
         None,
     )?;
-    ensure!(closed.dump.zones.is_none(), "single zone should have no --- zones: {:?}", closed.dump.zones);
-    ensure!(screen(&closed.dump).contains("zone1-kept"), "screen: {}", screen(&closed.dump));
+    ensure!(
+        closed.dump.zones.is_none(),
+        "single zone should have no --- zones: {:?}",
+        closed.dump.zones
+    );
+    ensure!(
+        screen(&closed.dump).contains("zone1-kept"),
+        "screen: {}",
+        screen(&closed.dump)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1015,8 +1423,14 @@ fn elevated_instances(ctx: &Ctx) -> Result<Outcome> {
     }
     let appdata = ctx.dir.join("appdata");
     std::fs::create_dir_all(&appdata).map_err(|e| e.to_string())?;
-    let appdata_text = appdata.to_str().ok_or("the case directory isn't UTF-8")?.to_string();
-    let (medium, high) = (appdata.join("brindle"), appdata.join("brindle").join("state-elevated"));
+    let appdata_text = appdata
+        .to_str()
+        .ok_or("the case directory isn't UTF-8")?
+        .to_string();
+    let (medium, high) = (
+        appdata.join("brindle"),
+        appdata.join("brindle").join("state-elevated"),
+    );
     // A `state-elevated` someone else made, with a session in it: the
     // elevated Brindle sets it aside and makes the directory fresh, rather
     // than protecting it again with the planted file in it.
@@ -1029,7 +1443,10 @@ fn elevated_instances(ctx: &Ctx) -> Result<Outcome> {
     // done, and Brindle quits after that, so the two overlap however slowly
     // either runs. `--wait-for` gives up after 30 step intervals; the
     // unelevated run is given less (`UNELEVATED_LIMIT`).
-    let gate = format!("while (-not (Test-Path '{}')) {{ Start-Sleep -Milliseconds 100 }}; 'both-' + 'ran'\r", slashed(&done));
+    let gate = format!(
+        "while (-not (Test-Path '{}')) {{ Start-Sleep -Milliseconds 100 }}; 'both-' + 'ran'\r",
+        slashed(&done)
+    );
     let elevated = crate::brindle::Run::new(ctx, "elevated")
         .env("BRINDLE_STATE_DIR", "")
         .env("LOCALAPPDATA", &appdata_text)
@@ -1047,7 +1464,12 @@ fn elevated_instances(ctx: &Ctx) -> Result<Outcome> {
         if !done.exists() {
             std::fs::write(&done, "released by the case").ok();
         }
-        (beside, running.join().unwrap_or_else(|_| Err("the elevated run panicked".into())))
+        (
+            beside,
+            running
+                .join()
+                .unwrap_or_else(|_| Err("the elevated run panicked".into())),
+        )
     });
     let outcome = beside?;
     ran?;
@@ -1055,12 +1477,24 @@ fn elevated_instances(ctx: &Ctx) -> Result<Outcome> {
         return Ok(Outcome::Skip(why));
     }
 
-    let log = |label: &str| std::fs::read_to_string(ctx.dir.join(format!("{label}.log"))).unwrap_or_default();
+    let log = |label: &str| {
+        std::fs::read_to_string(ctx.dir.join(format!("{label}.log"))).unwrap_or_default()
+    };
     for (label, dir) in [("elevated", &high), ("unelevated", &medium)] {
         let text = log(label);
-        ensure!(!text.contains("another Brindle owns the session"), "the {label} Brindle wasn't an instance; see {label}.log");
-        ensure!(!text.contains("no state directory"), "the {label} Brindle had no state directory; see {label}.log");
-        ensure!(dir.join("session.toml").is_file(), "the {label} Brindle wrote no {}", dir.join("session.toml").display());
+        ensure!(
+            !text.contains("another Brindle owns the session"),
+            "the {label} Brindle wasn't an instance; see {label}.log"
+        );
+        ensure!(
+            !text.contains("no state directory"),
+            "the {label} Brindle had no state directory; see {label}.log"
+        );
+        ensure!(
+            dir.join("session.toml").is_file(),
+            "the {label} Brindle wrote no {}",
+            dir.join("session.toml").display()
+        );
     }
     // Only Administrators and SYSTEM can change the elevated directory.
     match brindle_remote_protocol::win::hold_protected_dir(&high) {
@@ -1069,20 +1503,44 @@ fn elevated_instances(ctx: &Ctx) -> Result<Outcome> {
         Err(why) => return Err(format!("{} isn't protected: {why}", high.display())),
     }
     let kept = std::fs::read_to_string(high.join("session.toml")).unwrap_or_default();
-    ensure!(!kept.contains("# planted"), "the planted session.toml is still in {}", high.display());
+    ensure!(
+        !kept.contains("# planted"),
+        "the planted session.toml is still in {}",
+        high.display()
+    );
     let set_aside = std::fs::read_dir(&medium)
         .map_err(|e| e.to_string())?
         .flatten()
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            brindle_remote_protocol::server_dir::is_untrusted_name(&name) && name.starts_with("state-elevated.")
+            brindle_remote_protocol::server_dir::is_untrusted_name(&name)
+                && name.starts_with("state-elevated.")
         })
-        .any(|entry| std::fs::read_to_string(entry.path().join("session.toml")).is_ok_and(|text| text == PLANTED));
-    ensure!(set_aside, "the planted state-elevated wasn't set aside beside {}", high.display());
-    let dump = Dump::parse(&std::fs::read_to_string(ctx.dir.join("unelevated.dump")).unwrap_or_default());
-    ensure!(screen(&dump).contains("unelevated-tab"), "the unelevated tab: see unelevated.dump");
-    ensure!(dump.config.is_none(), "the unelevated window's config line: {:?}", dump.config);
-    ensure!(dump.badges.is_empty(), "the unelevated window shows a badge: {:?}", dump.badges);
+        .any(|entry| {
+            std::fs::read_to_string(entry.path().join("session.toml"))
+                .is_ok_and(|text| text == PLANTED)
+        });
+    ensure!(
+        set_aside,
+        "the planted state-elevated wasn't set aside beside {}",
+        high.display()
+    );
+    let dump =
+        Dump::parse(&std::fs::read_to_string(ctx.dir.join("unelevated.dump")).unwrap_or_default());
+    ensure!(
+        screen(&dump).contains("unelevated-tab"),
+        "the unelevated tab: see unelevated.dump"
+    );
+    ensure!(
+        dump.config.is_none(),
+        "the unelevated window's config line: {:?}",
+        dump.config
+    );
+    ensure!(
+        dump.badges.is_empty(),
+        "the unelevated window shows a badge: {:?}",
+        dump.badges
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1102,9 +1560,18 @@ fn elevation_badge(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("ready")
         .dump_at(12.0)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "a wait gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "a wait gave up: {:?}; screen {:?}",
+        out.dump.wait_timeouts,
+        out.dump.screen
+    );
     if !elevated {
-        ensure!(out.dump.badges.is_empty(), "an unelevated tab shows a badge: {:?}", out.dump.badges);
+        ensure!(
+            out.dump.badges.is_empty(),
+            "an unelevated tab shows a badge: {:?}",
+            out.dump.badges
+        );
         return Ok(Outcome::Skip(
             "not elevated: an unelevated tab shows no badge, but the elevated half needs an elevated runner \
              (elevating here would ask through UAC)"
@@ -1112,7 +1579,11 @@ fn elevation_badge(ctx: &Ctx) -> Result<Outcome> {
         ));
     }
     let want = ["tab=1 kind=privileged label=\"Administrator\" draw=icon"];
-    ensure!(out.dump.badges == want, "an elevated tab's badges: {:?}, want {want:?}", out.dump.badges);
+    ensure!(
+        out.dump.badges == want,
+        "an elevated tab's badges: {:?}, want {want:?}",
+        out.dump.badges
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1132,15 +1603,26 @@ fn unelevated_beside(
     done: &std::path::Path,
     elevated_ended: &dyn Fn() -> bool,
 ) -> Result<Outcome> {
-    let up = ctx.scale().poll(30.0, "the elevated Brindle's tab attached", || {
-        if elevated_ended() {
-            return Ok(Some(false));
-        }
-        Ok(crate::brindle::listed_sessions(ctx)?.iter().any(|&(_, attached)| attached).then_some(true))
-    })?;
-    ensure!(up, "the elevated run ended before its tab was attached; see elevated.log");
+    let up = ctx
+        .scale()
+        .poll(30.0, "the elevated Brindle's tab attached", || {
+            if elevated_ended() {
+                return Ok(Some(false));
+            }
+            Ok(crate::brindle::listed_sessions(ctx)?
+                .iter()
+                .any(|&(_, attached)| attached)
+                .then_some(true))
+        })?;
+    ensure!(
+        up,
+        "the elevated run ended before its tab was attached; see elevated.log"
+    );
     let server = ctx.dir.join("unelevated-server");
-    let (dump, log) = (ctx.dir.join("unelevated.dump"), ctx.dir.join("unelevated.log"));
+    let (dump, log) = (
+        ctx.dir.join("unelevated.dump"),
+        ctx.dir.join("unelevated.log"),
+    );
     let script = ctx.dir.join("unelevated.cmd");
     let quote = |path: &std::path::Path| format!("\"{}\"", path.display());
     let body = [
@@ -1148,7 +1630,10 @@ fn unelevated_beside(
         "set \"BRINDLE_STATE_DIR=\"".to_string(),
         format!("set \"LOCALAPPDATA={}\"", appdata.display()),
         format!("set \"BRINDLE_SERVER_DIR={}\"", server.display()),
-        format!("set \"BRINDLE_CONFIG={}\"", ctx.dir.join("config.toml").display()),
+        format!(
+            "set \"BRINDLE_CONFIG={}\"",
+            ctx.dir.join("config.toml").display()
+        ),
         // The case's helper: this environment is the user's own, not the
         // test's.
         format!("set \"BRINDLE_SERVER_HELPER={}\"", ctx.helper.display()),
@@ -1170,19 +1655,28 @@ fn unelevated_beside(
     let line = format!("cmd.exe /d /c \"{}\"", script.display());
     let cmd = match winproc::start_unelevated(&line) {
         Ok(pid) => pid,
-        Err(why) => return Ok(Outcome::Skip(format!("can't run an unelevated Brindle beside: {why}"))),
-    };
-    let finished = ctx.scale().poll(UNELEVATED_LIMIT, "the unelevated run", || {
-        if done.exists() {
-            return Ok(Some(Some(elevated_ended())));
+        Err(why) => {
+            return Ok(Outcome::Skip(format!(
+                "can't run an unelevated Brindle beside: {why}"
+            )));
         }
-        // The script writes `done` last, so a cmd gone without it stopped
-        // early: most likely it couldn't write to the case directory.
-        Ok((!winproc::alive(cmd) && !done.exists()).then_some(None))
-    });
+    };
+    let finished = ctx
+        .scale()
+        .poll(UNELEVATED_LIMIT, "the unelevated run", || {
+            if done.exists() {
+                return Ok(Some(Some(elevated_ended())));
+            }
+            // The script writes `done` last, so a cmd gone without it stopped
+            // early: most likely it couldn't write to the case directory.
+            Ok((!winproc::alive(cmd) && !done.exists()).then_some(None))
+        });
     let result = match finished {
         Ok(Some(false)) => Ok(Outcome::Pass),
-        Ok(Some(true)) => Err("the elevated Brindle had quit before the unelevated one was done; see elevated.log".into()),
+        Ok(Some(true)) => Err(
+            "the elevated Brindle had quit before the unelevated one was done; see elevated.log"
+                .into(),
+        ),
         Ok(None) => Err(format!(
             "the unelevated script ended without finishing; can the unelevated user write {}? See unelevated.log",
             ctx.dir.display()
@@ -1190,7 +1684,12 @@ fn unelevated_beside(
         Err(why) => {
             // Brindle and the helper commands are cmd's children.
             let children: Vec<u32> = winproc::all()
-                .map(|all| all.into_iter().filter(|p| p.parent == cmd).map(|p| p.pid).collect())
+                .map(|all| {
+                    all.into_iter()
+                        .filter(|p| p.parent == cmd)
+                        .map(|p| p.pid)
+                        .collect()
+                })
                 .unwrap_or_default();
             children.into_iter().chain([cmd]).for_each(winproc::kill);
             Err(format!("{why}; see unelevated.log"))
@@ -1200,7 +1699,12 @@ fn unelevated_beside(
     // left is ended and reported.
     let copies = server.join("bin");
     let left = || -> std::io::Result<Vec<u32>> {
-        let name = ctx.helper.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = ctx
+            .helper
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         Ok(winproc::all()?
             .into_iter()
             .filter(|p| p.name.eq_ignore_ascii_case(&name))
@@ -1210,14 +1714,24 @@ fn unelevated_beside(
     };
     ctx.scale()
         .poll(5.0, "the unelevated server's roles ending", || {
-            Ok(left().map_err(|e| format!("listing processes: {e}"))?.is_empty().then_some(()))
+            Ok(left()
+                .map_err(|e| format!("listing processes: {e}"))?
+                .is_empty()
+                .then_some(()))
         })
         .ok();
     let leftover = left();
-    leftover.iter().flatten().for_each(|&pid| winproc::kill(pid));
+    leftover
+        .iter()
+        .flatten()
+        .for_each(|&pid| winproc::kill(pid));
     let outcome = result?;
-    let leftover = leftover.map_err(|e| format!("can't tell whether roles are left running: {e}"))?;
-    ensure!(leftover.is_empty(), "left running after `brindle-remote stop`: {leftover:?}");
+    let leftover =
+        leftover.map_err(|e| format!("can't tell whether roles are left running: {e}"))?;
+    ensure!(
+        leftover.is_empty(),
+        "left running after `brindle-remote stop`: {leftover:?}"
+    );
     Ok(outcome)
 }
 
@@ -1229,12 +1743,18 @@ fn agent_batch_hint(ctx: &Ctx) -> Result<Outcome> {
     let bin = ctx.dir.join("bin");
     std::fs::create_dir_all(&bin).map_err(|e| format!("creating {}: {e}", bin.display()))?;
     let batch = bin.join("my-agent.cmd");
-    std::fs::write(&batch, "@echo off\r\nexit /b 0\r\n").map_err(|e| format!("writing {}: {e}", batch.display()))?;
-    let path = format!("{};{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    std::fs::write(&batch, "@echo off\r\nexit /b 0\r\n")
+        .map_err(|e| format!("writing {}: {e}", batch.display()))?;
+    let path = format!(
+        "{};{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     // A TOML literal string takes the path as it is, backslashes included.
     ensure!(!path.contains('\''), "PATH has a quote in it: {path}");
-    let profile =
-        format!("\n[[profiles]]\nname = \"Batch\"\ntype = \"agent\"\ncommand = \"my-agent\"\nenv = {{ PATH = '{path}' }}\n");
+    let profile = format!(
+        "\n[[profiles]]\nname = \"Batch\"\ntype = \"agent\"\ncommand = \"my-agent\"\nenv = {{ PATH = '{path}' }}\n"
+    );
     let out = Run::new(ctx, "run")
         .config(&profile)
         .agent("Batch")
@@ -1242,17 +1762,27 @@ fn agent_batch_hint(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(4.0)
         .run()?;
     super::agent::waited(&out)?;
-    let line = out.dump.agent.first().map(String::as_str).unwrap_or_default();
+    let line = out
+        .dump
+        .agent
+        .first()
+        .map(String::as_str)
+        .unwrap_or_default();
     ensure!(
         // The server's refusal reads "cannot run my-agent: …" (the holder's
         // spawn-failure form), after the zone's own prefix.
-        line.starts_with("agent zone=1 state=not-started message=\"the agent my-agent didn't start: ")
-            && line.contains("my-agent is a batch file (")
+        line.starts_with(
+            "agent zone=1 state=not-started message=\"the agent my-agent didn't start: "
+        ) && line.contains("my-agent is a batch file (")
             && line.contains("my-agent.cmd); run it as `cmd /c my-agent`\""),
         "not the batch file's hint: {line}"
     );
     super::agent::agent_has(&out, "prompt status=disabled")?;
-    ensure!(crate::brindle::listed_sessions(ctx)?.is_empty(), "sessions left: {:?}", crate::brindle::listed_sessions(ctx)?);
+    ensure!(
+        crate::brindle::listed_sessions(ctx)?.is_empty(),
+        "sessions left: {:?}",
+        crate::brindle::listed_sessions(ctx)?
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1266,7 +1796,8 @@ fn agent_batch_hint(ctx: &Ctx) -> Result<Outcome> {
 fn agent_prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
     let (profile, received) = super::agent::hello_agent(ctx)?;
     let file = ctx.dir.join("prompt.txt");
-    std::fs::write(&file, "from a file\r\n").map_err(|e| format!("writing {}: {e}", file.display()))?;
+    std::fs::write(&file, "from a file\r\n")
+        .map_err(|e| format!("writing {}: {e}", file.display()))?;
     let wanted = ["user \"from a file\"", "agent \"Hello!\""];
 
     let out = Run::new(ctx, "file")
@@ -1278,17 +1809,34 @@ fn agent_prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.0)
         .run()?;
     super::agent::waited(&out)?;
-    ensure!(out.dump.agent_entries() == wanted, "a file: entries {:?}", out.dump.agent);
+    ensure!(
+        out.dump.agent_entries() == wanted,
+        "a file: entries {:?}",
+        out.dump.agent
+    );
 
     let config = ctx.dir.join("config.toml");
-    std::fs::write(&config, crate::brindle::config("e2e") + &profile).map_err(|e| format!("writing the config: {e}"))?;
+    std::fs::write(&config, crate::brindle::config("e2e") + &profile)
+        .map_err(|e| format!("writing the config: {e}"))?;
     std::fs::remove_file(&received).ok();
     let dump = agent_through_cmd(ctx, "cmd", &config, &file, 5.0)?;
-    ensure!(dump.wait_timeouts.is_empty() && dump.wait_pending.is_empty(), "cmd: waits {:?} {:?}", dump.wait_timeouts, dump.wait_pending);
-    ensure!(dump.agent_entries() == wanted, "cmd's `<`: entries {:?}", dump.agent);
+    ensure!(
+        dump.wait_timeouts.is_empty() && dump.wait_pending.is_empty(),
+        "cmd: waits {:?} {:?}",
+        dump.wait_timeouts,
+        dump.wait_pending
+    );
+    ensure!(
+        dump.agent_entries() == wanted,
+        "cmd's `<`: entries {:?}",
+        dump.agent
+    );
 
     let said = refused_without_stdin(ctx, "absent", &config)?;
-    ensure!(said == "brindle: -p - needs a file or pipe on standard input", "no standard input: {said:?}");
+    ensure!(
+        said == "brindle: -p - needs a file or pipe on standard input",
+        "no standard input: {said:?}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1299,7 +1847,8 @@ fn agent_prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
 /// (`refuse:no-drive`).
 fn agent_markdown(ctx: &Ctx) -> Result<Outcome> {
     use super::agent::{link, part};
-    let answer = "```\nfn x() {}\n```\n\n- a\n- b\n\nSee [c](file:///C:/x) and [h](file:///etc/hosts).\n";
+    let answer =
+        "```\nfn x() {}\n```\n\n- a\n- b\n\nSee [c](file:///C:/x) and [h](file:///etc/hosts).\n";
     let profile = super::agent::answering(ctx, "markdown", answer)?;
     let out = Run::new(ctx, "run")
         .config(&profile)
@@ -1309,10 +1858,25 @@ fn agent_markdown(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.0)
         .run()?;
     super::agent::waited(&out)?;
-    let parts = [part(0, "code", "fn x() {}\n"), part(1, "list", "- a\n- b"), part(2, "paragraph", "See c and h.")];
-    ensure!(out.dump.agent_blocks(2) == parts, "parts {:#?}", out.dump.agent_blocks(2));
-    let links = [link(2, "file:///C:/x", "c", "confirm"), link(2, "file:///etc/hosts", "h", "refuse:no-drive")];
-    ensure!(out.dump.agent_links(2) == links, "links {:#?}", out.dump.agent_links(2));
+    let parts = [
+        part(0, "code", "fn x() {}\n"),
+        part(1, "list", "- a\n- b"),
+        part(2, "paragraph", "See c and h."),
+    ];
+    ensure!(
+        out.dump.agent_blocks(2) == parts,
+        "parts {:#?}",
+        out.dump.agent_blocks(2)
+    );
+    let links = [
+        link(2, "file:///C:/x", "c", "confirm"),
+        link(2, "file:///etc/hosts", "h", "refuse:no-drive"),
+    ];
+    ensure!(
+        out.dump.agent_links(2) == links,
+        "links {:#?}",
+        out.dump.agent_links(2)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1325,7 +1889,12 @@ fn agent_markdown(ctx: &Ctx) -> Result<Outcome> {
 fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
     use super::attach::{answering, attach_file, parts_of, profile, prompt_parts, ready};
     let received = ctx.dir.join("attach.jsonl");
-    let config = profile(ctx, "Fake", "attach", answering(ready(&received, "Fake Agent"), 1))?;
+    let config = profile(
+        ctx,
+        "Fake",
+        "attach",
+        answering(ready(&received, "Fake Agent"), 1),
+    )?;
     let bin = ctx.bin.display().to_string().replace('\\', "/");
     let load = format!("& '{bin}' --shell-integration pwsh | Out-String | Invoke-Expression\r");
     let run = Run::new(ctx, "run")
@@ -1348,17 +1917,35 @@ fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     super::agent::waited(&out)?;
     let prompts = prompt_parts(&received)?;
-    let [parts] = prompts.as_slice() else { return Err(format!("prompts {prompts:?}")) };
+    let [parts] = prompts.as_slice() else {
+        return Err(format!("prompts {prompts:?}"));
+    };
     let links = parts_of(parts, "resource_link");
-    ensure!(links.len() == 1 && links[0]["uri"] == "file:///C:/Temp/notes.md", "links {links:?}");
+    ensure!(
+        links.len() == 1 && links[0]["uri"] == "file:///C:/Temp/notes.md",
+        "links {links:?}"
+    );
     let embedded = parts_of(parts, "resource");
-    let [text] = embedded.as_slice() else { return Err(format!("parts {parts:?}")) };
+    let [text] = embedded.as_slice() else {
+        return Err(format!("parts {parts:?}"));
+    };
     ensure!(text["resource"]["text"] == "w-2", "embedded {text}");
     let uri = text["resource"]["uri"].as_str().unwrap_or_default();
-    let kept = uri.strip_prefix("file:///").ok_or_else(|| format!("not a drive's file URI: {uri}"))?;
-    ensure!(std::fs::read_to_string(kept).ok().as_deref() == Some("w-2"), "kept {kept}");
-    let cache = crate::common::server::cache_dir(&ctx.server_dir).display().to_string().replace('\\', "/");
-    ensure!(kept.to_lowercase().starts_with(&cache.to_lowercase()), "kept {kept}, not under {cache}");
+    let kept = uri
+        .strip_prefix("file:///")
+        .ok_or_else(|| format!("not a drive's file URI: {uri}"))?;
+    ensure!(
+        std::fs::read_to_string(kept).ok().as_deref() == Some("w-2"),
+        "kept {kept}"
+    );
+    let cache = crate::common::server::cache_dir(&ctx.server_dir)
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    ensure!(
+        kept.to_lowercase().starts_with(&cache.to_lowercase()),
+        "kept {kept}, not under {cache}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1393,12 +1980,18 @@ fn agent_continue(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("hi")
         .call_at(1.0, move |_| {
-            scale.eventually(60.0, "the first agent's prompt", || recorded(&first_record, "session/prompt"))?;
-            std::fs::copy(&next, &current)
-                .map_err(|e| format!("copying {} over {}: {e}", next.display(), current.display()))?;
+            scale.eventually(60.0, "the first agent's prompt", || {
+                recorded(&first_record, "session/prompt")
+            })?;
+            std::fs::copy(&next, &current).map_err(|e| {
+                format!("copying {} over {}: {e}", next.display(), current.display())
+            })?;
             std::fs::write(&go, "").map_err(|e| format!("writing {}: {e}", go.display()))?;
-            scale.eventually(60.0, "the continued agent's prompt", || recorded(&second_record, "session/prompt"))?;
-            let agent = super::agent::agent_pid(&helper, &server_dir)?.ok_or("no running agent session listed")?;
+            scale.eventually(60.0, "the continued agent's prompt", || {
+                recorded(&second_record, "session/prompt")
+            })?;
+            let agent = super::agent::agent_pid(&helper, &server_dir)?
+                .ok_or("no running agent session listed")?;
             let parent = local_server::parent(agent)?;
             ensure!(
                 parent.is_some_and(local_server::is_holder),
@@ -1418,18 +2011,48 @@ fn agent_continue(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(20.0)
         .run()?;
     super::agent::waited(&out)?;
-    let want = ["user \"hi\"", "agent \"Hello!\"", "user \"again\"", "agent \"Again\""];
-    ensure!(super::agent::messages(&out) == want, "messages: {:?}", out.dump.agent);
-    ensure!(super::agent::has_notice(&out, RESTARTED), "no restart notice: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("session") == Some("open"), "agent: {:?}", out.dump.agent);
-    let sent = (super::agent::prompts_sent(&first)?, super::agent::prompts_sent(&second)?);
-    ensure!(sent.0 == ["hi"] && sent.1 == ["again"], "sent: {:?} then {:?}", sent.0, sent.1);
+    let want = [
+        "user \"hi\"",
+        "agent \"Hello!\"",
+        "user \"again\"",
+        "agent \"Again\"",
+    ];
+    ensure!(
+        super::agent::messages(&out) == want,
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        super::agent::has_notice(&out, RESTARTED),
+        "no restart notice: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("session") == Some("open"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    let sent = (
+        super::agent::prompts_sent(&first)?,
+        super::agent::prompts_sent(&second)?,
+    );
+    ensure!(
+        sent.0 == ["hi"] && sent.1 == ["again"],
+        "sent: {:?} then {:?}",
+        sent.0,
+        sent.1
+    );
     let resumed = std::fs::read_to_string(&second).unwrap_or_default();
     ensure!(
-        resumed.lines().any(|l| l.contains("\"session/resume\"") && l.contains("\"sessionId\":\"s1\"")),
+        resumed
+            .lines()
+            .any(|l| l.contains("\"session/resume\"") && l.contains("\"sessionId\":\"s1\"")),
         "no session/resume of s1: {resumed}"
     );
-    ensure!(!recorded(&second, "session/new"), "a new conversation was started: {resumed}");
+    ensure!(
+        !recorded(&second, "session/new"),
+        "a new conversation was started: {resumed}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1442,7 +2065,10 @@ fn agent_continue(ctx: &Ctx) -> Result<Outcome> {
 /// agent answers only the second `authenticate`, so the case needs no gate
 /// (the Linux cases open theirs from a Shell tab).
 fn agent_login(ctx: &Ctx) -> Result<Outcome> {
-    use super::agent::{LOGGING_IN, NEEDS_LOGIN, Script, TWO_CHOICES, TWO_LOGINS, logins_sent, recorded, recorded_count};
+    use super::agent::{
+        LOGGING_IN, NEEDS_LOGIN, Script, TWO_CHOICES, TWO_LOGINS, logins_sent, recorded,
+        recorded_count,
+    };
     let received = ctx.dir.join("received.jsonl");
     std::fs::remove_file(&received).ok();
     let profile = Script::login_at_start(&received, TWO_LOGINS)
@@ -1475,13 +2101,34 @@ fn agent_login(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(16.0)
         .run()?;
     super::agent::waited(&out)?;
-    ensure!(out.dump.agent_logins().is_empty(), "the row went: {:?}", out.dump.agent);
-    ensure!(super::agent::messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(!out.dump.agent.iter().any(|l| l.contains(" first=")), "still waiting: {:?}", out.dump.agent);
-    ensure!(recorded(&received, "$/cancel_request"), "no $/cancel_request was sent");
+    ensure!(
+        out.dump.agent_logins().is_empty(),
+        "the row went: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        super::agent::messages(&out) == ["user \"hi\"", "agent \"Hello!\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        !out.dump.agent.iter().any(|l| l.contains(" first=")),
+        "still waiting: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        recorded(&received, "$/cancel_request"),
+        "no $/cancel_request was sent"
+    );
     let logins = logins_sent(&received)?;
-    ensure!(logins == ["oauth-personal", "api-key"], "logins: {logins:?}");
-    ensure!(recorded_count(&received, "session/new") == 2, "the late answer started a session");
+    ensure!(
+        logins == ["oauth-personal", "api-key"],
+        "logins: {logins:?}"
+    );
+    ensure!(
+        recorded_count(&received, "session/new") == 2,
+        "the late answer started a session"
+    );
     let sent = super::agent::prompts_sent(&received)?;
     ensure!(sent == ["hi"], "sent: {sent:?}");
     Ok(Outcome::Pass)
@@ -1497,11 +2144,18 @@ fn agent_login_withheld(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     std::fs::remove_file(&received).ok();
     let script = Script::login_at_start(&received, TERMINAL_LOGIN).write(ctx, "agent")?;
-    let (fake, script) = (ctx.fake_agent.display().to_string(), script.display().to_string());
+    let (fake, script) = (
+        ctx.fake_agent.display().to_string(),
+        script.display().to_string(),
+    );
     // TOML literal strings take the paths as they are, backslashes included.
-    ensure!(!fake.contains('\'') && !script.contains('\''), "a quote in {fake} or {script}");
-    let profile =
-        format!("\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"cmd\"\nargs = ['/c', '{fake}', '{script}']\n");
+    ensure!(
+        !fake.contains('\'') && !script.contains('\''),
+        "a quote in {fake} or {script}"
+    );
+    let profile = format!(
+        "\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"cmd\"\nargs = ['/c', '{fake}', '{script}']\n"
+    );
     let choice = "--- login choice method=\"cli-login\" kind=terminal \"Log in from the terminal\" \
                   withheld=\"the login can't be run through `cmd /c`\"";
     let out = Run::new(ctx, "run")
@@ -1514,11 +2168,25 @@ fn agent_login_withheld(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     super::agent::waited(&out)?;
     let logins = out.dump.agent_logins();
-    ensure!(logins.len() == 1 && !logins[0].contains(" args="), "the row: {logins:?}");
-    ensure!(out.dump.focus_stop.as_deref() != Some("login:cli-login"), "a withheld method took focus: {:?}", out.dump.focus_stop);
+    ensure!(
+        logins.len() == 1 && !logins[0].contains(" args="),
+        "the row: {logins:?}"
+    );
+    ensure!(
+        out.dump.focus_stop.as_deref() != Some("login:cli-login"),
+        "a withheld method took focus: {:?}",
+        out.dump.focus_stop
+    );
     super::agent::agent_has(&out, "prompt status=disabled")?;
-    ensure!(out.dump.zones.is_none(), "a login zone opened: {:?}", out.dump.zones);
-    ensure!(!recorded(&received, "authenticate"), "a terminal method was sent to the agent");
+    ensure!(
+        out.dump.zones.is_none(),
+        "a login zone opened: {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        !recorded(&received, "authenticate"),
+        "a terminal method was sent to the agent"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1527,9 +2195,18 @@ fn agent_login_withheld(ctx: &Ctx) -> Result<Outcome> {
 /// Brindle its standard input, and returns Brindle's dump once it has
 /// exited. Brindle is cmd's child; it is waited for as such, whether or not
 /// cmd waits for a GUI program, and ended with cmd if the run overruns.
-fn agent_through_cmd(ctx: &Ctx, label: &str, config: &std::path::Path, file: &std::path::Path, dump_at: f64) -> Result<Dump> {
+fn agent_through_cmd(
+    ctx: &Ctx,
+    label: &str,
+    config: &std::path::Path,
+    file: &std::path::Path,
+    dump_at: f64,
+) -> Result<Dump> {
     use std::os::windows::process::CommandExt as _;
-    let (dump, log) = (ctx.dir.join(format!("{label}.dump")), ctx.dir.join(format!("{label}.log")));
+    let (dump, log) = (
+        ctx.dir.join(format!("{label}.dump")),
+        ctx.dir.join(format!("{label}.log")),
+    );
     let quote = |path: &std::path::Path| format!("\"{}\"", path.display());
     // `Hello!` is in the answer's entry line; no quotes or spaces, so cmd
     // passes it as it is (`!` is plain with delayed expansion off).
@@ -1559,7 +2236,14 @@ fn agent_through_cmd(ctx: &Ctx, label: &str, config: &std::path::Path, file: &st
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("starting cmd: {e}"))?;
-    let (pid, name) = (cmd.id(), ctx.bin.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let (pid, name) = (
+        cmd.id(),
+        ctx.bin
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    );
     let brindles = || -> Result<Vec<u32>> {
         Ok(winproc::all()
             .map_err(|e| format!("listing processes: {e}"))?
@@ -1569,19 +2253,30 @@ fn agent_through_cmd(ctx: &Ctx, label: &str, config: &std::path::Path, file: &st
             .collect())
     };
     // The dump's time, then 30 s to print it and quit (stretched).
-    let finished = ctx.scale().poll(dump_at + 30.0, "Brindle started through cmd exiting", || {
-        if cmd.try_wait().map_err(|e| e.to_string())?.is_none() {
-            return Ok(None);
-        }
-        Ok(brindles()?.into_iter().all(|brindle| !winproc::alive(brindle)).then_some(()))
-    });
+    let finished = ctx.scale().poll(
+        dump_at + 30.0,
+        "Brindle started through cmd exiting",
+        || {
+            if cmd.try_wait().map_err(|e| e.to_string())?.is_none() {
+                return Ok(None);
+            }
+            Ok(brindles()?
+                .into_iter()
+                .all(|brindle| !winproc::alive(brindle))
+                .then_some(()))
+        },
+    );
     if let Err(why) = finished {
-        brindles().unwrap_or_default().into_iter().for_each(winproc::kill);
+        brindles()
+            .unwrap_or_default()
+            .into_iter()
+            .for_each(winproc::kill);
         cmd.kill().ok();
         cmd.wait().ok();
         return Err(format!("{why}; see {label}.log"));
     }
-    let text = std::fs::read_to_string(&dump).map_err(|e| format!("reading {}: {e}; see {label}.log", dump.display()))?;
+    let text = std::fs::read_to_string(&dump)
+        .map_err(|e| format!("reading {}: {e}; see {label}.log", dump.display()))?;
     crate::brindle::hang_up_detached(ctx)?;
     Ok(Dump::parse(&text))
 }
@@ -1591,7 +2286,8 @@ fn agent_through_cmd(ctx: &Ctx, label: &str, config: &std::path::Path, file: &st
 /// `brindle: ` line it printed, once it has exited with status 2.
 fn refused_without_stdin(ctx: &Ctx, label: &str, config: &std::path::Path) -> Result<String> {
     let path = ctx.dir.join(format!("{label}.log"));
-    let log = std::fs::File::create(&path).map_err(|e| format!("creating {}: {e}", path.display()))?;
+    let log =
+        std::fs::File::create(&path).map_err(|e| format!("creating {}: {e}", path.display()))?;
     let mut command = Command::new(&ctx.bin);
     isolate(
         &mut command,
@@ -1605,7 +2301,11 @@ fn refused_without_stdin(ctx: &Ctx, label: &str, config: &std::path::Path) -> Re
     command.args(["agent", "Fake", "-p", "-"]);
     let started = winproc::start_without_stdin(&command, &log)?;
     drop(log);
-    let code = ctx.scale().poll(10.0, "brindle agent Fake -p - with no standard input exiting", || Ok(started.exit_code()));
+    let code = ctx.scale().poll(
+        10.0,
+        "brindle agent Fake -p - with no standard input exiting",
+        || Ok(started.exit_code()),
+    );
     let code = match code {
         Ok(code) => code,
         Err(why) => {
@@ -1613,8 +2313,14 @@ fn refused_without_stdin(ctx: &Ctx, label: &str, config: &std::path::Path) -> Re
             return Err(format!("{why}; see {label}.log"));
         }
     };
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
-    ensure!(code == 2, "brindle agent Fake -p - with no standard input exited with {code}; see {label}.log");
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    ensure!(
+        code == 2,
+        "brindle agent Fake -p - with no standard input exited with {code}; see {label}.log"
+    );
     let said = text.lines().find(|line| line.starts_with("brindle: "));
-    Ok(said.ok_or_else(|| format!("no `brindle: ` line; see {label}.log"))?.to_string())
+    Ok(said
+        .ok_or_else(|| format!("no `brindle: ` line; see {label}.log"))?
+        .to_string())
 }

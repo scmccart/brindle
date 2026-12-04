@@ -51,10 +51,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, CursorStyle, DispatchPhase, ElementId, Font, FontStyle, FontWeight, HitboxBehavior, Hsla,
-    InteractiveElement, InteractiveText, IntoElement, Modifiers, MouseMoveEvent, ParentElement, Pixels, RenderOnce, SharedString,
-    StrikethroughStyle, StyledText, Styled, TextAlign, TextRun, UnderlineStyle, Window, canvas, div,
-    prelude::FluentBuilder, px, rems,
+    AnyElement, App, CursorStyle, DispatchPhase, ElementId, Font, FontStyle, FontWeight,
+    HitboxBehavior, Hsla, InteractiveElement, InteractiveText, IntoElement, Modifiers,
+    MouseMoveEvent, ParentElement, Pixels, RenderOnce, SharedString, StrikethroughStyle, Styled,
+    StyledText, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, prelude::FluentBuilder,
+    px, rems,
 };
 
 use crate::components::code_block::{CodeBlock, OnCopy};
@@ -67,9 +68,15 @@ use crate::theme::{ActiveTheme, Tokens};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RichBlock {
     Paragraph(Inline),
-    Heading { level: HeadingLevel, text: Inline },
+    Heading {
+        level: HeadingLevel,
+        text: Inline,
+    },
     Code(Code),
-    List { kind: ListKind, items: Vec<ListItem> },
+    List {
+        kind: ListKind,
+        items: Vec<ListItem>,
+    },
     Quote(Vec<RichBlock>),
     Table(Table),
     Rule,
@@ -125,7 +132,11 @@ impl Code {
         if ends_in_break {
             text.pop();
         }
-        Self { label, shown: text.into(), ends_in_break }
+        Self {
+            label,
+            shown: text.into(),
+            ends_in_break,
+        }
     }
 
     /// Its label, when it has one.
@@ -201,7 +212,11 @@ impl Piece {
             Self::Middle => (false, false),
             Self::Last => (false, true),
         };
-        PieceEdges { head: top, top, bottom }
+        PieceEdges {
+            head: top,
+            top,
+            bottom,
+        }
     }
 
     /// Whether body row `row` (from 0) of a piece of `rows` body rows has a
@@ -217,13 +232,22 @@ impl Table {
     /// A table as wide as its header. Short rows are padded with empty cells
     /// and cells past the header's width are dropped, as GFM does; so are
     /// alignments past it, and missing ones are [`ColumnAlign::Start`].
-    pub fn new(mut columns: Vec<ColumnAlign>, head: Vec<Inline>, mut rows: Vec<Vec<Inline>>) -> Self {
+    pub fn new(
+        mut columns: Vec<ColumnAlign>,
+        head: Vec<Inline>,
+        mut rows: Vec<Vec<Inline>>,
+    ) -> Self {
         let width = head.len();
         columns.resize(width, ColumnAlign::Start);
         for row in &mut rows {
             row.resize_with(width, Inline::default);
         }
-        Self { columns, head, rows, piece: Piece::Whole }
+        Self {
+            columns,
+            head,
+            rows,
+            piece: Piece::Whole,
+        }
     }
 
     /// The same table drawn as `piece` of a longer one.
@@ -300,7 +324,10 @@ pub enum InlineError {
     /// A link's range doesn't lie inside the text.
     LinkOutOfRange { range: Range<usize>, text: usize },
     /// Two links share some of the text.
-    LinksOverlap { first: Range<usize>, second: Range<usize> },
+    LinksOverlap {
+        first: Range<usize>,
+        second: Range<usize>,
+    },
 }
 
 impl fmt::Display for InlineError {
@@ -313,7 +340,9 @@ impl fmt::Display for InlineError {
             Self::LinkOutOfRange { range, text } => {
                 write!(f, "link {range:?} lies outside a {text}-byte text")
             }
-            Self::LinksOverlap { first, second } => write!(f, "links {first:?} and {second:?} overlap"),
+            Self::LinksOverlap { first, second } => {
+                write!(f, "links {first:?} and {second:?} overlap")
+            }
         }
     }
 }
@@ -337,7 +366,10 @@ impl Inline {
             .try_fold(0usize, |sum, (run, _)| sum.checked_add(*run))
             .unwrap_or(usize::MAX);
         if covered != len {
-            return Err(InlineError::RunsDontCoverText { runs: covered, text: len });
+            return Err(InlineError::RunsDontCoverText {
+                runs: covered,
+                text: len,
+            });
         }
         let mut at = 0;
         for (run, _) in &runs {
@@ -349,14 +381,23 @@ impl Inline {
         for link in &links {
             let Range { start, end } = link.range;
             if start > end || end > len {
-                return Err(InlineError::LinkOutOfRange { range: link.range.clone(), text: len });
+                return Err(InlineError::LinkOutOfRange {
+                    range: link.range.clone(),
+                    text: len,
+                });
             }
-            if let Some(at) = [start, end].into_iter().find(|&at| !text.is_char_boundary(at)) {
+            if let Some(at) = [start, end]
+                .into_iter()
+                .find(|&at| !text.is_char_boundary(at))
+            {
                 return Err(InlineError::NotCharBoundary { at });
             }
         }
         links.sort_by_key(|link| (link.range.start, link.range.end));
-        if let Some(pair) = links.windows(2).find(|pair| pair[0].range.end > pair[1].range.start) {
+        if let Some(pair) = links
+            .windows(2)
+            .find(|pair| pair[0].range.end > pair[1].range.start)
+        {
             return Err(InlineError::LinksOverlap {
                 first: pair[0].range.clone(),
                 second: pair[1].range.clone(),
@@ -372,7 +413,11 @@ impl Inline {
             0 => Vec::new(),
             len => vec![(len, RunStyle::default())],
         };
-        Self { text, runs, links: Vec::new() }
+        Self {
+            text,
+            runs,
+            links: Vec::new(),
+        }
     }
 
     pub fn text(&self) -> &SharedString {
@@ -421,7 +466,11 @@ pub fn spans(inline: &Inline) -> Vec<Span> {
                 Some(link) => (false, link.range.start.min(end)),
                 None => (false, end),
             };
-            out.push(Span { len: next - pos, style, link });
+            out.push(Span {
+                len: next - pos,
+                style,
+                link,
+            });
             pos = next;
         }
         at = end;
@@ -473,8 +522,15 @@ pub fn text_runs(inline: &Inline, base: &RunBase, t: &Tokens) -> Vec<TextRun> {
                 font,
                 color,
                 background_color: style.code.then_some(t.muted),
-                underline: span.link.then_some(UnderlineStyle { thickness: px(1.), color: Some(t.link), wavy: false }),
-                strikethrough: style.strike.then_some(StrikethroughStyle { thickness: px(1.), color: None }),
+                underline: span.link.then_some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(t.link),
+                    wavy: false,
+                }),
+                strikethrough: style.strike.then_some(StrikethroughStyle {
+                    thickness: px(1.),
+                    color: None,
+                }),
             }
         })
         .collect()
@@ -507,7 +563,10 @@ pub fn holds_modifiers(held: &Modifiers, wanted: &Modifiers) -> bool {
 /// The tooltip of the link over the character at byte `index`, if a link
 /// covers it and has one.
 pub fn tooltip_at(links: &[InlineLink], index: usize) -> Option<&SharedString> {
-    links.iter().find(|link| link.range.contains(&index)).and_then(|link| link.tooltip.as_ref())
+    links
+        .iter()
+        .find(|link| link.range.contains(&index))
+        .and_then(|link| link.tooltip.as_ref())
 }
 
 /// A heading level's text size, when it isn't the size around it.
@@ -573,13 +632,19 @@ impl Response {
 
     /// Called on a press and release on the same link, with the link and
     /// the modifiers held at the release.
-    pub fn on_link(mut self, on_link: impl Fn(&InlineLink, Modifiers, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_link(
+        mut self,
+        on_link: impl Fn(&InlineLink, Modifiers, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_link = Some(Rc::new(on_link));
         self
     }
 
     /// Called with a code block's text on a press on its copy button.
-    pub fn on_copy_code(mut self, on_copy: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_copy_code(
+        mut self,
+        on_copy: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_copy_code = Some(Rc::new(on_copy));
         self
     }
@@ -615,9 +680,10 @@ impl Draw<'_> {
     fn block(&mut self, block: &RichBlock) -> AnyElement {
         match block {
             RichBlock::Paragraph(text) => self.inline(text, false),
-            RichBlock::Heading { level, text } => {
-                div().when_some(heading_size(*level), |d, size| d.text_size(size)).child(self.inline(text, true)).into_any_element()
-            }
+            RichBlock::Heading { level, text } => div()
+                .when_some(heading_size(*level), |d, size| d.text_size(size))
+                .child(self.inline(text, true))
+                .into_any_element(),
             RichBlock::Code(code) => {
                 let n = self.number();
                 CodeBlock::new(("response-code", n), code.clone())
@@ -628,7 +694,8 @@ impl Draw<'_> {
             RichBlock::List { kind, items } => self.list(*kind, items),
             RichBlock::Quote(blocks) => {
                 let color = std::mem::replace(&mut self.color, self.t.muted_foreground);
-                let children: Vec<AnyElement> = blocks.iter().map(|block| self.block(block)).collect();
+                let children: Vec<AnyElement> =
+                    blocks.iter().map(|block| self.block(block)).collect();
                 self.color = color;
                 div()
                     .flex()
@@ -642,7 +709,12 @@ impl Draw<'_> {
                     .into_any_element()
             }
             RichBlock::Table(table) => self.table(table),
-            RichBlock::Rule => div().my_1().h(px(1.)).w_full().bg(self.t.border).into_any_element(),
+            RichBlock::Rule => div()
+                .my_1()
+                .h(px(1.))
+                .w_full()
+                .bg(self.t.border)
+                .into_any_element(),
         }
     }
 
@@ -651,10 +723,13 @@ impl Draw<'_> {
         for (index, item) in items.iter().enumerate() {
             let marker = list_marker(kind, index, item.task).map(|marker| {
                 let selector = marker.clone();
-                div().debug_selector(move || format!("response-marker {selector}")).child(marker)
+                div()
+                    .debug_selector(move || format!("response-marker {selector}"))
+                    .child(marker)
             });
             let mark = item.task.map(|task| self.task_mark(task));
-            let blocks: Vec<AnyElement> = item.blocks.iter().map(|block| self.block(block)).collect();
+            let blocks: Vec<AnyElement> =
+                item.blocks.iter().map(|block| self.block(block)).collect();
             rows.push(
                 div()
                     .flex()
@@ -671,10 +746,23 @@ impl Draw<'_> {
                             .children(marker)
                             .children(mark),
                     )
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap_2().children(blocks)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .children(blocks),
+                    ),
             );
         }
-        div().flex().flex_col().gap_1().children(rows).into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(rows)
+            .into_any_element()
     }
 
     /// A task's mark, drawn as a checkbox is but taking no focus or press.
@@ -694,7 +782,9 @@ impl Draw<'_> {
             .border_1()
             .border_color(style.border)
             .when_some(style.background, |d, background| d.bg(background))
-            .when(done, |d| d.child(Icon::Check.size(rems(0.625)).color(style.tick)))
+            .when(done, |d| {
+                d.child(Icon::Check.size(rems(0.625)).color(style.tick))
+            })
             .into_any_element()
     }
 
@@ -708,7 +798,13 @@ impl Draw<'_> {
         // Row 0 is the head, drawn only by a whole table or a first piece;
         // body rows count from 1 either way.
         let head = edges.head.then(|| (0, table.head()));
-        let rows = head.into_iter().chain(table.rows().iter().enumerate().map(|(at, row)| (at + 1, row.as_slice())));
+        let rows = head.into_iter().chain(
+            table
+                .rows()
+                .iter()
+                .enumerate()
+                .map(|(at, row)| (at + 1, row.as_slice())),
+        );
         for (row, cells_of_row) in rows {
             for (column, (cell, align)) in cells_of_row.iter().zip(table.columns()).enumerate() {
                 let text = self.inline(cell, row == 0);
@@ -747,9 +843,18 @@ impl Draw<'_> {
     /// One text: styled runs, and links when it has any.
     fn inline(&mut self, inline: &Inline, bold: bool) -> AnyElement {
         let n = self.number();
-        let base = RunBase { font: self.base.clone(), color: self.color, bold, code_family: self.code_family.clone() };
-        let styled = StyledText::new(inline.text().clone()).with_runs(text_runs(inline, &base, self.t));
-        let wrapper = div().debug_selector(move || format!("response-text {n}")).w_full().min_w_0();
+        let base = RunBase {
+            font: self.base.clone(),
+            color: self.color,
+            bold,
+            code_family: self.code_family.clone(),
+        };
+        let styled =
+            StyledText::new(inline.text().clone()).with_runs(text_runs(inline, &base, self.t));
+        let wrapper = div()
+            .debug_selector(move || format!("response-text {n}"))
+            .w_full()
+            .min_w_0();
         let has_tooltip = inline.links().iter().any(|link| link.tooltip.is_some());
         if inline.links().is_empty() || (self.on_link.is_none() && !has_tooltip) {
             return wrapper.child(styled).into_any_element();
@@ -759,12 +864,15 @@ impl Draw<'_> {
         let clickable = self.on_link.clone().map(|on_link| {
             let ranges = links.iter().map(|link| link.range.clone()).collect();
             let links = links.clone();
-            (ranges, move |ix: usize, window: &mut Window, cx: &mut App| {
-                if let Some(link) = links.get(ix) {
-                    let modifiers = window.modifiers();
-                    on_link(link, modifiers, window, cx);
-                }
-            })
+            (
+                ranges,
+                move |ix: usize, window: &mut Window, cx: &mut App| {
+                    if let Some(link) = links.get(ix) {
+                        let modifiers = window.modifiers();
+                        on_link(link, modifiers, window, cx);
+                    }
+                },
+            )
         });
         let guarded = clickable.is_some();
         if let Some((ranges, listener)) = clickable {
@@ -773,13 +881,19 @@ impl Draw<'_> {
         if has_tooltip {
             let scope = self.scope;
             text = text.tooltip(move |ix, window, cx| {
-                tooltip_at(&links, ix).map(|tooltip| Tooltip::new(tooltip.clone()).in_scope(scope).build(window, cx))
+                tooltip_at(&links, ix).map(|tooltip| {
+                    Tooltip::new(tooltip.clone())
+                        .in_scope(scope)
+                        .build(window, cx)
+                })
             });
         }
         wrapper
             .relative()
             .child(text)
-            .when(guarded, |d| d.child(pointer_guard(self.armed, self.link_modifiers)))
+            .when(guarded, |d| {
+                d.child(pointer_guard(self.armed, self.link_modifiers))
+            })
             .into_any_element()
     }
 }
@@ -829,7 +943,14 @@ impl RenderOnce for Response {
             next: 0,
         };
         let blocks: Vec<AnyElement> = self.blocks.iter().map(|block| draw.block(block)).collect();
-        div().id(self.id).flex().flex_col().gap_3().w_full().min_w_0().children(blocks)
+        div()
+            .id(self.id)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .min_w_0()
+            .children(blocks)
     }
 }
 
@@ -842,11 +963,18 @@ mod tests {
     }
 
     fn strong() -> RunStyle {
-        RunStyle { strong: true, ..RunStyle::default() }
+        RunStyle {
+            strong: true,
+            ..RunStyle::default()
+        }
     }
 
     fn link(range: Range<usize>) -> InlineLink {
-        InlineLink { range, target: "https://example.com".into(), tooltip: None }
+        InlineLink {
+            range,
+            target: "https://example.com".into(),
+            tooltip: None,
+        }
     }
 
     #[test]
@@ -864,16 +992,23 @@ mod tests {
 
     #[test]
     fn links_are_kept_in_order_of_their_starts() {
-        let inline = Inline::new("ab cd", vec![(5, plain())], vec![link(3..5), link(0..2)]).expect("valid");
+        let inline =
+            Inline::new("ab cd", vec![(5, plain())], vec![link(3..5), link(0..2)]).expect("valid");
         assert_eq!(inline.links(), &[link(0..2), link(3..5)]);
     }
 
     #[test]
     fn empty_and_plain_inlines_are_valid() {
-        assert_eq!(Inline::new("", Vec::new(), Vec::new()), Ok(Inline::default()));
+        assert_eq!(
+            Inline::new("", Vec::new(), Vec::new()),
+            Ok(Inline::default())
+        );
         assert_eq!(Inline::plain(""), Inline::default());
         let plain_text = Inline::plain("héllo");
-        assert_eq!(Inline::new("héllo", vec![(6, plain())], Vec::new()), Ok(plain_text));
+        assert_eq!(
+            Inline::new("héllo", vec![(6, plain())], Vec::new()),
+            Ok(plain_text)
+        );
     }
 
     #[test]
@@ -888,7 +1023,10 @@ mod tests {
         );
         assert_eq!(
             Inline::new("hi", vec![(usize::MAX, plain()), (2, plain())], Vec::new()),
-            Err(InlineError::RunsDontCoverText { runs: usize::MAX, text: 2 })
+            Err(InlineError::RunsDontCoverText {
+                runs: usize::MAX,
+                text: 2
+            })
         );
     }
 
@@ -917,28 +1055,51 @@ mod tests {
     fn a_link_must_lie_inside_the_text() {
         assert_eq!(
             Inline::new("hello", vec![(5, plain())], vec![link(3..6)]),
-            Err(InlineError::LinkOutOfRange { range: 3..6, text: 5 })
+            Err(InlineError::LinkOutOfRange {
+                range: 3..6,
+                text: 5
+            })
         );
         let backwards = Range { start: 4, end: 2 };
         assert_eq!(
             Inline::new("hello", vec![(5, plain())], vec![link(backwards.clone())]),
-            Err(InlineError::LinkOutOfRange { range: backwards, text: 5 })
+            Err(InlineError::LinkOutOfRange {
+                range: backwards,
+                text: 5
+            })
         );
     }
 
     #[test]
     fn links_must_not_overlap() {
         assert_eq!(
-            Inline::new("hello world", vec![(11, plain())], vec![link(6..11), link(0..7)]),
-            Err(InlineError::LinksOverlap { first: 0..7, second: 6..11 })
+            Inline::new(
+                "hello world",
+                vec![(11, plain())],
+                vec![link(6..11), link(0..7)]
+            ),
+            Err(InlineError::LinksOverlap {
+                first: 0..7,
+                second: 6..11
+            })
         );
         // Touching is not overlapping.
-        assert!(Inline::new("helloworld", vec![(10, plain())], vec![link(0..5), link(5..10)]).is_ok());
+        assert!(
+            Inline::new(
+                "helloworld",
+                vec![(10, plain())],
+                vec![link(0..5), link(5..10)]
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn errors_read_as_sentences() {
-        let error = InlineError::LinksOverlap { first: 0..7, second: 6..11 };
+        let error = InlineError::LinksOverlap {
+            first: 0..7,
+            second: 6..11,
+        };
         assert_eq!(error.to_string(), "links 0..7 and 6..11 overlap");
     }
 
@@ -954,8 +1115,14 @@ mod tests {
             vec![vec![cell("1"), cell("2")]],
         );
         assert_eq!(table.width(), 3);
-        assert_eq!(table.rows(), &[vec![cell("1"), cell("2"), Inline::default()]]);
-        assert_eq!(table.columns(), &[ColumnAlign::Start, ColumnAlign::Center, ColumnAlign::End]);
+        assert_eq!(
+            table.rows(),
+            &[vec![cell("1"), cell("2"), Inline::default()]]
+        );
+        assert_eq!(
+            table.columns(),
+            &[ColumnAlign::Start, ColumnAlign::Center, ColumnAlign::End]
+        );
     }
 
     #[test]
@@ -966,7 +1133,13 @@ mod tests {
             vec![vec![cell("1"), cell("2"), cell("3")], vec![cell("4")]],
         );
         assert_eq!(table.head(), &[cell("a"), cell("b")]);
-        assert_eq!(table.rows(), &[vec![cell("1"), cell("2")], vec![cell("4"), Inline::default()]]);
+        assert_eq!(
+            table.rows(),
+            &[
+                vec![cell("1"), cell("2")],
+                vec![cell("4"), Inline::default()]
+            ]
+        );
         assert_eq!(table.columns(), &[ColumnAlign::End, ColumnAlign::End]);
     }
 
@@ -979,7 +1152,10 @@ mod tests {
     // ---- drawing, pure ---------------------------------------------------------
 
     fn code() -> RunStyle {
-        RunStyle { code: true, ..RunStyle::default() }
+        RunStyle {
+            code: true,
+            ..RunStyle::default()
+        }
     }
 
     fn span(len: usize, style: RunStyle, link: bool) -> Span {
@@ -998,17 +1174,35 @@ mod tests {
         .expect("valid");
         assert_eq!(
             spans(&inline),
-            [span(4, plain(), false), span(4, strong(), false), span(4, strong(), true), span(4, plain(), true)]
+            [
+                span(4, plain(), false),
+                span(4, strong(), false),
+                span(4, strong(), true),
+                span(4, plain(), true)
+            ]
         );
         // Two links in one run, apart and touching.
-        let inline = Inline::new("abcdef", vec![(6, plain())], vec![link(0..2), link(2..3), link(4..6)]).expect("valid");
+        let inline = Inline::new(
+            "abcdef",
+            vec![(6, plain())],
+            vec![link(0..2), link(2..3), link(4..6)],
+        )
+        .expect("valid");
         assert_eq!(
             spans(&inline),
-            [span(2, plain(), true), span(1, plain(), true), span(1, plain(), false), span(2, plain(), true)]
+            [
+                span(2, plain(), true),
+                span(1, plain(), true),
+                span(1, plain(), false),
+                span(2, plain(), true)
+            ]
         );
         // An empty link takes nothing; no runs, no spans.
         let inline = Inline::new("ab", vec![(2, plain())], vec![link(1..1)]).expect("valid");
-        assert_eq!(spans(&inline), [span(1, plain(), false), span(1, plain(), false)]);
+        assert_eq!(
+            spans(&inline),
+            [span(1, plain(), false), span(1, plain(), false)]
+        );
         assert_eq!(spans(&Inline::default()), []);
     }
 
@@ -1017,32 +1211,72 @@ mod tests {
     }
 
     fn base(bold: bool) -> RunBase {
-        RunBase { font: gpui::font("Sans"), color: gpui::red(), bold, code_family: Some("Mono".into()) }
+        RunBase {
+            font: gpui::font("Sans"),
+            color: gpui::red(),
+            bold,
+            code_family: Some("Mono".into()),
+        }
     }
 
     #[test]
     fn runs_take_each_style() {
         let t = tokens();
-        let emphasis = RunStyle { emphasis: true, ..RunStyle::default() };
-        let strike = RunStyle { strike: true, ..RunStyle::default() };
-        let muted = RunStyle { muted: true, ..RunStyle::default() };
+        let emphasis = RunStyle {
+            emphasis: true,
+            ..RunStyle::default()
+        };
+        let strike = RunStyle {
+            strike: true,
+            ..RunStyle::default()
+        };
+        let muted = RunStyle {
+            muted: true,
+            ..RunStyle::default()
+        };
         let inline = Inline::new(
             "abcdef",
-            vec![(1, plain()), (1, strong()), (1, emphasis), (1, strike), (1, code()), (1, muted)],
+            vec![
+                (1, plain()),
+                (1, strong()),
+                (1, emphasis),
+                (1, strike),
+                (1, code()),
+                (1, muted),
+            ],
             Vec::new(),
         )
         .expect("valid");
         let runs = text_runs(&inline, &base(false), &t);
         assert_eq!(runs.iter().map(|run| run.len).collect::<Vec<_>>(), [1; 6]);
-        let [plain_run, strong_run, emphasis_run, strike_run, code_run, muted_run] = runs.as_slice() else {
+        let [
+            plain_run,
+            strong_run,
+            emphasis_run,
+            strike_run,
+            code_run,
+            muted_run,
+        ] = runs.as_slice()
+        else {
             panic!("six runs");
         };
-        assert_eq!((plain_run.font.weight, plain_run.color, plain_run.background_color), (FontWeight::NORMAL, gpui::red(), None));
+        assert_eq!(
+            (
+                plain_run.font.weight,
+                plain_run.color,
+                plain_run.background_color
+            ),
+            (FontWeight::NORMAL, gpui::red(), None)
+        );
         assert_eq!(strong_run.font.weight, FontWeight::BOLD);
         assert_eq!(emphasis_run.font.style, FontStyle::Italic);
         assert!(strike_run.strikethrough.is_some() && plain_run.strikethrough.is_none());
         assert_eq!(
-            (code_run.font.family.as_ref(), code_run.color, code_run.background_color),
+            (
+                code_run.font.family.as_ref(),
+                code_run.color,
+                code_run.background_color
+            ),
             ("Mono", t.foreground, Some(t.muted))
         );
         assert_eq!(plain_run.font.family.as_ref(), "Sans");
@@ -1058,11 +1292,21 @@ mod tests {
         assert_eq!(runs.len(), 2);
         assert_eq!((runs[0].color, runs[0].underline), (gpui::red(), None));
         assert_eq!(runs[1].color, t.link);
-        assert_eq!(runs[1].underline.and_then(|underline| underline.color), Some(t.link));
+        assert_eq!(
+            runs[1].underline.and_then(|underline| underline.color),
+            Some(t.link)
+        );
         assert!(runs.iter().all(|run| run.font.weight == FontWeight::BOLD));
         // Without a code family, code keeps the family around it.
         let inline = Inline::new("x", vec![(1, code())], Vec::new()).expect("valid");
-        let runs = text_runs(&inline, &RunBase { code_family: None, ..base(false) }, &t);
+        let runs = text_runs(
+            &inline,
+            &RunBase {
+                code_family: None,
+                ..base(false)
+            },
+            &t,
+        );
         assert_eq!(runs[0].font.family.as_ref(), "Sans");
     }
 
@@ -1074,14 +1318,23 @@ mod tests {
         assert_eq!(marker(ListKind::Bullet, 0, Some(Task::Open)), None);
         assert_eq!(marker(numbered, 0, None).as_deref(), Some("3."));
         assert_eq!(marker(numbered, 1, Some(Task::Done)).as_deref(), Some("4."));
-        assert_eq!(marker(ListKind::Numbered { start: u64::MAX }, 2, None), Some(format!("{}.", u64::MAX)));
+        assert_eq!(
+            marker(ListKind::Numbered { start: u64::MAX }, 2, None),
+            Some(format!("{}.", u64::MAX))
+        );
     }
 
     #[test]
     fn link_modifiers_are_held_when_each_is() {
         let ctrl = Modifiers::control();
         assert!(holds_modifiers(&ctrl, &ctrl));
-        assert!(holds_modifiers(&Modifiers { shift: true, ..ctrl }, &ctrl));
+        assert!(holds_modifiers(
+            &Modifiers {
+                shift: true,
+                ..ctrl
+            },
+            &ctrl
+        ));
         assert!(!holds_modifiers(&Modifiers::none(), &ctrl));
         assert!(!holds_modifiers(&Modifiers::alt(), &ctrl));
         // None wanted: always held.
@@ -1092,8 +1345,16 @@ mod tests {
     #[test]
     fn a_tooltip_is_the_covering_links() {
         let links = [
-            InlineLink { range: 0..4, target: "https://a".into(), tooltip: Some("https://a".into()) },
-            InlineLink { range: 5..9, target: "https://b".into(), tooltip: None },
+            InlineLink {
+                range: 0..4,
+                target: "https://a".into(),
+                tooltip: Some("https://a".into()),
+            },
+            InlineLink {
+                range: 5..9,
+                target: "https://b".into(),
+                tooltip: None,
+            },
         ];
         assert_eq!(tooltip_at(&links, 0).map(|t| t.as_ref()), Some("https://a"));
         assert_eq!(tooltip_at(&links, 3).map(|t| t.as_ref()), Some("https://a"));
@@ -1131,7 +1392,9 @@ mod tests {
                 Response::new("response", self.blocks.iter().cloned())
                     .code_font("Mono")
                     .link_modifiers(Modifiers::control())
-                    .on_link(move |link, modifiers, _, _| log.borrow_mut().push((link.target.clone(), modifiers))),
+                    .on_link(move |link, modifiers, _, _| {
+                        log.borrow_mut().push((link.target.clone(), modifiers))
+                    }),
             );
             match self.scope {
                 Some(tokens) => crate::ThemeScope::new(tokens, response).into_any_element(),
@@ -1144,11 +1407,18 @@ mod tests {
         open_in(blocks, None)
     }
 
-    fn open_in(blocks: Vec<Arc<RichBlock>>, scope: Option<Tokens>) -> (Log, &'static mut VisualTestContext) {
+    fn open_in(
+        blocks: Vec<Arc<RichBlock>>,
+        scope: Option<Tokens>,
+    ) -> (Log, &'static mut VisualTestContext) {
         let app: &'static mut TestAppContext = Box::leak(Box::new(test_support::app()));
         let log: Log = Rc::default();
         let held = log.clone();
-        let (_, cx) = app.add_window_view(move |_, _| Host { blocks, log: held, scope });
+        let (_, cx) = app.add_window_view(move |_, _| Host {
+            blocks,
+            log: held,
+            scope,
+        });
         cx.run_until_parked();
         (log, cx)
     }
@@ -1156,19 +1426,32 @@ mod tests {
     /// The middle of the character at byte `at` of the one-line text drawn
     /// as `selector`. gpui's test text system draws every character 0.6 of
     /// the font size wide.
-    fn over(cx: &mut VisualTestContext, selector: &'static str, text: &str, at: usize) -> gpui::Point<Pixels> {
+    fn over(
+        cx: &mut VisualTestContext,
+        selector: &'static str,
+        text: &str,
+        at: usize,
+    ) -> gpui::Point<Pixels> {
         let bounds = cx.debug_bounds(selector).expect("drawn");
-        let advance = cx.update(|window, _| window.text_style().font_size.to_pixels(window.rem_size())) * 0.6;
+        let advance =
+            cx.update(|window, _| window.text_style().font_size.to_pixels(window.rem_size())) * 0.6;
         let chars = text[..at].chars().count() as f32;
-        point(bounds.left() + advance * (chars + 0.5), bounds.top() + px(4.))
+        point(
+            bounds.left() + advance * (chars + 0.5),
+            bounds.top() + px(4.),
+        )
     }
 
     /// The spec's "Styled runs": plain, strong and code runs stay on one
     /// line, as tall as a plain line.
     #[test]
     fn styled_runs_stay_on_one_line() {
-        let styled = Inline::new("plain bold code", vec![(6, plain()), (5, strong()), (4, code())], Vec::new())
-            .expect("valid");
+        let styled = Inline::new(
+            "plain bold code",
+            vec![(6, plain()), (5, strong()), (4, code())],
+            Vec::new(),
+        )
+        .expect("valid");
         let (_, cx) = open(vec![paragraph(styled), paragraph(Inline::plain("x"))]);
         let styled = cx.debug_bounds("response-text 0").expect("drawn");
         let plain_line = cx.debug_bounds("response-text 1").expect("drawn");
@@ -1182,12 +1465,18 @@ mod tests {
     fn a_numbered_list_counts_from_its_start_and_indents_what_it_holds() {
         let nested = RichBlock::List {
             kind: ListKind::Bullet,
-            items: vec![ListItem { task: None, blocks: vec![RichBlock::Paragraph(Inline::plain("inner"))] }],
+            items: vec![ListItem {
+                task: None,
+                blocks: vec![RichBlock::Paragraph(Inline::plain("inner"))],
+            }],
         };
         let list = RichBlock::List {
             kind: ListKind::Numbered { start: 3 },
             items: vec![
-                ListItem { task: None, blocks: vec![RichBlock::Paragraph(Inline::plain("three"))] },
+                ListItem {
+                    task: None,
+                    blocks: vec![RichBlock::Paragraph(Inline::plain("three"))],
+                },
                 ListItem {
                     task: None,
                     blocks: vec![RichBlock::Paragraph(Inline::plain("four")), nested],
@@ -1197,10 +1486,18 @@ mod tests {
         let (_, cx) = open(vec![Arc::new(list)]);
         let three = cx.debug_bounds("response-marker 3.").expect("item 3");
         let four = cx.debug_bounds("response-marker 4.").expect("item 4");
-        let bullet = cx.debug_bounds("response-marker •").expect("the nested bullet");
+        let bullet = cx
+            .debug_bounds("response-marker •")
+            .expect("the nested bullet");
         assert!(three.top() < four.top(), "{three:?} {four:?}");
-        assert!(bullet.top() > four.top(), "the nested list isn't under item 4: {bullet:?} {four:?}");
-        assert!(bullet.left() > four.left(), "the nested list isn't indented: {bullet:?} {four:?}");
+        assert!(
+            bullet.top() > four.top(),
+            "the nested list isn't under item 4: {bullet:?} {four:?}"
+        );
+        assert!(
+            bullet.left() > four.left(),
+            "the nested list isn't indented: {bullet:?} {four:?}"
+        );
         assert!(cx.debug_bounds("response-marker 1.").is_none());
     }
 
@@ -1210,8 +1507,16 @@ mod tests {
             "go to docs or home",
             vec![(18, plain())],
             vec![
-                InlineLink { range: 6..10, target: "https://docs".into(), tooltip: Some("https://docs".into()) },
-                InlineLink { range: 14..18, target: "https://home".into(), tooltip: None },
+                InlineLink {
+                    range: 6..10,
+                    target: "https://docs".into(),
+                    tooltip: Some("https://docs".into()),
+                },
+                InlineLink {
+                    range: 14..18,
+                    target: "https://home".into(),
+                    tooltip: None,
+                },
             ],
         )
         .expect("valid");
@@ -1229,12 +1534,18 @@ mod tests {
         let docs = over(cx, "response-text 0", LINKED, 7);
         cx.simulate_click(docs, Modifiers::control());
         cx.run_until_parked();
-        assert_eq!(log.borrow().as_slice(), &[(SharedString::from("https://docs"), Modifiers::control())]);
+        assert_eq!(
+            log.borrow().as_slice(),
+            &[(SharedString::from("https://docs"), Modifiers::control())]
+        );
         let home = over(cx, "response-text 0", LINKED, 15);
         cx.simulate_click(home, Modifiers::none());
         cx.run_until_parked();
         assert_eq!(log.borrow().len(), 2);
-        assert_eq!(log.borrow()[1], (SharedString::from("https://home"), Modifiers::none()));
+        assert_eq!(
+            log.borrow()[1],
+            (SharedString::from("https://home"), Modifiers::none())
+        );
     }
 
     /// The spec's "Release elsewhere": a press on a link released off it
@@ -1243,7 +1554,10 @@ mod tests {
     fn a_release_off_the_link_reports_nothing() {
         let (log, cx) = open(vec![linked()]);
         let docs = over(cx, "response-text 0", LINKED, 7);
-        for elsewhere in [over(cx, "response-text 0", LINKED, 1), over(cx, "response-text 0", LINKED, 15)] {
+        for elsewhere in [
+            over(cx, "response-text 0", LINKED, 1),
+            over(cx, "response-text 0", LINKED, 15),
+        ] {
             cx.simulate_mouse_down(docs, MouseButton::Left, Modifiers::control());
             cx.run_until_parked();
             cx.simulate_mouse_move(elsewhere, MouseButton::Left, Modifiers::control());
@@ -1271,21 +1585,33 @@ mod tests {
         let (_, cx) = open(vec![linked()]);
         let home = over(cx, "response-text 0", LINKED, 15);
         let docs = over(cx, "response-text 0", LINKED, 7);
-        assert!(!tooltip_shown_at(cx, home), "a link without a tooltip showed one");
+        assert!(
+            !tooltip_shown_at(cx, home),
+            "a link without a tooltip showed one"
+        );
         assert!(tooltip_shown_at(cx, docs), "the link's tooltip didn't show");
         let window = cx.update(|_, cx| cx.window_theme());
-        assert!(cx.debug_bounds(test_support::tooltip_in(&window)).is_none(), "outside a scope, the window's set");
+        assert!(
+            cx.debug_bounds(test_support::tooltip_in(&window)).is_none(),
+            "outside a scope, the window's set"
+        );
     }
 
     /// The spec's "Tooltip inside a scope", for a link: a response drawn
     /// in a theme scope shows its link's tooltip in the scope's set.
     #[test]
     fn a_link_tooltip_inside_a_scope_takes_its_set() {
-        let dark = Tokens { background: gpui::red(), ..Tokens::neutral_dark() };
+        let dark = Tokens {
+            background: gpui::red(),
+            ..Tokens::neutral_dark()
+        };
         let (_, cx) = open_in(vec![linked()], Some(dark));
         let docs = over(cx, "response-text 0", LINKED, 7);
         assert!(tooltip_shown_at(cx, docs), "the link's tooltip didn't show");
-        assert!(cx.debug_bounds(test_support::tooltip_in(&dark)).is_some(), "the tooltip isn't drawn in the scope's set");
+        assert!(
+            cx.debug_bounds(test_support::tooltip_in(&dark)).is_some(),
+            "the tooltip isn't drawn in the scope's set"
+        );
     }
 
     /// The spec's "Short row": a three-column table whose row has two cells
@@ -1302,14 +1628,21 @@ mod tests {
             .map(|row| {
                 (0..3)
                     .map(|column| {
-                        let selector: &'static str = Box::leak(format!("response-cell {row},{column}").into_boxed_str());
-                        cx.debug_bounds(selector).unwrap_or_else(|| panic!("no cell {row},{column}"))
+                        let selector: &'static str =
+                            Box::leak(format!("response-cell {row},{column}").into_boxed_str());
+                        cx.debug_bounds(selector)
+                            .unwrap_or_else(|| panic!("no cell {row},{column}"))
                     })
                     .collect()
             })
             .collect();
         let widths: Vec<Pixels> = cells[0].iter().map(|bounds| bounds.size.width).collect();
-        assert!(widths.iter().all(|width| (*width - widths[0]).abs() <= px(0.5)), "{widths:?}");
+        assert!(
+            widths
+                .iter()
+                .all(|width| (*width - widths[0]).abs() <= px(0.5)),
+            "{widths:?}"
+        );
         for (head, body) in cells[0].iter().zip(&cells[1]) {
             assert_eq!(body.left(), head.left());
             assert!(body.top() >= head.bottom());
@@ -1335,7 +1668,11 @@ mod tests {
         assert_eq!(table.piece(), Piece::Whole);
         let first = table.clone().with_piece(Piece::First);
         assert_eq!(first.piece(), Piece::First);
-        assert_eq!((first.head(), first.rows()), (table.head(), table.rows()), "a piece keeps its head and rows");
+        assert_eq!(
+            (first.head(), first.rows()),
+            (table.head(), table.rows()),
+            "a piece keeps its head and rows"
+        );
         assert_ne!(first, table);
     }
 
@@ -1351,28 +1688,51 @@ mod tests {
         assert_eq!(edges(Piece::Last), (false, false, true));
         // Under every body row but the table's last.
         for piece in [Piece::Whole, Piece::Last] {
-            assert_eq!((0..3).map(|row| piece.ruled(row, 3)).collect::<Vec<_>>(), [true, true, false], "{piece:?}");
+            assert_eq!(
+                (0..3).map(|row| piece.ruled(row, 3)).collect::<Vec<_>>(),
+                [true, true, false],
+                "{piece:?}"
+            );
         }
         for piece in [Piece::First, Piece::Middle] {
-            assert_eq!((0..3).map(|row| piece.ruled(row, 3)).collect::<Vec<_>>(), [true, true, true], "{piece:?}");
+            assert_eq!(
+                (0..3).map(|row| piece.ruled(row, 3)).collect::<Vec<_>>(),
+                [true, true, true],
+                "{piece:?}"
+            );
         }
     }
 
     /// The cell at `row`, `column` of the one table drawn in `cx`, if any.
-    fn cell_bounds(cx: &mut VisualTestContext, row: usize, column: usize) -> Option<Bounds<Pixels>> {
-        let selector: &'static str = Box::leak(format!("response-cell {row},{column}").into_boxed_str());
+    fn cell_bounds(
+        cx: &mut VisualTestContext,
+        row: usize,
+        column: usize,
+    ) -> Option<Bounds<Pixels>> {
+        let selector: &'static str =
+            Box::leak(format!("response-cell {row},{column}").into_boxed_str());
         cx.debug_bounds(selector)
     }
 
     #[test]
     fn a_continued_table_draws_no_header_and_joins_its_frame() {
         let rows = [("a", "1"), ("b", "2")];
-        for (piece, head) in [(Piece::Whole, true), (Piece::First, true), (Piece::Middle, false), (Piece::Last, false)] {
-            let (_, cx) = open(vec![Arc::new(RichBlock::Table(two_columns(&rows).with_piece(piece)))]);
+        for (piece, head) in [
+            (Piece::Whole, true),
+            (Piece::First, true),
+            (Piece::Middle, false),
+            (Piece::Last, false),
+        ] {
+            let (_, cx) = open(vec![Arc::new(RichBlock::Table(
+                two_columns(&rows).with_piece(piece),
+            ))]);
             assert_eq!(cell_bounds(cx, 0, 0).is_some(), head, "{piece:?}'s head");
             let first = cell_bounds(cx, 1, 0).unwrap_or_else(|| panic!("{piece:?}: no row 1"));
             let second = cell_bounds(cx, 2, 0).unwrap_or_else(|| panic!("{piece:?}: no row 2"));
-            assert!(second.top() >= first.bottom(), "{piece:?}: {first:?} {second:?}");
+            assert!(
+                second.top() >= first.bottom(),
+                "{piece:?}: {first:?} {second:?}"
+            );
             // The frame's edges are `Piece::edges`, pinned above: borders
             // leave no bounds of their own to read.
         }
@@ -1380,15 +1740,27 @@ mod tests {
 
     #[test]
     fn pieces_of_one_table_line_up_their_columns() {
-        let first = two_columns(&[("a short", "1"), ("b", "a cell much longer than the other ones")]).with_piece(Piece::First);
-        let last = two_columns(&[("an even longer first cell than the first piece's", "2")]).with_piece(Piece::Last);
+        let first = two_columns(&[
+            ("a short", "1"),
+            ("b", "a cell much longer than the other ones"),
+        ])
+        .with_piece(Piece::First);
+        let last = two_columns(&[("an even longer first cell than the first piece's", "2")])
+            .with_piece(Piece::Last);
         let (_, first_cx) = open(vec![Arc::new(RichBlock::Table(first))]);
-        let first: Vec<Bounds<Pixels>> = (0..2).map(|column| cell_bounds(first_cx, 1, column).expect("drawn")).collect();
+        let first: Vec<Bounds<Pixels>> = (0..2)
+            .map(|column| cell_bounds(first_cx, 1, column).expect("drawn"))
+            .collect();
         let (_, last_cx) = open(vec![Arc::new(RichBlock::Table(last))]);
-        let last: Vec<Bounds<Pixels>> = (0..2).map(|column| cell_bounds(last_cx, 1, column).expect("drawn")).collect();
+        let last: Vec<Bounds<Pixels>> = (0..2)
+            .map(|column| cell_bounds(last_cx, 1, column).expect("drawn"))
+            .collect();
         for (a, b) in first.iter().zip(&last) {
             assert!((a.left() - b.left()).abs() <= px(0.5), "{a:?} {b:?}");
-            assert!((a.size.width - b.size.width).abs() <= px(0.5), "{a:?} {b:?}");
+            assert!(
+                (a.size.width - b.size.width).abs() <= px(0.5),
+                "{a:?} {b:?}"
+            );
         }
     }
 }

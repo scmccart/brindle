@@ -21,7 +21,10 @@ const TAB_ACCENT: Rgb = Rgb(0x20, 0xc0, 0xa0);
 /// A local bash profile, `Alt`, with its own theme, `e2e-tab`, while the
 /// global theme stays `e2e`.
 fn alt_profile() -> String {
-    let ansi: Vec<String> = theme::ANSI.iter().map(|c| format!("\"{}\"", c.hex())).collect();
+    let ansi: Vec<String> = theme::ANSI
+        .iter()
+        .map(|c| format!("\"{}\"", c.hex()))
+        .collect();
     format!(
         "\n[[profiles]]\nname = \"Alt\"\ncommand = \"bash\"\nargs = [\"--norc\", \"--noprofile\"]\ntheme = \"e2e-tab\"\n\
          \n[themes.e2e-tab]\nforeground = \"{}\"\nbackground = \"{}\"\naccent = \"{}\"\nansi = [{}]\n",
@@ -99,14 +102,24 @@ impl Strip {
     /// grid in its dump to locate it from (an agent zone is active), or a
     /// split tab's, whose grid sits under a zone header.
     pub(super) fn window(image: &Image, scale: f32) -> Strip {
-        Strip { left: 0.0, top: 0.0, scale, window_width: image.width as f32 / scale }
+        Strip {
+            left: 0.0,
+            top: 0.0,
+            scale,
+            window_width: image.width as f32 / scale,
+        }
     }
 
     /// `w` x `h` logical pixels at `x`,`y` from the strip's top-left corner,
     /// in device pixels.
     pub(super) fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> PxRect {
         let px = |v: f32| (v * self.scale).round().max(0.0) as u32;
-        PxRect { x0: px(self.left + x), y0: px(self.top + y), x1: px(self.left + x + w), y1: px(self.top + y + h) }
+        PxRect {
+            x0: px(self.left + x),
+            y0: px(self.top + y),
+            x1: px(self.left + x + w),
+            y1: px(self.top + y + h),
+        }
     }
 
     /// As [`Strip::rect`], with `x` measured leftwards from the window's
@@ -166,7 +179,12 @@ impl Strip {
     /// side, clear of the rounded corners.
     fn after_face(&self, ix: usize) -> PxRect {
         let right = FACE_LEFT + FACE_STEP * ix as f32 + FACE_WIDTH;
-        self.rect(right + 1.0, FACE_TOP + 8.0, FACE_GAP - 2.0, FACE_HEIGHT - 16.0)
+        self.rect(
+            right + 1.0,
+            FACE_TOP + 8.0,
+            FACE_GAP - 2.0,
+            FACE_HEIGHT - 16.0,
+        )
     }
 }
 
@@ -186,7 +204,10 @@ fn expect_window_background(image: &Image, what: &str, r: PxRect) -> Result {
 
 /// How far `p` is from `from`: the channels' differences added up.
 fn distance(p: Rgb, from: Rgb) -> u32 {
-    [(p.0, from.0), (p.1, from.1), (p.2, from.2)].iter().map(|&(a, b)| a.abs_diff(b) as u32).sum()
+    [(p.0, from.0), (p.1, from.1), (p.2, from.2)]
+        .iter()
+        .map(|&(a, b)| a.abs_diff(b) as u32)
+        .sum()
 }
 
 /// The `+` of the new-tab button: how wide its horizontal arm runs and how
@@ -208,16 +229,33 @@ fn measure_plus(image: &Image, strip: &Strip, bg: Rgb, face: Rgb) -> Result<Plus
     let s = strip.scale;
     let dev = |v: f32| (v * s).round() as u32;
     let row = dev(strip.top + BUTTON_MIDDLE);
-    let (from, to) = (dev(strip.left + FACE_LEFT), dev(strip.left + FACE_LEFT + 400.0).min(image.width));
+    let (from, to) = (
+        dev(strip.left + FACE_LEFT),
+        dev(strip.left + FACE_LEFT + 400.0).min(image.width),
+    );
     let list_end = (from..to)
         .rfind(|&x| image.pixel(x, row).near(face, 2))
-        .ok_or_else(|| format!("no tab face along y={row}: {}", image.summary(PxRect { x0: from, y0: row, x1: to, y1: row + 1 })))?;
+        .ok_or_else(|| {
+            format!(
+                "no tab face along y={row}: {}",
+                image.summary(PxRect {
+                    x0: from,
+                    y0: row,
+                    x1: to,
+                    y1: row + 1
+                })
+            )
+        })?;
     // The horizontal arm: the first run of ink past the list. The face's
     // anti-aliased right edge (a blend of the face and the strip's
     // background) counts as ink, so it is skipped first.
     let inked = |x: u32, y: u32| distance(image.pixel(x, y), bg) > 24;
-    let past_face = (list_end + 1..to).find(|&x| !inked(x, row)).ok_or("no strip background right of the tab list")?;
-    let start = (past_face..to).find(|&x| inked(x, row)).ok_or("no + right of the tab list")?;
+    let past_face = (list_end + 1..to)
+        .find(|&x| !inked(x, row))
+        .ok_or("no strip background right of the tab list")?;
+    let start = (past_face..to)
+        .find(|&x| inked(x, row))
+        .ok_or("no + right of the tab list")?;
     let end = (start..to).find(|&x| !inked(x, row)).unwrap_or(to);
     let center_x = (start + end) as f32 / 2.0;
     // The inkiest pixel in the glyph's box, where the arms cross.
@@ -233,9 +271,17 @@ fn measure_plus(image: &Image, strip: &Strip, bg: Rgb, face: Rgb) -> Result<Plus
     // Across the vertical arm, 3px above the middle (clear of the
     // horizontal one), and down through the horizontal arm 3px left of it.
     let probe = dev(4.0);
-    let vertical: f32 = (cx - probe..=cx + probe).map(|x| coverage(x, cy - dev(3.0))).sum();
-    let horizontal: f32 = (cy - probe..=cy + probe).map(|y| coverage(cx - dev(3.0), y)).sum();
-    Ok(PlusGlyph { across: (end - start) as f32 / s, vertical: vertical / s, horizontal: horizontal / s })
+    let vertical: f32 = (cx - probe..=cx + probe)
+        .map(|x| coverage(x, cy - dev(3.0)))
+        .sum();
+    let horizontal: f32 = (cy - probe..=cy + probe)
+        .map(|y| coverage(cx - dev(3.0), y))
+        .sum();
+    Ok(PlusGlyph {
+        across: (end - start) as f32 / s,
+        vertical: vertical / s,
+        horizontal: horizontal / s,
+    })
 }
 
 /// The spec's "Mixed themes", "Active tab marker" and "New-tab icon": with
@@ -250,7 +296,12 @@ fn measure_plus(image: &Image, strip: &Strip, bg: Rgb, face: Rgb) -> Result<Plus
 /// background. The `+` is a 16px icon (its arms lucide's 14 of 24, 9.3px)
 /// with strokes at least two pixels wide.
 pub fn strip_colors(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "active").profile("Alt").config(&alt_profile()).capture_at(3.5).dump_at(4.0).run()?;
+    let out = Run::new(ctx, "active")
+        .profile("Alt")
+        .config(&alt_profile())
+        .capture_at(3.5)
+        .dump_at(4.0)
+        .run()?;
     let image = out.image.as_ref().ok_or("no capture")?;
     let strip = Strip::locate(&out, image)?;
     // The empty caption, left of the window controls: the global theme's
@@ -258,9 +309,22 @@ pub fn strip_colors(ctx: &Ctx) -> Result<Outcome> {
     let caption = strip.rect_from_right(RIGHT_BUTTONS + 30.0, 12.0, 40.0, 14.0);
     expect_dominant(image, "strip background", caption, theme::CHROME_BACKGROUND)?;
     expect_dominant(image, "active Alt face", strip.face(0), TAB_BACKGROUND)?;
-    image.expect_none("a line on the active Alt face", strip.face_top(0), TAB_ACCENT)?;
-    image.expect_none("a primary line on the active Alt face", strip.face_top(0), theme::ACCENT)?;
-    expect_dominant(image, "top of the active Alt face", strip.face_top(0), TAB_BACKGROUND)?;
+    image.expect_none(
+        "a line on the active Alt face",
+        strip.face_top(0),
+        TAB_ACCENT,
+    )?;
+    image.expect_none(
+        "a primary line on the active Alt face",
+        strip.face_top(0),
+        theme::ACCENT,
+    )?;
+    expect_dominant(
+        image,
+        "top of the active Alt face",
+        strip.face_top(0),
+        TAB_BACKGROUND,
+    )?;
     // Left of the face, the strip's 6px margin, and right of it, the list's
     // padding: the window's background, no pill.
     let margin = strip.rect(1.0, FACE_TOP + 8.0, FACE_LEFT - 2.0, FACE_HEIGHT - 16.0);
@@ -271,11 +335,20 @@ pub fn strip_colors(ctx: &Ctx) -> Result<Outcome> {
         strip.rect(FACE_LEFT + 1.0, FACE_TOP + 8.0, 3.0, FACE_HEIGHT - 16.0),
         TAB_BACKGROUND,
     )?;
-    let right = strip.rect(FACE_LEFT + FACE_WIDTH + 0.5, FACE_TOP + 8.0, 2.0, FACE_HEIGHT - 16.0);
+    let right = strip.rect(
+        FACE_LEFT + FACE_WIDTH + 0.5,
+        FACE_TOP + 8.0,
+        2.0,
+        FACE_HEIGHT - 16.0,
+    );
     expect_window_background(image, "right of the face", right)?;
 
     let plus = measure_plus(image, &strip, theme::CHROME_BACKGROUND, TAB_BACKGROUND)?;
-    ensure!(plus.across >= 9.0, "the + is {:.1}px across, under a 16px icon's 9.3: {plus:?}", plus.across);
+    ensure!(
+        plus.across >= 9.0,
+        "the + is {:.1}px across, under a 16px icon's 9.3: {plus:?}",
+        plus.across
+    );
     ensure!(
         plus.vertical >= 1.8 && plus.horizontal >= 1.8,
         "the + strokes are {:.2}px and {:.2}px, under two pixels: {plus:?}",
@@ -296,15 +369,28 @@ pub fn strip_colors(ctx: &Ctx) -> Result<Outcome> {
     let image = out.image.as_ref().ok_or("no capture")?;
     let strip = Strip::locate(&out, image)?;
     expect_dominant(image, "background Alt face", strip.face(0), TAB_BACKGROUND)?;
-    image.expect_none("a line on the background Alt face", strip.face_top(0), TAB_ACCENT)?;
+    image.expect_none(
+        "a line on the background Alt face",
+        strip.face_top(0),
+        TAB_ACCENT,
+    )?;
     // Under the inactive face (the active one's shadow is clear of it): the
     // list's padding, the window's background with no pill. Between the
     // faces, 4px of it.
     expect_window_background(image, "under the background face", strip.under_face(0))?;
     expect_window_background(image, "between the faces", strip.after_face(0))?;
     expect_dominant(image, "active Shell face", strip.face(1), theme::BACKGROUND)?;
-    image.expect_none("a line on the active Shell face", strip.face_top(1), theme::ACCENT)?;
-    expect_dominant(image, "top of the active Shell face", strip.face_top(1), theme::BACKGROUND)?;
+    image.expect_none(
+        "a line on the active Shell face",
+        strip.face_top(1),
+        theme::ACCENT,
+    )?;
+    expect_dominant(
+        image,
+        "top of the active Shell face",
+        strip.face_top(1),
+        theme::BACKGROUND,
+    )?;
     Ok(Outcome::Pass)
 }
 
@@ -331,7 +417,11 @@ fn expect_active(out: &Output, count: usize, active: usize, what: &str) -> Resul
 }
 
 fn expect_focus(out: &Output, place: &str, what: &str) -> Result {
-    ensure!(out.dump.focus.as_deref() == Some(place), "{what}: focus {:?}, want {place}", out.dump.focus);
+    ensure!(
+        out.dump.focus.as_deref() == Some(place),
+        "{what}: focus {:?}, want {place}",
+        out.dump.focus
+    );
     Ok(())
 }
 
@@ -340,7 +430,10 @@ fn expect_focus(out: &Output, place: &str, what: &str) -> Result {
 /// strip; home goes to the first and escape gives focus back to its
 /// terminal; left goes to the previous and enter gives focus back.
 pub fn strip_keys(ctx: &Ctx) -> Result<Outcome> {
-    let out = three_tabs(Run::new(ctx, "focus")).action("focus_tab_strip").dump_at(step_time(3) + 1.0).run()?;
+    let out = three_tabs(Run::new(ctx, "focus"))
+        .action("focus_tab_strip")
+        .dump_at(step_time(3) + 1.0)
+        .run()?;
     expect_active(&out, 3, 2, "after focus_tab_strip")?;
     expect_focus(&out, "tabs", "after focus_tab_strip")?;
 
@@ -375,7 +468,10 @@ pub fn strip_keys(ctx: &Ctx) -> Result<Outcome> {
 /// `new_tab` and `close_tab` leave focus in the active tab's terminal, and
 /// a new tab opened while the strip has focus takes focus into its own.
 pub fn actions_keep_focus(ctx: &Ctx) -> Result<Outcome> {
-    let out = shell(Run::new(ctx, "new-tab")).action("new_tab").dump_at(step_time(1) + 1.5).run()?;
+    let out = shell(Run::new(ctx, "new-tab"))
+        .action("new_tab")
+        .dump_at(step_time(1) + 1.5)
+        .run()?;
     expect_active(&out, 2, 1, "after new_tab")?;
     expect_focus(&out, "terminal", "after new_tab")?;
 
@@ -396,4 +492,3 @@ pub fn actions_keep_focus(ctx: &Ctx) -> Result<Outcome> {
     expect_focus(&out, "terminal", "after new_tab from the strip")?;
     Ok(Outcome::Pass)
 }
-

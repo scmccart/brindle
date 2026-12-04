@@ -20,19 +20,36 @@ use super::ChatModel;
 pub enum Summary {
     /// `done` of `total` items completed, and the text of the first item
     /// in progress, else of the first pending one.
-    Items { done: usize, total: usize, current: Option<String> },
+    Items {
+        done: usize,
+        total: usize,
+        current: Option<String>,
+    },
     /// A Markdown plan's first heading, else its first line.
     Markdown { title: String },
 }
 
 fn items_summary(plan: &Plan) -> Summary {
     let PlanBody::Items { items, .. } = &plan.body else {
-        return Summary::Items { done: 0, total: 0, current: None };
+        return Summary::Items {
+            done: 0,
+            total: 0,
+            current: None,
+        };
     };
-    let done = items.iter().filter(|item| item.status == ItemStatus::Completed).count();
+    let done = items
+        .iter()
+        .filter(|item| item.status == ItemStatus::Completed)
+        .count();
     let first = |status: ItemStatus| items.iter().find(|item| item.status == status);
-    let current = first(ItemStatus::InProgress).or_else(|| first(ItemStatus::Pending)).map(|item| item.text.clone());
-    Summary::Items { done, total: items.len(), current }
+    let current = first(ItemStatus::InProgress)
+        .or_else(|| first(ItemStatus::Pending))
+        .map(|item| item.text.clone());
+    Summary::Items {
+        done,
+        total: items.len(),
+        current,
+    }
 }
 
 /// The first heading's text among `parts`, else `text`'s first line that
@@ -49,7 +66,13 @@ fn title_of(text: &str, parts: &[Part]) -> String {
     });
     heading
         .filter(|heading| !heading.is_empty())
-        .unwrap_or_else(|| text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_string())
+        .unwrap_or_else(|| {
+            text.lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or_default()
+                .to_string()
+        })
 }
 
 /// `text` rendered, and whether the renderer panicked, when it is one
@@ -62,7 +85,14 @@ fn rendered(text: &str) -> (Vec<Part>, bool) {
         Ok(parts) => (parts, false),
         Err(_) => {
             let block = RichBlock::Paragraph(Inline::plain(text.to_string()));
-            (vec![Part { range: 0..text.len(), block: Arc::new(block), continues: false }], true)
+            (
+                vec![Part {
+                    range: 0..text.len(),
+                    block: Arc::new(block),
+                    continues: false,
+                }],
+                true,
+            )
         }
     }
 }
@@ -104,7 +134,11 @@ pub enum PlanParts {
     /// The items in the agent's order, and how many its bound left out.
     Items { items: Vec<ShownItem>, omitted: u32 },
     /// The text rendered, its file's path, and whether its end was cut.
-    Markdown { parts: Vec<Part>, path: Option<String>, cut: bool },
+    Markdown {
+        parts: Vec<Part>,
+        path: Option<String>,
+        cut: bool,
+    },
 }
 
 /// A plan as the zone holds it: the plan, its summary and its parts.
@@ -126,18 +160,46 @@ impl ShownPlan {
                     .map(|item| {
                         let (parts, panicked) = rendered(&item.text);
                         failed |= panicked;
-                        ShownItem { status: item.status.clone(), priority: item.priority.clone(), parts }
+                        ShownItem {
+                            status: item.status.clone(),
+                            priority: item.priority.clone(),
+                            parts,
+                        }
                     })
                     .collect();
-                (items_summary(plan), PlanParts::Items { items, omitted: *omitted }, failed)
+                (
+                    items_summary(plan),
+                    PlanParts::Items {
+                        items,
+                        omitted: *omitted,
+                    },
+                    failed,
+                )
             }
             PlanBody::Markdown { text, path, cut } => {
                 let (parts, failed) = rendered(text);
-                let summary = Summary::Markdown { title: title_of(text, &parts) };
-                (summary, PlanParts::Markdown { parts, path: path.clone(), cut: *cut }, failed)
+                let summary = Summary::Markdown {
+                    title: title_of(text, &parts),
+                };
+                (
+                    summary,
+                    PlanParts::Markdown {
+                        parts,
+                        path: path.clone(),
+                        cut: *cut,
+                    },
+                    failed,
+                )
             }
         };
-        (Self { plan: plan.clone(), summary, parts }, failed)
+        (
+            Self {
+                plan: plan.clone(),
+                summary,
+                parts,
+            },
+            failed,
+        )
     }
 
     /// The plan's id: empty for ACP v1's unnamed plan.
@@ -161,21 +223,29 @@ impl Plans {
     /// plan that didn't change keeps its parts. Gives whether anything
     /// changed, and whether a render panicked.
     pub fn set(&mut self, plans: &[Plan]) -> (bool, bool) {
-        if self.shown.len() == plans.len() && self.shown.iter().zip(plans).all(|(shown, plan)| shown.plan == *plan) {
+        if self.shown.len() == plans.len()
+            && self
+                .shown
+                .iter()
+                .zip(plans)
+                .all(|(shown, plan)| shown.plan == *plan)
+        {
             return (false, false);
         }
         let mut failed = false;
         let mut old = std::mem::take(&mut self.shown);
         self.shown = plans
             .iter()
-            .map(|plan| match old.iter().position(|shown| shown.plan == *plan) {
-                Some(at) => old.swap_remove(at),
-                None => {
-                    let (shown, panicked) = ShownPlan::build(plan);
-                    failed |= panicked;
-                    shown
-                }
-            })
+            .map(
+                |plan| match old.iter().position(|shown| shown.plan == *plan) {
+                    Some(at) => old.swap_remove(at),
+                    None => {
+                        let (shown, panicked) = ShownPlan::build(plan);
+                        failed |= panicked;
+                        shown
+                    }
+                },
+            )
             .collect();
         (true, failed)
     }
@@ -190,7 +260,10 @@ impl Plans {
 
     /// Whether the plans show their items or text.
     pub fn open(&self) -> bool {
-        matches!(self.by_hand.or(self.policy).unwrap_or(Shown::Closed), Shown::Open)
+        matches!(
+            self.by_hand.or(self.policy).unwrap_or(Shown::Closed),
+            Shown::Open
+        )
     }
 
     /// A press on a plan's line, or `toggle_agent_plan`: the plans open or
@@ -199,7 +272,11 @@ impl Plans {
         if self.shown.is_empty() {
             return false;
         }
-        self.by_hand = Some(if self.open() { Shown::Closed } else { Shown::Open });
+        self.by_hand = Some(if self.open() {
+            Shown::Closed
+        } else {
+            Shown::Open
+        });
         true
     }
 
@@ -252,15 +329,29 @@ mod tests {
     }
 
     fn item(text: &str, status: ItemStatus) -> PlanItem {
-        PlanItem { text: text.into(), status, priority: Priority::Medium }
+        PlanItem {
+            text: text.into(),
+            status,
+            priority: Priority::Medium,
+        }
     }
 
     fn checklist(id: &str, items: Vec<PlanItem>) -> Plan {
-        Plan { id: id.into(), body: PlanBody::Items { items, omitted: 0 } }
+        Plan {
+            id: id.into(),
+            body: PlanBody::Items { items, omitted: 0 },
+        }
     }
 
     fn markdown_plan(id: &str, text: &str) -> Plan {
-        Plan { id: id.into(), body: PlanBody::Markdown { text: text.into(), path: None, cut: false } }
+        Plan {
+            id: id.into(),
+            body: PlanBody::Markdown {
+                text: text.into(),
+                path: None,
+                cut: false,
+            },
+        }
     }
 
     /// Each status its own mark, an unknown one not done; the line for
@@ -272,22 +363,44 @@ mod tests {
             ItemStatus::InProgress,
             ItemStatus::Completed,
             ItemStatus::Cancelled,
-            ItemStatus::Other { name: "blocked".into() },
+            ItemStatus::Other {
+                name: "blocked".into(),
+            },
         ]
         .map(|status| plan_status(&status));
         use PlanStatus::{Cancelled, Completed, InProgress, Pending};
         assert_eq!(marks, [Pending, InProgress, Completed, Cancelled, Pending]);
-        let items = |omitted| PlanParts::Items { items: Vec::new(), omitted };
-        let text = |cut| PlanParts::Markdown { parts: Vec::new(), path: None, cut };
+        let items = |omitted| PlanParts::Items {
+            items: Vec::new(),
+            omitted,
+        };
+        let text = |cut| PlanParts::Markdown {
+            parts: Vec::new(),
+            path: None,
+            cut,
+        };
         assert_eq!(left_out(&items(0)), None);
-        assert_eq!(left_out(&items(1)).as_deref(), Some("1 more item not shown"));
-        assert_eq!(left_out(&items(12)).as_deref(), Some("12 more items not shown"));
+        assert_eq!(
+            left_out(&items(1)).as_deref(),
+            Some("1 more item not shown")
+        );
+        assert_eq!(
+            left_out(&items(12)).as_deref(),
+            Some("12 more items not shown")
+        );
         assert_eq!(left_out(&text(false)), None);
-        assert_eq!(left_out(&text(true)).as_deref(), Some("The rest of the plan wasn't kept"));
+        assert_eq!(
+            left_out(&text(true)).as_deref(),
+            Some("The rest of the plan wasn't kept")
+        );
     }
 
     fn summary(done: usize, total: usize, current: Option<&str>) -> Summary {
-        Summary::Items { done, total, current: current.map(str::to_owned) }
+        Summary::Items {
+            done,
+            total,
+            current: current.map(str::to_owned),
+        }
     }
 
     #[test]
@@ -300,7 +413,10 @@ mod tests {
                 _ => item(&format!("step {n}"), ItemStatus::Pending),
             })
             .collect();
-        assert_eq!(plan_summary(&checklist("", seven)), summary(3, 7, Some("Run the tests")));
+        assert_eq!(
+            plan_summary(&checklist("", seven)),
+            summary(3, 7, Some("Run the tests"))
+        );
         // With none in progress, the first pending one.
         let pending = vec![
             item("Read", ItemStatus::Completed),
@@ -308,22 +424,44 @@ mod tests {
             item("Write", ItemStatus::Pending),
             item("Ship", ItemStatus::Pending),
         ];
-        assert_eq!(plan_summary(&checklist("", pending)), summary(1, 4, Some("Write")));
+        assert_eq!(
+            plan_summary(&checklist("", pending)),
+            summary(1, 4, Some("Write"))
+        );
         // All completed: no current step; cancelled and other statuses
         // aren't completed.
-        let done = vec![item("Read", ItemStatus::Completed), item("Write", ItemStatus::Completed)];
+        let done = vec![
+            item("Read", ItemStatus::Completed),
+            item("Write", ItemStatus::Completed),
+        ];
         assert_eq!(plan_summary(&checklist("", done)), summary(2, 2, None));
-        let other = vec![item("Read", ItemStatus::Other { name: "blocked".into() })];
+        let other = vec![item(
+            "Read",
+            ItemStatus::Other {
+                name: "blocked".into(),
+            },
+        )];
         assert_eq!(plan_summary(&checklist("", other)), summary(0, 1, None));
-        assert_eq!(plan_summary(&checklist("", Vec::new())), summary(0, 0, None));
+        assert_eq!(
+            plan_summary(&checklist("", Vec::new())),
+            summary(0, 0, None)
+        );
     }
 
     #[test]
     fn a_markdown_plans_summary_is_its_first_heading_else_its_first_line() {
         let title = |text: &str| plan_summary(&markdown_plan("design", text));
-        let named = |title: &str| Summary::Markdown { title: title.into() };
-        assert_eq!(title("Intro line\n\n# Migration\n\n## Steps"), named("Migration"));
-        assert_eq!(title("Migration plan\n==============\n\ntext"), named("Migration plan"));
+        let named = |title: &str| Summary::Markdown {
+            title: title.into(),
+        };
+        assert_eq!(
+            title("Intro line\n\n# Migration\n\n## Steps"),
+            named("Migration")
+        );
+        assert_eq!(
+            title("Migration plan\n==============\n\ntext"),
+            named("Migration plan")
+        );
         assert_eq!(title("\n\n  First line  \nsecond"), named("First line"));
         assert_eq!(title("- a list item\n- another"), named("- a list item"));
         assert_eq!(title(""), named(""));
@@ -334,24 +472,43 @@ mod tests {
     fn the_parts_render_each_items_text_and_a_texts_blocks_with_its_path() {
         let mut plans = Plans::default();
         let items = vec![
-            PlanItem { text: "Fix `main`".into(), status: ItemStatus::InProgress, priority: Priority::High },
+            PlanItem {
+                text: "Fix `main`".into(),
+                status: ItemStatus::InProgress,
+                priority: Priority::High,
+            },
             item("Ship", ItemStatus::Pending),
         ];
         let text = Plan {
             id: "design".into(),
-            body: PlanBody::Markdown { text: "# Migration\n\nMove it.".into(), path: Some("/p/PLAN.md".into()), cut: true },
+            body: PlanBody::Markdown {
+                text: "# Migration\n\nMove it.".into(),
+                path: Some("/p/PLAN.md".into()),
+                cut: true,
+            },
         };
         let mut list = checklist("", items);
         if let PlanBody::Items { omitted, .. } = &mut list.body {
             *omitted = 3;
         }
         assert_eq!(plans.set(&[list, text]), (true, false));
-        let [first, second] = plans.plans() else { panic!("two plans") };
-        let PlanParts::Items { items, omitted: 3 } = &first.parts else { panic!("{:?}", first.parts) };
+        let [first, second] = plans.plans() else {
+            panic!("two plans")
+        };
+        let PlanParts::Items { items, omitted: 3 } = &first.parts else {
+            panic!("{:?}", first.parts)
+        };
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].priority, Priority::High);
         assert_eq!(markdown::shown_text(&items[0].parts[0].block), "Fix main");
-        let PlanParts::Markdown { parts, path: Some(path), cut: true } = &second.parts else { panic!("{:?}", second.parts) };
+        let PlanParts::Markdown {
+            parts,
+            path: Some(path),
+            cut: true,
+        } = &second.parts
+        else {
+            panic!("{:?}", second.parts)
+        };
         assert_eq!((parts.len(), path.as_str()), (2, "/p/PLAN.md"));
         assert_eq!(markdown::kind_word(&parts[0].block), "heading:1");
         assert_eq!(second.id(), "design");
@@ -362,12 +519,18 @@ mod tests {
     /// `agents-markdown-long-blocks`).
     #[test]
     fn a_plans_long_table_is_one_part() {
-        let rows: String = (1..=120).map(|row| format!("| {row} | v{row} |\n")).collect();
+        let rows: String = (1..=120)
+            .map(|row| format!("| {row} | v{row} |\n"))
+            .collect();
         let text = format!("| N | Value |\n| --- | --- |\n{rows}");
         let mut plans = Plans::default();
         plans.set(&[markdown_plan("long", &text)]);
-        let [plan] = plans.plans() else { panic!("one plan") };
-        let PlanParts::Markdown { parts, .. } = &plan.parts else { panic!("{:?}", plan.parts) };
+        let [plan] = plans.plans() else {
+            panic!("one plan")
+        };
+        let PlanParts::Markdown { parts, .. } = &plan.parts else {
+            panic!("{:?}", plan.parts)
+        };
         assert_eq!(parts.len(), 1);
         assert!(!parts[0].continues);
         assert_eq!(markdown::kind_word(&parts[0].block), "table");
@@ -428,9 +591,17 @@ mod tests {
         let text = markdown_plan("design", "# D");
         let absorbed = zone.replay(&[ready(), Event::Plan { plan: text.clone() }]);
         assert!(absorbed.plans_changed);
-        let ids: Vec<&str> = zone.model.plans().plans().iter().map(ShownPlan::id).collect();
+        let ids: Vec<&str> = zone
+            .model
+            .plans()
+            .plans()
+            .iter()
+            .map(ShownPlan::id)
+            .collect();
         assert_eq!(ids, ["design"]);
-        zone.feed(&[Event::PlanRemoved { id: "design".into() }]);
+        zone.feed(&[Event::PlanRemoved {
+            id: "design".into(),
+        }]);
         assert!(zone.model.plans().is_empty());
     }
 

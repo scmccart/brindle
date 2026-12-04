@@ -43,12 +43,18 @@ pub const LOCAL_LINE_END: LineEnd = LineEnd::Lf;
 pub enum LocalDirectory {
     /// The foreground process's own, read from the system
     /// ([`PtyProcess::working_directory`]).
-    #[cfg_attr(windows, allow(dead_code, reason = "Windows can't read another process's directory"))]
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Windows can't read another process's directory")
+    )]
     Process,
     /// The one the program last reported (OSC 7, 9;9), if it exists: the
     /// system gives no other. It is a path the program chose, so whether
     /// it exists is checked off the UI thread (`dir_check`).
-    #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows has to take the program's word"))]
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only Windows has to take the program's word")
+    )]
     Reported,
 }
 
@@ -65,12 +71,18 @@ pub const LOCAL_DIRECTORY: LocalDirectory = LocalDirectory::Process;
 pub enum LocalForeground {
     /// The PTY's foreground process group, read from the system when a
     /// title asks for it ([`PtyProcess::foreground_name`]).
-    #[cfg_attr(windows, allow(dead_code, reason = "Windows has no foreground process group"))]
+    #[cfg_attr(
+        windows,
+        allow(dead_code, reason = "Windows has no foreground process group")
+    )]
     Group,
     /// The newest descendant of the tab's program, with its elevation,
     /// found by the title tick off the UI thread ([`detect`]) and kept on
     /// the terminal until the next tick.
-    #[cfg_attr(not(windows), allow(dead_code, reason = "only Windows has to look at every process"))]
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only Windows has to look at every process")
+    )]
     Descendant,
 }
 
@@ -101,7 +113,9 @@ struct Snapshot {
 impl Snapshot {
     #[cfg(windows)]
     fn take() -> Self {
-        Self { rows: windows_rows() }
+        Self {
+            rows: windows_rows(),
+        }
     }
 
     #[cfg(not(windows))]
@@ -134,7 +148,8 @@ pub struct Detected {
 /// `root` isn't in `rows`.
 pub fn newest_descendant(rows: &[ProcessRow], root: u32) -> Option<Descendant> {
     let is_host = |row: &ProcessRow| {
-        row.exe.eq_ignore_ascii_case("conhost.exe") || row.exe.eq_ignore_ascii_case("OpenConsole.exe")
+        row.exe.eq_ignore_ascii_case("conhost.exe")
+            || row.exe.eq_ignore_ascii_case("OpenConsole.exe")
     };
     let mut current = rows.iter().find(|row| row.pid == root)?;
     // A pid reused by a descendant could make a cycle; the depth bounds it.
@@ -150,10 +165,15 @@ pub fn newest_descendant(rows: &[ProcessRow], root: u32) -> Option<Descendant> {
     }
     let exe = current.exe.as_str();
     let name = match exe.len().checked_sub(4) {
-        Some(stem) if exe.is_char_boundary(stem) && exe[stem..].eq_ignore_ascii_case(".exe") => &exe[..stem],
+        Some(stem) if exe.is_char_boundary(stem) && exe[stem..].eq_ignore_ascii_case(".exe") => {
+            &exe[..stem]
+        }
         _ => exe,
     };
-    Some(Descendant { pid: current.pid, name: name.to_string() })
+    Some(Descendant {
+        pid: current.pid,
+        name: name.to_string(),
+    })
 }
 
 /// The elevations read so far, by pid, so a process's token is read once
@@ -226,18 +246,25 @@ pub fn detect(roots: &[u32], cache: &mut ElevationCache) -> Vec<Option<Detected>
 pub fn elevation(pid: u32) -> Elevation {
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
     use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
 
     // SAFETY: plain arguments; the handle is owned below.
-    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
         return Elevation::Unknown;
     };
     // SAFETY: a fresh handle nothing else owns; dropping it closes it.
     let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
     let mut token = HANDLE::default();
     // SAFETY: a live process handle; the token handle is owned below.
-    if unsafe { OpenProcessToken(HANDLE(process.as_raw_handle()), TOKEN_QUERY, &mut token) }.is_err() {
+    if unsafe { OpenProcessToken(HANDLE(process.as_raw_handle()), TOKEN_QUERY, &mut token) }
+        .is_err()
+    {
         return Elevation::Unknown;
     }
     // SAFETY: a fresh handle nothing else owns; dropping it closes it.
@@ -272,17 +299,27 @@ pub fn elevation(_pid: u32) -> Elevation {
 fn windows_rows() -> Vec<ProcessRow> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
     };
     let mut rows = Vec::new();
     // SAFETY: a process snapshot, walked with a correctly sized entry and
     // closed afterwards.
     unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return rows };
-        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return rows;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
         let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
         while more {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
             rows.push(ProcessRow {
                 pid: entry.th32ProcessID,
                 parent: entry.th32ParentProcessID,
@@ -377,7 +414,13 @@ mod walk_tests {
     use super::*;
 
     fn rows(list: &[(u32, u32, &str)]) -> Vec<ProcessRow> {
-        list.iter().map(|&(pid, parent, exe)| ProcessRow { pid, parent, exe: exe.into() }).collect()
+        list.iter()
+            .map(|&(pid, parent, exe)| ProcessRow {
+                pid,
+                parent,
+                exe: exe.into(),
+            })
+            .collect()
     }
 
     /// The title the walk gives.
@@ -399,7 +442,11 @@ mod walk_tests {
 
     #[test]
     fn follows_a_chain_down() {
-        let rows = rows(&[(100, 50, "pwsh.exe"), (200, 100, "cmd.exe"), (300, 200, "python.exe")]);
+        let rows = rows(&[
+            (100, 50, "pwsh.exe"),
+            (200, 100, "cmd.exe"),
+            (300, 200, "python.exe"),
+        ]);
         assert_eq!(name(&rows, 100).as_deref(), Some("python"));
         assert_eq!(pid(&rows, 100), Some(300));
         assert_eq!(pid(&rows, 200), Some(300), "from any root on the chain");
@@ -407,7 +454,12 @@ mod walk_tests {
 
     #[test]
     fn the_highest_pid_wins_among_siblings() {
-        let rows = rows(&[(100, 50, "cmd.exe"), (300, 100, "ping.exe"), (250, 100, "timeout.exe"), (900, 250, "x.exe")]);
+        let rows = rows(&[
+            (100, 50, "cmd.exe"),
+            (300, 100, "ping.exe"),
+            (250, 100, "timeout.exe"),
+            (900, 250, "x.exe"),
+        ]);
         assert_eq!(name(&rows, 100).as_deref(), Some("ping"));
         assert_eq!(pid(&rows, 100), Some(300));
     }
@@ -418,12 +470,19 @@ mod walk_tests {
         assert_eq!(name(&rows, 1).as_deref(), Some("NOTEPAD"));
         assert_eq!(name(&rows, 2).as_deref(), Some("make"));
         assert_eq!(name(&rows, 3).as_deref(), Some(""));
-        assert_eq!([pid(&rows, 1), pid(&rows, 2), pid(&rows, 3)], [Some(1), Some(2), Some(3)]);
+        assert_eq!(
+            [pid(&rows, 1), pid(&rows, 2), pid(&rows, 3)],
+            [Some(1), Some(2), Some(3)]
+        );
     }
 
     #[test]
     fn console_hosts_are_skipped() {
-        let rows = rows(&[(100, 50, "cmd.exe"), (400, 100, "conhost.exe"), (500, 100, "OpenConsole.exe")]);
+        let rows = rows(&[
+            (100, 50, "cmd.exe"),
+            (400, 100, "conhost.exe"),
+            (500, 100, "OpenConsole.exe"),
+        ]);
         assert_eq!(name(&rows, 100).as_deref(), Some("cmd"));
         assert_eq!(pid(&rows, 100), Some(100), "never a console host's pid");
     }
@@ -438,10 +497,16 @@ mod walk_tests {
     }
 
     /// A probe that answers from `known` and counts what it was asked.
-    fn reader<'a>(known: &'a [(u32, Elevation)], asked: &'a mut Vec<u32>) -> impl FnMut(u32) -> Elevation + 'a {
+    fn reader<'a>(
+        known: &'a [(u32, Elevation)],
+        asked: &'a mut Vec<u32>,
+    ) -> impl FnMut(u32) -> Elevation + 'a {
         move |pid| {
             asked.push(pid);
-            known.iter().find(|(at, _)| *at == pid).map_or(Elevation::Unknown, |(_, elevation)| *elevation)
+            known
+                .iter()
+                .find(|(at, _)| *at == pid)
+                .map_or(Elevation::Unknown, |(_, elevation)| *elevation)
         }
     }
 
@@ -459,16 +524,31 @@ mod walk_tests {
         ]);
         let known = [(400, Elevation::Elevated), (500, Elevation::Standard)];
         let mut asked = Vec::new();
-        let found = detect_in(&rows, &[100, 500, 999], &mut ElevationCache::default(), reader(&known, &mut asked));
+        let found = detect_in(
+            &rows,
+            &[100, 500, 999],
+            &mut ElevationCache::default(),
+            reader(&known, &mut asked),
+        );
         assert_eq!(
             found,
             [
-                Some(Detected { name: "pwsh".into(), elevation: Elevation::Elevated }),
-                Some(Detected { name: "cmd".into(), elevation: Elevation::Standard }),
+                Some(Detected {
+                    name: "pwsh".into(),
+                    elevation: Elevation::Elevated
+                }),
+                Some(Detected {
+                    name: "cmd".into(),
+                    elevation: Elevation::Standard
+                }),
                 None,
             ]
         );
-        assert_eq!(asked, [400, 500], "only the foreground processes are read; never a root not running");
+        assert_eq!(
+            asked,
+            [400, 500],
+            "only the foreground processes are read; never a root not running"
+        );
     }
 
     #[test]
@@ -479,7 +559,13 @@ mod walk_tests {
         let mut asked = Vec::new();
         for _ in 0..3 {
             let found = detect_in(&rows, &[100], &mut cache, reader(&known, &mut asked));
-            assert_eq!(found, [Some(Detected { name: "python".into(), elevation: Elevation::Standard })]);
+            assert_eq!(
+                found,
+                [Some(Detected {
+                    name: "python".into(),
+                    elevation: Elevation::Standard
+                })]
+            );
         }
         assert_eq!(asked, [200]);
     }
@@ -493,14 +579,26 @@ mod walk_tests {
         let mut asked = Vec::new();
         for _ in 0..2 {
             let found = detect_in(&rows, &[100], &mut cache, reader(&[], &mut asked));
-            assert_eq!(found, [Some(Detected { name: "pwsh".into(), elevation: Elevation::Unknown })]);
+            assert_eq!(
+                found,
+                [Some(Detected {
+                    name: "pwsh".into(),
+                    elevation: Elevation::Unknown
+                })]
+            );
         }
         assert_eq!(asked, [100, 100]);
         let readable = [(100, Elevation::Elevated)];
         let mut asked = Vec::new();
         for _ in 0..2 {
             let found = detect_in(&rows, &[100], &mut cache, reader(&readable, &mut asked));
-            assert_eq!(found, [Some(Detected { name: "pwsh".into(), elevation: Elevation::Elevated })]);
+            assert_eq!(
+                found,
+                [Some(Detected {
+                    name: "pwsh".into(),
+                    elevation: Elevation::Elevated
+                })]
+            );
         }
         assert_eq!(asked, [100]);
     }
@@ -516,19 +614,54 @@ mod walk_tests {
         detect_in(&before, &[100], &mut cache, reader(&elevated, &mut asked));
         // pwsh ended: the next look has no 200, and forgets it.
         let ended = rows(&[(100, 50, "cmd.exe")]);
-        let found = detect_in(&ended, &[100], &mut cache, reader(&[(100, Elevation::Standard)], &mut asked));
-        assert_eq!(found, [Some(Detected { name: "cmd".into(), elevation: Elevation::Standard })]);
+        let found = detect_in(
+            &ended,
+            &[100],
+            &mut cache,
+            reader(&[(100, Elevation::Standard)], &mut asked),
+        );
+        assert_eq!(
+            found,
+            [Some(Detected {
+                name: "cmd".into(),
+                elevation: Elevation::Standard
+            })]
+        );
         // 200 again, now a standard python.
         let reused = rows(&[(100, 50, "cmd.exe"), (200, 100, "python.exe")]);
-        let found = detect_in(&reused, &[100], &mut cache, reader(&[(200, Elevation::Standard)], &mut asked));
-        assert_eq!(found, [Some(Detected { name: "python".into(), elevation: Elevation::Standard })]);
+        let found = detect_in(
+            &reused,
+            &[100],
+            &mut cache,
+            reader(&[(200, Elevation::Standard)], &mut asked),
+        );
+        assert_eq!(
+            found,
+            [Some(Detected {
+                name: "python".into(),
+                elevation: Elevation::Standard
+            })]
+        );
         assert_eq!(asked, [200, 100, 200]);
     }
 
     #[test]
     fn no_look_finds_nothing_and_off_windows_no_token_is_read() {
-        assert_eq!(detect_in(&[], &[100], &mut ElevationCache::default(), |_| Elevation::Elevated), [None]);
-        assert!(detect_in(&rows(&[(1, 0, "a.exe")]), &[], &mut ElevationCache::default(), |_| Elevation::Elevated).is_empty());
+        assert_eq!(
+            detect_in(&[], &[100], &mut ElevationCache::default(), |_| {
+                Elevation::Elevated
+            }),
+            [None]
+        );
+        assert!(
+            detect_in(
+                &rows(&[(1, 0, "a.exe")]),
+                &[],
+                &mut ElevationCache::default(),
+                |_| Elevation::Elevated
+            )
+            .is_empty()
+        );
         #[cfg(not(windows))]
         assert_eq!(elevation(std::process::id()), Elevation::Unknown);
     }
@@ -544,7 +677,11 @@ mod windows_tests {
     #[test]
     fn reads_this_processes_elevation() {
         let elevated = brindle_remote_protocol::win::is_elevated().unwrap();
-        let expected = if elevated { Elevation::Elevated } else { Elevation::Standard };
+        let expected = if elevated {
+            Elevation::Elevated
+        } else {
+            Elevation::Standard
+        };
         assert_eq!(elevation(std::process::id()), expected);
     }
 
@@ -569,9 +706,17 @@ mod windows_tests {
     /// and a root that isn't running finds nothing.
     #[test]
     fn a_look_at_this_machine_finds_this_process() {
-        let found = detect(&[std::process::id(), u32::MAX - 3], &mut ElevationCache::default());
+        let found = detect(
+            &[std::process::id(), u32::MAX - 3],
+            &mut ElevationCache::default(),
+        );
         assert_eq!(found.len(), 2);
-        assert!(found[0].as_ref().is_some_and(|found| !found.name.is_empty()), "{found:?}");
+        assert!(
+            found[0]
+                .as_ref()
+                .is_some_and(|found| !found.name.is_empty()),
+            "{found:?}"
+        );
         assert_eq!(found[1], None);
     }
 }
@@ -589,7 +734,10 @@ mod tests {
 
     #[test]
     fn tpgid_is_counted_from_the_last_parenthesis() {
-        assert_eq!(parse_tpgid("42 (bash) S 1 42 42 34816 4321 4194560 0 0"), Some(4321));
+        assert_eq!(
+            parse_tpgid("42 (bash) S 1 42 42 34816 4321 4194560 0 0"),
+            Some(4321)
+        );
         assert_eq!(parse_tpgid("42 (a) b (c)) S 1 42 42 34816 77 0"), Some(77));
         assert_eq!(parse_tpgid("42 (sleep) S 1 42 42 0 -1 0"), None);
         assert_eq!(parse_tpgid("42 (sleep) S 1"), None);
@@ -608,11 +756,18 @@ mod tests {
         let (mut master, mut slave) = (-1, -1);
         // SAFETY: openpty fills both fds on success; they are owned below.
         let opened = unsafe {
-            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null())
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
         };
         assert_eq!(opened, 0);
         // SAFETY: freshly opened, owned here.
-        let (_master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        let (_master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
         let mut command = Command::new("sh");
         command
             .args(["-c", "set -m; sleep 30; :"])

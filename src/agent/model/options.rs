@@ -1,7 +1,9 @@
 //! Slash commands and session options (OpenSpec change `agents-commands`):
 //! the completion list and its keys, and the option commands.
 
-use crate::agent::commands::{self, Completion, CompletionAction, CompletionKey, Local, OptionItem, Pick, Stage};
+use crate::agent::commands::{
+    self, Completion, CompletionAction, CompletionKey, Local, OptionItem, Pick, Stage,
+};
 use crate::agent::transcript::{OptionControl, SessionOption};
 use brindle_remote_protocol::client::OptionValue;
 
@@ -17,7 +19,11 @@ pub enum KeyOutcome {
     Text(String, usize),
     /// Ask the server to set option `option` (named `name`) to `value`,
     /// the input emptied.
-    Set { option: String, name: String, value: OptionValue },
+    Set {
+        option: String,
+        name: String,
+        value: OptionValue,
+    },
     /// A file couldn't be attached (OpenSpec change `agents-file-mentions`):
     /// the notice line's words, the text kept.
     Refused(String),
@@ -50,12 +56,18 @@ impl ChatModel {
     /// Whether the session offers options (`agent_options` is listed), and
     /// a mode option `agent_next_mode` can step.
     pub fn has_options(&self) -> (bool, bool) {
-        (!self.options.is_empty(), commands::next_mode(&self.options).is_some())
+        (
+            !self.options.is_empty(),
+            commands::next_mode(&self.options).is_some(),
+        )
     }
 
     /// Option `id`'s name, else the id.
     pub fn option_name(&self, id: &str) -> String {
-        self.options.iter().find(|option| option.id == id).map_or_else(|| id.to_string(), |option| option.name.clone())
+        self.options
+            .iter()
+            .find(|option| option.id == id)
+            .map_or_else(|| id.to_string(), |option| option.name.clone())
     }
 
     /// The set a press on option `id` under the input asks for, when it is
@@ -63,7 +75,9 @@ impl ChatModel {
     pub fn footer_flip(&self, id: &str) -> Option<(String, OptionValue)> {
         let option = self.options.iter().find(|option| option.id == id)?;
         match &option.kind {
-            OptionControl::Toggle { on } => Some((option.name.clone(), OptionValue::Toggle { on: !on })),
+            OptionControl::Toggle { on } => {
+                Some((option.name.clone(), OptionValue::Toggle { on: !on }))
+            }
             OptionControl::Select { .. } => None,
         }
     }
@@ -90,7 +104,11 @@ impl ChatModel {
         if !commands::in_command(text, cursor) {
             self.dismissed = false;
         }
-        let slash = if self.dismissed { None } else { commands::completion(text, cursor, &self.commands, &self.options) };
+        let slash = if self.dismissed {
+            None
+        } else {
+            commands::completion(text, cursor, &self.commands, &self.options)
+        };
         let fresh = match slash {
             Some(slash) => {
                 self.follow_mention(true);
@@ -99,8 +117,14 @@ impl ChatModel {
             None => self.follow_mention(self.dismissed),
         };
         self.completion = match (fresh, self.completion.take()) {
-            (Some(mut fresh), Some(old)) if fresh.stage == old.stage && fresh.query == old.query => {
-                if let Some(at) = old.items.get(old.highlighted).and_then(|kept| fresh.items.iter().position(|i| i == kept)) {
+            (Some(mut fresh), Some(old))
+                if fresh.stage == old.stage && fresh.query == old.query =>
+            {
+                if let Some(at) = old
+                    .items
+                    .get(old.highlighted)
+                    .and_then(|kept| fresh.items.iter().position(|i| i == kept))
+                {
                     fresh.highlighted = at;
                 }
                 Some(fresh)
@@ -148,7 +172,12 @@ impl ChatModel {
     /// Row `label` of the list was pressed: taken as enter takes the
     /// highlighted one. `None` when no row has it now.
     pub fn suggestion_pressed(&mut self, label: &str) -> Option<KeyOutcome> {
-        let item = self.completion.as_ref()?.items.iter().position(|item| item.label == label)?;
+        let item = self
+            .completion
+            .as_ref()?
+            .items
+            .iter()
+            .position(|item| item.label == label)?;
         self.take(item)
     }
 
@@ -162,7 +191,11 @@ impl ChatModel {
                 let (option, value) = (option.clone(), value.clone());
                 let name = self.option_name(&option);
                 self.completion = None;
-                Some(KeyOutcome::Set { option, name, value })
+                Some(KeyOutcome::Set {
+                    option,
+                    name,
+                    value,
+                })
             }
             (Stage::Commands, Pick::Command { .. }) => {
                 let (text, cursor) = commands::accept(&self.draft.0, completion, item)?;
@@ -191,8 +224,8 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::transcript::Event;
     use super::super::prompt::Why;
+    use crate::agent::transcript::Event;
 
     use super::super::harness::*;
     use super::super::*;
@@ -209,16 +242,41 @@ mod tests {
         let set = zone.model.submit("/model sonnet", false);
         assert_eq!(
             set,
-            Submit::Set { option: "model".into(), name: "Model".into(), value: OptionValue::Choice { value: "sonnet".into() } }
+            Submit::Set {
+                option: "model".into(),
+                name: "Model".into(),
+                value: OptionValue::Choice {
+                    value: "sonnet".into()
+                }
+            }
         );
-        assert_eq!(zone.model.submit("/mode", false), Submit::Choose { option: "mode".into() });
-        assert_eq!(zone.model.submit("/model gpt", false), Submit::Nothing(Why::NoSuchChoice));
+        assert_eq!(
+            zone.model.submit("/mode", false),
+            Submit::Choose {
+                option: "mode".into()
+            }
+        );
+        assert_eq!(
+            zone.model.submit("/model gpt", false),
+            Submit::Nothing(Why::NoSuchChoice)
+        );
         assert_eq!(zone.model.refusal(), Some("Model has no choice \"gpt\""));
-        assert_eq!(zone.model.submit("/model gpt", true), Submit::Nothing(Why::Composing), "composing");
+        assert_eq!(
+            zone.model.submit("/model gpt", true),
+            Submit::Nothing(Why::Composing),
+            "composing"
+        );
         zone.feed(&[turn(TurnState::Idle)]);
-        assert_eq!(zone.model.submit("  /compact now", false), Submit::Send("/compact now".into()));
+        assert_eq!(
+            zone.model.submit("  /compact now", false),
+            Submit::Send("/compact now".into())
+        );
         assert_eq!(zone.model.refusal(), None);
-        assert_eq!(zone.model.submit("  plain", false), Submit::Send("  plain".into()), "not a command: as typed");
+        assert_eq!(
+            zone.model.submit("  plain", false),
+            Submit::Send("  plain".into()),
+            "not a command: as typed"
+        );
     }
 
     /// `agents-commands` 6.1: the list follows the text, its keys move,
@@ -227,27 +285,59 @@ mod tests {
     #[test]
     fn the_completion_list_follows_the_text_and_takes_its_keys() {
         let mut zone = with_lists();
-        assert_eq!(zone.model.completion_key(CompletionKey::Down), None, "no list, no key");
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Down),
+            None,
+            "no list, no key"
+        );
         assert!(zone.model.typed("/", 1, false));
-        assert_eq!(zone.model.completion().map(|c| c.items.len()), Some(5), "two commands, three options");
+        assert_eq!(
+            zone.model.completion().map(|c| c.items.len()),
+            Some(5),
+            "two commands, three options"
+        );
         assert!(!zone.model.typed("/c", 2, true), "composing leaves it");
         assert!(zone.model.typed("/co", 3, false));
-        assert_eq!(zone.model.completion_key(CompletionKey::Down), Some(KeyOutcome::Redraw));
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Down),
+            Some(KeyOutcome::Redraw)
+        );
         assert_eq!(zone.model.completion().map(|c| c.highlighted), Some(1));
-        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Text("/context ".into(), 9)));
-        assert!(zone.model.completion().is_none(), "the command's words take no list");
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Enter),
+            Some(KeyOutcome::Text("/context ".into(), 9))
+        );
+        assert!(
+            zone.model.completion().is_none(),
+            "the command's words take no list"
+        );
         zone.model.typed("/co", 3, false);
-        assert_eq!(zone.model.completion_key(CompletionKey::Escape), Some(KeyOutcome::Redraw));
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Escape),
+            Some(KeyOutcome::Redraw)
+        );
         assert!(zone.model.completion().is_none());
         zone.model.typed("/com", 4, false);
-        assert!(zone.model.completion().is_none(), "dismissed while the word is a command");
+        assert!(
+            zone.model.completion().is_none(),
+            "dismissed while the word is a command"
+        );
         zone.model.typed("", 0, false);
         zone.model.typed("/mo", 3, false);
-        assert!(zone.model.completion().is_some(), "dismissal ends with the command word");
-        assert_eq!(zone.model.suggestion_pressed("/model"), Some(KeyOutcome::Text("/model ".into(), 7)));
+        assert!(
+            zone.model.completion().is_some(),
+            "dismissal ends with the command word"
+        );
+        assert_eq!(
+            zone.model.suggestion_pressed("/model"),
+            Some(KeyOutcome::Text("/model ".into(), 7))
+        );
         let choices = zone.model.completion().expect("the model's choices");
         assert_eq!(choices.highlighted, 0, "on the current choice, opus");
-        assert_eq!(zone.model.completion_key(CompletionKey::Tab), Some(KeyOutcome::Text("/model Opus".into(), 11)));
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Tab),
+            Some(KeyOutcome::Text("/model Opus".into(), 11))
+        );
         zone.model.typed("/model ", 7, false);
         zone.model.completion_key(CompletionKey::Down);
         assert_eq!(
@@ -255,7 +345,9 @@ mod tests {
             Some(KeyOutcome::Set {
                 option: "model".into(),
                 name: "Model".into(),
-                value: OptionValue::Choice { value: "sonnet".into() }
+                value: OptionValue::Choice {
+                    value: "sonnet".into()
+                }
             })
         );
         assert_eq!(zone.model.suggestion_pressed("/nothing"), None);
@@ -267,25 +359,65 @@ mod tests {
     #[test]
     fn a_set_options_answer() {
         let mut zone = with_lists();
-        zone.model.sent(3, Sent::SetOption { name: "Model".into() });
+        zone.model.sent(
+            3,
+            Sent::SetOption {
+                name: "Model".into(),
+            },
+        );
         assert_eq!(zone.model.replied(3, Ok(())), Replied::Nothing);
-        zone.model.sent(4, Sent::SetOption { name: "Model".into() });
+        zone.model.sent(
+            4,
+            Sent::SetOption {
+                name: "Model".into(),
+            },
+        );
         assert_eq!(
-            zone.model.replied(4, Err("session 2: an earlier change of an option hasn't been answered yet".into())),
-            Replied::OptionRefused("Model wasn't changed: an earlier change of an option hasn't been answered yet".into())
+            zone.model.replied(
+                4,
+                Err("session 2: an earlier change of an option hasn't been answered yet".into())
+            ),
+            Replied::OptionRefused(
+                "Model wasn't changed: an earlier change of an option hasn't been answered yet"
+                    .into()
+            )
         );
         assert_eq!(zone.model.refusal(), None, "not beside the input");
-        assert_eq!(zone.model.not_sent(Sent::SetOption { name: "Model".into() }, NotSent::Gone), Replied::Nothing);
+        assert_eq!(
+            zone.model.not_sent(
+                Sent::SetOption {
+                    name: "Model".into()
+                },
+                NotSent::Gone
+            ),
+            Replied::Nothing
+        );
         assert_eq!(zone.model.refusal(), Some(UNSENT));
-        assert_eq!(zone.model.footer_flip("fast"), Some(("Fast \"mode\"".into(), OptionValue::Toggle { on: true })));
-        assert_eq!(zone.model.footer_flip("model"), None, "a select's choices show");
+        assert_eq!(
+            zone.model.footer_flip("fast"),
+            Some(("Fast \"mode\"".into(), OptionValue::Toggle { on: true }))
+        );
+        assert_eq!(
+            zone.model.footer_flip("model"),
+            None,
+            "a select's choices show"
+        );
         assert_eq!(zone.model.has_options(), (true, true));
         assert_eq!(
             zone.model.next_mode(),
-            Some(("mode".into(), "Mode".into(), OptionValue::Choice { value: "plan".into() }))
+            Some((
+                "mode".into(),
+                "Mode".into(),
+                OptionValue::Choice {
+                    value: "plan".into()
+                }
+            ))
         );
         // The agent stopped: both lists go.
-        zone.feed(&[Event::Commands { commands: vec![] }, Event::Options { options: vec![] }]);
+        zone.feed(&[
+            Event::Commands { commands: vec![] },
+            Event::Options { options: vec![] },
+        ]);
         assert_eq!(zone.model.has_options(), (false, false));
         assert!(zone.model.option_items().is_empty());
     }

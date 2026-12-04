@@ -11,8 +11,8 @@
 //! input, as a pointer does.
 
 use gpui::{
-    App, CursorStyle, Entity, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable,
-    RenderOnce, StyleRefinement, Styled, Window, div, rems,
+    App, CursorStyle, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Refineable, RenderOnce, StyleRefinement, Styled, Window, div, rems,
 };
 
 use crate::components::FocusRing;
@@ -32,7 +32,11 @@ pub struct Input {
 
 impl Input {
     pub fn new(input: &Entity<TextInput>) -> Self {
-        Self { input: input.clone(), invalid: false, style: StyleRefinement::default() }
+        Self {
+            input: input.clone(),
+            invalid: false,
+            style: StyleRefinement::default(),
+        }
     }
 
     /// Draws the border (and the ring, while focused) in the destructive
@@ -73,7 +77,9 @@ impl RenderOnce for Input {
             .cursor(CursorStyle::IBeam)
             // The padding is part of the field: a press there focuses the
             // text input too.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_from_pointer(&handle, window, cx))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                focus_from_pointer(&handle, window, cx)
+            })
             .child(self.input);
         // The owner's layout refinements win over the component's.
         frame.style().refine(&self.style);

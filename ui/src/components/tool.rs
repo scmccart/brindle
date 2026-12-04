@@ -20,7 +20,10 @@
 
 use std::rc::Rc;
 
-use gpui::{App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, rems};
+use gpui::{
+    App, ElementId, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div, rems,
+};
 use gpui::{FontWeight, InteractiveElement, StatefulInteractiveElement, prelude::FluentBuilder};
 
 use crate::components::{accepts_click, trigger_label};
@@ -73,7 +76,15 @@ pub struct Tool {
 
 impl Tool {
     pub fn new(icon: Icon, title: impl Into<SharedString>, status: ToolStatus) -> Self {
-        Self { id: None, icon, title: title.into(), status, summary: None, open: None, on_toggle: None }
+        Self {
+            id: None,
+            icon,
+            title: title.into(),
+            status,
+            summary: None,
+            open: None,
+            on_toggle: None,
+        }
     }
 
     /// The row's id, unique among the rows of one list: a row that opens
@@ -151,16 +162,24 @@ impl RenderOnce for Tool {
                     .text_color(text)
                     .child(self.status.label()),
             );
-        let Some(open) = self.open else { return row.into_any_element() };
+        let Some(open) = self.open else {
+            return row.into_any_element();
+        };
         let chevron = div()
             .debug_selector(|| "tool-chevron".into())
             .flex_none()
             .text_color(muted)
-            .child(IconElement::new(Icon::ChevronDown).size(rems(1.)).turn(if open { 0.5 } else { 0. }));
+            .child(
+                IconElement::new(Icon::ChevronDown)
+                    .size(rems(1.))
+                    .turn(if open { 0.5 } else { 0. }),
+            );
         let on_toggle = self.on_toggle;
         row.child(chevron)
             .id(self.id.unwrap_or_else(|| "tool".into()))
-            .when(on_toggle.is_some(), |d| d.cursor_pointer().hover(move |s| s.text_color(foreground)))
+            .when(on_toggle.is_some(), |d| {
+                d.cursor_pointer().hover(move |s| s.text_color(foreground))
+            })
             .when_some(on_toggle, |d, on_toggle| {
                 d.on_click(move |event, window, cx| {
                     if accepts_click(event) {
@@ -184,10 +203,24 @@ mod tests {
     #[test]
     fn statuses_read_as_words_and_failed_is_destructive() {
         let t = Tokens::neutral_light();
-        let all = [ToolStatus::Pending, ToolStatus::Running, ToolStatus::Done, ToolStatus::Failed];
-        assert_eq!(all.map(ToolStatus::label), ["pending", "running", "done", "failed"]);
-        assert_eq!(tool_status_colors(ToolStatus::Failed, &t), (t.destructive, t.destructive));
-        assert_eq!(tool_status_colors(ToolStatus::Done, &t), (t.muted_foreground, t.border));
+        let all = [
+            ToolStatus::Pending,
+            ToolStatus::Running,
+            ToolStatus::Done,
+            ToolStatus::Failed,
+        ];
+        assert_eq!(
+            all.map(ToolStatus::label),
+            ["pending", "running", "done", "failed"]
+        );
+        assert_eq!(
+            tool_status_colors(ToolStatus::Failed, &t),
+            (t.destructive, t.destructive)
+        );
+        assert_eq!(
+            tool_status_colors(ToolStatus::Done, &t),
+            (t.muted_foreground, t.border)
+        );
         assert_eq!(tool_status_colors(ToolStatus::Running, &t).0, t.foreground);
     }
 
@@ -196,9 +229,13 @@ mod tests {
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().w(self.0).child(
-                Tool::new(Icon::Terminal, "cargo test --workspace --locked -- --include-ignored", ToolStatus::Running)
-                    .summary("+12 \u{2212}3")
-                    .open(Some(false)),
+                Tool::new(
+                    Icon::Terminal,
+                    "cargo test --workspace --locked -- --include-ignored",
+                    ToolStatus::Running,
+                )
+                .summary("+12 \u{2212}3")
+                .open(Some(false)),
             )
         }
     }
@@ -212,15 +249,27 @@ mod tests {
             let (_, cx) = app.add_window_view(move |_, _| Host(px(width)));
             cx.run_until_parked();
             let mut bounds = |name| cx.debug_bounds(name).expect("drawn");
-            (bounds("tool-title"), bounds("tool-summary"), bounds("tool-status"), bounds("tool-chevron"))
+            (
+                bounds("tool-title"),
+                bounds("tool-summary"),
+                bounds("tool-status"),
+                bounds("tool-chevron"),
+            )
         };
         let (wide_title, wide_summary, wide_badge, _) = measure(1000.);
         let (title, summary, badge, chevron) = measure(260.);
         assert_eq!(badge.size, wide_badge.size, "the badge stays whole");
         assert_eq!(summary.size, wide_summary.size, "the summary stays whole");
         assert!(chevron.right() <= px(260. - 12.), "{chevron:?}");
-        assert!(title.size.width < wide_title.size.width, "{title:?} {wide_title:?}");
-        assert!(title.right() <= summary.left() && summary.right() <= badge.left() && badge.right() <= chevron.left());
+        assert!(
+            title.size.width < wide_title.size.width,
+            "{title:?} {wide_title:?}"
+        );
+        assert!(
+            title.right() <= summary.left()
+                && summary.right() <= badge.left()
+                && badge.right() <= chevron.left()
+        );
     }
 
     /// Codex's command title from `codex-acp-2.12.1-command-tool-call.log`
@@ -232,7 +281,9 @@ mod tests {
 
     impl Render for Titled {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(1500.)).child(Tool::new(Icon::Terminal, self.0, ToolStatus::Done).open(Some(false)))
+            div()
+                .w(px(1500.))
+                .child(Tool::new(Icon::Terminal, self.0, ToolStatus::Done).open(Some(false)))
         }
     }
 
@@ -244,13 +295,23 @@ mod tests {
             let mut app = test_support::app();
             let (_, cx) = app.add_window_view(move |_, _| Titled(title));
             cx.run_until_parked();
-            (cx.debug_bounds("tool-title").expect("drawn"), cx.debug_bounds("tool-status").expect("drawn"))
+            (
+                cx.debug_bounds("tool-title").expect("drawn"),
+                cx.debug_bounds("tool-status").expect("drawn"),
+            )
         };
         assert_eq!(CODEX_COMMAND.matches('\n').count(), 10);
         let (one, one_badge) = measure("cargo test");
         let (many, many_badge) = measure(CODEX_COMMAND);
-        assert_eq!(many.size.height, one.size.height, "no dead space under the title");
-        assert_eq!(many_badge.top(), one_badge.top(), "the badge stays on the line");
+        assert_eq!(
+            many.size.height, one.size.height,
+            "no dead space under the title"
+        );
+        assert_eq!(
+            many_badge.top(),
+            one_badge.top(),
+            "the badge stays on the line"
+        );
     }
 
     struct Toggled {
@@ -262,8 +323,14 @@ mod tests {
     impl Render for Toggled {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let asked = self.asked.clone();
-            let tool = Tool::new(Icon::Pencil, "Edit main.rs", ToolStatus::Done).id("row").open(self.open);
-            let tool = if self.handler { tool.on_toggle(move |open, _, _| asked.set(Some(open))) } else { tool };
+            let tool = Tool::new(Icon::Pencil, "Edit main.rs", ToolStatus::Done)
+                .id("row")
+                .open(self.open);
+            let tool = if self.handler {
+                tool.on_toggle(move |open, _, _| asked.set(Some(open)))
+            } else {
+                tool
+            };
             div().w(px(300.)).child(tool)
         }
     }
@@ -272,7 +339,11 @@ mod tests {
         let mut app = test_support::app();
         let asked = Rc::new(Cell::new(None));
         let shared = asked.clone();
-        let (_, cx) = app.add_window_view(move |_, _| Toggled { open, handler, asked: shared });
+        let (_, cx) = app.add_window_view(move |_, _| Toggled {
+            open,
+            handler,
+            asked: shared,
+        });
         cx.run_until_parked();
         let chevron = cx.debug_bounds("tool-chevron").is_some();
         let title = cx.debug_bounds("tool-title").expect("drawn");
@@ -288,7 +359,15 @@ mod tests {
     fn a_press_asks_the_owner_to_flip_a_row_that_opens() {
         assert_eq!(pressed(Some(false), true), (Some(true), true));
         assert_eq!(pressed(Some(true), true), (Some(false), true));
-        assert_eq!(pressed(None, true), (None, false), "no open state: no chevron, no press");
-        assert_eq!(pressed(Some(false), false), (None, true), "no handler: nothing asked");
+        assert_eq!(
+            pressed(None, true),
+            (None, false),
+            "no open state: no chevron, no press"
+        );
+        assert_eq!(
+            pressed(Some(false), false),
+            (None, true),
+            "no handler: nothing asked"
+        );
     }
 }

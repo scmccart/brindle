@@ -90,8 +90,14 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             )
         }
         Request::List { id, cwd, cursor } => {
-            let cursor = cursor.map_or_else(String::new, |cursor| format!(r#","cursor":{}"#, quote(cursor)));
-            call(id, "session/list", &format!(r#"{{"cwd":{}{cursor}}}"#, quote(cwd)))
+            let cursor = cursor.map_or_else(String::new, |cursor| {
+                format!(r#","cursor":{}"#, quote(cursor))
+            });
+            call(
+                id,
+                "session/list",
+                &format!(r#"{{"cwd":{}{cursor}}}"#, quote(cwd)),
+            )
         }
         Request::SetOption {
             id,
@@ -137,7 +143,11 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
         Request::SetTitle { id, session, title } => call(
             id,
             "session/set_title",
-            &format!(r#"{{"sessionId":{},"title":{}}}"#, quote(session), quote(title)),
+            &format!(
+                r#"{{"sessionId":{},"title":{}}}"#,
+                quote(session),
+                quote(title)
+            ),
         ),
         Request::Cancel { session } => line(format!(
             r#"{{"jsonrpc":"2.0","method":"session/cancel","params":{{"sessionId":{}}}}}"#,
@@ -180,7 +190,10 @@ pub fn encode(request: Request<'_>) -> Vec<u8> {
             });
             result(
                 id,
-                &format!(r#"{{"output":{},"truncated":{truncated}{exit}}}"#, quote(output)),
+                &format!(
+                    r#"{{"output":{},"truncated":{truncated}{exit}}}"#,
+                    quote(output)
+                ),
             )
         }
         Request::TerminalExit { id, exit } => result(id, &exit_status(exit)),
@@ -326,7 +339,10 @@ mod tests {
     fn terminal_answers_are_their_results_and_errors() {
         let id = Id::number(7);
         assert_eq!(
-            text(encode(Request::TerminalCreated { id: &id, terminal: "brindle-1" })),
+            text(encode(Request::TerminalCreated {
+                id: &id,
+                terminal: "brindle-1"
+            })),
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"terminalId\":\"brindle-1\"}}\n"
         );
         assert_eq!(
@@ -349,14 +365,19 @@ mod tests {
              \"exitStatus\":{\"exitCode\":3,\"signal\":null}}}\n"
         );
         assert_eq!(
-            text(encode(Request::TerminalExit { id: &id, exit: CommandExit { code: None } })),
+            text(encode(Request::TerminalExit {
+                id: &id,
+                exit: CommandExit { code: None }
+            })),
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"exitCode\":null,\"signal\":null}}\n"
         );
         // A Windows status as its unsigned value.
         assert_eq!(
             text(encode(Request::TerminalExit {
                 id: &id,
-                exit: CommandExit { code: Some(-1_073_741_819) },
+                exit: CommandExit {
+                    code: Some(-1_073_741_819)
+                },
             })),
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"exitCode\":3221225477,\"signal\":null}}\n"
         );
@@ -366,16 +387,36 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":\"t\\\"1\",\"result\":{}}\n"
         );
         for (refusal, code, message) in [
-            (TerminalRefusal::BadParams("no command"), -32602, "Invalid params: no command"),
-            (TerminalRefusal::Unknown, -32602, "Invalid params: unknown terminal"),
+            (
+                TerminalRefusal::BadParams("no command"),
+                -32602,
+                "Invalid params: no command",
+            ),
+            (
+                TerminalRefusal::Unknown,
+                -32602,
+                "Invalid params: unknown terminal",
+            ),
             (
                 TerminalRefusal::TooMany,
                 -32603,
                 "an agent holds at most 8 terminals; release one first",
             ),
-            (TerminalRefusal::Busy, -32603, "at most 16 terminal requests may wait at once"),
-            (TerminalRefusal::StartFailed("cannot run x: not found"), -32603, "cannot run x: not found"),
-            (TerminalRefusal::Released, -32603, "the terminal was released"),
+            (
+                TerminalRefusal::Busy,
+                -32603,
+                "at most 16 terminal requests may wait at once",
+            ),
+            (
+                TerminalRefusal::StartFailed("cannot run x: not found"),
+                -32603,
+                "cannot run x: not found",
+            ),
+            (
+                TerminalRefusal::Released,
+                -32603,
+                "the terminal was released",
+            ),
             (
                 TerminalRefusal::Restarted,
                 -32603,
@@ -387,7 +428,10 @@ mod tests {
             assert_eq!(value["id"], 7, "{line}");
             assert_eq!(value["error"]["code"], code, "{line}");
             assert_eq!(value["error"]["message"], message, "{line}");
-            assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line}");
+            assert!(
+                line.ends_with('\n') && line.matches('\n').count() == 1,
+                "{line}"
+            );
         }
     }
 
@@ -460,7 +504,13 @@ mod tests {
             let line = text(encode(Request::Prompt {
                 id: 4,
                 session: "s1",
-                parts: &[PromptPart::Text("what is wrong here?"), PromptPart::Image { kind, data: "iVBORw0K" }],
+                parts: &[
+                    PromptPart::Text("what is wrong here?"),
+                    PromptPart::Image {
+                        kind,
+                        data: "iVBORw0K",
+                    },
+                ],
             }));
             assert_eq!(
                 line,
@@ -475,7 +525,10 @@ mod tests {
                 serde_json::from_value(value["params"].clone()).unwrap();
             match &request.prompt[1] {
                 agent_client_protocol_schema::v1::ContentBlock::Image(image) => {
-                    assert_eq!((image.data.as_str(), image.mime_type.as_str()), ("iVBORw0K", mime));
+                    assert_eq!(
+                        (image.data.as_str(), image.mime_type.as_str()),
+                        ("iVBORw0K", mime)
+                    );
                 }
                 other => panic!("not an image block: {other:?}"),
             }
@@ -517,11 +570,24 @@ mod tests {
              {\"sessionId\":\"s1\",\"cwd\":\"/w\",\"additionalDirectories\":[\"/home/u/.cache/brindle/attachments/s1\"],\"mcpServers\":[]}}\n"
         );
         for line in [
-            encode(Request::NewSession { id: 2, cwd: "/w", directories: &dirs }),
-            encode(Request::Continue { id: 3, how: Continued::Load, session: "s1", cwd: "/w", directories: &dirs }),
+            encode(Request::NewSession {
+                id: 2,
+                cwd: "/w",
+                directories: &dirs,
+            }),
+            encode(Request::Continue {
+                id: 3,
+                how: Continued::Load,
+                session: "s1",
+                cwd: "/w",
+                directories: &dirs,
+            }),
         ] {
             let value: serde_json::Value = serde_json::from_slice(&line).unwrap();
-            assert_eq!(value["params"]["additionalDirectories"][0], dirs[0].as_str());
+            assert_eq!(
+                value["params"]["additionalDirectories"][0],
+                dirs[0].as_str()
+            );
         }
     }
 
@@ -575,17 +641,28 @@ mod tests {
                     (OptionKey::Models, "modelId")
                 };
                 let value = OptionValue::Choice {
-                    value: params[field].as_str().unwrap_or_else(|| panic!("{method}")).into(),
+                    value: params[field]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{method}"))
+                        .into(),
                 };
                 let id = sent["id"].as_u64().unwrap_or_else(|| panic!("{method}"));
-                let session = params["sessionId"].as_str().unwrap_or_else(|| panic!("{method}"));
+                let session = params["sessionId"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{method}"));
                 let ours: Value = serde_json::from_str(&set(id, session, &key, &value))
                     .unwrap_or_else(|e| panic!("{e}"));
                 assert_eq!(ours, sent, "{method}");
                 seen.push(method);
             }
         }
-        assert!(seen.iter().any(|method| method == "session/set_mode"), "{seen:?}");
-        assert!(seen.iter().any(|method| method == "session/set_model"), "{seen:?}");
+        assert!(
+            seen.iter().any(|method| method == "session/set_mode"),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|method| method == "session/set_model"),
+            "{seen:?}"
+        );
     }
 }

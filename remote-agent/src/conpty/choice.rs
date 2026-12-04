@@ -41,7 +41,11 @@ pub fn extract_dir(
     Some(
         Path::new(base)
             .join("brindle")
-            .join(if elevated { "conpty-elevated" } else { "conpty" })
+            .join(if elevated {
+                "conpty-elevated"
+            } else {
+                "conpty"
+            })
             .join(version),
     )
 }
@@ -117,8 +121,14 @@ mod tests {
             calls.set(calls.get() + 1);
             Err::<u32, _>("not loadable yet".to_string())
         };
-        assert_eq!(cached_ok(&cell, failing), Err("not loadable yet".to_string()));
-        assert_eq!(cached_ok(&cell, failing), Err("not loadable yet".to_string()));
+        assert_eq!(
+            cached_ok(&cell, failing),
+            Err("not loadable yet".to_string())
+        );
+        assert_eq!(
+            cached_ok(&cell, failing),
+            Err("not loadable yet".to_string())
+        );
         assert_eq!(calls.get(), 2, "each call tried again");
         // A later success is kept.
         assert_eq!(cached_ok(&cell, || Ok(7)), Ok(&7));
@@ -144,7 +154,10 @@ mod tests {
     fn missing_names_the_export() {
         let error = missing("ConptyCreatePseudoConsole");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        assert_eq!(error.to_string(), "conpty.dll lacks ConptyCreatePseudoConsole");
+        assert_eq!(
+            error.to_string(),
+            "conpty.dll lacks ConptyCreatePseudoConsole"
+        );
     }
 
     fn env(list: &[(&str, &str)]) -> BTreeMap<String, String> {

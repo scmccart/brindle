@@ -69,7 +69,10 @@ mod tests {
 
     fn zone(tab: u64, zone: u64, recency: u64) -> AgentTarget {
         AgentTarget {
-            at: ZoneAt { tab: TabId(tab), zone: ZoneId(zone) },
+            at: ZoneAt {
+                tab: TabId(tab),
+                zone: ZoneId(zone),
+            },
             tab_title: format!("tab {tab}"),
             zone_title: format!("Claude {zone}"),
             recency,
@@ -79,9 +82,16 @@ mod tests {
     #[test]
     fn none_one_or_a_list_most_recently_focused_first_across_tabs() {
         assert_eq!(target_plan(Vec::new()), Target::None);
-        assert_eq!(target_plan(vec![zone(1, 2, 0)]), Target::One(zone(1, 2, 0).at));
-        let Target::Ask(asked) = target_plan(vec![zone(1, 1, 3), zone(2, 4, (1 << 32) + 1), zone(1, 2, 7), zone(3, 5, 7)])
-        else {
+        assert_eq!(
+            target_plan(vec![zone(1, 2, 0)]),
+            Target::One(zone(1, 2, 0).at)
+        );
+        let Target::Ask(asked) = target_plan(vec![
+            zone(1, 1, 3),
+            zone(2, 4, (1 << 32) + 1),
+            zone(1, 2, 7),
+            zone(3, 5, 7),
+        ]) else {
             panic!("asks");
         };
         let order: Vec<(u64, u64)> = asked.iter().map(|z| (z.at.tab.0, z.at.zone.0)).collect();
@@ -93,13 +103,19 @@ mod tests {
         assert_eq!(output_name(Some("cargo test"), "zsh"), "cargo test");
         assert_eq!(output_name(Some("  ls -la \n"), "zsh"), "ls -la");
         assert_eq!(output_name(Some("  "), "zsh"), "output from zsh");
-        assert_eq!(output_name(None, "~/src — bash"), "output from ~/src — bash");
+        assert_eq!(
+            output_name(None, "~/src — bash"),
+            "output from ~/src — bash"
+        );
     }
 
     #[test]
     fn a_row_names_the_zone_then_its_tab() {
         assert_eq!(zone(1, 2, 0).label(), "Claude 2 — tab 1");
-        let same = AgentTarget { tab_title: "Claude 2".into(), ..zone(1, 2, 0) };
+        let same = AgentTarget {
+            tab_title: "Claude 2".into(),
+            ..zone(1, 2, 0)
+        };
         assert_eq!(same.label(), "Claude 2");
     }
 }

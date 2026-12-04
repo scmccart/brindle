@@ -70,7 +70,10 @@ struct Direction {
 
 impl Direction {
     fn new() -> io::Result<Self> {
-        Ok(Self { done: Mutex::new(event()?), limit: Mutex::new(None) })
+        Ok(Self {
+            done: Mutex::new(event()?),
+            limit: Mutex::new(None),
+        })
     }
 }
 
@@ -149,21 +152,31 @@ impl Stream {
         let limit = *direction.limit.lock();
         let shut = || match reading {
             true => Ok(0),
-            false => Err(io::Error::new(io::ErrorKind::BrokenPipe, "the connection was shut down")),
+            false => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the connection was shut down",
+            )),
         };
         let closed = raw(&pipe.closed);
         // SAFETY: the event is open.
         if unsafe { WaitForSingleObject(closed, 0) } == WAIT_OBJECT_0 {
             return shut();
         }
-        let mut overlapped = OVERLAPPED { hEvent: raw(&done), ..Default::default() };
+        let mut overlapped = OVERLAPPED {
+            hEvent: raw(&done),
+            ..Default::default()
+        };
         let handle = raw(&pipe.handle);
         // SAFETY: the buffer and `overlapped` outlive the operation, which
         // has ended (or was cancelled and has ended) before this returns.
         let issued = unsafe {
             match transfer {
-                Transfer::Read(buffer) => ReadFile(handle, Some(buffer), None, Some(&mut overlapped)),
-                Transfer::Write(bytes) => WriteFile(handle, Some(bytes), None, Some(&mut overlapped)),
+                Transfer::Read(buffer) => {
+                    ReadFile(handle, Some(buffer), None, Some(&mut overlapped))
+                }
+                Transfer::Write(bytes) => {
+                    WriteFile(handle, Some(bytes), None, Some(&mut overlapped))
+                }
             }
         };
         let mut timed_out = false;
@@ -172,7 +185,8 @@ impl Stream {
             Err(error) if code(&error) == ERROR_IO_PENDING.0 => {
                 let millis = limit.map_or(INFINITE, |limit| limit.as_millis().min(1 << 30) as u32);
                 // SAFETY: both events are open.
-                let waited = unsafe { WaitForMultipleObjects(&[raw(&done), closed], false, millis) };
+                let waited =
+                    unsafe { WaitForMultipleObjects(&[raw(&done), closed], false, millis) };
                 if waited != WAIT_OBJECT_0 {
                     timed_out = waited == WAIT_TIMEOUT;
                     // SAFETY: cancels this operation only; its end is
@@ -199,7 +213,12 @@ impl Stream {
 /// How a failed read or write ends: the other side having closed the pipe
 /// is the end of what can be read.
 fn ended(reading: bool, error: &windows::core::Error) -> io::Result<usize> {
-    let gone = [ERROR_BROKEN_PIPE.0, ERROR_HANDLE_EOF.0, ERROR_PIPE_NOT_CONNECTED.0, ERROR_NO_DATA.0];
+    let gone = [
+        ERROR_BROKEN_PIPE.0,
+        ERROR_HANDLE_EOF.0,
+        ERROR_PIPE_NOT_CONNECTED.0,
+        ERROR_NO_DATA.0,
+    ];
     if reading && gone.contains(&code(error)) {
         return Ok(0);
     }
@@ -323,7 +342,8 @@ impl Listener {
     fn instance(name: &[u16]) -> OwnedHandle {
         use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
         use windows::Win32::System::Pipes::{
-            CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+            CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+            PIPE_WAIT,
         };
 
         // SAFETY: the name is NUL-terminated and outlives the call.
@@ -351,7 +371,10 @@ impl Listener {
 
         let mut waiting = self.waiting.lock();
         let done = event().unwrap();
-        let mut overlapped = OVERLAPPED { hEvent: raw(&done), ..Default::default() };
+        let mut overlapped = OVERLAPPED {
+            hEvent: raw(&done),
+            ..Default::default()
+        };
         // SAFETY: `overlapped` outlives the operation, which is waited for.
         match unsafe { ConnectNamedPipe(raw(&waiting), Some(&mut overlapped)) } {
             Ok(()) => {}
@@ -360,7 +383,8 @@ impl Listener {
             Err(error) if code(&error) == ERROR_IO_PENDING.0 => {
                 let mut transferred = 0u32;
                 // SAFETY: waits for the operation `overlapped` names.
-                unsafe { GetOverlappedResult(raw(&waiting), &overlapped, &mut transferred, true) }.unwrap();
+                unsafe { GetOverlappedResult(raw(&waiting), &overlapped, &mut transferred, true) }
+                    .unwrap();
             }
             Err(error) => panic!("accept: {error}"),
         }

@@ -5,15 +5,16 @@ use crate::FirstPrompt;
 use crate::agent::conversations::{Latest, Page, ZoneRun, latest_plan};
 use crate::agent::transcript::AgentState;
 
-use super::{ChatModel, RequestId, SessionHandle};
 use super::ledger::{STARTING, Sent};
 use super::paging::no_earlier_text;
 use super::phase::{AgentPhase, Link, SessionLife};
 use super::queue::{CHOOSING, without_session};
 use super::recovery::{NoOffer, Offer};
+use super::{ChatModel, RequestId, SessionHandle};
 
 /// A choice made while the link is down.
-pub const CHOICE_LINK_DOWN: &str = "the connection to the terminal server is down; the choice wasn't sent";
+pub const CHOICE_LINK_DOWN: &str =
+    "the connection to the terminal server is down; the choice wasn't sent";
 
 /// A choice made while another is on its way.
 pub const CHOICE_PENDING: &str = "a choice is already on its way";
@@ -145,7 +146,13 @@ impl ChatModel {
         dir: impl Into<String>,
     ) -> Self {
         let mut model = Self::new(profile, first);
-        model.choosing = Choosing { started: true, launch, dir: dir.into(), note: None, unlisted: false };
+        model.choosing = Choosing {
+            started: true,
+            launch,
+            dir: dir.into(),
+            note: None,
+            unlisted: false,
+        };
         model
     }
 
@@ -158,7 +165,8 @@ impl ChatModel {
 
     /// Whether the agent is choosing on an open session.
     pub fn is_choosing(&self) -> bool {
-        matches!(self.phase, AgentPhase::Live(AgentState::Choosing { .. })) && self.life == SessionLife::Open
+        matches!(self.phase, AgentPhase::Live(AgentState::Choosing { .. }))
+            && self.life == SessionLife::Open
     }
 
     /// Whether the session was started to choose and no conversation has
@@ -171,7 +179,11 @@ impl ChatModel {
     /// has nothing to bring back, so it ends (OpenSpec change
     /// `agents-session-list` decision 12); any other is left detached.
     pub fn leave_on_quit(&self) -> Leaving {
-        if self.started_choosing() || self.is_choosing() { Leaving::Close } else { Leaving::Detach }
+        if self.started_choosing() || self.is_choosing() {
+            Leaving::Close
+        } else {
+            Leaving::Detach
+        }
     }
 
     /// The reason a choosing zone shows: the agent's message for a refused
@@ -179,10 +191,18 @@ impl ChatModel {
     /// screen's own.
     pub fn choosing_reason(&self) -> String {
         match &self.phase {
-            AgentPhase::Live(AgentState::Choosing { message: Some(message) }) => message.clone(),
-            AgentPhase::Live(_) | AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
-                self.choosing.note.clone().unwrap_or_else(|| CHOOSING.into())
-            }
+            AgentPhase::Live(AgentState::Choosing {
+                message: Some(message),
+            }) => message.clone(),
+            AgentPhase::Live(_)
+            | AgentPhase::Connecting
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. } => self
+                .choosing
+                .note
+                .clone()
+                .unwrap_or_else(|| CHOOSING.into()),
         }
     }
 
@@ -192,18 +212,34 @@ impl ChatModel {
     /// then Conversations… and New conversation; none while an agent
     /// runs, or once the zone's profile is gone.
     pub fn zone_choices(&self, offer: &Offer) -> Vec<ZoneChoice> {
-        let list = |unlisted: bool| if unlisted { vec![ZoneChoice::New] } else { vec![ZoneChoice::Conversations, ZoneChoice::New] };
+        let list = |unlisted: bool| {
+            if unlisted {
+                vec![ZoneChoice::New]
+            } else {
+                vec![ZoneChoice::Conversations, ZoneChoice::New]
+            }
+        };
         if self.is_choosing() {
             return list(self.choosing.unlisted);
         }
         match offer {
-            Offer::Restart | Offer::Respawn { .. } => [vec![ZoneChoice::Continue], list(self.choosing.unlisted)].concat(),
+            Offer::Restart | Offer::Respawn { .. } => {
+                [vec![ZoneChoice::Continue], list(self.choosing.unlisted)].concat()
+            }
             // An agent that never started keeps its own reason, alone.
-            Offer::None(NoOffer::NoConversation) if matches!(self.phase, AgentPhase::NotStarted(_)) => Vec::new(),
-            Offer::None(NoOffer::NoConversation | NoOffer::NotOffered) => list(self.choosing.unlisted),
+            Offer::None(NoOffer::NoConversation)
+                if matches!(self.phase, AgentPhase::NotStarted(_)) =>
+            {
+                Vec::new()
+            }
+            Offer::None(NoOffer::NoConversation | NoOffer::NotOffered) => {
+                list(self.choosing.unlisted)
+            }
             Offer::None(NoOffer::ProfileGone { .. }) => Vec::new(),
             // A choosing session that ended is stopped too.
-            Offer::None(NoOffer::NotEnded) if matches!(self.phase, AgentPhase::Live(AgentState::Choosing { .. })) => {
+            Offer::None(NoOffer::NotEnded)
+                if matches!(self.phase, AgentPhase::Live(AgentState::Choosing { .. })) =>
+            {
                 list(self.choosing.unlisted)
             }
             Offer::None(NoOffer::NotEnded) => Vec::new(),
@@ -250,7 +286,10 @@ impl ChatModel {
     /// on a link that is up.
     #[cfg(test)]
     pub fn can_list(&self) -> bool {
-        let live = matches!(self.phase, AgentPhase::Live(AgentState::Ready { .. } | AgentState::Choosing { .. }));
+        let live = matches!(
+            self.phase,
+            AgentPhase::Live(AgentState::Ready { .. } | AgentState::Choosing { .. })
+        );
         live && self.life == SessionLife::Open && self.link == Link::Up
     }
 
@@ -304,7 +343,9 @@ impl ChatModel {
             AgentPhase::NotStarted(_)
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. }
-            | AgentPhase::Live(AgentState::Exited { .. } | AgentState::Lost { .. }) => ZoneRun::Stopped,
+            | AgentPhase::Live(AgentState::Exited { .. } | AgentState::Lost { .. }) => {
+                ZoneRun::Stopped
+            }
             AgentPhase::Connecting
             | AgentPhase::Live(
                 AgentState::Starting
@@ -321,20 +362,31 @@ impl ChatModel {
     /// names.
     pub fn lister_state(&self, command: &str, endpoint: &str) -> ListerState {
         match &self.phase {
-            AgentPhase::Connecting | AgentPhase::Live(AgentState::Starting) => ListerState::Starting,
-            AgentPhase::Live(AgentState::Choosing { .. } | AgentState::Ready { .. }) if self.life == SessionLife::Open => {
+            AgentPhase::Connecting | AgentPhase::Live(AgentState::Starting) => {
+                ListerState::Starting
+            }
+            AgentPhase::Live(AgentState::Choosing { .. } | AgentState::Ready { .. })
+                if self.life == SessionLife::Open =>
+            {
                 ListerState::Lists
             }
             AgentPhase::Live(AgentState::LoginRequired { .. } | AgentState::LoggingIn { .. }) => {
-                ListerState::Failed(format!("{} needs a login: open the profile to log in", self.profile))
+                ListerState::Failed(format!(
+                    "{} needs a login: open the profile to log in",
+                    self.profile
+                ))
             }
             AgentPhase::Live(AgentState::Choosing { .. } | AgentState::Ready { .. })
             | AgentPhase::NotStarted(_)
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. }
-            | AgentPhase::Live(AgentState::Failed { .. } | AgentState::Exited { .. } | AgentState::Lost { .. }) => {
+            | AgentPhase::Live(
+                AgentState::Failed { .. } | AgentState::Exited { .. } | AgentState::Lost { .. },
+            ) => {
                 let text = self.alert(command, endpoint).map(|alert| alert.text);
-                ListerState::Failed(text.unwrap_or_else(|| format!("{} can't list conversations", self.profile)))
+                ListerState::Failed(
+                    text.unwrap_or_else(|| format!("{} can't list conversations", self.profile)),
+                )
             }
         }
     }
@@ -342,8 +394,8 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
-    use crate::agent::shared::AgentShared;
     use super::super::prompt::Why;
+    use crate::agent::shared::AgentShared;
 
     use super::super::harness::*;
     use super::super::*;
@@ -351,7 +403,10 @@ mod tests {
 
     /// A zone started to choose, for a launch's `launch`, in `~/src/app`.
     fn chooser(launch: Option<LaunchChoice>) -> Zone {
-        let mut zone = Zone { shared: AgentShared::new(), model: ChatModel::choosing("Fake", None, launch, "~/src/app") };
+        let mut zone = Zone {
+            shared: AgentShared::new(),
+            model: ChatModel::choosing("Fake", None, launch, "~/src/app"),
+        };
         zone.model.session_running();
         zone
     }
@@ -365,7 +420,10 @@ mod tests {
                 updated: updated.map(Into::into),
             })
             .collect();
-        Page { conversations, next: None }
+        Page {
+            conversations,
+            next: None,
+        }
     }
 
     /// Decision 6's table: each row's reason and buttons; a gone profile
@@ -380,29 +438,64 @@ mod tests {
         assert_eq!(offer, Offer::None(NoOffer::NotEnded));
         assert_eq!(zone.model.zone_choices(&offer), [Conversations, New]);
         assert_eq!(zone.model.choosing_reason(), CHOOSING);
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Choosing));
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Disabled(DisabledWhy::Choosing)
+        );
         // A refused choice's message is the reason.
         zone.feed(&[choosing(Some("no such session"))]);
         assert_eq!(zone.model.choosing_reason(), "no such session");
         // The agent can't list: New conversation alone, with its reason.
         let request = 5;
         zone.model.sent(request, Sent::List(ListFor::Latest));
-        let replied = zone.model.replied(request, Err(brindle_remote_protocol::client::LIST_NOT_OFFERED.into()));
+        let replied = zone.model.replied(
+            request,
+            Err(brindle_remote_protocol::client::LIST_NOT_OFFERED.into()),
+        );
         assert_eq!(replied, Replied::Listed(ListDone::Nothing));
         zone.feed(&[choosing(None)]);
         assert_eq!(zone.model.zone_choices(&found(&zone.model)), [New]);
-        assert_eq!(zone.model.choosing_reason(), "the agent can't list conversations");
+        assert_eq!(
+            zone.model.choosing_reason(),
+            "the agent can't list conversations"
+        );
 
         // Exited, can continue; can't continue; the profile gone.
         let mut ended = Zone::new(None);
-        ended.feed(&[conversation_event(Continuation::Resume), ready(), agent_state(AgentState::Exited { code: Some(1), stderr: String::new() })]);
-        assert_eq!(ended.model.zone_choices(&found(&ended.model)), [Continue, Conversations, New]);
-        let gone = ended.model.offer(&ProfileFound::Gone { name: "Fake".into() });
+        ended.feed(&[
+            conversation_event(Continuation::Resume),
+            ready(),
+            agent_state(AgentState::Exited {
+                code: Some(1),
+                stderr: String::new(),
+            }),
+        ]);
+        assert_eq!(
+            ended.model.zone_choices(&found(&ended.model)),
+            [Continue, Conversations, New]
+        );
+        let gone = ended.model.offer(&ProfileFound::Gone {
+            name: "Fake".into(),
+        });
         assert_eq!(ended.model.zone_choices(&gone), []);
         let mut neither = Zone::new(None);
-        neither.feed(&[conversation_event(Continuation::Neither), ready(), agent_state(AgentState::Lost { message: "gone".into() })]);
-        assert_eq!(neither.model.zone_choices(&found(&neither.model)), [Conversations, New]);
-        assert_eq!(Zone::ready().model.zone_choices(&found(&Zone::ready().model)), []);
+        neither.feed(&[
+            conversation_event(Continuation::Neither),
+            ready(),
+            agent_state(AgentState::Lost {
+                message: "gone".into(),
+            }),
+        ]);
+        assert_eq!(
+            neither.model.zone_choices(&found(&neither.model)),
+            [Conversations, New]
+        );
+        assert_eq!(
+            Zone::ready()
+                .model
+                .zone_choices(&found(&Zone::ready().model)),
+            []
+        );
     }
 
     /// While choosing: no working row, no status asking for attention, no
@@ -414,12 +507,26 @@ mod tests {
         assert!(!zone.model.keeps_session(), "started to choose");
         zone.feed(&[agent_state(AgentState::Starting), choosing(None)]);
         assert_eq!(zone.model.working_row(), None);
-        assert!(zone.model.shown_status().is_none_or(|state| state == State::Idle));
-        assert_eq!(zone.model.submit("hi", false), Submit::Nothing(Why::NotReady(DisabledWhy::Choosing)));
+        assert!(
+            zone.model
+                .shown_status()
+                .is_none_or(|state| state == State::Idle)
+        );
+        assert_eq!(
+            zone.model.submit("hi", false),
+            Submit::Nothing(Why::NotReady(DisabledWhy::Choosing))
+        );
         assert!(!zone.model.keeps_session());
-        let dump = zone.model.describe(1, true, &found(&zone.model), &|_| unreachable!(), DUMP_NOW);
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &|_| unreachable!(), DUMP_NOW);
         assert!(dump.contains("state=choosing"), "{dump}");
-        assert!(dump.contains(&format!("--- prompt status=disabled reason={CHOOSING:?} actions=conversations,new\n")), "{dump}");
+        assert!(
+            dump.contains(&format!(
+                "--- prompt status=disabled reason={CHOOSING:?} actions=conversations,new\n"
+            )),
+            "{dump}"
+        );
         zone.feed(&[ready()]);
         assert!(zone.model.keeps_session(), "a conversation started");
         assert!(!zone.model.started_choosing());
@@ -431,21 +538,44 @@ mod tests {
     #[test]
     fn a_launch_lists_for_the_latest_or_opens_the_list() {
         let mut last = chooser(Some(LaunchChoice::Last));
-        assert_eq!(last.feed(&[agent_state(AgentState::Starting)]).choosing, None);
-        assert_eq!(last.feed(&[choosing(None)]).choosing, Some(OnChoosing::ListLatest));
+        assert_eq!(
+            last.feed(&[agent_state(AgentState::Starting)]).choosing,
+            None
+        );
+        assert_eq!(
+            last.feed(&[choosing(None)]).choosing,
+            Some(OnChoosing::ListLatest)
+        );
         assert_eq!(last.feed(&[choosing(None)]).choosing, None, "once");
         assert!(last.model.can_list());
         last.model.sent(3, Sent::List(ListFor::Latest));
-        let newest = page(&[("old", Some("2026-11-01T00:00:00Z")), ("new", Some("2026-11-02T00:00:00Z"))]);
+        let newest = page(&[
+            ("old", Some("2026-11-01T00:00:00Z")),
+            ("new", Some("2026-11-02T00:00:00Z")),
+        ]);
         assert_eq!(last.model.listed(3, newest), ListDone::Choose("new".into()));
         last.model.sent(4, Sent::List(ListFor::Latest));
         assert_eq!(last.model.listed(4, page(&[])), ListDone::Nothing);
-        assert_eq!(last.model.choosing_reason(), "no earlier conversation in ~/src/app");
-        assert_eq!(last.model.listed(4, page(&[])), ListDone::Nothing, "answered already");
+        assert_eq!(
+            last.model.choosing_reason(),
+            "no earlier conversation in ~/src/app"
+        );
+        assert_eq!(
+            last.model.listed(4, page(&[])),
+            ListDone::Nothing,
+            "answered already"
+        );
 
         let mut list = chooser(Some(LaunchChoice::List));
-        assert_eq!(list.replay(&[choosing(None)]).choosing, None, "not from a replay");
-        assert_eq!(list.feed(&[choosing(None)]).choosing, Some(OnChoosing::OpenList));
+        assert_eq!(
+            list.replay(&[choosing(None)]).choosing,
+            None,
+            "not from a replay"
+        );
+        assert_eq!(
+            list.feed(&[choosing(None)]).choosing,
+            Some(OnChoosing::OpenList)
+        );
     }
 
     /// What the conversations plans see of a zone, and whether a palette
@@ -453,41 +583,71 @@ mod tests {
     #[test]
     fn a_zones_run_and_its_listers_state() {
         let mut zone = chooser(None);
-        assert_eq!((zone.model.zone_run(), zone.model.lister_state("f", "A8")), (ZoneRun::Busy, ListerState::Starting));
+        assert_eq!(
+            (zone.model.zone_run(), zone.model.lister_state("f", "A8")),
+            (ZoneRun::Busy, ListerState::Starting)
+        );
         zone.feed(&[choosing(None)]);
-        assert_eq!((zone.model.zone_run(), zone.model.lister_state("f", "A8")), (ZoneRun::Choosing, ListerState::Lists));
+        assert_eq!(
+            (zone.model.zone_run(), zone.model.lister_state("f", "A8")),
+            (ZoneRun::Choosing, ListerState::Lists)
+        );
         let ready = Zone::ready();
-        assert_eq!((ready.model.zone_run(), ready.model.lister_state("f", "A8")), (ZoneRun::Ready, ListerState::Lists));
+        assert_eq!(
+            (ready.model.zone_run(), ready.model.lister_state("f", "A8")),
+            (ZoneRun::Ready, ListerState::Lists)
+        );
         let mut login = chooser(None);
-        login.feed(&[agent_state(AgentState::LoginRequired { message: "log in".into(), methods: Vec::new() })]);
+        login.feed(&[agent_state(AgentState::LoginRequired {
+            message: "log in".into(),
+            methods: Vec::new(),
+        })]);
         assert_eq!(login.model.zone_run(), ZoneRun::Busy);
         assert_eq!(
             login.model.lister_state("f", "A8"),
             ListerState::Failed("Fake needs a login: open the profile to log in".into())
         );
         let mut exited = chooser(None);
-        exited.feed(&[agent_state(AgentState::Exited { code: Some(2), stderr: String::new() })]);
+        exited.feed(&[agent_state(AgentState::Exited {
+            code: Some(2),
+            stderr: String::new(),
+        })]);
         assert_eq!(exited.model.zone_run(), ZoneRun::Stopped);
-        assert_eq!(exited.model.lister_state("f", "A8"), ListerState::Failed("Fake exited with status 2".into()));
+        assert_eq!(
+            exited.model.lister_state("f", "A8"),
+            ListerState::Failed("Fake exited with status 2".into())
+        );
     }
 
     /// A list's refusal loses the core's `session N: `, and the agent that
     /// can't list is marked so from it.
     #[test]
     fn a_lists_refusal_keeps_the_agents_words() {
-        assert_eq!(without_session("session 12: the index is locked"), "the index is locked");
+        assert_eq!(
+            without_session("session 12: the index is locked"),
+            "the index is locked"
+        );
         assert_eq!(without_session("session x: kept"), "session x: kept");
         assert_eq!(without_session("session : kept"), "session : kept");
         assert_eq!(without_session("no prefix: kept"), "no prefix: kept");
         let mut zone = chooser(None);
         zone.feed(&[choosing(None)]);
         zone.model.sent(7, Sent::List(ListFor::Palette));
-        let why = format!("session 3: {}", brindle_remote_protocol::client::LIST_NOT_OFFERED);
+        let why = format!(
+            "session 3: {}",
+            brindle_remote_protocol::client::LIST_NOT_OFFERED
+        );
         let replied = zone.model.replied(7, Err(ReplyError::Failed(why)));
         let words = brindle_remote_protocol::client::LIST_NOT_OFFERED;
-        assert_eq!(replied, Replied::Listed(ListDone::Palette(Err(words.into()))));
+        assert_eq!(
+            replied,
+            Replied::Listed(ListDone::Palette(Err(words.into())))
+        );
         // Marked: New conversation alone.
-        assert_eq!(zone.model.zone_choices(&found(&zone.model)), [ZoneChoice::New]);
+        assert_eq!(
+            zone.model.zone_choices(&found(&zone.model)),
+            [ZoneChoice::New]
+        );
     }
 
     /// The palette's list is handed on, page or refusal; a choice can go
@@ -497,26 +657,48 @@ mod tests {
         let mut zone = chooser(None);
         zone.feed(&[choosing(None)]);
         zone.model.sent(7, Sent::List(ListFor::Palette));
-        assert_eq!(zone.model.listed(7, page(&[("a", None)])), ListDone::Palette(Ok(page(&[("a", None)]))));
+        assert_eq!(
+            zone.model.listed(7, page(&[("a", None)])),
+            ListDone::Palette(Ok(page(&[("a", None)])))
+        );
         zone.model.sent(8, Sent::List(ListFor::Palette));
-        assert_eq!(zone.model.replied(8, Err("the agent's error".into())), Replied::Listed(ListDone::Palette(Err("the agent's error".into()))));
+        assert_eq!(
+            zone.model.replied(8, Err("the agent's error".into())),
+            Replied::Listed(ListDone::Palette(Err("the agent's error".into())))
+        );
         assert!(zone.model.can_choose());
         zone.model.chose(9);
         assert!(!zone.model.can_choose(), "one choice on its way");
-        assert_eq!(zone.model.replied(9, Err("the agent isn't choosing".into())), Replied::Nothing);
+        assert_eq!(
+            zone.model
+                .replied(9, Err("the agent isn't choosing".into())),
+            Replied::Nothing
+        );
         assert_eq!(zone.model.refusal(), Some("the agent isn't choosing"));
         assert!(zone.model.can_choose());
-        assert!(!Zone::ready().model.can_choose(), "a ready agent doesn't choose");
+        assert!(
+            !Zone::ready().model.can_choose(),
+            "a ready agent doesn't choose"
+        );
         assert!(Zone::ready().model.can_list());
     }
 
     /// A launch's `-c` list waits for the running session too.
     #[test]
     fn a_launchs_list_waits_for_the_session_to_run() {
-        let mut last =
-            Zone { shared: AgentShared::new(), model: ChatModel::choosing("Fake", None, Some(LaunchChoice::Last), "~/src/app") };
-        assert_eq!(last.feed(&[choosing(None)]).choosing, None, "not before the session runs");
-        assert_eq!(last.model.session_running().choosing, Some(OnChoosing::ListLatest));
+        let mut last = Zone {
+            shared: AgentShared::new(),
+            model: ChatModel::choosing("Fake", None, Some(LaunchChoice::Last), "~/src/app"),
+        };
+        assert_eq!(
+            last.feed(&[choosing(None)]).choosing,
+            None,
+            "not before the session runs"
+        );
+        assert_eq!(
+            last.model.session_running().choosing,
+            Some(OnChoosing::ListLatest)
+        );
         assert_eq!(last.feed(&[choosing(None)]).choosing, None, "once");
     }
 
@@ -539,8 +721,10 @@ mod tests {
         assert_eq!(zone.model.choose(), Choose::Refused);
         assert_eq!(zone.model.choosing_reason(), CHOICE_PENDING);
 
-        let mut starting =
-            Zone { shared: AgentShared::new(), model: ChatModel::choosing("Fake", None, None, "~/src/app") };
+        let mut starting = Zone {
+            shared: AgentShared::new(),
+            model: ChatModel::choosing("Fake", None, None, "~/src/app"),
+        };
         starting.feed(&[choosing(None)]);
         assert_eq!(starting.model.choose(), Choose::Refused);
         assert_eq!(starting.model.choosing_reason(), STARTING);
@@ -554,11 +738,19 @@ mod tests {
     #[test]
     fn a_zone_still_choosing_closes_its_session_on_quit_and_others_detach() {
         let mut zone = chooser(None);
-        assert_eq!(zone.model.leave_on_quit(), Leaving::Close, "started to choose");
+        assert_eq!(
+            zone.model.leave_on_quit(),
+            Leaving::Close,
+            "started to choose"
+        );
         zone.feed(&[agent_state(AgentState::Starting), choosing(None)]);
         assert_eq!(zone.model.leave_on_quit(), Leaving::Close, "still choosing");
         zone.feed(&[ready()]);
-        assert_eq!(zone.model.leave_on_quit(), Leaving::Detach, "a conversation started");
+        assert_eq!(
+            zone.model.leave_on_quit(),
+            Leaving::Detach,
+            "a conversation started"
+        );
         zone.feed(&[choosing(None)]);
         assert_eq!(zone.model.leave_on_quit(), Leaving::Close, "choosing again");
         assert_eq!(Zone::ready().model.leave_on_quit(), Leaving::Detach);

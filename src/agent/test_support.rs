@@ -18,11 +18,11 @@ use crate::agent::spawn::{AgentRestartRequest, AgentSpawnRequest};
 use crate::agent::transcript::{AgentState, Entry, EntryId, Event};
 use crate::agent::{Agent, Connect, Requests};
 use crate::config::{Config, ConfigReport};
-use crate::server::{AgentStart, Host};
 use crate::server::SessionKey;
+use crate::server::{AgentStart, Host};
+use crate::settings::Settings;
 use brindle_remote_protocol::client::{OptionValue, PromptAttachment, UploadKind};
 use brindle_remote_protocol::{RequestId, SessionId};
-use crate::settings::Settings;
 
 /// A test app with Brindle's bindings, the `brindle-ui` setup, the light
 /// tokens and the default settings.
@@ -32,7 +32,11 @@ pub fn app() -> TestAppContext {
         brindle_ui::init(cx);
         cx.bind_keys(crate::actions::default_bindings());
         brindle_ui::UiTheme::set(brindle_ui::Tokens::neutral_light(), cx);
-        cx.set_global(Settings::new(Config::default(), ConfigReport::default(), Vec::new()));
+        cx.set_global(Settings::new(
+            Config::default(),
+            ConfigReport::default(),
+            Vec::new(),
+        ));
     });
     cx
 }
@@ -197,7 +201,12 @@ impl Requests for FakeRequests {
 /// new session ([`FakeRequests`], session 8, sharing the zone's calls and
 /// its `refuse`). The fake session runs at once: its sink is told so
 /// before it is kept.
-fn fake_connect(calls: Calls, refuse: Rc<Cell<Option<NotSent>>>, starts: Starts, sinks: Sinks) -> Connect {
+fn fake_connect(
+    calls: Calls,
+    refuse: Rc<Cell<Option<NotSent>>>,
+    starts: Starts,
+    sinks: Sinks,
+) -> Connect {
     Box::new(move |_host, start, mut sink| {
         let start = match start {
             AgentStart::Spawn(request) => Start::Spawn(Box::new(request())),
@@ -206,8 +215,12 @@ fn fake_connect(calls: Calls, refuse: Rc<Cell<Option<NotSent>>>, starts: Starts,
         starts.borrow_mut().push(start);
         sink.running();
         sinks.borrow_mut().push(sink);
-        let requests =
-            FakeRequests { calls: calls.clone(), next: Rc::new(Cell::new(101)), refuse: refuse.clone(), session: 8 };
+        let requests = FakeRequests {
+            calls: calls.clone(),
+            next: Rc::new(Cell::new(101)),
+            refuse: refuse.clone(),
+            session: 8,
+        };
         Ok(Box::new(requests) as Box<dyn Requests>)
     })
 }
@@ -265,16 +278,39 @@ impl Zone {
         let calls = Calls::default();
         let refuse = Rc::new(Cell::new(None));
         let next = Rc::new(Cell::new(1));
-        let requests = FakeRequests { calls: calls.clone(), next: next.clone(), refuse: refuse.clone(), session: 7 };
+        let requests = FakeRequests {
+            calls: calls.clone(),
+            next: next.clone(),
+            refuse: refuse.clone(),
+            session: 7,
+        };
         let (starts, sinks) = (Starts::default(), Sinks::default());
         let connect = fake_connect(calls.clone(), refuse.clone(), starts.clone(), sinks.clone());
         let first = first.map(|text| FirstPrompt::new(text.to_string()).unwrap());
         let agent = cx.new(|cx| {
             let model = ChatModel::new("Fake", first);
             let requests = server.then(|| Box::new(requests) as Box<dyn Requests>);
-            Agent::from_parts(model, feed, requests, "fake-acp".into(), Host::Local, None, connect, cx)
+            Agent::from_parts(
+                model,
+                feed,
+                requests,
+                "fake-acp".into(),
+                Host::Local,
+                None,
+                connect,
+                cx,
+            )
         });
-        Self { sink, agent, calls, refuse, shared, starts, sinks, next }
+        Self {
+            sink,
+            agent,
+            calls,
+            refuse,
+            shared,
+            starts,
+            sinks,
+            next,
+        }
     }
 
     /// The id the zone's fake requests answered their last request with.
@@ -291,7 +327,12 @@ impl Zone {
     /// Folds `events` into the newest session the zone's connect started.
     pub fn feed_new(&mut self, events: &[Event]) {
         let values = events.iter().map(Event::to_value).collect();
-        self.sinks.borrow_mut().last_mut().expect("a new session").transcript(values).unwrap();
+        self.sinks
+            .borrow_mut()
+            .last_mut()
+            .expect("a new session")
+            .transcript(values)
+            .unwrap();
     }
 
     pub fn take_starts(&self) -> Vec<Start> {
@@ -312,11 +353,19 @@ pub fn settle(cx: &TestAppContext) {
 }
 
 pub fn ready() -> Event {
-    Event::Agent { state: AgentState::Ready { name: Some("Fake Agent".into()), version: None } }
+    Event::Agent {
+        state: AgentState::Ready {
+            name: Some("Fake Agent".into()),
+            version: None,
+        },
+    }
 }
 
 pub fn added(id: u64, entry: Entry) -> Event {
-    Event::Added { id: EntryId(id), entry }
+    Event::Added {
+        id: EntryId(id),
+        entry,
+    }
 }
 
 pub fn user(text: &str) -> Entry {

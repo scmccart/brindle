@@ -64,7 +64,10 @@ pub fn answer() -> String {
     }
     out.push('\n');
     for item in 1..=10 {
-        out.push_str(&format!("- [{}] Task {item}\n", if item % 2 == 0 { "x" } else { " " }));
+        out.push_str(&format!(
+            "- [{}] Task {item}\n",
+            if item % 2 == 0 { "x" } else { " " }
+        ));
     }
     out.push_str("\n```rust\n");
     for line in 1..=FENCE_LINES {
@@ -142,7 +145,8 @@ pub fn script(record: &Path, gate: &Path, pieces: &[&str]) -> String {
     let mut lines = vec![
         format!("record {}", record.display()),
         "expect initialize".to_string(),
-        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#.to_string(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#
+            .to_string(),
         "expect session/new".to_string(),
         r#"respond {"sessionId":"s1"}"#.to_string(),
         "expect session/prompt".to_string(),
@@ -180,7 +184,10 @@ pub fn paced(script: &str, ms: u64) -> String {
 /// the turn's end (`record-env`, the one step that writes a file).
 pub fn marking_done(script: &str, done: &Path) -> String {
     let mut lines: Vec<String> = script.lines().map(String::from).collect();
-    let end = lines.iter().rposition(|line| line.starts_with("respond ")).unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .rposition(|line| line.starts_with("respond "))
+        .unwrap_or(lines.len());
     lines.insert(end, format!("record-env {}", done.display()));
     lines.join("\n") + "\n"
 }
@@ -189,7 +196,10 @@ pub fn marking_done(script: &str, done: &Path) -> String {
 /// its renders and the bytes they were given; the last one when there are
 /// several.
 pub fn render_counts(log: &str) -> Option<(u64, u64)> {
-    let line = log.lines().rev().find_map(|line| line.split_once("agent renders=").map(|(_, rest)| rest))?;
+    let line = log
+        .lines()
+        .rev()
+        .find_map(|line| line.split_once("agent renders=").map(|(_, rest)| rest))?;
     let mut fields = line.split_whitespace();
     let renders = fields.next()?.parse().ok()?;
     let bytes = fields.next()?.strip_prefix("bytes=")?.parse().ok()?;
@@ -223,13 +233,16 @@ const TOOL_ROWS_OPEN: &str = "[agent]\ntool_details = \"open\"\n";
 
 /// The record file shows the prompt the agent was sent.
 pub fn prompt_recorded(record: &str) -> bool {
-    record.lines().any(|line| line.contains("\"session/prompt\""))
+    record
+        .lines()
+        .any(|line| line.contains("\"session/prompt\""))
 }
 
 /// Brindle's log says a `--wait-for` gave up (`main.rs`'s
 /// `wait_for_text`), so the time it quit at isn't the reply's.
 pub fn wait_gave_up(log: &str) -> bool {
-    log.lines().any(|line| line.contains("--wait-for:") && line.contains("didn't appear"))
+    log.lines()
+        .any(|line| line.contains("--wait-for:") && line.contains("didn't appear"))
 }
 
 /// Ends `child` when a step fails, so no window outlives the case.
@@ -244,7 +257,13 @@ fn end(mut child: Child) {
 /// `LABEL.*` in the case directory, and its terminal server is stopped
 /// before the next run, its logs kept in `LABEL/`. Returns the time from
 /// the gate to the exit.
-fn run(ctx: &Ctx, agent: &Path, label: &str, last: &str, make: &dyn Fn(&Path, &Path) -> String) -> Result<Duration> {
+fn run(
+    ctx: &Ctx,
+    agent: &Path,
+    label: &str,
+    last: &str,
+    make: &dyn Fn(&Path, &Path) -> String,
+) -> Result<Duration> {
     run_env(ctx, agent, label, last, make, &[])
 }
 
@@ -273,11 +292,29 @@ fn run_with(
     let record = ctx.dir.join(format!("{label}.jsonl"));
     let gate = ctx.dir.join(format!("{label}.gate"));
     let script_path = ctx.dir.join(format!("{label}.script"));
-    std::fs::write(&script_path, make(&record, &gate)).map_err(|e| format!("writing the script: {e}"))?;
+    std::fs::write(&script_path, make(&record, &gate))
+        .map_err(|e| format!("writing the script: {e}"))?;
     let interval = STEP_INTERVAL.as_secs_f64().to_string();
-    let args =
-        ["agent", "Fake", "--no-restore", "-p", "go", "--step-interval", &interval, "--wait-for", last, "--action", "quit"];
-    let mut child = spawn_env(ctx, label, &config_with(agent, &script_path, settings), &args, env)?;
+    let args = [
+        "agent",
+        "Fake",
+        "--no-restore",
+        "-p",
+        "go",
+        "--step-interval",
+        &interval,
+        "--wait-for",
+        last,
+        "--action",
+        "quit",
+    ];
+    let mut child = spawn_env(
+        ctx,
+        label,
+        &config_with(agent, &script_path, settings),
+        &args,
+        env,
+    )?;
 
     let asked = Instant::now();
     loop {
@@ -285,11 +322,16 @@ fn run_with(
             break;
         }
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Err(format!("{label}: Brindle exited before the agent had the prompt; see {label}.log"));
+            return Err(format!(
+                "{label}: Brindle exited before the agent had the prompt; see {label}.log"
+            ));
         }
         if asked.elapsed() > PROMPT_LIMIT {
             end(child);
-            return Err(format!("{label}: no prompt within {}s; see {label}.log", PROMPT_LIMIT.as_secs()));
+            return Err(format!(
+                "{label}: no prompt within {}s; see {label}.log",
+                PROMPT_LIMIT.as_secs()
+            ));
         }
         std::thread::sleep(POLL);
     }
@@ -301,12 +343,18 @@ fn run_with(
         }
         if opened.elapsed() > EXIT_LIMIT {
             end(child);
-            return Err(format!("{label}: Brindle didn't exit within {}s; see {label}.log", EXIT_LIMIT.as_secs()));
+            return Err(format!(
+                "{label}: Brindle didn't exit within {}s; see {label}.log",
+                EXIT_LIMIT.as_secs()
+            ));
         }
         std::thread::sleep(POLL);
     };
     let log = std::fs::read_to_string(ctx.dir.join(format!("{label}.log"))).unwrap_or_default();
-    ensure!(!wait_gave_up(&log), "{label}: the last line never showed; see {label}.log");
+    ensure!(
+        !wait_gave_up(&log),
+        "{label}: the last line never showed; see {label}.log"
+    );
 
     let logs = ctx.dir.join(label);
     std::fs::create_dir_all(&logs).map_err(|e| format!("creating {}: {e}", logs.display()))?;
@@ -322,11 +370,23 @@ pub fn markdown_stream(ctx: &Ctx) -> Result<Measured> {
     let text = answer();
     let streamed = chunks(&text, CHUNK_BYTES);
     let env = [RENDER_LOG];
-    let streamed_time =
-        run_env(ctx, &agent.path, "streamed", LAST_LINE, &|record, gate| script(record, gate, &streamed), &env)?;
+    let streamed_time = run_env(
+        ctx,
+        &agent.path,
+        "streamed",
+        LAST_LINE,
+        &|record, gate| script(record, gate, &streamed),
+        &env,
+    )?;
     let streamed_counts = logged_counts(ctx, "streamed")?;
-    let whole_time =
-        run_env(ctx, &agent.path, "whole", LAST_LINE, &|record, gate| script(record, gate, &[text.as_str()]), &env)?;
+    let whole_time = run_env(
+        ctx,
+        &agent.path,
+        "whole",
+        LAST_LINE,
+        &|record, gate| script(record, gate, &[text.as_str()]),
+        &env,
+    )?;
     // The same chunks, about TRICKLE_MS apart, as a real agent writes them
     // (OpenSpec change `agents-absorb-cost`, decision 5).
     let trickled = |record: &Path, gate: &Path| paced(&script(record, gate, &streamed), TRICKLE_MS);
@@ -358,66 +418,163 @@ fn logged_counts(ctx: &Ctx, label: &str) -> Result<(u64, u64)> {
 /// The reply, its chunks, the script and the run's readers (`--self-test`).
 pub fn self_test() -> Result {
     let text = answer();
-    ensure!(text.len() == ANSWER_BYTES, "the reply is {} bytes", text.len());
+    ensure!(
+        text.len() == ANSWER_BYTES,
+        "the reply is {} bytes",
+        text.len()
+    );
     ensure!(text.is_ascii(), "the reply isn't ASCII");
-    ensure!(text.ends_with(&format!("\n\n{LAST_LINE}")), "the last line isn't a paragraph of its own");
-    ensure!(text.matches(LAST_LINE).count() == 1, "the last line shows more than once");
+    ensure!(
+        text.ends_with(&format!("\n\n{LAST_LINE}")),
+        "the last line isn't a paragraph of its own"
+    );
+    ensure!(
+        text.matches(LAST_LINE).count() == 1,
+        "the last line shows more than once"
+    );
     let fence: Vec<&str> = text.split("```").collect();
     ensure!(fence.len() == 3, "{} fence markers", fence.len() - 1);
-    let code = fence[1].strip_prefix("rust\n").ok_or("the fence isn't labelled rust")?;
-    ensure!(code.lines().count() == FENCE_LINES, "the fence has {} lines", code.lines().count());
-    ensure!(text.contains("\n- Item 5 ") && text.contains("\n  - Nested under 5\n"), "no nested list");
-    ensure!(text.contains("\n1. Step 1 ") && text.contains("\n- [x] Task 2\n"), "no numbered or task list");
-    ensure!(text.split("```").nth(2).is_some_and(|after| after.contains("Paragraph 1:")), "no prose after the fence");
+    let code = fence[1]
+        .strip_prefix("rust\n")
+        .ok_or("the fence isn't labelled rust")?;
+    ensure!(
+        code.lines().count() == FENCE_LINES,
+        "the fence has {} lines",
+        code.lines().count()
+    );
+    ensure!(
+        text.contains("\n- Item 5 ") && text.contains("\n  - Nested under 5\n"),
+        "no nested list"
+    );
+    ensure!(
+        text.contains("\n1. Step 1 ") && text.contains("\n- [x] Task 2\n"),
+        "no numbered or task list"
+    );
+    ensure!(
+        text.split("```")
+            .nth(2)
+            .is_some_and(|after| after.contains("Paragraph 1:")),
+        "no prose after the fence"
+    );
 
     let pieces = chunks(&text, CHUNK_BYTES);
-    ensure!(pieces.len() == ANSWER_BYTES / CHUNK_BYTES, "{} chunks", pieces.len());
-    ensure!(pieces.iter().all(|piece| piece.len() == CHUNK_BYTES), "a chunk isn't {CHUNK_BYTES} bytes");
+    ensure!(
+        pieces.len() == ANSWER_BYTES / CHUNK_BYTES,
+        "{} chunks",
+        pieces.len()
+    );
+    ensure!(
+        pieces.iter().all(|piece| piece.len() == CHUNK_BYTES),
+        "a chunk isn't {CHUNK_BYTES} bytes"
+    );
     ensure!(pieces.concat() == text, "the chunks don't make the reply");
     let before_last = &text[..text.len() - pieces[pieces.len() - 1].len()];
-    ensure!(!before_last.contains(LAST_LINE), "the last line is whole before the last chunk");
+    ensure!(
+        !before_last.contains(LAST_LINE),
+        "the last line is whole before the last chunk"
+    );
     // Never inside a char, and a char wider than the size goes whole.
-    ensure!(chunks("aé€b", 2) == ["a", "é", "€", "b"], "{:?}", chunks("aé€b", 2));
+    ensure!(
+        chunks("aé€b", 2) == ["a", "é", "€", "b"],
+        "{:?}",
+        chunks("aé€b", 2)
+    );
     ensure!(chunks("", 32).is_empty(), "an empty text has chunks");
 
     let escaped = json_escape("a\"b\\c\nd\te\u{1}é");
-    ensure!(escaped == "a\\\"b\\\\c\\nd\\te\\u0001é", "escaped {escaped}");
+    ensure!(
+        escaped == "a\\\"b\\\\c\\nd\\te\\u0001é",
+        "escaped {escaped}"
+    );
 
     let (record, gate) = (Path::new("/case/r.jsonl"), PathBuf::from("/case/g"));
-    let lines: Vec<String> = script(record, &gate, &["a\"", "b"]).lines().map(String::from).collect();
+    let lines: Vec<String> = script(record, &gate, &["a\"", "b"])
+        .lines()
+        .map(String::from)
+        .collect();
     ensure!(lines[0] == "record /case/r.jsonl", "{lines:?}");
-    let at = lines.iter().position(|l| l == "expect session/prompt").ok_or("no prompt step")?;
-    ensure!(lines[at + 1] == "wait-file /case/g", "the gate doesn't follow the prompt: {lines:?}");
+    let at = lines
+        .iter()
+        .position(|l| l == "expect session/prompt")
+        .ok_or("no prompt step")?;
+    ensure!(
+        lines[at + 1] == "wait-file /case/g",
+        "the gate doesn't follow the prompt: {lines:?}"
+    );
     let sends: Vec<&String> = lines.iter().filter(|l| l.starts_with("send ")).collect();
     ensure!(sends.len() == 2, "{} sends", sends.len());
-    ensure!(sends[0].contains(r#""agent_message_chunk","content":{"type":"text","text":"a\""}"#), "{}", sends[0]);
-    ensure!(lines.last().is_some_and(|l| l == r#"respond {"stopReason":"end_turn"}"#), "no end of turn: {lines:?}");
+    ensure!(
+        sends[0].contains(r#""agent_message_chunk","content":{"type":"text","text":"a\""}"#),
+        "{}",
+        sends[0]
+    );
+    ensure!(
+        lines
+            .last()
+            .is_some_and(|l| l == r#"respond {"stopReason":"end_turn"}"#),
+        "no end of turn: {lines:?}"
+    );
 
     let prompt = r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{}}"#;
-    ensure!(prompt_recorded(&format!("{{\"method\":\"initialize\"}}\n{prompt}\n")), "the prompt isn't seen");
-    ensure!(!prompt_recorded("{\"method\":\"session/new\"}\n"), "a prompt seen in session/new");
-    let gave_up = "[2026-11-25T10:00:00Z WARN  brindle] --wait-for: \"End\" didn't appear within 30s";
-    ensure!(wait_gave_up(&format!("info\n{gave_up}\n")), "a wait that gave up isn't seen");
-    ensure!(!wait_gave_up("[INFO brindle] ready\n"), "a quiet log reads as a wait that gave up");
+    ensure!(
+        prompt_recorded(&format!("{{\"method\":\"initialize\"}}\n{prompt}\n")),
+        "the prompt isn't seen"
+    );
+    ensure!(
+        !prompt_recorded("{\"method\":\"session/new\"}\n"),
+        "a prompt seen in session/new"
+    );
+    let gave_up =
+        "[2026-11-25T10:00:00Z WARN  brindle] --wait-for: \"End\" didn't appear within 30s";
+    ensure!(
+        wait_gave_up(&format!("info\n{gave_up}\n")),
+        "a wait that gave up isn't seen"
+    );
+    ensure!(
+        !wait_gave_up("[INFO brindle] ready\n"),
+        "a quiet log reads as a wait that gave up"
+    );
 
     // a_render_count_line_reads_back: the zone's line as env_logger writes
     // it, the last of several kept.
     let logged = "[2026-11-28T10:00:00Z DEBUG brindle::agent] agent renders=12 bytes=3456\n\
                   [2026-11-28T10:00:01Z DEBUG brindle::agent] agent renders=2049 bytes=67108864\n";
-    ensure!(render_counts(logged) == Some((2049, 67_108_864)), "read {:?}", render_counts(logged));
-    ensure!(render_counts("[INFO brindle] ready\n").is_none(), "a log without the line reads as counts");
-    ensure!(render_counts("agent renders=x bytes=1").is_none(), "a bad count reads");
+    ensure!(
+        render_counts(logged) == Some((2049, 67_108_864)),
+        "read {:?}",
+        render_counts(logged)
+    );
+    ensure!(
+        render_counts("[INFO brindle] ready\n").is_none(),
+        "a log without the line reads as counts"
+    );
+    ensure!(
+        render_counts("agent renders=x bytes=1").is_none(),
+        "a bad count reads"
+    );
 
     // The trickled script paces the sends after the gate, and the latency
     // case's marks its last send.
     let base = script(record, &gate, &["a", "b"]);
     let trickled: Vec<String> = paced(&base, TRICKLE_MS).lines().map(String::from).collect();
-    let at = trickled.iter().position(|l| l == "wait-file /case/g").ok_or("no gate")?;
-    ensure!(trickled[at + 1] == format!("pace {TRICKLE_MS}"), "no pace after the gate: {trickled:?}");
+    let at = trickled
+        .iter()
+        .position(|l| l == "wait-file /case/g")
+        .ok_or("no gate")?;
+    ensure!(
+        trickled[at + 1] == format!("pace {TRICKLE_MS}"),
+        "no pace after the gate: {trickled:?}"
+    );
     ensure!(trickled.len() == base.lines().count() + 1, "{trickled:?}");
-    let marked: Vec<String> = marking_done(&base, Path::new("/case/done")).lines().map(String::from).collect();
+    let marked: Vec<String> = marking_done(&base, Path::new("/case/done"))
+        .lines()
+        .map(String::from)
+        .collect();
     let n = marked.len();
-    ensure!(marked[n - 2] == "record-env /case/done" && marked[n - 3].starts_with("send "), "{marked:?}");
+    ensure!(
+        marked[n - 2] == "record-env /case/done" && marked[n - 3].starts_with("send "),
+        "{marked:?}"
+    );
     Ok(())
 }
 
@@ -454,7 +611,11 @@ pub fn long_replies() -> Vec<(&'static str, String)> {
     let mut replies = Vec::with_capacity(2 * ATTACH_THOUGHTS);
     for n in 0..ATTACH_THOUGHTS {
         replies.push(("agent_thought_chunk", thought(n)));
-        let message = if n + 1 == ATTACH_THOUGHTS { LAST_ENTRY.to_string() } else { format!("Message {n}") };
+        let message = if n + 1 == ATTACH_THOUGHTS {
+            LAST_ENTRY.to_string()
+        } else {
+            format!("Message {n}")
+        };
         replies.push(("agent_message_chunk", message));
     }
     replies
@@ -467,7 +628,8 @@ pub fn long_script(record: &Path) -> String {
     let mut lines = vec![
         format!("record {}", record.display()),
         "expect initialize".to_string(),
-        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#.to_string(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#
+            .to_string(),
         "expect session/new".to_string(),
         r#"respond {"sessionId":"s1"}"#.to_string(),
         "expect session/prompt".to_string(),
@@ -489,12 +651,18 @@ fn exited(ctx: &Ctx, mut child: Child, label: &str, limit: Duration) -> Result {
     while child.try_wait().map_err(|e| e.to_string())?.is_none() {
         if started.elapsed() > limit {
             end(child);
-            return Err(format!("{label}: Brindle didn't exit within {}s; see {label}.log", limit.as_secs()));
+            return Err(format!(
+                "{label}: Brindle didn't exit within {}s; see {label}.log",
+                limit.as_secs()
+            ));
         }
         std::thread::sleep(POLL);
     }
     let log = std::fs::read_to_string(ctx.dir.join(format!("{label}.log"))).unwrap_or_default();
-    ensure!(!wait_gave_up(&log), "{label}: the last entry never showed; see {label}.log");
+    ensure!(
+        !wait_gave_up(&log),
+        "{label}: the last entry never showed; see {label}.log"
+    );
     Ok(())
 }
 
@@ -507,21 +675,53 @@ pub fn attach_long(ctx: &Ctx) -> Result<Measured> {
         return Ok(Measured::Skip(why));
     }
     let (record, script_path) = (ctx.dir.join("long.jsonl"), ctx.dir.join("long.script"));
-    std::fs::write(&script_path, long_script(&record)).map_err(|e| format!("writing the script: {e}"))?;
+    std::fs::write(&script_path, long_script(&record))
+        .map_err(|e| format!("writing the script: {e}"))?;
     let config = config(&agent.path, &script_path);
     let interval = STEP_INTERVAL.as_secs_f64().to_string();
-    let live = ["agent", "Fake", "--no-restore", "-p", "go", "--step-interval", &interval, "--wait-for", LAST_ENTRY];
-    let child = spawn_with(ctx, "live", &config, &[&live[..], &["--action", "quit"]].concat())?;
+    let live = [
+        "agent",
+        "Fake",
+        "--no-restore",
+        "-p",
+        "go",
+        "--step-interval",
+        &interval,
+        "--wait-for",
+        LAST_ENTRY,
+    ];
+    let child = spawn_with(
+        ctx,
+        "live",
+        &config,
+        &[&live[..], &["--action", "quit"]].concat(),
+    )?;
     exited(ctx, child, "live", LIVE_LIMIT)?;
 
     let launched = Instant::now();
-    let child = spawn_with(ctx, "attach", &config, &["--step-interval", &interval, "--wait-for", LAST_ENTRY, "--action", "quit"])?;
+    let child = spawn_with(
+        ctx,
+        "attach",
+        &config,
+        &[
+            "--step-interval",
+            &interval,
+            "--wait-for",
+            LAST_ENTRY,
+            "--action",
+            "quit",
+        ],
+    )?;
     exited(ctx, child, "attach", EXIT_LIMIT)?;
     let took = launched.elapsed();
     let replies = long_replies();
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     Ok(Measured::Attach(crate::report::AttachResult {
-        bytes: replies.iter().map(|(_, text)| text.len() as u64).sum::<u64>() + 2,
+        bytes: replies
+            .iter()
+            .map(|(_, text)| text.len() as u64)
+            .sum::<u64>()
+            + 2,
         entries: 1 + replies.len() as u64,
         attach_ms: ms(took),
         step_interval_ms: ms(STEP_INTERVAL),
@@ -531,27 +731,65 @@ pub fn attach_long(ctx: &Ctx) -> Result<Measured> {
 /// The long conversation and its script (`--self-test`).
 pub fn self_test_attach() -> Result {
     let replies = long_replies();
-    ensure!(replies.len() == 2 * ATTACH_THOUGHTS, "{} replies", replies.len());
+    ensure!(
+        replies.len() == 2 * ATTACH_THOUGHTS,
+        "{} replies",
+        replies.len()
+    );
     for (n, pair) in replies.chunks(2).enumerate() {
-        ensure!(pair[0].0 == "agent_thought_chunk" && pair[0].1.len() == THOUGHT_BYTES, "thought {n}");
-        ensure!(pair[0].1.starts_with(&format!("Thought {n}: ")), "thought {n}'s text");
+        ensure!(
+            pair[0].0 == "agent_thought_chunk" && pair[0].1.len() == THOUGHT_BYTES,
+            "thought {n}"
+        );
+        ensure!(
+            pair[0].1.starts_with(&format!("Thought {n}: ")),
+            "thought {n}'s text"
+        );
         ensure!(pair[1].0 == "agent_message_chunk", "message {n}");
     }
-    ensure!(replies.last().is_some_and(|(_, text)| text == LAST_ENTRY), "the last entry");
-    ensure!(replies.iter().filter(|(_, text)| text.contains(LAST_ENTRY)).count() == 1, "the last entry shows twice");
+    ensure!(
+        replies.last().is_some_and(|(_, text)| text == LAST_ENTRY),
+        "the last entry"
+    );
+    ensure!(
+        replies
+            .iter()
+            .filter(|(_, text)| text.contains(LAST_ENTRY))
+            .count()
+            == 1,
+        "the last entry shows twice"
+    );
     let bytes: usize = replies.iter().map(|(_, text)| text.len()).sum();
     ensure!(bytes > 14 * 1024 * 1024, "only {bytes} bytes");
     // Each entry encodes with some 200 bytes of JSON around its text.
-    ensure!(bytes + replies.len() * 200 < LOG_LIMIT, "{bytes} bytes would be trimmed");
+    ensure!(
+        bytes + replies.len() * 200 < LOG_LIMIT,
+        "{bytes} bytes would be trimmed"
+    );
 
-    let lines: Vec<String> = long_script(Path::new("/case/r.jsonl")).lines().map(String::from).collect();
+    let lines: Vec<String> = long_script(Path::new("/case/r.jsonl"))
+        .lines()
+        .map(String::from)
+        .collect();
     ensure!(lines[0] == "record /case/r.jsonl", "{:?}", &lines[..1]);
-    let at = lines.iter().position(|l| l == "expect session/prompt").ok_or("no prompt step")?;
+    let at = lines
+        .iter()
+        .position(|l| l == "expect session/prompt")
+        .ok_or("no prompt step")?;
     let sends = &lines[at + 1..lines.len() - 1];
     ensure!(sends.len() == replies.len(), "{} sends", sends.len());
-    let value: serde_json::Value = serde_json::from_str(&sends[0][5..]).map_err(|e| e.to_string())?;
-    ensure!(value["params"]["update"]["content"]["text"] == replies[0].1, "the first send's text");
-    ensure!(lines.last().is_some_and(|l| l == r#"respond {"stopReason":"end_turn"}"#), "no end of turn");
+    let value: serde_json::Value =
+        serde_json::from_str(&sends[0][5..]).map_err(|e| e.to_string())?;
+    ensure!(
+        value["params"]["update"]["content"]["text"] == replies[0].1,
+        "the first send's text"
+    );
+    ensure!(
+        lines
+            .last()
+            .is_some_and(|l| l == r#"respond {"stopReason":"end_turn"}"#),
+        "no end of turn"
+    );
     Ok(())
 }
 
@@ -595,7 +833,9 @@ pub fn command_output() -> String {
 
 /// A `send` step of a `session/update` whose `update` is `update` (JSON).
 fn send_update(update: &str) -> String {
-    format!(r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{update}}}}}"#)
+    format!(
+        r#"send {{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{update}}}}}"#
+    )
 }
 
 /// The fake agent's script: ready at once, recording what it is sent in
@@ -606,7 +846,8 @@ pub fn output_script(record: &Path, gate: &Path, pieces: &[&str]) -> String {
     let mut lines = vec![
         format!("record {}", record.display()),
         "expect initialize".to_string(),
-        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#.to_string(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#
+            .to_string(),
         "expect session/new".to_string(),
         r#"respond {"sessionId":"s1"}"#.to_string(),
         "expect session/prompt".to_string(),
@@ -636,10 +877,22 @@ pub fn tool_output(ctx: &Ctx) -> Result<Measured> {
     let text = command_output();
     let deltas = chunks(&text, DELTA_BYTES);
     let open = |label: &str, make: &dyn Fn(&Path, &Path) -> String| {
-        run_with(ctx, &agent.path, label, OUTPUT_LAST_LINE, make, &[], TOOL_ROWS_OPEN)
+        run_with(
+            ctx,
+            &agent.path,
+            label,
+            OUTPUT_LAST_LINE,
+            make,
+            &[],
+            TOOL_ROWS_OPEN,
+        )
     };
-    let streamed_time = open("streamed", &|record, gate| output_script(record, gate, &deltas))?;
-    let whole_time = open("whole", &|record, gate| output_script(record, gate, &[text.as_str()]))?;
+    let streamed_time = open("streamed", &|record, gate| {
+        output_script(record, gate, &deltas)
+    })?;
+    let whole_time = open("whole", &|record, gate| {
+        output_script(record, gate, &[text.as_str()])
+    })?;
     // A-4 of the agent review: past the kept 64 KiB, each small delta once
     // moved the whole kept text (OpenSpec change `agents-checkpoint-deltas`).
     let small = chunks(&text, SMALL_DELTA_BYTES);
@@ -676,7 +929,9 @@ pub const HEAVY_LAST: &str = "End of the tool-heavy turn.";
 
 /// One `session/update` line of `update` (JSON), as the agent writes it.
 fn update_line(update: &str) -> String {
-    format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{update}}}}}"#)
+    format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s1","update":{update}}}}}"#
+    )
 }
 
 /// The long line: a completed `tool_call_update` of a new call whose diff
@@ -702,7 +957,8 @@ pub fn tool_heavy_script(record: &Path, gate: &Path) -> String {
     let mut lines = vec![
         format!("record {}", record.display()),
         "expect initialize".to_string(),
-        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#.to_string(),
+        r#"respond {"protocolVersion":1,"agentInfo":{"name":"Fake Agent","version":"1.0"}}"#
+            .to_string(),
         "expect session/new".to_string(),
         r#"respond {"sessionId":"s1"}"#.to_string(),
         "expect session/prompt".to_string(),
@@ -722,7 +978,11 @@ pub fn tool_heavy_script(record: &Path, gate: &Path) -> String {
         )));
     }
     let line = heavy_line();
-    lines.extend(chunks(&line, HEAVY_PIECE_BYTES).into_iter().map(|piece| format!("send-part {piece}")));
+    lines.extend(
+        chunks(&line, HEAVY_PIECE_BYTES)
+            .into_iter()
+            .map(|piece| format!("send-part {piece}")),
+    );
     lines.push("send-raw".to_string());
     lines.push(send_update(&format!(
         r#"{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{HEAVY_LAST}"}}}}"#
@@ -750,10 +1010,17 @@ pub fn tool_heavy(ctx: &Ctx) -> Result<Measured> {
 /// pieces join to one line of the long update.
 pub fn self_test_tool_heavy() -> Result {
     let line = heavy_line();
-    ensure!(line.len() == HEAVY_LINE_BYTES, "the long line is {} bytes", line.len());
+    ensure!(
+        line.len() == HEAVY_LINE_BYTES,
+        "the long line is {} bytes",
+        line.len()
+    );
     ensure!(!line.contains('\n'), "the long line holds a line break");
     let value: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-    ensure!(value["params"]["update"]["toolCallId"] == "toolu_big", "the long line's call");
+    ensure!(
+        value["params"]["update"]["toolCallId"] == "toolu_big",
+        "the long line's call"
+    );
 
     let (record, gate) = (Path::new("/case/r.jsonl"), PathBuf::from("/case/g"));
     let script = tool_heavy_script(record, &gate);
@@ -761,58 +1028,158 @@ pub fn self_test_tool_heavy() -> Result {
     let pieces = HEAVY_LINE_BYTES / HEAVY_PIECE_BYTES;
     // Seven steps before the calls, four per call, the pieces, the line
     // end, the last message and the turn's end.
-    ensure!(lines.len() == 7 + 4 * HEAVY_CALLS + pieces + 3, "{} steps", lines.len());
-    ensure!(lines[6] == "wait-file /case/g", "the gate doesn't follow the prompt: {:?}", &lines[..7]);
+    ensure!(
+        lines.len() == 7 + 4 * HEAVY_CALLS + pieces + 3,
+        "{} steps",
+        lines.len()
+    );
+    ensure!(
+        lines[6] == "wait-file /case/g",
+        "the gate doesn't follow the prompt: {:?}",
+        &lines[..7]
+    );
     let call: Vec<&str> = lines[7..11].to_vec();
-    ensure!(call[0].contains(r#""sessionUpdate":"tool_call""#), "{}", call[0]);
-    ensure!(call[1].contains(r#""id":"p0","method":"session/request_permission""#), "{}", call[1]);
-    ensure!(call[2].contains(r#""$/cancel_request","params":{"requestId":"p0"}"#), "{}", call[2]);
+    ensure!(
+        call[0].contains(r#""sessionUpdate":"tool_call""#),
+        "{}",
+        call[0]
+    );
+    ensure!(
+        call[1].contains(r#""id":"p0","method":"session/request_permission""#),
+        "{}",
+        call[1]
+    );
+    ensure!(
+        call[2].contains(r#""$/cancel_request","params":{"requestId":"p0"}"#),
+        "{}",
+        call[2]
+    );
     ensure!(call[3].contains(r#""status":"completed""#), "{}", call[3]);
     let start = 7 + 4 * HEAVY_CALLS;
-    let parts: Vec<&str> = lines[start..start + pieces].iter().map(|l| l.strip_prefix("send-part ").unwrap_or("")).collect();
-    ensure!(parts.iter().all(|part| part.len() == HEAVY_PIECE_BYTES), "a piece isn't {HEAVY_PIECE_BYTES} bytes");
-    ensure!(parts.iter().all(|part| part.trim() == *part), "a piece would lose a space to the parser");
-    ensure!(parts.concat() == line, "the pieces don't join to the long line");
-    ensure!(lines[start + pieces] == "send-raw", "no line end after the pieces");
-    ensure!(lines[start + pieces + 1].contains(HEAVY_LAST), "no last message");
-    ensure!(lines.last().is_some_and(|l| *l == r#"respond {"stopReason":"end_turn"}"#), "no end of turn");
-    ensure!(script.matches(HEAVY_LAST).count() == 1, "the last message shows twice");
+    let parts: Vec<&str> = lines[start..start + pieces]
+        .iter()
+        .map(|l| l.strip_prefix("send-part ").unwrap_or(""))
+        .collect();
+    ensure!(
+        parts.iter().all(|part| part.len() == HEAVY_PIECE_BYTES),
+        "a piece isn't {HEAVY_PIECE_BYTES} bytes"
+    );
+    ensure!(
+        parts.iter().all(|part| part.trim() == *part),
+        "a piece would lose a space to the parser"
+    );
+    ensure!(
+        parts.concat() == line,
+        "the pieces don't join to the long line"
+    );
+    ensure!(
+        lines[start + pieces] == "send-raw",
+        "no line end after the pieces"
+    );
+    ensure!(
+        lines[start + pieces + 1].contains(HEAVY_LAST),
+        "no last message"
+    );
+    ensure!(
+        lines
+            .last()
+            .is_some_and(|l| *l == r#"respond {"stopReason":"end_turn"}"#),
+        "no end of turn"
+    );
+    ensure!(
+        script.matches(HEAVY_LAST).count() == 1,
+        "the last message shows twice"
+    );
     Ok(())
 }
 
 /// The output, its deltas and the script (`--self-test`).
 pub fn self_test_tool_output() -> Result {
     let text = command_output();
-    ensure!(text.len() == OUTPUT_BYTES, "the output is {} bytes", text.len());
+    ensure!(
+        text.len() == OUTPUT_BYTES,
+        "the output is {} bytes",
+        text.len()
+    );
     ensure!(text.is_ascii(), "the output isn't ASCII");
-    ensure!(text.ends_with(&format!("\n{OUTPUT_LAST_LINE}\n")), "the last line isn't a line of its own");
-    ensure!(text.matches(OUTPUT_LAST_LINE).count() == 1, "the last line shows more than once");
-    ensure!(text.starts_with("test case 000000 ... ok\n"), "the first line: {:?}", &text[..24]);
+    ensure!(
+        text.ends_with(&format!("\n{OUTPUT_LAST_LINE}\n")),
+        "the last line isn't a line of its own"
+    );
+    ensure!(
+        text.matches(OUTPUT_LAST_LINE).count() == 1,
+        "the last line shows more than once"
+    );
+    ensure!(
+        text.starts_with("test case 000000 ... ok\n"),
+        "the first line: {:?}",
+        &text[..24]
+    );
 
     let deltas = chunks(&text, DELTA_BYTES);
-    ensure!(deltas.len() == OUTPUT_BYTES / DELTA_BYTES, "{} deltas", deltas.len());
+    ensure!(
+        deltas.len() == OUTPUT_BYTES / DELTA_BYTES,
+        "{} deltas",
+        deltas.len()
+    );
     ensure!(deltas.concat() == text, "the deltas don't make the output");
     let small = chunks(&text, SMALL_DELTA_BYTES);
-    ensure!(small.len() == OUTPUT_BYTES / SMALL_DELTA_BYTES, "{} small deltas", small.len());
-    ensure!(small.concat() == text, "the small deltas don't make the output");
+    ensure!(
+        small.len() == OUTPUT_BYTES / SMALL_DELTA_BYTES,
+        "{} small deltas",
+        small.len()
+    );
+    ensure!(
+        small.concat() == text,
+        "the small deltas don't make the output"
+    );
     let before_last = &text[..text.len() - deltas[deltas.len() - 1].len()];
-    ensure!(!before_last.contains(OUTPUT_LAST_LINE), "the last line is whole before the last delta");
+    ensure!(
+        !before_last.contains(OUTPUT_LAST_LINE),
+        "the last line is whole before the last delta"
+    );
 
     let (record, gate) = (Path::new("/case/r.jsonl"), PathBuf::from("/case/g"));
-    let lines: Vec<String> = output_script(record, &gate, &["a\"\n", "b\n"]).lines().map(String::from).collect();
+    let lines: Vec<String> = output_script(record, &gate, &["a\"\n", "b\n"])
+        .lines()
+        .map(String::from)
+        .collect();
     ensure!(lines[0] == "record /case/r.jsonl", "{lines:?}");
-    let at = lines.iter().position(|l| l == "expect session/prompt").ok_or("no prompt step")?;
+    let at = lines
+        .iter()
+        .position(|l| l == "expect session/prompt")
+        .ok_or("no prompt step")?;
     // The call starts before the gate, so the timed run streams into an
     // open row.
-    ensure!(lines[at + 1].contains(r#""sessionUpdate":"tool_call""#), "no call before the gate: {lines:?}");
-    ensure!(lines[at + 2] == "wait-file /case/g", "the gate doesn't follow the call: {lines:?}");
+    ensure!(
+        lines[at + 1].contains(r#""sessionUpdate":"tool_call""#),
+        "no call before the gate: {lines:?}"
+    );
+    ensure!(
+        lines[at + 2] == "wait-file /case/g",
+        "the gate doesn't follow the call: {lines:?}"
+    );
     let sends = &lines[at + 3..lines.len() - 1];
     ensure!(sends.len() == 3, "{} sends after the gate", sends.len());
-    let value: serde_json::Value = serde_json::from_str(&sends[0][5..]).map_err(|e| e.to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_str(&sends[0][5..]).map_err(|e| e.to_string())?;
     let delta = &value["params"]["update"]["_meta"]["terminal_output_delta"];
-    ensure!(delta["terminal_id"] == "t1" && delta["data"] == "a\"\n", "the first delta: {}", sends[0]);
-    ensure!(sends[2].contains(r#""terminal_exit""#) && sends[2].contains(r#""status":"completed""#), "no exit: {}", sends[2]);
-    ensure!(lines.last().is_some_and(|l| l == r#"respond {"stopReason":"end_turn"}"#), "no end of turn: {lines:?}");
+    ensure!(
+        delta["terminal_id"] == "t1" && delta["data"] == "a\"\n",
+        "the first delta: {}",
+        sends[0]
+    );
+    ensure!(
+        sends[2].contains(r#""terminal_exit""#) && sends[2].contains(r#""status":"completed""#),
+        "no exit: {}",
+        sends[2]
+    );
+    ensure!(
+        lines
+            .last()
+            .is_some_and(|l| l == r#"respond {"stopReason":"end_turn"}"#),
+        "no end of turn: {lines:?}"
+    );
     Ok(())
 }
 
@@ -833,21 +1200,44 @@ const ZONE_READY: &str = "--- prompt status=ready";
 /// beside it, `go` sent once its prompt takes it, `wait` (if any) waited
 /// for in the agent zone, then focus back in the shell and the bench.
 pub fn latency_args(log: &str, samples: &str, wait: Option<&str>) -> Vec<String> {
-    let mut args: Vec<String> = ["terminal", "Shell", "--no-restore", "--action", "split_agent_right", "--wait-for", ZONE_READY]
-        .map(String::from)
-        .to_vec();
+    let mut args: Vec<String> = [
+        "terminal",
+        "Shell",
+        "--no-restore",
+        "--action",
+        "split_agent_right",
+        "--wait-for",
+        ZONE_READY,
+    ]
+    .map(String::from)
+    .to_vec();
     args.extend(["--send", "go", "--key", "enter"].map(String::from));
     if let Some(text) = wait {
         args.extend(["--wait-for".to_string(), text.to_string()]);
     }
-    args.extend(["--action", "focus_zone_left", "--latency-log", log, "--latency-bench", samples].map(String::from));
+    args.extend(
+        [
+            "--action",
+            "focus_zone_left",
+            "--latency-log",
+            log,
+            "--latency-bench",
+            samples,
+        ]
+        .map(String::from),
+    );
     args
 }
 
 /// One latency run beside an agent zone whose agent plays `script` (its
 /// gate already open); `done` is the file the agent writes once its last
 /// chunk is sent, when it marks one.
-fn agent_latency(ctx: &Ctx, script_text: &str, wait: Option<&str>, done: Option<&Path>) -> Result<Measured> {
+fn agent_latency(
+    ctx: &Ctx,
+    script_text: &str,
+    wait: Option<&str>,
+    done: Option<&Path>,
+) -> Result<Measured> {
     let agent = fake_agent::find(&ctx.default_bin);
     if let Err(why) = fake_agent::check(&agent, &ctx.default_bin) {
         return Ok(Measured::Skip(why));
@@ -866,10 +1256,18 @@ fn agent_latency(ctx: &Ctx, script_text: &str, wait: Option<&str>, done: Option<
     // outlasted it.
     let outlasted = done.map(|done| !done.exists());
     ctx.save("brindle.out", &stdout);
-    let mut result = crate::report::parse_latency(&stdout).map_err(|e| format!("{e}; see brindle.log"))?;
-    ensure!(result.samples == ctx.samples as u64, "{} samples, expected {}", result.samples, ctx.samples);
+    let mut result =
+        crate::report::parse_latency(&stdout).map_err(|e| format!("{e}; see brindle.log"))?;
+    ensure!(
+        result.samples == ctx.samples as u64,
+        "{} samples, expected {}",
+        result.samples,
+        ctx.samples
+    );
     if outlasted == Some(false) {
-        println!("         the reply ended before the bench did: part of it ran beside an idle zone");
+        println!(
+            "         the reply ended before the bench did: part of it ran beside an idle zone"
+        );
     }
     result.stream_outlasted = outlasted;
     Ok(Measured::Latency(result))
@@ -878,11 +1276,20 @@ fn agent_latency(ctx: &Ctx, script_text: &str, wait: Option<&str>, done: Option<
 pub fn latency_quiet(ctx: &Ctx) -> Result<Measured> {
     let (record, gate) = (ctx.dir.join("agent.jsonl"), ctx.dir.join("agent.gate"));
     std::fs::write(&gate, b"").map_err(|e| format!("opening the gate: {e}"))?;
-    agent_latency(ctx, &script(&record, &gate, &[QUIET_REPLY]), Some(QUIET_REPLY), None)
+    agent_latency(
+        ctx,
+        &script(&record, &gate, &[QUIET_REPLY]),
+        Some(QUIET_REPLY),
+        None,
+    )
 }
 
 pub fn latency_trickle(ctx: &Ctx) -> Result<Measured> {
-    let (record, gate, done) = (ctx.dir.join("agent.jsonl"), ctx.dir.join("agent.gate"), ctx.dir.join("stream.done"));
+    let (record, gate, done) = (
+        ctx.dir.join("agent.jsonl"),
+        ctx.dir.join("agent.gate"),
+        ctx.dir.join("stream.done"),
+    );
     std::fs::write(&gate, b"").map_err(|e| format!("opening the gate: {e}"))?;
     let text = answer();
     let pieces = chunks(&text, CHUNK_BYTES);
@@ -914,10 +1321,19 @@ pub fn long_blocks() -> String {
     for item in 1..=LONG_ROWS {
         out.push_str(&format!("{item}. List item {item} with *emphasis*\n"));
     }
-    out.push_str("\nAnd the table:\n\n| Row | Name | Value | Note |\n| --- | :--- | ---: | --- |\n");
+    out.push_str(
+        "\nAnd the table:\n\n| Row | Name | Value | Note |\n| --- | :--- | ---: | --- |\n",
+    );
     for row in 1..=LONG_ROWS {
-        let note = if row == LONG_ROWS { TABLE_LAST.to_string() } else { format!("note {row}") };
-        out.push_str(&format!("| {row} | name `{row}` | {} | {note} |\n", row * 7));
+        let note = if row == LONG_ROWS {
+            TABLE_LAST.to_string()
+        } else {
+            format!("note {row}")
+        };
+        out.push_str(&format!(
+            "| {row} | name `{row}` | {} | {note} |\n",
+            row * 7
+        ));
     }
     out
 }
@@ -926,14 +1342,24 @@ pub fn long_blocks() -> String {
 /// held open behind `held` until the bench is over.
 pub fn table_script(record: &Path, gate: &Path, held: &Path, reply: &str) -> String {
     let pieces = chunks(reply, LONG_CHUNK_BYTES);
-    let mut lines: Vec<String> = script(record, gate, &pieces).lines().map(String::from).collect();
-    let end = lines.iter().rposition(|line| line.starts_with("respond ")).unwrap_or(lines.len());
+    let mut lines: Vec<String> = script(record, gate, &pieces)
+        .lines()
+        .map(String::from)
+        .collect();
+    let end = lines
+        .iter()
+        .rposition(|line| line.starts_with("respond "))
+        .unwrap_or(lines.len());
     lines.insert(end, format!("wait-file {}", held.display()));
     lines.join("\n") + "\n"
 }
 
 pub fn latency_table(ctx: &Ctx) -> Result<Measured> {
-    let (record, gate, held) = (ctx.dir.join("agent.jsonl"), ctx.dir.join("agent.gate"), ctx.dir.join("turn.end"));
+    let (record, gate, held) = (
+        ctx.dir.join("agent.jsonl"),
+        ctx.dir.join("agent.gate"),
+        ctx.dir.join("turn.end"),
+    );
     std::fs::write(&gate, b"").map_err(|e| format!("opening the gate: {e}"))?;
     let script_text = table_script(&record, &gate, &held, &long_blocks());
     let measured = agent_latency(ctx, &script_text, Some(TABLE_LAST), None);
@@ -946,27 +1372,87 @@ pub fn latency_table(ctx: &Ctx) -> Result<Measured> {
 pub fn self_test_latency() -> Result {
     let reply = long_blocks();
     ensure!(reply.is_ascii(), "the long reply isn't ASCII");
-    ensure!(reply.trim_end().ends_with(&format!("{TABLE_LAST} |")), "the table's last cell doesn't end the reply");
-    ensure!(reply.matches(TABLE_LAST).count() == 1, "the table's last cell shows more than once");
-    ensure!(reply.lines().filter(|line| line.starts_with("| ")).count() == LONG_ROWS + 2, "not {LONG_ROWS} rows, a head and its rule");
-    ensure!(reply.contains(&format!("\n{LONG_ROWS}. List item {LONG_ROWS} ")), "the list doesn't reach {LONG_ROWS}");
-    let (record, gate, held) = (Path::new("/case/r.jsonl"), Path::new("/case/g"), Path::new("/case/t"));
-    let lines: Vec<String> = table_script(record, gate, held, &reply).lines().map(String::from).collect();
-    let sends = lines.iter().filter(|line| line.starts_with("send ")).count();
-    ensure!(sends == reply.len().div_ceil(LONG_CHUNK_BYTES), "{sends} sends");
+    ensure!(
+        reply.trim_end().ends_with(&format!("{TABLE_LAST} |")),
+        "the table's last cell doesn't end the reply"
+    );
+    ensure!(
+        reply.matches(TABLE_LAST).count() == 1,
+        "the table's last cell shows more than once"
+    );
+    ensure!(
+        reply.lines().filter(|line| line.starts_with("| ")).count() == LONG_ROWS + 2,
+        "not {LONG_ROWS} rows, a head and its rule"
+    );
+    ensure!(
+        reply.contains(&format!("\n{LONG_ROWS}. List item {LONG_ROWS} ")),
+        "the list doesn't reach {LONG_ROWS}"
+    );
+    let (record, gate, held) = (
+        Path::new("/case/r.jsonl"),
+        Path::new("/case/g"),
+        Path::new("/case/t"),
+    );
+    let lines: Vec<String> = table_script(record, gate, held, &reply)
+        .lines()
+        .map(String::from)
+        .collect();
+    let sends = lines
+        .iter()
+        .filter(|line| line.starts_with("send "))
+        .count();
+    ensure!(
+        sends == reply.len().div_ceil(LONG_CHUNK_BYTES),
+        "{sends} sends"
+    );
     let n = lines.len();
-    ensure!(lines[n - 2] == "wait-file /case/t", "the turn isn't held: {:?}", &lines[n - 2..]);
-    ensure!(lines[n - 1] == r#"respond {"stopReason":"end_turn"}"#, "no end of turn: {:?}", &lines[n - 1]);
-    ensure!(lines[n - 3].starts_with("send "), "the hold doesn't follow the last send");
+    ensure!(
+        lines[n - 2] == "wait-file /case/t",
+        "the turn isn't held: {:?}",
+        &lines[n - 2..]
+    );
+    ensure!(
+        lines[n - 1] == r#"respond {"stopReason":"end_turn"}"#,
+        "no end of turn: {:?}",
+        &lines[n - 1]
+    );
+    ensure!(
+        lines[n - 3].starts_with("send "),
+        "the hold doesn't follow the last send"
+    );
 
     let args = latency_args("/case/l.jsonl", "500", Some(QUIET_REPLY));
-    let at = |word: &str| args.iter().position(|a| a == word).ok_or(format!("no {word}: {args:?}"));
-    ensure!(args[..3] == ["terminal", "Shell", "--no-restore"], "{args:?}");
-    ensure!(at("split_agent_right")? < at(ZONE_READY)?, "the wait for the zone comes after the split: {args:?}");
-    ensure!(at(ZONE_READY)? < at("go")? && at("go")? < at("enter")?, "the prompt is sent once the zone is ready");
-    ensure!(at("enter")? < at(QUIET_REPLY)? && at(QUIET_REPLY)? < at("focus_zone_left")?, "{args:?}");
-    ensure!(args.ends_with(&["--latency-log", "/case/l.jsonl", "--latency-bench", "500"].map(String::from)), "{args:?}");
+    let at = |word: &str| {
+        args.iter()
+            .position(|a| a == word)
+            .ok_or(format!("no {word}: {args:?}"))
+    };
+    ensure!(
+        args[..3] == ["terminal", "Shell", "--no-restore"],
+        "{args:?}"
+    );
+    ensure!(
+        at("split_agent_right")? < at(ZONE_READY)?,
+        "the wait for the zone comes after the split: {args:?}"
+    );
+    ensure!(
+        at(ZONE_READY)? < at("go")? && at("go")? < at("enter")?,
+        "the prompt is sent once the zone is ready"
+    );
+    ensure!(
+        at("enter")? < at(QUIET_REPLY)? && at(QUIET_REPLY)? < at("focus_zone_left")?,
+        "{args:?}"
+    );
+    ensure!(
+        args.ends_with(
+            &["--latency-log", "/case/l.jsonl", "--latency-bench", "500"].map(String::from)
+        ),
+        "{args:?}"
+    );
     let trickle = latency_args("/l", "5", None);
-    ensure!(!trickle.contains(&QUIET_REPLY.to_string()) && trickle.len() == args.len() - 2, "{trickle:?}");
+    ensure!(
+        !trickle.contains(&QUIET_REPLY.to_string()) && trickle.len() == args.len() - 2,
+        "{trickle:?}"
+    );
     Ok(())
 }

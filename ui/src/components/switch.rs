@@ -15,15 +15,19 @@
 //! [`Checkbox`]: crate::components::Checkbox
 
 use gpui::{
-    App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable, RenderOnce,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder, transparent_black,
+    App, ElementId, FocusHandle, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Refineable, RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    transparent_black,
 };
 
 use crate::components::checkbox::{ToggleHandler, click_key, toggle_request, toggles};
-use crate::components::{DISABLED_OPACITY, FocusRing, SWITCH_KEYS, activates, inert_press, interaction};
+use crate::components::{
+    DISABLED_OPACITY, FocusRing, SWITCH_KEYS, activates, inert_press, interaction,
+};
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::style::{
-    SWITCH_THUMB_SIZE, SWITCH_TRACK_BORDER, SWITCH_TRACK_HEIGHT, SWITCH_TRACK_WIDTH, focus_ring, switch_style,
+    SWITCH_THUMB_SIZE, SWITCH_TRACK_BORDER, SWITCH_TRACK_HEIGHT, SWITCH_TRACK_WIDTH, focus_ring,
+    switch_style,
 };
 use crate::theme::ActiveTheme;
 
@@ -92,7 +96,9 @@ impl RenderOnce for Switch {
         let style = switch_style(self.checked, t);
         let (checked, disabled) = (self.checked, self.disabled);
         let (focus, on_click) = interaction(disabled, self.focus, self.on_click);
-        let focused = focus.as_ref().is_some_and(|handle| handle.is_focused(window));
+        let focused = focus
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window));
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         // inline-flex h-[1.15rem] w-8 shrink-0 items-center rounded-full
         // border border-transparent; the thumb is size-4 rounded-full.
@@ -109,11 +115,15 @@ impl RenderOnce for Switch {
             .bg(style.track)
             .when(ring_shown, |d| d.border_color(ring))
             .focus_ring(ring_shown, ring_color, window)
-            .when(disabled, |d| inert_press(d.opacity(DISABLED_OPACITY).cursor_not_allowed()))
+            .when(disabled, |d| {
+                inert_press(d.opacity(DISABLED_OPACITY).cursor_not_allowed())
+            })
             .when(!disabled, |d| d.cursor_pointer())
             .when_some(focus, |d, handle| {
                 d.track_focus(&handle)
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_from_pointer(&handle, window, cx))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        focus_from_pointer(&handle, window, cx)
+                    })
             })
             .when_some(on_click, |d, on_click| {
                 activates(

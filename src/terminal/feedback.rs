@@ -76,7 +76,11 @@ pub struct Feedback {
 
 impl Feedback {
     pub fn new(kind: FeedbackKind, at: Point<Pixels>, now: Instant) -> Self {
-        Self { kind, at, shown: now }
+        Self {
+            kind,
+            at,
+            shown: now,
+        }
     }
 
     /// The label's phase at `now`: [`SHOWN_FOR`] at full strength, then a
@@ -173,7 +177,10 @@ mod tests {
         let Phase::Fading(opacity) = feedback.phase(t0 + ms(900)) else {
             panic!("fading at 900 ms: {:?}", feedback.phase(t0 + ms(900)));
         };
-        assert!((opacity - 0.5).abs() < 1e-3, "half faded at 900 ms: {opacity}");
+        assert!(
+            (opacity - 0.5).abs() < 1e-3,
+            "half faded at 900 ms: {opacity}"
+        );
         assert_eq!(feedback.phase(t0 + ms(1000)), Phase::Gone);
         assert_eq!(feedback.phase(t0 + ms(5000)), Phase::Gone);
     }
@@ -206,7 +213,10 @@ mod tests {
         slot.show(FeedbackKind::NothingToPaste, later, t0 + ms(900));
         // The new one shows from its own start, where the old was gone.
         let (feedback, phase) = slot.visible(t0 + ms(1000)).expect("the new label shows");
-        assert_eq!((feedback.kind, feedback.at, phase), (FeedbackKind::NothingToPaste, later, Phase::Shown));
+        assert_eq!(
+            (feedback.kind, feedback.at, phase),
+            (FeedbackKind::NothingToPaste, later, Phase::Shown)
+        );
         assert_eq!(slot.visible(t0 + ms(1900)), None);
     }
 
@@ -233,7 +243,10 @@ mod tests {
             (FeedbackKind::NothingToPaste, "nothing-to-paste"),
         ] {
             slot.show(kind, at(), t0);
-            assert_eq!(slot.describe(t0 + ms(950)), format!("--- feedback kind={name}\n"));
+            assert_eq!(
+                slot.describe(t0 + ms(950)),
+                format!("--- feedback kind={name}\n")
+            );
             assert_eq!(slot.describe(t0 + ms(1000)), "");
         }
     }

@@ -101,27 +101,61 @@ mod tests {
     /// with an overlay open, it closes, and the one asked for opens unless
     /// it was that one.
     fn before_toggling(open: Option<OverlayKind>, wanted: OverlayKind) -> Toggle {
-        let Some(open) = open else { return Toggle::Open };
-        if open == wanted { Toggle::CloseOnly } else { Toggle::CloseThenOpen }
+        let Some(open) = open else {
+            return Toggle::Open;
+        };
+        if open == wanted {
+            Toggle::CloseOnly
+        } else {
+            Toggle::CloseThenOpen
+        }
     }
 
     #[test]
     fn asking_again_for_the_open_overlay_closes_it() {
         for open in std::iter::once(None).chain(KINDS.map(Some)) {
             for wanted in KINDS {
-                assert_eq!(toggle(open, wanted, Opens::Toggles), before_toggling(open, wanted), "{open:?} {wanted:?}");
+                assert_eq!(
+                    toggle(open, wanted, Opens::Toggles),
+                    before_toggling(open, wanted),
+                    "{open:?} {wanted:?}"
+                );
             }
         }
         let commands = OverlayKind::Palette(PaletteRole::Commands);
-        assert_eq!(toggle(Some(commands), commands, Opens::Toggles), Toggle::CloseOnly);
         assert_eq!(
-            toggle(Some(commands), OverlayKind::Palette(PaletteRole::NewTab), Opens::Toggles),
+            toggle(Some(commands), commands, Opens::Toggles),
+            Toggle::CloseOnly
+        );
+        assert_eq!(
+            toggle(
+                Some(commands),
+                OverlayKind::Palette(PaletteRole::NewTab),
+                Opens::Toggles
+            ),
             Toggle::CloseThenOpen,
             "another palette replaces it"
         );
-        assert_eq!(toggle(Some(OverlayKind::ProfileMenu), OverlayKind::ProfileMenu, Opens::Toggles), Toggle::CloseOnly);
-        assert_eq!(toggle(Some(OverlayKind::Settings), OverlayKind::Settings, Opens::Toggles), Toggle::CloseOnly);
-        assert_eq!(toggle(None, OverlayKind::Settings, Opens::Toggles), Toggle::Open);
+        assert_eq!(
+            toggle(
+                Some(OverlayKind::ProfileMenu),
+                OverlayKind::ProfileMenu,
+                Opens::Toggles
+            ),
+            Toggle::CloseOnly
+        );
+        assert_eq!(
+            toggle(
+                Some(OverlayKind::Settings),
+                OverlayKind::Settings,
+                Opens::Toggles
+            ),
+            Toggle::CloseOnly
+        );
+        assert_eq!(
+            toggle(None, OverlayKind::Settings, Opens::Toggles),
+            Toggle::Open
+        );
     }
 
     /// A prompt, a context menu, the close confirmation and the sessions
@@ -132,7 +166,11 @@ mod tests {
         for wanted in KINDS {
             assert_eq!(toggle(None, wanted, Opens::Replaces), Toggle::Open);
             for open in KINDS {
-                assert_eq!(toggle(Some(open), wanted, Opens::Replaces), Toggle::CloseThenOpen, "{open:?} {wanted:?}");
+                assert_eq!(
+                    toggle(Some(open), wanted, Opens::Replaces),
+                    Toggle::CloseThenOpen,
+                    "{open:?} {wanted:?}"
+                );
             }
         }
     }

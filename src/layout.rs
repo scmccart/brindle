@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use brindle_remote_protocol::client::SessionInfo;
 use crate::zone_tree::{SplitAxis, ZoneId, ZoneTree};
+use brindle_remote_protocol::client::SessionInfo;
 
 /// The blob format this build writes and reads; another is ignored.
 pub const VERSION: u32 = 1;
@@ -86,15 +86,22 @@ pub fn record(
 ) -> Option<serde_json::Value> {
     fn node(tree: &ZoneTree, active: ZoneId, keys: &HashMap<ZoneId, String>) -> Option<Node> {
         match tree {
-            ZoneTree::Leaf(id) => keys.get(id).map(|key| Node::Leaf { key: key.clone(), active: *id == active }),
-            ZoneTree::Split { axis, first, second } => {
-                match (node(first, active, keys), node(second, active, keys)) {
-                    (Some(first), Some(second)) => {
-                        Some(Node::Split { split: *axis, first: Box::new(first), second: Box::new(second) })
-                    }
-                    (one, other) => one.or(other),
-                }
-            }
+            ZoneTree::Leaf(id) => keys.get(id).map(|key| Node::Leaf {
+                key: key.clone(),
+                active: *id == active,
+            }),
+            ZoneTree::Split {
+                axis,
+                first,
+                second,
+            } => match (node(first, active, keys), node(second, active, keys)) {
+                (Some(first), Some(second)) => Some(Node::Split {
+                    split: *axis,
+                    first: Box::new(first),
+                    second: Box::new(second),
+                }),
+                (one, other) => one.or(other),
+            },
         }
     }
     let mut zones = node(tree, active, keys)?;
@@ -105,7 +112,10 @@ pub fn record(
         v: VERSION,
         origin: origin.to_string(),
         index: u32::try_from(index).unwrap_or(u32::MAX),
-        title: title.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string),
+        title: title
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string),
         zones,
     };
     serde_json::to_value(layout).ok()
@@ -128,8 +138,15 @@ fn activate_first(node: &mut Node) {
 /// A zone split tree with `T` at its leaves.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tree<T> {
-    Leaf { item: T, active: bool },
-    Split { axis: SplitAxis, first: Box<Tree<T>>, second: Box<Tree<T>> },
+    Leaf {
+        item: T,
+        active: bool,
+    },
+    Split {
+        axis: SplitAxis,
+        first: Box<Tree<T>>,
+        second: Box<Tree<T>>,
+    },
 }
 
 impl<T> Tree<T> {
@@ -180,10 +197,19 @@ impl<T> Tree<T> {
     /// The same tree with `f` of each leaf's item.
     pub fn map<U>(self, f: &impl Fn(T) -> U) -> Tree<U> {
         match self {
-            Tree::Leaf { item, active } => Tree::Leaf { item: f(item), active },
-            Tree::Split { axis, first, second } => {
-                Tree::Split { axis, first: Box::new(first.map(f)), second: Box::new(second.map(f)) }
-            }
+            Tree::Leaf { item, active } => Tree::Leaf {
+                item: f(item),
+                active,
+            },
+            Tree::Split {
+                axis,
+                first,
+                second,
+            } => Tree::Split {
+                axis,
+                first: Box::new(first.map(f)),
+                second: Box::new(second.map(f)),
+            },
         }
     }
 }
@@ -207,7 +233,10 @@ impl<T> LayoutTab<T> {
 
     /// The tab with `f` of each zone's item, its title kept.
     pub fn map<U>(self, f: impl Fn(T) -> U) -> LayoutTab<U> {
-        LayoutTab { title: self.title, zones: self.zones.map(&f) }
+        LayoutTab {
+            title: self.title,
+            zones: self.zones.map(&f),
+        }
     }
 
     /// The tab's one session, or the tab back when it is split.
@@ -241,7 +270,11 @@ impl<T> LayoutTab<T> {
                     leaves.push((id, item));
                     ZoneTree::Leaf(id)
                 }
-                Tree::Split { axis, first, second } => ZoneTree::Split {
+                Tree::Split {
+                    axis,
+                    first,
+                    second,
+                } => ZoneTree::Split {
                     axis,
                     first: Box::new(build(*first, next, leaves, active_id)),
                     second: Box::new(build(*second, next, leaves, active_id)),
@@ -258,7 +291,8 @@ impl<T> LayoutTab<T> {
 /// itself (a blob from another tab, or junk, places nothing).
 fn layout_of(info: &SessionInfo) -> Option<Layout> {
     let layout: Layout = serde_json::from_value(info.layout.clone()?).ok()?;
-    (layout.v == VERSION && !info.key.is_empty() && layout.zones.has_key(&info.key)).then_some(layout)
+    (layout.v == VERSION && !info.key.is_empty() && layout.zones.has_key(&info.key))
+        .then_some(layout)
 }
 
 /// The tabs that `sessions` (those a sweep opens, detached and not taken by
@@ -279,13 +313,21 @@ pub fn group(sessions: Vec<SessionInfo>) -> Vec<LayoutTab> {
     let mut groups: Vec<Group> = Vec::new();
     for info in sessions {
         let Some(layout) = layout_of(&info) else {
-            groups.push(Group { tab: None, layout: None, members: vec![info] });
+            groups.push(Group {
+                tab: None,
+                layout: None,
+                members: vec![info],
+            });
             continue;
         };
         let tab = (layout.origin.clone(), layout.index);
         match groups.iter_mut().find(|g| g.tab.as_ref() == Some(&tab)) {
             Some(group) => group.members.push(info),
-            None => groups.push(Group { tab: Some(tab), layout: Some(layout), members: vec![info] }),
+            None => groups.push(Group {
+                tab: Some(tab),
+                layout: Some(layout),
+                members: vec![info],
+            }),
         }
     }
 
@@ -294,25 +336,52 @@ pub fn group(sessions: Vec<SessionInfo>) -> Vec<LayoutTab> {
     let mut tabs: Vec<((u64, u32, String, u32), LayoutTab)> = Vec::new();
     let flat = |info: SessionInfo, tabs: &mut Vec<_>| {
         let key = (info.started, info.session, String::new(), 0);
-        tabs.push((key, LayoutTab { title: None, zones: Tree::leaf(info) }));
+        tabs.push((
+            key,
+            LayoutTab {
+                title: None,
+                zones: Tree::leaf(info),
+            },
+        ));
     };
     for group in groups {
         let (Some((origin, index)), Some(layout)) = (group.tab, group.layout) else {
-            group.members.into_iter().for_each(|info| flat(info, &mut tabs));
+            group
+                .members
+                .into_iter()
+                .for_each(|info| flat(info, &mut tabs));
             continue;
         };
-        let mut members: HashMap<String, SessionInfo> =
-            group.members.into_iter().map(|info| (info.key.clone(), info)).collect();
-        let Some(mut zones) = prune(layout.zones, &mut members) else { continue };
+        let mut members: HashMap<String, SessionInfo> = group
+            .members
+            .into_iter()
+            .map(|info| (info.key.clone(), info))
+            .collect();
+        let Some(mut zones) = prune(layout.zones, &mut members) else {
+            continue;
+        };
         if !zones.has_active() {
             zones.activate_first();
         }
         // A tab holds zones of both kinds (OpenSpec change
         // `zones-mixed-tabs`, decision 9): every session the layout names
         // and this server has stays.
-        let oldest = zones.items().into_iter().map(|s| (s.started, s.session)).min().unwrap_or_default();
-        let title = layout.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-        tabs.push(((oldest.0, oldest.1, origin, index), LayoutTab { title, zones }));
+        let oldest = zones
+            .items()
+            .into_iter()
+            .map(|s| (s.started, s.session))
+            .min()
+            .unwrap_or_default();
+        let title = layout
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
+        tabs.push((
+            (oldest.0, oldest.1, origin, index),
+            LayoutTab { title, zones },
+        ));
         // Members its tree doesn't name (another detach of the same tab
         // can't make these; kept anyway) are tabs of their own.
         let mut left: Vec<SessionInfo> = members.into_values().collect();
@@ -323,7 +392,9 @@ pub fn group(sessions: Vec<SessionInfo>) -> Vec<LayoutTab> {
     let mut anchors: HashMap<String, (u64, u32)> = HashMap::new();
     for ((started, session, origin, _), _) in &tabs {
         if !origin.is_empty() {
-            let anchor = anchors.entry(origin.clone()).or_insert((*started, *session));
+            let anchor = anchors
+                .entry(origin.clone())
+                .or_insert((*started, *session));
             *anchor = (*anchor).min((*started, *session));
         }
     }
@@ -339,13 +410,20 @@ pub fn group(sessions: Vec<SessionInfo>) -> Vec<LayoutTab> {
 fn prune(node: Node, members: &mut HashMap<String, SessionInfo>) -> Option<Tree<SessionInfo>> {
     match node {
         Node::Leaf { key, active } => members.remove(&key).map(|item| Tree::Leaf { item, active }),
-        Node::Split { split, first, second } => match (prune(*first, members), prune(*second, members)) {
-            (Some(first), Some(second)) => Some(Tree::Split { axis: split, first: Box::new(first), second: Box::new(second) }),
+        Node::Split {
+            split,
+            first,
+            second,
+        } => match (prune(*first, members), prune(*second, members)) {
+            (Some(first), Some(second)) => Some(Tree::Split {
+                axis: split,
+                first: Box::new(first),
+                second: Box::new(second),
+            }),
             (one, other) => one.or(other),
         },
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -354,26 +432,40 @@ mod tests {
     use super::*;
 
     fn split(axis: SplitAxis, first: ZoneTree, second: ZoneTree) -> ZoneTree {
-        ZoneTree::Split { axis, first: Box::new(first), second: Box::new(second) }
+        ZoneTree::Split {
+            axis,
+            first: Box::new(first),
+            second: Box::new(second),
+        }
     }
 
     /// The session keys of zones 1, 2 and 4, `k<id>`: zone 3 shows only a
     /// message.
     fn zone_keys() -> HashMap<ZoneId, String> {
-        [1, 2, 4].into_iter().map(|id| (ZoneId(id), format!("k{id}"))).collect()
+        [1, 2, 4]
+            .into_iter()
+            .map(|id| (ZoneId(id), format!("k{id}")))
+            .collect()
     }
 
     #[test]
     fn origin_ids_are_the_pid_and_nanoseconds_in_hex() {
         // 1 s and 42 ns is 1_000_000_042 ns, 0x3b9aca2a.
-        assert_eq!(origin_id(0x4d2, std::time::Duration::new(1, 42)), "4d2-3b9aca2a");
+        assert_eq!(
+            origin_id(0x4d2, std::time::Duration::new(1, 42)),
+            "4d2-3b9aca2a"
+        );
         assert_eq!(origin_id(7, std::time::Duration::ZERO), "7-0");
     }
 
     #[test]
     fn the_blob_has_the_documented_shape() {
         let keys = zone_keys();
-        let tree = split(SplitAxis::Horizontal, ZoneTree::Leaf(ZoneId(1)), ZoneTree::Leaf(ZoneId(2)));
+        let tree = split(
+            SplitAxis::Horizontal,
+            ZoneTree::Leaf(ZoneId(1)),
+            ZoneTree::Leaf(ZoneId(2)),
+        );
         let recorded = record(&tree, ZoneId(2), &keys, "q1", 4, Some(" logs ")).unwrap();
         assert_eq!(
             recorded,
@@ -389,8 +481,19 @@ mod tests {
                 },
             })
         );
-        let single = record(&ZoneTree::Leaf(ZoneId(1)), ZoneId(1), &keys, "q1", 0, Some("  ")).unwrap();
-        assert_eq!(single, json!({"v": 1, "origin": "q1", "index": 0, "zones": {"key": "k1", "active": true}}));
+        let single = record(
+            &ZoneTree::Leaf(ZoneId(1)),
+            ZoneId(1),
+            &keys,
+            "q1",
+            0,
+            Some("  "),
+        )
+        .unwrap();
+        assert_eq!(
+            single,
+            json!({"v": 1, "origin": "q1", "index": 0, "zones": {"key": "k1", "active": true}})
+        );
     }
 
     #[test]
@@ -398,7 +501,11 @@ mod tests {
         // ((1 | 3) / 2), active 3: zone 1 takes 3's place, and is active.
         let tree = split(
             SplitAxis::Vertical,
-            split(SplitAxis::Horizontal, ZoneTree::Leaf(ZoneId(1)), ZoneTree::Leaf(ZoneId(3))),
+            split(
+                SplitAxis::Horizontal,
+                ZoneTree::Leaf(ZoneId(1)),
+                ZoneTree::Leaf(ZoneId(3)),
+            ),
             ZoneTree::Leaf(ZoneId(2)),
         );
         let keys = zone_keys();
@@ -407,16 +514,30 @@ mod tests {
             recorded["zones"],
             json!({"split": "vertical", "first": {"key": "k1", "active": true}, "second": {"key": "k2"}})
         );
-        assert_eq!(record(&ZoneTree::Leaf(ZoneId(3)), ZoneId(3), &keys, "q", 0, None), None);
-        assert_eq!(record(&tree, ZoneId(1), &HashMap::new(), "q", 0, None), None);
+        assert_eq!(
+            record(&ZoneTree::Leaf(ZoneId(3)), ZoneId(3), &keys, "q", 0, None),
+            None
+        );
+        assert_eq!(
+            record(&tree, ZoneId(1), &HashMap::new(), "q", 0, None),
+            None
+        );
     }
 
     fn info(session: u32, key: &str, started: u64) -> SessionInfo {
-        SessionInfo { session, key: key.into(), started, ..Default::default() }
+        SessionInfo {
+            session,
+            key: key.into(),
+            started,
+            ..Default::default()
+        }
     }
 
     fn laid_out(session: u32, key: &str, started: u64, layout: serde_json::Value) -> SessionInfo {
-        SessionInfo { layout: Some(layout), ..info(session, key, started) }
+        SessionInfo {
+            layout: Some(layout),
+            ..info(session, key, started)
+        }
     }
 
     /// A tab of the keys `a` and `b` split, `b` active.
@@ -428,7 +549,11 @@ mod tests {
     }
 
     fn keys(tab: &LayoutTab) -> Vec<&str> {
-        tab.zones.items().into_iter().map(|s| s.key.as_str()).collect()
+        tab.zones
+            .items()
+            .into_iter()
+            .map(|s| s.key.as_str())
+            .collect()
     }
 
     #[test]
@@ -442,8 +567,21 @@ mod tests {
         assert_eq!(tabs[0].title.as_deref(), Some("logs"));
         assert_eq!(tabs[0].active().key, "b");
         let (tree, leaves, active) = tabs[0].clone().into_tree();
-        assert_eq!(tree, split(SplitAxis::Horizontal, ZoneTree::Leaf(ZoneId(1)), ZoneTree::Leaf(ZoneId(2))));
-        assert_eq!(leaves.iter().map(|(id, s)| (id.0, s.session)).collect::<Vec<_>>(), [(1, 1), (2, 2)]);
+        assert_eq!(
+            tree,
+            split(
+                SplitAxis::Horizontal,
+                ZoneTree::Leaf(ZoneId(1)),
+                ZoneTree::Leaf(ZoneId(2))
+            )
+        );
+        assert_eq!(
+            leaves
+                .iter()
+                .map(|(id, s)| (id.0, s.session))
+                .collect::<Vec<_>>(),
+            [(1, 1), (2, 2)]
+        );
         assert_eq!(active, ZoneId(2));
         assert!(tabs[0].clone().into_single().is_err());
     }
@@ -456,7 +594,13 @@ mod tests {
         assert_eq!(tabs[0].title.as_deref(), Some("logs"));
         let single = tabs[0].clone().into_single().unwrap();
         assert_eq!(single.key, "a");
-        assert_eq!(tabs[0].zones, Tree::Leaf { item: single, active: true });
+        assert_eq!(
+            tabs[0].zones,
+            Tree::Leaf {
+                item: single,
+                active: true
+            }
+        );
     }
 
     #[test]
@@ -465,16 +609,29 @@ mod tests {
             // Names another session only.
             laid_out(1, "a", 10, pair("q", 0, "x", "y")),
             // Another format version.
-            laid_out(2, "b", 20, json!({"v": 2, "origin": "q", "index": 1, "zones": {"key": "b"}})),
+            laid_out(
+                2,
+                "b",
+                20,
+                json!({"v": 2, "origin": "q", "index": 1, "zones": {"key": "b"}}),
+            ),
             // Not a layout.
             laid_out(3, "c", 30, json!("junk")),
             // A core that predates keys.
-            laid_out(4, "", 40, json!({"v": 1, "origin": "q", "index": 2, "zones": {"key": ""}})),
+            laid_out(
+                4,
+                "",
+                40,
+                json!({"v": 1, "origin": "q", "index": 2, "zones": {"key": ""}}),
+            ),
             info(5, "e", 5),
         ]);
         let order: Vec<u32> = tabs.iter().map(|t| t.active().session).collect();
         assert_eq!(order, [5, 1, 2, 3, 4]);
-        assert!(tabs.iter().all(|t| t.title.is_none() && t.zones.items().len() == 1));
+        assert!(
+            tabs.iter()
+                .all(|t| t.title.is_none() && t.zones.items().len() == 1)
+        );
     }
 
     #[test]
@@ -483,7 +640,12 @@ mod tests {
             // Brindle q: tab 1 (c alone) is older than tab 0 (a | b).
             laid_out(1, "a", 50, pair("q", 0, "a", "b")),
             laid_out(2, "b", 51, pair("q", 0, "a", "b")),
-            laid_out(3, "c", 20, json!({"v": 1, "origin": "q", "index": 1, "zones": {"key": "c", "active": true}})),
+            laid_out(
+                3,
+                "c",
+                20,
+                json!({"v": 1, "origin": "q", "index": 1, "zones": {"key": "c", "active": true}}),
+            ),
             // Brindle r: one tab, started between.
             laid_out(4, "d", 30, pair("r", 0, "d", "e")),
             laid_out(5, "e", 31, pair("r", 0, "d", "e")),
@@ -493,12 +655,30 @@ mod tests {
             info(8, "h", 60),
         ]);
         let order: Vec<Vec<&str>> = tabs.iter().map(keys).collect();
-        assert_eq!(order, [vec!["f"], vec!["a", "b"], vec!["c"], vec!["g"], vec!["d", "e"], vec!["h"]]);
+        assert_eq!(
+            order,
+            [
+                vec!["f"],
+                vec!["a", "b"],
+                vec!["c"],
+                vec!["g"],
+                vec!["d", "e"],
+                vec!["h"]
+            ]
+        );
     }
 
     fn agent(info: SessionInfo) -> SessionInfo {
         use brindle_remote_protocol::client::{AgentActivity, AgentInfo};
-        SessionInfo { agent: Some(AgentInfo { activity: AgentActivity::Done, name: None, title: None, updated_at: None }), ..info }
+        SessionInfo {
+            agent: Some(AgentInfo {
+                activity: AgentActivity::Done,
+                name: None,
+                title: None,
+                updated_at: None,
+            }),
+            ..info
+        }
     }
 
     /// A layout of `a | (b / c)`, `active` the active key.
@@ -517,11 +697,19 @@ mod tests {
     #[test]
     fn a_layout_of_both_kinds_comes_back_as_one_tab() {
         let sessions = |active: &str| {
-            vec![laid_out(1, "a", 10, three(active)), agent(laid_out(2, "b", 20, three(active))), laid_out(3, "c", 30, three(active))]
+            vec![
+                laid_out(1, "a", 10, three(active)),
+                agent(laid_out(2, "b", 20, three(active))),
+                laid_out(3, "c", 30, three(active)),
+            ]
         };
         for active in ["a", "b", "c"] {
             let tabs = group(sessions(active));
-            assert_eq!(tabs.iter().map(keys).collect::<Vec<_>>(), [vec!["a", "b", "c"]], "{active} active");
+            assert_eq!(
+                tabs.iter().map(keys).collect::<Vec<_>>(),
+                [vec!["a", "b", "c"]],
+                "{active} active"
+            );
             assert_eq!(tabs[0].active().key, active);
         }
         let tabs = group(sessions("b"));
@@ -534,13 +722,26 @@ mod tests {
     #[test]
     fn a_layout_over_two_servers_groups_each_servers_zones() {
         // `a` and `c` ran here, `b` on another server, `b` active.
-        let here = group(vec![laid_out(1, "a", 10, three("b")), laid_out(3, "c", 30, three("b"))]);
+        let here = group(vec![
+            laid_out(1, "a", 10, three("b")),
+            laid_out(3, "c", 30, three("b")),
+        ]);
         assert_eq!(here.iter().map(keys).collect::<Vec<_>>(), [vec!["a", "c"]]);
-        assert_eq!(here[0].zones, Tree::Split {
-            axis: SplitAxis::Horizontal,
-            first: Box::new(Tree::Leaf { item: laid_out(1, "a", 10, three("b")), active: true }),
-            second: Box::new(Tree::Leaf { item: laid_out(3, "c", 30, three("b")), active: false }),
-        }, "the missing zone's sibling takes its place, the first zone active");
+        assert_eq!(
+            here[0].zones,
+            Tree::Split {
+                axis: SplitAxis::Horizontal,
+                first: Box::new(Tree::Leaf {
+                    item: laid_out(1, "a", 10, three("b")),
+                    active: true
+                }),
+                second: Box::new(Tree::Leaf {
+                    item: laid_out(3, "c", 30, three("b")),
+                    active: false
+                }),
+            },
+            "the missing zone's sibling takes its place, the first zone active"
+        );
         let there = group(vec![laid_out(2, "b", 20, three("b"))]);
         assert_eq!(there.iter().map(keys).collect::<Vec<_>>(), [vec!["b"]]);
     }
@@ -548,8 +749,16 @@ mod tests {
     #[test]
     fn titles_are_trimmed_and_blank_ones_dropped() {
         let titled = |title: &str| json!({"v": 1, "origin": "q", "index": 0, "title": title, "zones": {"key": "a"}});
-        assert_eq!(group(vec![laid_out(1, "a", 1, titled("  build "))])[0].title.as_deref(), Some("build"));
-        assert_eq!(group(vec![laid_out(1, "a", 1, titled("   "))])[0].title, None);
+        assert_eq!(
+            group(vec![laid_out(1, "a", 1, titled("  build "))])[0]
+                .title
+                .as_deref(),
+            Some("build")
+        );
+        assert_eq!(
+            group(vec![laid_out(1, "a", 1, titled("   "))])[0].title,
+            None
+        );
     }
 
     #[test]
@@ -557,18 +766,37 @@ mod tests {
         let tree = split(
             SplitAxis::Vertical,
             ZoneTree::Leaf(ZoneId(1)),
-            split(SplitAxis::Horizontal, ZoneTree::Leaf(ZoneId(2)), ZoneTree::Leaf(ZoneId(4))),
+            split(
+                SplitAxis::Horizontal,
+                ZoneTree::Leaf(ZoneId(2)),
+                ZoneTree::Leaf(ZoneId(4)),
+            ),
         );
         let layout = record(&tree, ZoneId(4), &zone_keys(), "q", 0, None).unwrap();
-        let tabs = group((1..=4).filter(|n| *n != 3).map(|n| laid_out(n, &format!("k{n}"), n.into(), layout.clone())).collect());
+        let tabs = group(
+            (1..=4)
+                .filter(|n| *n != 3)
+                .map(|n| laid_out(n, &format!("k{n}"), n.into(), layout.clone()))
+                .collect(),
+        );
         assert_eq!(tabs.len(), 1);
         let (rebuilt, leaves, active) = tabs[0].clone().into_tree();
-        assert_eq!(rebuilt, split(
-            SplitAxis::Vertical,
-            ZoneTree::Leaf(ZoneId(1)),
-            split(SplitAxis::Horizontal, ZoneTree::Leaf(ZoneId(2)), ZoneTree::Leaf(ZoneId(3))),
-        ));
-        assert_eq!(leaves.iter().map(|(_, s)| s.session).collect::<Vec<_>>(), [1, 2, 4]);
+        assert_eq!(
+            rebuilt,
+            split(
+                SplitAxis::Vertical,
+                ZoneTree::Leaf(ZoneId(1)),
+                split(
+                    SplitAxis::Horizontal,
+                    ZoneTree::Leaf(ZoneId(2)),
+                    ZoneTree::Leaf(ZoneId(3))
+                ),
+            )
+        );
+        assert_eq!(
+            leaves.iter().map(|(_, s)| s.session).collect::<Vec<_>>(),
+            [1, 2, 4]
+        );
         assert_eq!(active, ZoneId(3));
     }
 }

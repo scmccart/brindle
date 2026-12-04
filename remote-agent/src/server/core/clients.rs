@@ -424,7 +424,10 @@ impl<L: EventLoop> Core<L> {
             let replacement = unsendable(&message, &failure);
             log!("client {client}: {}", unsendable_text(&message, &failure));
             if let Err(failure) = queue(&mut entry.conn, &replacement) {
-                log!("client {client}: {}", unsendable_text(&replacement, &failure));
+                log!(
+                    "client {client}: {}",
+                    unsendable_text(&replacement, &failure)
+                );
             }
         }
         self.queued_for_client(client);
@@ -662,6 +665,11 @@ mod tests {
         let token = ClientToken::from_wire("brindle-1").unwrap();
         assert_eq!(token.as_str(), "brindle-1");
         // Anything else is a token, as it is.
-        assert_eq!(ClientToken::from_wire(" ").as_ref().map(ClientToken::as_str), Some(" "));
+        assert_eq!(
+            ClientToken::from_wire(" ")
+                .as_ref()
+                .map(ClientToken::as_str),
+            Some(" ")
+        );
     }
 }

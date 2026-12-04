@@ -119,19 +119,20 @@ use super::relay::{self, Dial, Timings};
 use super::upload::{Answered, Stopped, UploadRequest, Uploads, Written};
 use super::{Connected, Endpoint, Refused, SessionSink};
 use crate::server::agent::{
-    AgentRestartRequest, AgentSpawnRequest, AttachmentChunk, ConversationPage, FoundFiles, LINK_DOWN, NotSent, ReplyError,
-    StartFailure, agent_start,
+    AgentRestartRequest, AgentSpawnRequest, AttachmentChunk, ConversationPage, FoundFiles,
+    LINK_DOWN, NotSent, ReplyError, StartFailure, agent_start,
 };
 use crate::server::budget::{Delivery, InputBudget, Offer};
-use brindle_remote_protocol::client::{
-    self, AgentPermission, AgentPrompt, AgentRequest, AgentRestart, Data, Kill, KillTarget, Policy, Reparent, ReplayStart, Request,
-    Resize, SessionInfo, Detach, SessionRef, SetLayout, SpawnAgent, ToClient, ToCore,
-};
 use crate::server::hosts::LinkState;
-use brindle_remote_protocol::relay::{RelayHost, RelayMessage, is_relay_type};
-use brindle_remote_protocol::{Frame, RequestId, SessionId};
 use crate::server::{ListedSession, SessionKey};
 use crate::tab_note;
+use brindle_remote_protocol::client::{
+    self, AgentPermission, AgentPrompt, AgentRequest, AgentRestart, Data, Detach, Kill, KillTarget,
+    Policy, Reparent, ReplayStart, Request, Resize, SessionInfo, SessionRef, SetLayout, SpawnAgent,
+    ToClient, ToCore,
+};
+use brindle_remote_protocol::relay::{RelayHost, RelayMessage, is_relay_type};
+use brindle_remote_protocol::{Frame, RequestId, SessionId};
 
 /// How long a request waits for its answer (a spawn's `SPAWNED`, an
 /// attach's `REPLAY_START`) on the local core, a reconnect included.
@@ -292,12 +293,28 @@ impl AttachRequest {
             // own, unless a listing gives one first.
             Attaching::Recorded => (0, 0, Awaits::Listing),
         };
-        let attach = client::Attach { req, session: self.session, cols, rows, page: None };
+        let attach = client::Attach {
+            req,
+            session: self.session,
+            cols,
+            rows,
+            page: None,
+        };
         let message = match awaits {
             Awaits::Replay => Some(ToCore::Attach(attach.clone())),
             Awaits::Listing => None,
         };
-        (Waiting::Attach { sink, reply, attach, key: self.key, awaits, told: false }, message)
+        (
+            Waiting::Attach {
+                sink,
+                reply,
+                attach,
+                key: self.key,
+                awaits,
+                told: false,
+            },
+            message,
+        )
     }
 }
 
@@ -356,7 +373,12 @@ enum Waiting {
     /// nobody blocks on it; the session's sink is told
     /// ([`SessionSink::reply`]), whatever becomes of it. `carry` says
     /// whether it goes out on the next link when its own goes down first.
-    Agent { req: RequestId, session: SessionId, sink: Sink, carry: Carry },
+    Agent {
+        req: RequestId,
+        session: SessionId,
+        sink: Sink,
+        carry: Carry,
+    },
 }
 
 /// Whether an agent request still queued when its link goes down goes out
@@ -379,7 +401,9 @@ impl Waiting {
             Self::Attach { reply, .. } => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::List(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
             Self::Done(reply) => reply.try_send(Err(anyhow::Error::msg(message))).ok(),
-            Self::Agent { req, session, sink, .. } => {
+            Self::Agent {
+                req, session, sink, ..
+            } => {
                 reply_to(session, &sink, req, Err(ReplyError::Failed(message)));
                 None
             }
@@ -392,8 +416,12 @@ impl Waiting {
     /// [`Waiting::fail`] fails it.
     fn unanswered(self, message: String) {
         match self {
-            Self::Agent { req, session, sink, .. } => reply_to(session, &sink, req, Err(ReplyError::Unanswered(message))),
-            other @ (Self::Spawn { .. } | Self::Attach { .. } | Self::List(_) | Self::Done(_)) => other.fail(message),
+            Self::Agent {
+                req, session, sink, ..
+            } => reply_to(session, &sink, req, Err(ReplyError::Unanswered(message))),
+            other @ (Self::Spawn { .. } | Self::Attach { .. } | Self::List(_) | Self::Done(_)) => {
+                other.fail(message)
+            }
         }
     }
 }
@@ -409,9 +437,17 @@ struct LinkLost {
 /// Tells `session`'s sink how its agent request `req` went, confining a
 /// panic to the call: it is only the request's bookkeeping, and the
 /// session's next event finds a sink that failed.
-fn reply_to(session: SessionId, sink: &Sink, req: RequestId, outcome: std::result::Result<(), ReplyError>) {
+fn reply_to(
+    session: SessionId,
+    sink: &Sink,
+    req: RequestId,
+    outcome: std::result::Result<(), ReplyError>,
+) {
     if let Err(payload) = catch_unwind(AssertUnwindSafe(|| sink.lock().reply(req, outcome))) {
-        log::error!("telling session {session}'s tab how request {req} went failed: {}", panic_text(&*payload));
+        log::error!(
+            "telling session {session}'s tab how request {req} went failed: {}",
+            panic_text(&*payload)
+        );
     }
 }
 
@@ -439,13 +475,19 @@ struct Pending {
 impl Pending {
     /// A request whose message goes to the writer now.
     fn queued(waiting: Waiting) -> Self {
-        Self { waiting, sent: Sent::Queued }
+        Self {
+            waiting,
+            sent: Sent::Queued,
+        }
     }
 
     /// A recorded attach, which sends nothing until a listing confirms its
     /// session.
     fn recorded(waiting: Waiting) -> Self {
-        Self { waiting, sent: Sent::Carried }
+        Self {
+            waiting,
+            sent: Sent::Carried,
+        }
     }
 
     /// Its message went out on the current link (`true`), or writing it
@@ -481,10 +523,34 @@ impl Pending {
     /// one it was made on ([`Carry::Never`]).
     fn stays_on_its_link(&self) -> bool {
         match (&self.waiting, self.sent) {
-            (Waiting::Agent { carry: Carry::Never, .. }, Sent::Queued) => true,
-            (Waiting::Agent { carry: Carry::Never, .. }, Sent::Written | Sent::Carried)
-            | (Waiting::Agent { carry: Carry::NextLink, .. }, Sent::Queued | Sent::Written | Sent::Carried)
-            | (Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Done(_), _) => false,
+            (
+                Waiting::Agent {
+                    carry: Carry::Never,
+                    ..
+                },
+                Sent::Queued,
+            ) => true,
+            (
+                Waiting::Agent {
+                    carry: Carry::Never,
+                    ..
+                },
+                Sent::Written | Sent::Carried,
+            )
+            | (
+                Waiting::Agent {
+                    carry: Carry::NextLink,
+                    ..
+                },
+                Sent::Queued | Sent::Written | Sent::Carried,
+            )
+            | (
+                Waiting::Spawn { .. }
+                | Waiting::Attach { .. }
+                | Waiting::List(_)
+                | Waiting::Done(_),
+                _,
+            ) => false,
         }
     }
 
@@ -495,7 +561,9 @@ impl Pending {
                 Awaits::Listing => true,
                 Awaits::Replay => false,
             },
-            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. } => false,
+            Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. } => {
+                false
+            }
         }
     }
 }
@@ -525,7 +593,12 @@ struct Shown {
 
 impl Shown {
     fn new(sink: Sink, key: Option<SessionKey>) -> Self {
-        Self { sink, key, parent: None, foreground: None }
+        Self {
+            sink,
+            key,
+            parent: None,
+            foreground: None,
+        }
     }
 }
 
@@ -591,13 +664,19 @@ struct Negotiated {
 
 impl Negotiated {
     fn of(welcome: &client::Welcome) -> Self {
-        Self { protocol: welcome.protocol, find_files: welcome.find_files }
+        Self {
+            protocol: welcome.protocol,
+            find_files: welcome.find_files,
+        }
     }
 
     /// A link on `protocol` that offers no optional request.
     #[cfg(test)]
     fn on(protocol: u32) -> Self {
-        Self { protocol, find_files: false }
+        Self {
+            protocol,
+            find_files: false,
+        }
     }
 
     /// Whether the core takes `SET_LAYOUT`, which client protocol 3 added.
@@ -663,7 +742,10 @@ enum Idle {
     InUse,
     /// Out of use since `at`. `given_up` says which `CLOSE`s were given up
     /// meanwhile ([`not_ending`]), which is then why the connection ends.
-    Since { at: Instant, given_up: Option<String> },
+    Since {
+        at: Instant,
+        given_up: Option<String>,
+    },
 }
 
 /// What a failed relay attempt does to what waits on the connection
@@ -708,20 +790,35 @@ enum Routed<T> {
     /// Its request waited for it: the session is shown here with `sink`,
     /// displacing `displaced` (whose tab is to be told it is lost), and the
     /// requester is answered `answer` through `reply`.
-    Shown { sink: Sink, reply: Reply<T>, answer: T, displaced: Option<Shown> },
+    Shown {
+        sink: Sink,
+        reply: Reply<T>,
+        answer: T,
+        displaced: Option<Shown>,
+    },
     /// Nobody here waits for this new session: it is ended (`CLOSE`). A
     /// request of another kind under its id fails, saying what answered it.
-    Close { session: SessionId, fail: Option<(Waiting, &'static str)> },
+    Close {
+        session: SessionId,
+        fail: Option<(Waiting, &'static str)>,
+    },
     /// Nobody here waits for this attached session: it is left detached
     /// (`DETACH`), as it was. A request of another kind under its id fails,
     /// saying what answered it.
-    Detach { session: SessionId, fail: Option<(Waiting, &'static str)> },
+    Detach {
+        session: SessionId,
+        fail: Option<(Waiting, &'static str)>,
+    },
 }
 
 /// The longest pause between relay attempts: longer for an eager
 /// connection that nothing waits on (no session shown, no request).
 fn retry_cap(eager: bool, nothing_waits: bool, timings: &Timings) -> Duration {
-    if eager && nothing_waits { timings.eager_cap } else { timings.retry_cap }
+    if eager && nothing_waits {
+        timings.eager_cap
+    } else {
+        timings.retry_cap
+    }
 }
 
 impl State {
@@ -735,13 +832,17 @@ impl State {
     /// Whether `session` is shown as the session with `key`: the one a
     /// handle names, not another that got its id since.
     fn shows(&self, session: SessionId, key: Option<&SessionKey>) -> bool {
-        self.sessions.get(&session).is_some_and(|shown| shown.key.as_ref() == key)
+        self.sessions
+            .get(&session)
+            .is_some_and(|shown| shown.key.as_ref() == key)
     }
 
     /// The entry of `session` while it is shown as the session with `key`
     /// ([`State::shows`]).
     fn shown(&mut self, session: SessionId, key: Option<&SessionKey>) -> Option<&mut Shown> {
-        self.sessions.get_mut(&session).filter(|shown| shown.key.as_ref() == key)
+        self.sessions
+            .get_mut(&session)
+            .filter(|shown| shown.key.as_ref() == key)
     }
 
     /// Stops showing `session` when it is the one with `key`, giving back
@@ -762,7 +863,9 @@ impl State {
             .sessions
             .iter()
             .filter(|&(&session, shown)| {
-                !listed.iter().any(|listing| listing.attached && listing.is(session, shown.key.as_ref()))
+                !listed
+                    .iter()
+                    .any(|listing| listing.attached && listing.is(session, shown.key.as_ref()))
             })
             .map(|(&session, _)| session)
             .collect();
@@ -778,7 +881,10 @@ impl State {
     /// then the closes are given up ([`State::give_up_closes`]) and count no
     /// more.
     fn in_use(&self) -> bool {
-        !self.sessions.is_empty() || !self.requests.is_empty() || !self.on_listing.is_empty() || !self.closing.is_empty()
+        !self.sessions.is_empty()
+            || !self.requests.is_empty()
+            || !self.on_listing.is_empty()
+            || !self.closing.is_empty()
     }
 
     /// Queues `session`'s `CLOSE` at `now`, which keeps the connection in use.
@@ -790,7 +896,9 @@ impl State {
     /// oldest was queued `limit` ago with no link up, else none.
     fn give_up_closes(&mut self, limit: Duration, now: Instant) -> Vec<SessionId> {
         match self.closing.first() {
-            Some(&(_, queued)) if !self.link.is_up() && now.saturating_duration_since(queued) >= limit => {
+            Some(&(_, queued))
+                if !self.link.is_up() && now.saturating_duration_since(queued) >= limit =>
+            {
                 self.closing.drain(..).map(|(session, _)| session).collect()
             }
             _ => Vec::new(),
@@ -828,11 +936,22 @@ impl State {
     /// connection that has stopped trying.
     fn connect_failed(&mut self, refused: bool, eager: bool, message: &str) -> ConnectFailed {
         if self.link.has_been_up() && !refused {
-            return ConnectFailed { failed: Vec::new(), told: Vec::new(), next: Next::Retry };
+            return ConnectFailed {
+                failed: Vec::new(),
+                told: Vec::new(),
+                next: Next::Retry,
+            };
         }
-        let new_tabs: Vec<RequestId> =
-            self.requests.iter().filter(|(_, pending)| !pending.is_attach()).map(|(&req, _)| req).collect();
-        let failed: Vec<Pending> = new_tabs.into_iter().filter_map(|req| self.requests.remove(&req)).collect();
+        let new_tabs: Vec<RequestId> = self
+            .requests
+            .iter()
+            .filter(|(_, pending)| !pending.is_attach())
+            .map(|(&req, _)| req)
+            .collect();
+        let failed: Vec<Pending> = new_tabs
+            .into_iter()
+            .filter_map(|req| self.requests.remove(&req))
+            .collect();
         // This attempt answered them: only a later tab hurries the next.
         self.hurry = false;
         let first = !self.link.has_been_up();
@@ -841,7 +960,9 @@ impl State {
             .values_mut()
             .filter(|_| first)
             .filter_map(|pending| match &mut pending.waiting {
-                Waiting::Attach { sink, attach, told, .. } if !*told => {
+                Waiting::Attach {
+                    sink, attach, told, ..
+                } if !*told => {
                     *told = true;
                     Some((attach.session, sink.clone()))
                 }
@@ -852,8 +973,9 @@ impl State {
                 | Waiting::Agent { .. } => None,
             })
             .collect();
-        let keep =
-            eager || (!refused && (self.requests.values().any(Pending::is_attach) || !self.on_listing.is_empty()));
+        let keep = eager
+            || (!refused
+                && (self.requests.values().any(Pending::is_attach) || !self.on_listing.is_empty()));
         let next = match keep {
             true => Next::Retry,
             false => {
@@ -872,30 +994,57 @@ impl State {
     /// meanwhile as its reason, if any, else that it was no longer used.
     /// Otherwise the thread looks again a fifth of `idle` later, or when the
     /// closes are due if sooner, so it ends at most a fifth of `idle` late.
-    fn idle_step(&mut self, now: Instant, eager: bool, idle: Duration, close_limit: Duration, name: &str) -> IdleStep {
+    fn idle_step(
+        &mut self,
+        now: Instant,
+        eager: bool,
+        idle: Duration,
+        close_limit: Duration,
+        name: &str,
+    ) -> IdleStep {
         let given_up = self.give_up_closes(close_limit, now);
         let reason = (!given_up.is_empty()).then(|| not_ending(&given_up, name, close_limit));
         if eager || self.in_use() {
             self.idle = Idle::InUse;
         } else {
             let since = match std::mem::take(&mut self.idle) {
-                Idle::InUse => Idle::Since { at: now, given_up: reason },
-                Idle::Since { at, given_up: before } => Idle::Since { at, given_up: reason.or(before) },
+                Idle::InUse => Idle::Since {
+                    at: now,
+                    given_up: reason,
+                },
+                Idle::Since {
+                    at,
+                    given_up: before,
+                } => Idle::Since {
+                    at,
+                    given_up: reason.or(before),
+                },
             };
             match since {
                 Idle::Since { at, given_up: why } if now.saturating_duration_since(at) >= idle => {
-                    let why = why.unwrap_or_else(|| "the connection was no longer used".to_string());
+                    let why =
+                        why.unwrap_or_else(|| "the connection was no longer used".to_string());
                     // Here, so no request slips in to wait on it.
                     self.ended = Some(why.clone());
-                    return IdleStep { given_up, then: Then::End(why) };
+                    return IdleStep {
+                        given_up,
+                        then: Then::End(why),
+                    };
                 }
                 Idle::InUse | Idle::Since { .. } => self.idle = since,
             }
         }
         let look = (idle / 5).max(Duration::from_millis(1));
-        let due = self.closes_due(close_limit).map(|due| due.saturating_duration_since(now));
-        let wait = due.map_or(look, |due| due.min(look)).max(Duration::from_millis(1));
-        IdleStep { given_up, then: Then::Wait(wait) }
+        let due = self
+            .closes_due(close_limit)
+            .map(|due| due.saturating_duration_since(now));
+        let wait = due
+            .map_or(look, |due| due.min(look))
+            .max(Duration::from_millis(1));
+        IdleStep {
+            given_up,
+            then: Then::Wait(wait),
+        }
     }
 
     /// The link went down. The requests written on it are taken out and
@@ -917,9 +1066,14 @@ impl State {
             .filter(|(_, pending)| pending.is_written() || pending.stays_on_its_link())
             .map(|(&req, _)| req)
             .collect();
-        let mut gone = LinkLost { unanswered: Vec::new(), unsent: Vec::new() };
+        let mut gone = LinkLost {
+            unanswered: Vec::new(),
+            unsent: Vec::new(),
+        };
         for req in lost {
-            let Some(pending) = self.requests.get_mut(&req) else { continue };
+            let Some(pending) = self.requests.get_mut(&req) else {
+                continue;
+            };
             if pending.is_written() && pending.is_attach() {
                 pending.sent = Sent::Carried;
             } else if let Some(pending) = self.requests.remove(&req) {
@@ -938,16 +1092,38 @@ impl State {
     /// another kind under that `req` fails.
     fn route_spawned(&mut self, spawned: &client::Spawned) -> Routed<Started> {
         let session = spawned.session;
-        match self.requests.remove(&spawned.req).map(|pending| pending.waiting) {
+        match self
+            .requests
+            .remove(&spawned.req)
+            .map(|pending| pending.waiting)
+        {
             Some(Waiting::Spawn { sink, reply }) => {
                 let key = SessionKey::from_wire(&spawned.key);
                 let displaced = self.show(session, Shown::new(sink.clone(), key.clone()));
-                Routed::Shown { sink, reply, answer: Started { session, pid: spawned.pid, key }, displaced }
+                Routed::Shown {
+                    sink,
+                    reply,
+                    answer: Started {
+                        session,
+                        pid: spawned.pid,
+                        key,
+                    },
+                    displaced,
+                }
             }
-            Some(other @ (Waiting::Attach { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
-                Routed::Close { session, fail: Some((other, "answered with SPAWNED")) }
-            }
-            None => Routed::Close { session, fail: None },
+            Some(
+                other @ (Waiting::Attach { .. }
+                | Waiting::List(_)
+                | Waiting::Done(_)
+                | Waiting::Agent { .. }),
+            ) => Routed::Close {
+                session,
+                fail: Some((other, "answered with SPAWNED")),
+            },
+            None => Routed::Close {
+                session,
+                fail: None,
+            },
         }
     }
 
@@ -957,14 +1133,30 @@ impl State {
     /// as it was; a request of another kind under that `req` fails.
     fn route_replay_start(&mut self, req: RequestId, session: SessionId, pid: u32) -> Routed<u32> {
         match self.requests.remove(&req).map(|pending| pending.waiting) {
-            Some(Waiting::Attach { sink, reply, key, .. }) => {
+            Some(Waiting::Attach {
+                sink, reply, key, ..
+            }) => {
                 let displaced = self.show(session, Shown::new(sink.clone(), key));
-                Routed::Shown { sink, reply, answer: pid, displaced }
+                Routed::Shown {
+                    sink,
+                    reply,
+                    answer: pid,
+                    displaced,
+                }
             }
-            Some(other @ (Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. })) => {
-                Routed::Detach { session, fail: Some((other, "answered with REPLAY_START")) }
-            }
-            None => Routed::Detach { session, fail: None },
+            Some(
+                other @ (Waiting::Spawn { .. }
+                | Waiting::List(_)
+                | Waiting::Done(_)
+                | Waiting::Agent { .. }),
+            ) => Routed::Detach {
+                session,
+                fail: Some((other, "answered with REPLAY_START")),
+            },
+            None => Routed::Detach {
+                session,
+                fail: None,
+            },
         }
     }
 }
@@ -1004,7 +1196,11 @@ impl Stamp {
 
     /// A stamp made at `now`, dead `limit` later.
     fn new(now: Instant, limit: Duration) -> Self {
-        let stamp = Self { epoch: now, deadline: AtomicU64::new(0), expired: AtomicBool::new(false) };
+        let stamp = Self {
+            epoch: now,
+            deadline: AtomicU64::new(0),
+            expired: AtomicBool::new(false),
+        };
         stamp.touch(now, limit);
         stamp
     }
@@ -1014,7 +1210,10 @@ impl Stamp {
     /// and one too far for them is the furthest short of [`Stamp::HELD`].
     fn touch(&self, now: Instant, limit: Duration) {
         let at = (now.saturating_duration_since(self.epoch) + limit).as_millis();
-        self.deadline.store(u64::try_from(at).unwrap_or(Self::HELD - 1), Ordering::Release);
+        self.deadline.store(
+            u64::try_from(at).unwrap_or(Self::HELD - 1),
+            Ordering::Release,
+        );
     }
 
     /// Never dead until the next [`Stamp::touch`].
@@ -1049,7 +1248,10 @@ pub enum Transport {
     /// The local core: its socket or pipe.
     Local(Endpoint),
     /// A remote endpoint's core, through relays that `dial` starts.
-    Relay { dial: Arc<dyn Dial>, timings: Timings },
+    Relay {
+        dial: Arc<dyn Dial>,
+        timings: Timings,
+    },
 }
 
 /// The connection to a core.
@@ -1160,7 +1362,13 @@ impl Connection {
     pub fn start(endpoint: Endpoint, token: &str, connected: Connected) -> Result<Arc<Self>> {
         let protocol = Negotiated::of(&connected.welcome);
         let link = Link::local(connected.stream)?;
-        let (this, queue) = Self::made(Transport::Local(endpoint), token, connected.offer, false, None);
+        let (this, queue) = Self::made(
+            Transport::Local(endpoint),
+            token,
+            connected.offer,
+            false,
+            None,
+        );
         this.up(link.wire, None, protocol)?;
         let writing = this.clone();
         std::thread::Builder::new()
@@ -1193,7 +1401,13 @@ impl Connection {
         report: Option<Report>,
     ) -> Result<Arc<Self>> {
         let name = dial.name();
-        let (this, queue) = Self::made(Transport::Relay { dial, timings }, token, offer, eager, report);
+        let (this, queue) = Self::made(
+            Transport::Relay { dial, timings },
+            token,
+            offer,
+            eager,
+            report,
+        );
         let writing = this.clone();
         std::thread::Builder::new()
             .name("relay-writer".into())
@@ -1320,13 +1534,21 @@ impl Connection {
     }
 
     fn send(&self, message: ToCore) {
-        self.queue(Outgoing { message, backlog: None, upload: None });
+        self.queue(Outgoing {
+            message,
+            backlog: None,
+            upload: None,
+        });
     }
 
     /// Sends a piece of upload `req`: the next goes once the writer is done
     /// with it.
     fn send_piece(&self, req: RequestId, message: ToCore) {
-        self.queue(Outgoing { message, backlog: None, upload: Some(req) });
+        self.queue(Outgoing {
+            message,
+            backlog: None,
+            upload: Some(req),
+        });
     }
 
     /// The writer is done with a piece of upload `req` (`agents-prompt-images`,
@@ -1348,7 +1570,13 @@ impl Connection {
             };
             match state.requests.get(&req).map(|pending| &pending.waiting) {
                 Some(Waiting::Agent { session, sink, .. }) => Some((*session, sink.clone(), sent)),
-                Some(Waiting::Spawn { .. } | Waiting::Attach { .. } | Waiting::List(_) | Waiting::Done(_)) | None => None,
+                Some(
+                    Waiting::Spawn { .. }
+                    | Waiting::Attach { .. }
+                    | Waiting::List(_)
+                    | Waiting::Done(_),
+                )
+                | None => None,
             }
         };
         if let Some((session, sink, sent)) = told {
@@ -1362,11 +1590,17 @@ impl Connection {
     fn upload_answered(&self, req: RequestId, ok: bool) -> bool {
         let mut state = self.state.lock();
         match state.uploads.answered(req, ok) {
-            Answered::Pump { message, piece: true } => {
+            Answered::Pump {
+                message,
+                piece: true,
+            } => {
                 self.send_piece(req, message);
                 true
             }
-            Answered::Pump { message, piece: false } => {
+            Answered::Pump {
+                message,
+                piece: false,
+            } => {
                 self.send(message);
                 true
             }
@@ -1458,12 +1692,19 @@ impl Connection {
                 bail!("{reason}");
             }
             // A new tab tries the endpoint now, not after the pause.
-            if self.is_relay() && !state.link.has_been_up() && !matches!(waiting, Waiting::Attach { .. }) {
+            if self.is_relay()
+                && !state.link.has_been_up()
+                && !matches!(waiting, Waiting::Attach { .. })
+            {
                 state.hurry = true;
                 self.wake.notify_all();
             }
             let listed = message.is_none();
-            let pending = if listed { Pending::recorded(waiting) } else { Pending::queued(waiting) };
+            let pending = if listed {
+                Pending::recorded(waiting)
+            } else {
+                Pending::queued(waiting)
+            };
             state.requests.insert(req, pending);
             if listed {
                 self.request_list(&mut state);
@@ -1478,10 +1719,15 @@ impl Connection {
             self.send(message);
         }
         let answer = match limit.or_else(|| (!self.is_relay()).then_some(REQUEST_LIMIT)) {
-            None => answer.recv().map_err(|_| format!("the terminal server didn't {what}")),
-            Some(limit) => answer
-                .recv_timeout(limit)
-                .map_err(|_| format!("the terminal server didn't {what} within {} s", limit.as_secs_f32())),
+            None => answer
+                .recv()
+                .map_err(|_| format!("the terminal server didn't {what}")),
+            Some(limit) => answer.recv_timeout(limit).map_err(|_| {
+                format!(
+                    "the terminal server didn't {what} within {} s",
+                    limit.as_secs_f32()
+                )
+            }),
         };
         // Gone already when answered; a late answer is dealt with by `handle`.
         self.state.lock().requests.remove(&req);
@@ -1509,10 +1755,18 @@ impl Connection {
     /// Starts a session whose output goes to `sink`, and waits for the core
     /// to report its id and pid. `abandon` lets its tab withdraw it while it
     /// waits. Not on the UI thread: this blocks.
-    pub fn spawn(self: &Arc<Self>, request: SpawnRequest, sink: Sink, abandon: Option<&Abandon>) -> Result<Running> {
+    pub fn spawn(
+        self: &Arc<Self>,
+        request: SpawnRequest,
+        sink: Sink,
+        abandon: Option<&Abandon>,
+    ) -> Result<Running> {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
         let started = self.ask("start the session", abandon, None, |req, reply| {
-            (Waiting::Spawn { sink, reply }, Some(ToCore::Spawn(request.into_spawn(req))))
+            (
+                Waiting::Spawn { sink, reply },
+                Some(ToCore::Spawn(request.into_spawn(req))),
+            )
         })?;
         let Started { session, pid, key } = started;
         Ok(Running::new(session, pid, key, self.clone()))
@@ -1532,7 +1786,18 @@ impl Connection {
         abandon: Option<&Abandon>,
     ) -> Result<Running> {
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
-        let AgentSpawnRequest { command, args, cwd, env, profile, conversation, start, keeping, options, terminals } = request;
+        let AgentSpawnRequest {
+            command,
+            args,
+            cwd,
+            env,
+            profile,
+            conversation,
+            start,
+            keeping,
+            options,
+            terminals,
+        } = request;
         let started = self.ask("start the agent session", abandon, None, |req, reply| {
             let spawn = SpawnAgent {
                 req,
@@ -1549,7 +1814,10 @@ impl Connection {
                 options,
                 terminals,
             };
-            (Waiting::Spawn { sink, reply }, Some(ToCore::SpawnAgent(spawn)))
+            (
+                Waiting::Spawn { sink, reply },
+                Some(ToCore::SpawnAgent(spawn)),
+            )
         })?;
         let Started { session, pid, key } = started;
         Ok(Running::new(session, pid, key, self.clone()))
@@ -1558,10 +1826,17 @@ impl Connection {
     /// Attaches a detached session, whose replay and then live output go to
     /// `sink`, and waits for its `REPLAY_START`. A recorded session is
     /// looked up in the core's listing first. Not on the UI thread.
-    pub fn attach(self: &Arc<Self>, request: AttachRequest, sink: Sink, abandon: Option<&Abandon>) -> Result<Running> {
+    pub fn attach(
+        self: &Arc<Self>,
+        request: AttachRequest,
+        sink: Sink,
+        abandon: Option<&Abandon>,
+    ) -> Result<Running> {
         let (session, key) = (request.session, request.key.clone());
         let abandon = abandon.map(|abandon| (Arc::downgrade(self), abandon));
-        let pid = self.ask("attach the session", abandon, None, |req, reply| request.waiting(req, sink, reply))?;
+        let pid = self.ask("attach the session", abandon, None, |req, reply| {
+            request.waiting(req, sink, reply)
+        })?;
         Ok(Running::new(session, pid, key, self.clone()))
     }
 
@@ -1597,7 +1872,10 @@ impl Connection {
     pub fn kill_within(&self, session: SessionId, limit: Option<Duration>) -> Result<()> {
         self.ask("end the session", None, limit, |req, reply| {
             let target = KillTarget::Session(session);
-            (Waiting::Done(reply), Some(ToCore::Kill(Kill { req, target })))
+            (
+                Waiting::Done(reply),
+                Some(ToCore::Kill(Kill { req, target })),
+            )
         })
     }
 
@@ -1635,15 +1913,22 @@ impl Connection {
             return;
         }
         let req = self.req();
-        state.list = Some(Listing { req, after_loss: false });
+        state.list = Some(Listing {
+            req,
+            after_loss: false,
+        });
         self.send(ToCore::List(Request { req }));
     }
 
     /// Reads each local link in turn, reconnecting when one ends.
     fn run_local(self: Arc<Self>, mut reader: Box<dyn Read + Send>) {
-        let Transport::Local(endpoint) = &self.transport else { unreachable!("a local connection") };
+        let Transport::Local(endpoint) = &self.transport else {
+            unreachable!("a local connection")
+        };
         loop {
-            let reason = self.read(&mut BufReader::with_capacity(READ_BUFFER, reader), None).local_text();
+            let reason = self
+                .read(&mut BufReader::with_capacity(READ_BUFFER, reader), None)
+                .local_text();
             log::warn!("terminal server connection ended ({reason}); reconnecting");
             self.disconnected(&reason);
             match self.reconnect_local(endpoint) {
@@ -1658,7 +1943,9 @@ impl Connection {
 
     /// Connects relays and reads their links, pausing between attempts.
     fn run_relay(self: Arc<Self>) {
-        let Transport::Relay { dial, timings } = &self.transport else { unreachable!("a relay connection") };
+        let Transport::Relay { dial, timings } = &self.transport else {
+            unreachable!("a relay connection")
+        };
         let name = dial.name();
         let mut failures = 0;
         self.report_now(LinkState::Connecting);
@@ -1734,11 +2021,19 @@ impl Connection {
         clippy::wildcard_enum_match_arm,
         reason = "railway R3 exception: any answer to HELLO but `Welcome` or `Error` fails the greeting, naming it"
     )]
-    fn greet(&self, name: &str, reader: &mut impl BufRead, wire: &dyn Wire) -> Result<(RelayHost, Negotiated)> {
+    fn greet(
+        &self,
+        name: &str,
+        reader: &mut impl BufRead,
+        wire: &dyn Wire,
+    ) -> Result<(RelayHost, Negotiated)> {
         let host = loop {
             let frame = next_frame(reader, wire)?;
             if !is_relay_type(frame.msg_type) {
-                bail!("the relay sent message {} before RELAY_HOST", frame.msg_type);
+                bail!(
+                    "the relay sent message {} before RELAY_HOST",
+                    frame.msg_type
+                );
             }
             match RelayMessage::decode(&frame)? {
                 RelayMessage::Host(host) => break host,
@@ -1785,7 +2080,10 @@ impl Connection {
             // Under the same lock: what registers after this asks itself.
             state.link = LinkPhase::Up(protocol);
             wanted.then(|| {
-                let listing = Listing { req: self.req(), after_loss };
+                let listing = Listing {
+                    req: self.req(),
+                    after_loss,
+                };
                 state.list = Some(listing);
                 listing
             })
@@ -1797,7 +2095,9 @@ impl Connection {
         if slot.closed {
             bail!("the connection ended");
         }
-        let endpoint = host.as_ref().map(|host| Arc::new(EndpointEnv::from_host(host)));
+        let endpoint = host
+            .as_ref()
+            .map(|host| Arc::new(EndpointEnv::from_host(host)));
         slot.link = Some(Current { wire, endpoint });
         drop(slot);
         self.slot_ready.notify_all();
@@ -1823,8 +2123,12 @@ impl Connection {
                     Ok(RelayMessage::Heartbeat) => {}
                     // Named, never printed: a `RELAY_HOST` holds the
                     // endpoint's environments.
-                    Ok(RelayMessage::Host(_)) => log::debug!("relay: a second RELAY_HOST after HOST"),
-                    Ok(RelayMessage::Error(error)) => log::debug!("relay: RELAY_ERROR {:?} after HOST", error.message),
+                    Ok(RelayMessage::Host(_)) => {
+                        log::debug!("relay: a second RELAY_HOST after HOST")
+                    }
+                    Ok(RelayMessage::Error(error)) => {
+                        log::debug!("relay: RELAY_ERROR {:?} after HOST", error.message)
+                    }
                     Err(error) => log::warn!("relay: {error}"),
                 }
             } else {
@@ -1873,20 +2177,32 @@ impl Connection {
                     state.requests.remove(&req)
                 });
                 match pending.map(|pending| pending.waiting) {
-                    Some(Waiting::Agent { req, session, sink, .. }) => {
-                        self.deliver(session, &sink, |sink| sink.reply(req, Err(ReplyError::Failed(error.message))));
+                    Some(Waiting::Agent {
+                        req, session, sink, ..
+                    }) => {
+                        self.deliver(session, &sink, |sink| {
+                            sink.reply(req, Err(ReplyError::Failed(error.message)))
+                        });
                     }
                     Some(other) => other.fail(error.message),
                     None => match error.session {
                         // An answer to no request, about one session: its
                         // tab says so (the holder's fault reports, a refused
                         // input), once until the session prints again.
-                        Some(session) if error.req.is_none() => self.session_error(session, &error.message),
+                        Some(session) if error.req.is_none() => {
+                            self.session_error(session, &error.message)
+                        }
                         Some(_) | None => log::debug!("terminal server: {}", error.message),
                     },
                 }
             }
-            ToClient::Sessions(sessions) if self.state.lock().list.is_none_or(|listing| listing.req != sessions.req) => {
+            ToClient::Sessions(sessions)
+                if self
+                    .state
+                    .lock()
+                    .list
+                    .is_none_or(|listing| listing.req != sessions.req) =>
+            {
                 let pending = self.state.lock().requests.remove(&sessions.req);
                 match pending.map(|pending| pending.waiting) {
                     Some(Waiting::List(reply)) => {
@@ -1904,13 +2220,18 @@ impl Connection {
                 }
                 let (pending, fallback) = {
                     let mut state = self.state.lock();
-                    (state.requests.remove(&ok.req), state.fallbacks.remove(&ok.req))
+                    (
+                        state.requests.remove(&ok.req),
+                        state.fallbacks.remove(&ok.req),
+                    )
                 };
                 match pending.map(|pending| pending.waiting) {
                     Some(Waiting::Done(reply)) => {
                         reply.try_send(Ok(())).ok();
                     }
-                    Some(Waiting::Agent { req, session, sink, .. }) => {
+                    Some(Waiting::Agent {
+                        req, session, sink, ..
+                    }) => {
                         // A restart that fell back to the SSH session's
                         // environment says so in its zone.
                         if let Some(text) = fallback {
@@ -1922,7 +2243,11 @@ impl Connection {
                     None => {}
                 }
             }
-            ToClient::ReplayStart(ReplayStart { req: Some(req), session, pid }) => {
+            ToClient::ReplayStart(ReplayStart {
+                req: Some(req),
+                session,
+                pid,
+            }) => {
                 let routed = self.state.lock().route_replay_start(req, session, pid);
                 if let Some((sink, reply, pid, displaced)) = self.route(routed) {
                     self.displaced_lost(session, displaced);
@@ -1935,7 +2260,9 @@ impl Connection {
                 let shown = self.state.lock().sessions.remove(&exit.session);
                 if let Some(Shown { sink, .. }) = shown {
                     self.deliver(exit.session, &sink, |sink| match exit.lost {
-                        Some(reason) => sink.lost(&format!("the terminal server lost it: {reason}")),
+                        Some(reason) => {
+                            sink.lost(&format!("the terminal server lost it: {reason}"))
+                        }
                         None => sink.exited(exit.code),
                     });
                 }
@@ -1952,7 +2279,10 @@ impl Connection {
                     // Not one of this process's tabs (any more): it stays
                     // with the core, detached. Only a user's close ends a
                     // program.
-                    self.send(ToCore::Detach(Detach { session, layout: None }));
+                    self.send(ToCore::Detach(Detach {
+                        session,
+                        layout: None,
+                    }));
                 }
             }
             ToClient::ReplayEnd(end) => {
@@ -1962,23 +2292,37 @@ impl Connection {
                 }
                 // The core that replayed may be a new one, which doesn't
                 // know the session's window.
-                let parent = self.state.lock().sessions.get(&end.session).and_then(|shown| shown.parent);
+                let parent = self
+                    .state
+                    .lock()
+                    .sessions
+                    .get(&end.session)
+                    .and_then(|shown| shown.parent);
                 if let Some(hwnd) = parent {
-                    self.send(ToCore::Reparent(Reparent { session: end.session, hwnd }));
+                    self.send(ToCore::Reparent(Reparent {
+                        session: end.session,
+                        hwnd,
+                    }));
                 }
             }
             ToClient::Sessions(sessions) => {
                 let name = self.name();
                 let (lost, decided, hooks) = {
                     let mut state = self.state.lock();
-                    let Some(listing) = state.list.filter(|listing| listing.req == sessions.req) else {
+                    let Some(listing) = state.list.filter(|listing| listing.req == sessions.req)
+                    else {
                         return;
                     };
                     state.list = None;
-                    let listed: Vec<ListedSession> = sessions.sessions.iter().map(ListedSession::of).collect();
+                    let listed: Vec<ListedSession> =
+                        sessions.sessions.iter().map(ListedSession::of).collect();
                     // Only a lost link's sessions can be missing: on a link
                     // that stayed up, every session shown here is listed.
-                    let lost = if listing.after_loss { state.keep_listed(&listed) } else { Vec::new() };
+                    let lost = if listing.after_loss {
+                        state.keep_listed(&listed)
+                    } else {
+                        Vec::new()
+                    };
                     let decided = carried_attaches(&mut state.requests, &listed, &name);
                     (lost, decided, std::mem::take(&mut state.on_listing))
                 };
@@ -1997,7 +2341,10 @@ impl Connection {
                         // Its tab can't show it: it stays detached.
                         let pending = self.state.lock().requests.remove(&attach.req);
                         if let Some(pending) = pending {
-                            pending.waiting.fail(format!("Brindle can't show session {}: {reason}", attach.session));
+                            pending.waiting.fail(format!(
+                                "Brindle can't show session {}: {reason}",
+                                attach.session
+                            ));
                         }
                         continue;
                     }
@@ -2012,10 +2359,16 @@ impl Connection {
                     let mut state = self.state.lock();
                     // Only for a session shown here: SPAWNED or REPLAY_START
                     // put its sink in the map before this was read.
-                    let Some(shown) = state.sessions.get_mut(&process.session) else { return };
-                    let foreground = Foreground { name: process.name, cwd: process.cwd };
+                    let Some(shown) = state.sessions.get_mut(&process.session) else {
+                        return;
+                    };
+                    let foreground = Foreground {
+                        name: process.name,
+                        cwd: process.cwd,
+                    };
                     let previous = shown.foreground.replace(foreground.clone());
-                    (previous.map(|previous| previous.name) != Some(foreground.name)).then(|| shown.sink.clone())
+                    (previous.map(|previous| previous.name) != Some(foreground.name))
+                        .then(|| shown.sink.clone())
                 };
                 if let Some(sink) = renamed {
                     self.deliver(process.session, &sink, |sink| sink.foreground());
@@ -2026,11 +2379,15 @@ impl Connection {
             // sink folds the events, and one it can't follow breaks it.
             ToClient::Transcript(client::Transcript { session, events }) => {
                 let Some(sink) = self.sink(session) else {
-                    log::debug!("terminal server: a transcript for session {session}, not shown here, dropped");
+                    log::debug!(
+                        "terminal server: a transcript for session {session}, not shown here, dropped"
+                    );
                     return;
                 };
                 let mut refused = None;
-                let delivered = self.deliver(session, &sink, |sink| refused = sink.transcript(events).err());
+                let delivered = self.deliver(session, &sink, |sink| {
+                    refused = sink.transcript(events).err()
+                });
                 if let (Delivered::Done, Some(reason)) = (delivered, refused) {
                     self.break_session(session, &sink, &reason);
                 }
@@ -2057,10 +2414,15 @@ impl Connection {
                     }
                 };
                 let Some(Waiting::Agent { sink, .. }) = waiting else {
-                    log::debug!("terminal server: conversations for session {session} answering no list, dropped");
+                    log::debug!(
+                        "terminal server: conversations for session {session} answering no list, dropped"
+                    );
                     return;
                 };
-                let page = ConversationPage { conversations: listed.conversations, next: listed.next };
+                let page = ConversationPage {
+                    conversations: listed.conversations,
+                    next: listed.next,
+                };
                 self.deliver(session, &sink, |sink| sink.conversations(req, page));
             }
             ToClient::Attachment(piece) => {
@@ -2082,10 +2444,17 @@ impl Connection {
                     }
                 };
                 let Some(Waiting::Agent { sink, .. }) = waiting else {
-                    log::debug!("terminal server: an attachment for session {session} answering no read, dropped");
+                    log::debug!(
+                        "terminal server: an attachment for session {session} answering no read, dropped"
+                    );
                     return;
                 };
-                let chunk = AttachmentChunk { id: piece.id, offset: piece.offset, total: piece.total, data: piece.data };
+                let chunk = AttachmentChunk {
+                    id: piece.id,
+                    offset: piece.offset,
+                    total: piece.total,
+                    data: piece.data,
+                };
                 self.deliver(session, &sink, |sink| sink.attachment(req, chunk));
             }
             ToClient::AgentFiles(found) => {
@@ -2107,17 +2476,32 @@ impl Connection {
                     }
                 };
                 let Some(Waiting::Agent { sink, .. }) = waiting else {
-                    log::debug!("terminal server: files for session {session} answering no search, dropped");
+                    log::debug!(
+                        "terminal server: files for session {session} answering no search, dropped"
+                    );
                     return;
                 };
-                let found = FoundFiles { query: found.query, paths: found.paths, partial: found.partial };
+                let found = FoundFiles {
+                    query: found.query,
+                    paths: found.paths,
+                    partial: found.partial,
+                };
                 self.deliver(session, &sink, |sink| sink.files(req, found));
             }
-            ToClient::AgentPage(client::AgentPage { req, session, events, last }) => {
+            ToClient::AgentPage(client::AgentPage {
+                req,
+                session,
+                events,
+                last,
+            }) => {
                 let waiting = {
                     let state = self.state.lock();
                     match state.requests.get(&req).map(|pending| &pending.waiting) {
-                        Some(Waiting::Agent { session: asked, sink, .. }) if *asked == session => Some(sink.clone()),
+                        Some(Waiting::Agent {
+                            session: asked,
+                            sink,
+                            ..
+                        }) if *asked == session => Some(sink.clone()),
                         Some(
                             Waiting::Agent { .. }
                             | Waiting::Spawn { .. }
@@ -2129,12 +2513,16 @@ impl Connection {
                     }
                 };
                 let Some(sink) = waiting else {
-                    log::debug!("terminal server: a page for session {session} answering no fetch, dropped");
+                    log::debug!(
+                        "terminal server: a page for session {session} answering no fetch, dropped"
+                    );
                     return;
                 };
                 let more = last.map(|last| last.more);
                 let mut refused = None;
-                let delivered = self.deliver(session, &sink, |sink| refused = sink.page(req, events, more).err());
+                let delivered = self.deliver(session, &sink, |sink| {
+                    refused = sink.page(req, events, more).err()
+                });
                 if more.is_none() {
                     return;
                 }
@@ -2163,15 +2551,29 @@ impl Connection {
             }
         };
         match routed {
-            Routed::Shown { sink, reply, answer, displaced } => Some((sink, reply, answer, displaced)),
-            Routed::Close { session, fail: misanswered } => {
+            Routed::Shown {
+                sink,
+                reply,
+                answer,
+                displaced,
+            } => Some((sink, reply, answer, displaced)),
+            Routed::Close {
+                session,
+                fail: misanswered,
+            } => {
                 fail(misanswered);
                 self.send_close(session);
                 None
             }
-            Routed::Detach { session, fail: misanswered } => {
+            Routed::Detach {
+                session,
+                fail: misanswered,
+            } => {
                 fail(misanswered);
-                self.send(ToCore::Detach(Detach { session, layout: None }));
+                self.send(ToCore::Detach(Detach {
+                    session,
+                    layout: None,
+                }));
                 None
             }
         }
@@ -2183,7 +2585,10 @@ impl Connection {
     /// this is a session already forgotten).
     fn session_error(&self, session: SessionId, message: &str) {
         self.note_session(session, &format!("the terminal server: {message}"), || {
-            log::warn!("terminal server, about session {session} on {}: {message}", self.name());
+            log::warn!(
+                "terminal server, about session {session} on {}: {message}",
+                self.name()
+            );
         });
     }
 
@@ -2199,7 +2604,11 @@ impl Connection {
     }
 
     fn sink(&self, session: SessionId) -> Option<Sink> {
-        self.state.lock().sessions.get(&session).map(|shown| shown.sink.clone())
+        self.state
+            .lock()
+            .sessions
+            .get(&session)
+            .map(|shown| shown.sink.clone())
     }
 
     /// Calls `call` on `session`'s sink, confining a panic to that session
@@ -2213,7 +2622,12 @@ impl Connection {
     /// ([`Connection::break_session`]). A sink no longer shown (its session
     /// exited, was lost, or isn't shown yet) is only told. Called without
     /// the state lock.
-    fn deliver(&self, session: SessionId, sink: &Sink, call: impl FnOnce(&mut dyn SessionSink)) -> Delivered {
+    fn deliver(
+        &self,
+        session: SessionId,
+        sink: &Sink,
+        call: impl FnOnce(&mut dyn SessionSink),
+    ) -> Delivered {
         let Err(payload) = catch_unwind(AssertUnwindSafe(|| call(&mut **sink.lock()))) else {
             return Delivered::Done;
         };
@@ -2229,19 +2643,32 @@ impl Connection {
     /// the user to attach again; then the sink is told it is broken, under
     /// a guard of its own. Called without the state lock.
     fn break_session(&self, session: SessionId, sink: &Sink, reason: &str) {
-        log::error!("Brindle can't show session {session} on {} any more ({reason}): detaching it", self.name());
+        log::error!(
+            "Brindle can't show session {session} on {} any more ({reason}): detaching it",
+            self.name()
+        );
         {
             let mut state = self.state.lock();
-            let key = state.sessions.get(&session).filter(|shown| Arc::ptr_eq(&shown.sink, sink)).map(|shown| shown.key.clone());
+            let key = state
+                .sessions
+                .get(&session)
+                .filter(|shown| Arc::ptr_eq(&shown.sink, sink))
+                .map(|shown| shown.key.clone());
             if let Some(key) = key
                 && state.forget(session, key.as_ref()).is_some()
             {
                 // Under the state lock, as a handle's messages are.
-                self.send(ToCore::Detach(Detach { session, layout: None }));
+                self.send(ToCore::Detach(Detach {
+                    session,
+                    layout: None,
+                }));
             }
         }
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| sink.lock().broken(reason))) {
-            log::error!("telling session {session}'s tab that it can't be shown failed too: {}", panic_text(&*payload));
+            log::error!(
+                "telling session {session}'s tab that it can't be shown failed too: {}",
+                panic_text(&*payload)
+            );
         }
     }
 
@@ -2250,7 +2677,9 @@ impl Connection {
     fn displaced_lost(&self, session: SessionId, displaced: Option<Shown>) {
         if let Some(Shown { sink, key, .. }) = displaced {
             let key = key.as_ref().map_or("none", SessionKey::as_str);
-            log::warn!("session {session} (key {key}) is lost: the terminal server gave its id to another session");
+            log::warn!(
+                "session {session} (key {key}) is lost: the terminal server gave its id to another session"
+            );
             self.deliver(session, &sink, |sink| sink.lost(NO_LONGER_LISTED));
         }
     }
@@ -2268,18 +2697,24 @@ impl Connection {
     /// it reconnected. So the id names the session the attach waits for.
     fn attached_by_replay(&self, session: SessionId) -> Option<(Sink, Reply<u32>, Option<Shown>)> {
         let mut state = self.state.lock();
-        let req = state.requests.iter().find_map(|(&req, pending)| match &pending.waiting {
-            Waiting::Attach { attach, awaits, .. } if attach.session == session => match awaits {
-                Awaits::Replay => Some(req),
-                Awaits::Listing => None,
-            },
-            Waiting::Attach { .. }
-            | Waiting::Spawn { .. }
-            | Waiting::List(_)
-            | Waiting::Done(_)
-            | Waiting::Agent { .. } => None,
-        })?;
-        let Some(Waiting::Attach { sink, reply, key, .. }) = state.requests.remove(&req).map(|pending| pending.waiting)
+        let req = state
+            .requests
+            .iter()
+            .find_map(|(&req, pending)| match &pending.waiting {
+                Waiting::Attach { attach, awaits, .. } if attach.session == session => match awaits
+                {
+                    Awaits::Replay => Some(req),
+                    Awaits::Listing => None,
+                },
+                Waiting::Attach { .. }
+                | Waiting::Spawn { .. }
+                | Waiting::List(_)
+                | Waiting::Done(_)
+                | Waiting::Agent { .. } => None,
+            })?;
+        let Some(Waiting::Attach {
+            sink, reply, key, ..
+        }) = state.requests.remove(&req).map(|pending| pending.waiting)
         else {
             unreachable!("an attach")
         };
@@ -2298,12 +2733,17 @@ impl Connection {
         self.unwatch_link();
         let (LinkLost { unanswered, unsent }, shown) = {
             let mut state = self.state.lock();
-            let shown: Vec<(SessionId, Sink)> =
-                state.sessions.iter().map(|(&session, shown)| (session, shown.sink.clone())).collect();
+            let shown: Vec<(SessionId, Sink)> = state
+                .sessions
+                .iter()
+                .map(|(&session, shown)| (session, shown.sink.clone()))
+                .collect();
             (state.link_lost(), shown)
         };
         for pending in unanswered {
-            pending.waiting.unanswered(format!("the terminal server went away ({reason})"));
+            pending
+                .waiting
+                .unanswered(format!("the terminal server went away ({reason})"));
         }
         for pending in unsent {
             pending.waiting.fail(LINK_DOWN.to_string());
@@ -2316,8 +2756,13 @@ impl Connection {
     /// A relay link was lost, for `reason`: each of the endpoint's
     /// terminals says so.
     fn lost_link(&self, name: &str, reason: &str) {
-        let sinks: Vec<(SessionId, Sink)> =
-            self.state.lock().sessions.iter().map(|(&session, shown)| (session, shown.sink.clone())).collect();
+        let sinks: Vec<(SessionId, Sink)> = self
+            .state
+            .lock()
+            .sessions
+            .iter()
+            .map(|(&session, shown)| (session, shown.sink.clone()))
+            .collect();
         let line = lost_line(name, reason);
         for (session, sink) in sinks {
             self.deliver(session, &sink, |sink| sink.output(line.as_bytes()));
@@ -2329,7 +2774,8 @@ impl Connection {
     /// [`State::connect_failed`] says, and says whether to keep trying.
     fn failed_to_connect(&self, message: &str, refused: bool) -> Next {
         let eager = self.eager.load(Ordering::Acquire);
-        let ConnectFailed { failed, told, next } = self.state.lock().connect_failed(refused, eager, message);
+        let ConnectFailed { failed, told, next } =
+            self.state.lock().connect_failed(refused, eager, message);
         for pending in failed {
             pending.waiting.fail(message.to_string());
         }
@@ -2399,7 +2845,10 @@ impl Connection {
     /// Connects again with the same token, starting a core if none appears
     /// within [`START_AFTER`], for at most [`RECONNECT_LIMIT`]. Then asks
     /// for the session list and hands the writer the new stream.
-    fn reconnect_local(&self, endpoint: &Endpoint) -> std::result::Result<Box<dyn Read + Send>, String> {
+    fn reconnect_local(
+        &self,
+        endpoint: &Endpoint,
+    ) -> std::result::Result<Box<dyn Read + Send>, String> {
         let started = Instant::now();
         let mut next_start = START_AFTER;
         // The latest error of an attempt, for the line that says it gave up.
@@ -2411,8 +2860,14 @@ impl Connection {
             }
             match super::try_connect(endpoint) {
                 Ok(Some(stream)) => match super::hello_offering(stream, &self.token, self.offer) {
-                    Ok(connected) => return self.resume_local(connected).map_err(|error| format!("{error:#}")),
-                    Err(error) if error.downcast_ref::<Refused>().is_some() => return Err(format!("{error:#}")),
+                    Ok(connected) => {
+                        return self
+                            .resume_local(connected)
+                            .map_err(|error| format!("{error:#}"));
+                    }
+                    Err(error) if error.downcast_ref::<Refused>().is_some() => {
+                        return Err(format!("{error:#}"));
+                    }
                     Err(error) => {
                         log::debug!("reconnecting: {error:#}");
                         last = Some(format!("{error:#}"));
@@ -2437,8 +2892,13 @@ impl Connection {
     }
 
     fn resume_local(&self, connected: Connected) -> Result<Box<dyn Read + Send>> {
-        let Connected { stream, welcome, .. } = connected;
-        log::info!("reconnected to the terminal server (core pid {})", welcome.pid);
+        let Connected {
+            stream, welcome, ..
+        } = connected;
+        log::info!(
+            "reconnected to the terminal server (core pid {})",
+            welcome.pid
+        );
         let link = Link::local(stream)?;
         self.up(link.wire, None, Negotiated::of(&welcome))?;
         Ok(link.reader)
@@ -2454,7 +2914,11 @@ impl Connection {
             self.report(&mut state, LinkState::Ended(reason.to_string()));
             // No listing will come.
             state.on_listing.clear();
-            (std::mem::take(&mut state.sessions), std::mem::take(&mut state.requests), state.on_end.take())
+            (
+                std::mem::take(&mut state.sessions),
+                std::mem::take(&mut state.requests),
+                state.on_end.take(),
+            )
         };
         self.wake.notify_all();
         {
@@ -2539,7 +3003,9 @@ impl Connection {
             slot.link.clone()
         };
         if let Some(current) = current
-            && let Err(error) = RelayMessage::Heartbeat.encode().and_then(|frame| current.wire.send(&frame))
+            && let Err(error) = RelayMessage::Heartbeat
+                .encode()
+                .and_then(|frame| current.wire.send(&frame))
         {
             log::debug!("sending a heartbeat failed: {error}");
             self.drop_link(&current.wire);
@@ -2626,7 +3092,12 @@ impl Connection {
             }
             // Given up while no link was up ([`State::give_up_closes`]).
             if let ToCore::Close(close) = message
-                && !self.state.lock().closing.iter().any(|&(session, _)| session == close.session)
+                && !self
+                    .state
+                    .lock()
+                    .closing
+                    .iter()
+                    .any(|&(session, _)| session == close.session)
             {
                 return true;
             }
@@ -2642,7 +3113,9 @@ impl Connection {
                     // Its answer would never come.
                     let pending = request.and_then(|req| self.state.lock().requests.remove(&req));
                     match (pending, session_of(message)) {
-                        (Some(pending), _) => pending.waiting.fail(format!("the request can't be sent: {error}")),
+                        (Some(pending), _) => pending
+                            .waiting
+                            .fail(format!("the request can't be sent: {error}")),
                         // A message of a shown session: its tab says so.
                         (None, Some((session, kind))) => self.note_session(
                             session,
@@ -2658,7 +3131,11 @@ impl Connection {
                 Ok(()) => {
                     if let ToCore::Close(close) = message {
                         let mut state = self.state.lock();
-                        if let Some(ix) = state.closing.iter().position(|&(session, _)| session == close.session) {
+                        if let Some(ix) = state
+                            .closing
+                            .iter()
+                            .position(|&(session, _)| session == close.session)
+                        {
                             state.closing.remove(ix);
                         }
                     }
@@ -2682,7 +3159,11 @@ impl Connection {
     fn record_fallback(&self, req: RequestId, fallback: Option<Fallback>) {
         let name = fallback.is_some().then(|| self.name());
         let mut state = self.state.lock();
-        let State { fallbacks, requests, .. } = &mut *state;
+        let State {
+            fallbacks,
+            requests,
+            ..
+        } = &mut *state;
         fallbacks.retain(|req, _| requests.contains_key(req));
         match fallback.zip(name) {
             Some((fallback, name)) => fallbacks.insert(req, fallback.text(&name)),
@@ -2693,7 +3174,11 @@ impl Connection {
     /// Takes `wire` from the writer, unless a newer link replaced it.
     fn drop_link(&self, wire: &Arc<dyn Wire>) {
         let mut slot = self.slot.lock();
-        if slot.link.as_ref().is_some_and(|current| Arc::ptr_eq(&current.wire, wire)) {
+        if slot
+            .link
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.wire, wire))
+        {
             slot.link = None;
             drop(slot);
             // A flush waiting on it gives up.
@@ -2704,7 +3189,12 @@ impl Connection {
     /// Whether the current link's client protocol carries agent sessions
     /// ([`agent_start`], on the protocol its `WELCOME` agreed on).
     fn agent_gate(&self) -> std::result::Result<(), StartFailure> {
-        let protocol = self.state.lock().link.protocol().map_or(0, |negotiated| negotiated.protocol);
+        let protocol = self
+            .state
+            .lock()
+            .link
+            .protocol()
+            .map_or(0, |negotiated| negotiated.protocol);
         agent_start(protocol, &self.name())
     }
 
@@ -2760,7 +3250,11 @@ fn span_text(span: Duration) -> String {
 /// within `limit` ([`Timings::close_limit`]) of the oldest.
 fn not_ending(sessions: &[SessionId], name: &str, limit: Duration) -> String {
     let ids: Vec<String> = sessions.iter().map(ToString::to_string).collect();
-    let noun = if sessions.len() == 1 { "session" } else { "sessions" };
+    let noun = if sessions.len() == 1 {
+        "session"
+    } else {
+        "sessions"
+    };
     format!(
         "not ending {noun} {} on {name}: it couldn't be reached within {} of the close",
         ids.join(", "),
@@ -2788,7 +3282,9 @@ enum RelayAccount {
 /// connection, as it does when its core connection closes.
 fn relay_link_ended(name: &str, ending: &Ending, account: Option<RelayAccount>) -> String {
     match account {
-        Some(RelayAccount::Silent(dead)) => format!("nothing read from {name} for {}", span_text(dead)),
+        Some(RelayAccount::Silent(dead)) => {
+            format!("nothing read from {name} for {}", span_text(dead))
+        }
         Some(RelayAccount::Said(why)) => why,
         None => match ending {
             Ending::Closed => "the relay closed the connection".to_string(),
@@ -2814,7 +3310,10 @@ fn next_frame(reader: &mut impl BufRead, wire: &dyn Wire) -> Result<Frame> {
 /// endpoint's environment with the request's over it
 /// ([`endpoint_env::over_endpoint`]), with the fallback to show when the
 /// login shell's environment wasn't read; every other message goes as it is.
-fn encode(message: &ToCore, endpoint: Option<&EndpointEnv>) -> io::Result<(Frame, Option<Fallback>)> {
+fn encode(
+    message: &ToCore,
+    endpoint: Option<&EndpointEnv>,
+) -> io::Result<(Frame, Option<Fallback>)> {
     match endpoint.and_then(|endpoint| endpoint_env::over_endpoint(message, endpoint)) {
         Some((merged, fallback)) => Ok((merged.encode()?, fallback)),
         None => Ok((message.encode()?, None)),
@@ -2832,7 +3331,9 @@ const NO_LONGER_LISTED: &str = "the terminal server no longer has this session";
 fn lost_line(name: &str, reason: &str) -> String {
     let first = reason.lines().map(str::trim).find(|line| !line.is_empty());
     match first {
-        Some(first) => tab_note::line(&format!("connection to {name} lost ({first}); reconnecting…")),
+        Some(first) => tab_note::line(&format!(
+            "connection to {name} lost ({first}); reconnecting…"
+        )),
         None => tab_note::line(&format!("connection to {name} lost; reconnecting…")),
     }
 }
@@ -2857,14 +3358,23 @@ struct LayoutTooLarge {
 
 impl std::fmt::Display for LayoutTooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "its layout is {} bytes, over the {} the terminal server keeps", self.size, client::MAX_LAYOUT)
+        write!(
+            f,
+            "its layout is {} bytes, over the {} the terminal server keeps",
+            self.size,
+            client::MAX_LAYOUT
+        )
     }
 }
 
 /// The layout to send with a `SET_LAYOUT` or `DETACH`: itself, unless it is
 /// too large for the core to keep.
-fn layout_to_send(layout: Option<serde_json::Value>) -> std::result::Result<Option<serde_json::Value>, LayoutTooLarge> {
-    let Some(value) = &layout else { return Ok(None) };
+fn layout_to_send(
+    layout: Option<serde_json::Value>,
+) -> std::result::Result<Option<serde_json::Value>, LayoutTooLarge> {
+    let Some(value) = &layout else {
+        return Ok(None);
+    };
     let size = serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len());
     if size > client::MAX_LAYOUT {
         return Err(LayoutTooLarge { size });
@@ -2939,7 +3449,10 @@ fn session_of(message: &ToCore) -> Option<(SessionId, &'static str)> {
 
 /// What an attach waiting on a relay's first link is told once.
 fn retrying_line(message: &str) -> String {
-    format!("\r\n\x1b[2m{}; retrying…\x1b[22m\r\n", message.replace('\n', "\r\n"))
+    format!(
+        "\r\n\x1b[2m{}; retrying…\x1b[22m\r\n",
+        message.replace('\n', "\r\n")
+    )
 }
 
 /// An attach to send (again). A recorded session's comes with its sink and
@@ -2968,27 +3481,52 @@ struct Decided {
 ///   client back the sessions it owns before it answered, so one listed with
 ///   a client waits for that replay. One listed without a client is sent
 ///   again. One not listed, or listed under another key, is taken out.
-fn carried_attaches(requests: &mut HashMap<RequestId, Pending>, listed: &[ListedSession], name: &str) -> Decided {
+fn carried_attaches(
+    requests: &mut HashMap<RequestId, Pending>,
+    listed: &[ListedSession],
+    name: &str,
+) -> Decided {
     let mut decided = Decided::default();
-    let carried: Vec<RequestId> =
-        requests.iter().filter(|(_, pending)| pending.is_carried()).map(|(&req, _)| req).collect();
+    let carried: Vec<RequestId> = requests
+        .iter()
+        .filter(|(_, pending)| pending.is_carried())
+        .map(|(&req, _)| req)
+        .collect();
     for req in carried {
-        let Some(pending) = requests.get_mut(&req) else { continue };
-        let Waiting::Attach { attach, key, awaits, sink, .. } = &mut pending.waiting else { continue };
+        let Some(pending) = requests.get_mut(&req) else {
+            continue;
+        };
+        let Waiting::Attach {
+            attach,
+            key,
+            awaits,
+            sink,
+            ..
+        } = &mut pending.waiting
+        else {
+            continue;
+        };
         let session = attach.session;
-        let found = listed.iter().find(|listing| listing.is(session, key.as_ref()));
+        let found = listed
+            .iter()
+            .find(|listing| listing.is(session, key.as_ref()));
         let why = match awaits {
             Awaits::Listing => match found {
                 Some(listing) if key.is_some() => {
                     if listing.attached {
-                        Some(format!("session {session} on {name} is shown by another Brindle"))
+                        Some(format!(
+                            "session {session} on {name} is shown by another Brindle"
+                        ))
                     } else {
                         if let Some((cols, rows)) = listing.size {
                             (attach.cols, attach.rows) = (cols, rows);
                         }
                         *awaits = Awaits::Replay;
                         pending.sent = Sent::Queued;
-                        decided.again.push((attach.clone(), listing.size.map(|size| (sink.clone(), size))));
+                        decided.again.push((
+                            attach.clone(),
+                            listing.size.map(|size| (sink.clone(), size)),
+                        ));
                         None
                     }
                 }
@@ -3001,11 +3539,15 @@ fn carried_attaches(requests: &mut HashMap<RequestId, Pending>, listed: &[Listed
                     decided.again.push((attach.clone(), None));
                     None
                 }
-                None => Some(format!("the terminal server no longer has session {session}")),
+                None => Some(format!(
+                    "the terminal server no longer has session {session}"
+                )),
             },
         };
         if let Some(why) = why {
-            decided.gone.extend(requests.remove(&req).map(|pending| (pending, why)));
+            decided
+                .gone
+                .extend(requests.remove(&req).map(|pending| (pending, why)));
         }
     }
     decided
@@ -3035,7 +3577,14 @@ pub struct Running {
 
 impl Running {
     fn new(id: SessionId, pid: u32, key: Option<SessionKey>, conn: Arc<Connection>) -> Self {
-        Self { id, pid, key, conn, layout: Mutex::default(), budget: Budget::default() }
+        Self {
+            id,
+            pid,
+            key,
+            conn,
+            layout: Mutex::default(),
+            budget: Budget::default(),
+        }
     }
 
     /// The handle, counting its input against `budget`, which input held
@@ -3105,8 +3654,15 @@ impl Running {
     /// is done with it. Called under the state lock.
     fn queue_input(&self, bytes: &[u8]) {
         for chunk in bytes.chunks(INPUT_CHUNK) {
-            let message = ToCore::Data(Data { session: self.id, bytes: chunk.to_vec() });
-            self.conn.queue(Outgoing { message, backlog: Some((self.budget.clone(), chunk.len())), upload: None });
+            let message = ToCore::Data(Data {
+                session: self.id,
+                bytes: chunk.to_vec(),
+            });
+            self.conn.queue(Outgoing {
+                message,
+                backlog: Some((self.budget.clone(), chunk.len())),
+                upload: None,
+            });
         }
     }
 
@@ -3117,13 +3673,23 @@ impl Running {
     }
 
     pub fn resize(&self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
-        self.send_while_shown([ToCore::Resize(Resize { session: self.id, cols, rows, cell_w, cell_h })]);
+        self.send_while_shown([ToCore::Resize(Resize {
+            session: self.id,
+            cols,
+            rows,
+            cell_w,
+            cell_h,
+        })]);
     }
 
     /// What the core last reported of the session's foreground program,
     /// once it has, while the session is shown.
     pub fn foreground(&self) -> Option<Foreground> {
-        self.conn.state.lock().shown(self.id, self.key.as_ref()).and_then(|shown| shown.foreground.clone())
+        self.conn
+            .state
+            .lock()
+            .shown(self.id, self.key.as_ref())
+            .and_then(|shown| shown.foreground.clone())
     }
 
     /// Makes the window `hwnd` the owner of the session's console window
@@ -3136,16 +3702,22 @@ impl Running {
             return;
         }
         let mut state = self.conn.state.lock();
-        let Some(shown) = state.shown(self.id, self.key.as_ref()) else { return };
+        let Some(shown) = state.shown(self.id, self.key.as_ref()) else {
+            return;
+        };
         shown.parent = Some(hwnd);
-        self.conn.send(ToCore::Reparent(Reparent { session: self.id, hwnd }));
+        self.conn.send(ToCore::Reparent(Reparent {
+            session: self.id,
+            hwnd,
+        }));
     }
 
     /// Ends the session (`CLOSE`). Once is enough; a session that already
     /// exited or was lost isn't closed again.
     pub fn close(&self) {
         if self.conn.forget(self.id, self.key.as_ref(), true) {
-            self.conn.send(ToCore::Close(SessionRef { session: self.id }));
+            self.conn
+                .send(ToCore::Close(SessionRef { session: self.id }));
         }
     }
 
@@ -3155,7 +3727,9 @@ impl Running {
     /// shown; a core below 3 gets it only with the `DETACH` on quit.
     pub fn set_layout(&self, layout: Option<serde_json::Value>) {
         let state = self.conn.state.lock();
-        if !state.link.protocol().is_some_and(Negotiated::sets_layout) || !state.shows(self.id, self.key.as_ref()) {
+        if !state.link.protocol().is_some_and(Negotiated::sets_layout)
+            || !state.shows(self.id, self.key.as_ref())
+        {
             return;
         }
         let mut sent = self.layout.lock();
@@ -3165,7 +3739,10 @@ impl Running {
         match layout_to_send(layout.clone()) {
             Ok(to_send) => {
                 *sent = LayoutSent::Sent(to_send.clone());
-                self.conn.send(ToCore::SetLayout(SetLayout { session: self.id, layout: to_send }));
+                self.conn.send(ToCore::SetLayout(SetLayout {
+                    session: self.id,
+                    layout: to_send,
+                }));
             }
             Err(too_large) => {
                 // Logged once: only a different layout is tried again.
@@ -3184,9 +3761,18 @@ impl Running {
     /// for the next ([`Carry::NextLink`]).
     fn agent_request(&self, make: impl FnOnce(RequestId) -> ToCore) -> Result<RequestId, NotSent> {
         let mut state = self.conn.state.lock();
-        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        let sink = state
+            .shown(self.id, self.key.as_ref())
+            .ok_or(NotSent::Gone)?
+            .sink
+            .clone();
         let req = self.conn.req();
-        let waiting = Waiting::Agent { req, session: self.id, sink, carry: Carry::NextLink };
+        let waiting = Waiting::Agent {
+            req,
+            session: self.id,
+            sink,
+            carry: Carry::NextLink,
+        };
         state.requests.insert(req, Pending::queued(waiting));
         self.conn.send(make(req));
         Ok(req)
@@ -3194,9 +3780,18 @@ impl Running {
 
     /// A prompt for the agent (`AGENT_PROMPT`): sent now or queued by the
     /// core, which the transcript tells.
-    pub fn prompt(&self, text: &str, attachments: Vec<client::PromptAttachment>) -> Result<RequestId, NotSent> {
+    pub fn prompt(
+        &self,
+        text: &str,
+        attachments: Vec<client::PromptAttachment>,
+    ) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentPrompt(AgentPrompt { attachments, ..AgentPrompt::text(req, session, text) }))
+        self.agent_request(|req| {
+            ToCore::AgentPrompt(AgentPrompt {
+                attachments,
+                ..AgentPrompt::text(req, session, text)
+            })
+        })
     }
 
     /// Keeps `bytes` of `kind`, named `name`, for the session's next prompt
@@ -3207,13 +3802,33 @@ impl Running {
     /// alone, as an upload's must be; the end's `OK` or `ERROR` (or the
     /// begin's `ERROR`) comes back as any agent request's. It never crosses
     /// a link: one that goes down fails it.
-    pub fn upload(&self, kind: client::UploadKind, name: &str, bytes: Arc<[u8]>) -> Result<RequestId, NotSent> {
+    pub fn upload(
+        &self,
+        kind: client::UploadKind,
+        name: &str,
+        bytes: Arc<[u8]>,
+    ) -> Result<RequestId, NotSent> {
         let mut state = self.conn.state.lock();
-        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        let sink = state
+            .shown(self.id, self.key.as_ref())
+            .ok_or(NotSent::Gone)?
+            .sink
+            .clone();
         let req = self.conn.req();
-        let waiting = Waiting::Agent { req, session: self.id, sink, carry: Carry::Never };
+        let waiting = Waiting::Agent {
+            req,
+            session: self.id,
+            sink,
+            carry: Carry::Never,
+        };
         state.requests.insert(req, Pending::queued(waiting));
-        let request = UploadRequest { req, session: self.id, kind, name: name.into(), bytes };
+        let request = UploadRequest {
+            req,
+            session: self.id,
+            kind,
+            name: name.into(),
+            bytes,
+        };
         if let Some(begin) = state.uploads.begin(request) {
             self.conn.send(begin);
         }
@@ -3240,7 +3855,14 @@ impl Running {
     /// of a reply, an `ERROR` as one.
     pub fn read_attachment(&self, id: u64, offset: u64) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id, offset }))
+        self.agent_request(|req| {
+            ToCore::AgentReadAttachment(client::AgentReadAttachment {
+                req,
+                session,
+                id,
+                offset,
+            })
+        })
     }
 
     /// Sends the held prompt again (`AGENT_RESEND`).
@@ -3260,8 +3882,22 @@ impl Running {
     /// as transcript events.
     pub fn restart(&self, request: AgentRestartRequest) -> Result<RequestId, NotSent> {
         let session = self.id;
-        let AgentRestartRequest { command, args, env, terminals } = request;
-        self.agent_request(|req| ToCore::AgentRestart(AgentRestart { req, session, command, args, env, terminals }))
+        let AgentRestartRequest {
+            command,
+            args,
+            env,
+            terminals,
+        } = request;
+        self.agent_request(|req| {
+            ToCore::AgentRestart(AgentRestart {
+                req,
+                session,
+                command,
+                args,
+                env,
+                terminals,
+            })
+        })
     }
 
     /// Logs the agent in with its login method `method` (`AGENT_LOGIN`):
@@ -3269,7 +3905,13 @@ impl Running {
     /// transcript events. `AGENT_CANCEL` cancels it ([`Running::cancel`]).
     pub fn login(&self, method: &str) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentLogin(client::AgentLogin { req, session, method: method.to_string() }))
+        self.agent_request(|req| {
+            ToCore::AgentLogin(client::AgentLogin {
+                req,
+                session,
+                method: method.to_string(),
+            })
+        })
     }
 
     /// Fetches the whole entries before `before` within `max_bytes`
@@ -3281,13 +3923,30 @@ impl Running {
     pub fn fetch(&self, before: u64, max_bytes: u32) -> Result<RequestId, NotSent> {
         let session = self.id;
         let mut state = self.conn.state.lock();
-        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        let sink = state
+            .shown(self.id, self.key.as_ref())
+            .ok_or(NotSent::Gone)?
+            .sink
+            .clone();
         if !state.link.is_up() {
             return Err(NotSent::LinkDown);
         }
         let req = self.conn.req();
-        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
-        self.conn.send(ToCore::AgentFetch(client::AgentFetch { req, session, before, max_bytes }));
+        state.requests.insert(
+            req,
+            Pending::queued(Waiting::Agent {
+                req,
+                session,
+                sink,
+                carry: Carry::Never,
+            }),
+        );
+        self.conn.send(ToCore::AgentFetch(client::AgentFetch {
+            req,
+            session,
+            before,
+            max_bytes,
+        }));
         Ok(req)
     }
 
@@ -3301,15 +3960,36 @@ impl Running {
     pub fn find_files(&self, query: &str) -> Result<RequestId, NotSent> {
         let session = self.id;
         let mut state = self.conn.state.lock();
-        let sink = state.shown(self.id, self.key.as_ref()).ok_or(NotSent::Gone)?.sink.clone();
+        let sink = state
+            .shown(self.id, self.key.as_ref())
+            .ok_or(NotSent::Gone)?
+            .sink
+            .clone();
         match state.link {
-            LinkPhase::Up(Negotiated { find_files: true, .. }) => {}
-            LinkPhase::Up(Negotiated { find_files: false, .. }) => return Err(NotSent::NotOffered),
+            LinkPhase::Up(Negotiated {
+                find_files: true, ..
+            }) => {}
+            LinkPhase::Up(Negotiated {
+                find_files: false, ..
+            }) => return Err(NotSent::NotOffered),
             LinkPhase::NeverUp | LinkPhase::Down(_) => return Err(NotSent::LinkDown),
         }
         let req = self.conn.req();
-        state.requests.insert(req, Pending::queued(Waiting::Agent { req, session, sink, carry: Carry::Never }));
-        self.conn.send(ToCore::AgentFindFiles(client::AgentFindFiles { req, session, query: query.into() }));
+        state.requests.insert(
+            req,
+            Pending::queued(Waiting::Agent {
+                req,
+                session,
+                sink,
+                carry: Carry::Never,
+            }),
+        );
+        self.conn
+            .send(ToCore::AgentFindFiles(client::AgentFindFiles {
+                req,
+                session,
+                query: query.into(),
+            }));
         Ok(req)
     }
 
@@ -3317,7 +3997,14 @@ impl Running {
     /// cancelled with none (`AGENT_PERMISSION`).
     pub fn answer(&self, entry: u64, option: Option<String>) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentPermission(AgentPermission { req, session, entry, option }))
+        self.agent_request(|req| {
+            ToCore::AgentPermission(AgentPermission {
+                req,
+                session,
+                entry,
+                option,
+            })
+        })
     }
 
     /// Asks the agent for a page of its conversations in the session's
@@ -3327,7 +4014,13 @@ impl Running {
     /// the link's failure, as its reply.
     pub fn list(&self, cursor: Option<String>) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentList(client::AgentList { req, session, cursor }))
+        self.agent_request(|req| {
+            ToCore::AgentList(client::AgentList {
+                req,
+                session,
+                cursor,
+            })
+        })
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues the
@@ -3336,17 +4029,34 @@ impl Running {
     /// events.
     pub fn choose(&self, conversation: Option<String>) -> Result<RequestId, NotSent> {
         let session = self.id;
-        self.agent_request(|req| ToCore::AgentChoose(client::AgentChoose { req, session, conversation }))
+        self.agent_request(|req| {
+            ToCore::AgentChoose(client::AgentChoose {
+                req,
+                session,
+                conversation,
+            })
+        })
     }
 
     /// Sets the session option whose id is `option` to `value`
     /// (`AGENT_SET_OPTION`, OpenSpec change `agents-commands`): `OK` once
     /// the agent was asked; the new value comes as an `Options` event once
     /// the agent answers.
-    pub fn set_option(&self, option: &str, value: client::OptionValue) -> Result<RequestId, NotSent> {
+    pub fn set_option(
+        &self,
+        option: &str,
+        value: client::OptionValue,
+    ) -> Result<RequestId, NotSent> {
         let session = self.id;
         let option = option.to_string();
-        self.agent_request(|req| ToCore::AgentSetOption(client::AgentSetOption { req, session, option, value }))
+        self.agent_request(|req| {
+            ToCore::AgentSetOption(client::AgentSetOption {
+                req,
+                session,
+                option,
+                value,
+            })
+        })
     }
 
     /// Gives the session's conversation the title `title`
@@ -3356,7 +4066,13 @@ impl Running {
     pub fn set_title(&self, title: &str) -> Result<RequestId, NotSent> {
         let session = self.id;
         let title = title.to_string();
-        self.agent_request(|req| ToCore::AgentSetTitle(client::AgentSetTitle { req, session, title }))
+        self.agent_request(|req| {
+            ToCore::AgentSetTitle(client::AgentSetTitle {
+                req,
+                session,
+                title,
+            })
+        })
     }
 
     /// Puts away the session's plan `plan`, or every plan it holds with
@@ -3365,7 +4081,9 @@ impl Running {
     pub fn dismiss_plan(&self, plan: Option<&str>) -> Result<RequestId, NotSent> {
         let session = self.id;
         let plan = plan.map(str::to_string);
-        self.agent_request(|req| ToCore::AgentDismissPlan(client::AgentDismissPlan { req, session, plan }))
+        self.agent_request(|req| {
+            ToCore::AgentDismissPlan(client::AgentDismissPlan { req, session, plan })
+        })
     }
     /// Cancels the running turn (`AGENT_CANCEL`, which has no answer; a
     /// refused one comes back as the session's note); [`NotSent::Gone`]
@@ -3375,7 +4093,8 @@ impl Running {
         if !state.shows(self.id, self.key.as_ref()) {
             return Err(NotSent::Gone);
         }
-        self.conn.send(ToCore::AgentCancel(SessionRef { session: self.id }));
+        self.conn
+            .send(ToCore::AgentCancel(SessionRef { session: self.id }));
         Ok(())
     }
 
@@ -3387,10 +4106,16 @@ impl Running {
             // A layout the core would drop leaves the session its own tab
             // next time, as with none; the session still leaves.
             let layout = layout_to_send(layout).unwrap_or_else(|too_large| {
-                log::warn!("detaching session {} without its layout: {too_large}", self.id);
+                log::warn!(
+                    "detaching session {} without its layout: {too_large}",
+                    self.id
+                );
                 None
             });
-            self.conn.send(ToCore::Detach(Detach { session: self.id, layout }));
+            self.conn.send(ToCore::Detach(Detach {
+                session: self.id,
+                layout,
+            }));
         }
     }
 }
@@ -3446,14 +4171,20 @@ pub(super) mod fake {
 
         /// When the next dial came, waiting up to 10 s for it.
         pub fn next_dial(&self) -> Instant {
-            self.dialed.recv_timeout(Duration::from_secs(10)).expect("a dial")
+            self.dialed
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a dial")
         }
     }
 
     pub fn dialer(name: &str) -> (Arc<Dialer>, Plan) {
         let (links, queued) = mpsc::channel();
         let (dialing, dialed) = mpsc::channel();
-        let dialer = Dialer { name: name.to_string(), links: Mutex::new(queued), dialed: dialing };
+        let dialer = Dialer {
+            name: name.to_string(),
+            links: Mutex::new(queued),
+            dialed: dialing,
+        };
         (Arc::new(dialer), Plan { links, dialed })
     }
 
@@ -3574,26 +4305,40 @@ pub(super) mod fake {
         }
 
         pub fn next(&self) -> ToCore {
-            self.got.recv_timeout(Duration::from_secs(10)).expect("a message")
+            self.got
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a message")
         }
 
         pub fn hello(&self) -> Hello {
-            self.hello.recv_timeout(Duration::from_secs(10)).expect("HELLO")
+            self.hello
+                .recv_timeout(Duration::from_secs(10))
+                .expect("HELLO")
         }
     }
 
     /// A link to a fake relay, which says `RELAY_HOST` with `env` at once,
     /// and to the core behind it, which welcomes the client's `HELLO`, then
     /// hands each message to `answer` and reports it.
-    pub fn link(env: &[(&str, &str)], answer: impl FnMut(&ToCore, &Out) + Send + 'static) -> (Link, Far) {
+    pub fn link(
+        env: &[(&str, &str)],
+        answer: impl FnMut(&ToCore, &Out) + Send + 'static,
+    ) -> (Link, Far) {
         link_with(relay_host(env), answer)
     }
 
     /// [`link`] with `host` as the fake relay's first frame.
-    pub fn link_with(host: RelayMessage, mut answer: impl FnMut(&ToCore, &Out) + Send + 'static) -> (Link, Far) {
+    pub fn link_with(
+        host: RelayMessage,
+        mut answer: impl FnMut(&ToCore, &Out) + Send + 'static,
+    ) -> (Link, Far) {
         let (client_reader, far_writer) = io::pipe().unwrap();
         let (mut far_reader, client_writer) = io::pipe().unwrap();
-        let out = Out { writer: Arc::new(Mutex::new(Some(far_writer))), cut: Arc::default(), why: Arc::default() };
+        let out = Out {
+            writer: Arc::new(Mutex::new(Some(far_writer))),
+            cut: Arc::default(),
+            why: Arc::default(),
+        };
         out.relay(host);
         let (got_tx, got) = mpsc::channel();
         let (hello_tx, hello) = mpsc::channel();
@@ -3604,13 +4349,18 @@ pub(super) mod fake {
             let mut welcomed = false;
             while let Ok(frame) = Frame::read_from(&mut far_reader) {
                 if is_relay_type(frame.msg_type) {
-                    assert_eq!(RelayMessage::decode(&frame).unwrap(), RelayMessage::Heartbeat);
+                    assert_eq!(
+                        RelayMessage::decode(&frame).unwrap(),
+                        RelayMessage::Heartbeat
+                    );
                     counting.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
                 let message = ToCore::decode(&frame).unwrap();
                 if !welcomed {
-                    let ToCore::Hello(hello) = message else { panic!("not HELLO: {message:?}") };
+                    let ToCore::Hello(hello) = message else {
+                        panic!("not HELLO: {message:?}")
+                    };
                     let welcome = Welcome {
                         protocol: 2,
                         core_version: "0.0.0".into(),
@@ -3626,15 +4376,33 @@ pub(super) mod fake {
                 }
                 match &message {
                     ToCore::List(list) if *settling.lock() == Some(list.req) => {
-                        far.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: Vec::new() }));
+                        far.send(ToClient::Sessions(client::Sessions {
+                            req: list.req,
+                            sessions: Vec::new(),
+                        }));
                     }
                     _ => answer(&message, &far),
                 }
                 got_tx.send(message).ok();
             }
         });
-        let wire = Arc::new(PipeWire { pipe: Mutex::new(client_writer), far: out.clone() });
-        (Link { reader: Box::new(client_reader), wire }, Far { out, got, hello, heartbeats, settle })
+        let wire = Arc::new(PipeWire {
+            pipe: Mutex::new(client_writer),
+            far: out.clone(),
+        });
+        (
+            Link {
+                reader: Box::new(client_reader),
+                wire,
+            },
+            Far {
+                out,
+                got,
+                hello,
+                heartbeats,
+                settle,
+            },
+        )
     }
 
     /// The fake relay's `RELAY_HOST`, with `env`.
@@ -3647,7 +4415,10 @@ pub(super) mod fake {
         RelayMessage::Host(RelayHost {
             version: "0.0.0".into(),
             build: "relay".into(),
-            env: env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+            env: env
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
             shell: "/bin/bash".into(),
             home: "/home/u".into(),
             server_dir: "/run/user/1000/brindle".into(),
@@ -3662,23 +4433,44 @@ pub(super) mod fake {
     pub fn refusing(why: &str) -> Link {
         let (client_reader, far_writer) = io::pipe().unwrap();
         let (mut far_reader, client_writer) = io::pipe().unwrap();
-        let out = Out { writer: Arc::new(Mutex::new(Some(far_writer))), cut: Arc::default(), why: Arc::default() };
+        let out = Out {
+            writer: Arc::new(Mutex::new(Some(far_writer))),
+            cut: Arc::default(),
+            why: Arc::default(),
+        };
         out.relay(relay_host(&[]));
         let (far, why) = (out.clone(), why.to_string());
         std::thread::spawn(move || {
             let frame = Frame::read_from(&mut far_reader).unwrap();
-            let ToCore::Hello(_) = ToCore::decode(&frame).unwrap() else { panic!("not HELLO") };
-            far.send(ToClient::Error(client::ErrorMessage { req: None, session: None, message: why }));
+            let ToCore::Hello(_) = ToCore::decode(&frame).unwrap() else {
+                panic!("not HELLO")
+            };
+            far.send(ToClient::Error(client::ErrorMessage {
+                req: None,
+                session: None,
+                message: why,
+            }));
         });
-        let wire = Arc::new(PipeWire { pipe: Mutex::new(client_writer), far: out });
-        Link { reader: Box::new(client_reader), wire }
+        let wire = Arc::new(PipeWire {
+            pipe: Mutex::new(client_writer),
+            far: out,
+        });
+        Link {
+            reader: Box::new(client_reader),
+            wire,
+        }
     }
 
     /// Answers each `SPAWN` with session `10 + req`.
     pub fn spawning(message: &ToCore, out: &Out) {
         if let ToCore::Spawn(spawn) = message {
             let session = 10 + spawn.req as SessionId;
-            let spawned = Spawned { req: spawn.req, session, pid: 1000 + session, key: format!("k{session}") };
+            let spawned = Spawned {
+                req: spawn.req,
+                session,
+                pid: 1000 + session,
+                key: format!("k{session}"),
+            };
             out.send(ToClient::Spawned(spawned));
         }
     }
@@ -3688,7 +4480,9 @@ pub(super) mod fake {
 
     impl SessionSink for Recorder {
         fn output(&mut self, bytes: &[u8]) {
-            self.0.send(format!("output {}", String::from_utf8_lossy(bytes))).ok();
+            self.0
+                .send(format!("output {}", String::from_utf8_lossy(bytes)))
+                .ok();
         }
         fn note(&mut self, text: &str) {
             self.0.send(format!("note {text}")).ok();
@@ -3717,14 +4511,24 @@ pub(super) mod fake {
             events: Vec<serde_json::Value>,
             last: Option<bool>,
         ) -> std::result::Result<(), String> {
-            self.0.send(format!("page {request} {} {last:?}", serde_json::Value::Array(events))).ok();
+            self.0
+                .send(format!(
+                    "page {request} {} {last:?}",
+                    serde_json::Value::Array(events)
+                ))
+                .ok();
             Ok(())
         }
         fn reply(&mut self, request: RequestId, outcome: std::result::Result<(), ReplyError>) {
             self.0.send(format!("reply {request} {outcome:?}")).ok();
         }
         fn files(&mut self, request: RequestId, found: FoundFiles) {
-            self.0.send(format!("files {request} {:?} {:?} {}", found.query, found.paths, found.partial)).ok();
+            self.0
+                .send(format!(
+                    "files {request} {:?} {:?} {}",
+                    found.query, found.paths, found.partial
+                ))
+                .ok();
         }
     }
 
@@ -3770,7 +4574,13 @@ pub(super) mod fake {
     /// A [`Failing`] sink, failing on output that holds `marker`.
     pub fn failing_sink(marker: &'static str) -> (Sink, mpsc::Receiver<String>) {
         let (tx, rx) = mpsc::channel();
-        (Arc::new(Mutex::new(Box::new(Failing { seen: Recorder(tx), marker }))), rx)
+        (
+            Arc::new(Mutex::new(Box::new(Failing {
+                seen: Recorder(tx),
+                marker,
+            }))),
+            rx,
+        )
     }
 }
 
@@ -3781,14 +4591,15 @@ mod tests {
     use super::fake::{self, Plan};
     use super::*;
     use crate::server::budget::Refusal;
+    use crate::test_support::wait::{limit, until};
     use brindle_remote_protocol::client::Spawned;
     use brindle_remote_protocol::relay::{LoginEnv, RelayError};
-    use crate::test_support::wait::{limit, until};
 
     const MIB: usize = 1 << 20;
 
     fn seen(rx: &mpsc::Receiver<String>) -> String {
-        rx.recv_timeout(limit(Duration::from_secs(10))).expect("an event")
+        rx.recv_timeout(limit(Duration::from_secs(10)))
+            .expect("an event")
     }
 
     /// A round trip through `far`'s link, the positive marker for "nothing
@@ -3822,9 +4633,11 @@ mod tests {
     /// dead connection's do: only the test's `handles` hold it then. Nothing
     /// it does (a dial, a report) is still to come after that.
     fn threads_ended(connection: &Arc<Connection>, handles: usize) {
-        until("the connection's threads end", Duration::from_secs(10), || {
-            (Arc::strong_count(connection) == handles).then_some(())
-        });
+        until(
+            "the connection's threads end",
+            Duration::from_secs(10),
+            || (Arc::strong_count(connection) == handles).then_some(()),
+        );
     }
 
     fn relay(name: &str) -> (Arc<Connection>, Plan) {
@@ -3837,7 +4650,10 @@ mod tests {
             command: None,
             args: Vec::new(),
             cwd: Some("~/src".into()),
-            env: env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
+            env: env
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
             cols: 80,
             rows: 24,
             cell_w: 8,
@@ -3854,18 +4670,26 @@ mod tests {
         AttachRequest {
             session,
             key: SessionKey::from_wire(&format!("k{session}")),
-            when: Attaching::Now { cols: 100, rows: 30 },
+            when: Attaching::Now {
+                cols: 100,
+                rows: 30,
+            },
         }
     }
 
     /// A session a restored zone recorded, whose size it doesn't know.
     fn recorded(session: SessionId) -> AttachRequest {
-        AttachRequest { when: Attaching::Recorded, ..attach_request(session) }
+        AttachRequest {
+            when: Attaching::Recorded,
+            ..attach_request(session)
+        }
     }
 
     /// Waits until `count` requests wait in the connection.
     fn waiting(connection: &Connection, count: usize) {
-        eventually(&format!("{count} requests wait"), || connection.state.lock().requests.len() == count);
+        eventually(&format!("{count} requests wait"), || {
+            connection.state.lock().requests.len() == count
+        });
     }
 
     /// Waits, within a scaled 10 s, until `done` holds.
@@ -3878,7 +4702,11 @@ mod tests {
     /// it ended the connection, it would have done so by then.
     fn looked_past(connection: &Connection, since: Instant, idle: Duration) {
         eventually("a look past the idle time", || {
-            connection.state.lock().last_look.is_some_and(|look| look >= since + idle)
+            connection
+                .state
+                .lock()
+                .last_look
+                .is_some_and(|look| look >= since + idle)
         });
     }
 
@@ -3890,8 +4718,15 @@ mod tests {
     fn replaying(message: &ToCore, out: &fake::Out) {
         if let ToCore::Attach(attach) = message {
             let session = attach.session;
-            out.send(ToClient::ReplayStart(ReplayStart { req: Some(attach.req), session, pid: 99 }));
-            out.send(ToClient::Data(Data { session, bytes: b"screen".to_vec() }));
+            out.send(ToClient::ReplayStart(ReplayStart {
+                req: Some(attach.req),
+                session,
+                pid: 99,
+            }));
+            out.send(ToClient::Data(Data {
+                session,
+                bytes: b"screen".to_vec(),
+            }));
             out.send(ToClient::ReplayEnd(SessionRef { session }));
         }
     }
@@ -3899,7 +4734,10 @@ mod tests {
     /// Answers `LIST` with no sessions.
     fn listing(message: &ToCore, out: &fake::Out) {
         if let ToCore::List(list) = message {
-            out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: Vec::new() }));
+            out.send(ToClient::Sessions(client::Sessions {
+                req: list.req,
+                sessions: Vec::new(),
+            }));
         }
     }
 
@@ -3910,7 +4748,10 @@ mod tests {
             command: None,
             args: Vec::new(),
             cwd: None,
-            env: BTreeMap::from([("TERM".into(), "xterm-256color".into()), ("FOO".into(), "1".into())]),
+            env: BTreeMap::from([
+                ("TERM".into(), "xterm-256color".into()),
+                ("FOO".into(), "1".into()),
+            ]),
             cols: 80,
             rows: 24,
             cell_w: 8,
@@ -3936,7 +4777,10 @@ mod tests {
         // The local core gets the request's environment as it is.
         assert_eq!(env_of(frame(&spawn, None)).len(), 2);
         let host = RelayHost {
-            env: BTreeMap::from([("LANG".into(), "C.UTF-8".into()), ("TERM".into(), "dumb".into())]),
+            env: BTreeMap::from([
+                ("LANG".into(), "C.UTF-8".into()),
+                ("TERM".into(), "dumb".into()),
+            ]),
             login: Some(LoginEnv::Captured(BTreeMap::from([
                 ("LANG".into(), "C.UTF-8".into()),
                 ("PATH".into(), "/home/u/.local/bin:/usr/bin".into()),
@@ -3946,15 +4790,27 @@ mod tests {
         let endpoint = EndpointEnv::from_host(&host);
         // A session with no command runs the login shell: the SSH session's
         // environment, under its own.
-        let ToCore::Spawn(remote) = frame(&spawn, Some(&endpoint)) else { panic!("not SPAWN") };
+        let ToCore::Spawn(remote) = frame(&spawn, Some(&endpoint)) else {
+            panic!("not SPAWN")
+        };
         assert_eq!(
             pairs(&remote.env),
-            [("FOO", "1"), ("LANG", "C.UTF-8"), ("TERM", "xterm-256color")].map(|(k, v)| (k.into(), v.into()))
+            [
+                ("FOO", "1"),
+                ("LANG", "C.UTF-8"),
+                ("TERM", "xterm-256color")
+            ]
+            .map(|(k, v)| (k.into(), v.into()))
         );
         assert_eq!((remote.req, remote.command), (3, None));
         // One with a command gets the login shell's.
-        let ToCore::Spawn(with_command) = &spawn else { unreachable!() };
-        let htop = ToCore::Spawn(client::Spawn { command: Some("htop".into()), ..with_command.clone() });
+        let ToCore::Spawn(with_command) = &spawn else {
+            unreachable!()
+        };
+        let htop = ToCore::Spawn(client::Spawn {
+            command: Some("htop".into()),
+            ..with_command.clone()
+        });
         let login_env = env_of(frame(&htop, Some(&endpoint)));
         assert_eq!(login_env["PATH"], "/home/u/.local/bin:/usr/bin");
         assert_eq!(login_env["TERM"], "xterm-256color");
@@ -3970,15 +4826,27 @@ mod tests {
             policy: Policy::Detach,
             ..SpawnAgent::default()
         });
-        let restart =
-            ToCore::AgentRestart(AgentRestart { req: 6, session: 9, command: "agy".into(), args: Vec::new(), env: own.clone(), terminals: true });
+        let restart = ToCore::AgentRestart(AgentRestart {
+            req: 6,
+            session: 9,
+            command: "agy".into(),
+            args: Vec::new(),
+            env: own.clone(),
+            terminals: true,
+        });
         assert_eq!(env_of(frame(&restart, None)), own);
         let started = env_of(frame(&agent, Some(&endpoint)));
-        assert_eq!((started["PATH"].as_str(), started["MODEL"].as_str()), ("/home/u/.local/bin:/usr/bin", "small"));
+        assert_eq!(
+            (started["PATH"].as_str(), started["MODEL"].as_str()),
+            ("/home/u/.local/bin:/usr/bin", "small")
+        );
         assert_eq!(env_of(frame(&restart, Some(&endpoint))), started);
         // Other messages go as they are.
         let list = ToCore::List(Request { req: 4 });
-        assert_eq!(encode(&list, Some(&endpoint)).unwrap(), (list.encode().unwrap(), None));
+        assert_eq!(
+            encode(&list, Some(&endpoint)).unwrap(),
+            (list.encode().unwrap(), None)
+        );
         // A failed capture: a program falls back and says so, a login shell
         // doesn't.
         let failed = EndpointEnv::from_host(&RelayHost {
@@ -3986,7 +4854,12 @@ mod tests {
             ..host.clone()
         });
         let (_, fallback) = encode(&restart, Some(&failed)).unwrap();
-        assert_eq!(fallback, Some(Fallback { reason: "it took longer than 10 s".into() }));
+        assert_eq!(
+            fallback,
+            Some(Fallback {
+                reason: "it took longer than 10 s".into()
+            })
+        );
         assert_eq!(encode(&spawn, Some(&failed)).unwrap().1, None);
     }
 
@@ -3995,14 +4868,20 @@ mod tests {
     #[test]
     fn a_spawn_request_encodes_its_command_as_the_wire_has_it() {
         let encoded = |command: Option<&str>| {
-            let request = SpawnRequest { command: command.map(Into::into), ..spawn_request(&[("FOO", "1")]) };
+            let request = SpawnRequest {
+                command: command.map(Into::into),
+                ..spawn_request(&[("FOO", "1")])
+            };
             let frame = ToCore::Spawn(request.into_spawn(3)).encode().unwrap();
             assert_eq!(frame.msg_type, client::MSG_SPAWN);
             String::from_utf8(frame.payload).unwrap()
         };
         let rest = r#""args":[],"cwd":"~/src","env":{"FOO":"1"},"cols":80,"rows":24,"cell_w":8,"cell_h":16,"scrollback":1000,"policy":"detach","profile":"A8"}"#;
         assert_eq!(encoded(None), format!(r#"{{"req":3,"command":null,{rest}"#));
-        assert_eq!(encoded(Some("htop")), format!(r#"{{"req":3,"command":"htop",{rest}"#));
+        assert_eq!(
+            encoded(Some("htop")),
+            format!(r#"{{"req":3,"command":"htop",{rest}"#)
+        );
     }
 
     /// 5.4: `HELLO` asks for linger and process info, and a `SPAWN` with
@@ -4015,14 +4894,37 @@ mod tests {
         let (sink, _tab) = fake::sink();
         let request = spawn_request(&[("TERM", "xterm-256color"), ("FOO", "1")]);
         let running = connection.spawn(request, sink, None).unwrap();
-        assert_eq!((running.id(), running.pid(), running.key()), (11, 1011, Some(&key("k11"))));
+        assert_eq!(
+            (running.id(), running.pid(), running.key()),
+            (11, 1011, Some(&key("k11")))
+        );
         let hello = far.hello();
-        assert_eq!((hello.linger_secs, hello.process_info, hello.client_token.as_str()), (300, true, "tok"));
-        let ToCore::Spawn(spawn) = far.next() else { panic!("not SPAWN") };
+        assert_eq!(
+            (
+                hello.linger_secs,
+                hello.process_info,
+                hello.client_token.as_str()
+            ),
+            (300, true, "tok")
+        );
+        let ToCore::Spawn(spawn) = far.next() else {
+            panic!("not SPAWN")
+        };
         assert_eq!(spawn.command, None);
         assert_eq!(spawn.cwd.as_deref(), Some("~/src"));
-        let env: Vec<(&str, &str)> = spawn.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        assert_eq!(env, [("FOO", "1"), ("LANG", "en_GB.UTF-8"), ("TERM", "xterm-256color")]);
+        let env: Vec<(&str, &str)> = spawn
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            env,
+            [
+                ("FOO", "1"),
+                ("LANG", "en_GB.UTF-8"),
+                ("TERM", "xterm-256color")
+            ]
+        );
     }
 
     /// `remote-login-environment` 5.3: on an endpoint whose login shell's
@@ -4032,20 +4934,31 @@ mod tests {
     #[test]
     fn a_program_that_fell_back_says_so_before_its_output() {
         let (connection, plan) = relay("A8");
-        let host = fake::relay_host_with(&[("HOME", "/home/u")], Some(LoginEnv::Failed("it took longer than 10 s".into())));
+        let host = fake::relay_host_with(
+            &[("HOME", "/home/u")],
+            Some(LoginEnv::Failed("it took longer than 10 s".into())),
+        );
         let (link, far) = fake::link_with(host, |message, out| {
             fake::spawning(message, out);
             if let ToCore::Spawn(spawn) = message {
                 let session = 10 + spawn.req as SessionId;
-                out.send(ToClient::Data(client::Data { session, bytes: b"program output".to_vec() }));
+                out.send(ToClient::Data(client::Data {
+                    session,
+                    bytes: b"program output".to_vec(),
+                }));
             }
         });
         plan.link(link);
 
         let (sink, tab) = fake::sink();
-        let request = SpawnRequest { command: Some("htop".into()), ..spawn_request(&[]) };
+        let request = SpawnRequest {
+            command: Some("htop".into()),
+            ..spawn_request(&[])
+        };
         connection.spawn(request, sink, None).unwrap();
-        let ToCore::Spawn(spawn) = far.next() else { panic!("not SPAWN") };
+        let ToCore::Spawn(spawn) = far.next() else {
+            panic!("not SPAWN")
+        };
         assert_eq!(spawn.env.get("HOME").map(String::as_str), Some("/home/u"));
         assert_eq!(
             seen(&tab),
@@ -4055,7 +4968,9 @@ mod tests {
         assert_eq!(seen(&tab), "output program output");
 
         let (shell_sink, shell_tab) = fake::sink();
-        connection.spawn(spawn_request(&[]), shell_sink, None).unwrap();
+        connection
+            .spawn(spawn_request(&[]), shell_sink, None)
+            .unwrap();
         assert!(matches!(far.next(), ToCore::Spawn(_)));
         assert_eq!(seen(&shell_tab), "output program output");
         far.round_trip(&connection);
@@ -4083,7 +4998,11 @@ mod tests {
         // The client beat at least once before the link was declared dead,
         // which its timings leave room for.
         assert!(timings.dead >= timings.heartbeat * 2);
-        assert!(far.heartbeats.load(Ordering::Relaxed) >= 1, "{:?}", far.heartbeats);
+        assert!(
+            far.heartbeats.load(Ordering::Relaxed) >= 1,
+            "{:?}",
+            far.heartbeats
+        );
         // Nothing but heartbeats went to the silent core.
         assert!(far.got.try_recv().is_err());
         // The next link is a reconnect: it asks which sessions are left.
@@ -4106,13 +5025,18 @@ mod tests {
         {
             let out = far.out.clone();
             std::thread::spawn(move || {
-                while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_millis(100)) {
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(Duration::from_millis(100))
+                {
                     out.relay(RelayMessage::Heartbeat);
                 }
             });
         }
         // Three dead-link limits with only heartbeats: still the one link.
-        assert!(plan.dialed.recv_timeout(fake::quick().dead * 3).is_err(), "redialed");
+        assert!(
+            plan.dialed.recv_timeout(fake::quick().dead * 3).is_err(),
+            "redialed"
+        );
         assert!(!far.out.is_cut());
         stop.send(()).unwrap();
         plan.next_dial();
@@ -4128,7 +5052,11 @@ mod tests {
         let (connection, plan) = relay("A8");
         let (sink, tab) = fake::sink();
         let attaching = connection.clone();
-        let attach = in_background(move || attaching.attach(attach_request(5), sink, None).map(|r| r.pid()));
+        let attach = in_background(move || {
+            attaching
+                .attach(attach_request(5), sink, None)
+                .map(|r| r.pid())
+        });
         waiting(&connection, 1);
         let mut dials = vec![plan.next_dial()];
         for _ in 0..4 {
@@ -4138,7 +5066,10 @@ mod tests {
         let gaps: Vec<Duration> = dials.windows(2).map(|pair| pair[1] - pair[0]).collect();
         for (failures, gap) in (1..).zip(&gaps) {
             let pause = relay::backoff(failures, timings.first_retry, timings.retry_cap);
-            assert!(*gap >= pause, "gap {failures} {gap:?} < {pause:?} ({gaps:?})");
+            assert!(
+                *gap >= pause,
+                "gap {failures} {gap:?} < {pause:?} ({gaps:?})"
+            );
         }
         assert_eq!(
             seen(&tab),
@@ -4163,7 +5094,11 @@ mod tests {
         plan.next_dial();
         let (sink, _tab) = fake::sink();
         let (spawning, asking) = (connection.clone(), connection.clone());
-        let spawn = in_background(move || spawning.spawn(spawn_request(&[]), sink, None).map(|r| r.id()));
+        let spawn = in_background(move || {
+            spawning
+                .spawn(spawn_request(&[]), sink, None)
+                .map(|r| r.id())
+        });
         waiting(&connection, 1);
         let list = in_background(move || asking.list().map(|sessions| sessions.len()));
         waiting(&connection, 2);
@@ -4187,26 +5122,45 @@ mod tests {
     #[test]
     fn a_failed_first_connect_fails_a_spawn_and_keeps_an_attach() {
         let (dial, plan) = fake::dialer("dev@A8:2222");
-        let timings = Timings { first_retry: Duration::from_secs(30), retry_cap: Duration::from_secs(30), ..fake::quick() };
+        let timings = Timings {
+            first_retry: Duration::from_secs(30),
+            retry_cap: Duration::from_secs(30),
+            ..fake::quick()
+        };
         let connection = Connection::relay(dial, "tok", timings).unwrap();
         let (spawn_sink, spawn_tab) = fake::sink();
         let (attach_sink, attach_tab) = fake::sink();
         let (spawning, attaching) = (connection.clone(), connection.clone());
-        let attach = in_background(move || attaching.attach(attach_request(5), attach_sink, None).map(|r| r.pid()));
+        let attach = in_background(move || {
+            attaching
+                .attach(attach_request(5), attach_sink, None)
+                .map(|r| r.pid())
+        });
         waiting(&connection, 1);
-        let spawn = in_background(move || spawning.spawn(spawn_request(&[]), spawn_sink, None).map(|r| r.id()));
+        let spawn = in_background(move || {
+            spawning
+                .spawn(spawn_request(&[]), spawn_sink, None)
+                .map(|r| r.id())
+        });
         waiting(&connection, 2);
         plan.next_dial();
         plan.fail("ssh: Could not resolve hostname A8");
         let error = spawn.join().unwrap().unwrap_err().to_string();
-        assert_eq!(error, "can't connect to dev@A8:2222: ssh: Could not resolve hostname A8");
+        assert_eq!(
+            error,
+            "can't connect to dev@A8:2222: ssh: Could not resolve hostname A8"
+        );
         assert!(seen(&attach_tab).contains("can't connect to dev@A8:2222"));
         // The next attempt would be 30 s away; a new tab's spawn asks for
         // one now. It fails too, quietly for the attach, which waits on.
         let (sink, _tab) = fake::sink();
         let spawning = connection.clone();
         let asked = Instant::now();
-        let spawn = in_background(move || spawning.spawn(spawn_request(&[]), sink, None).map(|r| r.id()));
+        let spawn = in_background(move || {
+            spawning
+                .spawn(spawn_request(&[]), sink, None)
+                .map(|r| r.id())
+        });
         plan.next_dial();
         assert!(asked.elapsed() < Duration::from_secs(10));
         plan.fail("ssh: Could not resolve hostname A8");
@@ -4215,7 +5169,11 @@ mod tests {
         // Once the endpoint answers, the attach and a new spawn go out.
         let (sink, _tab) = fake::sink();
         let spawning = connection.clone();
-        let spawn = in_background(move || spawning.spawn(spawn_request(&[]), sink, None).map(|r| r.id()));
+        let spawn = in_background(move || {
+            spawning
+                .spawn(spawn_request(&[]), sink, None)
+                .map(|r| r.id())
+        });
         plan.next_dial();
         let (link, far) = fake::link(&[], |message, out| {
             fake::spawning(message, out);
@@ -4240,12 +5198,21 @@ mod tests {
         plan.fail("docker: no such container: devbox");
         eventually("the connection ends", || connection.is_dead());
         let error = connection.list().unwrap_err().to_string();
-        assert_eq!(error, "can't connect to A8: docker: no such container: devbox");
+        assert_eq!(
+            error,
+            "can't connect to A8: docker: no such container: devbox"
+        );
         threads_ended(&connection, 1);
         assert!(plan.dialed.try_recv().is_err(), "no retry");
 
         let (dial, plan) = fake::dialer("A8");
-        let (eager, _queue) = Connection::new(Transport::Relay { dial, timings: fake::quick() }, "tok");
+        let (eager, _queue) = Connection::new(
+            Transport::Relay {
+                dial,
+                timings: fake::quick(),
+            },
+            "tok",
+        );
         eager.set_eager(true);
         let reading = eager.clone();
         std::thread::spawn(move || reading.run_relay());
@@ -4267,7 +5234,12 @@ mod tests {
             ToCore::AgentFetch(fetch) => {
                 let frame = |n: u64, last| {
                     let events = vec![serde_json::json!({ "n": n })];
-                    ToClient::AgentPage(client::AgentPage { req: fetch.req, session: fetch.session, events, last })
+                    ToClient::AgentPage(client::AgentPage {
+                        req: fetch.req,
+                        session: fetch.session,
+                        events,
+                        last,
+                    })
                 };
                 // One for no fetch first, which nobody is told of.
                 out.send(ToClient::AgentPage(client::AgentPage {
@@ -4287,13 +5259,21 @@ mod tests {
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         far.next();
         let req = running.fetch(5, 4096).expect("shown");
-        let ToCore::AgentFetch(fetch) = far.next() else { panic!("not AGENT_FETCH") };
-        assert_eq!((fetch.req, fetch.session, fetch.before, fetch.max_bytes), (req, running.id(), 5, 4096));
+        let ToCore::AgentFetch(fetch) = far.next() else {
+            panic!("not AGENT_FETCH")
+        };
+        assert_eq!(
+            (fetch.req, fetch.session, fetch.before, fetch.max_bytes),
+            (req, running.id(), 5, 4096)
+        );
         assert_eq!(seen(&tab), format!("page {req} [{{\"n\":1}}] None"));
         assert_eq!(seen(&tab), format!("page {req} [{{\"n\":2}}] None"));
         assert_eq!(seen(&tab), format!("page {req} [{{\"n\":3}}] Some(true)"));
         assert_eq!(seen(&tab), format!("reply {req} Ok(())"));
-        assert!(connection.state.lock().requests.is_empty(), "the fetch no longer waits");
+        assert!(
+            connection.state.lock().requests.is_empty(),
+            "the fetch no longer waits"
+        );
     }
 
     /// `agents-file-mentions` 4.1: a search goes only on a link whose
@@ -4328,21 +5308,41 @@ mod tests {
         assert_eq!(running.find_files("ma"), Err(NotSent::NotOffered));
         assert!(connection.state.lock().requests.is_empty(), "nothing waits");
 
-        connection.state.lock().link = LinkPhase::Up(Negotiated { protocol: 4, find_files: true });
+        connection.state.lock().link = LinkPhase::Up(Negotiated {
+            protocol: 4,
+            find_files: true,
+        });
         let req = running.find_files("ma").expect("offered");
-        let ToCore::AgentFindFiles(find) = far.next() else { panic!("not AGENT_FIND_FILES") };
-        assert_eq!((find.req, find.session, find.query.as_str()), (req, running.id(), "ma"));
-        assert_eq!(seen(&tab), format!("files {req} \"ma\" [\"src/main.rs\"] false"));
+        let ToCore::AgentFindFiles(find) = far.next() else {
+            panic!("not AGENT_FIND_FILES")
+        };
+        assert_eq!(
+            (find.req, find.session, find.query.as_str()),
+            (req, running.id(), "ma")
+        );
+        assert_eq!(
+            seen(&tab),
+            format!("files {req} \"ma\" [\"src/main.rs\"] false")
+        );
         assert!(connection.state.lock().requests.is_empty(), "answered");
         let refused = running.find_files("no").expect("offered");
         far.next();
         assert_eq!(
             seen(&tab),
-            format!("reply {refused} Err(Failed(\"session 11: too many file searches are running\"))")
+            format!(
+                "reply {refused} Err(Failed(\"session 11: too many file searches are running\"))"
+            )
         );
 
-        connection.state.lock().link = LinkPhase::Down(Negotiated { protocol: 4, find_files: true });
-        assert_eq!(running.find_files("ma"), Err(NotSent::LinkDown), "never held for the next link");
+        connection.state.lock().link = LinkPhase::Down(Negotiated {
+            protocol: 4,
+            find_files: true,
+        });
+        assert_eq!(
+            running.find_files("ma"),
+            Err(NotSent::LinkDown),
+            "never held for the next link"
+        );
     }
 
     #[test]
@@ -4355,7 +5355,13 @@ mod tests {
             holder_protocols: vec![3],
             find_files,
         };
-        assert_eq!(Negotiated::of(&welcome(true)), Negotiated { protocol: 4, find_files: true });
+        assert_eq!(
+            Negotiated::of(&welcome(true)),
+            Negotiated {
+                protocol: 4,
+                find_files: true
+            }
+        );
         assert_eq!(Negotiated::of(&welcome(false)), Negotiated::on(4));
     }
 
@@ -4368,8 +5374,12 @@ mod tests {
         plan.link(link);
         let (kept_sink, kept_tab) = fake::sink();
         let (gone_sink, gone_tab) = fake::sink();
-        let kept = connection.spawn(spawn_request(&[]), kept_sink, None).unwrap();
-        let gone = connection.spawn(spawn_request(&[]), gone_sink, None).unwrap();
+        let kept = connection
+            .spawn(spawn_request(&[]), kept_sink, None)
+            .unwrap();
+        let gone = connection
+            .spawn(spawn_request(&[]), gone_sink, None)
+            .unwrap();
         assert_eq!((kept.id(), gone.id()), (11, 12));
         first.next();
         first.next();
@@ -4384,21 +5394,40 @@ mod tests {
         let (link, second) = fake::link(&[], move |message, out| {
             if let ToCore::List(list) = message {
                 // The core replays what it still has before it answers.
-                out.send(ToClient::ReplayStart(ReplayStart { req: None, session: kept_id, pid: 1011 }));
-                out.send(ToClient::Data(Data { session: kept_id, bytes: b"screen".to_vec() }));
+                out.send(ToClient::ReplayStart(ReplayStart {
+                    req: None,
+                    session: kept_id,
+                    pid: 1011,
+                }));
+                out.send(ToClient::Data(Data {
+                    session: kept_id,
+                    bytes: b"screen".to_vec(),
+                }));
                 out.send(ToClient::ReplayEnd(SessionRef { session: kept_id }));
-                let info =
-                    SessionInfo { session: kept_id, key: format!("k{kept_id}"), attached: true, ..Default::default() };
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![info] }));
+                let info = SessionInfo {
+                    session: kept_id,
+                    key: format!("k{kept_id}"),
+                    attached: true,
+                    ..Default::default()
+                };
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions: vec![info],
+                }));
             }
         });
         plan.link(link);
         assert!(matches!(second.next(), ToCore::List(_)));
-        assert!(matches!(second.next(), ToCore::Data(data) if data.session == kept_id && data.bytes == b"ls\r"));
+        assert!(
+            matches!(second.next(), ToCore::Data(data) if data.session == kept_id && data.bytes == b"ls\r")
+        );
         assert_eq!(seen(&kept_tab), "replay true");
         assert_eq!(seen(&kept_tab), "output screen");
         assert_eq!(seen(&kept_tab), "replay false");
-        assert_eq!(seen(&gone_tab), "lost the terminal server no longer has this session");
+        assert_eq!(
+            seen(&gone_tab),
+            "lost the terminal server no longer has this session"
+        );
         settled(&connection, &second);
         told_nothing_more(&kept_tab);
         told_nothing_more(&gone_tab);
@@ -4409,15 +5438,25 @@ mod tests {
     /// checks that nothing more happens.
     fn steady_relay(name: &str) -> (Arc<Connection>, Plan) {
         let (dial, plan) = fake::dialer(name);
-        let timings = Timings { dead: Duration::from_secs(30), ..fake::quick() };
+        let timings = Timings {
+            dead: Duration::from_secs(30),
+            ..fake::quick()
+        };
         (Connection::relay(dial, "tok", timings).unwrap(), plan)
     }
 
     /// The core's replay of `session`: one with a `req` answers an
     /// `ATTACH`, one without is a reconnect's.
     fn replay(out: &fake::Out, session: SessionId, req: Option<RequestId>) {
-        out.send(ToClient::ReplayStart(ReplayStart { req, session, pid: 1000 + session }));
-        out.send(ToClient::Data(Data { session, bytes: b"screen".to_vec() }));
+        out.send(ToClient::ReplayStart(ReplayStart {
+            req,
+            session,
+            pid: 1000 + session,
+        }));
+        out.send(ToClient::Data(Data {
+            session,
+            bytes: b"screen".to_vec(),
+        }));
         out.send(ToClient::ReplayEnd(SessionRef { session }));
     }
 
@@ -4433,8 +5472,16 @@ mod tests {
         let (seven_sink, seven_tab) = fake::sink();
         let (eight_sink, eight_tab) = fake::sink();
         let (seven, eight) = (connection.clone(), connection.clone());
-        let seven = in_background(move || seven.attach(attach_request(7), seven_sink, None).map(|r| (r.id(), r.pid())));
-        let eight = in_background(move || eight.attach(attach_request(8), eight_sink, None).map(|r| (r.id(), r.pid())));
+        let seven = in_background(move || {
+            seven
+                .attach(attach_request(7), seven_sink, None)
+                .map(|r| (r.id(), r.pid()))
+        });
+        let eight = in_background(move || {
+            eight
+                .attach(attach_request(8), eight_sink, None)
+                .map(|r| (r.id(), r.pid()))
+        });
         let mut sent: Vec<SessionId> = (0..2)
             .map(|_| match first.next() {
                 ToCore::Attach(attach) => attach.session,
@@ -4454,7 +5501,10 @@ mod tests {
                     attached: true,
                     ..Default::default()
                 };
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![attached(7), attached(8)] }));
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions: vec![attached(7), attached(8)],
+                }));
                 replay(out, 8, None);
             }
         });
@@ -4485,16 +5535,34 @@ mod tests {
         let (sink, tab) = fake::sink();
         let (gone_sink, gone_tab) = fake::sink();
         let (attaching, losing) = (connection.clone(), connection.clone());
-        let attach = in_background(move || attaching.attach(attach_request(7), sink, None).map(|r| (r.id(), r.pid())));
-        let ToCore::Attach(sent) = first.next() else { panic!("not ATTACH") };
-        let gone = in_background(move || losing.attach(attach_request(9), gone_sink, None).map(|r| r.pid()));
+        let attach = in_background(move || {
+            attaching
+                .attach(attach_request(7), sink, None)
+                .map(|r| (r.id(), r.pid()))
+        });
+        let ToCore::Attach(sent) = first.next() else {
+            panic!("not ATTACH")
+        };
+        let gone = in_background(move || {
+            losing
+                .attach(attach_request(9), gone_sink, None)
+                .map(|r| r.pid())
+        });
         assert!(matches!(first.next(), ToCore::Attach(attach) if attach.session == 9));
         first.out.cut();
 
         let (link, second) = fake::link(&[], |message, out| match message {
             ToCore::List(list) => {
-                let detached = SessionInfo { session: 7, key: "k7".into(), owned: true, ..Default::default() };
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![detached] }));
+                let detached = SessionInfo {
+                    session: 7,
+                    key: "k7".into(),
+                    owned: true,
+                    ..Default::default()
+                };
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions: vec![detached],
+                }));
             }
             other => replaying(other, out),
         });
@@ -4502,7 +5570,10 @@ mod tests {
         assert!(matches!(second.next(), ToCore::List(_)));
         assert_eq!(second.next(), ToCore::Attach(sent));
         assert_eq!(attach.join().unwrap().unwrap(), (7, 99));
-        assert_eq!(gone.join().unwrap().unwrap_err().to_string(), "the terminal server no longer has session 9");
+        assert_eq!(
+            gone.join().unwrap().unwrap_err().to_string(),
+            "the terminal server no longer has session 9"
+        );
         assert_eq!(seen(&tab), "replay true");
         assert_eq!(seen(&tab), "output screen");
         assert_eq!(seen(&tab), "replay false");
@@ -4523,8 +5594,12 @@ mod tests {
         plan.link(link);
         let (reused_sink, reused_tab) = fake::sink();
         let (kept_sink, kept_tab) = fake::sink();
-        let reused = connection.spawn(spawn_request(&[]), reused_sink, None).unwrap();
-        let kept = connection.spawn(spawn_request(&[]), kept_sink, None).unwrap();
+        let reused = connection
+            .spawn(spawn_request(&[]), reused_sink, None)
+            .unwrap();
+        let kept = connection
+            .spawn(spawn_request(&[]), kept_sink, None)
+            .unwrap();
         first.next();
         first.next();
         first.out.cut();
@@ -4536,10 +5611,23 @@ mod tests {
             if let ToCore::List(list) = message {
                 replay(out, kept_id, None);
                 let sessions = vec![
-                    SessionInfo { session: reused_id, key: "another".into(), attached: true, ..Default::default() },
-                    SessionInfo { session: kept_id, key: format!("k{kept_id}"), attached: true, ..Default::default() },
+                    SessionInfo {
+                        session: reused_id,
+                        key: "another".into(),
+                        attached: true,
+                        ..Default::default()
+                    },
+                    SessionInfo {
+                        session: kept_id,
+                        key: format!("k{kept_id}"),
+                        attached: true,
+                        ..Default::default()
+                    },
                 ];
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions }));
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions,
+                }));
             }
         });
         plan.link(link);
@@ -4547,7 +5635,10 @@ mod tests {
         assert_eq!(seen(&kept_tab), "replay true");
         assert_eq!(seen(&kept_tab), "output screen");
         assert_eq!(seen(&kept_tab), "replay false");
-        assert_eq!(seen(&reused_tab), "lost the terminal server no longer has this session");
+        assert_eq!(
+            seen(&reused_tab),
+            "lost the terminal server no longer has this session"
+        );
         assert_eq!(settled(&connection, &second), []);
         told_nothing_more(&reused_tab);
         told_nothing_more(&kept_tab);
@@ -4555,7 +5646,9 @@ mod tests {
         // kept one's.
         reused.input(b"lost\r");
         kept.input(b"kept\r");
-        assert!(matches!(second.next(), ToCore::Data(data) if data.session == kept_id && data.bytes == b"kept\r"));
+        assert!(
+            matches!(second.next(), ToCore::Data(data) if data.session == kept_id && data.bytes == b"kept\r")
+        );
     }
 
     /// An attach cut off with its link, whose id the reconnected core lists
@@ -4569,21 +5662,40 @@ mod tests {
         plan.link(link);
         let (sink, tab) = fake::sink();
         let attaching = connection.clone();
-        let attach = in_background(move || attaching.attach(attach_request(7), sink, None).map(|r| r.pid()));
+        let attach = in_background(move || {
+            attaching
+                .attach(attach_request(7), sink, None)
+                .map(|r| r.pid())
+        });
         assert!(matches!(first.next(), ToCore::Attach(attach) if attach.session == 7));
         first.out.cut();
 
         let (link, second) = fake::link(&[], |message, out| match message {
             ToCore::List(list) => {
-                let other = SessionInfo { session: 7, key: "another".into(), owned: true, ..Default::default() };
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![other] }));
+                let other = SessionInfo {
+                    session: 7,
+                    key: "another".into(),
+                    owned: true,
+                    ..Default::default()
+                };
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions: vec![other],
+                }));
             }
             other => replaying(other, out),
         });
         plan.link(link);
         assert!(matches!(second.next(), ToCore::List(_)));
-        assert_eq!(attach.join().unwrap().unwrap_err().to_string(), "the terminal server no longer has session 7");
-        assert_eq!(settled(&connection, &second), [], "the ATTACH went out again");
+        assert_eq!(
+            attach.join().unwrap().unwrap_err().to_string(),
+            "the terminal server no longer has session 7"
+        );
+        assert_eq!(
+            settled(&connection, &second),
+            [],
+            "the ATTACH went out again"
+        );
         told_nothing_more(&tab);
         assert!(connection.state.lock().sessions.is_empty());
     }
@@ -4598,7 +5710,9 @@ mod tests {
         let (link, first) = fake::link(&[], fake::spawning);
         plan.link(link);
         let (lost_sink, lost_tab) = fake::sink();
-        let lost = connection.spawn(spawn_request(&[]), lost_sink, None).unwrap();
+        let lost = connection
+            .spawn(spawn_request(&[]), lost_sink, None)
+            .unwrap();
         assert!(matches!(first.next(), ToCore::Spawn(_)));
         first.out.cut();
         assert!(seen(&lost_tab).contains("connection to A8 lost"));
@@ -4608,18 +5722,31 @@ mod tests {
         let id = lost.id();
         let (link, second) = fake::link(&[], move |message, out| match message {
             ToCore::List(list) => {
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: Vec::new() }));
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions: Vec::new(),
+                }));
             }
             ToCore::Spawn(spawn) => {
-                out.send(ToClient::Spawned(Spawned { req: spawn.req, session: id, pid: 2000, key: "fresh".into() }));
+                out.send(ToClient::Spawned(Spawned {
+                    req: spawn.req,
+                    session: id,
+                    pid: 2000,
+                    key: "fresh".into(),
+                }));
             }
             _ => {}
         });
         plan.link(link);
         assert!(matches!(second.next(), ToCore::List(_)));
-        assert_eq!(seen(&lost_tab), "lost the terminal server no longer has this session");
+        assert_eq!(
+            seen(&lost_tab),
+            "lost the terminal server no longer has this session"
+        );
         let (fresh_sink, fresh_tab) = fake::sink();
-        let fresh = connection.spawn(spawn_request(&[]), fresh_sink, None).unwrap();
+        let fresh = connection
+            .spawn(spawn_request(&[]), fresh_sink, None)
+            .unwrap();
         assert!(matches!(second.next(), ToCore::Spawn(_)));
         assert_eq!((fresh.id(), fresh.key()), (id, Some(&key("fresh"))));
 
@@ -4627,7 +5754,10 @@ mod tests {
         lost.resize(100, 30, 8, 16);
         lost.close();
         lost.detach(None);
-        assert!(connection.state.lock().shows(id, fresh.key()), "the new session isn't shown");
+        assert!(
+            connection.state.lock().shows(id, fresh.key()),
+            "the new session isn't shown"
+        );
         // The next message written is the new session's own CLOSE.
         fresh.close();
         assert_eq!(second.next(), ToCore::Close(SessionRef { session: id }));
@@ -4648,10 +5778,18 @@ mod tests {
         assert!(matches!(far.next(), ToCore::Spawn(_)));
 
         let error = |session, message: &str| {
-            ToClient::Error(client::ErrorMessage { req: None, session: Some(session), message: message.into() })
+            ToClient::Error(client::ErrorMessage {
+                req: None,
+                session: Some(session),
+                message: message.into(),
+            })
         };
-        far.out.send(error(running.id(), "its holder failed on this input"));
-        assert_eq!(seen(&tab), "note the terminal server: its holder failed on this input");
+        far.out
+            .send(error(running.id(), "its holder failed on this input"));
+        assert_eq!(
+            seen(&tab),
+            "note the terminal server: its holder failed on this input"
+        );
         assert_eq!(settled(&connection, &far), []);
         told_nothing_more(&tab);
     }
@@ -4694,12 +5832,24 @@ mod tests {
         assert_eq!(settled(&connection, &far), []);
         // A different one is tried again.
         running.set_layout(Some(small.clone()));
-        assert_eq!(far.next(), ToCore::SetLayout(SetLayout { session: running.id(), layout: Some(small) }));
+        assert_eq!(
+            far.next(),
+            ToCore::SetLayout(SetLayout {
+                session: running.id(),
+                layout: Some(small)
+            })
+        );
         running.set_layout(Some(big.clone()));
         assert_eq!(settled(&connection, &far), []);
 
         running.detach(Some(big));
-        assert_eq!(far.next(), ToCore::Detach(Detach { session: running.id(), layout: None }));
+        assert_eq!(
+            far.next(),
+            ToCore::Detach(Detach {
+                session: running.id(),
+                layout: None
+            })
+        );
     }
 
     /// A relay's loss says why in each tab: the process's own account.
@@ -4712,7 +5862,9 @@ mod tests {
         connection.spawn(spawn_request(&[]), sink, None).unwrap();
         first.next();
 
-        first.out.set_why("ssh exited with 255: connect to host a8 port 22: Connection timed out");
+        first
+            .out
+            .set_why("ssh exited with 255: connect to host a8 port 22: Connection timed out");
         first.out.cut();
         assert_eq!(
             seen(&tab),
@@ -4724,14 +5876,20 @@ mod tests {
     #[test]
     fn the_last_error_is_named() {
         assert_eq!(
-            reconnect_gave_up(Duration::from_secs(15), Some("starting the terminal server: no such file")),
+            reconnect_gave_up(
+                Duration::from_secs(15),
+                Some("starting the terminal server: no such file")
+            ),
             "no terminal server came back within 15 s: starting the terminal server: no such file"
         );
     }
 
     #[test]
     fn only_timeouts_keep_todays_text() {
-        assert_eq!(reconnect_gave_up(Duration::from_secs(15), None), "no terminal server came back within 15 s");
+        assert_eq!(
+            reconnect_gave_up(Duration::from_secs(15), None),
+            "no terminal server came back within 15 s"
+        );
     }
 
     #[test]
@@ -4745,7 +5903,10 @@ mod tests {
             lost_line("A8", "boom\x1b]0;x\x07"),
             "\r\n\x1b[2mconnection to A8 lost (boom]0;x); reconnecting…\x1b[22m\r\n"
         );
-        assert_eq!(lost_line("A8", ""), "\r\n\x1b[2mconnection to A8 lost; reconnecting…\x1b[22m\r\n");
+        assert_eq!(
+            lost_line("A8", ""),
+            "\r\n\x1b[2mconnection to A8 lost; reconnecting…\x1b[22m\r\n"
+        );
     }
 
     #[test]
@@ -4767,22 +5928,45 @@ mod tests {
     /// [`MARKER`], and the core's `DATA` for it carrying the marker: its
     /// tab has been told it is broken and the session detached.
     #[allow(clippy::type_complexity)]
-    fn broken_by_data() -> (Arc<Connection>, Plan, fake::Far, Running, mpsc::Receiver<String>, Running, mpsc::Receiver<String>)
-    {
+    fn broken_by_data() -> (
+        Arc<Connection>,
+        Plan,
+        fake::Far,
+        Running,
+        mpsc::Receiver<String>,
+        Running,
+        mpsc::Receiver<String>,
+    ) {
         let (connection, plan) = steady_relay("A8");
         let (link, far) = fake::link(&[], fake::spawning);
         plan.link(link);
         let (failing_sink, failing_tab) = fake::failing_sink(MARKER);
         let (fine_sink, fine_tab) = fake::sink();
-        let failing = connection.spawn(spawn_request(&[]), failing_sink, None).unwrap();
-        let fine = connection.spawn(spawn_request(&[]), fine_sink, None).unwrap();
+        let failing = connection
+            .spawn(spawn_request(&[]), failing_sink, None)
+            .unwrap();
+        let fine = connection
+            .spawn(spawn_request(&[]), fine_sink, None)
+            .unwrap();
         assert!(matches!(far.next(), ToCore::Spawn(_)));
         assert!(matches!(far.next(), ToCore::Spawn(_)));
 
         let bytes = format!("before {MARKER} after").into_bytes();
-        far.out.send(ToClient::Data(Data { session: failing.id(), bytes }));
-        assert_eq!(seen(&failing_tab), format!("broken the emulator failed on {MARKER}"));
-        assert_eq!(far.next(), ToCore::Detach(Detach { session: failing.id(), layout: None }));
+        far.out.send(ToClient::Data(Data {
+            session: failing.id(),
+            bytes,
+        }));
+        assert_eq!(
+            seen(&failing_tab),
+            format!("broken the emulator failed on {MARKER}")
+        );
+        assert_eq!(
+            far.next(),
+            ToCore::Detach(Detach {
+                session: failing.id(),
+                layout: None
+            })
+        );
         (connection, plan, far, failing, failing_tab, fine, fine_tab)
     }
 
@@ -4796,8 +5980,14 @@ mod tests {
         assert!(!connection.state.lock().shows(failing.id(), failing.key()));
         assert!(connection.state.lock().shows(fine.id(), fine.key()));
 
-        far.out.send(ToClient::Data(Data { session: failing.id(), bytes: b"more".to_vec() }));
-        far.out.send(ToClient::Data(Data { session: fine.id(), bytes: b"later".to_vec() }));
+        far.out.send(ToClient::Data(Data {
+            session: failing.id(),
+            bytes: b"more".to_vec(),
+        }));
+        far.out.send(ToClient::Data(Data {
+            session: fine.id(),
+            bytes: b"later".to_vec(),
+        }));
         assert_eq!(seen(&fine_tab), "output later");
         settled(&connection, &far);
         told_nothing_more(&failing_tab);
@@ -4815,25 +6005,40 @@ mod tests {
         plan.link(link);
         let (failing_sink, failing_tab) = fake::failing_sink("connection to A8 lost");
         let (fine_sink, fine_tab) = fake::sink();
-        let failing = connection.spawn(spawn_request(&[]), failing_sink, None).unwrap();
-        let fine = connection.spawn(spawn_request(&[]), fine_sink, None).unwrap();
+        let failing = connection
+            .spawn(spawn_request(&[]), failing_sink, None)
+            .unwrap();
+        let fine = connection
+            .spawn(spawn_request(&[]), fine_sink, None)
+            .unwrap();
         first.next();
         first.next();
 
         first.out.cut();
-        assert_eq!(seen(&failing_tab), "broken the emulator failed on connection to A8 lost");
+        assert_eq!(
+            seen(&failing_tab),
+            "broken the emulator failed on connection to A8 lost"
+        );
         assert!(seen(&fine_tab).contains("connection to A8 lost"));
 
         let (failing_id, fine_id) = (failing.id(), fine.id());
         let (link, second) = fake::link(&[], listing_attached(vec![failing_id, fine_id]));
         plan.link(link);
         assert!(matches!(second.next(), ToCore::List(_)));
-        assert_eq!(second.next(), ToCore::Detach(Detach { session: failing_id, layout: None }));
+        assert_eq!(
+            second.next(),
+            ToCore::Detach(Detach {
+                session: failing_id,
+                layout: None
+            })
+        );
         settled(&connection, &second);
         told_nothing_more(&fine_tab);
         told_nothing_more(&failing_tab);
         fine.input(b"ls\r");
-        assert!(matches!(second.next(), ToCore::Data(data) if data.session == fine_id && data.bytes == b"ls\r"));
+        assert!(
+            matches!(second.next(), ToCore::Data(data) if data.session == fine_id && data.bytes == b"ls\r")
+        );
     }
 
     /// 4.1: once its sink broke, a session's handle acts on nothing: its
@@ -4854,7 +6059,9 @@ mod tests {
 
     /// Answers `LIST` with `sessions`, each with its key and a client, as a
     /// core does for a client that came back within its linger.
-    fn listing_attached(sessions: Vec<SessionId>) -> impl FnMut(&ToCore, &fake::Out) + Send + 'static {
+    fn listing_attached(
+        sessions: Vec<SessionId>,
+    ) -> impl FnMut(&ToCore, &fake::Out) + Send + 'static {
         move |message, out| {
             if let ToCore::List(list) = message {
                 let sessions = sessions
@@ -4866,7 +6073,10 @@ mod tests {
                         ..Default::default()
                     })
                     .collect();
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions }));
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions,
+                }));
             }
         }
     }
@@ -4908,13 +6118,19 @@ mod tests {
         let held = vec![b'a'; 4 * MIB];
         assert_eq!(running.input(&held), Delivery::Queued);
         assert_eq!(running.input(b"refused"), Delivery::Refused(Refusal::First));
-        assert_eq!(running.input(b"refused again"), Delivery::Refused(Refusal::Again));
+        assert_eq!(
+            running.input(b"refused again"),
+            Delivery::Refused(Refusal::Again)
+        );
 
         let (link, far) = fake::link(&[], listing_attached(vec![running.id()]));
         plan.link(link);
         assert!(matches!(far.next(), ToCore::List(_)));
         assert_eq!(written(&far, running.id(), held.len()), held);
-        assert!(far.got.recv_timeout(Duration::from_millis(300)).is_err(), "nothing refused is written");
+        assert!(
+            far.got.recv_timeout(Duration::from_millis(300)).is_err(),
+            "nothing refused is written"
+        );
     }
 
     /// 5.1: input held while the link is down goes out in order once it is
@@ -4931,7 +6147,10 @@ mod tests {
         let (link, far) = fake::link(&[], listing_attached(vec![running.id()]));
         plan.link(link);
         assert!(matches!(far.next(), ToCore::List(_)));
-        assert_eq!(written(&far, running.id(), 4 * MIB), [first, second].concat());
+        assert_eq!(
+            written(&far, running.id(), 4 * MIB),
+            [first, second].concat()
+        );
         // Each frame is freed once the writer is done with it, just after
         // the far end has it.
         eventually("the written input is freed", || running.waiting() == 0);
@@ -4972,8 +6191,16 @@ mod tests {
         plan.link(link);
         assert!(matches!(far.next(), ToCore::List(_)));
         assert_eq!(written(&far, running.id(), held.len()), held);
-        assert!(matches!(far.next(), ToCore::Resize(resize) if (resize.cols, resize.rows) == (100, 30)));
-        assert_eq!(far.next(), ToCore::Detach(Detach { session: running.id(), layout: None }));
+        assert!(
+            matches!(far.next(), ToCore::Resize(resize) if (resize.cols, resize.rows) == (100, 30))
+        );
+        assert_eq!(
+            far.next(),
+            ToCore::Detach(Detach {
+                session: running.id(),
+                layout: None
+            })
+        );
     }
 
     /// A core that predates keys gives a session none, and lists it with
@@ -4984,7 +6211,12 @@ mod tests {
         let (connection, plan) = steady_relay("A8");
         let (link, first) = fake::link(&[], |message, out| {
             if let ToCore::Spawn(spawn) = message {
-                out.send(ToClient::Spawned(Spawned { req: spawn.req, session: 3, pid: 1003, key: String::new() }));
+                out.send(ToClient::Spawned(Spawned {
+                    req: spawn.req,
+                    session: 3,
+                    pid: 1003,
+                    key: String::new(),
+                }));
             }
         });
         plan.link(link);
@@ -4998,8 +6230,15 @@ mod tests {
         let (link, second) = fake::link(&[], |message, out| {
             if let ToCore::List(list) = message {
                 replay(out, 3, None);
-                let keyless = SessionInfo { session: 3, attached: true, ..Default::default() };
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![keyless] }));
+                let keyless = SessionInfo {
+                    session: 3,
+                    attached: true,
+                    ..Default::default()
+                };
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions: vec![keyless],
+                }));
             }
         });
         plan.link(link);
@@ -5010,7 +6249,9 @@ mod tests {
         settled(&connection, &second);
         told_nothing_more(&tab);
         running.input(b"x");
-        assert!(matches!(second.next(), ToCore::Data(data) if data.session == 3 && data.bytes == b"x"));
+        assert!(
+            matches!(second.next(), ToCore::Data(data) if data.session == 3 && data.bytes == b"x")
+        );
     }
 
     /// A replay of a session that no tab here shows or waits for (its tab
@@ -5023,9 +6264,21 @@ mod tests {
         plan.link(link);
         far.hello();
         replay(&far.out, 5, None);
-        assert_eq!(far.next(), ToCore::Detach(Detach { session: 5, layout: None }));
+        assert_eq!(
+            far.next(),
+            ToCore::Detach(Detach {
+                session: 5,
+                layout: None
+            })
+        );
         replay(&far.out, 6, Some(77));
-        assert_eq!(far.next(), ToCore::Detach(Detach { session: 6, layout: None }));
+        assert_eq!(
+            far.next(),
+            ToCore::Detach(Detach {
+                session: 6,
+                layout: None
+            })
+        );
         assert_eq!(settled(&connection, &far), []);
         assert!(!connection.is_dead());
     }
@@ -5039,11 +6292,17 @@ mod tests {
         let abandon = Arc::new(Abandon::default());
         let (sink, _tab) = fake::sink();
         let (attaching, letting_go) = (connection.clone(), abandon.clone());
-        let attach =
-            in_background(move || attaching.attach(attach_request(5), sink, Some(&letting_go)).map(|r| r.pid()));
+        let attach = in_background(move || {
+            attaching
+                .attach(attach_request(5), sink, Some(&letting_go))
+                .map(|r| r.pid())
+        });
         waiting(&connection, 1);
         abandon.abandon();
-        assert_eq!(attach.join().unwrap().unwrap_err().to_string(), "closed before it started");
+        assert_eq!(
+            attach.join().unwrap().unwrap_err().to_string(),
+            "closed before it started"
+        );
         waiting(&connection, 0);
         // The ATTACH queued before the LIST never goes out.
         let (link, far) = fake::link(&[], listing);
@@ -5056,7 +6315,10 @@ mod tests {
         let abandon = Abandon::default();
         abandon.abandon();
         let (sink, _tab) = fake::sink();
-        let error = connection.attach(attach_request(6), sink, Some(&abandon)).err().expect("withdrawn");
+        let error = connection
+            .attach(attach_request(6), sink, Some(&abandon))
+            .err()
+            .expect("withdrawn");
         assert_eq!(error.to_string(), "closed before it started");
         assert_eq!(settled(&connection, &far), []);
     }
@@ -5068,8 +6330,11 @@ mod tests {
         let abandon = Arc::new(Abandon::default());
         let (sink, _tab) = fake::sink();
         let (attaching, letting_go) = (connection.clone(), abandon.clone());
-        let attach =
-            in_background(move || attaching.attach(attach_request(5), sink, Some(&letting_go)).map(|r| r.pid()));
+        let attach = in_background(move || {
+            attaching
+                .attach(attach_request(5), sink, Some(&letting_go))
+                .map(|r| r.pid())
+        });
         waiting(&connection, 1);
         plan.next_dial();
         plan.fail("offline");
@@ -5095,15 +6360,32 @@ mod tests {
         let (connection, plan) = relay("A8");
         let (sink, _tab) = fake::sink();
         let spawning = connection.clone();
-        let spawn = in_background(move || spawning.spawn(spawn_request(&[]), sink, None).map(|r| r.id()));
+        let spawn = in_background(move || {
+            spawning
+                .spawn(spawn_request(&[]), sink, None)
+                .map(|r| r.id())
+        });
         waiting(&connection, 1);
         let (client_reader, mut far_writer) = io::pipe().unwrap();
         let (_far_reader, client_writer) = io::pipe().unwrap();
-        let message = "terminal server unreachable: no server directory; its log is /tmp/b/core.log";
-        RelayMessage::Error(RelayError { message: message.into() }).encode().unwrap().write_to(&mut far_writer).unwrap();
+        let message =
+            "terminal server unreachable: no server directory; its log is /tmp/b/core.log";
+        RelayMessage::Error(RelayError {
+            message: message.into(),
+        })
+        .encode()
+        .unwrap()
+        .write_to(&mut far_writer)
+        .unwrap();
         drop(far_writer);
-        plan.link(Link { reader: Box::new(client_reader), wire: Arc::new(Plain(Mutex::new(client_writer))) });
-        assert_eq!(spawn.join().unwrap().unwrap_err().to_string(), format!("can't connect to A8: {message}"));
+        plan.link(Link {
+            reader: Box::new(client_reader),
+            wire: Arc::new(Plain(Mutex::new(client_writer))),
+        });
+        assert_eq!(
+            spawn.join().unwrap().unwrap_err().to_string(),
+            format!("can't connect to A8: {message}")
+        );
     }
 
     /// 6.1: a relay's session runs on another machine, so asking to parent
@@ -5125,8 +6407,16 @@ mod tests {
         let (link, second) = fake::link(&[], move |message, out| {
             if let ToCore::List(list) = message {
                 replay(out, id, None);
-                let info = SessionInfo { session: id, key: format!("k{id}"), attached: true, ..Default::default() };
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![info] }));
+                let info = SessionInfo {
+                    session: id,
+                    key: format!("k{id}"),
+                    attached: true,
+                    ..Default::default()
+                };
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions: vec![info],
+                }));
             }
         });
         plan.link(link);
@@ -5139,7 +6429,14 @@ mod tests {
         running.input(b"x");
         assert!(matches!(second.next(), ToCore::Data(data) if data.bytes == b"x"));
         assert_eq!(settled(&connection, &second), []);
-        assert!(connection.state.lock().sessions.values().all(|shown| shown.parent.is_none()));
+        assert!(
+            connection
+                .state
+                .lock()
+                .sessions
+                .values()
+                .all(|shown| shown.parent.is_none())
+        );
     }
 
     /// 6.1: `PROCESS` read right behind `SPAWNED` (the core sends one at
@@ -5152,18 +6449,32 @@ mod tests {
             fake::spawning(message, out);
             if let ToCore::Spawn(spawn) = message {
                 let session = 10 + spawn.req as SessionId;
-                out.send(ToClient::Process(client::Process { session, name: Some("bash".into()), cwd: Some("/home/u".into()) }));
-                out.send(ToClient::Process(client::Process { session: 99, name: Some("other".into()), cwd: None }));
+                out.send(ToClient::Process(client::Process {
+                    session,
+                    name: Some("bash".into()),
+                    cwd: Some("/home/u".into()),
+                }));
+                out.send(ToClient::Process(client::Process {
+                    session: 99,
+                    name: Some("other".into()),
+                    cwd: None,
+                }));
             }
         });
         plan.link(link);
         let (sink, tab) = fake::sink();
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
-        let reported = Some(Foreground { name: Some("bash".into()), cwd: Some("/home/u".into()) });
+        let reported = Some(Foreground {
+            name: Some("bash".into()),
+            cwd: Some("/home/u".into()),
+        });
         eventually("the PROCESS is kept", || running.foreground() == reported);
         settled(&connection, &far);
         told_nothing_more(&tab);
-        assert!(!connection.state.lock().sessions.contains_key(&99), "nothing kept for session 99");
+        assert!(
+            !connection.state.lock().sessions.contains_key(&99),
+            "nothing kept for session 99"
+        );
         running.close();
         assert_eq!(running.foreground(), None);
     }
@@ -5177,7 +6488,12 @@ mod tests {
         let (dial, plan) = fake::dialer("A8");
         let idle = Duration::from_millis(250);
         let close_limit = Duration::from_secs(30);
-        let timings = Timings { dead: Duration::from_secs(30), idle, close_limit, ..fake::quick() };
+        let timings = Timings {
+            dead: Duration::from_secs(30),
+            idle,
+            close_limit,
+            ..fake::quick()
+        };
         let connection = Connection::relay(dial, "tok", timings).unwrap();
         let (link, first) = fake::link(&[], fake::spawning);
         plan.link(link);
@@ -5205,7 +6521,11 @@ mod tests {
         assert_eq!(written.0, id);
         eventually("the unused connection ends", || connection.is_dead());
         // Not before `idle` (less the idle thread's look, a fifth of it).
-        assert!(written.1.elapsed() >= idle * 4 / 5, "{:?}", written.1.elapsed());
+        assert!(
+            written.1.elapsed() >= idle * 4 / 5,
+            "{:?}",
+            written.1.elapsed()
+        );
         eventually("its relay is ended", || second.out.is_cut());
         // It doesn't come back.
         threads_ended(&connection, 2);
@@ -5220,7 +6540,12 @@ mod tests {
     fn a_close_not_written_within_its_limit_is_given_up_and_the_relay_ends() {
         let (dial, plan) = fake::dialer("A8");
         let (idle, close_limit) = (Duration::from_millis(200), Duration::from_millis(600));
-        let timings = Timings { dead: Duration::from_secs(30), idle, close_limit, ..fake::quick() };
+        let timings = Timings {
+            dead: Duration::from_secs(30),
+            idle,
+            close_limit,
+            ..fake::quick()
+        };
         let connection = Connection::relay(dial, "tok", timings).unwrap();
         let (link, first) = fake::link(&[], fake::spawning);
         plan.link(link);
@@ -5234,8 +6559,15 @@ mod tests {
         running.close();
         let closed = Instant::now();
         eventually("the connection ends", || connection.is_dead());
-        assert!(closed.elapsed() >= close_limit, "ended {:?} after the close", closed.elapsed());
-        let reason = format!("not ending session {} on A8: it couldn't be reached within 600 ms of the close", running.id());
+        assert!(
+            closed.elapsed() >= close_limit,
+            "ended {:?} after the close",
+            closed.elapsed()
+        );
+        let reason = format!(
+            "not ending session {} on A8: it couldn't be reached within 600 ms of the close",
+            running.id()
+        );
         assert_eq!(connection.list().unwrap_err().to_string(), reason);
         // The attempt under way finds the connection ended; none follows.
         plan.fail("ssh: connect to host A8 port 22: Connection refused");
@@ -5250,8 +6582,21 @@ mod tests {
     fn a_close_given_up_is_never_written() {
         let (dial, plan) = fake::dialer("A8");
         let (idle, close_limit) = (Duration::from_millis(100), Duration::from_millis(250));
-        let timings = Timings { dead: Duration::from_secs(30), idle, close_limit, ..fake::quick() };
-        let connection = Connection::relay_with(dial, "tok", super::super::BRINDLE_PROTOCOLS, timings, true, None).unwrap();
+        let timings = Timings {
+            dead: Duration::from_secs(30),
+            idle,
+            close_limit,
+            ..fake::quick()
+        };
+        let connection = Connection::relay_with(
+            dial,
+            "tok",
+            super::super::BRINDLE_PROTOCOLS,
+            timings,
+            true,
+            None,
+        )
+        .unwrap();
         let (link, first) = fake::link(&[], fake::spawning);
         plan.link(link);
         plan.next_dial();
@@ -5261,13 +6606,19 @@ mod tests {
         first.out.cut();
         plan.next_dial();
         running.close();
-        eventually("the close is given up", || connection.state.lock().closing.is_empty());
+        eventually("the close is given up", || {
+            connection.state.lock().closing.is_empty()
+        });
         looked_past(&connection, Instant::now(), idle);
         assert!(!connection.is_dead(), "an eager connection ended");
         let (link, second) = fake::link(&[], listing);
         plan.link(link);
         assert!(matches!(second.next(), ToCore::List(_)));
-        assert_eq!(settled(&connection, &second), [], "the CLOSE given up went out");
+        assert_eq!(
+            settled(&connection, &second),
+            [],
+            "the CLOSE given up went out"
+        );
     }
 
     /// 3.1: what a connection says of the closes it gave up, and its limit
@@ -5294,7 +6645,11 @@ mod tests {
     fn an_eager_relay_stays_unused() {
         let (dial, plan) = fake::dialer("A8");
         let idle = Duration::from_millis(100);
-        let timings = Timings { dead: Duration::from_secs(30), idle, ..fake::quick() };
+        let timings = Timings {
+            dead: Duration::from_secs(30),
+            idle,
+            ..fake::quick()
+        };
         let (eager, queue) = Connection::new(Transport::Relay { dial, timings }, "tok");
         eager.set_eager(true);
         let (writing, idling, reading) = (eager.clone(), eager.clone(), eager.clone());
@@ -5334,10 +6689,21 @@ mod tests {
     #[test]
     fn a_relay_reports_connecting_connected_offline_and_connected_again() {
         let (dial, plan) = fake::dialer("A8");
-        let timings = Timings { dead: Duration::from_secs(30), idle: Duration::from_millis(200), ..fake::quick() };
+        let timings = Timings {
+            dead: Duration::from_secs(30),
+            idle: Duration::from_millis(200),
+            ..fake::quick()
+        };
         let (report, reports) = reporting();
-        let connection =
-            Connection::relay_with(dial, "tok", super::super::BRINDLE_PROTOCOLS, timings, true, Some(report)).unwrap();
+        let connection = Connection::relay_with(
+            dial,
+            "tok",
+            super::super::BRINDLE_PROTOCOLS,
+            timings,
+            true,
+            Some(report),
+        )
+        .unwrap();
         let id = connection.id;
         assert_eq!(reported(&reports, id), LinkState::Connecting);
         let (link, first) = fake::link(&[], |_, _| {});
@@ -5351,7 +6717,10 @@ mod tests {
             LinkState::Offline("connection lost: the relay closed the connection".into())
         );
         plan.fail("ssh: connect to host A8 port 22: Connection refused");
-        assert_eq!(reported(&reports, id), LinkState::Offline("ssh: connect to host A8 port 22: Connection refused".into()));
+        assert_eq!(
+            reported(&reports, id),
+            LinkState::Offline("ssh: connect to host A8 port 22: Connection refused".into())
+        );
         plan.fail("ssh: connect to host A8 port 22: Connection refused");
         let (link, second) = fake::link(&[], |_, _| {});
         plan.link(link);
@@ -5362,7 +6731,10 @@ mod tests {
         assert!(reports.try_recv().is_err(), "nothing while connected");
 
         connection.set_eager(false);
-        assert_eq!(reported(&reports, id), LinkState::Ended("the connection was no longer used".into()));
+        assert_eq!(
+            reported(&reports, id),
+            LinkState::Ended("the connection was no longer used".into())
+        );
         eventually("its relay is ended", || second.out.is_cut());
         threads_ended(&connection, 1);
         assert!(reports.try_recv().is_err(), "nothing after the end");
@@ -5370,11 +6742,21 @@ mod tests {
 
     /// An eager relay connection that reports its states, with the plan for
     /// its links, once it reports connecting.
-    fn reporting_relay(name: &str, timings: Timings) -> (Arc<Connection>, Plan, mpsc::Receiver<(u64, LinkState)>) {
+    fn reporting_relay(
+        name: &str,
+        timings: Timings,
+    ) -> (Arc<Connection>, Plan, mpsc::Receiver<(u64, LinkState)>) {
         let (dial, plan) = fake::dialer(name);
         let (report, reports) = reporting();
-        let connection =
-            Connection::relay_with(dial, "tok", super::super::BRINDLE_PROTOCOLS, timings, true, Some(report)).unwrap();
+        let connection = Connection::relay_with(
+            dial,
+            "tok",
+            super::super::BRINDLE_PROTOCOLS,
+            timings,
+            true,
+            Some(report),
+        )
+        .unwrap();
         assert_eq!(reported(&reports, connection.id), LinkState::Connecting);
         (connection, plan, reports)
     }
@@ -5383,7 +6765,10 @@ mod tests {
     /// wrote, in the offline report and in the failed requests.
     #[test]
     fn a_link_lost_to_its_process_ending_names_its_exit() {
-        let timings = Timings { dead: Duration::from_secs(30), ..fake::quick() };
+        let timings = Timings {
+            dead: Duration::from_secs(30),
+            ..fake::quick()
+        };
         let (connection, plan, reports) = reporting_relay("A8", timings);
         let (link, first) = fake::link(&[], |_, _| {});
         plan.link(link);
@@ -5392,21 +6777,34 @@ mod tests {
         // A request written on the link, which the loss fails.
         let (sink, _tab) = fake::sink();
         let spawning = connection.clone();
-        let spawn = in_background(move || spawning.spawn(spawn_request(&[]), sink, None).map(|r| r.id()));
+        let spawn = in_background(move || {
+            spawning
+                .spawn(spawn_request(&[]), sink, None)
+                .map(|r| r.id())
+        });
         assert!(matches!(first.next(), ToCore::Spawn(_)));
 
         let why = "ssh exited with 255: Timeout, server A8 not responding.";
         first.out.set_why(why);
         first.out.cut();
-        assert_eq!(reported(&reports, connection.id), LinkState::Offline(format!("connection lost: {why}")));
-        assert_eq!(spawn.join().unwrap().unwrap_err().to_string(), format!("the terminal server went away ({why})"));
+        assert_eq!(
+            reported(&reports, connection.id),
+            LinkState::Offline(format!("connection lost: {why}"))
+        );
+        assert_eq!(
+            spawn.join().unwrap().unwrap_err().to_string(),
+            format!("the terminal server went away ({why})")
+        );
     }
 
     /// 1.2: a link the watchdog ended for silence says so, not what the
     /// kill it caused looks like (the wire's `why` is ignored).
     #[test]
     fn a_link_ended_by_the_watchdog_says_nothing_was_read() {
-        let timings = Timings { dead: Duration::from_millis(400), ..fake::quick() };
+        let timings = Timings {
+            dead: Duration::from_millis(400),
+            ..fake::quick()
+        };
         let (connection, plan, reports) = reporting_relay("A8", timings);
         let (link, first) = fake::link(&[], |_, _| {});
         // What a killed process would report.
@@ -5426,23 +6824,47 @@ mod tests {
     fn a_relay_links_reason_is_the_silence_then_the_process_then_the_stream() {
         // A process that said nothing gives no account.
         let said = |ending: &Ending, why: &str| {
-            relay_link_ended("A8", ending, Some(why.to_string()).filter(|why| !why.is_empty()).map(RelayAccount::Said))
+            relay_link_ended(
+                "A8",
+                ending,
+                Some(why.to_string())
+                    .filter(|why| !why.is_empty())
+                    .map(RelayAccount::Said),
+            )
         };
         let failed = Ending::Failed(io::Error::new(io::ErrorKind::ConnectionReset, "reset"));
         // Silence wins, whatever the stream did (the process isn't asked:
         // its status would only report the kill).
         let silent = Some(RelayAccount::Silent(Duration::from_secs(30)));
-        assert_eq!(relay_link_ended("A8", &Ending::Closed, silent.clone()), "nothing read from A8 for 30 s");
-        assert_eq!(relay_link_ended("A8", &failed, silent), "nothing read from A8 for 30 s");
+        assert_eq!(
+            relay_link_ended("A8", &Ending::Closed, silent.clone()),
+            "nothing read from A8 for 30 s"
+        );
+        assert_eq!(
+            relay_link_ended("A8", &failed, silent),
+            "nothing read from A8 for 30 s"
+        );
         // The process's own account.
-        assert_eq!(said(&Ending::Closed, "ssh exited with 255: boom"), "ssh exited with 255: boom");
-        assert_eq!(said(&failed, "ssh exited with 255: boom"), "ssh exited with 255: boom");
+        assert_eq!(
+            said(&Ending::Closed, "ssh exited with 255: boom"),
+            "ssh exited with 255: boom"
+        );
+        assert_eq!(
+            said(&failed, "ssh exited with 255: boom"),
+            "ssh exited with 255: boom"
+        );
         // Nothing from the process: how the stream ended.
         assert_eq!(said(&Ending::Closed, ""), "the relay closed the connection");
         assert_eq!(said(&failed, ""), "reading from the relay failed: reset");
         // The local core's text is its own.
-        assert_eq!(Ending::Closed.local_text(), "the terminal server closed the connection");
-        assert_eq!(failed.local_text(), "reading from the terminal server failed: reset");
+        assert_eq!(
+            Ending::Closed.local_text(),
+            "the terminal server closed the connection"
+        );
+        assert_eq!(
+            failed.local_text(),
+            "reading from the terminal server failed: reset"
+        );
     }
 
     /// 8.2: a connection made eager keeps trying after its first attempt
@@ -5453,21 +6875,35 @@ mod tests {
     fn an_eager_relay_is_offline_until_its_first_link_and_a_lazy_one_ends() {
         let (dial, plan) = fake::dialer("devbox");
         let (report, reports) = reporting();
-        let eager =
-            Connection::relay_with(dial, "tok", super::super::BRINDLE_PROTOCOLS, fake::quick(), true, Some(report.clone()))
-                .unwrap();
+        let eager = Connection::relay_with(
+            dial,
+            "tok",
+            super::super::BRINDLE_PROTOCOLS,
+            fake::quick(),
+            true,
+            Some(report.clone()),
+        )
+        .unwrap();
         assert_eq!(reported(&reports, eager.id), LinkState::Connecting);
         plan.fail("Error response from daemon: container devbox is not running");
-        let offline = LinkState::Offline("Error response from daemon: container devbox is not running".into());
+        let offline = LinkState::Offline(
+            "Error response from daemon: container devbox is not running".into(),
+        );
         assert_eq!(reported(&reports, eager.id), offline);
         plan.next_dial();
         plan.next_dial();
         assert!(!eager.is_dead());
 
         let (dial, plan) = fake::dialer("devbox");
-        let lazy =
-            Connection::relay_with(dial, "tok", super::super::BRINDLE_PROTOCOLS, fake::quick(), false, Some(report))
-                .unwrap();
+        let lazy = Connection::relay_with(
+            dial,
+            "tok",
+            super::super::BRINDLE_PROTOCOLS,
+            fake::quick(),
+            false,
+            Some(report),
+        )
+        .unwrap();
         assert!(lazy.id > eager.id);
         assert_eq!(reported(&reports, lazy.id), LinkState::Connecting);
         plan.fail("Error response from daemon: container devbox is not running");
@@ -5485,17 +6921,30 @@ mod tests {
     /// end with the error).
     #[test]
     fn an_eager_relay_retries_after_a_refusal() {
-        let timings = Timings { dead: Duration::from_secs(30), ..fake::quick() };
+        let timings = Timings {
+            dead: Duration::from_secs(30),
+            ..fake::quick()
+        };
         let (connection, plan, reports) = reporting_relay("A8", timings);
         let (sink, _tab) = fake::sink();
         let spawning = connection.clone();
-        let spawn = in_background(move || spawning.spawn(spawn_request(&[]), sink, None).map(|r| r.id()));
+        let spawn = in_background(move || {
+            spawning
+                .spawn(spawn_request(&[]), sink, None)
+                .map(|r| r.id())
+        });
         waiting(&connection, 1);
         let why = "no common protocol version (offered 1–2, supported 3–4)";
         plan.link(fake::refusing(why));
         let refusal = format!("{:#}", super::super::refused(why));
-        assert_eq!(reported(&reports, connection.id), LinkState::Offline(refusal.clone()));
-        assert_eq!(spawn.join().unwrap().unwrap_err().to_string(), format!("can't connect to A8: {refusal}"));
+        assert_eq!(
+            reported(&reports, connection.id),
+            LinkState::Offline(refusal.clone())
+        );
+        assert_eq!(
+            spawn.join().unwrap().unwrap_err().to_string(),
+            format!("can't connect to A8: {refusal}")
+        );
         assert!(!connection.is_dead());
         // The next attempt finds a core that welcomes it.
         plan.next_dial();
@@ -5509,7 +6958,10 @@ mod tests {
         let lazy = Connection::relay(dial, "tok", timings).unwrap();
         plan.link(fake::refusing(why));
         eventually("the connection ends", || lazy.is_dead());
-        assert_eq!(lazy.list().unwrap_err().to_string(), format!("can't connect to B9: {refusal}"));
+        assert_eq!(
+            lazy.list().unwrap_err().to_string(),
+            format!("can't connect to B9: {refusal}")
+        );
     }
 
     /// 8.3: a listing given a limit fails once it passes, with the relay
@@ -5527,12 +6979,21 @@ mod tests {
         eventually("the link is up", || connection.slot.lock().link.is_some());
         first.out.cut();
         eventually("the link is down", || connection.slot.lock().link.is_none());
-        let error = connection.list_within(Some(Duration::from_millis(200))).unwrap_err().to_string();
-        assert_eq!(error, "the terminal server didn't list its sessions within 0.2 s");
+        let error = connection
+            .list_within(Some(Duration::from_millis(200)))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "the terminal server didn't list its sessions within 0.2 s"
+        );
         assert!(connection.state.lock().requests.is_empty());
         let (link, second) = fake::link(&[], |_, _| {});
         plan.link(link);
-        assert!(matches!(second.next(), ToCore::List(_)), "the reconnect's own");
+        assert!(
+            matches!(second.next(), ToCore::List(_)),
+            "the reconnect's own"
+        );
         assert_eq!(settled(&connection, &second), [], "not the one given up on");
     }
 
@@ -5547,7 +7008,9 @@ mod tests {
         let (sink, tab) = fake::sink();
         let attaching = connection.clone();
         let attach = in_background(move || {
-            attaching.attach(recorded(5), sink, None).map(|r| (r.id(), r.pid(), r.key().cloned()))
+            attaching
+                .attach(recorded(5), sink, None)
+                .map(|r| (r.id(), r.pid(), r.key().cloned()))
         });
         waiting(&connection, 1);
         plan.next_dial();
@@ -5557,14 +7020,26 @@ mod tests {
         assert!(!connection.is_dead());
         let (link, far) = fake::link(&[], |message, out| match message {
             ToCore::List(list) => {
-                let info = SessionInfo { session: 5, key: "k5".into(), cols: 132, rows: 43, owned: true, ..Default::default() };
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions: vec![info] }));
+                let info = SessionInfo {
+                    session: 5,
+                    key: "k5".into(),
+                    cols: 132,
+                    rows: 43,
+                    owned: true,
+                    ..Default::default()
+                };
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions: vec![info],
+                }));
             }
             other => replaying(other, out),
         });
         plan.link(link);
         assert!(matches!(far.next(), ToCore::List(_)));
-        let ToCore::Attach(sent) = far.next() else { panic!("not ATTACH") };
+        let ToCore::Attach(sent) = far.next() else {
+            panic!("not ATTACH")
+        };
         assert_eq!((sent.session, sent.cols, sent.rows), (5, 132, 43));
         assert_eq!(attach.join().unwrap().unwrap(), (5, 99, Some(key("k5"))));
         assert_eq!(seen(&tab), "size 132x43");
@@ -5585,10 +7060,22 @@ mod tests {
         let (link, far) = fake::link(&[], |message, out| {
             if let ToCore::List(list) = message {
                 let sessions = vec![
-                    SessionInfo { session: 6, key: "another".into(), ..Default::default() },
-                    SessionInfo { session: 7, key: "k7".into(), attached: true, ..Default::default() },
+                    SessionInfo {
+                        session: 6,
+                        key: "another".into(),
+                        ..Default::default()
+                    },
+                    SessionInfo {
+                        session: 7,
+                        key: "k7".into(),
+                        attached: true,
+                        ..Default::default()
+                    },
                 ];
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions }));
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions,
+                }));
             }
         });
         plan.link(link);
@@ -5604,7 +7091,11 @@ mod tests {
             .collect();
         assert_eq!(
             failures,
-            ["session 5 on A8 has ended", "session 6 on A8 has ended", "session 7 on A8 is shown by another Brindle"]
+            [
+                "session 5 on A8 has ended",
+                "session 6 on A8 has ended",
+                "session 7 on A8 is shown by another Brindle"
+            ]
         );
         // Only listings went out.
         for message in settled(&connection, &far) {
@@ -5635,8 +7126,14 @@ mod tests {
         assert!(!connection.is_dead(), "the hook keeps it trying");
         let (link, far) = fake::link(&[], |message, out| {
             if let ToCore::List(list) = message {
-                let sessions = vec![SessionInfo { session: 3, ..Default::default() }];
-                out.send(ToClient::Sessions(client::Sessions { req: list.req, sessions }));
+                let sessions = vec![SessionInfo {
+                    session: 3,
+                    ..Default::default()
+                }];
+                out.send(ToClient::Sessions(client::Sessions {
+                    req: list.req,
+                    sessions,
+                }));
             }
         });
         plan.link(link);
@@ -5664,12 +7161,20 @@ mod tests {
     fn a_withdrawn_listing_hook_lets_the_relay_end() {
         let (dial, plan) = fake::dialer("A8");
         let idle = Duration::from_millis(200);
-        let timings = Timings { dead: Duration::from_secs(30), idle, ..fake::quick() };
+        let timings = Timings {
+            dead: Duration::from_secs(30),
+            idle,
+            ..fake::quick()
+        };
         let connection = Connection::relay(dial, "tok", timings).unwrap();
         let (got, hooked) = mpsc::channel::<Vec<SessionInfo>>();
         // The hook holds the only sender: once it is dropped, the receiver
         // hears so.
-        assert!(connection.on_listing(Box::new(move |sessions| _ = got.send(sessions))).is_ok());
+        assert!(
+            connection
+                .on_listing(Box::new(move |sessions| _ = got.send(sessions)))
+                .is_ok()
+        );
         plan.next_dial();
         plan.fail("ssh: connect to host A8 port 22: Connection refused");
         // The next attempt waits on the test.
@@ -5680,11 +7185,24 @@ mod tests {
         let withdrawn = Instant::now();
         assert!(connection.stop_listing(), "no hook was waiting");
         assert!(!connection.stop_listing(), "withdrawn twice");
-        let heard = hooked.recv_timeout(Duration::from_secs(10)).map(|sessions| sessions.len());
-        assert_eq!(heard, Err(mpsc::RecvTimeoutError::Disconnected), "the hook wasn't dropped");
+        let heard = hooked
+            .recv_timeout(Duration::from_secs(10))
+            .map(|sessions| sessions.len());
+        assert_eq!(
+            heard,
+            Err(mpsc::RecvTimeoutError::Disconnected),
+            "the hook wasn't dropped"
+        );
         eventually("the connection ends", || connection.is_dead());
-        assert!(withdrawn.elapsed() >= idle * 4 / 5, "ended {:?} after the withdrawal", withdrawn.elapsed());
-        assert_eq!(connection.list().unwrap_err().to_string(), "the connection was no longer used");
+        assert!(
+            withdrawn.elapsed() >= idle * 4 / 5,
+            "ended {:?} after the withdrawal",
+            withdrawn.elapsed()
+        );
+        assert_eq!(
+            connection.list().unwrap_err().to_string(),
+            "the connection was no longer used"
+        );
         plan.fail("ssh: connect to host A8 port 22: Connection refused");
         threads_ended(&connection, 1);
         assert!(plan.dialed.try_recv().is_err(), "dialled again");
@@ -5708,7 +7226,13 @@ mod tests {
                 opened: Condvar::new(),
                 passed: Mutex::new(Vec::new()),
             });
-            (Link { reader: link.reader, wire: gate.clone() }, gate)
+            (
+                Link {
+                    reader: link.reader,
+                    wire: gate.clone(),
+                },
+                gate,
+            )
         }
 
         fn shut(&self, shut: bool) {
@@ -5724,7 +7248,11 @@ mod tests {
         /// When the first frame of `message`'s type went through.
         fn passed_at(&self, message: &ToCore) -> Option<Instant> {
             let kind = message.encode().unwrap().msg_type;
-            self.passed.lock().iter().find(|(passed, _)| *passed == kind).map(|&(_, at)| at)
+            self.passed
+                .lock()
+                .iter()
+                .find(|(passed, _)| *passed == kind)
+                .map(|&(_, at)| at)
         }
     }
 
@@ -5762,14 +7290,21 @@ mod tests {
         assert!(connection.flush(Instant::now()), "nothing is left to write");
 
         // Stalled: the DETACH is queued, not written, by the deadline.
-        let detach = ToCore::Detach(Detach { session: running.id(), layout: None });
+        let detach = ToCore::Detach(Detach {
+            session: running.id(),
+            layout: None,
+        });
         gate.shut(true);
         running.detach(None);
         let deadline = Duration::from_millis(200);
         let started = Instant::now();
         assert!(!connection.flush(started + deadline));
         // Not before its deadline, which the flush guarantees.
-        assert!(started.elapsed() >= deadline, "gave up after {:?}", started.elapsed());
+        assert!(
+            started.elapsed() >= deadline,
+            "gave up after {:?}",
+            started.elapsed()
+        );
         assert!(!gate.passed(&detach));
 
         // Written while a flush waits: the flush returns, with it written,
@@ -5783,16 +7318,23 @@ mod tests {
         let (flushed, returned) = flush.join().unwrap();
         assert!(flushed);
         let written = gate.passed_at(&detach).expect("the DETACH written");
-        assert!(written <= returned, "returned before the DETACH was written");
+        assert!(
+            written <= returned,
+            "returned before the DETACH was written"
+        );
         assert_eq!(far.next(), detach);
 
         // Down: nothing can be written until a next link, which an exiting
         // process won't wait for, whatever its deadline.
         far.out.cut();
         eventually("the link is down", || connection.slot.lock().link.is_none());
-        connection.send(ToCore::Detach(Detach { session: 99, layout: None }));
+        connection.send(ToCore::Detach(Detach {
+            session: 99,
+            layout: None,
+        }));
         let flushing = connection.clone();
-        let flush = in_background(move || flushing.flush(Instant::now() + Duration::from_secs(3600)));
+        let flush =
+            in_background(move || flushing.flush(Instant::now() + Duration::from_secs(3600)));
         eventually("the flush gives up", || flush.is_finished());
         assert!(!flush.join().unwrap());
     }
@@ -5804,7 +7346,12 @@ mod tests {
     /// A listing's entry; `key` as the wire has it (empty: a core that
     /// predates keys), with no size.
     fn entry(session: SessionId, key: &str, attached: bool) -> ListedSession {
-        ListedSession { session, key: SessionKey::from_wire(key), attached, size: None }
+        ListedSession {
+            session,
+            key: SessionKey::from_wire(key),
+            attached,
+            size: None,
+        }
     }
 
     /// A state showing each of `shown` (id and key), with the sinks in the
@@ -5815,7 +7362,11 @@ mod tests {
             .iter()
             .map(|&(session, wire_key)| {
                 let (sink, _tab) = fake::sink();
-                assert!(state.show(session, Shown::new(sink.clone(), wire_key.map(key))).is_none());
+                assert!(
+                    state
+                        .show(session, Shown::new(sink.clone(), wire_key.map(key)))
+                        .is_none()
+                );
                 sink
             })
             .collect();
@@ -5842,8 +7393,13 @@ mod tests {
     /// listing has its id with its key, and a client (this one, given back).
     #[test]
     fn a_shown_session_is_kept_only_when_listed_with_its_key_and_a_client() {
-        let (mut state, sinks) =
-            showing(&[(1, Some("k1")), (2, Some("k2")), (3, Some("k3")), (4, Some("k4")), (5, Some("k5"))]);
+        let (mut state, sinks) = showing(&[
+            (1, Some("k1")),
+            (2, Some("k2")),
+            (3, Some("k3")),
+            (4, Some("k4")),
+            (5, Some("k5")),
+        ]);
         let listed = [
             entry(1, "k1", true),
             // The id is another session's now.
@@ -5855,7 +7411,10 @@ mod tests {
             entry(5, "", true),
         ];
         let lost = state.keep_listed(&listed);
-        assert!(same_sinks(lost, &[&sinks[1], &sinks[2], &sinks[3], &sinks[4]]));
+        assert!(same_sinks(
+            lost,
+            &[&sinks[1], &sinks[2], &sinks[3], &sinks[4]]
+        ));
         assert_eq!(shown_ids(&state), [1]);
         assert!(state.keep_listed(&listed).is_empty(), "taken out once");
     }
@@ -5865,7 +7424,11 @@ mod tests {
     #[test]
     fn a_keyless_shown_session_is_kept_by_id() {
         let (mut state, sinks) = showing(&[(1, None), (2, None), (3, None)]);
-        let listed = [entry(1, "", true), entry(2, "k2", true), entry(3, "", false)];
+        let listed = [
+            entry(1, "", true),
+            entry(2, "k2", true),
+            entry(3, "", false),
+        ];
         let lost = state.keep_listed(&listed);
         assert!(same_sinks(lost, &[&sinks[2]]));
         assert_eq!(shown_ids(&state), [1, 2]);
@@ -5878,12 +7441,19 @@ mod tests {
         let (mut state, _sinks) = showing(&[(1, Some("k1"))]);
         let shown = state.sessions.get_mut(&1).unwrap();
         shown.parent = Some(0x1234);
-        shown.foreground = Some(Foreground { name: Some("bash".into()), cwd: None });
+        shown.foreground = Some(Foreground {
+            name: Some("bash".into()),
+            cwd: None,
+        });
         assert_eq!(state.keep_listed(&[entry(1, "another", true)]).len(), 1);
         assert!(state.sessions.is_empty());
 
         let (sink, _tab) = fake::sink();
-        assert!(state.show(1, Shown::new(sink, Some(key("another")))).is_none());
+        assert!(
+            state
+                .show(1, Shown::new(sink, Some(key("another"))))
+                .is_none()
+        );
         let shown = &state.sessions[&1];
         assert_eq!((shown.parent, shown.foreground.clone()), (None, None));
     }
@@ -5894,7 +7464,9 @@ mod tests {
     fn showing_a_session_under_a_shown_id_returns_the_one_it_displaced() {
         let (mut state, sinks) = showing(&[(1, Some("k1"))]);
         let (newer, _tab) = fake::sink();
-        let displaced = state.show(1, Shown::new(newer.clone(), Some(key("k1b")))).expect("displaced");
+        let displaced = state
+            .show(1, Shown::new(newer.clone(), Some(key("k1b"))))
+            .expect("displaced");
         assert!(Arc::ptr_eq(&displaced.sink, &sinks[0]));
         assert_eq!(displaced.key, Some(key("k1")));
         assert!(Arc::ptr_eq(&state.sessions[&1].sink, &newer));
@@ -5926,7 +7498,11 @@ mod tests {
         assert!(state.in_use());
         assert_eq!(state.closes_due(limit), Some(queued + limit));
         // None before the limit.
-        assert!(state.give_up_closes(limit, queued + limit - Duration::from_millis(1)).is_empty());
+        assert!(
+            state
+                .give_up_closes(limit, queued + limit - Duration::from_millis(1))
+                .is_empty()
+        );
         // None while a link is up, however long they waited.
         state.link = LinkPhase::Up(Negotiated::on(2));
         assert_eq!(state.closes_due(limit), None);
@@ -5935,7 +7511,10 @@ mod tests {
         state.link = LinkPhase::Down(Negotiated::on(2));
         assert_eq!(state.give_up_closes(limit, queued + limit), [7, 3]);
         assert!(!state.in_use());
-        assert!(state.give_up_closes(limit, queued + limit * 2).is_empty(), "once");
+        assert!(
+            state.give_up_closes(limit, queued + limit * 2).is_empty(),
+            "once"
+        );
     }
 
     #[test]
@@ -5959,12 +7538,21 @@ mod tests {
 
     impl Carried {
         fn new(attaches: impl IntoIterator<Item = (RequestId, AttachRequest)>) -> Self {
-            let mut carried = Self { requests: HashMap::new(), sinks: HashMap::new() };
+            let mut carried = Self {
+                requests: HashMap::new(),
+                sinks: HashMap::new(),
+            };
             for (req, request) in attaches {
                 let (sink, _tab) = fake::sink();
                 let (reply, _answer) = mpsc::sync_channel(1);
                 let (waiting, _message) = request.waiting(req, sink.clone(), reply);
-                carried.requests.insert(req, Pending { waiting, sent: Sent::Carried });
+                carried.requests.insert(
+                    req,
+                    Pending {
+                        waiting,
+                        sent: Sent::Carried,
+                    },
+                );
                 carried.sinks.insert(req, sink);
             }
             carried
@@ -5973,8 +7561,11 @@ mod tests {
         /// What `listed` decides, with the failures by request.
         fn decide(&mut self, listed: &[ListedSession]) -> (Vec<Again>, Vec<(RequestId, String)>) {
             let decided = carried_attaches(&mut self.requests, listed, "A8");
-            let mut gone: Vec<(RequestId, String)> =
-                decided.gone.into_iter().map(|(pending, why)| (req_of(&pending), why)).collect();
+            let mut gone: Vec<(RequestId, String)> = decided
+                .gone
+                .into_iter()
+                .map(|(pending, why)| (req_of(&pending), why))
+                .collect();
             gone.sort();
             (decided.again, gone)
         }
@@ -5982,7 +7573,10 @@ mod tests {
         fn awaits(&self, req: RequestId) -> Option<Awaits> {
             match &self.requests.get(&req)?.waiting {
                 Waiting::Attach { awaits, .. } => Some(*awaits),
-                Waiting::Spawn { .. } | Waiting::List(_) | Waiting::Done(_) | Waiting::Agent { .. } => None,
+                Waiting::Spawn { .. }
+                | Waiting::List(_)
+                | Waiting::Done(_)
+                | Waiting::Agent { .. } => None,
             }
         }
     }
@@ -5997,11 +7591,18 @@ mod tests {
     }
 
     fn recorded_request(session: SessionId, wire_key: &str) -> AttachRequest {
-        AttachRequest { session, key: SessionKey::from_wire(wire_key), when: Attaching::Recorded }
+        AttachRequest {
+            session,
+            key: SessionKey::from_wire(wire_key),
+            when: Attaching::Recorded,
+        }
     }
 
     fn listed_at(session: SessionId, key: &str, size: Option<(u16, u16)>) -> ListedSession {
-        ListedSession { size, ..entry(session, key, false) }
+        ListedSession {
+            size,
+            ..entry(session, key, false)
+        }
     }
 
     /// A recorded attach listed with its key and no client goes out at the
@@ -6010,17 +7611,42 @@ mod tests {
     /// nothing. Either now waits for its replay.
     #[test]
     fn a_recorded_attach_goes_out_at_the_listed_size_when_listed_with_its_key_and_no_client() {
-        let mut carried = Carried::new([(1, recorded_request(5, "k5")), (2, recorded_request(6, "k6"))]);
-        let (mut again, gone) = carried.decide(&[listed_at(5, "k5", Some((132, 43))), listed_at(6, "k6", None)]);
+        let mut carried = Carried::new([
+            (1, recorded_request(5, "k5")),
+            (2, recorded_request(6, "k6")),
+        ]);
+        let (mut again, gone) = carried.decide(&[
+            listed_at(5, "k5", Some((132, 43))),
+            listed_at(6, "k6", None),
+        ]);
         assert!(gone.is_empty(), "{gone:?}");
         again.sort_by_key(|(attach, _)| attach.req);
-        let [(at_listed, told), (as_requested, untold)] = <[_; 2]>::try_from(again).ok().expect("two attaches");
-        assert_eq!(at_listed, client::Attach { req: 1, session: 5, cols: 132, rows: 43, page: None });
+        let [(at_listed, told), (as_requested, untold)] =
+            <[_; 2]>::try_from(again).ok().expect("two attaches");
+        assert_eq!(
+            at_listed,
+            client::Attach {
+                req: 1,
+                session: 5,
+                cols: 132,
+                rows: 43,
+                page: None
+            }
+        );
         let (sink, size) = told.expect("its sink is told the size");
         assert!(Arc::ptr_eq(&sink, &carried.sinks[&1]));
         assert_eq!(size, (132, 43));
         // The request's size: none, which the core takes as the session's.
-        assert_eq!(as_requested, client::Attach { req: 2, session: 6, cols: 0, rows: 0, page: None });
+        assert_eq!(
+            as_requested,
+            client::Attach {
+                req: 2,
+                session: 6,
+                cols: 0,
+                rows: 0,
+                page: None
+            }
+        );
         assert!(untold.is_none());
         for req in [1, 2] {
             assert_eq!(carried.awaits(req), Some(Awaits::Replay));
@@ -6033,7 +7659,10 @@ mod tests {
         let mut carried = Carried::new([(1, recorded_request(7, "k7"))]);
         let (again, gone) = carried.decide(&[entry(7, "k7", true)]);
         assert!(again.is_empty());
-        assert_eq!(gone, [(1, "session 7 on A8 is shown by another Brindle".to_string())]);
+        assert_eq!(
+            gone,
+            [(1, "session 7 on A8 is shown by another Brindle".to_string())]
+        );
         assert!(carried.requests.is_empty());
     }
 
@@ -6048,7 +7677,11 @@ mod tests {
             (3, recorded_request(7, "k7")),
             (4, recorded_request(8, "k8")),
         ]);
-        let listed = [entry(5, "k5", false), entry(6, "another", false), entry(7, "", false)];
+        let listed = [
+            entry(5, "k5", false),
+            entry(6, "another", false),
+            entry(7, "", false),
+        ];
         let (again, gone) = carried.decide(&listed);
         assert!(again.is_empty());
         assert_eq!(
@@ -6067,14 +7700,27 @@ mod tests {
     /// this client waits for that replay: nothing is sent again.
     #[test]
     fn a_carried_attach_listed_with_its_key_and_a_client_waits_for_its_replay() {
-        let mut carried = Carried::new([(1, attach_request(7)), (2, AttachRequest { key: None, ..attach_request(8) })]);
+        let mut carried = Carried::new([
+            (1, attach_request(7)),
+            (
+                2,
+                AttachRequest {
+                    key: None,
+                    ..attach_request(8)
+                },
+            ),
+        ]);
         // The keyless one, from a core that predates keys, by its id.
         let (again, gone) = carried.decide(&[entry(7, "k7", true), entry(8, "", true)]);
         assert!(again.is_empty());
         assert!(gone.is_empty(), "{gone:?}");
         for req in [1, 2] {
             assert_eq!(carried.awaits(req), Some(Awaits::Replay));
-            assert_eq!(carried.requests[&req].sent, Sent::Carried, "still decided by the next listing");
+            assert_eq!(
+                carried.requests[&req].sent,
+                Sent::Carried,
+                "still decided by the next listing"
+            );
         }
     }
 
@@ -6086,7 +7732,16 @@ mod tests {
         let (again, gone) = carried.decide(&[listed_at(7, "k7", Some((132, 43)))]);
         assert!(gone.is_empty(), "{gone:?}");
         let [(attach, told)] = <[_; 1]>::try_from(again).ok().expect("one attach");
-        assert_eq!(attach, client::Attach { req: 1, session: 7, cols: 100, rows: 30, page: None });
+        assert_eq!(
+            attach,
+            client::Attach {
+                req: 1,
+                session: 7,
+                cols: 100,
+                rows: 30,
+                page: None
+            }
+        );
         assert!(told.is_none());
         assert_eq!(carried.awaits(1), Some(Awaits::Replay));
         assert_eq!(carried.requests[&1].sent, Sent::Queued);
@@ -6110,7 +7765,16 @@ mod tests {
 
     #[test]
     fn a_carried_attach_not_listed_fails() {
-        let mut carried = Carried::new([(1, attach_request(7)), (2, AttachRequest { key: None, ..attach_request(9) })]);
+        let mut carried = Carried::new([
+            (1, attach_request(7)),
+            (
+                2,
+                AttachRequest {
+                    key: None,
+                    ..attach_request(9)
+                },
+            ),
+        ]);
         let (again, gone) = carried.decide(&[entry(8, "k7", false)]);
         assert!(again.is_empty());
         assert_eq!(
@@ -6138,7 +7802,14 @@ mod tests {
     fn spawn_waiting() -> (Waiting, Sink, mpsc::Receiver<Result<Started>>) {
         let (sink, _tab) = fake::sink();
         let (reply, answer) = mpsc::sync_channel(1);
-        (Waiting::Spawn { sink: sink.clone(), reply }, sink, answer)
+        (
+            Waiting::Spawn {
+                sink: sink.clone(),
+                reply,
+            },
+            sink,
+            answer,
+        )
     }
 
     fn list_waiting() -> Waiting {
@@ -6163,15 +7834,21 @@ mod tests {
     /// The requests waiting, by id: their kinds and where their messages
     /// stand.
     fn requests(state: &State) -> Vec<(RequestId, &'static str, Sent)> {
-        let mut requests: Vec<(RequestId, &'static str, Sent)> =
-            state.requests.iter().map(|(&req, pending)| (req, kind(&pending.waiting), pending.sent)).collect();
+        let mut requests: Vec<(RequestId, &'static str, Sent)> = state
+            .requests
+            .iter()
+            .map(|(&req, pending)| (req, kind(&pending.waiting), pending.sent))
+            .collect();
         requests.sort_by_key(|&(req, ..)| req);
         requests
     }
 
     /// The kinds of `pending`, sorted.
     fn kinds(pending: &[Pending]) -> Vec<&'static str> {
-        let mut kinds: Vec<&'static str> = pending.iter().map(|pending| kind(&pending.waiting)).collect();
+        let mut kinds: Vec<&'static str> = pending
+            .iter()
+            .map(|pending| kind(&pending.waiting))
+            .collect();
         kinds.sort_unstable();
         kinds
     }
@@ -6186,13 +7863,26 @@ mod tests {
     fn a_links_phase_goes_from_never_up_to_up_and_down_keeping_its_protocol() {
         let never = LinkPhase::default();
         assert_eq!(never, LinkPhase::NeverUp);
-        assert_eq!((never.is_up(), never.has_been_up(), never.protocol()), (false, false, None));
-        assert_eq!(never.down(), LinkPhase::NeverUp, "nothing to lose before the first link");
+        assert_eq!(
+            (never.is_up(), never.has_been_up(), never.protocol()),
+            (false, false, None)
+        );
+        assert_eq!(
+            never.down(),
+            LinkPhase::NeverUp,
+            "nothing to lose before the first link"
+        );
         let up = LinkPhase::Up(Negotiated::on(3));
-        assert_eq!((up.is_up(), up.has_been_up(), up.protocol()), (true, true, Some(Negotiated::on(3))));
+        assert_eq!(
+            (up.is_up(), up.has_been_up(), up.protocol()),
+            (true, true, Some(Negotiated::on(3)))
+        );
         let down = up.down();
         assert_eq!(down, LinkPhase::Down(Negotiated::on(3)));
-        assert_eq!((down.is_up(), down.has_been_up(), down.protocol()), (false, true, Some(Negotiated::on(3))));
+        assert_eq!(
+            (down.is_up(), down.has_been_up(), down.protocol()),
+            (false, true, Some(Negotiated::on(3)))
+        );
         assert_eq!(down.down(), down, "down stays down");
     }
 
@@ -6203,9 +7893,21 @@ mod tests {
         let sets = |link: LinkPhase| link.protocol().is_some_and(Negotiated::sets_layout);
         assert!(!sets(LinkPhase::NeverUp));
         for (protocol, expected) in [(1, false), (2, false), (3, true), (4, true)] {
-            assert_eq!(Negotiated::on(protocol).sets_layout(), expected, "protocol {protocol}");
-            assert_eq!(sets(LinkPhase::Up(Negotiated::on(protocol))), expected, "up on {protocol}");
-            assert_eq!(sets(LinkPhase::Down(Negotiated::on(protocol))), expected, "down from {protocol}");
+            assert_eq!(
+                Negotiated::on(protocol).sets_layout(),
+                expected,
+                "protocol {protocol}"
+            );
+            assert_eq!(
+                sets(LinkPhase::Up(Negotiated::on(protocol))),
+                expected,
+                "up on {protocol}"
+            );
+            assert_eq!(
+                sets(LinkPhase::Down(Negotiated::on(protocol))),
+                expected,
+                "down from {protocol}"
+            );
         }
     }
 
@@ -6228,7 +7930,10 @@ mod tests {
             (Sent::Carried, false, Sent::Carried),
         ];
         for (before, written, after) in cases {
-            let mut pending = Pending { waiting: list_waiting(), sent: before };
+            let mut pending = Pending {
+                waiting: list_waiting(),
+                sent: before,
+            };
             pending.mark_written(written);
             assert_eq!(pending.sent, after, "{before:?} marked written {written}");
         }
@@ -6241,21 +7946,48 @@ mod tests {
     fn a_lost_link_fails_written_requests_and_carries_written_attaches() {
         let mut state = State {
             link: LinkPhase::Up(Negotiated::on(2)),
-            list: Some(Listing { req: 99, after_loss: false }),
+            list: Some(Listing {
+                req: 99,
+                after_loss: false,
+            }),
             ..State::default()
         };
         let (spawn, ..) = spawn_waiting();
-        state.requests.insert(1, Pending { waiting: spawn, sent: Sent::Written });
+        state.requests.insert(
+            1,
+            Pending {
+                waiting: spawn,
+                sent: Sent::Written,
+            },
+        );
         let (attach, _) = attach_waiting(2, attach_request(7));
-        state.requests.insert(2, Pending { waiting: attach, sent: Sent::Written });
+        state.requests.insert(
+            2,
+            Pending {
+                waiting: attach,
+                sent: Sent::Written,
+            },
+        );
         let (spawn, ..) = spawn_waiting();
         state.requests.insert(3, Pending::queued(spawn));
         let (attach, _) = attach_waiting(4, attach_request(8));
         state.requests.insert(4, Pending::queued(attach));
         let (attach, _) = attach_waiting(5, recorded(9));
         state.requests.insert(5, Pending::recorded(attach));
-        state.requests.insert(6, Pending { waiting: list_waiting(), sent: Sent::Written });
-        state.requests.insert(7, Pending { waiting: done_waiting(), sent: Sent::Written });
+        state.requests.insert(
+            6,
+            Pending {
+                waiting: list_waiting(),
+                sent: Sent::Written,
+            },
+        );
+        state.requests.insert(
+            7,
+            Pending {
+                waiting: done_waiting(),
+                sent: Sent::Written,
+            },
+        );
 
         let lost = state.link_lost();
         assert_eq!(kinds(&lost.unanswered), ["done", "list", "spawn"]);
@@ -6270,7 +8002,10 @@ mod tests {
             ]
         );
         assert_eq!(state.link, LinkPhase::Down(Negotiated::on(2)));
-        assert!(state.list.is_none(), "the listing waited for went with the link");
+        assert!(
+            state.list.is_none(),
+            "the listing waited for went with the link"
+        );
         // Nothing was written since: a second loss changes nothing.
         let again = state.link_lost();
         assert!(again.unanswered.is_empty() && again.unsent.is_empty());
@@ -6282,17 +8017,34 @@ mod tests {
     /// a queued prompt is carried to it.
     #[test]
     fn a_lost_link_fails_queued_fetches_and_carries_other_queued_requests() {
-        let mut state = State { link: LinkPhase::Up(Negotiated::on(4)), ..State::default() };
+        let mut state = State {
+            link: LinkPhase::Up(Negotiated::on(4)),
+            ..State::default()
+        };
         let (fetch_sink, _fetch_tab) = fake::sink();
         let (prompt_sink, _prompt_tab) = fake::sink();
-        let fetch = Waiting::Agent { req: 1, session: 7, sink: fetch_sink, carry: Carry::Never };
-        let prompt = Waiting::Agent { req: 2, session: 7, sink: prompt_sink, carry: Carry::NextLink };
+        let fetch = Waiting::Agent {
+            req: 1,
+            session: 7,
+            sink: fetch_sink,
+            carry: Carry::Never,
+        };
+        let prompt = Waiting::Agent {
+            req: 2,
+            session: 7,
+            sink: prompt_sink,
+            carry: Carry::NextLink,
+        };
         state.requests.insert(1, Pending::queued(fetch));
         state.requests.insert(2, Pending::queued(prompt));
         let lost = state.link_lost();
         assert_eq!(kinds(&lost.unsent), ["agent"], "the fetch fails");
         assert!(lost.unanswered.is_empty(), "nothing was written");
-        assert_eq!(requests(&state), [(2, "agent", Sent::Queued)], "only the prompt is carried");
+        assert_eq!(
+            requests(&state),
+            [(2, "agent", Sent::Queued)],
+            "only the prompt is carried"
+        );
     }
 
     /// 4.3: before the first link, a failed attempt fails new tabs' requests
@@ -6301,7 +8053,10 @@ mod tests {
     #[test]
     fn a_failed_first_attempt_fails_new_tabs_and_tells_attaches_once() {
         let message = "can't connect to A8: boom";
-        let mut state = State { hurry: true, ..State::default() };
+        let mut state = State {
+            hurry: true,
+            ..State::default()
+        };
         let (spawn, ..) = spawn_waiting();
         state.requests.insert(1, Pending::queued(spawn));
         state.requests.insert(2, Pending::queued(list_waiting()));
@@ -6318,9 +8073,15 @@ mod tests {
         assert_eq!(sessions, [7, 8]);
         assert!(same_sinks(told, &[&now_sink, &recorded_sink]));
         assert_eq!(next, Next::Retry);
-        assert!(!state.hurry, "this attempt answered the tabs that hurried it");
+        assert!(
+            !state.hurry,
+            "this attempt answered the tabs that hurried it"
+        );
         assert_eq!(state.ended, None);
-        assert_eq!(requests(&state), [(4, "attach", Sent::Queued), (5, "attach", Sent::Carried)]);
+        assert_eq!(
+            requests(&state),
+            [(4, "attach", Sent::Queued), (5, "attach", Sent::Carried)]
+        );
 
         // Once is enough.
         let again = state.connect_failed(false, false, message);
@@ -6386,11 +8147,21 @@ mod tests {
     fn a_failed_attempt_after_a_link_fails_new_tabs_only_on_a_refusal() {
         let message = "can't connect to A8: the terminal server refused Brindle";
         let after_a_link = || {
-            let mut state = State { link: LinkPhase::Down(Negotiated::on(2)), hurry: true, ..State::default() };
+            let mut state = State {
+                link: LinkPhase::Down(Negotiated::on(2)),
+                hurry: true,
+                ..State::default()
+            };
             let (spawn, ..) = spawn_waiting();
             state.requests.insert(1, Pending::queued(spawn));
             let (attach, _) = attach_waiting(2, attach_request(7));
-            state.requests.insert(2, Pending { waiting: attach, sent: Sent::Carried });
+            state.requests.insert(
+                2,
+                Pending {
+                    waiting: attach,
+                    sent: Sent::Carried,
+                },
+            );
             state
         };
 
@@ -6399,7 +8170,10 @@ mod tests {
         assert!(failed.failed.is_empty() && failed.told.is_empty());
         assert_eq!(failed.next, Next::Retry);
         assert!(state.hurry, "untouched");
-        assert_eq!(requests(&state), [(1, "spawn", Sent::Queued), (2, "attach", Sent::Carried)]);
+        assert_eq!(
+            requests(&state),
+            [(1, "spawn", Sent::Queued), (2, "attach", Sent::Carried)]
+        );
 
         for (eager, expected) in [(false, Next::End), (true, Next::Retry)] {
             let mut state = after_a_link();
@@ -6419,13 +8193,24 @@ mod tests {
     fn an_unused_relay_ends_idle_after_it_was_last_in_use() {
         let (idle, close_limit) = (Duration::from_secs(60), Duration::from_secs(300));
         let (t0, ms) = (Instant::now(), Duration::from_millis(1));
-        let wait = |wait: Duration| IdleStep { given_up: Vec::new(), then: Then::Wait(wait) };
+        let wait = |wait: Duration| IdleStep {
+            given_up: Vec::new(),
+            then: Then::Wait(wait),
+        };
         let look = wait(Duration::from_secs(12));
         let mut state = State::default();
-        let step = |state: &mut State, at: Duration, eager: bool| state.idle_step(t0 + at, eager, idle, close_limit, "A8");
+        let step = |state: &mut State, at: Duration, eager: bool| {
+            state.idle_step(t0 + at, eager, idle, close_limit, "A8")
+        };
 
         assert_eq!(step(&mut state, Duration::ZERO, false), look);
-        assert_eq!(state.idle, Idle::Since { at: t0, given_up: None });
+        assert_eq!(
+            state.idle,
+            Idle::Since {
+                at: t0,
+                given_up: None
+            }
+        );
         assert_eq!(step(&mut state, idle - ms, false), look);
         // In use: the time starts over once it isn't.
         let (sink, _tab) = fake::sink();
@@ -6435,7 +8220,13 @@ mod tests {
         state.sessions.clear();
         let unused = idle + Duration::from_secs(1);
         assert_eq!(step(&mut state, unused, false), look);
-        assert_eq!(state.idle, Idle::Since { at: t0 + unused, given_up: None });
+        assert_eq!(
+            state.idle,
+            Idle::Since {
+                at: t0 + unused,
+                given_up: None
+            }
+        );
         // Eager: in use, whatever uses it.
         assert_eq!(step(&mut state, unused + idle, true), look);
         assert_eq!(state.idle, Idle::InUse);
@@ -6443,12 +8234,21 @@ mod tests {
         assert_eq!(step(&mut state, unused, false), look);
         assert_eq!(state.ended, None);
         let why = "the connection was no longer used";
-        assert_eq!(step(&mut state, unused + idle, false), IdleStep { given_up: Vec::new(), then: Then::End(why.into()) });
+        assert_eq!(
+            step(&mut state, unused + idle, false),
+            IdleStep {
+                given_up: Vec::new(),
+                then: Then::End(why.into())
+            }
+        );
         assert_eq!(state.ended.as_deref(), Some(why));
 
         // The looks are a millisecond apart at least.
         let mut state = State::default();
-        assert_eq!(state.idle_step(t0, false, Duration::from_millis(2), close_limit, "A8"), wait(ms));
+        assert_eq!(
+            state.idle_step(t0, false, Duration::from_millis(2), close_limit, "A8"),
+            wait(ms)
+        );
     }
 
     /// 4.3: with no link up, the `CLOSE`s are given up `close_limit` after
@@ -6464,13 +8264,38 @@ mod tests {
         state.closing(3, t0 + secs(10));
         // In use while the closes wait, looking when they are due.
         let step = state.idle_step(t0 + secs(295), false, idle, close_limit, "A8");
-        assert_eq!(step, IdleStep { given_up: Vec::new(), then: Then::Wait(secs(5)) });
-        let why = "not ending sessions 7, 3 on A8: it couldn't be reached within 5 minutes of the close";
+        assert_eq!(
+            step,
+            IdleStep {
+                given_up: Vec::new(),
+                then: Then::Wait(secs(5))
+            }
+        );
+        let why =
+            "not ending sessions 7, 3 on A8: it couldn't be reached within 5 minutes of the close";
         let step = state.idle_step(t0 + secs(300), false, idle, close_limit, "A8");
-        assert_eq!(step, IdleStep { given_up: vec![7, 3], then: Then::Wait(secs(12)) });
-        assert_eq!(state.idle, Idle::Since { at: t0 + secs(300), given_up: Some(why.into()) });
+        assert_eq!(
+            step,
+            IdleStep {
+                given_up: vec![7, 3],
+                then: Then::Wait(secs(12))
+            }
+        );
+        assert_eq!(
+            state.idle,
+            Idle::Since {
+                at: t0 + secs(300),
+                given_up: Some(why.into())
+            }
+        );
         let step = state.idle_step(t0 + secs(360), false, idle, close_limit, "A8");
-        assert_eq!(step, IdleStep { given_up: Vec::new(), then: Then::End(why.into()) });
+        assert_eq!(
+            step,
+            IdleStep {
+                given_up: Vec::new(),
+                then: Then::End(why.into())
+            }
+        );
         assert_eq!(state.ended.as_deref(), Some(why));
     }
 
@@ -6481,7 +8306,8 @@ mod tests {
         let (idle, close_limit) = (Duration::from_secs(60), Duration::from_secs(300));
         let secs = Duration::from_secs;
         let t0 = Instant::now();
-        let why = "not ending session 7 on A8: it couldn't be reached within 5 minutes of the close";
+        let why =
+            "not ending session 7 on A8: it couldn't be reached within 5 minutes of the close";
         for eager in [false, true] {
             let mut state = State::default();
             state.closing(7, t0);
@@ -6496,20 +8322,33 @@ mod tests {
             state.sessions.clear();
             state.idle_step(t0 + secs(301), false, idle, close_limit, "A8");
             let step = state.idle_step(t0 + secs(361), false, idle, close_limit, "A8");
-            assert_eq!(step.then, Then::End("the connection was no longer used".into()), "eager {eager}");
+            assert_eq!(
+                step.then,
+                Then::End("the connection was no longer used".into()),
+                "eager {eager}"
+            );
         }
         // Given up while unused, then used again: forgotten too.
         let mut state = State::default();
         state.closing(7, t0);
         state.idle_step(t0 + secs(300), false, idle, close_limit, "A8");
-        assert_eq!(state.idle, Idle::Since { at: t0 + secs(300), given_up: Some(why.into()) });
+        assert_eq!(
+            state.idle,
+            Idle::Since {
+                at: t0 + secs(300),
+                given_up: Some(why.into())
+            }
+        );
         let (sink, _tab) = fake::sink();
         state.show(1, Shown::new(sink, None));
         state.idle_step(t0 + secs(310), false, idle, close_limit, "A8");
         state.sessions.clear();
         state.idle_step(t0 + secs(320), false, idle, close_limit, "A8");
         let step = state.idle_step(t0 + secs(380), false, idle, close_limit, "A8");
-        assert_eq!(step.then, Then::End("the connection was no longer used".into()));
+        assert_eq!(
+            step.then,
+            Then::End("the connection was no longer used".into())
+        );
     }
 
     /// 4.3: an eager relay that nothing waits on pauses up to its eager cap
@@ -6525,7 +8364,11 @@ mod tests {
             (true, true, timings.eager_cap),
         ];
         for (eager, nothing_waits, cap) in cases {
-            assert_eq!(retry_cap(eager, nothing_waits, &timings), cap, "eager {eager}, nothing waits {nothing_waits}");
+            assert_eq!(
+                retry_cap(eager, nothing_waits, &timings),
+                cap,
+                "eager {eager}, nothing waits {nothing_waits}"
+            );
         }
         let mut state = State::default();
         state.on_listing.push(hook());
@@ -6549,13 +8392,37 @@ mod tests {
         let (old, _old_tab) = fake::sink();
         state.show(11, Shown::new(old.clone(), Some(key("old"))));
         let (spawn, sink, _answer) = spawn_waiting();
-        state.requests.insert(1, Pending { waiting: spawn, sent: Sent::Written });
-        let spawned = client::Spawned { req: 1, session: 11, pid: 1011, key: "k11".into() };
-        let Routed::Shown { sink: shown, answer, displaced, .. } = state.route_spawned(&spawned) else {
+        state.requests.insert(
+            1,
+            Pending {
+                waiting: spawn,
+                sent: Sent::Written,
+            },
+        );
+        let spawned = client::Spawned {
+            req: 1,
+            session: 11,
+            pid: 1011,
+            key: "k11".into(),
+        };
+        let Routed::Shown {
+            sink: shown,
+            answer,
+            displaced,
+            ..
+        } = state.route_spawned(&spawned)
+        else {
             panic!("not shown")
         };
         assert!(Arc::ptr_eq(&shown, &sink));
-        assert_eq!(answer, Started { session: 11, pid: 1011, key: Some(key("k11")) });
+        assert_eq!(
+            answer,
+            Started {
+                session: 11,
+                pid: 1011,
+                key: Some(key("k11"))
+            }
+        );
         assert!(displaced.is_some_and(|displaced| Arc::ptr_eq(&displaced.sink, &old)));
         assert!(state.shows(11, Some(&key("k11"))));
         assert!(state.requests.is_empty());
@@ -6563,21 +8430,54 @@ mod tests {
         // A core that predates keys sends none.
         let (spawn, ..) = spawn_waiting();
         state.requests.insert(2, Pending::queued(spawn));
-        let spawned = client::Spawned { req: 2, session: 12, pid: 1012, key: String::new() };
-        let Routed::Shown { answer, displaced, .. } = state.route_spawned(&spawned) else { panic!("not shown") };
+        let spawned = client::Spawned {
+            req: 2,
+            session: 12,
+            pid: 1012,
+            key: String::new(),
+        };
+        let Routed::Shown {
+            answer, displaced, ..
+        } = state.route_spawned(&spawned)
+        else {
+            panic!("not shown")
+        };
         assert_eq!((answer.key, displaced.is_none()), (None, true));
         assert!(state.shows(12, None));
 
         // Its spawner gave up.
-        let spawned = client::Spawned { req: 3, session: 13, pid: 1013, key: "k13".into() };
-        let Routed::Close { session: 13, fail: None } = state.route_spawned(&spawned) else { panic!("not closed") };
+        let spawned = client::Spawned {
+            req: 3,
+            session: 13,
+            pid: 1013,
+            key: "k13".into(),
+        };
+        let Routed::Close {
+            session: 13,
+            fail: None,
+        } = state.route_spawned(&spawned)
+        else {
+            panic!("not closed")
+        };
         // Another kind of request under its `req`.
         state.requests.insert(4, Pending::queued(list_waiting()));
-        let spawned = client::Spawned { req: 4, session: 14, pid: 1014, key: "k14".into() };
-        let Routed::Close { session, fail: Some((waiting, why)) } = state.route_spawned(&spawned) else {
+        let spawned = client::Spawned {
+            req: 4,
+            session: 14,
+            pid: 1014,
+            key: "k14".into(),
+        };
+        let Routed::Close {
+            session,
+            fail: Some((waiting, why)),
+        } = state.route_spawned(&spawned)
+        else {
             panic!("not closed with a failure")
         };
-        assert_eq!((session, kind(&waiting), why), (14, "list", "answered with SPAWNED"));
+        assert_eq!(
+            (session, kind(&waiting), why),
+            (14, "list", "answered with SPAWNED")
+        );
         assert!(state.requests.is_empty());
         assert_eq!(shown_ids(&state), [11, 12]);
     }
@@ -6589,8 +8489,20 @@ mod tests {
     fn a_replay_start_is_shown_for_its_attach_and_detached_otherwise() {
         let mut state = State::default();
         let (attach, sink) = attach_waiting(1, attach_request(7));
-        state.requests.insert(1, Pending { waiting: attach, sent: Sent::Written });
-        let Routed::Shown { sink: shown, answer, displaced, .. } = state.route_replay_start(1, 7, 99) else {
+        state.requests.insert(
+            1,
+            Pending {
+                waiting: attach,
+                sent: Sent::Written,
+            },
+        );
+        let Routed::Shown {
+            sink: shown,
+            answer,
+            displaced,
+            ..
+        } = state.route_replay_start(1, 7, 99)
+        else {
             panic!("not shown")
         };
         assert!(Arc::ptr_eq(&shown, &sink));
@@ -6599,16 +8511,27 @@ mod tests {
         assert!(state.shows(7, Some(&key("k7"))), "with the attach's key");
 
         // Its attacher gave up.
-        let Routed::Detach { session: 8, fail: None } = state.route_replay_start(2, 8, 100) else {
+        let Routed::Detach {
+            session: 8,
+            fail: None,
+        } = state.route_replay_start(2, 8, 100)
+        else {
             panic!("not detached")
         };
         // Another kind of request under its `req`.
         let (spawn, ..) = spawn_waiting();
         state.requests.insert(3, Pending::queued(spawn));
-        let Routed::Detach { session, fail: Some((waiting, why)) } = state.route_replay_start(3, 9, 101) else {
+        let Routed::Detach {
+            session,
+            fail: Some((waiting, why)),
+        } = state.route_replay_start(3, 9, 101)
+        else {
             panic!("not detached with a failure")
         };
-        assert_eq!((session, kind(&waiting), why), (9, "spawn", "answered with REPLAY_START"));
+        assert_eq!(
+            (session, kind(&waiting), why),
+            (9, "spawn", "answered with REPLAY_START")
+        );
         assert!(state.requests.is_empty());
         assert_eq!(shown_ids(&state), [7]);
     }
@@ -6622,12 +8545,19 @@ mod tests {
         let (sink, _tab) = fake::sink();
         shown.show(1, Shown::new(sink, None));
         let mut requested = State::default();
-        requested.requests.insert(1, Pending::queued(list_waiting()));
+        requested
+            .requests
+            .insert(1, Pending::queued(list_waiting()));
         let mut hooked = State::default();
         hooked.on_listing.push(hook());
         let mut closing = State::default();
         closing.closing(1, Instant::now());
-        for (what, state) in [("shown", shown), ("requested", requested), ("hooked", hooked), ("closing", closing)] {
+        for (what, state) in [
+            ("shown", shown),
+            ("requested", requested),
+            ("hooked", hooked),
+            ("closing", closing),
+        ] {
             assert!(state.in_use(), "{what}");
         }
     }
@@ -6692,7 +8622,10 @@ mod tests {
         stamp.touch(epoch + secs(3), secs(1));
         assert_eq!(stamp.deadline(), Some(epoch + secs(4)));
         stamp.touch(epoch, secs(u64::MAX / 2));
-        assert_eq!(stamp.deadline(), Some(epoch + Duration::from_millis(Stamp::HELD - 1)));
+        assert_eq!(
+            stamp.deadline(),
+            Some(epoch + Duration::from_millis(Stamp::HELD - 1))
+        );
         assert!(!stamp.expired());
         stamp.expire();
         assert!(stamp.expired());

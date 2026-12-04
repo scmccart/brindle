@@ -25,8 +25,8 @@
 //! [`menu_item_release`]: crate::components::menu::menu_item_release
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Point, Render, Styled, Subscription, Window, div,
+    App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, Styled, Subscription, Window, div,
 };
 
 use crate::components::menu::{
@@ -53,7 +53,10 @@ impl Default for ContextMenu {
 
 impl ContextMenu {
     pub fn new() -> Self {
-        Self { overlay: menu_overlay(), _selection: None }
+        Self {
+            overlay: menu_overlay(),
+            _selection: None,
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -82,7 +85,13 @@ impl ContextMenu {
     /// coordinates), highlighting nothing, and focuses it. A menu already
     /// open closes first. For a key or a call from code: no pointer
     /// gesture is under way.
-    pub fn open(&mut self, at: Point<Pixels>, entries: Vec<MenuEntry>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(
+        &mut self,
+        at: Point<Pixels>,
+        entries: Vec<MenuEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_from(at, entries, None, window, cx);
     }
 
@@ -95,7 +104,10 @@ impl ContextMenu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let press = MenuPress { button: event.button, position: event.position };
+        let press = MenuPress {
+            button: event.button,
+            position: event.position,
+        };
         self.open_from(event.position, entries, Some(press), window, cx);
     }
 
@@ -109,8 +121,14 @@ impl ContextMenu {
     ) {
         self.overlay.close(window, cx);
         let menu = cx.new(|cx| Menu::new(entries, MenuAnchor::at(at), press, cx));
-        self._selection = Some(forward_selection(&menu, |this: &mut Self| &mut this.overlay, window, cx));
-        self.overlay.open(menu, |this: &mut Self| &mut this.overlay, window, cx);
+        self._selection = Some(forward_selection(
+            &menu,
+            |this: &mut Self| &mut this.overlay,
+            window,
+            cx,
+        ));
+        self.overlay
+            .open(menu, |this: &mut Self| &mut this.overlay, window, cx);
     }
 
     /// Closes the menu without a choice; focus goes back.
@@ -125,7 +143,9 @@ impl ContextMenu {
 impl Render for ContextMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Out of flow, so it takes no room (or gap) where it is rendered.
-        div().absolute().children(render_menu(&self.overlay, window, cx))
+        div()
+            .absolute()
+            .children(render_menu(&self.overlay, window, cx))
     }
 }
 
@@ -136,7 +156,10 @@ pub trait ContextMenuTarget: InteractiveElement + Sized {
     /// tracks focus doesn't take focus from the menu that just opened, and
     /// an ancestor's own secondary-press handler (a window menu) doesn't
     /// run.
-    fn on_context_menu(self, open: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> Self {
+    fn on_context_menu(
+        self,
+        open: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_mouse_down(MouseButton::Right, move |event, window, cx| {
             set_modality(window, Modality::Pointer, cx);
             open(event, window, cx);

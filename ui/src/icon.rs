@@ -80,6 +80,10 @@ pub enum Icon {
     CircleDot,
     CircleCheck,
     CircleMinus,
+    /// A notice's, an answered permission's and a plan's lines.
+    Info,
+    ShieldX,
+    Route,
 }
 
 /// One stroke of an icon, in unit coordinates.
@@ -87,10 +91,19 @@ pub enum Icon {
 pub(crate) enum Stroke {
     /// Straight segments through the points.
     Polyline(&'static [(f32, f32)]),
-    Circle { center: (f32, f32), radius: f32 },
+    Circle {
+        center: (f32, f32),
+        radius: f32,
+    },
     /// A rectangle with its top-left corner at `(x, y)` and rounded corners
     /// of `radius` (zero for square ones).
-    Rect { x: f32, y: f32, width: f32, height: f32, radius: f32 },
+    Rect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+    },
 }
 
 /// The size of lucide's grid.
@@ -139,7 +152,13 @@ const SEARCH: &[Stroke] = &[
 
 /// A rectangle on lucide's grid, in unit coordinates.
 const fn rect(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Stroke {
-    Stroke::Rect { x: x / GRID, y: y / GRID, width: width / GRID, height: height / GRID, radius: radius / GRID }
+    Stroke::Rect {
+        x: x / GRID,
+        y: y / GRID,
+        width: width / GRID,
+        height: height / GRID,
+        radius: radius / GRID,
+    }
 }
 
 // lucide `plus`: M5 12h14, M12 5v14
@@ -186,9 +205,15 @@ const ARROW_DOWN: &[Stroke] = &[
     Stroke::Polyline(&[p(19., 12.), p(12., 19.), p(5., 12.)]),
 ];
 // lucide `columns-2`: rect width=18 height=18 x=3 y=3 rx=2, M12 3v18
-const COLUMNS_2: &[Stroke] = &[rect(3., 3., 18., 18., 2.), Stroke::Polyline(&[p(12., 3.), p(12., 21.)])];
+const COLUMNS_2: &[Stroke] = &[
+    rect(3., 3., 18., 18., 2.),
+    Stroke::Polyline(&[p(12., 3.), p(12., 21.)]),
+];
 // lucide `rows-2`: rect width=18 height=18 x=3 y=3 rx=2, M3 12h18
-const ROWS_2: &[Stroke] = &[rect(3., 3., 18., 18., 2.), Stroke::Polyline(&[p(3., 12.), p(21., 12.)])];
+const ROWS_2: &[Stroke] = &[
+    rect(3., 3., 18., 18., 2.),
+    Stroke::Polyline(&[p(3., 12.), p(21., 12.)]),
+];
 // lucide `lock`: rect width=18 height=11 x=3 y=11 rx=2, M7 11V7a5 5 0 0 1 10 0v4,
 // the shackle's arc (radius 5 about (12, 7)) drawn as chords every 22.5 degrees.
 const LOCK: &[Stroke] = &[
@@ -242,7 +267,13 @@ const TRIANGLE_ALERT: &[Stroke] = &[
 // arc, which stops 26.3 degrees short of the corner's end, through its own.
 const CLIPBOARD_PASTE: &[Stroke] = &[
     Stroke::Polyline(&[p(11., 14.), p(21., 14.)]),
-    Stroke::Polyline(&[p(16., 4.), p(18., 4.), p(19.414, 4.586), p(20., 6.), p(20., 7.344)]),
+    Stroke::Polyline(&[
+        p(16., 4.),
+        p(18., 4.),
+        p(19.414, 4.586),
+        p(20., 6.),
+        p(20., 7.344),
+    ]),
     Stroke::Polyline(&[p(17., 18.), p(21., 14.), p(17., 10.)]),
     Stroke::Polyline(&[
         p(8., 4.),
@@ -275,7 +306,46 @@ const BAN: &[Stroke] = &[
 // 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z,
 // m21.854 2.147-10.94 10.939
 const SEND: &[Stroke] = &[
-    Stroke::Polyline(&[p(14.536, 21.686), p(14.594, 21.792), p(14.677, 21.881), p(14.778, 21.948), p(14.892, 21.988), p(15.013, 22.), p(15.133, 21.982), p(15.245, 21.936), p(15.343, 21.864), p(15.42, 21.771), p(15.473, 21.662), p(21.973, 2.662), p(22., 2.541), p(21.996, 2.416), p(21.962, 2.297), p(21.898, 2.19), p(21.81, 2.102), p(21.703, 2.038), p(21.584, 2.004), p(21.459, 2.), p(21.338, 2.027), p(2.338, 8.527), p(2.229, 8.58), p(2.136, 8.657), p(2.064, 8.755), p(2.018, 8.867), p(2., 8.987), p(2.012, 9.108), p(2.052, 9.222), p(2.119, 9.323), p(2.208, 9.406), p(2.314, 9.464), p(10.244, 12.644), p(10.601, 12.831), p(10.914, 13.085), p(11.169, 13.397), p(11.356, 13.754), p(14.536, 21.686)]),
+    Stroke::Polyline(&[
+        p(14.536, 21.686),
+        p(14.594, 21.792),
+        p(14.677, 21.881),
+        p(14.778, 21.948),
+        p(14.892, 21.988),
+        p(15.013, 22.),
+        p(15.133, 21.982),
+        p(15.245, 21.936),
+        p(15.343, 21.864),
+        p(15.42, 21.771),
+        p(15.473, 21.662),
+        p(21.973, 2.662),
+        p(22., 2.541),
+        p(21.996, 2.416),
+        p(21.962, 2.297),
+        p(21.898, 2.19),
+        p(21.81, 2.102),
+        p(21.703, 2.038),
+        p(21.584, 2.004),
+        p(21.459, 2.),
+        p(21.338, 2.027),
+        p(2.338, 8.527),
+        p(2.229, 8.58),
+        p(2.136, 8.657),
+        p(2.064, 8.755),
+        p(2.018, 8.867),
+        p(2., 8.987),
+        p(2.012, 9.108),
+        p(2.052, 9.222),
+        p(2.119, 9.323),
+        p(2.208, 9.406),
+        p(2.314, 9.464),
+        p(10.244, 12.644),
+        p(10.601, 12.831),
+        p(10.914, 13.085),
+        p(11.169, 13.397),
+        p(11.356, 13.754),
+        p(14.536, 21.686),
+    ]),
     Stroke::Polyline(&[p(21.854, 2.147), p(10.914, 13.086)]),
 ];
 // lucide `brain`: M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0
@@ -285,9 +355,109 @@ const SEND: &[Stroke] = &[
 // M19.938 10.5a4 4 0 0 1 .585.396, M6 18a4 4 0 0 1-1.967-.516,
 // M19.967 17.484A4 4 0 0 1 18 18)
 const BRAIN: &[Stroke] = &[
-    Stroke::Polyline(&[p(12., 5.), p(11.912, 4.271), p(11.65, 3.585), p(11.229, 2.984), p(10.675, 2.502), p(10.021, 2.17), p(9.305, 2.007), p(8.571, 2.022), p(7.863, 2.215), p(7.223, 2.574), p(6.689, 3.078), p(6.293, 3.697), p(6.06, 4.393), p(6.003, 5.125), p(5.044, 5.509), p(4.216, 6.126), p(3.573, 6.935), p(3.158, 7.881), p(3., 8.902), p(3.109, 9.93), p(3.477, 10.895), p(2.804, 11.594), p(2.318, 12.434), p(2.05, 13.366), p(2.013, 14.336), p(2.212, 15.286), p(2.633, 16.16), p(3.252, 16.907), p(4.033, 17.483), p(4.03, 18.486), p(4.277, 19.459), p(4.758, 20.339), p(5.443, 21.072), p(6.289, 21.611), p(7.242, 21.923), p(8.244, 21.988), p(9.229, 21.802), p(10.138, 21.377), p(10.912, 20.738), p(11.503, 19.927), p(11.873, 18.995), p(12., 18.), p(12., 5.)]),
-    Stroke::Polyline(&[p(12., 5.), p(12.088, 4.271), p(12.35, 3.585), p(12.771, 2.984), p(13.325, 2.502), p(13.979, 2.17), p(14.695, 2.007), p(15.429, 2.022), p(16.137, 2.215), p(16.777, 2.574), p(17.311, 3.078), p(17.707, 3.697), p(17.94, 4.393), p(17.997, 5.125), p(18.956, 5.509), p(19.784, 6.126), p(20.427, 6.935), p(20.842, 7.881), p(21., 8.902), p(20.891, 9.93), p(20.523, 10.895), p(21.196, 11.594), p(21.682, 12.434), p(21.95, 13.366), p(21.987, 14.336), p(21.788, 15.286), p(21.367, 16.16), p(20.748, 16.907), p(19.967, 17.483), p(19.97, 18.486), p(19.723, 19.459), p(19.242, 20.339), p(18.557, 21.072), p(17.711, 21.611), p(16.758, 21.923), p(15.756, 21.988), p(14.771, 21.802), p(13.862, 21.377), p(13.088, 20.738), p(12.497, 19.927), p(12.127, 18.995), p(12., 18.), p(12., 5.)]),
-    Stroke::Polyline(&[p(15., 13.), p(14.05, 12.534), p(13.236, 11.859), p(12.601, 11.013), p(12.181, 10.042), p(12., 9.), p(11.819, 10.042), p(11.399, 11.013), p(10.764, 11.859), p(9.95, 12.534), p(9., 13.)]),
+    Stroke::Polyline(&[
+        p(12., 5.),
+        p(11.912, 4.271),
+        p(11.65, 3.585),
+        p(11.229, 2.984),
+        p(10.675, 2.502),
+        p(10.021, 2.17),
+        p(9.305, 2.007),
+        p(8.571, 2.022),
+        p(7.863, 2.215),
+        p(7.223, 2.574),
+        p(6.689, 3.078),
+        p(6.293, 3.697),
+        p(6.06, 4.393),
+        p(6.003, 5.125),
+        p(5.044, 5.509),
+        p(4.216, 6.126),
+        p(3.573, 6.935),
+        p(3.158, 7.881),
+        p(3., 8.902),
+        p(3.109, 9.93),
+        p(3.477, 10.895),
+        p(2.804, 11.594),
+        p(2.318, 12.434),
+        p(2.05, 13.366),
+        p(2.013, 14.336),
+        p(2.212, 15.286),
+        p(2.633, 16.16),
+        p(3.252, 16.907),
+        p(4.033, 17.483),
+        p(4.03, 18.486),
+        p(4.277, 19.459),
+        p(4.758, 20.339),
+        p(5.443, 21.072),
+        p(6.289, 21.611),
+        p(7.242, 21.923),
+        p(8.244, 21.988),
+        p(9.229, 21.802),
+        p(10.138, 21.377),
+        p(10.912, 20.738),
+        p(11.503, 19.927),
+        p(11.873, 18.995),
+        p(12., 18.),
+        p(12., 5.),
+    ]),
+    Stroke::Polyline(&[
+        p(12., 5.),
+        p(12.088, 4.271),
+        p(12.35, 3.585),
+        p(12.771, 2.984),
+        p(13.325, 2.502),
+        p(13.979, 2.17),
+        p(14.695, 2.007),
+        p(15.429, 2.022),
+        p(16.137, 2.215),
+        p(16.777, 2.574),
+        p(17.311, 3.078),
+        p(17.707, 3.697),
+        p(17.94, 4.393),
+        p(17.997, 5.125),
+        p(18.956, 5.509),
+        p(19.784, 6.126),
+        p(20.427, 6.935),
+        p(20.842, 7.881),
+        p(21., 8.902),
+        p(20.891, 9.93),
+        p(20.523, 10.895),
+        p(21.196, 11.594),
+        p(21.682, 12.434),
+        p(21.95, 13.366),
+        p(21.987, 14.336),
+        p(21.788, 15.286),
+        p(21.367, 16.16),
+        p(20.748, 16.907),
+        p(19.967, 17.483),
+        p(19.97, 18.486),
+        p(19.723, 19.459),
+        p(19.242, 20.339),
+        p(18.557, 21.072),
+        p(17.711, 21.611),
+        p(16.758, 21.923),
+        p(15.756, 21.988),
+        p(14.771, 21.802),
+        p(13.862, 21.377),
+        p(13.088, 20.738),
+        p(12.497, 19.927),
+        p(12.127, 18.995),
+        p(12., 18.),
+        p(12., 5.),
+    ]),
+    Stroke::Polyline(&[
+        p(15., 13.),
+        p(14.05, 12.534),
+        p(13.236, 11.859),
+        p(12.601, 11.013),
+        p(12.181, 10.042),
+        p(12., 9.),
+        p(11.819, 10.042),
+        p(11.399, 11.013),
+        p(10.764, 11.859),
+        p(9.95, 12.534),
+        p(9., 13.),
+    ]),
     Stroke::Polyline(&[p(17.599, 6.5), p(17.882, 5.837), p(17.998, 5.125)]),
     Stroke::Polyline(&[p(6.003, 5.125), p(6.119, 5.837), p(6.401, 6.5)]),
     Stroke::Polyline(&[p(3.477, 10.896), p(3.761, 10.685), p(4.062, 10.5)]),
@@ -298,8 +468,43 @@ const BRAIN: &[Stroke] = &[
 // lucide `file-text`: M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0
 // 2-2V7Z, M14 2v4a2 2 0 0 0 2 2h4, M10 9H8, M16 13H8, M16 17H8
 const FILE_TEXT: &[Stroke] = &[
-    Stroke::Polyline(&[p(15., 2.), p(6., 2.), p(5.482, 2.068), p(5., 2.268), p(4.586, 2.586), p(4.268, 3.), p(4.068, 3.482), p(4., 4.), p(4., 20.), p(4.068, 20.518), p(4.268, 21.), p(4.586, 21.414), p(5., 21.732), p(5.482, 21.932), p(6., 22.), p(18., 22.), p(18.518, 21.932), p(19., 21.732), p(19.414, 21.414), p(19.732, 21.), p(19.932, 20.518), p(20., 20.), p(20., 7.), p(15., 2.)]),
-    Stroke::Polyline(&[p(14., 2.), p(14., 6.), p(14.068, 6.518), p(14.268, 7.), p(14.586, 7.414), p(15., 7.732), p(15.482, 7.932), p(16., 8.), p(20., 8.)]),
+    Stroke::Polyline(&[
+        p(15., 2.),
+        p(6., 2.),
+        p(5.482, 2.068),
+        p(5., 2.268),
+        p(4.586, 2.586),
+        p(4.268, 3.),
+        p(4.068, 3.482),
+        p(4., 4.),
+        p(4., 20.),
+        p(4.068, 20.518),
+        p(4.268, 21.),
+        p(4.586, 21.414),
+        p(5., 21.732),
+        p(5.482, 21.932),
+        p(6., 22.),
+        p(18., 22.),
+        p(18.518, 21.932),
+        p(19., 21.732),
+        p(19.414, 21.414),
+        p(19.732, 21.),
+        p(19.932, 20.518),
+        p(20., 20.),
+        p(20., 7.),
+        p(15., 2.),
+    ]),
+    Stroke::Polyline(&[
+        p(14., 2.),
+        p(14., 6.),
+        p(14.068, 6.518),
+        p(14.268, 7.),
+        p(14.586, 7.414),
+        p(15., 7.732),
+        p(15.482, 7.932),
+        p(16., 8.),
+        p(20., 8.),
+    ]),
     Stroke::Polyline(&[p(10., 9.), p(8., 9.)]),
     Stroke::Polyline(&[p(16., 13.), p(8., 13.)]),
     Stroke::Polyline(&[p(16., 17.), p(8., 17.)]),
@@ -308,15 +513,88 @@ const FILE_TEXT: &[Stroke] = &[
 // 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z,
 // m15 5 4 4
 const PENCIL: &[Stroke] = &[
-    Stroke::Polyline(&[p(21.174, 6.812), p(21.622, 6.228), p(21.904, 5.548), p(22., 4.819), p(21.904, 4.089), p(21.622, 3.409), p(21.174, 2.826), p(20.591, 2.377), p(19.911, 2.096), p(19.181, 2.), p(18.452, 2.096), p(17.772, 2.377), p(17.188, 2.825), p(3.842, 16.174), p(3.541, 16.558), p(3.342, 17.004), p(2.021, 21.356), p(2.001, 21.474), p(2.009, 21.593), p(2.045, 21.706), p(2.107, 21.808), p(2.192, 21.893), p(2.294, 21.955), p(2.407, 21.99), p(2.526, 21.998), p(2.644, 21.978), p(6.997, 20.658), p(7.443, 20.46), p(7.827, 20.161), p(21.174, 6.812)]),
+    Stroke::Polyline(&[
+        p(21.174, 6.812),
+        p(21.622, 6.228),
+        p(21.904, 5.548),
+        p(22., 4.819),
+        p(21.904, 4.089),
+        p(21.622, 3.409),
+        p(21.174, 2.826),
+        p(20.591, 2.377),
+        p(19.911, 2.096),
+        p(19.181, 2.),
+        p(18.452, 2.096),
+        p(17.772, 2.377),
+        p(17.188, 2.825),
+        p(3.842, 16.174),
+        p(3.541, 16.558),
+        p(3.342, 17.004),
+        p(2.021, 21.356),
+        p(2.001, 21.474),
+        p(2.009, 21.593),
+        p(2.045, 21.706),
+        p(2.107, 21.808),
+        p(2.192, 21.893),
+        p(2.294, 21.955),
+        p(2.407, 21.99),
+        p(2.526, 21.998),
+        p(2.644, 21.978),
+        p(6.997, 20.658),
+        p(7.443, 20.46),
+        p(7.827, 20.161),
+        p(21.174, 6.812),
+    ]),
     Stroke::Polyline(&[p(15., 5.), p(19., 9.)]),
 ];
 // lucide `trash`: M3 6h18, M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6,
 // M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2
 const TRASH: &[Stroke] = &[
     Stroke::Polyline(&[p(3., 6.), p(21., 6.)]),
-    Stroke::Polyline(&[p(19., 6.), p(19., 20.), p(18.955, 20.373), p(18.828, 20.734), p(18.631, 21.072), p(18.375, 21.375), p(18.072, 21.631), p(17.734, 21.828), p(17.373, 21.955), p(17., 22.), p(7., 22.), p(6.627, 21.955), p(6.266, 21.828), p(5.928, 21.631), p(5.625, 21.375), p(5.369, 21.072), p(5.172, 20.734), p(5.045, 20.373), p(5., 20.), p(5., 6.)]),
-    Stroke::Polyline(&[p(8., 6.), p(8., 4.), p(8.045, 3.627), p(8.172, 3.266), p(8.369, 2.928), p(8.625, 2.625), p(8.928, 2.369), p(9.266, 2.172), p(9.627, 2.045), p(10., 2.), p(14., 2.), p(14.373, 2.045), p(14.734, 2.172), p(15.072, 2.369), p(15.375, 2.625), p(15.631, 2.928), p(15.828, 3.266), p(15.955, 3.627), p(16., 4.), p(16., 6.)]),
+    Stroke::Polyline(&[
+        p(19., 6.),
+        p(19., 20.),
+        p(18.955, 20.373),
+        p(18.828, 20.734),
+        p(18.631, 21.072),
+        p(18.375, 21.375),
+        p(18.072, 21.631),
+        p(17.734, 21.828),
+        p(17.373, 21.955),
+        p(17., 22.),
+        p(7., 22.),
+        p(6.627, 21.955),
+        p(6.266, 21.828),
+        p(5.928, 21.631),
+        p(5.625, 21.375),
+        p(5.369, 21.072),
+        p(5.172, 20.734),
+        p(5.045, 20.373),
+        p(5., 20.),
+        p(5., 6.),
+    ]),
+    Stroke::Polyline(&[
+        p(8., 6.),
+        p(8., 4.),
+        p(8.045, 3.627),
+        p(8.172, 3.266),
+        p(8.369, 2.928),
+        p(8.625, 2.625),
+        p(8.928, 2.369),
+        p(9.266, 2.172),
+        p(9.627, 2.045),
+        p(10., 2.),
+        p(14., 2.),
+        p(14.373, 2.045),
+        p(14.734, 2.172),
+        p(15.072, 2.369),
+        p(15.375, 2.625),
+        p(15.631, 2.928),
+        p(15.828, 3.266),
+        p(15.955, 3.627),
+        p(16., 4.),
+        p(16., 6.),
+    ]),
 ];
 // lucide `move`: M12 2v20, m15 19-3 3-3-3, m19 9 3 3-3 3, M2 12h20,
 // m5 9-3 3 3 3, m9 5 3-3 3 3
@@ -336,20 +614,89 @@ const TERMINAL: &[Stroke] = &[
 // lucide `globe`: circle cx=12 cy=12 r=10, M12 2a14.5 14.5 0 0 0 0 20
 // 14.5 14.5 0 0 0 0-20, M2 12h20
 const GLOBE: &[Stroke] = &[
-    Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
-    Stroke::Polyline(&[p(12., 2.), p(9.826, 4.955), p(8.464, 8.361), p(8., 12.), p(8.464, 15.639), p(9.826, 19.045), p(12., 22.), p(14.174, 19.045), p(15.536, 15.639), p(16., 12.), p(15.536, 8.361), p(14.174, 4.955), p(12., 2.)]),
+    Stroke::Circle {
+        center: p(12., 12.),
+        radius: 10. / GRID,
+    },
+    Stroke::Polyline(&[
+        p(12., 2.),
+        p(9.826, 4.955),
+        p(8.464, 8.361),
+        p(8., 12.),
+        p(8.464, 15.639),
+        p(9.826, 19.045),
+        p(12., 22.),
+        p(14.174, 19.045),
+        p(15.536, 15.639),
+        p(16., 12.),
+        p(15.536, 8.361),
+        p(14.174, 4.955),
+        p(12., 2.),
+    ]),
     Stroke::Polyline(&[p(2., 12.), p(22., 12.)]),
 ];
 // lucide `wrench`: M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0
 // l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91
 // a6 6 0 0 1 7.94-7.94l-3.76 3.76z
-const WRENCH: &[Stroke] = &[
-    Stroke::Polyline(&[p(14.7, 6.3), p(14.545, 6.506), p(14.447, 6.744), p(14.414, 7.), p(14.447, 7.256), p(14.545, 7.494), p(14.7, 7.7), p(16.3, 9.3), p(16.506, 9.455), p(16.744, 9.553), p(17., 9.586), p(17.256, 9.553), p(17.494, 9.455), p(17.7, 9.3), p(21.47, 5.53), p(21.904, 6.912), p(21.993, 8.359), p(21.733, 9.784), p(21.14, 11.106), p(20.246, 12.246), p(19.106, 13.14), p(17.784, 13.733), p(16.359, 13.993), p(14.912, 13.904), p(13.53, 13.47), p(6.62, 20.38), p(6.181, 20.717), p(5.669, 20.929), p(5.12, 21.001), p(4.571, 20.929), p(4.059, 20.717), p(3.62, 20.38), p(3.283, 19.941), p(3.071, 19.429), p(2.999, 18.88), p(3.071, 18.331), p(3.283, 17.819), p(3.62, 17.38), p(10.53, 10.47), p(10.096, 9.088), p(10.007, 7.641), p(10.267, 6.216), p(10.86, 4.894), p(11.754, 3.754), p(12.894, 2.86), p(14.216, 2.267), p(15.641, 2.007), p(17.088, 2.096), p(18.47, 2.53), p(14.7, 6.3)]),
-];
+const WRENCH: &[Stroke] = &[Stroke::Polyline(&[
+    p(14.7, 6.3),
+    p(14.545, 6.506),
+    p(14.447, 6.744),
+    p(14.414, 7.),
+    p(14.447, 7.256),
+    p(14.545, 7.494),
+    p(14.7, 7.7),
+    p(16.3, 9.3),
+    p(16.506, 9.455),
+    p(16.744, 9.553),
+    p(17., 9.586),
+    p(17.256, 9.553),
+    p(17.494, 9.455),
+    p(17.7, 9.3),
+    p(21.47, 5.53),
+    p(21.904, 6.912),
+    p(21.993, 8.359),
+    p(21.733, 9.784),
+    p(21.14, 11.106),
+    p(20.246, 12.246),
+    p(19.106, 13.14),
+    p(17.784, 13.733),
+    p(16.359, 13.993),
+    p(14.912, 13.904),
+    p(13.53, 13.47),
+    p(6.62, 20.38),
+    p(6.181, 20.717),
+    p(5.669, 20.929),
+    p(5.12, 21.001),
+    p(4.571, 20.929),
+    p(4.059, 20.717),
+    p(3.62, 20.38),
+    p(3.283, 19.941),
+    p(3.071, 19.429),
+    p(2.999, 18.88),
+    p(3.071, 18.331),
+    p(3.283, 17.819),
+    p(3.62, 17.38),
+    p(10.53, 10.47),
+    p(10.096, 9.088),
+    p(10.007, 7.641),
+    p(10.267, 6.216),
+    p(10.86, 4.894),
+    p(11.754, 3.754),
+    p(12.894, 2.86),
+    p(14.216, 2.267),
+    p(15.641, 2.007),
+    p(17.088, 2.096),
+    p(18.47, 2.53),
+    p(14.7, 6.3),
+])];
 // lucide `circle-alert`: circle cx=12 cy=12 r=10, M12 8v4, M12 16h.01 (the
 // dot a 2-unit rule centred on (12, 16), as in `triangle-alert`)
 const CIRCLE_ALERT: &[Stroke] = &[
-    Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
+    Stroke::Circle {
+        center: p(12., 12.),
+        radius: 10. / GRID,
+    },
     Stroke::Polyline(&[p(12., 8.), p(12., 12.)]),
     Stroke::Polyline(&[p(12., 15.), p(12., 17.)]),
 ];
@@ -383,8 +730,17 @@ const LOADER_CIRCLE: &[Stroke] = &[Stroke::Polyline(&[
 // top, (16.5, 11.328))
 const IMAGE: &[Stroke] = &[
     rect(3., 3., 18., 18., 2.),
-    Stroke::Circle { center: p(9., 9.), radius: 2. / GRID },
-    Stroke::Polyline(&[p(21., 15.), p(17.914, 11.914), p(16.5, 11.328), p(15.086, 11.914), p(6., 21.)]),
+    Stroke::Circle {
+        center: p(9., 9.),
+        radius: 2. / GRID,
+    },
+    Stroke::Polyline(&[
+        p(21., 15.),
+        p(17.914, 11.914),
+        p(16.5, 11.328),
+        p(15.086, 11.914),
+        p(6., 21.),
+    ]),
 ];
 
 // lucide `shield-check`: M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01
@@ -392,31 +748,143 @@ const IMAGE: &[Stroke] = &[
 // 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z, m9 12 2 2 4-4 (a review row,
 // OpenSpec change `agents-zone-review-fixes`)
 const SHIELD_CHECK: &[Stroke] = &[
-    Stroke::Polyline(&[p(20.0, 13.0), p(19.841, 14.761), p(19.388, 16.304), p(18.673, 17.647), p(17.73, 18.806), p(16.592, 19.799), p(15.292, 20.643), p(13.864, 21.354), p(12.34, 21.95), p(12.004, 22.003), p(11.67, 21.94), p(10.143, 21.348), p(8.712, 20.639), p(7.411, 19.797), p(6.271, 18.805), p(5.327, 17.646), p(4.612, 16.304), p(4.159, 14.761), p(4.0, 13.0), p(4.0, 6.0), p(4.076, 5.617), p(4.293, 5.293), p(4.617, 5.076), p(5.0, 5.0), p(6.036, 4.904), p(7.12, 4.633), p(8.217, 4.21), p(9.293, 3.661), p(10.312, 3.009), p(11.24, 2.28), p(11.595, 2.072), p(12.0, 2.0), p(12.405, 2.072), p(12.76, 2.28), p(13.691, 3.013), p(14.711, 3.665), p(15.786, 4.214), p(16.882, 4.635), p(17.965, 4.905), p(19.0, 5.0), p(19.383, 5.076), p(19.707, 5.293), p(19.924, 5.617), p(20.0, 6.0), p(20.0, 13.0)]),
+    Stroke::Polyline(&[
+        p(20.0, 13.0),
+        p(19.841, 14.761),
+        p(19.388, 16.304),
+        p(18.673, 17.647),
+        p(17.73, 18.806),
+        p(16.592, 19.799),
+        p(15.292, 20.643),
+        p(13.864, 21.354),
+        p(12.34, 21.95),
+        p(12.004, 22.003),
+        p(11.67, 21.94),
+        p(10.143, 21.348),
+        p(8.712, 20.639),
+        p(7.411, 19.797),
+        p(6.271, 18.805),
+        p(5.327, 17.646),
+        p(4.612, 16.304),
+        p(4.159, 14.761),
+        p(4.0, 13.0),
+        p(4.0, 6.0),
+        p(4.076, 5.617),
+        p(4.293, 5.293),
+        p(4.617, 5.076),
+        p(5.0, 5.0),
+        p(6.036, 4.904),
+        p(7.12, 4.633),
+        p(8.217, 4.21),
+        p(9.293, 3.661),
+        p(10.312, 3.009),
+        p(11.24, 2.28),
+        p(11.595, 2.072),
+        p(12.0, 2.0),
+        p(12.405, 2.072),
+        p(12.76, 2.28),
+        p(13.691, 3.013),
+        p(14.711, 3.665),
+        p(15.786, 4.214),
+        p(16.882, 4.635),
+        p(17.965, 4.905),
+        p(19.0, 5.0),
+        p(19.383, 5.076),
+        p(19.707, 5.293),
+        p(19.924, 5.617),
+        p(20.0, 6.0),
+        p(20.0, 13.0),
+    ]),
     Stroke::Polyline(&[p(9., 12.), p(11., 14.), p(15., 10.)]),
 ];
 
 // lucide `circle`: circle cx=12 cy=12 r=10
-const CIRCLE: &[Stroke] = &[Stroke::Circle { center: p(12., 12.), radius: 10. / GRID }];
+const CIRCLE: &[Stroke] = &[Stroke::Circle {
+    center: p(12., 12.),
+    radius: 10. / GRID,
+}];
 // lucide `circle-dot`: circle cx=12 cy=12 r=10, circle cx=12 cy=12 r=1 (its
 // stroke fills the dot)
 const CIRCLE_DOT: &[Stroke] = &[
-    Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
-    Stroke::Circle { center: p(12., 12.), radius: 1. / GRID },
+    Stroke::Circle {
+        center: p(12., 12.),
+        radius: 10. / GRID,
+    },
+    Stroke::Circle {
+        center: p(12., 12.),
+        radius: 1. / GRID,
+    },
 ];
 // lucide `circle-check`: circle cx=12 cy=12 r=10, m9 12 2 2 4-4
 const CIRCLE_CHECK: &[Stroke] = &[
-    Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
+    Stroke::Circle {
+        center: p(12., 12.),
+        radius: 10. / GRID,
+    },
     Stroke::Polyline(&[p(9., 12.), p(11., 14.), p(15., 10.)]),
 ];
 // lucide `circle-minus`: circle cx=12 cy=12 r=10, M8 12h8
 const CIRCLE_MINUS: &[Stroke] = &[
-    Stroke::Circle { center: p(12., 12.), radius: 10. / GRID },
+    Stroke::Circle {
+        center: p(12., 12.),
+        radius: 10. / GRID,
+    },
     Stroke::Polyline(&[p(8., 12.), p(16., 12.)]),
+];
+// lucide `info`: circle cx=12 cy=12 r=10, M12 16v-4, M12 8h.01 (a notice)
+const INFO: &[Stroke] = &[
+    Stroke::Circle {
+        center: p(12., 12.),
+        radius: 10. / GRID,
+    },
+    Stroke::Polyline(&[p(12., 16.), p(12., 12.)]),
+    Stroke::Polyline(&[p(12., 8.), p(12.01, 8.)]),
+];
+// lucide `shield-x`: the shield of `shield-check`, m14.5 9.5-5 5, m9.5 9.5 5 5
+// (a rejected or cancelled permission's line)
+const SHIELD_X: &[Stroke] = &[
+    SHIELD_CHECK[0],
+    Stroke::Polyline(&[p(14.5, 9.5), p(9.5, 14.5)]),
+    Stroke::Polyline(&[p(9.5, 9.5), p(14.5, 14.5)]),
+];
+// lucide `route`: circle cx=6 cy=19 r=3, M9 19h8.5a3.5 3.5 0 0 0 0-7h-11
+// a3.5 3.5 0 0 1 0-7H15, circle cx=18 cy=5 r=3 (a plan's line), its arcs
+// in eighths of a turn
+const ROUTE: &[Stroke] = &[
+    Stroke::Circle {
+        center: p(6., 19.),
+        radius: 3. / GRID,
+    },
+    Stroke::Polyline(&[
+        p(9., 19.),
+        p(17.5, 19.),
+        p(18.84, 18.73),
+        p(19.97, 17.97),
+        p(20.73, 16.84),
+        p(21., 15.5),
+        p(20.73, 14.16),
+        p(19.97, 13.03),
+        p(18.84, 12.27),
+        p(17.5, 12.),
+        p(6.5, 12.),
+        p(5.16, 11.73),
+        p(4.03, 10.97),
+        p(3.27, 9.84),
+        p(3., 8.5),
+        p(3.27, 7.16),
+        p(4.03, 6.03),
+        p(5.16, 5.27),
+        p(6.5, 5.),
+        p(15., 5.),
+    ]),
+    Stroke::Circle {
+        center: p(18., 5.),
+        radius: 3. / GRID,
+    },
 ];
 
 impl Icon {
-    pub const ALL: [Icon; 35] = [
+    pub const ALL: [Icon; 38] = [
         Icon::Check,
         Icon::ChevronDown,
         Icon::ChevronUp,
@@ -452,6 +920,9 @@ impl Icon {
         Icon::CircleDot,
         Icon::CircleCheck,
         Icon::CircleMinus,
+        Icon::Info,
+        Icon::ShieldX,
+        Icon::Route,
     ];
 
     pub(crate) fn strokes(self) -> &'static [Stroke] {
@@ -491,6 +962,9 @@ impl Icon {
             Icon::CircleDot => CIRCLE_DOT,
             Icon::CircleCheck => CIRCLE_CHECK,
             Icon::CircleMinus => CIRCLE_MINUS,
+            Icon::Info => INFO,
+            Icon::ShieldX => SHIELD_X,
+            Icon::Route => ROUTE,
         }
     }
 
@@ -553,7 +1027,13 @@ impl Icon {
                     path.arc_to(radii, px(0.), false, true, at((cx + radius, cy)));
                     path.close();
                 }
-                Stroke::Rect { x, y, width, height, radius } => {
+                Stroke::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    radius,
+                } => {
                     let r = side * radius;
                     let radii = point(r, r);
                     let (right, bottom) = (x + width, y + height);
@@ -571,13 +1051,21 @@ impl Icon {
                 }
             }
         }
-        path.build().map_err(|error| PathError(format!("{error:#}")))
+        path.build()
+            .map_err(|error| PathError(format!("{error:#}")))
     }
 
     /// Strokes the icon into the largest square centred in `bounds`
     /// ([`Icon::path`]). A path that can't be built paints nothing, and is
     /// logged once for this icon.
-    fn paint(self, bounds: Bounds<Pixels>, color: Hsla, min_stroke: Option<Pixels>, turns: f32, window: &mut Window) {
+    fn paint(
+        self,
+        bounds: Bounds<Pixels>,
+        color: Hsla,
+        min_stroke: Option<Pixels>,
+        turns: f32,
+        window: &mut Window,
+    ) {
         let side = bounds.size.width.min(bounds.size.height);
         let origin = bounds.origin
             + point(
@@ -666,7 +1154,13 @@ impl IconElement {
 
 impl RenderOnce for IconElement {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let Self { icon, size, color, min_stroke, turns } = self;
+        let Self {
+            icon,
+            size,
+            color,
+            min_stroke,
+            turns,
+        } = self;
         canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {
@@ -692,7 +1186,12 @@ mod tests {
             Stroke::Polyline(points) => points.iter().fold(
                 (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
                 |(x0, y0, x1, y1), &(x, y)| {
-                    (x0.min(x - half), y0.min(y - half), x1.max(x + half), y1.max(y + half))
+                    (
+                        x0.min(x - half),
+                        y0.min(y - half),
+                        x1.max(x + half),
+                        y1.max(y + half),
+                    )
                 },
             ),
             Stroke::Circle {
@@ -702,7 +1201,13 @@ mod tests {
                 let r = radius + half;
                 (x - r, y - r, x + r, y + r)
             }
-            Stroke::Rect { x, y, width, height, .. } => (x - half, y - half, x + width + half, y + height + half),
+            Stroke::Rect {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => (x - half, y - half, x + width + half, y + height + half),
         }
     }
 
@@ -732,7 +1237,10 @@ mod tests {
                 for min_stroke in [None, Some(LEGIBLE_ICON_STROKE)] {
                     for origin in [point(px(0.), px(0.)), point(px(100.5), px(37.25))] {
                         let built = icon.path(origin, px(side), min_stroke);
-                        assert!(built.is_ok(), "{icon:?} at {side}px, {min_stroke:?}: {built:?}");
+                        assert!(
+                            built.is_ok(),
+                            "{icon:?} at {side}px, {min_stroke:?}: {built:?}"
+                        );
                     }
                 }
             }
@@ -744,7 +1252,8 @@ mod tests {
     /// turned.
     #[test]
     fn icons_turn_about_their_centre() {
-        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5;
+        let near =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5;
         assert_eq!(turn_point((0.25, 0.1), 0.), (0.25, 0.1));
         assert!(near(turn_point((1., 0.5), 0.25), (0.5, 1.)));
         assert!(near(turn_point((1., 0.5), 0.5), (0., 0.5)));
@@ -780,9 +1289,18 @@ mod tests {
                 if let Stroke::Circle { radius, .. } = stroke {
                     assert!(*radius > 0., "{icon:?}: empty circle");
                 }
-                if let Stroke::Rect { width, height, radius, .. } = stroke {
+                if let Stroke::Rect {
+                    width,
+                    height,
+                    radius,
+                    ..
+                } = stroke
+                {
                     assert!(*width > 0. && *height > 0., "{icon:?}: empty rectangle");
-                    assert!(*radius >= 0. && *radius * 2. <= width.min(*height), "{icon:?}: corners overlap");
+                    assert!(
+                        *radius >= 0. && *radius * 2. <= width.min(*height),
+                        "{icon:?}: corners overlap"
+                    );
                 }
                 for width in widths {
                     let (x0, y0, x1, y1) = extent(stroke, width);
@@ -810,11 +1328,24 @@ mod tests {
         assert_eq!((grid(center), (radius * GRID).round()), ((11., 11.), 8.));
         assert_eq!(Icon::X.strokes().len(), 2);
         // The split icons are lucide's 18-unit square with one rule through it.
-        for (icon, rule) in [(Icon::Columns2, [(12., 3.), (12., 21.)]), (Icon::Rows2, [(3., 12.), (21., 12.)])] {
-            let Stroke::Rect { x, y, width, height, radius } = icon.strokes()[0] else {
+        for (icon, rule) in [
+            (Icon::Columns2, [(12., 3.), (12., 21.)]),
+            (Icon::Rows2, [(3., 12.), (21., 12.)]),
+        ] {
+            let Stroke::Rect {
+                x,
+                y,
+                width,
+                height,
+                radius,
+            } = icon.strokes()[0]
+            else {
                 panic!("{icon:?} starts with its rectangle");
             };
-            assert_eq!([x, y, width, height, radius].map(|v| (v * GRID).round()), [3., 3., 18., 18., 2.]);
+            assert_eq!(
+                [x, y, width, height, radius].map(|v| (v * GRID).round()),
+                [3., 3., 18., 18., 2.]
+            );
             let Stroke::Polyline(line) = icon.strokes()[1] else {
                 panic!("{icon:?} ends with its rule");
             };
@@ -822,21 +1353,42 @@ mod tests {
         }
         // The lock is an 18 by 11 body and a shackle over it, whose arc is
         // radius 5 about (12, 7).
-        let Stroke::Rect { x, y, width, height, radius } = Icon::Lock.strokes()[0] else {
+        let Stroke::Rect {
+            x,
+            y,
+            width,
+            height,
+            radius,
+        } = Icon::Lock.strokes()[0]
+        else {
             panic!("lock starts with its body");
         };
-        assert_eq!([x, y, width, height, radius].map(|v| (v * GRID).round()), [3., 11., 18., 11., 2.]);
+        assert_eq!(
+            [x, y, width, height, radius].map(|v| (v * GRID).round()),
+            [3., 11., 18., 11., 2.]
+        );
         let Stroke::Polyline(shackle) = Icon::Lock.strokes()[1] else {
             panic!("lock ends with its shackle");
         };
-        let shackle: Vec<_> = shackle.iter().copied().map(|(x, y)| (x * GRID, y * GRID)).collect();
-        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        let shackle: Vec<_> = shackle
+            .iter()
+            .copied()
+            .map(|(x, y)| (x * GRID, y * GRID))
+            .collect();
+        let near =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
         assert!(near(shackle[0], (7., 11.)) && near(shackle[1], (7., 7.)));
         assert!(shackle.iter().any(|&pt| near(pt, (12., 2.))));
-        assert!(near(shackle[shackle.len() - 2], (17., 7.)) && near(shackle[shackle.len() - 1], (17., 11.)));
+        assert!(
+            near(shackle[shackle.len() - 2], (17., 7.))
+                && near(shackle[shackle.len() - 1], (17., 11.))
+        );
         for &(x, y) in &shackle[1..shackle.len() - 1] {
             let r = ((x - 12.).powi(2) + (y - 7.).powi(2)).sqrt();
-            assert!((r - 5.).abs() < 0.01 || (x - 7.).abs() < 0.01, "({x}, {y}) is off the arc: {r}");
+            assert!(
+                (r - 5.).abs() < 0.01 || (x - 7.).abs() < 0.01,
+                "({x}, {y}) is off the arc: {r}"
+            );
         }
         // The warning triangle is closed, its edges lucide's, with the
         // exclamation's bar and dot on its centre line.
@@ -845,37 +1397,74 @@ mod tests {
         let Stroke::Polyline(triangle) = strokes[0] else {
             panic!("triangle-alert starts with its triangle");
         };
-        let triangle: Vec<_> = triangle.iter().copied().map(|(x, y)| (x * GRID, y * GRID)).collect();
+        let triangle: Vec<_> = triangle
+            .iter()
+            .copied()
+            .map(|(x, y)| (x * GRID, y * GRID))
+            .collect();
         assert_eq!(triangle.first(), triangle.last(), "the triangle is closed");
-        for corner in [(21.73, 18.), (13.73, 4.), (10.25, 4.), (2.25, 18.), (4., 21.), (20., 21.)] {
-            assert!(triangle.iter().any(|&pt| near(pt, corner)), "{corner:?} is missing");
+        for corner in [
+            (21.73, 18.),
+            (13.73, 4.),
+            (10.25, 4.),
+            (2.25, 18.),
+            (4., 21.),
+            (20., 21.),
+        ] {
+            assert!(
+                triangle.iter().any(|&pt| near(pt, corner)),
+                "{corner:?} is missing"
+            );
         }
         for (stroke, (top, bottom)) in strokes[1..].iter().zip([(9., 13.), (16., 18.)]) {
             let Stroke::Polyline(line) = stroke else {
                 panic!("the exclamation is two rules");
             };
-            assert_eq!(line.iter().copied().map(grid).collect::<Vec<_>>(), [(12., top), (12., bottom)]);
+            assert_eq!(
+                line.iter().copied().map(grid).collect::<Vec<_>>(),
+                [(12., top), (12., bottom)]
+            );
         }
         // The paste icon: the clipboard's 8 by 4 clip at the top, its board
         // open on the right where an arrow comes out of it along y = 14.
         let strokes = Icon::ClipboardPaste.strokes();
         assert_eq!(strokes.len(), 5);
-        let Stroke::Rect { x, y, width, height, radius } = strokes[4] else {
+        let Stroke::Rect {
+            x,
+            y,
+            width,
+            height,
+            radius,
+        } = strokes[4]
+        else {
             panic!("clipboard-paste ends with its clip");
         };
-        assert_eq!([x, y, width, height, radius].map(|v| (v * GRID).round()), [8., 2., 8., 4., 1.]);
+        assert_eq!(
+            [x, y, width, height, radius].map(|v| (v * GRID).round()),
+            [8., 2., 8., 4., 1.]
+        );
         let Stroke::Polyline(shaft) = strokes[0] else {
             panic!("clipboard-paste starts with the arrow's shaft");
         };
-        assert_eq!(shaft.iter().copied().map(grid).collect::<Vec<_>>(), [(11., 14.), (21., 14.)]);
+        assert_eq!(
+            shaft.iter().copied().map(grid).collect::<Vec<_>>(),
+            [(11., 14.), (21., 14.)]
+        );
         let Stroke::Polyline(head) = strokes[2] else {
             panic!("the arrow's head is a polyline");
         };
-        assert_eq!(head.iter().copied().map(grid).collect::<Vec<_>>(), [(17., 18.), (21., 14.), (17., 10.)]);
+        assert_eq!(
+            head.iter().copied().map(grid).collect::<Vec<_>>(),
+            [(17., 18.), (21., 14.), (17., 10.)]
+        );
         let Stroke::Polyline(board) = strokes[3] else {
             panic!("the board is a polyline");
         };
-        let board: Vec<_> = board.iter().copied().map(|(x, y)| (x * GRID, y * GRID)).collect();
+        let board: Vec<_> = board
+            .iter()
+            .copied()
+            .map(|(x, y)| (x * GRID, y * GRID))
+            .collect();
         assert!(near(board[0], (8., 4.)) && near(board[board.len() - 1], (19.793, 20.887)));
         // Its last arc stays on the corner's circle, radius 2 about (18, 20).
         for &(x, y) in &board[board.len() - 2..] {
@@ -891,7 +1480,10 @@ mod tests {
         let Stroke::Polyline(bar) = Icon::Ban.strokes()[1] else {
             panic!("ban ends with its bar");
         };
-        assert_eq!(bar.iter().copied().map(grid).collect::<Vec<_>>(), [(5., 5.), (19., 19.)]);
+        assert_eq!(
+            bar.iter().copied().map(grid).collect::<Vec<_>>(),
+            [(5., 5.), (19., 19.)]
+        );
     }
 
     #[test]

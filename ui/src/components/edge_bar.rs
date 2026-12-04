@@ -26,8 +26,15 @@ impl EdgeBar {
     /// A bar filling `fraction` of the width from the left, in `color`.
     /// The fraction is clamped to 0.0–1.0; one that isn't a number is 0.
     pub fn new(fraction: f32, color: impl Into<Hsla>) -> Self {
-        let fraction = if fraction.is_nan() { 0. } else { fraction.clamp(0., 1.) };
-        Self { fraction, color: color.into() }
+        let fraction = if fraction.is_nan() {
+            0.
+        } else {
+            fraction.clamp(0., 1.)
+        };
+        Self {
+            fraction,
+            color: color.into(),
+        }
     }
 
     /// The share of the width it fills, 0.0–1.0.

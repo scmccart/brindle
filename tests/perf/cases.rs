@@ -36,17 +36,29 @@ pub fn spawn_with(ctx: &Ctx, label: &str, config: &str, args: &[&str]) -> Result
 }
 
 /// [`spawn_with`], with `env` set for Brindle after the isolation.
-pub fn spawn_env(ctx: &Ctx, label: &str, config: &str, args: &[&str], env: &[(&str, &str)]) -> Result<Child> {
+pub fn spawn_env(
+    ctx: &Ctx,
+    label: &str,
+    config: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<Child> {
     let config_path = ctx.dir.join(format!("{label}-config.toml"));
     std::fs::write(&config_path, config).map_err(|e| e.to_string())?;
-    let log = std::fs::File::create(ctx.dir.join(format!("{label}.log"))).map_err(|e| e.to_string())?;
+    let log =
+        std::fs::File::create(ctx.dir.join(format!("{label}.log"))).map_err(|e| e.to_string())?;
     let mut command = Command::new(&ctx.bin);
     // Every launch records the session and runs its tab in a terminal
     // server: never the user's directories or server.
     let state = ctx.dir.join("state");
     isolate(
         &mut command,
-        &Isolation { config: &config_path, state_dir: &state, server_dir: &ctx.server_dir, display: &ctx.display },
+        &Isolation {
+            config: &config_path,
+            state_dir: &state,
+            server_dir: &ctx.server_dir,
+            display: &ctx.display,
+        },
     );
     command
         .envs(env.iter().copied())
@@ -64,7 +76,10 @@ pub fn wait(mut child: Child, label: &str, limit: Duration) -> Result<String> {
         if Instant::now() > deadline {
             child.kill().ok();
             child.wait().ok();
-            return Err(format!("Brindle didn't exit within {}s; see {label}.log", limit.as_secs()));
+            return Err(format!(
+                "Brindle didn't exit within {}s; see {label}.log",
+                limit.as_secs()
+            ));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -79,14 +94,27 @@ pub fn latency_shell(ctx: &Ctx) -> Result<Measured> {
     let child = spawn(
         ctx,
         "brindle",
-        &["terminal", "Shell", "--latency-log", log.to_str().expect("utf-8 path"), "--latency-bench", &samples],
+        &[
+            "terminal",
+            "Shell",
+            "--latency-log",
+            log.to_str().expect("utf-8 path"),
+            "--latency-bench",
+            &samples,
+        ],
     )?;
     // Each keystroke waits at most 1 s for its echo, plus a short gap.
     let limit = Duration::from_secs(60) + Duration::from_millis(1050) * (ctx.samples as u32 + 10);
     let stdout = wait(child, "brindle", limit)?;
     ctx.save("brindle.out", &stdout);
-    let result: LatencyResult = parse_latency(&stdout).map_err(|e| format!("{e}; see brindle.log"))?;
-    ensure!(result.samples == ctx.samples as u64, "{} samples, expected {}", result.samples, ctx.samples);
+    let result: LatencyResult =
+        parse_latency(&stdout).map_err(|e| format!("{e}; see brindle.log"))?;
+    ensure!(
+        result.samples == ctx.samples as u64,
+        "{} samples, expected {}",
+        result.samples,
+        ctx.samples
+    );
     Ok(Measured::Latency(result))
 }
 
@@ -94,7 +122,10 @@ pub fn latency_shell(ctx: &Ctx) -> Result<Measured> {
 fn grid(path: &Path) -> Result<String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut fields = text.split_whitespace();
-    let (rows, cols) = (fields.next().ok_or("empty stty size")?, fields.next().ok_or("no columns in stty size")?);
+    let (rows, cols) = (
+        fields.next().ok_or("empty stty size")?,
+        fields.next().ok_or("no columns in stty size")?,
+    );
     Ok(format!("{cols}x{rows}"))
 }
 
@@ -102,10 +133,14 @@ fn grid(path: &Path) -> Result<String> {
 const VTEBENCH_LIMIT: Duration = Duration::from_secs(600);
 
 fn throughput_result(ctx: &Ctx, dat: &Path) -> Result<Measured> {
-    let text = std::fs::read_to_string(dat).map_err(|e| format!("no results ({e}); see brindle.log"))?;
+    let text =
+        std::fs::read_to_string(dat).map_err(|e| format!("no results ({e}); see brindle.log"))?;
     let mean_ms = parse_dat(&text).map_err(|e| format!("{}: {e}", dat.display()))?;
     ensure!(!mean_ms.is_empty(), "{} has no samples", dat.display());
-    Ok(Measured::Throughput(ThroughputResult { grid: grid(&ctx.dir.join("grid"))?, mean_ms }))
+    Ok(Measured::Throughput(ThroughputResult {
+        grid: grid(&ctx.dir.join("grid"))?,
+        mean_ms,
+    }))
 }
 
 pub fn throughput_brindle(ctx: &Ctx) -> Result<Measured> {

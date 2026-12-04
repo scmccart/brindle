@@ -149,7 +149,9 @@ pub(super) fn current(options: &[SessionOption], id: &str, value: &OptionValue) 
         .iter()
         .find(|option| option.id == id)
         .is_some_and(|option| match (&option.kind, value) {
-            (OptionControl::Select { current, .. }, OptionValue::Choice { value }) => current == value,
+            (OptionControl::Select { current, .. }, OptionValue::Choice { value }) => {
+                current == value
+            }
             (OptionControl::Toggle { on }, OptionValue::Toggle { on: wanted }) => on == wanted,
             (OptionControl::Select { .. }, OptionValue::Toggle { .. })
             | (OptionControl::Toggle { .. }, OptionValue::Choice { .. }) => false,
@@ -164,7 +166,8 @@ pub(super) fn next_starting(options: &[SessionOption], left: &[StartingOption]) 
         return None;
     }
     let model = left.iter().position(|wanted| {
-        named(options, &wanted.option).is_some_and(|option| option.category == OptionCategory::Model)
+        named(options, &wanted.option)
+            .is_some_and(|option| option.category == OptionCategory::Model)
     });
     Some(model.unwrap_or(0))
 }
@@ -257,7 +260,13 @@ impl Step<'_> {
         else {
             return None;
         };
-        Some((session.clone(), greeting.clone(), option.clone(), value.clone(), *applied))
+        Some((
+            session.clone(),
+            greeting.clone(),
+            option.clone(),
+            value.clone(),
+            *applied,
+        ))
     }
 }
 
@@ -265,7 +274,13 @@ impl Step<'_> {
 mod tests {
     use super::*;
 
-    fn select(id: &str, name: &str, category: OptionCategory, current: &str, choices: &[(&str, &str)]) -> SessionOption {
+    fn select(
+        id: &str,
+        name: &str,
+        category: OptionCategory,
+        current: &str,
+        choices: &[(&str, &str)],
+    ) -> SessionOption {
         SessionOption {
             id: id.into(),
             name: name.into(),
@@ -294,52 +309,90 @@ mod tests {
     /// the model list cut short.
     fn claude() -> Vec<SessionOption> {
         vec![
-            select("model", "Model", OptionCategory::Model, "opus", &[
-                ("default", "Default (recommended)"),
-                ("opus", "Opus 5.5"),
-                ("sonnet", "Sonnet 5.5"),
-                ("haiku", "Haiku 5.5"),
-            ]),
-            select("effort", "Effort", OptionCategory::ThoughtLevel, "medium", &[
-                ("default", "Default"),
-                ("low", "Low"),
-                ("medium", "Medium"),
-                ("high", "High"),
-                ("max", "Max"),
-            ]),
-            select("fast", "Fast mode", other("speed"), "off", &[("off", "Off"), ("on", "On")]),
-            select("mode", "Mode", OptionCategory::Mode, "auto", &[
-                ("default", "Manual"),
-                ("acceptEdits", "Accept edits"),
-                ("plan", "Plan"),
-                ("auto", "Auto"),
-                ("bypassPermissions", "Bypass permissions"),
-            ]),
+            select(
+                "model",
+                "Model",
+                OptionCategory::Model,
+                "opus",
+                &[
+                    ("default", "Default (recommended)"),
+                    ("opus", "Opus 5.5"),
+                    ("sonnet", "Sonnet 5.5"),
+                    ("haiku", "Haiku 5.5"),
+                ],
+            ),
+            select(
+                "effort",
+                "Effort",
+                OptionCategory::ThoughtLevel,
+                "medium",
+                &[
+                    ("default", "Default"),
+                    ("low", "Low"),
+                    ("medium", "Medium"),
+                    ("high", "High"),
+                    ("max", "Max"),
+                ],
+            ),
+            select(
+                "fast",
+                "Fast mode",
+                other("speed"),
+                "off",
+                &[("off", "Off"), ("on", "On")],
+            ),
+            select(
+                "mode",
+                "Mode",
+                OptionCategory::Mode,
+                "auto",
+                &[
+                    ("default", "Manual"),
+                    ("acceptEdits", "Accept edits"),
+                    ("plan", "Plan"),
+                    ("auto", "Auto"),
+                    ("bypassPermissions", "Bypass permissions"),
+                ],
+            ),
         ]
     }
 
     /// codex-acp 2.12's (`codex-acp-2.12.0-auth-terminal.log`).
     fn codex() -> Vec<SessionOption> {
         vec![
-            select("model", "Model", OptionCategory::Model, "gpt-6-luna", &[
-                ("gpt-6-luna", "6 Luna"),
-                ("gpt-5.6-terra", "5.6 Terra"),
-            ]),
-            select("reasoning_effort", "Reasoning effort", OptionCategory::ThoughtLevel, "medium", &[
-                ("low", "Low"),
-                ("medium", "Medium"),
-                ("high", "High"),
-            ]),
-            select("mode", "Mode", OptionCategory::Mode, "agent", &[
-                ("read-only", "Read-only"),
-                ("workspace-write", "Workspace access"),
-                ("agent", "Auto review"),
-                ("agent-full-access", "Full access"),
-            ]),
-            select("collaboration_mode", "Collaboration mode", other("collaboration_mode"), "default", &[
-                ("default", "Default"),
-                ("plan", "Plan"),
-            ]),
+            select(
+                "model",
+                "Model",
+                OptionCategory::Model,
+                "gpt-6-luna",
+                &[("gpt-6-luna", "6 Luna"), ("gpt-5.6-terra", "5.6 Terra")],
+            ),
+            select(
+                "reasoning_effort",
+                "Reasoning effort",
+                OptionCategory::ThoughtLevel,
+                "medium",
+                &[("low", "Low"), ("medium", "Medium"), ("high", "High")],
+            ),
+            select(
+                "mode",
+                "Mode",
+                OptionCategory::Mode,
+                "agent",
+                &[
+                    ("read-only", "Read-only"),
+                    ("workspace-write", "Workspace access"),
+                    ("agent", "Auto review"),
+                    ("agent-full-access", "Full access"),
+                ],
+            ),
+            select(
+                "collaboration_mode",
+                "Collaboration mode",
+                other("collaboration_mode"),
+                "default",
+                &[("default", "Default"), ("plan", "Plan")],
+            ),
         ]
     }
 
@@ -351,13 +404,31 @@ mod tests {
         let plan = format!("{BASE}plan");
         let autopilot = format!("{BASE}autopilot");
         vec![
-            select("mode", "Mode", OptionCategory::Mode, &agent, &[
-                (&agent, "Agent"),
-                (&plan, "Plan"),
-                (&autopilot, "Autopilot"),
-            ]),
-            select("model", "Model", OptionCategory::Model, "auto", &[("auto", "Auto")]),
-            select("allow_all", "Allow All", other("permissions"), "off", &[("on", "On"), ("off", "Off")]),
+            select(
+                "mode",
+                "Mode",
+                OptionCategory::Mode,
+                &agent,
+                &[
+                    (&agent, "Agent"),
+                    (&plan, "Plan"),
+                    (&autopilot, "Autopilot"),
+                ],
+            ),
+            select(
+                "model",
+                "Model",
+                OptionCategory::Model,
+                "auto",
+                &[("auto", "Auto")],
+            ),
+            select(
+                "allow_all",
+                "Allow All",
+                other("permissions"),
+                "off",
+                &[("on", "On"), ("off", "Off")],
+            ),
         ]
     }
 
@@ -386,39 +457,65 @@ mod tests {
     }
 
     fn choice_of(value: &str) -> OptionValue {
-        OptionValue::Choice { value: value.into() }
+        OptionValue::Choice {
+            value: value.into(),
+        }
     }
 
     #[test]
     fn a_category_word_names_the_option_of_that_category_whatever_its_id() {
-        assert_eq!(resolve(&claude(), &text("thought_level", "high")), Ok(("effort".into(), choice_of("high"))));
+        assert_eq!(
+            resolve(&claude(), &text("thought_level", "high")),
+            Ok(("effort".into(), choice_of("high")))
+        );
         assert_eq!(
             resolve(&codex(), &text("Thought_Level", "high")),
             Ok(("reasoning_effort".into(), choice_of("high")))
         );
-        assert_eq!(resolve(&codex(), &text("mode", "read-only")), Ok(("mode".into(), choice_of("read-only"))));
+        assert_eq!(
+            resolve(&codex(), &text("mode", "read-only")),
+            Ok(("mode".into(), choice_of("read-only")))
+        );
     }
 
     #[test]
     fn an_id_then_a_name_names_an_option() {
-        assert_eq!(resolve(&claude(), &text("effort", "max")), Ok(("effort".into(), choice_of("max"))));
+        assert_eq!(
+            resolve(&claude(), &text("effort", "max")),
+            Ok(("effort".into(), choice_of("max")))
+        );
         assert_eq!(
             resolve(&codex(), &text("collaboration_mode", "plan")),
             Ok(("collaboration_mode".into(), choice_of("plan")))
         );
-        assert_eq!(resolve(&claude(), &text("fast MODE", "on")), Ok(("fast".into(), choice_of("on"))));
+        assert_eq!(
+            resolve(&claude(), &text("fast MODE", "on")),
+            Ok(("fast".into(), choice_of("on")))
+        );
     }
 
     #[test]
     fn a_value_matches_a_choice_by_value_then_by_name_then_by_value_ignoring_case() {
         // Copilot's modes are valued by URL: only the name reaches them.
         let plan = "https://agentclientprotocol.com/protocol/session-modes#plan";
-        assert_eq!(resolve(&copilot(), &text("mode", "plan")), Ok(("mode".into(), choice_of(plan))));
-        assert_eq!(resolve(&claude(), &text("model", "sonnet")), Ok(("model".into(), choice_of("sonnet"))));
-        assert_eq!(resolve(&claude(), &text("mode", "Plan")), Ok(("mode".into(), choice_of("plan"))));
+        assert_eq!(
+            resolve(&copilot(), &text("mode", "plan")),
+            Ok(("mode".into(), choice_of(plan)))
+        );
+        assert_eq!(
+            resolve(&claude(), &text("model", "sonnet")),
+            Ok(("model".into(), choice_of("sonnet")))
+        );
+        assert_eq!(
+            resolve(&claude(), &text("mode", "Plan")),
+            Ok(("mode".into(), choice_of("plan")))
+        );
         // A name wins over a value ignoring case: Claude's "Manual" is
         // valued `default`.
-        assert_eq!(resolve(&claude(), &text("mode", "manual")), Ok(("mode".into(), choice_of("default"))));
+        assert_eq!(
+            resolve(&claude(), &text("mode", "manual")),
+            Ok(("mode".into(), choice_of("default")))
+        );
         assert_eq!(
             resolve(&claude(), &text("mode", "ACCEPTEDITS")),
             Ok(("mode".into(), choice_of("acceptEdits")))
@@ -431,10 +528,19 @@ mod tests {
 
     #[test]
     fn on_and_off_reach_an_on_off_select_and_a_toggle() {
-        assert_eq!(resolve(&claude(), &flag("fast", true)), Ok(("fast".into(), choice_of("on"))));
-        assert_eq!(resolve(&copilot(), &flag("allow_all", false)), Ok(("allow_all".into(), choice_of("off"))));
+        assert_eq!(
+            resolve(&claude(), &flag("fast", true)),
+            Ok(("fast".into(), choice_of("on")))
+        );
+        assert_eq!(
+            resolve(&copilot(), &flag("allow_all", false)),
+            Ok(("allow_all".into(), choice_of("off")))
+        );
         let options = vec![fast_toggle()];
-        assert_eq!(resolve(&options, &flag("fast", true)), Ok(("fast".into(), OptionValue::Toggle { on: true })));
+        assert_eq!(
+            resolve(&options, &flag("fast", true)),
+            Ok(("fast".into(), OptionValue::Toggle { on: true }))
+        );
         assert_eq!(
             resolve(&options, &text("Fast mode", "ON")),
             Ok(("fast".into(), OptionValue::Toggle { on: true }))
@@ -448,8 +554,16 @@ mod tests {
     #[test]
     fn misses_say_what_wasnt_found() {
         let missing = resolve(&claude(), &text("speed", "fast")).unwrap_err();
-        assert_eq!(missing, Unmatched::NoOption { key: "speed".into() });
-        assert_eq!(missing.to_string(), "the profile's starting option \"speed\" isn't one the agent offers");
+        assert_eq!(
+            missing,
+            Unmatched::NoOption {
+                key: "speed".into()
+            }
+        );
+        assert_eq!(
+            missing.to_string(),
+            "the profile's starting option \"speed\" isn't one the agent offers"
+        );
         let no_choice = resolve(&claude(), &text("model", "gpt")).unwrap_err();
         assert_eq!(
             no_choice.to_string(),
@@ -457,10 +571,18 @@ mod tests {
         );
         // An on/off value for a select of other choices, a word for a
         // toggle.
-        assert!(matches!(resolve(&claude(), &flag("model", true)), Err(Unmatched::NoChoice { .. })));
-        assert!(matches!(resolve(&[fast_toggle()], &text("fast", "maybe")), Err(Unmatched::NoChoice { .. })));
+        assert!(matches!(
+            resolve(&claude(), &flag("model", true)),
+            Err(Unmatched::NoChoice { .. })
+        ));
+        assert!(matches!(
+            resolve(&[fast_toggle()], &text("fast", "maybe")),
+            Err(Unmatched::NoChoice { .. })
+        ));
         // A key with a control character is cleaned in the notice.
-        let key = resolve(&claude(), &text("bad\u{1b}key", "x")).unwrap_err().to_string();
+        let key = resolve(&claude(), &text("bad\u{1b}key", "x"))
+            .unwrap_err()
+            .to_string();
         assert!(!key.contains('\u{1b}'), "{key:?}");
         // A category word with no option of that category, nor that id or
         // name, misses too.
@@ -474,13 +596,21 @@ mod tests {
     fn the_current_value_is_told_apart() {
         assert!(current(&claude(), "model", &choice_of("opus")));
         assert!(!current(&claude(), "model", &choice_of("sonnet")));
-        assert!(current(&[fast_toggle()], "fast", &OptionValue::Toggle { on: false }));
+        assert!(current(
+            &[fast_toggle()],
+            "fast",
+            &OptionValue::Toggle { on: false }
+        ));
         assert!(!current(&claude(), "nope", &choice_of("opus")));
     }
 
     #[test]
     fn a_model_value_goes_first_then_the_rest_in_order() {
-        let left = vec![text("mode", "plan"), text("effort", "high"), text("model", "sonnet")];
+        let left = vec![
+            text("mode", "plan"),
+            text("effort", "high"),
+            text("model", "sonnet"),
+        ];
         assert_eq!(next_starting(&claude(), &left), Some(2));
         let left = vec![text("mode", "plan"), text("effort", "high")];
         assert_eq!(next_starting(&claude(), &left), Some(0));
@@ -498,8 +628,8 @@ mod tests {
 /// reducer's harness.
 #[cfg(test)]
 mod applying {
-    use brindle_remote_protocol::serde_json::json;
     use brindle_remote_protocol::client::StartingValue;
+    use brindle_remote_protocol::serde_json::json;
     use brindle_transcript::{AgentState, Continuation, Event, OptionControl};
 
     use super::super::harness::*;
@@ -532,8 +662,10 @@ mod applying {
             "type": "select", "currentValue": model,
             "options": [{"value": "opus", "name": "Opus"}, {"value": "sonnet", "name": "Sonnet"}]})];
         if let Some(fast) = fast {
-            options.push(json!({"id": "fast", "name": "Fast mode", "category": "speed",
-                "type": "boolean", "currentValue": fast}));
+            options.push(
+                json!({"id": "fast", "name": "Fast mode", "category": "speed",
+                "type": "boolean", "currentValue": fast}),
+            );
         }
         Value::Array(options)
     }
@@ -553,7 +685,13 @@ mod applying {
     }
 
     fn current(agent: &Agent, id: &str) -> String {
-        let option = agent.s.transcript.options().iter().find(|option| option.id == id).expect("an option");
+        let option = agent
+            .s
+            .transcript
+            .options()
+            .iter()
+            .find(|option| option.id == id)
+            .expect("an option");
         match &option.kind {
             OptionControl::Select { current, .. } => current.clone(),
             OptionControl::Toggle { on } => on.to_string(),
@@ -570,7 +708,11 @@ mod applying {
 
     #[test]
     fn values_are_set_one_at_a_time_the_model_first_before_the_agent_is_ready() {
-        let mut agent = creating(vec![text("mode", "plan"), text("model", "Sonnet"), flag("fast", true)]);
+        let mut agent = creating(vec![
+            text("mode", "plan"),
+            text("model", "Sonnet"),
+            flag("fast", true),
+        ]);
         let out = agent.feed(&result(2, offering("s1")));
         // The conversation and the options, but not ready.
         assert_eq!(shape(&out.events), ["conversation", "options 3"]);
@@ -578,44 +720,76 @@ mod applying {
         assert!(applying(&agent));
         assert_eq!(*agent.agent_state(), AgentState::Starting);
         let set = agent.last("session/set_config_option");
-        assert_eq!((set["id"].clone(), set["params"]["configId"].clone()), (json!(3), json!("model")));
+        assert_eq!(
+            (set["id"].clone(), set["params"]["configId"].clone()),
+            (json!(3), json!("model"))
+        );
         assert_eq!(set["params"]["value"], json!("sonnet"));
         // Not ready for a prompt or a client's set meanwhile.
         assert_eq!(agent.prompt("hi").reply, Some(Err(Refused::NotReady)));
         let set = Command::SetOption {
             option: "model".into(),
-            value: OptionValue::Choice { value: "opus".into() },
+            value: OptionValue::Choice {
+                value: "opus".into(),
+            },
         };
         assert_eq!(agent.cmd(set).reply, Some(Err(Refused::NotReady)));
 
         // The model's answer, then the mode, from the session modes.
-        agent.feed(&result(3, json!({"configOptions": config("sonnet", Some(false))})));
+        agent.feed(&result(
+            3,
+            json!({"configOptions": config("sonnet", Some(false))}),
+        ));
         assert_eq!(current(&agent, "model"), "sonnet");
-        assert_eq!(agent.last("session/set_mode")["params"]["modeId"], json!("plan"));
+        assert_eq!(
+            agent.last("session/set_mode")["params"]["modeId"],
+            json!("plan")
+        );
         let out = agent.feed(&result(4, json!({})));
         assert_eq!(current(&agent, "mode"), "plan");
-        assert!(agent.notices().contains(&"Mode: Plan".to_owned()), "{:?}", agent.notices());
-        assert!(!out.events.iter().any(|event| matches!(event, Event::Agent { .. })));
+        assert!(
+            agent.notices().contains(&"Mode: Plan".to_owned()),
+            "{:?}",
+            agent.notices()
+        );
+        assert!(
+            !out.events
+                .iter()
+                .any(|event| matches!(event, Event::Agent { .. }))
+        );
 
         // Then the toggle, whose answer makes the agent ready.
         let set = agent.last("session/set_config_option");
         assert_eq!(set["id"], json!(5));
         assert_eq!(set["params"]["configId"], json!("fast"));
-        let out = agent.feed(&result(5, json!({"configOptions": config("sonnet", Some(true))})));
+        let out = agent.feed(&result(
+            5,
+            json!({"configOptions": config("sonnet", Some(true))}),
+        ));
         assert_eq!(current(&agent, "fast"), "true");
         assert!(ready(&agent));
         assert_eq!(out.checkpoint, Some(Moment::Started));
         assert!(agent.s.starting.is_empty());
         assert_eq!(
             agent.sent_methods(),
-            ["initialize", "session/new", "session/set_config_option", "session/set_mode", "session/set_config_option"]
+            [
+                "initialize",
+                "session/new",
+                "session/set_config_option",
+                "session/set_mode",
+                "session/set_config_option"
+            ]
         );
         assert_eq!(agent.turn("hi"), 6);
     }
 
     #[test]
     fn values_that_cant_be_set_are_notices_and_the_agent_becomes_ready() {
-        let mut agent = creating(vec![text("model", "gpt"), text("speed", "fast"), text("mode", "plan")]);
+        let mut agent = creating(vec![
+            text("model", "gpt"),
+            text("speed", "fast"),
+            text("mode", "plan"),
+        ]);
         agent.feed(&result(2, offering("s1")));
         // The model's value and `speed` are said; the mode is asked for.
         assert_eq!(
@@ -625,19 +799,35 @@ mod applying {
                 "the profile's starting option \"speed\" isn't one the agent offers",
             ]
         );
-        assert_eq!(agent.last("session/set_mode")["params"]["modeId"], json!("plan"));
+        assert_eq!(
+            agent.last("session/set_mode")["params"]["modeId"],
+            json!("plan")
+        );
         agent.feed(&error(3, -32602, "not now"));
         assert_eq!(current(&agent, "mode"), "default");
-        assert_eq!(agent.notices().last().map(String::as_str), Some("the agent didn't change Mode to Plan: not now"));
+        assert_eq!(
+            agent.notices().last().map(String::as_str),
+            Some("the agent didn't change Mode to Plan: not now")
+        );
         assert!(ready(&agent));
-        assert_eq!(agent.sent_methods(), ["initialize", "session/new", "session/set_mode"]);
+        assert_eq!(
+            agent.sent_methods(),
+            ["initialize", "session/new", "session/set_mode"]
+        );
     }
 
     #[test]
     fn a_value_already_current_sends_nothing() {
-        let mut agent = creating(vec![text("mode", "Default"), text("model", "opus"), flag("fast", false)]);
+        let mut agent = creating(vec![
+            text("mode", "Default"),
+            text("model", "opus"),
+            flag("fast", false),
+        ]);
         let out = agent.feed(&result(2, offering("s1")));
-        assert_eq!(shape(&out.events), ["conversation", "options 3", "agent ready"]);
+        assert_eq!(
+            shape(&out.events),
+            ["conversation", "options 3", "agent ready"]
+        );
         assert_eq!(agent.sent_methods(), ["initialize", "session/new"]);
         assert!(agent.notices().is_empty());
     }
@@ -647,9 +837,15 @@ mod applying {
         // Claude drops `fast` for some models.
         let mut agent = creating(vec![flag("fast", true), text("model", "sonnet")]);
         agent.feed(&result(2, offering("s1")));
-        assert_eq!(agent.last("session/set_config_option")["params"]["configId"], json!("model"));
+        assert_eq!(
+            agent.last("session/set_config_option")["params"]["configId"],
+            json!("model")
+        );
         agent.feed(&result(3, json!({"configOptions": config("sonnet", None)})));
-        assert_eq!(agent.notices(), ["the profile's starting option \"fast\" isn't one the agent offers"]);
+        assert_eq!(
+            agent.notices(),
+            ["the profile's starting option \"fast\" isn't one the agent offers"]
+        );
         assert!(ready(&agent));
     }
 
@@ -684,13 +880,17 @@ mod applying {
     #[test]
     fn a_choosing_sessions_new_conversation_sets_them() {
         let mut agent = Agent::new();
-        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into()).with_starting(vec![text("mode", "plan")]);
+        agent.s = AgentSession::choosing("/home/u/src".into(), "0.3.0".into())
+            .with_starting(vec![text("mode", "plan")]);
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, listing_offered()));
         agent.cmd(Command::Choose { conversation: None });
         agent.feed(&result(2, offering("s1")));
         assert!(applying(&agent));
-        assert_eq!(agent.last("session/set_mode")["params"]["modeId"], json!("plan"));
+        assert_eq!(
+            agent.last("session/set_mode")["params"]["modeId"],
+            json!("plan")
+        );
     }
 
     #[test]
@@ -708,7 +908,10 @@ mod applying {
         );
         assert_eq!(agent.last("session/set_mode")["id"], json!(4));
         // The lost answer, should it come, answers nothing.
-        agent.feed(&result(3, json!({"configOptions": config("sonnet", Some(false))})));
+        agent.feed(&result(
+            3,
+            json!({"configOptions": config("sonnet", Some(false))}),
+        ));
         assert_eq!(current(&agent, "model"), "opus");
         agent.feed(&result(4, json!({})));
         assert!(ready(&agent));

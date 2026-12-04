@@ -15,8 +15,8 @@
 //! badge can be cut; the crate's README lists the difference.
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Rems, SharedString,
-    Styled, TextRun, Window, div, font, px, rems,
+    AnyElement, App, Div, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Rems, SharedString, Styled, TextRun, Window, div, font, px, rems,
 };
 
 use crate::components::tabs::trigger_label;
@@ -58,12 +58,20 @@ pub struct Badge {
 impl Badge {
     /// A badge reading `label`, its text and border in `color`.
     pub fn new(label: impl Into<SharedString>, color: impl Into<Hsla>) -> Self {
-        Self { content: BadgeContent::Label(label.into()), color: color.into(), tooltip: None }
+        Self {
+            content: BadgeContent::Label(label.into()),
+            color: color.into(),
+            tooltip: None,
+        }
     }
 
     /// A badge that is `icon` alone, drawn in `color`.
     pub fn icon(icon: Icon, color: impl Into<Hsla>) -> Self {
-        Self { content: BadgeContent::Icon(icon), color: color.into(), tooltip: None }
+        Self {
+            content: BadgeContent::Icon(icon),
+            color: color.into(),
+            tooltip: None,
+        }
     }
 
     /// A tooltip shown while the pointer rests on the badge.
@@ -88,7 +96,11 @@ impl Badge {
     /// an ellipsis) after the title beside it has given way, and an icon
     /// badge keeps its size.
     fn element(self, cx: &App) -> AnyElement {
-        let Self { content, color, tooltip } = self;
+        let Self {
+            content,
+            color,
+            tooltip,
+        } = self;
         let element = match content {
             BadgeContent::Label(label) => {
                 let mut element = div();
@@ -109,11 +121,11 @@ impl Badge {
                     .font_weight(FontWeight::MEDIUM)
                     .child(trigger_label(label))
             }
-            BadgeContent::Icon(icon) => div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .child(icon.size(BADGE_ICON_SIZE).color(color).min_stroke(LEGIBLE_ICON_STROKE)),
+            BadgeContent::Icon(icon) => div().flex().flex_none().items_center().child(
+                icon.size(BADGE_ICON_SIZE)
+                    .color(color)
+                    .min_stroke(LEGIBLE_ICON_STROKE),
+            ),
         };
         // Drawn in the theme scope the badge is drawn in, if any.
         let scope = cx.scoped_theme();
@@ -167,7 +179,9 @@ pub(crate) fn title_and_badge(
     let kept = text_width(kept_title(&title, TITLE_KEEPS), text, window, cx);
     // A pixel over, so rounding never cuts a title that fits.
     let whole = text_width(title.clone(), text, window, cx) + px(1.);
-    let label = trigger_label(title).flex_basis(kept.min(whole)).max_w(whole);
+    let label = trigger_label(title)
+        .flex_basis(kept.min(whole))
+        .max_w(whole);
     (label, Some(badge.element(cx)))
 }
 
@@ -176,13 +190,19 @@ fn text_width(text: SharedString, style: TitleText, window: &mut Window, cx: &Ap
     let size = style.size.to_pixels(window.rem_size());
     let run = TextRun {
         len: text.len(),
-        font: gpui::Font { weight: style.weight, ..font(cx.ui_font()) },
+        font: gpui::Font {
+            weight: style.weight,
+            ..font(cx.ui_font())
+        },
         color: gpui::black(),
         background_color: None,
         underline: None,
         strikethrough: None,
     };
-    window.text_system().shape_line(text, size, &[run], None).width
+    window
+        .text_system()
+        .shape_line(text, size, &[run], None)
+        .width
 }
 
 #[cfg(test)]
@@ -207,6 +227,9 @@ mod tests {
         let warning = Badge::icon(Icon::TriangleAlert, gpui::yellow()).tooltip("Running as root");
         assert_eq!(warning.content(), &BadgeContent::Icon(Icon::TriangleAlert));
         assert_eq!(warning.color(), gpui::yellow());
-        assert_eq!(warning.tooltip_text().map(|text| text.as_ref()), Some("Running as root"));
+        assert_eq!(
+            warning.tooltip_text().map(|text| text.as_ref()),
+            Some("Running as root")
+        );
     }
 }

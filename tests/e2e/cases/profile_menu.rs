@@ -20,12 +20,20 @@ fn two_profiles(run: Run) -> Run {
 }
 
 fn expect_focus(out: &Output, place: &str, what: &str) -> Result {
-    ensure!(out.dump.focus.as_deref() == Some(place), "{what}: focus {:?}, want {place}", out.dump.focus);
+    ensure!(
+        out.dump.focus.as_deref() == Some(place),
+        "{what}: focus {:?}, want {place}",
+        out.dump.focus
+    );
     Ok(())
 }
 
 fn expect_closed(out: &Output, what: &str) -> Result {
-    ensure!(out.dump.menu.is_empty(), "{what}: the menu is open: {:?}", out.dump.menu);
+    ensure!(
+        out.dump.menu.is_empty(),
+        "{what}: the menu is open: {:?}",
+        out.dump.menu
+    );
     Ok(())
 }
 
@@ -34,22 +42,36 @@ fn expect_closed(out: &Output, what: &str) -> Result {
 /// the menu. Escape closes it and gives focus back to the terminal, and so
 /// does `open_profile_menu` again (the toggle).
 pub fn items(ctx: &Ctx) -> Result<Outcome> {
-    let out = two_profiles(Run::new(ctx, "open")).action("open_profile_menu").key("down").dump_at(step_time(2) + 1.0).run()?;
+    let out = two_profiles(Run::new(ctx, "open"))
+        .action("open_profile_menu")
+        .key("down")
+        .dump_at(step_time(2) + 1.0)
+        .run()?;
     let menu = &out.dump.menu;
-    ensure!(menu.first().map(String::as_str) == Some("items=Shell|Other|-|Settings highlighted=0"), "menu {menu:?}");
     ensure!(
-        menu.get(3).is_some_and(|r| r.starts_with("Settings") && r.ends_with("  [ctrl-shift-,]")),
+        menu.first().map(String::as_str) == Some("items=Shell|Other|-|Settings highlighted=0"),
+        "menu {menu:?}"
+    );
+    ensure!(
+        menu.get(3)
+            .is_some_and(|r| r.starts_with("Settings") && r.ends_with("  [ctrl-shift-,]")),
         "Settings item: {menu:?}"
     );
     ensure!(
-        menu.get(1).is_some_and(|r| r.starts_with("Shell  ") && r.ends_with("  [ctrl-alt-1]")),
+        menu.get(1)
+            .is_some_and(|r| r.starts_with("Shell  ") && r.ends_with("  [ctrl-alt-1]")),
         "Shell item: {menu:?}"
     );
     ensure!(
-        menu.get(2).is_some_and(|r| r.starts_with("Other  sh") && r.ends_with("  [ctrl-alt-2]")),
+        menu.get(2)
+            .is_some_and(|r| r.starts_with("Other  sh") && r.ends_with("  [ctrl-alt-2]")),
         "Other item: {menu:?}"
     );
-    ensure!(out.dump.palette.is_empty(), "a palette is open: {:?}", out.dump.palette);
+    ensure!(
+        out.dump.palette.is_empty(),
+        "a palette is open: {:?}",
+        out.dump.palette
+    );
     ensure!(out.dump.tabs.len() == 1, "tabs: {:?}", out.dump.tabs);
     expect_focus(&out, "menu", "after open_profile_menu")?;
 
@@ -60,7 +82,11 @@ pub fn items(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(3) + 1.0)
         .run()?;
     expect_closed(&out, "after escape")?;
-    ensure!(out.dump.tabs.len() == 1, "tabs after escape: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "tabs after escape: {:?}",
+        out.dump.tabs
+    );
     expect_focus(&out, "terminal", "after escape")?;
 
     let out = two_profiles(Run::new(ctx, "toggle"))
@@ -79,7 +105,10 @@ pub fn items(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(1) + 1.0)
         .run()?;
     ensure!(
-        out.dump.menu.first().is_some_and(|h| h.starts_with("items=Shell|Other|-|Settings ")),
+        out.dump
+            .menu
+            .first()
+            .is_some_and(|h| h.starts_with("items=Shell|Other|-|Settings ")),
         "menu after the bound key: {:?}",
         out.dump.menu
     );
@@ -99,8 +128,16 @@ pub fn pick(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(5) + 1.5)
         .run()?;
     expect_closed(&out, "after enter")?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "tabs: {:?}", out.dump.tabs);
-    ensure!(out.dump.screen.iter().any(|l| l == "picked 42"), "the new tab's screen: {:?}", out.dump.screen);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "tabs: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump.screen.iter().any(|l| l == "picked 42"),
+        "the new tab's screen: {:?}",
+        out.dump.screen
+    );
     expect_focus(&out, "terminal", "after choosing Other")?;
     Ok(Outcome::Pass)
 }
@@ -127,9 +164,17 @@ pub fn settings(ctx: &Ctx) -> Result<Outcome> {
         .key("escape")
         .dump_at(step_time(4) + 1.0)
         .run()?;
-    ensure!(out.dump.settings.is_none(), "the dialog is still open: {:?}", out.dump.settings);
+    ensure!(
+        out.dump.settings.is_none(),
+        "the dialog is still open: {:?}",
+        out.dump.settings
+    );
     expect_closed(&out, "after escape from the dialog")?;
-    ensure!(out.dump.tabs.len() == 1, "tabs after escape: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "tabs after escape: {:?}",
+        out.dump.tabs
+    );
     expect_focus(&out, "terminal", "after escape from the dialog")?;
     Ok(Outcome::Pass)
 }
@@ -145,7 +190,11 @@ pub fn palette_exclusive(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(2) + 1.0)
         .run()?;
     expect_closed(&out, "menu, then the picker")?;
-    ensure!(!out.dump.palette.is_empty(), "no palette after the picker: {:?}", out.dump.menu);
+    ensure!(
+        !out.dump.palette.is_empty(),
+        "no palette after the picker: {:?}",
+        out.dump.menu
+    );
     expect_focus(&out, "palette", "menu, then the picker")?;
 
     let out = two_profiles(Run::new(ctx, "palette-menu"))
@@ -153,7 +202,11 @@ pub fn palette_exclusive(ctx: &Ctx) -> Result<Outcome> {
         .action("open_profile_menu")
         .dump_at(step_time(2) + 1.0)
         .run()?;
-    ensure!(out.dump.palette.is_empty(), "palette still open: {:?}", out.dump.palette);
+    ensure!(
+        out.dump.palette.is_empty(),
+        "palette still open: {:?}",
+        out.dump.palette
+    );
     ensure!(!out.dump.menu.is_empty(), "no menu after open_profile_menu");
     expect_focus(&out, "menu", "picker, then the menu")?;
 
@@ -183,7 +236,11 @@ pub fn palette_exclusive(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(3) + 1.0)
         .run()?;
     expect_closed(&out, "after escape")?;
-    ensure!(out.dump.palette.is_empty(), "palette still open: {:?}", out.dump.palette);
+    ensure!(
+        out.dump.palette.is_empty(),
+        "palette still open: {:?}",
+        out.dump.palette
+    );
     expect_focus(&out, "terminal", "after escape from the palette")?;
     Ok(Outcome::Pass)
 }

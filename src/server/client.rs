@@ -45,11 +45,12 @@ mod sys;
 mod upgrade;
 mod upload;
 
+pub use super::Host;
+pub use super::SessionSink;
 pub use connection::{
     AttachRequest, Attaching, Connection, Foreground, ListingHook, Report, SpawnRequest,
 };
-pub use super::SessionSink;
-pub use super::Host;
+pub use session::Session;
 /// What `server::transport`'s tests of the relay's launch against real
 /// endpoints start for themselves.
 #[cfg(test)]
@@ -57,7 +58,6 @@ pub(super) use {
     link::Link,
     relay::{dial_with, start as start_relay},
 };
-pub use session::Session;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -105,11 +105,9 @@ const BRINDLE_PROTOCOLS: client::VersionRange = client::PROTOCOLS;
 pub const QUIT_FLUSH: Duration = Duration::from_millis(500);
 
 #[cfg(not(windows))]
-pub const HELPER_MISSING: &str =
-    "terminal server helper not found: set BRINDLE_SERVER_HELPER or install brindle-remote beside brindle";
+pub const HELPER_MISSING: &str = "terminal server helper not found: set BRINDLE_SERVER_HELPER or install brindle-remote beside brindle";
 #[cfg(windows)]
-pub const HELPER_MISSING: &str =
-    "terminal server helper not found: set BRINDLE_SERVER_HELPER or install brindle-remote.exe beside brindle.exe";
+pub const HELPER_MISSING: &str = "terminal server helper not found: set BRINDLE_SERVER_HELPER or install brindle-remote.exe beside brindle.exe";
 
 /// This process's `client_token`: random, and the same for every
 /// connection it makes, so a reconnect gets its sessions back.
@@ -160,7 +158,10 @@ pub(crate) fn shared_with(host: &Host, helper: &HelperLookup) -> Result<Arc<Conn
             let connected = connect(&endpoint, client_token())?;
             let offered = upgrade::offer(&endpoint, client_token(), connected)?;
             if let upgrade::Offered::Kept { why, .. } = &offered {
-                log::warn!("keeping the running terminal server on {}: {why}", host.name());
+                log::warn!(
+                    "keeping the running terminal server on {}: {why}",
+                    host.name()
+                );
             }
             Connection::start(endpoint, client_token(), offered.connected())
         }
@@ -176,7 +177,14 @@ pub(crate) fn shared_with(host: &Host, helper: &HelperLookup) -> Result<Arc<Conn
                 }) as Report
             });
             let token = host_token(client_token(), host);
-            Connection::relay_with(dial, &token, BRINDLE_PROTOCOLS, relay::Timings::default(), eager, report)
+            Connection::relay_with(
+                dial,
+                &token,
+                BRINDLE_PROTOCOLS,
+                relay::Timings::default(),
+                eager,
+                report,
+            )
         }
     })
 }
@@ -231,21 +239,23 @@ pub fn keep_connected(hosts: Vec<Host>) {
     if added.is_empty() {
         return;
     }
-    let spawned = std::thread::Builder::new().name("eager-connect".into()).spawn(move || {
-        for host in added {
-            match shared(&host) {
-                // One made just now is eager already; one a tab made isn't.
-                // Under `EAGER`, so a later call that drops the host wins.
-                Ok(connection) => {
-                    let eager = EAGER.lock();
-                    if eager.contains(&host) {
-                        connection.set_eager(true);
+    let spawned = std::thread::Builder::new()
+        .name("eager-connect".into())
+        .spawn(move || {
+            for host in added {
+                match shared(&host) {
+                    // One made just now is eager already; one a tab made isn't.
+                    // Under `EAGER`, so a later call that drops the host wins.
+                    Ok(connection) => {
+                        let eager = EAGER.lock();
+                        if eager.contains(&host) {
+                            connection.set_eager(true);
+                        }
                     }
+                    Err(error) => report_offline(&host, &error),
                 }
-                Err(error) => report_offline(&host, &error),
             }
-        }
-    });
+        });
     if let Err(error) = spawned {
         log::warn!("not connecting at launch: {error}");
     }
@@ -260,15 +270,27 @@ fn report_offline(host: &Host, error: &anyhow::Error) {
     let why = format!("connecting to {}: {error:#}", host.name());
     log::warn!("{why}");
     if let Some(watch) = WATCHER.get() {
-        watch(host, connection::next_connection_id(), LinkState::Offline(why));
+        watch(
+            host,
+            connection::next_connection_id(),
+            LinkState::Offline(why),
+        );
     }
 }
 
 /// Which of `new` aren't in `old` (to connect), and which of `old` aren't in
 /// `new` (to let go), each in its list's order.
 fn eager_change(old: &[Host], new: &[Host]) -> (Vec<Host>, Vec<Host>) {
-    let added = new.iter().filter(|host| !old.contains(host)).cloned().collect();
-    let removed = old.iter().filter(|host| !new.contains(host)).cloned().collect();
+    let added = new
+        .iter()
+        .filter(|host| !old.contains(host))
+        .cloned()
+        .collect();
+    let removed = old
+        .iter()
+        .filter(|host| !new.contains(host))
+        .cloned()
+        .collect();
     (added, removed)
 }
 
@@ -293,7 +315,10 @@ pub fn when_listed(host: &Host, hook: ListingHook) {
             Err(back) => hook = back,
         }
     }
-    log::warn!("not listing {}'s sessions: its connection keeps ending", host.name());
+    log::warn!(
+        "not listing {}'s sessions: its connection keeps ending",
+        host.name()
+    );
 }
 
 /// Stops waiting for `host`'s first listing ([`when_listed`]): the hooks of
@@ -309,7 +334,10 @@ pub fn stop_listing(host: &Host) {
     if let Some(connection) = existing(host)
         && connection.stop_listing()
     {
-        log::info!("not waiting for {}'s sessions any more: no tab is on it", host.name());
+        log::info!(
+            "not waiting for {}'s sessions any more: no tab is on it",
+            host.name()
+        );
     }
 }
 
@@ -343,7 +371,11 @@ struct Registry(Arc<Mutex<HashMap<Host, Slot>>>);
 
 impl Registry {
     /// `host`'s connection, made by `make` when there is none or it ended.
-    fn get(&self, host: &Host, make: impl FnOnce() -> Result<Arc<Connection>>) -> Result<Arc<Connection>> {
+    fn get(
+        &self,
+        host: &Host,
+        make: impl FnOnce() -> Result<Arc<Connection>>,
+    ) -> Result<Arc<Connection>> {
         let slot = self.0.lock().entry(host.clone()).or_default().clone();
         let mut current = slot.lock();
         if let Some(connection) = current.as_ref().filter(|connection| connection.reuse()) {
@@ -364,7 +396,10 @@ impl Registry {
     fn existing(&self, host: &Host) -> Option<Arc<Connection>> {
         let slot = self.0.lock().get(host).cloned()?;
         let current = slot.lock();
-        current.as_ref().filter(|connection| !connection.is_dead()).cloned()
+        current
+            .as_ref()
+            .filter(|connection| !connection.is_dead())
+            .cloned()
     }
 
     /// Flushes every connection ([`Connection::flush`]) by one `deadline`.
@@ -398,16 +433,24 @@ impl Registry {
 /// it. Locks the map, then the slot, as [`Registry::get`] does (it never
 /// holds both).
 fn forget(map: &Mutex<HashMap<Host, Slot>>, host: &Host, ended: u64) {
-    let Some(slot) = map.lock().get(host).cloned() else { return };
+    let Some(slot) = map.lock().get(host).cloned() else {
+        return;
+    };
     {
         let mut current = slot.lock();
-        if !current.as_ref().is_some_and(|connection| connection.id() == ended) {
+        if !current
+            .as_ref()
+            .is_some_and(|connection| connection.id() == ended)
+        {
             return;
         }
         *current = None;
     }
     let mut map = map.lock();
-    if map.get(host).is_some_and(|kept| Arc::ptr_eq(kept, &slot) && kept.lock().is_none()) {
+    if map
+        .get(host)
+        .is_some_and(|kept| Arc::ptr_eq(kept, &slot) && kept.lock().is_none())
+    {
         map.remove(host);
     }
 }
@@ -437,25 +480,36 @@ pub fn running_sessions(limit: Duration) -> Result<Vec<client::SessionInfo>> {
     clippy::wildcard_enum_match_arm,
     reason = "railway R3 exception: frames other than this request's `Sessions` or `Error` are skipped"
 )]
-pub fn running_sessions_at(endpoint: &Endpoint, limit: Duration) -> Result<Vec<client::SessionInfo>> {
+pub fn running_sessions_at(
+    endpoint: &Endpoint,
+    limit: Duration,
+) -> Result<Vec<client::SessionInfo>> {
     static LISTINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let Some(stream) = try_connect_within(endpoint, limit)? else {
         return Ok(Vec::new());
     };
     // A token of its own: this connection owns nothing and gets no replays.
-    let token = list_token(client_token(), LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let token = list_token(
+        client_token(),
+        LISTINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    );
     let Connected { mut stream, .. } = hello(stream, &token)?;
     stream.set_read_timeout(Some(limit))?;
     stream.set_write_timeout(Some(limit))?;
     let req = 1;
-    ToCore::List(client::Request { req }).encode()?.write_to(&mut stream)?;
+    ToCore::List(client::Request { req })
+        .encode()?
+        .write_to(&mut stream)?;
     loop {
-        let frame = Frame::read_from(&mut stream).context("listing the terminal server's sessions")?;
+        let frame =
+            Frame::read_from(&mut stream).context("listing the terminal server's sessions")?;
         match ToClient::decode(&frame)? {
             ToClient::Sessions(sessions) if sessions.req == req => {
                 return Ok(sessions.sessions);
             }
-            ToClient::Error(error) if error.req == Some(req) => bail!("listing sessions: {}", error.message),
+            ToClient::Error(error) if error.req == Some(req) => {
+                bail!("listing sessions: {}", error.message)
+            }
             _ => {}
         }
     }
@@ -506,7 +560,11 @@ impl Endpoint {
             // they are; else `server`, or an elevated Brindle's protected
             // `server-elevated`.
             let copies = dir.as_ref().ok().map(|dir| {
-                server_dir::helper_copies(given.then_some(dir.as_path()), std::path::Path::new(&local), elevated)
+                server_dir::helper_copies(
+                    given.then_some(dir.as_path()),
+                    std::path::Path::new(&local),
+                    elevated,
+                )
             });
             (dir, copies.unwrap_or_default(), elevated && !given)
         };
@@ -576,7 +634,11 @@ pub fn connect(endpoint: &Endpoint, token: &str) -> Result<Connected> {
 
 /// [`connect`], offering the client protocols `offer`: the tests' way to
 /// reach protocol 4 while Brindle's own offer stops below it.
-pub fn connect_offering(endpoint: &Endpoint, token: &str, offer: client::VersionRange) -> Result<Connected> {
+pub fn connect_offering(
+    endpoint: &Endpoint,
+    token: &str,
+    offer: client::VersionRange,
+) -> Result<Connected> {
     let stream = match try_connect(endpoint)? {
         Some(stream) => stream,
         None => {
@@ -603,7 +665,10 @@ fn try_connect_within(endpoint: &Endpoint, busy: Duration) -> Result<Option<Stre
 }
 
 fn no_listener(error: &io::Error) -> bool {
-    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
 }
 
 fn unreachable(endpoint: &Endpoint, error: &io::Error) -> anyhow::Error {
@@ -657,7 +722,10 @@ fn start_failure(start: &Start, limit: Duration) -> Option<String> {
     let (said, ended) = match start {
         Start::Ready => return None,
         Start::Exited { status, stderr } => (stderr, format!("it exited ({status})")),
-        Start::TimedOut { stderr } => (stderr, format!("no ready signal within {} s", limit.as_secs())),
+        Start::TimedOut { stderr } => (
+            stderr,
+            format!("no ready signal within {} s", limit.as_secs()),
+        ),
     };
     Some(match said.trim() {
         "" => ended,
@@ -708,22 +776,41 @@ pub fn hello(stream: Stream, token: &str) -> Result<Connected> {
     clippy::wildcard_enum_match_arm,
     reason = "railway R3 exception: any answer to HELLO but `Welcome` or `Error` fails it, naming the answer"
 )]
-pub fn hello_offering(mut stream: Stream, token: &str, offer: client::VersionRange) -> Result<Connected> {
+pub fn hello_offering(
+    mut stream: Stream,
+    token: &str,
+    offer: client::VersionRange,
+) -> Result<Connected> {
     let hello = ToCore::Hello(hello_message(token, false, offer));
     let talk = |error: io::Error| anyhow!("terminal server unreachable: {error}");
     stream.set_read_timeout(Some(HELLO_LIMIT)).map_err(talk)?;
-    hello.encode().and_then(|frame| frame.write_to(&mut stream)).map_err(talk)?;
+    hello
+        .encode()
+        .and_then(|frame| frame.write_to(&mut stream))
+        .map_err(talk)?;
     let frame = match Frame::read_from_or_eof(&mut stream) {
         Ok(Some(frame)) => frame,
         Ok(None) => bail!("terminal server unreachable: it closed the connection before answering"),
-        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-            bail!("terminal server unreachable: no answer within {} s", HELLO_LIMIT.as_secs())
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            bail!(
+                "terminal server unreachable: no answer within {} s",
+                HELLO_LIMIT.as_secs()
+            )
         }
         Err(error) => return Err(talk(error)),
     };
     stream.set_read_timeout(None).map_err(talk)?;
     match ToClient::decode(&frame).map_err(talk)? {
-        ToClient::Welcome(welcome) => Ok(Connected { stream, welcome, offer }),
+        ToClient::Welcome(welcome) => Ok(Connected {
+            stream,
+            welcome,
+            offer,
+        }),
         ToClient::Error(error) => Err(refused(&error.message)),
         other => bail!("terminal server answered HELLO with {other:?}"),
     }
@@ -765,7 +852,8 @@ mod tests {
 
     impl TempDir {
         fn new(tag: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("brindle-local-{tag}-{}", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("brindle-local-{tag}-{}", std::process::id()));
             std::fs::remove_dir_all(&path).ok();
             std::fs::create_dir_all(&path).unwrap();
             Self(path)
@@ -849,14 +937,21 @@ mod tests {
         let started = Instant::now();
         let message = [7u8; 4096];
         (&client).write_all(&message).unwrap();
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
         let mut got = [0u8; 4096];
         core.read_exact(&mut got).unwrap();
         assert_eq!(got, message);
         // And it is still reading: it gets what the core sends.
         assert!(read.try_recv().is_err());
         core.write_all(b"r").unwrap();
-        assert_eq!(read.recv_timeout(Duration::from_secs(10)).unwrap(), Ok((1, b'r')));
+        assert_eq!(
+            read.recv_timeout(Duration::from_secs(10)).unwrap(),
+            Ok((1, b'r'))
+        );
     }
 
     #[test]
@@ -867,7 +962,8 @@ mod tests {
         let mut reader = client.try_clone().unwrap();
         std::thread::spawn(move || {
             let mut byte = [0u8; 1];
-            tx.send(reader.read(&mut byte).map_err(|error| error.to_string())).ok();
+            tx.send(reader.read(&mut byte).map_err(|error| error.to_string()))
+                .ok();
         });
         assert!(read.recv_timeout(Duration::from_millis(200)).is_err());
         client.shutdown(std::net::Shutdown::Both).unwrap();
@@ -880,10 +976,18 @@ mod tests {
     fn a_read_times_out_and_the_core_closing_ends_the_stream() {
         let temp = TempDir::new("timeout");
         let (mut client, mut core) = pair(&temp);
-        client.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
         let mut byte = [0u8; 1];
         let error = client.read(&mut byte).unwrap_err();
-        assert!(matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut), "{error}");
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ),
+            "{error}"
+        );
         // What the core wrote before it went is still read, then the end.
         client.set_read_timeout(None).unwrap();
         core.write_all(b"z").unwrap();
@@ -905,7 +1009,10 @@ mod tests {
         let endpoint = Endpoint::at(helper, temp.0.join("server"));
         let error = connect(&endpoint, "t").unwrap_err().to_string();
         assert!(error.starts_with("terminal server unreachable"), "{error}");
-        assert!(error.contains("core.sock") && error.contains("core.log"), "{error}");
+        assert!(
+            error.contains("core.sock") && error.contains("core.log"),
+            "{error}"
+        );
     }
 
     // As above: a shell script stands in for the helper.
@@ -949,7 +1056,10 @@ mod tests {
         let dir = temp.0.join("server");
         let endpoint = Endpoint::at(helper, dir.clone());
         assert!(connect(&endpoint, "t").is_err());
-        assert_eq!(std::fs::read_to_string(&said).unwrap(), format!("{} 1", dir.display()));
+        assert_eq!(
+            std::fs::read_to_string(&said).unwrap(),
+            format!("{} 1", dir.display())
+        );
     }
 
     /// A failed start says what the starter and the core wrote, else how it
@@ -958,20 +1068,44 @@ mod tests {
     #[test]
     fn a_failed_start_says_what_was_written_else_how_it_ended() {
         let limit = Duration::from_millis(10_500);
-        let exited = |status: &str, stderr: &str| Start::Exited { status: status.into(), stderr: stderr.into() };
-        let timed_out = |stderr: &str| Start::TimedOut { stderr: stderr.into() };
+        let exited = |status: &str, stderr: &str| Start::Exited {
+            status: status.into(),
+            stderr: stderr.into(),
+        };
+        let timed_out = |stderr: &str| Start::TimedOut {
+            stderr: stderr.into(),
+        };
         let cases = [
             (Start::Ready, None),
-            (exited("exit status: 1", ""), Some("it exited (exit status: 1)")),
-            (exited("exit code: 3", " \n"), Some("it exited (exit code: 3)")),
-            (exited("still running", ""), Some("it exited (still running)")),
-            (exited("exit status: 1", "serve: the directory is refused\n"), Some("serve: the directory is refused")),
+            (
+                exited("exit status: 1", ""),
+                Some("it exited (exit status: 1)"),
+            ),
+            (
+                exited("exit code: 3", " \n"),
+                Some("it exited (exit code: 3)"),
+            ),
+            (
+                exited("still running", ""),
+                Some("it exited (still running)"),
+            ),
+            (
+                exited("exit status: 1", "serve: the directory is refused\n"),
+                Some("serve: the directory is refused"),
+            ),
             (timed_out(""), Some("no ready signal within 10 s")),
             (timed_out("\r\n"), Some("no ready signal within 10 s")),
-            (timed_out("  launch: breakaway refused\n"), Some("launch: breakaway refused")),
+            (
+                timed_out("  launch: breakaway refused\n"),
+                Some("launch: breakaway refused"),
+            ),
         ];
         for (start, expected) in cases {
-            assert_eq!(start_failure(&start, limit).as_deref(), expected, "{start:?}");
+            assert_eq!(
+                start_failure(&start, limit).as_deref(),
+                expected,
+                "{start:?}"
+            );
         }
     }
 
@@ -988,13 +1122,19 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         });
         let registry = Registry::default();
         let (dial, _plan) = fake::dialer("A8");
-        let connection = registry.get(&host, || Connection::relay(dial, "tok", fake::quick())).unwrap();
+        let connection = registry
+            .get(&host, || Connection::relay(dial, "tok", fake::quick()))
+            .unwrap();
         forget(&registry.0, &host, connection.id() + 1);
-        assert!(Arc::ptr_eq(&registry.existing(&host).unwrap(), &connection), "another's id");
+        assert!(
+            Arc::ptr_eq(&registry.existing(&host).unwrap(), &connection),
+            "another's id"
+        );
         forget(&registry.0, &host, connection.id());
         assert!(!registry.has(&host));
     }
@@ -1005,7 +1145,10 @@ mod tests {
         let temp = TempDir::new("no-helper");
         let endpoint = Endpoint::at(temp.0.join("brindle-remote.exe"), temp.server());
         let error = format!("{:#}", connect(&endpoint, "t").unwrap_err());
-        assert!(error.starts_with("terminal server didn't start: can't copy"), "{error}");
+        assert!(
+            error.starts_with("terminal server didn't start: can't copy"),
+            "{error}"
+        );
         assert!(error.contains("brindle-remote.exe"), "{error}");
     }
 
@@ -1018,7 +1161,8 @@ mod tests {
     #[test]
     #[ignore = "needs BRINDLE_TEST_SERVER_HELPER, a built brindle-remote"]
     fn a_real_core_starts_from_a_copy_and_answers() {
-        let helper = PathBuf::from(std::env::var_os("BRINDLE_TEST_SERVER_HELPER").expect("the helper"));
+        let helper =
+            PathBuf::from(std::env::var_os("BRINDLE_TEST_SERVER_HELPER").expect("the helper"));
         let temp = TempDir::new("real");
         // Left for the core to make: a Linux core refuses a directory that
         // isn't private. On Windows the per-build copy makes it first.
@@ -1035,17 +1179,27 @@ mod tests {
         {
             let image = sys::image_of(core).unwrap();
             assert!(image.starts_with(dir.join("bin")), "{}", image.display());
-            assert_ne!(std::fs::canonicalize(&image).unwrap(), std::fs::canonicalize(&helper).unwrap());
+            assert_ne!(
+                std::fs::canonicalize(&image).unwrap(),
+                std::fs::canonicalize(&helper).unwrap()
+            );
         }
         // The same build is no upgrade: the connection is kept.
         let offered = upgrade::offer(&endpoint, "real-1", connected).unwrap();
-        assert!(matches!(offered, upgrade::Offered::Current(_)), "the same build is current");
+        assert!(
+            matches!(offered, upgrade::Offered::Current(_)),
+            "the same build is current"
+        );
         let connected = offered.connected();
         assert_eq!(connected.welcome.pid, core);
         // A second client finds the running core and starts none.
         let second = connect(&endpoint, "real-2").unwrap();
         assert_eq!(second.welcome.pid, core);
-        assert!(running_sessions_at(&endpoint, Duration::from_secs(5)).unwrap().is_empty());
+        assert!(
+            running_sessions_at(&endpoint, Duration::from_secs(5))
+                .unwrap()
+                .is_empty()
+        );
 
         // A newer build of the helper (other bytes, a later file) replaces
         // the core, which then runs from that build's copy. Only Windows
@@ -1060,7 +1214,10 @@ mod tests {
             std::fs::write(&newer, bytes).unwrap();
             let endpoint = Endpoint::at(newer.clone(), dir.clone());
             let offered = upgrade::offer(&endpoint, "real-1", connected).unwrap();
-            assert!(matches!(offered, upgrade::Offered::Upgraded(_)), "a newer build upgrades");
+            assert!(
+                matches!(offered, upgrade::Offered::Upgraded(_)),
+                "a newer build upgrades"
+            );
             let connected = offered.connected();
             let core = connected.welcome.pid;
             let image = sys::image_of(core).unwrap();
@@ -1072,7 +1229,10 @@ mod tests {
         // The shared connection's two threads, over the real transport.
         let connection = Connection::start(endpoint.clone(), "real-1", connected).unwrap();
         assert!(connection.list().unwrap().is_empty());
-        assert!(sys::image_of(core).is_ok(), "the core runs until it is stopped");
+        assert!(
+            sys::image_of(core).is_ok(),
+            "the core runs until it is stopped"
+        );
 
         let stop = super::super::hide_window(&mut std::process::Command::new(&helper))
             .arg("stop")
@@ -1095,10 +1255,17 @@ mod tests {
         let core = std::thread::spawn(move || {
             let mut stream = listener.accept();
             let frame = Frame::read_from(&mut stream).unwrap();
-            let ToCore::Hello(hello) = ToCore::decode(&frame).unwrap() else { panic!("not HELLO") };
+            let ToCore::Hello(hello) = ToCore::decode(&frame).unwrap() else {
+                panic!("not HELLO")
+            };
             assert_eq!(hello.client_token, "tok");
-            let refusal = client::answer_hello(&hello, client::VersionRange::new(5, 6)).unwrap_err();
-            ToClient::Error(refusal).encode().unwrap().write_to(&mut stream).unwrap();
+            let refusal =
+                client::answer_hello(&hello, client::VersionRange::new(5, 6)).unwrap_err();
+            ToClient::Error(refusal)
+                .encode()
+                .unwrap()
+                .write_to(&mut stream)
+                .unwrap();
         });
         let endpoint = Endpoint::at(temp.0.join("unused"), dir);
         let error = connect(&endpoint, "tok").unwrap_err().to_string();
@@ -1121,9 +1288,14 @@ mod tests {
             port: Some(port),
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         };
-        let profile = |name: &str, remote: RemoteTarget| Profile { name: name.into(), remote: Some(remote), ..Default::default() };
+        let profile = |name: &str, remote: RemoteTarget| Profile {
+            name: name.into(),
+            remote: Some(remote),
+            ..Default::default()
+        };
         let registry = Registry::default();
         let made = std::sync::atomic::AtomicUsize::new(0);
         let plans = Mutex::new(Vec::new());
@@ -1133,13 +1305,25 @@ mod tests {
             plans.lock().push(plan);
             Connection::relay(dial, "tok", connection::fake::quick())
         };
-        let shell = registry.get(&Host::of(&profile("A8", target("dev", 22))), make).unwrap();
-        let htop = registry.get(&Host::of(&profile("htop on A8", target("dev", 22))), make).unwrap();
+        let shell = registry
+            .get(&Host::of(&profile("A8", target("dev", 22))), make)
+            .unwrap();
+        let htop = registry
+            .get(&Host::of(&profile("htop on A8", target("dev", 22))), make)
+            .unwrap();
         assert!(Arc::ptr_eq(&shell, &htop));
         assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 1);
-        let root = registry.get(&Host::of(&profile("root", target("root", 22))), make).unwrap();
-        let port = registry.get(&Host::of(&profile("port", target("dev", 2222))), make).unwrap();
-        assert!(!Arc::ptr_eq(&shell, &root) && !Arc::ptr_eq(&shell, &port) && !Arc::ptr_eq(&root, &port));
+        let root = registry
+            .get(&Host::of(&profile("root", target("root", 22))), make)
+            .unwrap();
+        let port = registry
+            .get(&Host::of(&profile("port", target("dev", 2222))), make)
+            .unwrap();
+        assert!(
+            !Arc::ptr_eq(&shell, &root)
+                && !Arc::ptr_eq(&shell, &port)
+                && !Arc::ptr_eq(&root, &port)
+        );
         assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 3);
 
         // The first endpoint can't be reached and nothing waits: it ends,
@@ -1150,7 +1334,9 @@ mod tests {
             assert!(Instant::now() < deadline, "the connection never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
-        let again = registry.get(&Host::Remote(target("dev", 22)), make).unwrap();
+        let again = registry
+            .get(&Host::Remote(target("dev", 22)), make)
+            .unwrap();
         assert!(!Arc::ptr_eq(&shell, &again));
         assert_eq!(made.load(std::sync::atomic::Ordering::Relaxed), 4);
     }
@@ -1170,7 +1356,8 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         });
         let idle = Duration::from_secs(1);
         let registry = Registry::default();
@@ -1178,7 +1365,11 @@ mod tests {
         let make = || {
             let (dial, plan) = fake::dialer("A8");
             plans.lock().push(plan);
-            let timings = relay::Timings { dead: Duration::from_secs(30), idle, ..fake::quick() };
+            let timings = relay::Timings {
+                dead: Duration::from_secs(30),
+                idle,
+                ..fake::quick()
+            };
             Connection::relay(dial, "tok", timings)
         };
         let request = || SpawnRequest {
@@ -1223,7 +1414,11 @@ mod tests {
         assert_eq!(plans.lock().len(), 1);
 
         eventually("the unused connection ends", &|| connection.is_dead());
-        assert!(taken.elapsed() >= idle * 4 / 5, "ended {:?} after it was taken", taken.elapsed());
+        assert!(
+            taken.elapsed() >= idle * 4 / 5,
+            "ended {:?} after it was taken",
+            taken.elapsed()
+        );
         // The ending thread cuts the relay and forgets the connection after
         // marking it ended, so a test thread can look in between.
         eventually("its relay is killed", &|| far.out.is_cut());
@@ -1249,14 +1444,22 @@ mod tests {
                 Err(anyhow!("no core"))
             })
         });
-        making_started.recv_timeout(Duration::from_secs(10)).unwrap();
+        making_started
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
         let started = Instant::now();
         assert!(!registry.flush(started + Duration::from_millis(200)));
         let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(200) && waited < Duration::from_secs(5), "waited {waited:?}");
+        assert!(
+            waited >= Duration::from_millis(200) && waited < Duration::from_secs(5),
+            "waited {waited:?}"
+        );
         release.send(()).unwrap();
         assert!(maker.join().unwrap().is_err());
-        assert!(registry.flush(Instant::now() + Duration::from_secs(1)), "no connection is left to wait for");
+        assert!(
+            registry.flush(Instant::now() + Duration::from_secs(1)),
+            "no connection is left to wait for"
+        );
     }
 
     /// The palette's lookup never makes a connection, and doesn't hand out
@@ -1272,13 +1475,16 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         });
         let registry = Registry::default();
         assert!(registry.existing(&host).is_none());
         assert!(!registry.has(&host), "a lookup makes no slot");
         let (dial, plan) = fake::dialer("A8");
-        let connection = registry.get(&host, || Connection::relay(dial, "tok", fake::quick())).unwrap();
+        let connection = registry
+            .get(&host, || Connection::relay(dial, "tok", fake::quick()))
+            .unwrap();
         assert!(Arc::ptr_eq(&registry.existing(&host).unwrap(), &connection));
         // A lazy connection whose first attempt fails ends.
         plan.fail("ssh: Connection refused");
@@ -1287,7 +1493,10 @@ mod tests {
             assert!(Instant::now() < deadline, "the connection never ended");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(registry.existing(&host).is_none(), "an ended connection isn't handed out");
+        assert!(
+            registry.existing(&host).is_none(),
+            "an ended connection isn't handed out"
+        );
     }
 
     /// A reload's change to the endpoints kept connected: the ones to
@@ -1303,14 +1512,27 @@ mod tests {
                 port: None,
                 identity_file: None,
                 ssh_args: Vec::new(),
-                connect_at_launch: false, attachments_dir: None,
+                connect_at_launch: false,
+                attachments_dir: None,
             })
         };
         let (a8, b9, c7) = (ssh("A8"), ssh("B9"), ssh("C7"));
-        assert_eq!(eager_change(&[], &[a8.clone(), b9.clone()]), (vec![a8.clone(), b9.clone()], vec![]));
-        assert_eq!(eager_change(&[a8.clone(), b9.clone()], &[c7.clone(), a8.clone()]), (vec![c7.clone()], vec![b9.clone()]));
-        assert_eq!(eager_change(std::slice::from_ref(&a8), std::slice::from_ref(&a8)), (vec![], vec![]));
-        assert_eq!(eager_change(&[a8.clone(), c7.clone()], &[]), (vec![], vec![a8, c7]));
+        assert_eq!(
+            eager_change(&[], &[a8.clone(), b9.clone()]),
+            (vec![a8.clone(), b9.clone()], vec![])
+        );
+        assert_eq!(
+            eager_change(&[a8.clone(), b9.clone()], &[c7.clone(), a8.clone()]),
+            (vec![c7.clone()], vec![b9.clone()])
+        );
+        assert_eq!(
+            eager_change(std::slice::from_ref(&a8), std::slice::from_ref(&a8)),
+            (vec![], vec![])
+        );
+        assert_eq!(
+            eager_change(&[a8.clone(), c7.clone()], &[]),
+            (vec![], vec![a8, c7])
+        );
     }
 
     #[test]
@@ -1324,11 +1546,15 @@ mod tests {
                 port: None,
                 identity_file: None,
                 ssh_args: Vec::new(),
-                connect_at_launch: false, attachments_dir: None,
+                connect_at_launch: false,
+                attachments_dir: None,
             })
         };
         assert_eq!(host_token("t", &Host::Local), "t");
-        let (a8, localhost) = (host_token("t", &ssh("A8")), host_token("t", &ssh("localhost")));
+        let (a8, localhost) = (
+            host_token("t", &ssh("A8")),
+            host_token("t", &ssh("localhost")),
+        );
         assert_eq!(host_token("t", &ssh("A8")), a8, "stable for reconnects");
         assert_ne!(a8, localhost);
         assert!(a8.starts_with("t-") && a8.len() == "t-".len() + 16, "{a8}");
@@ -1340,7 +1566,10 @@ mod tests {
         assert_eq!((local.linger_secs, local.process_info), (0, false));
         let relay = hello_message("tok", true, BRINDLE_PROTOCOLS);
         assert_eq!((relay.linger_secs, relay.process_info), (300, true));
-        assert_eq!((relay.min, relay.max), (BRINDLE_PROTOCOLS.min, BRINDLE_PROTOCOLS.max));
+        assert_eq!(
+            (relay.min, relay.max),
+            (BRINDLE_PROTOCOLS.min, BRINDLE_PROTOCOLS.max)
+        );
         assert_eq!(relay.client_token, "tok");
     }
 
@@ -1350,7 +1579,10 @@ mod tests {
     #[test]
     fn brindle_offers_every_protocol_up_to_agent_sessions() {
         assert_eq!((BRINDLE_PROTOCOLS.min, BRINDLE_PROTOCOLS.max), (1, 4));
-        assert_eq!((BRINDLE_PROTOCOLS.min, BRINDLE_PROTOCOLS.max), (client::PROTOCOLS.min, client::PROTOCOLS.max));
+        assert_eq!(
+            (BRINDLE_PROTOCOLS.min, BRINDLE_PROTOCOLS.max),
+            (client::PROTOCOLS.min, client::PROTOCOLS.max)
+        );
         let hello = hello_message("tok", false, BRINDLE_PROTOCOLS);
         assert_eq!((hello.min, hello.max), (1, 4));
         let older = hello_message("tok", true, client::VersionRange::new(1, 3));

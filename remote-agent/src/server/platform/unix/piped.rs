@@ -147,7 +147,10 @@ pub fn spawn_piped(request: &PipeCommand) -> io::Result<(Piped, Program)> {
         .stdin(Stdio::from(File::from(child_input)))
         .stdout(Stdio::from(File::from(child_output)))
         .stderr(Stdio::from(File::from(child_error)));
-    if let Some(dir) = request.cwd.and_then(|cwd| start_directory(cwd, request.env)) {
+    if let Some(dir) = request
+        .cwd
+        .and_then(|cwd| start_directory(cwd, request.env))
+    {
         command.current_dir(dir);
     }
     // Asked here, since the child may make only async-signal-safe calls.

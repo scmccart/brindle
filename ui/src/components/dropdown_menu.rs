@@ -26,8 +26,9 @@
 //! trigger, when it has a focus handle and was pressed or keyed).
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Styled, Subscription, Window, div,
+    AnyElement, App, AppContext, Bounds, Context, Entity, EventEmitter, InteractiveElement,
+    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Render, Styled, Subscription, Window, div,
 };
 
 use crate::components::menu::{
@@ -134,8 +135,14 @@ impl DropdownMenu {
         let anchor = MenuAnchor::below(self.bounds.unwrap_or_default());
         let entries = self.entries.clone();
         let menu = cx.new(|cx| Menu::new(entries, anchor, press, cx));
-        self._selection = Some(forward_selection(&menu, |this: &mut Self| &mut this.overlay, window, cx));
-        self.overlay.open(menu, |this: &mut Self| &mut this.overlay, window, cx);
+        self._selection = Some(forward_selection(
+            &menu,
+            |this: &mut Self| &mut this.overlay,
+            window,
+            cx,
+        ));
+        self.overlay
+            .open(menu, |this: &mut Self| &mut this.overlay, window, cx);
     }
 
     /// Closes the menu without a choice; focus goes back.
@@ -159,7 +166,14 @@ impl DropdownMenu {
         set_modality(window, Modality::Pointer, cx);
         window.prevent_default();
         cx.stop_propagation();
-        self.open_from(Some(MenuPress { button: event.button, position: event.position }), window, cx);
+        self.open_from(
+            Some(MenuPress {
+                button: event.button,
+                position: event.position,
+            }),
+            window,
+            cx,
+        );
     }
 
     /// Enter, space or down from the focused trigger. The open menu has
@@ -208,7 +222,9 @@ impl Render for DropdownMenu {
             .child(trigger);
         // The menu is the trigger's sibling, so its keys and presses don't
         // pass through the trigger's handlers.
-        anchor_trigger(trigger, record).flex().children(render_menu(&self.overlay, window, cx))
+        anchor_trigger(trigger, record)
+            .flex()
+            .children(render_menu(&self.overlay, window, cx))
     }
 }
 
@@ -224,12 +240,22 @@ mod tests {
         use crate::actions::default_bindings;
         use gpui::{KeyContext, Keymap, Keystroke};
         let keymap = Keymap::new(default_bindings());
-        let contexts: Vec<KeyContext> = contexts.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
-        let press = Keystroke { modifiers, key: key.into(), key_char: None };
+        let contexts: Vec<KeyContext> = contexts
+            .iter()
+            .map(|c| KeyContext::parse(c).unwrap())
+            .collect();
+        let press = Keystroke {
+            modifiers,
+            key: key.into(),
+            key_char: None,
+        };
         let (bindings, pending) = keymap.bindings_for_input(&[press], &contexts);
         assert!(!pending, "{key} starts a longer binding");
         if let Some(binding) = bindings.first() {
-            panic!("{key} is bound to {} around the trigger", binding.action().name());
+            panic!(
+                "{key} is bound to {} around the trigger",
+                binding.action().name()
+            );
         }
         trigger_key_opens(key, modifiers, false)
     }
@@ -253,12 +279,25 @@ mod tests {
         ];
         for contexts in [&[][..], &["UiFocusScope"], &["UiLayer", "UiFocusScope"]] {
             for (key, expected) in table {
-                assert_eq!(opens(contexts, key, none), expected, "{key} in {contexts:?}");
+                assert_eq!(
+                    opens(contexts, key, none),
+                    expected,
+                    "{key} in {contexts:?}"
+                );
             }
             // ctrl-n and ctrl-p are a list's, not a trigger's.
-            assert!(!opens(contexts, "n", Modifiers::control()), "ctrl-n in {contexts:?}");
-            assert!(!opens(contexts, "p", Modifiers::control()), "ctrl-p in {contexts:?}");
-            assert!(!opens(contexts, "down", Modifiers::shift()), "shift-down in {contexts:?}");
+            assert!(
+                !opens(contexts, "n", Modifiers::control()),
+                "ctrl-n in {contexts:?}"
+            );
+            assert!(
+                !opens(contexts, "p", Modifiers::control()),
+                "ctrl-p in {contexts:?}"
+            );
+            assert!(
+                !opens(contexts, "down", Modifiers::shift()),
+                "shift-down in {contexts:?}"
+            );
         }
         // A held key opens nothing (the menu opened on its first press).
         assert!(!trigger_key_opens("down", none, true));

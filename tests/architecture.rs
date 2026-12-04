@@ -601,7 +601,11 @@ fn the_app_and_the_helper_build_on_the_shared_crates() {
         assert!(app.contains(shared), "brindle must depend on {shared}");
     }
     let helper = dependencies("remote-agent", &["dependencies"]);
-    for shared in ["brindle-term-core", "brindle-remote-protocol", "brindle-transcript"] {
+    for shared in [
+        "brindle-term-core",
+        "brindle-remote-protocol",
+        "brindle-transcript",
+    ] {
         assert!(
             helper.contains(shared),
             "brindle-remote-agent must depend on {shared}"
@@ -699,7 +703,11 @@ fn only_the_acp_modules_name_the_schema_crate() {
         files.extend(sources(dir));
     }
     files.retain(|file| !file.starts_with(acp));
-    assert!(files.iter().any(|file| file.starts_with("remote-agent/src")));
+    assert!(
+        files
+            .iter()
+            .any(|file| file.starts_with("remote-agent/src"))
+    );
     assert_none(
         offenders(&files, Scope::All, &["agent_client_protocol_schema"]),
         "only remote-agent/src/acp/ decodes ACP (docs/architecture/ports-and-adapters.md R3)",
@@ -748,14 +756,21 @@ fn acp_versions_stay_in_their_modules() {
     }
     let dialect = acp.join("dialect.rs");
     assert!(files.contains(&dialect), "{} is missing", dialect.display());
-    let others: Vec<PathBuf> = files.iter().filter(|file| **file != dialect).cloned().collect();
+    let others: Vec<PathBuf> = files
+        .iter()
+        .filter(|file| **file != dialect)
+        .cloned()
+        .collect();
     assert_none(
         offenders(&others, Scope::All, &["Dialect::V"]),
         "Dialect's variants are matched only in remote-agent/src/acp/dialect.rs; \
          call its methods (docs/architecture/ports-and-adapters.md R14)",
     );
     let mut versionless = Vec::new();
-    for dir in ["remote-agent/src/acp/reduce", "remote-agent/src/acp/checkpoint"] {
+    for dir in [
+        "remote-agent/src/acp/reduce",
+        "remote-agent/src/acp/checkpoint",
+    ] {
         let found = sources(dir);
         assert!(!found.is_empty(), "{dir}/ is missing");
         versionless.extend(found);
@@ -778,7 +793,11 @@ fn acp_versions_stay_in_their_modules() {
         .cloned()
         .collect();
     assert_none(
-        offenders(&keyless, Scope::All, &["OptionKey::Modes", "OptionKey::Models"]),
+        offenders(
+            &keyless,
+            Scope::All,
+            &["OptionKey::Modes", "OptionKey::Models"],
+        ),
         "only remote-agent/src/acp/forms.rs and acp/v1/ name OptionKey::Modes and \
          OptionKey::Models (docs/architecture/ports-and-adapters.md R14)",
     );
@@ -820,7 +839,9 @@ fn acp_error_codes_stay_in_their_version() {
         .filter(|file| !in_test_module(file, &test_modules))
         .collect();
     assert!(
-        shared.iter().any(|file| file == "remote-agent/src/acp/reduce/mod.rs"),
+        shared
+            .iter()
+            .any(|file| file == "remote-agent/src/acp/reduce/mod.rs"),
         "the reducer is missing from {shared:?}"
     );
     let mut found = Vec::new();
@@ -867,7 +888,11 @@ mod tests {
 fn only_the_agent_transcript_module_names_the_transcript_crate() {
     let door = Path::new("src/agent/transcript.rs");
     let mut files = sources("src");
-    assert!(files.iter().any(|file| file == door), "{} is missing", door.display());
+    assert!(
+        files.iter().any(|file| file == door),
+        "{} is missing",
+        door.display()
+    );
     files.retain(|file| file != door);
     assert_none(
         offenders(&files, Scope::All, &["brindle_transcript"]),
@@ -884,7 +909,11 @@ fn only_the_agent_transcript_module_names_the_transcript_crate() {
 fn only_the_markdown_module_names_the_parser() {
     let door = Path::new("src/agent/markdown.rs");
     let mut files = sources("src");
-    assert!(files.iter().any(|file| file == door), "{} is missing", door.display());
+    assert!(
+        files.iter().any(|file| file == door),
+        "{} is missing",
+        door.display()
+    );
     files.extend(sources("tests"));
     files.retain(|file| file != door);
     assert_none(
@@ -1234,7 +1263,13 @@ fn main() {{
     };
     assert_eq!(runner_gaps("soak", &complete("")), ["--shard"]);
     assert!(runner_gaps("soak", &complete("let s = Selection::parse(&args);")).is_empty());
-    assert!(runner_gaps("soak", &complete("let on = args.iter().any(|a| a == \"--shard\");")).is_empty());
+    assert!(
+        runner_gaps(
+            "soak",
+            &complete("let on = args.iter().any(|a| a == \"--shard\");")
+        )
+        .is_empty()
+    );
 }
 
 /// The search itself: a path of its own counts, the tail of a longer name
@@ -3115,20 +3150,35 @@ mod tests {
 /// crates that decode what comes from outside the process.
 const ROOT_LINTS: [(&str, &[&str]); 6] = [
     ("src/main.rs", &["clippy::wildcard_enum_match_arm"]),
-    ("remote-agent/src/main.rs", &["clippy::wildcard_enum_match_arm"]),
+    (
+        "remote-agent/src/main.rs",
+        &["clippy::wildcard_enum_match_arm"],
+    ),
     (
         "remote-protocol/src/lib.rs",
-        &["clippy::wildcard_enum_match_arm", "clippy::unwrap_used", "clippy::expect_used"],
+        &[
+            "clippy::wildcard_enum_match_arm",
+            "clippy::unwrap_used",
+            "clippy::expect_used",
+        ],
     ),
     (
         "term-core/src/lib.rs",
-        &["clippy::wildcard_enum_match_arm", "clippy::unwrap_used", "clippy::expect_used"],
+        &[
+            "clippy::wildcard_enum_match_arm",
+            "clippy::unwrap_used",
+            "clippy::expect_used",
+        ],
     ),
     (
         "transcript/src/lib.rs",
-        &["clippy::wildcard_enum_match_arm", "clippy::unwrap_used", "clippy::expect_used"],
+        &[
+            "clippy::wildcard_enum_match_arm",
+            "clippy::unwrap_used",
+            "clippy::expect_used",
+        ],
     ),
-    ("ui/src/lib.rs",&["clippy::wildcard_enum_match_arm"]),
+    ("ui/src/lib.rs", &["clippy::wildcard_enum_match_arm"]),
 ];
 
 /// The lints of `wanted` that `root_text` doesn't switch on in a
@@ -3151,13 +3201,19 @@ fn lints_missing_from(root_text: &str, wanted: &[&str]) -> Vec<String> {
 /// root that loses its attribute stops being checked without a failure.
 #[test]
 fn the_crate_roots_enable_the_restriction_lints() {
-    assert_eq!(ROOT_LINTS.len(), CRATES.len(), "every crate's root is listed");
+    assert_eq!(
+        ROOT_LINTS.len(),
+        CRATES.len(),
+        "every crate's root is listed"
+    );
     let mut found = Vec::new();
     for (file, wanted) in ROOT_LINTS {
         let path = root().join(file);
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         for lint in lints_missing_from(&text, wanted) {
-            found.push(format!("{file}: no `#![cfg_attr(not(test), warn({lint}))]`"));
+            found.push(format!(
+                "{file}: no `#![cfg_attr(not(test), warn({lint}))]`"
+            ));
         }
     }
     assert_none(
@@ -3176,10 +3232,19 @@ fn a_root_without_the_lint_is_reported() {
     let without = "//! docs\n#![warn(clippy::wildcard_enum_match_arm)]\nmod a;\n";
     let also = "#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]\n";
     assert!(lints_missing_from(with, &lint).is_empty());
-    assert_eq!(lints_missing_from(without, &lint), ["clippy::wildcard_enum_match_arm"]);
-    assert_eq!(lints_missing_from("mod a;\n", &lint), ["clippy::wildcard_enum_match_arm"]);
+    assert_eq!(
+        lints_missing_from(without, &lint),
+        ["clippy::wildcard_enum_match_arm"]
+    );
+    assert_eq!(
+        lints_missing_from("mod a;\n", &lint),
+        ["clippy::wildcard_enum_match_arm"]
+    );
     assert!(lints_missing_from(also, &["clippy::unwrap_used", "clippy::expect_used"]).is_empty());
-    assert_eq!(lints_missing_from(also, &lint), ["clippy::wildcard_enum_match_arm"]);
+    assert_eq!(
+        lints_missing_from(also, &lint),
+        ["clippy::wildcard_enum_match_arm"]
+    );
 }
 
 // testing R7: tests wait on conditions, not on the clock.
@@ -3254,7 +3319,10 @@ fn comment() {
 "#;
     // A renamed or bare `sleep` is found at its import, which is a site.
     assert_eq!(sleep_lines(text), [2, 5, 11]);
-    assert_eq!(sleep_lines("use std::thread::sleep;\nfn f() { sleep(d); }\n"), [1]);
+    assert_eq!(
+        sleep_lines("use std::thread::sleep;\nfn f() { sleep(d); }\n"),
+        [1]
+    );
     assert!(sleep_lines("use std::thread;\nfn f() { thread::spawn(|| ()); }\n").is_empty());
 }
 
@@ -3335,9 +3403,18 @@ mod tests {
 "#;
     // A renamed import is found at the import, which is a site.
     assert_eq!(test_env_writes(text, false), [8, 11, 12]);
-    assert_eq!(test_env_writes("fn f() { std::env::set_var(\"A\", \"1\"); }\n", true), [1]);
-    assert_eq!(test_env_writes("fn f() { std::env::set_var(\"A\", \"1\"); }\n", false), Vec::<usize>::new());
-    assert_eq!(test_env_writes("fn f() { std::env::var(\"A\"); }\n", true), Vec::<usize>::new());
+    assert_eq!(
+        test_env_writes("fn f() { std::env::set_var(\"A\", \"1\"); }\n", true),
+        [1]
+    );
+    assert_eq!(
+        test_env_writes("fn f() { std::env::set_var(\"A\", \"1\"); }\n", false),
+        Vec::<usize>::new()
+    );
+    assert_eq!(
+        test_env_writes("fn f() { std::env::var(\"A\"); }\n", true),
+        Vec::<usize>::new()
+    );
 }
 
 // ports R15: inside `brindle` and `brindle-remote-agent`, production code in a
@@ -3450,7 +3527,10 @@ fn canonicalize_super(path: &str, segments: &[&str]) -> Vec<String> {
 fn import_band(import: &Import, bands: &[(&str, usize)]) -> Option<usize> {
     let rel = import.path.strip_prefix("crate::").unwrap_or(&import.path);
     let top = rel.split("::").next().unwrap_or(rel);
-    bands.iter().find(|(module, _)| *module == top).map(|(_, band)| *band)
+    bands
+        .iter()
+        .find(|(module, _)| *module == top)
+        .map(|(_, band)| *band)
 }
 
 /// The name a top-level line of `main.rs` defines (`fn`, `struct`, `enum`,
@@ -3458,7 +3538,15 @@ fn import_band(import: &Import, bands: &[(&str, usize)]) -> Option<usize> {
 /// at the top level is for, whose code counts as that type's.
 fn root_item_name(line: &str) -> Option<String> {
     let mut rest = line.trim_start();
-    for prefix in ["pub(crate) ", "pub(super) ", "pub ", "const ", "async ", "unsafe ", "extern \"C\" "] {
+    for prefix in [
+        "pub(crate) ",
+        "pub(super) ",
+        "pub ",
+        "const ",
+        "async ",
+        "unsafe ",
+        "extern \"C\" ",
+    ] {
         // `const` is a prefix only of `const fn`; else it is the item.
         if let Some(tail) = rest.strip_prefix(prefix)
             && (prefix != "const " || tail.starts_with("fn ") || tail.starts_with("unsafe "))
@@ -3467,7 +3555,11 @@ fn root_item_name(line: &str) -> Option<String> {
         }
     }
     let word = |text: &str| -> Option<String> {
-        let name: String = text.trim_start().chars().take_while(|c| is_word(*c)).collect();
+        let name: String = text
+            .trim_start()
+            .chars()
+            .take_while(|c| is_word(*c))
+            .collect();
         (!name.is_empty()).then_some(name)
     };
     if let Some(tail) = rest.strip_prefix("impl") {
@@ -3495,10 +3587,20 @@ fn root_item_name(line: &str) -> Option<String> {
         let ty = ty.split('<').next().unwrap_or(ty).trim();
         return word(ty.rsplit("::").next().unwrap_or(ty));
     }
-    ["fn ", "struct ", "enum ", "union ", "trait ", "type ", "static mut ", "static ", "const "]
-        .iter()
-        .find_map(|keyword| rest.strip_prefix(keyword))
-        .and_then(word)
+    [
+        "fn ",
+        "struct ",
+        "enum ",
+        "union ",
+        "trait ",
+        "type ",
+        "static mut ",
+        "static ",
+        "const ",
+    ]
+    .iter()
+    .find_map(|keyword| rest.strip_prefix(keyword))
+    .and_then(word)
 }
 
 /// The band each top-level item of `main.rs` (`main_text`) depends on: the
@@ -3518,7 +3620,8 @@ fn root_item_bands(main_text: &str, bands: &[(&str, usize)]) -> BTreeMap<String,
     let mut bodies: BTreeMap<String, String> = BTreeMap::new();
     let mut current: Option<String> = None;
     for line in code.lines() {
-        let starts_span = line.starts_with(|c: char| !c.is_whitespace() && !matches!(c, '}' | ')' | ']'));
+        let starts_span =
+            line.starts_with(|c: char| !c.is_whitespace() && !matches!(c, '}' | ')' | ']'));
         if starts_span {
             current = root_item_name(line);
         }
@@ -3535,12 +3638,18 @@ fn root_item_bands(main_text: &str, bands: &[(&str, usize)]) -> BTreeMap<String,
         let mut at = 0;
         while at < body.len() {
             let rest = &body[at..];
-            let Some(first) = rest.chars().next() else { break };
+            let Some(first) = rest.chars().next() else {
+                break;
+            };
             if !is_word(first) {
                 at += first.len_utf8();
                 continue;
             }
-            let len: usize = rest.chars().take_while(|c| is_word(*c)).map(char::len_utf8).sum();
+            let len: usize = rest
+                .chars()
+                .take_while(|c| is_word(*c))
+                .map(char::len_utf8)
+                .sum();
             let before = &body[..at];
             let after = &body[at + len..];
             if !before.ends_with("::") && !before.ends_with('.') {
@@ -3550,8 +3659,10 @@ fn root_item_bands(main_text: &str, bands: &[(&str, usize)]) -> BTreeMap<String,
         }
         out
     };
-    let uses: BTreeMap<&String, Vec<(String, bool)>> =
-        bodies.iter().map(|(name, body)| (name, words(body))).collect();
+    let uses: BTreeMap<&String, Vec<(String, bool)>> = bodies
+        .iter()
+        .map(|(name, body)| (name, words(body)))
+        .collect();
     let mut found: BTreeMap<String, usize> = BTreeMap::new();
     loop {
         let mut changed = false;
@@ -3612,7 +3723,11 @@ fn root_higher_names(main_text: &str, bands: &[(&str, usize)], from_band: usize)
 
 /// Production line numbers in `lines` matching `needles`, resolving `super::`
 /// relative paths from `segments` as well as `use` aliases and globs.
-fn module_needle_lines(lines: &[(usize, String)], segments: &[&str], needles: &[&str]) -> Vec<usize> {
+fn module_needle_lines(
+    lines: &[(usize, String)],
+    segments: &[&str],
+    needles: &[&str],
+) -> Vec<usize> {
     let code = lines
         .iter()
         .map(|(_, line)| line.as_str())
@@ -3723,16 +3838,21 @@ fn app_modules_stay_in_their_bands() {
     let mut missing: Vec<String> = Vec::new();
     let mut upward: Vec<String> = Vec::new();
     for (file, text) in &texts {
-        if !file.starts_with("src/") || file == "src/main.rs" || in_test_module(file, &test_modules) {
+        if !file.starts_with("src/") || file == "src/main.rs" || in_test_module(file, &test_modules)
+        {
             continue;
         }
-        let Some(module) = top_module(file, "src/") else { continue };
+        let Some(module) = top_module(file, "src/") else {
+            continue;
+        };
         seen.insert(module.to_string());
         let Some(&from_band) = band_map.get(module) else {
             missing.push(format!("{file} (module `{module}`)"));
             continue;
         };
-        upward.extend(upward_module_refs(file, "src/", text, main_text, APP_BANDS, from_band));
+        upward.extend(upward_module_refs(
+            file, "src/", text, main_text, APP_BANDS, from_band,
+        ));
     }
     assert!(
         missing.is_empty(),
@@ -3740,7 +3860,10 @@ fn app_modules_stay_in_their_bands() {
         missing.join("\n")
     );
     let expected: BTreeSet<String> = band_map.keys().map(|m| (*m).to_string()).collect();
-    assert_eq!(seen, expected, "APP_BANDS and src/ top-level modules must match");
+    assert_eq!(
+        seen, expected,
+        "APP_BANDS and src/ top-level modules must match"
+    );
     assert_none(
         upward,
         "modules in src/ may name only modules of their own band or a lower band \
@@ -3771,7 +3894,9 @@ fn helper_modules_stay_in_their_bands() {
         {
             continue;
         }
-        let Some(module) = top_module(file, "remote-agent/src/") else { continue };
+        let Some(module) = top_module(file, "remote-agent/src/") else {
+            continue;
+        };
         seen.insert(module.to_string());
         let Some(&from_band) = band_map.get(module) else {
             missing.push(format!("{file} (module `{module}`)"));
@@ -3785,7 +3910,9 @@ fn helper_modules_stay_in_their_bands() {
             HELPER_BANDS,
             from_band,
         ));
-        if file == "remote-agent/src/server/core.rs" || file.starts_with("remote-agent/src/server/core/") {
+        if file == "remote-agent/src/server/core.rs"
+            || file.starts_with("remote-agent/src/server/core/")
+        {
             violations.extend(forbidden_role_refs(
                 file,
                 "remote-agent/src/",
@@ -3793,7 +3920,9 @@ fn helper_modules_stay_in_their_bands() {
                 &["crate::server::holder"],
             ));
         }
-        if file == "remote-agent/src/server/holder.rs" || file.starts_with("remote-agent/src/server/holder/") {
+        if file == "remote-agent/src/server/holder.rs"
+            || file.starts_with("remote-agent/src/server/holder/")
+        {
             violations.extend(forbidden_role_refs(
                 file,
                 "remote-agent/src/",
@@ -3808,7 +3937,10 @@ fn helper_modules_stay_in_their_bands() {
         missing.join("\n")
     );
     let expected: BTreeSet<String> = band_map.keys().map(|m| (*m).to_string()).collect();
-    assert_eq!(seen, expected, "HELPER_BANDS and remote-agent/src/ top-level modules must match");
+    assert_eq!(
+        seen, expected,
+        "HELPER_BANDS and remote-agent/src/ top-level modules must match"
+    );
     assert_none(
         violations,
         "modules in remote-agent/src/ may name only modules of their own band or a lower band, and \
@@ -3831,14 +3963,24 @@ fn parse_r15_bands(doc: &str, heading: &str) -> BTreeMap<String, usize> {
             break;
         };
         let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-        let band: usize = digits.parse().unwrap_or_else(|e| panic!("bad band line {trimmed:?}: {e}"));
-        let (_, modules_part) = rest.split_once(':').unwrap_or_else(|| panic!("missing `:` in {trimmed:?}"));
+        let band: usize = digits
+            .parse()
+            .unwrap_or_else(|e| panic!("bad band line {trimmed:?}: {e}"));
+        let (_, modules_part) = rest
+            .split_once(':')
+            .unwrap_or_else(|| panic!("missing `:` in {trimmed:?}"));
         for chunk in modules_part.split('`').skip(1).step_by(2) {
             let prev = found.insert(chunk.to_string(), band);
-            assert!(prev.is_none(), "duplicate band module `{chunk}` in ports-and-adapters.md R15");
+            assert!(
+                prev.is_none(),
+                "duplicate band module `{chunk}` in ports-and-adapters.md R15"
+            );
         }
     }
-    assert!(!found.is_empty(), "missing `{heading}` section in ports-and-adapters.md");
+    assert!(
+        !found.is_empty(),
+        "missing `{heading}` section in ports-and-adapters.md"
+    );
     found
 }
 
@@ -3850,8 +3992,10 @@ fn the_band_tables_match_ports_r15() {
     let doc = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let expected_app: BTreeMap<String, usize> =
         APP_BANDS.iter().map(|&(m, b)| (m.to_string(), b)).collect();
-    let expected_helper: BTreeMap<String, usize> =
-        HELPER_BANDS.iter().map(|&(m, b)| (m.to_string(), b)).collect();
+    let expected_helper: BTreeMap<String, usize> = HELPER_BANDS
+        .iter()
+        .map(|&(m, b)| (m.to_string(), b))
+        .collect();
     assert_eq!(
         parse_r15_bands(&doc, "**`brindle` bands"),
         expected_app,
@@ -3887,7 +4031,14 @@ mod tests {
 ";
     // From Band 6 (`server`): Band 2 (`workspace`) and Band 5 (`terminal`) are upward;
     // Band 6 (`server`) and Band 7 (`config`) are allowed.
-    let found = upward_module_refs("src/server/example.rs", "src/", text, main_text, APP_BANDS, 6);
+    let found = upward_module_refs(
+        "src/server/example.rs",
+        "src/",
+        text,
+        main_text,
+        APP_BANDS,
+        6,
+    );
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].starts_with("src/server/example.rs:1:"));
     assert!(found[1].starts_with("src/server/example.rs:5:"));
@@ -3899,7 +4050,14 @@ use crate::Workspace as RootWorkspace;
 use super::Workspace as SuperRootWorkspace;
 fn inline(_: super::terminal::Terminal) {}
 ";
-    let super_found = upward_module_refs("src/config.rs", "src/", config_super, main_text, APP_BANDS, 7);
+    let super_found = upward_module_refs(
+        "src/config.rs",
+        "src/",
+        config_super,
+        main_text,
+        APP_BANDS,
+        7,
+    );
     assert_eq!(super_found.len(), 4, "{super_found:?}");
 
     // Depth-3 `super::super::super::` in `src/server/client/connection.rs` (Band 6 -> Band 4 `agent`).
@@ -3996,7 +4154,14 @@ fn d() { let _ = crate::PICK; }
 ";
     // From Band 6 (`notify`): `open_window`, `reopen` (Band 2) and `PICK`
     // (Band 5) are upward; `TabKind` (Band 7) and the neutral items are not.
-    let found = upward_module_refs("src/notify/example.rs", "src/", text, main_text, APP_BANDS, 6);
+    let found = upward_module_refs(
+        "src/notify/example.rs",
+        "src/",
+        text,
+        main_text,
+        APP_BANDS,
+        6,
+    );
     assert_eq!(found.len(), 3, "{found:?}");
     assert!(found[0].starts_with("src/notify/example.rs:2:"));
     assert!(found[1].starts_with("src/notify/example.rs:3:"));
@@ -4014,10 +4179,17 @@ fn counterpart_problem(text: &str, changes: &BTreeSet<String>) -> Option<String>
             .then(|| format!("`Follows:` without a https://ui.shadcn.com/ URL: {first}"));
     }
     if let Some(rest) = first.strip_prefix("//! Gap:") {
-        let named = rest.split('`').skip(1).step_by(2).any(|name| changes.contains(name));
-        return (!named).then(|| format!("`Gap:` naming no change under openspec/changes/: {first}"));
+        let named = rest
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .any(|name| changes.contains(name));
+        return (!named)
+            .then(|| format!("`Gap:` naming no change under openspec/changes/: {first}"));
     }
-    Some(format!("starts with neither `//! Follows:` nor `//! Gap:`: {first}"))
+    Some(format!(
+        "starts with neither `//! Follows:` nor `//! Gap:`: {first}"
+    ))
 }
 
 /// The names of the OpenSpec changes, live and archived (an archived
@@ -4026,10 +4198,18 @@ fn openspec_change_names() -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for dir in ["openspec/changes", "openspec/changes/archive"] {
         for entry in fs::read_dir(root().join(dir)).expect(dir) {
-            let name = entry.expect("an entry").file_name().to_string_lossy().into_owned();
+            let name = entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned();
             let dated = name.len() > 11
                 && name.as_bytes()[..10].iter().enumerate().all(|(at, b)| {
-                    if at == 4 || at == 7 { *b == b'-' } else { b.is_ascii_digit() }
+                    if at == 4 || at == 7 {
+                        *b == b'-'
+                    } else {
+                        b.is_ascii_digit()
+                    }
                 })
                 && name.as_bytes()[10] == b'-';
             names.insert(if dated { name[11..].to_string() } else { name });
@@ -4048,7 +4228,8 @@ fn ui_components_name_their_counterpart() {
         .filter(|file| file.file_name().is_some_and(|name| name != "mod.rs"))
         .filter_map(|file| {
             let text = fs::read_to_string(root().join(&file)).expect("a component");
-            counterpart_problem(&text, &changes).map(|problem| format!("{}: {problem}", file.display()))
+            counterpart_problem(&text, &changes)
+                .map(|problem| format!("{}: {problem}", file.display()))
         })
         .collect();
     assert_none(found, "design R6: a component names its counterpart");
@@ -4059,17 +4240,37 @@ fn ui_components_name_their_counterpart() {
 #[test]
 fn a_component_without_its_counterpart_is_found() {
     let changes: BTreeSet<String> = ["agents-ui-ai-elements".to_string()].into();
-    assert_eq!(counterpart_problem("//! Follows: https://ui.shadcn.com/docs/components/button\n", &changes), None);
-    assert_eq!(counterpart_problem("//! Gap: G6 of `agents-ui-ai-elements`.\n", &changes), None);
+    assert_eq!(
+        counterpart_problem(
+            "//! Follows: https://ui.shadcn.com/docs/components/button\n",
+            &changes
+        ),
+        None
+    );
+    assert_eq!(
+        counterpart_problem("//! Gap: G6 of `agents-ui-ai-elements`.\n", &changes),
+        None
+    );
     assert!(counterpart_problem("//! `Button`: a button.\n", &changes).is_some());
     assert!(counterpart_problem("//! Follows: shadcn's button\n", &changes).is_some());
     assert!(counterpart_problem("//! Gap: G6 of `agents-nothing`.\n", &changes).is_some());
-    assert!(openspec_change_names().contains("agents-plans"), "an archived change by its name");
+    assert!(
+        openspec_change_names().contains("agents-plans"),
+        "an archived change by its name"
+    );
 }
 
 /// The styling calls an app view doesn't make (`design R5`); padding is
 /// found by [`styling_lines`].
-const STYLING_CALLS: [&str; 7] = [".text_size(", ".text_color(", ".bg(", ".border", ".rounded", ".opacity(", ".font_family("];
+const STYLING_CALLS: [&str; 7] = [
+    ".text_size(",
+    ".text_color(",
+    ".bg(",
+    ".border",
+    ".rounded",
+    ".opacity(",
+    ".font_family(",
+];
 
 /// The code lines of `text`, up to its tests, that make one of
 /// [`STYLING_CALLS`] or a padding call (`.p`, `.px`, `.py`, `.pt`, `.pr`,
@@ -4078,7 +4279,9 @@ fn styling_lines(text: &str) -> Vec<usize> {
     let padding = |line: &str| {
         line.match_indices(".p").any(|(at, _)| {
             let rest = &line[at + 2..];
-            let rest = rest.strip_prefix(['x', 'y', 't', 'r', 'b', 'l']).unwrap_or(rest);
+            let rest = rest
+                .strip_prefix(['x', 'y', 't', 'r', 'b', 'l'])
+                .unwrap_or(rest);
             rest.starts_with('_') || rest.starts_with('(')
         })
     };
@@ -4099,13 +4302,21 @@ const COMPOSING_VIEWS: [&str; 1] = ["src/agent/view.rs"];
 #[ignore = "until `agents-ui-ai-elements` group 4"]
 fn agent_views_compose_only() {
     let mut files: Vec<PathBuf> = COMPOSING_VIEWS.iter().map(PathBuf::from).collect();
-    files.extend(sources("src/agent/view").into_iter().filter(|file| file.file_name().is_some_and(|n| n != "tests.rs")));
+    files.extend(
+        sources("src/agent/view")
+            .into_iter()
+            .filter(|file| file.file_name().is_some_and(|n| n != "tests.rs")),
+    );
     let mut found = Vec::new();
     for file in files {
         let text = fs::read_to_string(root().join(&file)).expect("a view");
         let original: Vec<&str> = text.lines().collect();
         for number in styling_lines(&text) {
-            found.push(format!("{}:{number}: {}", file.display(), original[number - 1].trim()));
+            found.push(format!(
+                "{}:{number}: {}",
+                file.display(),
+                original[number - 1].trim()
+            ));
         }
     }
     assert_none(found, "design R5: views compose, components style");

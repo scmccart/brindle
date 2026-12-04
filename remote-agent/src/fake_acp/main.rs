@@ -85,7 +85,10 @@ enum Pacing {
     Off,
     /// Each write waits for `next` (none: the first goes at once), and the
     /// one after it for `every` later.
-    Every { every: Duration, next: Option<Instant> },
+    Every {
+        every: Duration,
+        next: Option<Instant>,
+    },
 }
 
 impl Pacing {
@@ -99,7 +102,9 @@ impl Pacing {
 
     /// Waits for this write's turn.
     fn wait(&mut self) {
-        let Self::Every { every, next } = self else { return };
+        let Self::Every { every, next } = self else {
+            return;
+        };
         let now = Instant::now();
         let at = next.unwrap_or(now);
         if at > now {

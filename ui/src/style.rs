@@ -169,7 +169,13 @@ pub fn button_style(variant: ButtonVariant, size: ButtonSize, t: &Tokens) -> But
             } else {
                 (t.destructive, t.destructive.opacity(0.9))
             };
-            (Some(fill), t.destructive_foreground, None, Some(hover), t.destructive_foreground)
+            (
+                Some(fill),
+                t.destructive_foreground,
+                None,
+                Some(hover),
+                t.destructive_foreground,
+            )
         }
         // border bg-background hover:bg-accent hover:text-accent-foreground,
         // and dark:border-input dark:bg-input/30 dark:hover:bg-input/50
@@ -201,7 +207,11 @@ pub fn button_style(variant: ButtonVariant, size: ButtonSize, t: &Tokens) -> But
             None,
             t.foreground,
             None,
-            Some(if dark { t.accent.opacity(0.5) } else { t.accent }),
+            Some(if dark {
+                t.accent.opacity(0.5)
+            } else {
+                t.accent
+            }),
             t.accent_foreground,
         ),
         // text-primary underline-offset-4 hover:underline
@@ -220,8 +230,13 @@ pub fn button_style(variant: ButtonVariant, size: ButtonSize, t: &Tokens) -> But
     };
     // focus-visible:border-ring, except that the dark outline's
     // dark:border-input wins and keeps the input colour.
-    let focus_border =
-        border.map(|border| if dark && variant == ButtonVariant::Outline { border } else { t.ring });
+    let focus_border = border.map(|border| {
+        if dark && variant == ButtonVariant::Outline {
+            border
+        } else {
+            t.ring
+        }
+    });
 
     // (height, width, px, px with an icon, gap)
     let (height, width, padding_x, padding_x_with_icon, gap) = match size {
@@ -238,7 +253,11 @@ pub fn button_style(variant: ButtonVariant, size: ButtonSize, t: &Tokens) -> But
         // size-6
         ButtonSize::IconXs => (rems(1.5), Some(rems(1.5)), rems(0.), rems(0.), rems(0.5)),
     };
-    let icon_size = if size == ButtonSize::IconXs { rems(0.75) } else { rems(1.) };
+    let icon_size = if size == ButtonSize::IconXs {
+        rems(0.75)
+    } else {
+        rems(1.)
+    };
 
     ButtonStyle {
         background,
@@ -284,7 +303,13 @@ pub fn input_style(ring: bool, invalid: bool, t: &Tokens) -> InputStyle {
     } else {
         t.input
     };
-    let ring = ring.then(|| if invalid { t.destructive.opacity(INVALID_RING_OPACITY) } else { focus_ring(t) });
+    let ring = ring.then(|| {
+        if invalid {
+            t.destructive.opacity(INVALID_RING_OPACITY)
+        } else {
+            focus_ring(t)
+        }
+    });
     InputStyle { border, ring }
 }
 
@@ -364,7 +389,11 @@ pub fn switch_style(checked: bool, t: &Tokens) -> SwitchStyle {
 /// when off, against the right end when on (shadcn's
 /// `translate-x-[calc(100%-2px)]`).
 pub fn switch_thumb_offset(checked: bool) -> Rems {
-    if checked { Rems(SWITCH_TRACK_WIDTH.0 - 2. * SWITCH_TRACK_BORDER.0 - SWITCH_THUMB_SIZE.0) } else { Rems(0.) }
+    if checked {
+        Rems(SWITCH_TRACK_WIDTH.0 - 2. * SWITCH_TRACK_BORDER.0 - SWITCH_THUMB_SIZE.0)
+    } else {
+        Rems(0.)
+    }
 }
 
 /// A dialog's widest, shadcn's `sm:max-w-lg`.
@@ -506,8 +535,18 @@ pub struct CommandRowInsets {
 /// The insets of a row that is or isn't its group's first and last row (a
 /// group of one row is both).
 pub fn command_row_insets(first_in_group: bool, last_in_group: bool) -> CommandRowInsets {
-    let edge = |at_edge: bool| if at_edge { COMMAND_GROUP_PADDING } else { Rems(0.) };
-    CommandRowInsets { top: edge(first_in_group), bottom: edge(last_in_group), x: COMMAND_GROUP_PADDING }
+    let edge = |at_edge: bool| {
+        if at_edge {
+            COMMAND_GROUP_PADDING
+        } else {
+            Rems(0.)
+        }
+    };
+    CommandRowInsets {
+        top: edge(first_in_group),
+        bottom: edge(last_in_group),
+        x: COMMAND_GROUP_PADDING,
+    }
 }
 
 /// A command separator's height, shadcn's `h-px`: one pixel, not a rem
@@ -615,7 +654,12 @@ pub struct ToggleStyle {
 /// specificity as the `hover:` one and comes later in Tailwind's output, so
 /// it wins. The toggle has no `dark:` refinements besides the invalid ring,
 /// which is left out (a toggle has no invalid state here).
-pub fn toggle_style(variant: ToggleVariant, size: ToggleSize, pressed: bool, t: &Tokens) -> ToggleStyle {
+pub fn toggle_style(
+    variant: ToggleVariant,
+    size: ToggleSize,
+    pressed: bool,
+    t: &Tokens,
+) -> ToggleStyle {
     let (border, mut hover_background, mut hover_foreground) = match variant {
         ToggleVariant::Default => (None, t.muted, t.muted_foreground),
         ToggleVariant::Outline => (Some(t.input), t.accent, t.accent_foreground),
@@ -864,7 +908,11 @@ pub struct TabStyle {
 /// stays raised with its shadow.
 pub fn tab_style(active: bool, colors: TabColors, t: &Tokens) -> TabStyle {
     let dark = t.dark;
-    let inactive_text = if dark { t.muted_foreground } else { t.foreground.opacity(0.6) };
+    let inactive_text = if dark {
+        t.muted_foreground
+    } else {
+        t.foreground.opacity(0.6)
+    };
     let shadcn = |background, foreground, border, shadow| TabStyle {
         background,
         foreground,
@@ -886,7 +934,11 @@ pub fn tab_style(active: bool, colors: TabColors, t: &Tokens) -> TabStyle {
     };
     let clear = transparent_black();
     let mut style = if active {
-        let (background, border) = if dark { (t.input.opacity(0.3), t.input) } else { (t.background, clear) };
+        let (background, border) = if dark {
+            (t.input.opacity(0.3), t.input)
+        } else {
+            (t.background, clear)
+        };
         shadcn(Some(background), t.foreground, border, true)
     } else {
         shadcn(None, inactive_text, clear, false)
@@ -914,7 +966,10 @@ impl TabWidth {
     /// Limits of `min` and `max`. A `max` below `min` is raised to it: as in
     /// CSS, the minimum wins.
     pub fn new(min: Rems, max: Rems) -> Self {
-        Self { min, max: Rems(max.0.max(min.0)) }
+        Self {
+            min,
+            max: Rems(max.0.max(min.0)),
+        }
     }
 
     pub fn min(&self) -> Rems {
@@ -944,7 +999,12 @@ pub struct TabDragStyle {
 }
 
 pub fn tab_drag_style(t: &Tokens) -> TabDragStyle {
-    TabDragStyle { background: t.background, foreground: t.foreground, border: t.primary, radius: t.radius_md() }
+    TabDragStyle {
+        background: t.background,
+        foreground: t.foreground,
+        border: t.primary,
+        radius: t.radius_md(),
+    }
 }
 
 /// A card's border width: shadcn's `border`, one pixel.
@@ -1017,7 +1077,14 @@ pub struct CardStyle {
 impl CardStyle {
     /// This style with the owner's colours in place of the tokens'.
     pub fn with_colors(mut self, colors: CardColors) -> Self {
-        let CardColors { surface, text, muted, border, surround, ring } = colors;
+        let CardColors {
+            surface,
+            text,
+            muted,
+            border,
+            surround,
+            ring,
+        } = colors;
         self.surface = surface.unwrap_or(self.surface);
         self.text = text.unwrap_or(self.text);
         self.muted = muted.unwrap_or(self.muted);
@@ -1031,7 +1098,11 @@ impl CardStyle {
     /// `rem_size`: just outside the border, its corners following the
     /// card's (`ring_geometry`).
     pub fn ring_geometry(&self, rem_size: Pixels, width: Pixels) -> RingGeometry {
-        ring_geometry(Edges::all(self.border_width), Corners::all(self.radius.to_pixels(rem_size)), width)
+        ring_geometry(
+            Edges::all(self.border_width),
+            Corners::all(self.radius.to_pixels(rem_size)),
+            width,
+        )
     }
 }
 
@@ -1081,7 +1152,11 @@ mod tests {
         assert_eq!(TAB_LIST_PX, px(36.));
         assert_eq!(FIELD_HEIGHT, rems_at_default(rems(2.25)));
         for r in [0., 0.25, 0.875, 1., 2.25, 10.] {
-            assert_eq!(rems_at_default(rems(r)), rems(r).to_pixels(DEFAULT_REM), "{r}rem");
+            assert_eq!(
+                rems_at_default(rems(r)),
+                rems(r).to_pixels(DEFAULT_REM),
+                "{r}rem"
+            );
         }
     }
 
@@ -1247,7 +1322,11 @@ mod tests {
             for row in variant_rows(*dark) {
                 for size_row in SIZE_ROWS {
                     let case = format!("{set} {:?} {:?}", row.variant, size_row.0);
-                    assert_eq!(button_style(row.variant, size_row.0, t), expected_style(&row, size_row, t), "{case}");
+                    assert_eq!(
+                        button_style(row.variant, size_row.0, t),
+                        expected_style(&row, size_row, t),
+                        "{case}"
+                    );
                     combinations += 1;
                 }
             }
@@ -1269,8 +1348,16 @@ mod tests {
             (ButtonSize::IconXs, 1.5, 0.75),
         ] {
             let s = style(size);
-            assert_eq!((s.height, s.width, s.icon_size), (rems(side), Some(rems(side)), rems(icon)), "{size:?}");
-            assert_eq!((s.padding_x, s.padding_x_with_icon), (rems(0.), rems(0.)), "{size:?}");
+            assert_eq!(
+                (s.height, s.width, s.icon_size),
+                (rems(side), Some(rems(side)), rems(icon)),
+                "{size:?}"
+            );
+            assert_eq!(
+                (s.padding_x, s.padding_x_with_icon),
+                (rems(0.), rems(0.)),
+                "{size:?}"
+            );
         }
         for size in [ButtonSize::Default, ButtonSize::Sm, ButtonSize::Lg] {
             assert_eq!(style(size).width, None, "{size:?}");
@@ -1286,11 +1373,21 @@ mod tests {
     /// the flag cleared follow the light rows.
     #[test]
     fn the_dark_hint_picks_the_dark_refinements() {
-        let dark_unflagged = Tokens { dark: false, ..Tokens::neutral_dark() };
+        let dark_unflagged = Tokens {
+            dark: false,
+            ..Tokens::neutral_dark()
+        };
         for row in variant_rows(false) {
             for size_row in SIZE_ROWS {
-                let (style, case) = (button_style(row.variant, size_row.0, &dark_unflagged), (row.variant, size_row.0));
-                assert_eq!(style, expected_style(&row, size_row, &dark_unflagged), "{case:?}");
+                let (style, case) = (
+                    button_style(row.variant, size_row.0, &dark_unflagged),
+                    (row.variant, size_row.0),
+                );
+                assert_eq!(
+                    style,
+                    expected_style(&row, size_row, &dark_unflagged),
+                    "{case:?}"
+                );
             }
         }
     }
@@ -1305,40 +1402,81 @@ mod tests {
         let white = |c: Hsla| c.l == 1. && c.s == 0.;
 
         let outline = style(ButtonVariant::Outline);
-        let (fill, hover) = (outline.background.unwrap(), outline.hover_background.unwrap());
-        assert!(white(fill) && close(fill.a, 0.045), "dark:bg-input/30 is {fill:?}");
-        assert!(white(hover) && close(hover.a, 0.075), "dark:hover:bg-input/50 is {hover:?}");
+        let (fill, hover) = (
+            outline.background.unwrap(),
+            outline.hover_background.unwrap(),
+        );
+        assert!(
+            white(fill) && close(fill.a, 0.045),
+            "dark:bg-input/30 is {fill:?}"
+        );
+        assert!(
+            white(hover) && close(hover.a, 0.075),
+            "dark:hover:bg-input/50 is {hover:?}"
+        );
         assert_eq!(outline.border, Some(hsla(0., 0., 1., 0.15)));
         assert_eq!(outline.focus_border, outline.border);
 
         let destructive = style(ButtonVariant::Destructive);
         let fill = destructive.background.unwrap();
-        assert_eq!((fill.h, fill.s, fill.l), (t.destructive.h, t.destructive.s, t.destructive.l));
+        assert_eq!(
+            (fill.h, fill.s, fill.l),
+            (t.destructive.h, t.destructive.s, t.destructive.l)
+        );
         assert!(close(fill.a, 0.6), "dark:bg-destructive/60 is {fill:?}");
         assert_eq!(destructive.hover_background, Some(fill));
-        assert!(close(destructive.ring.a, 0.4), "dark:focus-visible:ring-destructive/40");
-        assert_eq!(Hsla { a: 1., ..destructive.ring }, t.destructive);
+        assert!(
+            close(destructive.ring.a, 0.4),
+            "dark:focus-visible:ring-destructive/40"
+        );
+        assert_eq!(
+            Hsla {
+                a: 1.,
+                ..destructive.ring
+            },
+            t.destructive
+        );
 
-        assert!(close(style(ButtonVariant::Ghost).hover_background.unwrap().a, 0.5), "dark:hover:bg-accent/50");
+        assert!(
+            close(style(ButtonVariant::Ghost).hover_background.unwrap().a, 0.5),
+            "dark:hover:bg-accent/50"
+        );
         // The variants without dark: classes are as in a light set.
         assert_eq!(style(ButtonVariant::Default).ring, focus_ring(&t));
-        assert_eq!(style(ButtonVariant::Secondary).hover_background, Some(t.secondary.opacity(0.8)));
+        assert_eq!(
+            style(ButtonVariant::Secondary).hover_background,
+            Some(t.secondary.opacity(0.8))
+        );
     }
 
     #[test]
     fn hover_fades_where_shadcn_uses_opacity() {
         for t in [Tokens::neutral_light(), Tokens::neutral_dark()] {
-            let hover = |v| button_style(v, ButtonSize::Default, &t).hover_background.unwrap();
+            let hover = |v| {
+                button_style(v, ButtonSize::Default, &t)
+                    .hover_background
+                    .unwrap()
+            };
             // bg-primary/90, and bg-destructive/90 (a dark set's /60 holds on hover)
             let primary = hover(ButtonVariant::Default);
-            assert_eq!((primary.h, primary.s, primary.l), (t.primary.h, t.primary.s, t.primary.l));
+            assert_eq!(
+                (primary.h, primary.s, primary.l),
+                (t.primary.h, t.primary.s, t.primary.l)
+            );
             assert!((primary.a - 0.9).abs() < 1e-6);
             let destructive = if t.dark { 0.6 } else { 0.9 };
             assert!((hover(ButtonVariant::Destructive).a - destructive).abs() < 1e-6);
             // bg-secondary/80
             assert!((hover(ButtonVariant::Secondary).a - 0.8).abs() < 1e-6);
             // hover:bg-accent, opaque, and dark:hover:bg-accent/50
-            assert_eq!(hover(ButtonVariant::Ghost), if t.dark { t.accent.opacity(0.5) } else { t.accent });
+            assert_eq!(
+                hover(ButtonVariant::Ghost),
+                if t.dark {
+                    t.accent.opacity(0.5)
+                } else {
+                    t.accent
+                }
+            );
         }
     }
 
@@ -1356,7 +1494,14 @@ mod tests {
             ];
             for (ring, invalid, border, ring_color) in cases {
                 let style = input_style(ring, invalid, &t);
-                assert_eq!(style, InputStyle { border, ring: ring_color }, "ring={ring} invalid={invalid}");
+                assert_eq!(
+                    style,
+                    InputStyle {
+                        border,
+                        ring: ring_color
+                    },
+                    "ring={ring} invalid={invalid}"
+                );
             }
             assert_eq!(focus_ring(&t), t.ring.opacity(RING_OPACITY));
         }
@@ -1373,22 +1518,67 @@ mod tests {
         // (control, border, radius, expected outset, expected radius)
         let cases = [
             // A button without a border (default, ghost, link variants), rounded-md.
-            ("borderless button", edges(0.), corners(8.), edges(3.), corners(11.)),
+            (
+                "borderless button",
+                edges(0.),
+                corners(8.),
+                edges(3.),
+                corners(11.),
+            ),
             // An outline button, an input, a select trigger, a checkbox.
-            ("1px border", edges(1.), corners(8.), edges(4.), corners(11.)),
+            (
+                "1px border",
+                edges(1.),
+                corners(8.),
+                edges(4.),
+                corners(11.),
+            ),
             // The dialog's close button: rounded-xs, no border.
-            ("close button", edges(0.), corners(2.), edges(3.), corners(5.)),
+            (
+                "close button",
+                edges(0.),
+                corners(2.),
+                edges(3.),
+                corners(5.),
+            ),
             // A switch: rounded-full (gpui's 9999px, clamped when painted).
-            ("switch", edges(1.), corners(9999.), edges(4.), corners(10002.)),
+            (
+                "switch",
+                edges(1.),
+                corners(9999.),
+                edges(4.),
+                corners(10002.),
+            ),
         ];
         for (control, border, radii, outset, ring_radii) in cases {
             let ring = ring_geometry(border, radii, px(3.));
-            assert_eq!(ring, RingGeometry { outset, radii: ring_radii, width: px(3.) }, "{control}");
+            assert_eq!(
+                ring,
+                RingGeometry {
+                    outset,
+                    radii: ring_radii,
+                    width: px(3.)
+                },
+                "{control}"
+            );
         }
         // Uneven sides keep their own widths.
-        let border = Edges { top: px(0.), right: px(1.), bottom: px(2.), left: px(0.) };
+        let border = Edges {
+            top: px(0.),
+            right: px(1.),
+            bottom: px(2.),
+            left: px(0.),
+        };
         let ring = ring_geometry(border, Corners::default(), px(3.));
-        assert_eq!(ring.outset, Edges { top: px(3.), right: px(4.), bottom: px(5.), left: px(3.) });
+        assert_eq!(
+            ring.outset,
+            Edges {
+                top: px(3.),
+                right: px(4.),
+                bottom: px(5.),
+                left: px(3.)
+            }
+        );
     }
 
     /// A checkbox is a primary square with a primary-foreground tick when
@@ -1398,15 +1588,26 @@ mod tests {
         for t in [Tokens::neutral_light(), Tokens::neutral_dark()] {
             assert_eq!(
                 checkbox_style(true, &t),
-                CheckboxStyle { background: Some(t.primary), border: t.primary, tick: t.primary_foreground }
+                CheckboxStyle {
+                    background: Some(t.primary),
+                    border: t.primary,
+                    tick: t.primary_foreground
+                }
             );
             assert_eq!(
                 checkbox_style(false, &t),
-                CheckboxStyle { background: None, border: t.input, tick: t.primary_foreground }
+                CheckboxStyle {
+                    background: None,
+                    border: t.input,
+                    tick: t.primary_foreground
+                }
             );
         }
         // size-4, rounded-[4px], a size-3.5 tick.
-        assert_eq!((CHECKBOX_SIZE, CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE), (rems(1.), rems(0.25), rems(0.875)));
+        assert_eq!(
+            (CHECKBOX_SIZE, CHECKBOX_RADIUS, CHECKBOX_TICK_SIZE),
+            (rems(1.), rems(0.25), rems(0.875))
+        );
     }
 
     /// A switch's track is primary when on and input-coloured when off. The
@@ -1417,20 +1618,57 @@ mod tests {
     fn switch_colours_for_each_state_and_set() {
         // (set, checked, expected track, expected thumb)
         let cases: [(&str, Tokens, bool, Pick, Pick); 4] = [
-            ("light", Tokens::neutral_light(), false, |t| t.input, |t| t.background),
-            ("light", Tokens::neutral_light(), true, |t| t.primary, |t| t.background),
-            ("dark", Tokens::neutral_dark(), false, |t| t.input, |t| t.foreground),
-            ("dark", Tokens::neutral_dark(), true, |t| t.primary, |t| t.primary_foreground),
+            (
+                "light",
+                Tokens::neutral_light(),
+                false,
+                |t| t.input,
+                |t| t.background,
+            ),
+            (
+                "light",
+                Tokens::neutral_light(),
+                true,
+                |t| t.primary,
+                |t| t.background,
+            ),
+            (
+                "dark",
+                Tokens::neutral_dark(),
+                false,
+                |t| t.input,
+                |t| t.foreground,
+            ),
+            (
+                "dark",
+                Tokens::neutral_dark(),
+                true,
+                |t| t.primary,
+                |t| t.primary_foreground,
+            ),
         ];
         for (set, t, checked, track, thumb) in cases {
             let style = switch_style(checked, &t);
-            assert_eq!((style.track, style.thumb), (track(&t), thumb(&t)), "{set} checked={checked}");
+            assert_eq!(
+                (style.track, style.thumb),
+                (track(&t), thumb(&t)),
+                "{set} checked={checked}"
+            );
         }
         // The hint alone picks the thumb: the dark colours with the flag
         // cleared are the light rule's.
-        let dark_unflagged = Tokens { dark: false, ..Tokens::neutral_dark() };
-        assert_eq!(switch_style(false, &dark_unflagged).thumb, dark_unflagged.background);
-        assert_eq!(switch_style(true, &dark_unflagged).thumb, dark_unflagged.background);
+        let dark_unflagged = Tokens {
+            dark: false,
+            ..Tokens::neutral_dark()
+        };
+        assert_eq!(
+            switch_style(false, &dark_unflagged).thumb,
+            dark_unflagged.background
+        );
+        assert_eq!(
+            switch_style(true, &dark_unflagged).thumb,
+            dark_unflagged.background
+        );
         // The unchecked dark thumb stands out from the track behind it.
         let dark = Tokens::neutral_dark();
         assert!(switch_style(false, &dark).thumb.l > 0.9);
@@ -1448,9 +1686,17 @@ mod tests {
         }
         // On, the thumb ends against the track's inner right edge.
         let inner_right = SWITCH_TRACK_WIDTH.0 - SWITCH_TRACK_BORDER.0;
-        assert_eq!(switch_thumb_offset(true).0 + SWITCH_THUMB_SIZE.0 + SWITCH_TRACK_BORDER.0, inner_right);
+        assert_eq!(
+            switch_thumb_offset(true).0 + SWITCH_THUMB_SIZE.0 + SWITCH_TRACK_BORDER.0,
+            inner_right
+        );
         // And it fits the track's height.
-        const { assert!(SWITCH_THUMB_SIZE.0 <= SWITCH_TRACK_HEIGHT.0 - 2. * SWITCH_TRACK_BORDER.0 + f32::EPSILON) };
+        const {
+            assert!(
+                SWITCH_THUMB_SIZE.0
+                    <= SWITCH_TRACK_HEIGHT.0 - 2. * SWITCH_TRACK_BORDER.0 + f32::EPSILON
+            )
+        };
     }
 
     /// A dialog is the background colour with a border, rounded-lg, and
@@ -1470,7 +1716,10 @@ mod tests {
             );
         }
         // sm:max-w-lg, 1rem from each side, opacity-70, rounded-xs.
-        assert_eq!((DIALOG_MAX_WIDTH, DIALOG_EDGE_GAP, DIALOG_CLOSE_RADIUS), (rems(32.), rems(1.), rems(0.125)));
+        assert_eq!(
+            (DIALOG_MAX_WIDTH, DIALOG_EDGE_GAP, DIALOG_CLOSE_RADIUS),
+            (rems(32.), rems(1.), rems(0.125))
+        );
         assert_eq!(DIALOG_CLOSE_OPACITY, 0.7);
     }
 
@@ -1513,7 +1762,14 @@ mod tests {
             );
         }
         // min-w-[8rem], max-h-96, a size-3.5 tick, opacity-50 icons.
-        assert_eq!((SELECT_MENU_MIN_WIDTH, SELECT_MENU_MAX_HEIGHT, SELECT_TICK_SIZE), (rems(8.), rems(24.), rems(0.875)));
+        assert_eq!(
+            (
+                SELECT_MENU_MIN_WIDTH,
+                SELECT_MENU_MAX_HEIGHT,
+                SELECT_TICK_SIZE
+            ),
+            (rems(8.), rems(24.), rems(0.875))
+        );
         assert_eq!(MUTED_ICON_OPACITY, 0.5);
     }
 
@@ -1559,7 +1815,11 @@ mod tests {
         ];
         for (first, last, top, bottom) in cases {
             let insets = command_row_insets(first, last);
-            assert_eq!(insets, CommandRowInsets { top, bottom, x: p }, "first={first} last={last}");
+            assert_eq!(
+                insets,
+                CommandRowInsets { top, bottom, x: p },
+                "first={first} last={last}"
+            );
         }
         assert_eq!(COMMAND_GROUP_PADDING, rems(0.25));
     }
@@ -1575,8 +1835,11 @@ mod tests {
     }
 
     /// (size, height = min width, px), in rems: shadcn's toggle sizes.
-    const TOGGLE_SIZE_ROWS: [(ToggleSize, f32, f32); 3] =
-        [(ToggleSize::Default, 2.25, 0.5), (ToggleSize::Sm, 2.0, 0.375), (ToggleSize::Lg, 2.5, 0.625)];
+    const TOGGLE_SIZE_ROWS: [(ToggleSize, f32, f32); 3] = [
+        (ToggleSize::Default, 2.25, 0.5),
+        (ToggleSize::Sm, 2.0, 0.375),
+        (ToggleSize::Lg, 2.5, 0.625),
+    ];
 
     #[test]
     fn toggle_sizes_are_shadcns_and_cover_every_size() {
@@ -1587,8 +1850,15 @@ mod tests {
             for variant in ToggleVariant::ALL {
                 for pressed in [false, true] {
                     let s = toggle_style(variant, size, pressed, &t);
-                    assert_eq!((s.height, s.min_width, s.padding_x), (rems(height), rems(height), rems(px)), "{size:?}");
-                    assert_eq!((s.gap, s.icon_size, s.text_size, s.radius), (rems(0.5), rems(1.), rems(0.875), t.radius_md()));
+                    assert_eq!(
+                        (s.height, s.min_width, s.padding_x),
+                        (rems(height), rems(height), rems(px)),
+                        "{size:?}"
+                    );
+                    assert_eq!(
+                        (s.gap, s.icon_size, s.text_size, s.radius),
+                        (rems(0.5), rems(1.), rems(0.875), t.radius_md())
+                    );
                 }
             }
         }
@@ -1604,19 +1874,39 @@ mod tests {
             let s = |variant, pressed| toggle_style(variant, ToggleSize::Default, pressed, &t);
 
             let off = s(ToggleVariant::Default, false);
-            assert_eq!((off.background, off.foreground, off.border), (None, t.foreground, None));
-            assert_eq!((off.hover_background, off.hover_foreground), (t.muted, t.muted_foreground));
+            assert_eq!(
+                (off.background, off.foreground, off.border),
+                (None, t.foreground, None)
+            );
+            assert_eq!(
+                (off.hover_background, off.hover_foreground),
+                (t.muted, t.muted_foreground)
+            );
             assert_eq!(off.focus_border, None);
 
             let off = s(ToggleVariant::Outline, false);
-            assert_eq!((off.background, off.foreground, off.border), (None, t.foreground, Some(t.input)));
-            assert_eq!((off.hover_background, off.hover_foreground), (t.accent, t.accent_foreground));
+            assert_eq!(
+                (off.background, off.foreground, off.border),
+                (None, t.foreground, Some(t.input))
+            );
+            assert_eq!(
+                (off.hover_background, off.hover_foreground),
+                (t.accent, t.accent_foreground)
+            );
             assert_eq!(off.focus_border, Some(t.ring));
 
             for variant in ToggleVariant::ALL {
                 let on = s(variant, true);
-                assert_eq!((on.background, on.foreground), (Some(t.accent), t.accent_foreground), "{variant:?}");
-                assert_eq!((on.hover_background, on.hover_foreground), (t.accent, t.accent_foreground), "{variant:?}");
+                assert_eq!(
+                    (on.background, on.foreground),
+                    (Some(t.accent), t.accent_foreground),
+                    "{variant:?}"
+                );
+                assert_eq!(
+                    (on.hover_background, on.hover_foreground),
+                    (t.accent, t.accent_foreground),
+                    "{variant:?}"
+                );
                 assert_eq!(on.ring, focus_ring(&t));
                 // Pressing doesn't change the frame.
                 assert_eq!(on.border, s(variant, false).border);
@@ -1628,12 +1918,24 @@ mod tests {
     /// background token, its keycaps in a faint wash of the background.
     #[test]
     fn tooltip_colours_come_from_the_tokens_inverted() {
-        for (t, kbd_opacity) in [(Tokens::neutral_light(), 0.2), (Tokens::neutral_dark(), 0.1)] {
+        for (t, kbd_opacity) in [
+            (Tokens::neutral_light(), 0.2),
+            (Tokens::neutral_dark(), 0.1),
+        ] {
             let s = tooltip_style(&t);
             assert_eq!((s.background, s.foreground), (t.foreground, t.background));
-            assert_eq!((s.kbd_background, s.kbd_foreground), (t.background.opacity(kbd_opacity), t.background));
-            assert_eq!((s.padding_x, s.padding_y, s.padding_right_with_shortcut), (rems(0.75), rems(0.375), rems(0.375)));
-            assert_eq!((s.gap, s.text_size, s.radius), (rems(0.5), rems(0.75), t.radius_md()));
+            assert_eq!(
+                (s.kbd_background, s.kbd_foreground),
+                (t.background.opacity(kbd_opacity), t.background)
+            );
+            assert_eq!(
+                (s.padding_x, s.padding_y, s.padding_right_with_shortcut),
+                (rems(0.75), rems(0.375), rems(0.375))
+            );
+            assert_eq!(
+                (s.gap, s.text_size, s.radius),
+                (rems(0.5), rems(0.75), t.radius_md())
+            );
         }
         // A theme of its own: the style follows the tokens, not shadcn's
         // neutral values.
@@ -1650,7 +1952,10 @@ mod tests {
     fn tab_drag_style_comes_from_the_tokens() {
         for t in [Tokens::neutral_light(), Tokens::neutral_dark()] {
             let s = tab_drag_style(&t);
-            assert_eq!((s.background, s.foreground, s.border), (t.background, t.foreground, t.primary));
+            assert_eq!(
+                (s.background, s.foreground, s.border),
+                (t.background, t.foreground, t.primary)
+            );
             assert_eq!(s.radius, t.radius_md());
         }
         // Tokens of the app's own, not the built-in ones.
@@ -1658,7 +1963,10 @@ mod tests {
         custom.background = hsla(0.6, 0.3, 0.1, 1.);
         custom.primary = hsla(0.1, 0.8, 0.5, 1.);
         let s = tab_drag_style(&custom);
-        assert_eq!((s.background, s.border), (custom.background, custom.primary));
+        assert_eq!(
+            (s.background, s.border),
+            (custom.background, custom.primary)
+        );
     }
 
     /// A menu is a popover-coloured panel with an accent highlight, muted
@@ -1667,8 +1975,14 @@ mod tests {
     fn menu_colours_come_from_the_tokens() {
         for t in [Tokens::neutral_light(), Tokens::neutral_dark()] {
             let s = menu_style(&t);
-            assert_eq!((s.background, s.foreground, s.border), (t.popover, t.popover_foreground, t.border));
-            assert_eq!((s.highlight, s.highlight_foreground), (t.accent, t.accent_foreground));
+            assert_eq!(
+                (s.background, s.foreground, s.border),
+                (t.popover, t.popover_foreground, t.border)
+            );
+            assert_eq!(
+                (s.highlight, s.highlight_foreground),
+                (t.accent, t.accent_foreground)
+            );
             assert_eq!((s.muted, s.separator), (t.muted_foreground, t.border));
             assert_eq!((s.radius, s.item_radius), (t.radius_md(), t.radius_sm()));
             assert_eq!((s.text_size, s.description_size), (rems(0.875), rems(0.75)));
@@ -1683,7 +1997,10 @@ mod tests {
 
     /// The spec's owner colours (`#c0caf5` text on `#1a1b26`).
     fn owner_colors() -> TabColors {
-        TabColors { surface: Some(gpui::rgb(0x1a1b26).into()), text: Some(gpui::rgb(0xc0caf5).into()) }
+        TabColors {
+            surface: Some(gpui::rgb(0x1a1b26).into()),
+            text: Some(gpui::rgb(0xc0caf5).into()),
+        }
     }
 
     /// A trigger given owner colours is on its surface in its text colour
@@ -1695,7 +2012,10 @@ mod tests {
             let own = owner_colors();
             let (surface, text) = (own.surface.unwrap(), own.text.unwrap());
             let on = tab_style(true, own, &t);
-            assert_eq!((on.background, on.foreground, on.hover_foreground), (Some(surface), text, text));
+            assert_eq!(
+                (on.background, on.foreground, on.hover_foreground),
+                (Some(surface), text, text)
+            );
             assert!(on.shadow, "the active trigger isn't raised");
             let off = tab_style(false, own, &t);
             assert_eq!(off.background, Some(surface));
@@ -1704,11 +2024,20 @@ mod tests {
             assert_eq!(off.hover_background, None);
             assert!(!off.shadow);
             // One colour alone: the other comes from the tokens.
-            let surface_only = TabColors { surface: own.surface, ..TabColors::default() };
+            let surface_only = TabColors {
+                surface: own.surface,
+                ..TabColors::default()
+            };
             let s = tab_style(false, surface_only, &t);
             let plain = tab_style(false, TabColors::default(), &t);
-            assert_eq!((s.background, s.foreground, s.hover_foreground), (Some(surface), plain.foreground, t.foreground));
-            let text_only = TabColors { text: own.text, ..TabColors::default() };
+            assert_eq!(
+                (s.background, s.foreground, s.hover_foreground),
+                (Some(surface), plain.foreground, t.foreground)
+            );
+            let text_only = TabColors {
+                text: own.text,
+                ..TabColors::default()
+            };
             let s = tab_style(true, text_only, &t);
             let plain = tab_style(true, TabColors::default(), &t);
             assert_eq!((s.background, s.foreground), (plain.background, text));
@@ -1724,16 +2053,31 @@ mod tests {
     fn default_pill_follows_shadcn_in_both_sets() {
         let t = Tokens::neutral_light();
         let off = tab_style(false, TabColors::default(), &t);
-        assert_eq!((off.background, off.foreground), (None, t.foreground.opacity(0.6)));
-        assert_eq!((off.hover_background, off.hover_foreground), (None, t.foreground));
+        assert_eq!(
+            (off.background, off.foreground),
+            (None, t.foreground.opacity(0.6))
+        );
+        assert_eq!(
+            (off.hover_background, off.hover_foreground),
+            (None, t.foreground)
+        );
         let on = tab_style(true, TabColors::default(), &t);
-        assert_eq!((on.background, on.foreground, on.border), (Some(t.background), t.foreground, Some(transparent_black())));
+        assert_eq!(
+            (on.background, on.foreground, on.border),
+            (Some(t.background), t.foreground, Some(transparent_black()))
+        );
         assert!(on.shadow && !off.shadow);
         let t = Tokens::neutral_dark();
         let off = tab_style(false, TabColors::default(), &t);
-        assert_eq!((off.foreground, off.hover_foreground), (t.muted_foreground, t.foreground));
+        assert_eq!(
+            (off.foreground, off.hover_foreground),
+            (t.muted_foreground, t.foreground)
+        );
         let on = tab_style(true, TabColors::default(), &t);
-        assert_eq!((on.background, on.border), (Some(t.input.opacity(0.3)), Some(t.input)));
+        assert_eq!(
+            (on.background, on.border),
+            (Some(t.input.opacity(0.3)), Some(t.input))
+        );
         for active in [true, false] {
             let s = tab_style(active, TabColors::default(), &t);
             assert_eq!(s.ring, focus_ring(&t));
@@ -1746,7 +2090,10 @@ mod tests {
     fn tab_lists_are_shadcns_pill() {
         let t = Tokens::neutral_light();
         let pill = tab_list_style(&t);
-        assert_eq!((pill.background, pill.height, pill.radius), (t.muted, rems(2.25), t.radius_lg()));
+        assert_eq!(
+            (pill.background, pill.height, pill.radius),
+            (t.muted, rems(2.25), t.radius_lg())
+        );
         assert_eq!(pill.padding, Edges::all(px(3.)));
         // The padding is room for the focus ring.
         assert_eq!(TAB_LIST_PADDING, crate::components::RING_WIDTH);
@@ -1760,10 +2107,19 @@ mod tests {
     fn card_defaults_come_from_the_tokens() {
         for t in [Tokens::neutral_light(), Tokens::neutral_dark()] {
             let s = card_style(&t);
-            assert_eq!((s.surface, s.text, s.muted, s.border), (t.card, t.foreground, t.muted_foreground, t.border));
+            assert_eq!(
+                (s.surface, s.text, s.muted, s.border),
+                (t.card, t.foreground, t.muted_foreground, t.border)
+            );
             assert_eq!((s.surround, s.ring), (t.background, focus_ring(&t)));
-            assert_eq!((s.border_width, s.radius, s.header_height), (px(1.), t.radius_lg(), px(28.)));
-            assert_eq!((s.header_padding_left, s.header_padding_right, s.header_gap), (rems(0.625), rems(0.125), rems(0.375)));
+            assert_eq!(
+                (s.border_width, s.radius, s.header_height),
+                (px(1.), t.radius_lg(), px(28.))
+            );
+            assert_eq!(
+                (s.header_padding_left, s.header_padding_right, s.header_gap),
+                (rems(0.625), rems(0.125), rems(0.375))
+            );
             assert_eq!(s.text_size, rems(0.75));
             assert_eq!(s.with_colors(CardColors::default()), s);
         }
@@ -1784,13 +2140,28 @@ mod tests {
         for t in [Tokens::neutral_light(), Tokens::neutral_dark()] {
             let s = card_style(&t).with_colors(own);
             assert_eq!(
-                (Some(s.surface), Some(s.text), Some(s.muted), Some(s.border), Some(s.surround)),
+                (
+                    Some(s.surface),
+                    Some(s.text),
+                    Some(s.muted),
+                    Some(s.border),
+                    Some(s.surround)
+                ),
                 (own.surface, own.text, own.muted, own.border, own.surround)
             );
             assert_eq!(s.ring, focus_ring(&t));
             // One colour alone: the others come from the tokens.
-            let border_only = card_style(&t).with_colors(CardColors { border: own.border, ..CardColors::default() });
-            assert_eq!(border_only, CardStyle { border: own.border.unwrap(), ..card_style(&t) });
+            let border_only = card_style(&t).with_colors(CardColors {
+                border: own.border,
+                ..CardColors::default()
+            });
+            assert_eq!(
+                border_only,
+                CardStyle {
+                    border: own.border.unwrap(),
+                    ..card_style(&t)
+                }
+            );
         }
     }
 
@@ -1800,8 +2171,17 @@ mod tests {
     fn card_owner_ring_replaces_the_scopes() {
         let (scope, window) = (Tokens::neutral_dark(), Tokens::neutral_light());
         let ring = focus_ring(&window);
-        let s = card_style(&scope).with_colors(CardColors { ring: Some(ring), ..CardColors::default() });
-        assert_eq!(s, CardStyle { ring, ..card_style(&scope) });
+        let s = card_style(&scope).with_colors(CardColors {
+            ring: Some(ring),
+            ..CardColors::default()
+        });
+        assert_eq!(
+            s,
+            CardStyle {
+                ring,
+                ..card_style(&scope)
+            }
+        );
         assert_ne!(s.ring, focus_ring(&scope));
     }
 
@@ -1811,9 +2191,19 @@ mod tests {
     fn card_ring_sits_outside_the_border() {
         let s = card_style(&Tokens::neutral_light());
         let ring = s.ring_geometry(px(16.), crate::components::RING_WIDTH);
-        assert_eq!(ring, RingGeometry { outset: Edges::all(px(4.)), radii: Corners::all(px(13.)), width: px(3.) });
+        assert_eq!(
+            ring,
+            RingGeometry {
+                outset: Edges::all(px(4.)),
+                radii: Corners::all(px(13.)),
+                width: px(3.)
+            }
+        );
         // It follows the rem size, as the radius does.
-        assert_eq!(s.ring_geometry(px(20.), px(3.)).radii, Corners::all(px(15.5)));
+        assert_eq!(
+            s.ring_geometry(px(20.), px(3.)).radii,
+            Corners::all(px(15.5))
+        );
     }
 
     /// A trigger keeps its natural width between the limits, grows to the
@@ -1825,7 +2215,10 @@ mod tests {
         assert_eq!(width.clamp(rems(8.)), rems(8.));
         assert_eq!(width.clamp(rems(2.)), rems(5.));
         assert_eq!(width.clamp(rems(40.)), rems(15.));
-        assert_eq!((width.clamp(rems(5.)), width.clamp(rems(15.))), (rems(5.), rems(15.)));
+        assert_eq!(
+            (width.clamp(rems(5.)), width.clamp(rems(15.))),
+            (rems(5.), rems(15.))
+        );
         let crossed = TabWidth::new(rems(10.), rems(4.));
         assert_eq!((crossed.min(), crossed.max()), (rems(10.), rems(10.)));
         for natural in [0., 4., 10., 30.] {

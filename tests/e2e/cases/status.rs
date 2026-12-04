@@ -19,7 +19,8 @@ fn expect_notification(got: &[String], title: &str, body: &str) -> Result {
     let prefix = format!("osc7501\t{title} — ");
     let suffix = format!("\t{body}");
     ensure!(
-        got.iter().any(|l| l.starts_with(&prefix) && l.ends_with(&suffix)),
+        got.iter()
+            .any(|l| l.starts_with(&prefix) && l.ends_with(&suffix)),
         "no notification {prefix:?}…{suffix:?} in {got:?}"
     );
     Ok(())
@@ -27,7 +28,10 @@ fn expect_notification(got: &[String], title: &str, body: &str) -> Result {
 
 /// A plain prompt with Brindle's bash integration, so prompts send OSC 133 A.
 fn setup(ctx: &Ctx) -> String {
-    format!("PS1='$ '; eval \"$({} --shell-integration bash)\"; clear\\r", ctx.bin.display())
+    format!(
+        "PS1='$ '; eval \"$({} --shell-integration bash)\"; clear\\r",
+        ctx.bin.display()
+    )
 }
 
 /// Two runs in a local tab (`when = "always"`, so window focus doesn't
@@ -45,7 +49,8 @@ pub fn local(ctx: &Ctx) -> Result<Outcome> {
         ctx.secs(3.0)
     );
     let working = r"\033]7501;state=working:id=a:progress=40:app=cargo\033\\";
-    let blocked = r"\033]7501;state=blocked:kind=permission:app=claude-code:msg=UnVuIGNhcmdvIHRlc3Q/\033\\";
+    let blocked =
+        r"\033]7501;state=blocked:kind=permission:app=claude-code:msg=UnVuIGNhcmdvIHRlc3Q/\033\\";
     let out = Run::new(ctx, "blocked")
         .profile("Shell")
         .config("\n[notifications]\nwhen = \"always\"\n")
@@ -65,7 +70,11 @@ pub fn local(ctx: &Ctx) -> Result<Outcome> {
         "state=blocked kind=permission app=\"claude-code\" msg=\"Run cargo test?\"",
         "state=working id=\"a\" progress=40 app=\"cargo\"",
     ];
-    ensure!(out.dump.status == want, "status {:?}, expected {want:?}", out.dump.status);
+    ensure!(
+        out.dump.status == want,
+        "status {:?}, expected {want:?}",
+        out.dump.status
+    );
     // The blocked dot (the `e2e` theme's yellow) leads the face, in its
     // 12px left padding's end and before the title, and none follows the
     // title, where it used to be.
@@ -73,8 +82,18 @@ pub fn local(ctx: &Ctx) -> Result<Outcome> {
     let strip = Strip::locate(&out, image)?;
     let scale = out.dump.grid()?.scale;
     let lead = strip.rect(FACE_LEFT + 8.0, FACE_TOP + 8.0, 14.0, FACE_HEIGHT - 16.0);
-    image.expect("the blocked dot before the title", lead, theme::YELLOW, (10.0 * scale * scale) as usize)?;
-    let after = strip.rect(FACE_LEFT + 26.0, FACE_TOP + 4.0, FACE_WIDTH - 30.0, FACE_HEIGHT - 8.0);
+    image.expect(
+        "the blocked dot before the title",
+        lead,
+        theme::YELLOW,
+        (10.0 * scale * scale) as usize,
+    )?;
+    let after = strip.rect(
+        FACE_LEFT + 26.0,
+        FACE_TOP + 4.0,
+        FACE_WIDTH - 30.0,
+        FACE_HEIGHT - 8.0,
+    );
     image.expect_none("a yellow dot after the title", after, theme::YELLOW)?;
     let got = notifications(ctx);
     ensure!(got.len() == 1, "one notification expected, got {got:?}");
@@ -96,7 +115,11 @@ pub fn local(ctx: &Ctx) -> Result<Outcome> {
         out.dump.screen
     );
     let want = ["state=done app=\"brew\" msg=\"Upgraded 12 packages\""];
-    ensure!(out.dump.status == want, "status after the prompt {:?}, expected {want:?}", out.dump.status);
+    ensure!(
+        out.dump.status == want,
+        "status after the prompt {:?}, expected {want:?}",
+        out.dump.status
+    );
     let got = notifications(ctx);
     ensure!(got.len() == 1, "one notification expected, got {got:?}");
     expect_notification(&got, "brew", "Upgraded 12 packages")?;
@@ -110,7 +133,10 @@ pub fn local(ctx: &Ctx) -> Result<Outcome> {
 pub fn background_tab(ctx: &Ctx) -> Result<Outcome> {
     let log = ctx.dir.join("notify.log");
     let gate = Gate::new(ctx, "go");
-    let report = format!(r"{}; printf '\033]7501;state=blocked:kind=auth:app=brew\033\\'; sleep 30\r", gate.wait());
+    let report = format!(
+        r"{}; printf '\033]7501;state=blocked:kind=auth:app=brew\033\\'; sleep 30\r",
+        gate.wait()
+    );
     let out = Run::new(ctx, "run")
         .env("BRINDLE_NOTIFY_LOG", log.to_str().unwrap())
         .send(&report)
@@ -118,8 +144,16 @@ pub fn background_tab(ctx: &Ctx) -> Result<Outcome> {
         .send(&gate.open())
         .dump_at(7.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "expected the second tab active: {:?}", out.dump.tabs);
-    ensure!(out.dump.status.is_empty(), "the active tab has no records: {:?}", out.dump.status);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "expected the second tab active: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump.status.is_empty(),
+        "the active tab has no records: {:?}",
+        out.dump.status
+    );
     let got = notifications(ctx);
     ensure!(got.len() == 1, "one notification expected, got {got:?}");
     expect_notification(&got, "brew", "Waiting for a login")?;

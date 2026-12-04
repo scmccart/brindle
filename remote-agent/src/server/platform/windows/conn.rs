@@ -523,10 +523,16 @@ pub(super) mod tests {
         let mut b = b;
         assert!(!b.input_waiting().unwrap());
         a.write_all(b"abc").unwrap();
-        assert!(b.input_waiting().unwrap(), "in the pipe, with no read issued");
+        assert!(
+            b.input_waiting().unwrap(),
+            "in the pipe, with no read issued"
+        );
         let mut byte = [0u8; 1];
         assert_eq!(b.read(&mut byte).unwrap(), 1);
-        assert!(b.input_waiting().unwrap(), "read from the pipe, not yet taken");
+        assert!(
+            b.input_waiting().unwrap(),
+            "read from the pipe, not yet taken"
+        );
         assert_eq!(b.read(&mut byte).unwrap(), 1);
         assert_eq!(b.read(&mut byte).unwrap(), 1);
         assert!(!b.input_waiting().unwrap());

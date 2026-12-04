@@ -13,7 +13,9 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use brindle_remote_protocol::client::{AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, MAX_PIECE, ToCore, UploadKind};
+use brindle_remote_protocol::client::{
+    AgentUploadBegin, AgentUploadChunk, AgentUploadEnd, MAX_PIECE, ToCore, UploadKind,
+};
 use brindle_remote_protocol::{RequestId, SessionId};
 
 /// An upload a zone asked for: its number is its request's id.
@@ -45,14 +47,25 @@ impl UploadRequest {
     }
 
     fn end(&self) -> ToCore {
-        ToCore::AgentUploadEnd(AgentUploadEnd { req: self.req, session: self.session, upload: self.req })
+        ToCore::AgentUploadEnd(AgentUploadEnd {
+            req: self.req,
+            session: self.session,
+            upload: self.req,
+        })
     }
 
     /// The piece from `from`, at most `piece` bytes, and where it ends.
     fn piece(&self, from: usize, piece: usize) -> (ToCore, usize) {
         let to = from.saturating_add(piece).min(self.bytes.len());
         let data = self.bytes[from..to].to_vec();
-        (ToCore::AgentUploadChunk(AgentUploadChunk { session: self.session, upload: self.req, data }), to)
+        (
+            ToCore::AgentUploadChunk(AgentUploadChunk {
+                session: self.session,
+                upload: self.req,
+                data,
+            }),
+            to,
+        )
     }
 }
 
@@ -132,7 +145,11 @@ impl Default for Uploads {
 
 impl Uploads {
     pub fn with_piece(piece: usize) -> Self {
-        Self { current: None, waiting: VecDeque::new(), piece: piece.max(1) }
+        Self {
+            current: None,
+            waiting: VecDeque::new(),
+            piece: piece.max(1),
+        }
     }
 
     /// A zone asks for `request`: its begin goes now when no upload is on
@@ -143,32 +160,51 @@ impl Uploads {
             return None;
         }
         let begin = request.begin();
-        self.current = Some(Current { request, stage: Stage::Begun { stopped: false } });
+        self.current = Some(Current {
+            request,
+            stage: Stage::Begun { stopped: false },
+        });
         Some(begin)
     }
 
     /// `req` was answered, `ok` or not.
     pub fn answered(&mut self, req: RequestId, ok: bool) -> Answered {
-        let Some(current) = self.current.as_mut().filter(|current| current.request.req == req) else {
+        let Some(current) = self
+            .current
+            .as_mut()
+            .filter(|current| current.request.req == req)
+        else {
             return Answered::NotAnUpload;
         };
         match current.stage {
             Stage::Begun { stopped } if ok => {
                 if stopped || current.request.bytes.is_empty() {
                     current.stage = Stage::Ending;
-                    return Answered::Pump { message: current.request.end(), piece: false };
+                    return Answered::Pump {
+                        message: current.request.end(),
+                        piece: false,
+                    };
                 }
                 let (message, queued) = current.request.piece(0, self.piece);
                 current.stage = Stage::Pieces { queued };
-                Answered::Pump { message, piece: true }
+                Answered::Pump {
+                    message,
+                    piece: true,
+                }
             }
-            Stage::Begun { .. } | Stage::Pieces { .. } | Stage::Ending => Answered::Done { next: self.next() },
+            Stage::Begun { .. } | Stage::Pieces { .. } | Stage::Ending => {
+                Answered::Done { next: self.next() }
+            }
         }
     }
 
     /// The writer is done with a piece of upload `req`.
     pub fn written(&mut self, req: RequestId) -> Written {
-        let Some(current) = self.current.as_mut().filter(|current| current.request.req == req) else {
+        let Some(current) = self
+            .current
+            .as_mut()
+            .filter(|current| current.request.req == req)
+        else {
             return Written::Nothing;
         };
         let Stage::Pieces { queued } = current.stage else {
@@ -177,16 +213,26 @@ impl Uploads {
         if queued < current.request.bytes.len() {
             let (message, to) = current.request.piece(queued, self.piece);
             current.stage = Stage::Pieces { queued: to };
-            Written::Piece { message, sent: queued as u64 }
+            Written::Piece {
+                message,
+                sent: queued as u64,
+            }
         } else {
             current.stage = Stage::Ending;
-            Written::End { message: current.request.end(), sent: queued as u64 }
+            Written::End {
+                message: current.request.end(),
+                sent: queued as u64,
+            }
         }
     }
 
     /// The zone stops upload `req`.
     pub fn stop(&mut self, req: RequestId) -> Stopped {
-        if let Some(current) = self.current.as_mut().filter(|current| current.request.req == req) {
+        if let Some(current) = self
+            .current
+            .as_mut()
+            .filter(|current| current.request.req == req)
+        {
             return match current.stage {
                 Stage::Begun { .. } => {
                     current.stage = Stage::Begun { stopped: true };
@@ -201,7 +247,11 @@ impl Uploads {
         }
         let before = self.waiting.len();
         self.waiting.retain(|waiting| waiting.req != req);
-        if self.waiting.len() < before { Stopped::Dropped } else { Stopped::Nothing }
+        if self.waiting.len() < before {
+            Stopped::Dropped
+        } else {
+            Stopped::Nothing
+        }
     }
 
     /// The link went down: every upload goes with it (the core abandons
@@ -225,15 +275,29 @@ mod tests {
     use super::*;
 
     fn request(req: RequestId, bytes: &[u8]) -> UploadRequest {
-        UploadRequest { req, session: 4, kind: UploadKind::Png, name: "shot.png".into(), bytes: bytes.into() }
+        UploadRequest {
+            req,
+            session: 4,
+            kind: UploadKind::Png,
+            name: "shot.png".into(),
+            bytes: bytes.into(),
+        }
     }
 
     fn chunk(req: RequestId, data: &[u8]) -> ToCore {
-        ToCore::AgentUploadChunk(AgentUploadChunk { session: 4, upload: req, data: data.to_vec() })
+        ToCore::AgentUploadChunk(AgentUploadChunk {
+            session: 4,
+            upload: req,
+            data: data.to_vec(),
+        })
     }
 
     fn end(req: RequestId) -> ToCore {
-        ToCore::AgentUploadEnd(AgentUploadEnd { req, session: 4, upload: req })
+        ToCore::AgentUploadEnd(AgentUploadEnd {
+            req,
+            session: 4,
+            upload: req,
+        })
     }
 
     /// An upload's begin, its pieces one at a time as each is written,
@@ -241,13 +305,45 @@ mod tests {
     #[test]
     fn an_upload_goes_begin_pieces_one_at_a_time_then_end() {
         let mut uploads = Uploads::with_piece(4);
-        let begin = uploads.begin(request(7, b"0123456789")).expect("its begin goes at once");
-        assert!(matches!(&begin, ToCore::AgentUploadBegin(b) if b.upload == 7 && b.bytes == 10 && b.req == 7));
-        assert_eq!(uploads.written(7), Written::Nothing, "no piece before the begin's OK");
-        assert_eq!(uploads.answered(7, true), Answered::Pump { message: chunk(7, b"0123"), piece: true });
-        assert_eq!(uploads.written(7), Written::Piece { message: chunk(7, b"4567"), sent: 4 });
-        assert_eq!(uploads.written(7), Written::Piece { message: chunk(7, b"89"), sent: 8 });
-        assert_eq!(uploads.written(7), Written::End { message: end(7), sent: 10 });
+        let begin = uploads
+            .begin(request(7, b"0123456789"))
+            .expect("its begin goes at once");
+        assert!(
+            matches!(&begin, ToCore::AgentUploadBegin(b) if b.upload == 7 && b.bytes == 10 && b.req == 7)
+        );
+        assert_eq!(
+            uploads.written(7),
+            Written::Nothing,
+            "no piece before the begin's OK"
+        );
+        assert_eq!(
+            uploads.answered(7, true),
+            Answered::Pump {
+                message: chunk(7, b"0123"),
+                piece: true
+            }
+        );
+        assert_eq!(
+            uploads.written(7),
+            Written::Piece {
+                message: chunk(7, b"4567"),
+                sent: 4
+            }
+        );
+        assert_eq!(
+            uploads.written(7),
+            Written::Piece {
+                message: chunk(7, b"89"),
+                sent: 8
+            }
+        );
+        assert_eq!(
+            uploads.written(7),
+            Written::End {
+                message: end(7),
+                sent: 10
+            }
+        );
         assert_eq!(uploads.written(7), Written::Nothing);
         assert_eq!(uploads.answered(7, true), Answered::Done { next: None });
         assert_eq!(uploads.answered(7, true), Answered::NotAnUpload);
@@ -261,12 +357,32 @@ mod tests {
         uploads.begin(request(1, b"ab")).unwrap();
         assert_eq!(uploads.begin(request(2, b"cd")), None, "it waits");
         assert_eq!(uploads.begin(request(3, b"ef")), None);
-        assert_eq!(uploads.answered(2, true), Answered::NotAnUpload, "not on its way yet");
+        assert_eq!(
+            uploads.answered(2, true),
+            Answered::NotAnUpload,
+            "not on its way yet"
+        );
         uploads.answered(1, true);
-        assert_eq!(uploads.written(1), Written::End { message: end(1), sent: 2 });
-        let Answered::Done { next: Some(ToCore::AgentUploadBegin(next)) } = uploads.answered(1, true) else { panic!("2's begin") };
+        assert_eq!(
+            uploads.written(1),
+            Written::End {
+                message: end(1),
+                sent: 2
+            }
+        );
+        let Answered::Done {
+            next: Some(ToCore::AgentUploadBegin(next)),
+        } = uploads.answered(1, true)
+        else {
+            panic!("2's begin")
+        };
         assert_eq!(next.upload, 2);
-        let Answered::Done { next: Some(ToCore::AgentUploadBegin(next)) } = uploads.answered(2, false) else { panic!("3's begin") };
+        let Answered::Done {
+            next: Some(ToCore::AgentUploadBegin(next)),
+        } = uploads.answered(2, false)
+        else {
+            panic!("3's begin")
+        };
         assert_eq!(next.upload, 3, "a refused begin ends it");
     }
 
@@ -275,7 +391,13 @@ mod tests {
     fn an_empty_upload_ends_at_its_begins_ok() {
         let mut uploads = Uploads::with_piece(4);
         uploads.begin(request(1, b"")).unwrap();
-        assert_eq!(uploads.answered(1, true), Answered::Pump { message: end(1), piece: false });
+        assert_eq!(
+            uploads.answered(1, true),
+            Answered::Pump {
+                message: end(1),
+                piece: false
+            }
+        );
     }
 
     /// A stop mid-pieces sends the end at once and no more pieces; one
@@ -287,16 +409,30 @@ mod tests {
         uploads.begin(request(1, b"0123456789")).unwrap();
         uploads.answered(1, true);
         assert_eq!(uploads.stop(1), Stopped::End(end(1)));
-        assert_eq!(uploads.written(1), Written::Nothing, "the piece with the writer is the last");
+        assert_eq!(
+            uploads.written(1),
+            Written::Nothing,
+            "the piece with the writer is the last"
+        );
         assert_eq!(uploads.stop(1), Stopped::Nothing, "its end is out");
         assert_eq!(uploads.answered(1, false), Answered::Done { next: None });
 
         uploads.begin(request(2, b"0123456789")).unwrap();
         assert_eq!(uploads.begin(request(3, b"x")), None);
         assert_eq!(uploads.stop(2), Stopped::Nothing);
-        assert_eq!(uploads.answered(2, true), Answered::Pump { message: end(2), piece: false });
+        assert_eq!(
+            uploads.answered(2, true),
+            Answered::Pump {
+                message: end(2),
+                piece: false
+            }
+        );
         assert_eq!(uploads.stop(3), Stopped::Dropped);
-        assert_eq!(uploads.answered(2, false), Answered::Done { next: None }, "3 was dropped");
+        assert_eq!(
+            uploads.answered(2, false),
+            Answered::Done { next: None },
+            "3 was dropped"
+        );
         assert_eq!(uploads.stop(9), Stopped::Nothing);
     }
 
@@ -319,10 +455,22 @@ mod tests {
         let bytes = vec![7; MAX_PIECE + 5];
         let mut uploads = Uploads::default();
         uploads.begin(request(1, &bytes)).unwrap();
-        let Answered::Pump { message: ToCore::AgentUploadChunk(first), .. } = uploads.answered(1, true) else { panic!("a piece") };
+        let Answered::Pump {
+            message: ToCore::AgentUploadChunk(first),
+            ..
+        } = uploads.answered(1, true)
+        else {
+            panic!("a piece")
+        };
         assert_eq!(first.data.len(), MAX_PIECE);
         assert!(ToCore::AgentUploadChunk(first).encode().is_ok());
-        let Written::Piece { message: ToCore::AgentUploadChunk(last), sent } = uploads.written(1) else { panic!("the rest") };
+        let Written::Piece {
+            message: ToCore::AgentUploadChunk(last),
+            sent,
+        } = uploads.written(1)
+        else {
+            panic!("the rest")
+        };
         assert_eq!((last.data.len(), sent), (5, MAX_PIECE as u64));
     }
 }

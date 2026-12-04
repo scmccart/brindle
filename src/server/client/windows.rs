@@ -31,20 +31,20 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_TERMINATE, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROCESS_INFORMATION, PROCESS_TERMINATE, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
-pub use super::pipe::{Stream, address, connect};
 #[cfg(test)]
 pub use super::pipe::Listener;
+pub use super::pipe::{Stream, address, connect};
 use super::{Endpoint, Start};
+use crate::session_env::merge_environment;
 use brindle_remote_protocol::environment::environment_block;
 use brindle_remote_protocol::win::{self, Contents};
-use crate::session_env::merge_environment;
 
 /// How long the trampoline may take to exit, and its stderr to end, once
 /// the core has signalled. Both happen before the signal, bar a core that
@@ -87,16 +87,30 @@ pub fn start(endpoint: &Endpoint, limit: Duration) -> Result<Start> {
         )
     })?;
     // The copy is `<copies>\<build>\brindle-remote.exe`.
-    if let Some(build) = copy.parent().and_then(Path::file_name).and_then(|name| name.to_str()) {
+    if let Some(build) = copy
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+    {
         win::prune_helper_copies(&endpoint.copies, build);
     }
     let (ready_read, ready_write) = io::pipe().context("starting the terminal server: pipe")?;
     let (stderr_read, stderr_write) = io::pipe().context("starting the terminal server: pipe")?;
     let ready_handle = HANDLE(ready_write.as_raw_handle());
-    let line = format!("\"{}\" launch serve --ready-handle {}", copy.display(), ready_handle.0 as usize);
+    let line = format!(
+        "\"{}\" launch serve --ready-handle {}",
+        copy.display(),
+        ready_handle.0 as usize
+    );
     let stderr_handle = HANDLE(stderr_write.as_raw_handle());
-    let process = create(&copy, &line, environment.as_deref(), ready_handle, stderr_handle)
-        .with_context(|| format!("terminal server didn't start: can't run {}", copy.display()))?;
+    let process = create(
+        &copy,
+        &line,
+        environment.as_deref(),
+        ready_handle,
+        stderr_handle,
+    )
+    .with_context(|| format!("terminal server didn't start: can't run {}", copy.display()))?;
     // Only the trampoline and the core hold the write ends now.
     drop((ready_write, stderr_write));
 
@@ -105,7 +119,9 @@ pub fn start(endpoint: &Endpoint, limit: Duration) -> Result<Start> {
     let mut ready_read = ready_read;
     spawn_reader("server-ready", move || {
         let mut byte = [0u8; 1];
-        signal.send(matches!(ready_read.read(&mut byte), Ok(1))).ok();
+        signal
+            .send(matches!(ready_read.read(&mut byte), Ok(1)))
+            .ok();
     })?;
     let said = Arc::new(Mutex::new(Vec::new()));
     let (finished, stderr_ended) = mpsc::channel();
@@ -128,8 +144,9 @@ pub fn start(endpoint: &Endpoint, limit: Duration) -> Result<Start> {
         // only waited for here.
         stderr_ended.recv_timeout(SETTLE).ok();
         // SAFETY: the process handle is open.
-        if unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), SETTLE.as_millis() as u32) }
-            == WAIT_OBJECT_0
+        if unsafe {
+            WaitForSingleObject(HANDLE(process.as_raw_handle()), SETTLE.as_millis() as u32)
+        } == WAIT_OBJECT_0
         {
             let mut code = 0u32;
             // SAFETY: as above; `code` is writable.
@@ -153,7 +170,10 @@ pub fn start(endpoint: &Endpoint, limit: Duration) -> Result<Start> {
 }
 
 fn spawn_reader(name: &str, read: impl FnOnce() + Send + 'static) -> Result<()> {
-    std::thread::Builder::new().name(name.into()).spawn(read).context("starting a thread")?;
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(read)
+        .context("starting a thread")?;
     Ok(())
 }
 
@@ -177,7 +197,11 @@ impl<'a> HandleList<'a> {
         // SAFETY: `memory` has the reported size, and stays where it is and
         // alive as long as the list.
         unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut size) }.map_err(os)?;
-        let list = Self { list, _memory: memory, _handles: PhantomData };
+        let list = Self {
+            list,
+            _memory: memory,
+            _handles: PhantomData,
+        };
         // SAFETY: the list keeps the pointer, and `handles` outlive it.
         unsafe {
             UpdateProcThreadAttribute(
@@ -216,13 +240,17 @@ fn role_environment(endpoint: &Endpoint) -> Result<Option<Vec<u16>>> {
         .collect();
     let mut overrides: Vec<(String, String)> = Vec::new();
     for (name, value) in &endpoint.role_env {
-        let value = value
-            .to_str()
-            .with_context(|| format!("terminal server didn't start: {name} isn't valid Unicode: {value:?}"))?;
+        let value = value.to_str().with_context(|| {
+            format!("terminal server didn't start: {name} isn't valid Unicode: {value:?}")
+        })?;
         overrides.push((name.to_string(), value.to_string()));
     }
     let merged = merge_environment(inherited, overrides);
-    Ok(Some(environment_block(merged.iter().map(|(name, value)| (name.as_str(), value.as_str())))))
+    Ok(Some(environment_block(
+        merged
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    )))
 }
 
 /// Creates the process `image` with the command line `line`, no window, no
@@ -242,7 +270,8 @@ fn create(
     // too; the waits above are bounded for that.
     for handle in handles {
         // SAFETY: the caller's open handle.
-        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }.map_err(os)?;
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }
+            .map_err(os)?;
     }
     let list = HandleList::new(&handles)?;
     let mut startup = STARTUPINFOEXW::default();

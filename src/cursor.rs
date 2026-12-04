@@ -19,9 +19,13 @@ use gpui::{App, Window};
 #[cfg(windows)]
 pub fn show_now(window: &Window, cx: &mut App) {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{HTCLIENT, PostMessageW, WM_MOUSEMOVE, WM_SETCURSOR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HTCLIENT, PostMessageW, WM_MOUSEMOVE, WM_SETCURSOR,
+    };
 
-    let Some(hwnd) = crate::win::hwnd(window) else { return };
+    let Some(hwnd) = crate::win::hwnd(window) else {
+        return;
+    };
     // Deferred to the end of the frame's update, so it is posted after the
     // pointer GPUI posts as the draw ends; the window handles its posted
     // messages in order. `HTCLIENT` (the client area) in the low word is
@@ -30,7 +34,9 @@ pub fn show_now(window: &Window, cx: &mut App) {
         let lparam = LPARAM(((WM_MOUSEMOVE << 16) | HTCLIENT) as isize);
         // SAFETY: posts a message to this process's window; nothing is
         // borrowed, and a window already gone only fails the call.
-        if let Err(error) = unsafe { PostMessageW(Some(hwnd), WM_SETCURSOR, WPARAM(hwnd.0 as usize), lparam) } {
+        if let Err(error) =
+            unsafe { PostMessageW(Some(hwnd), WM_SETCURSOR, WPARAM(hwnd.0 as usize), lparam) }
+        {
             log::debug!("showing the pointer: {error}");
         }
     });

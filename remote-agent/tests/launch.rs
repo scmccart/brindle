@@ -114,7 +114,10 @@ mod elevated {
     }
 
     fn set_aside(dir: &Path) -> usize {
-        names(dir).iter().filter(|name| server_dir::is_untrusted_name(name)).count()
+        names(dir)
+            .iter()
+            .filter(|name| server_dir::is_untrusted_name(name))
+            .count()
     }
 
     /// A junction, and a directory with the user's access, in the elevated
@@ -190,7 +193,10 @@ mod elevated {
         }
         // A build that embeds the packaged ConPTY has it beside the helper.
         if !Path::new(BIN).with_file_name("conpty.dll").exists() {
-            skip(Capability::PackagedConpty, "no conpty.dll beside the helper");
+            skip(
+                Capability::PackagedConpty,
+                "no conpty.dll beside the helper",
+            );
             return;
         }
         let mut dir = TempDir::new("elevated-conpty");
@@ -204,7 +210,10 @@ mod elevated {
             &copy,
             "hold",
             &dir.path,
-            &[("BRINDLE_TEST_HOLDER_CORE_ARGS", "--version"), ("LOCALAPPDATA", local_app_data)],
+            &[
+                ("BRINDLE_TEST_HOLDER_CORE_ARGS", "--version"),
+                ("LOCALAPPDATA", local_app_data),
+            ],
         )
         .unwrap();
         let mut core = TestCore::connect_to(&dir);
@@ -218,9 +227,14 @@ mod elevated {
         let hosts = children_named(holder_pid, "OpenConsole.exe");
         assert_eq!(hosts.len(), 1, "{hosts:?}");
         let image = fs::canonicalize(win::image_path_of(hosts[0]).unwrap()).unwrap();
-        let extraction = fs::canonicalize(local.path.join("brindle").join("conpty-elevated")).unwrap();
+        let extraction =
+            fs::canonicalize(local.path.join("brindle").join("conpty-elevated")).unwrap();
         assert!(image.starts_with(&extraction), "{}", image.display());
-        assert!(win::hold_protected_dir(image.parent().unwrap()).unwrap().is_some());
+        assert!(
+            win::hold_protected_dir(image.parent().unwrap())
+                .unwrap()
+                .is_some()
+        );
         core.hang_up(1);
         core.hung_up(1);
     }

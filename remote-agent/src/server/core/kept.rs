@@ -73,7 +73,11 @@ fn now_secs() -> u64 {
 pub(super) fn spawn_store(spawn: &client::SpawnAgent) -> Store {
     let home = store::agent_home(&spawn.env);
     let own_home = store::agent_home(&BTreeMap::new());
-    let cache = attachments::cache_dir(|name| std::env::var(name).ok(), own_home.as_deref(), store::WINDOWS);
+    let cache = attachments::cache_dir(
+        |name| std::env::var(name).ok(),
+        own_home.as_deref(),
+        store::WINDOWS,
+    );
     let root = attachments::attachments_root(
         spawn.attachments_dir.as_deref(),
         cache.as_deref(),
@@ -129,7 +133,11 @@ impl<L: EventLoop> Core<L> {
     /// 3): checked before any byte arrives, the upload's file made empty
     /// and its declared length counted against the store, answered `OK`;
     /// or the `ERROR` saying why not.
-    pub(super) fn client_agent_upload_begin(&mut self, client: Token, begin: client::AgentUploadBegin) {
+    pub(super) fn client_agent_upload_begin(
+        &mut self,
+        client: Token,
+        begin: client::AgentUploadBegin,
+    ) {
         let client::AgentUploadBegin {
             req,
             session: id,
@@ -142,7 +150,10 @@ impl<L: EventLoop> Core<L> {
             return;
         }
         let refuse = |core: &mut Self, why: String| {
-            core.send_client(client, error(Some(req), Some(id), format!("session {id}: {why}")));
+            core.send_client(
+                client,
+                error(Some(req), Some(id), format!("session {id}: {why}")),
+            );
         };
         let Some(store) = self.acp(id).map(|acp| acp.store().clone()) else {
             return refuse(self, Refused::NotReady.to_string());
@@ -174,10 +185,19 @@ impl<L: EventLoop> Core<L> {
             let done = match step {
                 Step::MakeDirs { root, dir } => store::make_private(Path::new(&root))
                     .and_then(|()| store::make_private(Path::new(&dir)))
-                    .map_err(|error| Refusal::DirectoryNotPrivate { path: root, why: error.to_string() }.to_string()),
+                    .map_err(|error| {
+                        Refusal::DirectoryNotPrivate {
+                            path: root,
+                            why: error.to_string(),
+                        }
+                        .to_string()
+                    }),
                 Step::Create { file, .. } => store::create(Path::new(&file))
                     .map_err(|error| format!("can't keep the attachment: {error}")),
-                Step::Know { .. } | Step::Remove { .. } | Step::Mark { .. } | Step::RemoveDir { .. } => Ok(()),
+                Step::Know { .. }
+                | Step::Remove { .. }
+                | Step::Mark { .. }
+                | Step::RemoveDir { .. } => Ok(()),
             };
             if let Err(why) = done {
                 return refuse(self, why);
@@ -212,14 +232,24 @@ impl<L: EventLoop> Core<L> {
     /// it arrives; one that fails the upload (past its length, not its
     /// type, not text, or unwritable) removes the file at once, and its end
     /// says why. A piece for no upload is dropped, with a line in the log.
-    pub(super) fn client_agent_upload_chunk(&mut self, client: Token, chunk: client::AgentUploadChunk) {
-        let client::AgentUploadChunk { session: id, upload, data } = chunk;
+    pub(super) fn client_agent_upload_chunk(
+        &mut self,
+        client: Token,
+        chunk: client::AgentUploadChunk,
+    ) {
+        let client::AgentUploadChunk {
+            session: id,
+            upload,
+            data,
+        } = chunk;
         let failed = match self.uploads.piece(client, id, upload, &data) {
             Piece::Append { id: attached } => {
                 let written = self
                     .kept_file(id, attached)
                     .ok_or_else(|| "the session keeps no store".to_owned())
-                    .and_then(|file| store::append(Path::new(&file), &data).map_err(|error| error.to_string()));
+                    .and_then(|file| {
+                        store::append(Path::new(&file), &data).map_err(|error| error.to_string())
+                    });
                 match written {
                     Ok(()) => return,
                     Err(why) => self.uploads.fail(client, why),
@@ -228,7 +258,9 @@ impl<L: EventLoop> Core<L> {
             Piece::Failed { id: attached } => Some(attached),
             Piece::Dropped { known: true } => return,
             Piece::Dropped { known: false } => {
-                return log!("session {id}: dropped a piece of upload {upload}, which isn't being sent");
+                return log!(
+                    "session {id}: dropped a piece of upload {upload}, which isn't being sent"
+                );
             }
         };
         if let Some(attached) = failed {
@@ -241,19 +273,28 @@ impl<L: EventLoop> Core<L> {
     /// `ERROR` saying why not (incomplete, the wrong type, not text, or
     /// already ended), with its file removed.
     pub(super) fn client_agent_upload_end(&mut self, client: Token, end: client::AgentUploadEnd) {
-        let client::AgentUploadEnd { req, session: id, upload } = end;
+        let client::AgentUploadEnd {
+            req,
+            session: id,
+            upload,
+        } = end;
         if self.attached_session(client, id, Some(req)).is_none() {
             return;
         }
         let refuse = |core: &mut Self, why: String| {
-            core.send_client(client, error(Some(req), Some(id), format!("session {id}: {why}")));
+            core.send_client(
+                client,
+                error(Some(req), Some(id), format!("session {id}: {why}")),
+            );
         };
         match self.uploads.end(client, id, upload) {
             Ok(attached) => {
                 let sealed = self
                     .kept_file(id, attached)
                     .ok_or_else(|| "the session keeps no store".to_owned())
-                    .and_then(|file| store::seal(Path::new(&file)).map_err(|error| error.to_string()));
+                    .and_then(|file| {
+                        store::seal(Path::new(&file)).map_err(|error| error.to_string())
+                    });
                 if let Err(why) = sealed {
                     let _ = self.uploads.take(client, id, &[upload]);
                     self.remove_kept(id, attached);
@@ -284,7 +325,10 @@ impl<L: EventLoop> Core<L> {
         if let Some(file) = kept.store.file(attached)
             && let Err(error) = store::remove(Path::new(&file))
         {
-            log!("session {id}: can't remove its attachment {}: {error}", attached.0);
+            log!(
+                "session {id}: can't remove its attachment {}: {error}",
+                attached.0
+            );
         }
         kept.files.remove(&attached);
     }
@@ -314,7 +358,10 @@ impl<L: EventLoop> Core<L> {
             let refused = Refused::TooManyAttachments {
                 count: attachments.len(),
             };
-            return self.send_client(client, error(Some(req), Some(id), format!("session {id}: {refused}")));
+            return self.send_client(
+                client,
+                error(Some(req), Some(id), format!("session {id}: {refused}")),
+            );
         }
         let uploads: Vec<u64> = attachments
             .iter()
@@ -326,7 +373,10 @@ impl<L: EventLoop> Core<L> {
         let mut taken = match self.uploads.take(client, id, &uploads) {
             Ok(taken) => taken.into_iter(),
             Err(refusal) => {
-                self.send_client(client, error(Some(req), Some(id), format!("session {id}: {refusal}")));
+                self.send_client(
+                    client,
+                    error(Some(req), Some(id), format!("session {id}: {refusal}")),
+                );
                 return self.store_changed(id);
             }
         };
@@ -370,9 +420,13 @@ impl<L: EventLoop> Core<L> {
                     acp.images.insert(attached, base64::encode(&bytes));
                 }
                 Ok(bytes) => {
-                    acp.texts.insert(attached, String::from_utf8_lossy(&bytes).into_owned());
+                    acp.texts
+                        .insert(attached, String::from_utf8_lossy(&bytes).into_owned());
                 }
-                Err(error) => log!("session {id}: can't read its attachment {}: {error}", attached.0),
+                Err(error) => log!(
+                    "session {id}: can't read its attachment {}: {error}",
+                    attached.0
+                ),
             }
         }
     }
@@ -408,14 +462,20 @@ impl<L: EventLoop> Core<L> {
     fn run_steps(&mut self, id: SessionId, steps: Vec<Step>) {
         for step in steps {
             match step {
-                Step::Know { id: attached, bytes } => {
+                Step::Know {
+                    id: attached,
+                    bytes,
+                } => {
                     if let Some(kept) = self.kept.get_mut(&id) {
                         kept.files.insert(attached, bytes);
                     }
                 }
                 Step::Remove { id: attached, file } => {
                     if let Err(error) = store::remove(Path::new(&file)) {
-                        log!("session {id}: can't remove its attached text {}: {error}", attached.0);
+                        log!(
+                            "session {id}: can't remove its attached text {}: {error}",
+                            attached.0
+                        );
                     }
                     if let Some(kept) = self.kept.get_mut(&id) {
                         kept.files.remove(&attached);
@@ -423,7 +483,9 @@ impl<L: EventLoop> Core<L> {
                 }
                 Step::Mark { file, text } => {
                     if let Err(error) = store::write_marker(Path::new(&file), &text) {
-                        log!("session {id}: can't mark its attachments' keep time in {file}: {error}");
+                        log!(
+                            "session {id}: can't mark its attachments' keep time in {file}: {error}"
+                        );
                     }
                 }
                 Step::RemoveDir { dir } => {
@@ -451,7 +513,11 @@ impl<L: EventLoop> Core<L> {
     /// (`agents-prompt-images`, decision 3); or the `ERROR` saying why not.
     /// The client asks for the next piece when one arrives, so nothing
     /// queues here.
-    pub(super) fn client_agent_read_attachment(&mut self, client: Token, read: client::AgentReadAttachment) {
+    pub(super) fn client_agent_read_attachment(
+        &mut self,
+        client: Token,
+        read: client::AgentReadAttachment,
+    ) {
         let client::AgentReadAttachment {
             req,
             session: id,
@@ -520,7 +586,9 @@ impl<L: EventLoop> Core<L> {
             kept: &BTreeMap::new(),
             referenced: &referenced,
         };
-        if let Ok(steps) = attachments::plan(state, StoreEvent::Adopted { listing: &listing }, now_secs()) {
+        if let Ok(steps) =
+            attachments::plan(state, StoreEvent::Adopted { listing: &listing }, now_secs())
+        {
             self.run_steps(id, steps);
         }
         self.read_kept(id, &slot);
@@ -540,7 +608,13 @@ impl<L: EventLoop> Core<L> {
             .collect();
         for (id, store) in fresh {
             let root = store.root.clone();
-            self.kept.insert(id, Kept { store, files: BTreeMap::new() });
+            self.kept.insert(
+                id,
+                Kept {
+                    store,
+                    files: BTreeMap::new(),
+                },
+            );
             self.sweep(SweepAt::Session { root: &root });
         }
         let gone: Vec<SessionId> = self
@@ -563,14 +637,22 @@ impl<L: EventLoop> Core<L> {
             if let Ok(steps) = attachments::plan(state, StoreEvent::Ended, now_secs()) {
                 self.run_steps(id, steps);
             }
-            self.sweep(SweepAt::Session { root: &kept.store.root });
+            self.sweep(SweepAt::Session {
+                root: &kept.store.root,
+            });
         }
         if !self.swept && self.lifecycle.accepting() {
             self.swept = true;
             let home = store::agent_home(&BTreeMap::new());
-            let cache = attachments::cache_dir(|name| std::env::var(name).ok(), home.as_deref(), store::WINDOWS);
+            let cache = attachments::cache_dir(
+                |name| std::env::var(name).ok(),
+                home.as_deref(),
+                store::WINDOWS,
+            );
             let default = cache.map(|cache| join(&cache, attachments::ATTACHMENTS, store::WINDOWS));
-            self.sweep(SweepAt::CoreStart { default: default.as_deref() });
+            self.sweep(SweepAt::CoreStart {
+                default: default.as_deref(),
+            });
         }
     }
 
@@ -578,7 +660,8 @@ impl<L: EventLoop> Core<L> {
     /// `at` lists whose time has passed, never a live session's
     /// ([`attachments::sweep`]).
     fn sweep(&mut self, at: SweepAt<'_>) {
-        let Some(root) = attachments::sweep_root(at).filter(|root| absolute(root, store::WINDOWS)) else {
+        let Some(root) = attachments::sweep_root(at).filter(|root| absolute(root, store::WINDOWS))
+        else {
             return;
         };
         let Ok(listing) = store::list(Path::new(root)) else {
@@ -593,13 +676,31 @@ impl<L: EventLoop> Core<L> {
                 let marker = inside
                     .iter()
                     .find(|file| file.name == attachments::MARKER && !file.dir)
-                    .and_then(|_| store::read(Path::new(&join(&dir, attachments::MARKER, store::WINDOWS)), MARKER_LIMIT).ok())
+                    .and_then(|_| {
+                        store::read(
+                            Path::new(&join(&dir, attachments::MARKER, store::WINDOWS)),
+                            MARKER_LIMIT,
+                        )
+                        .ok()
+                    })
                     .and_then(|bytes| attachments::parse_marker(&String::from_utf8_lossy(&bytes)));
-                let newest = inside.iter().filter_map(|file| file.modified).chain(listed.modified).max();
-                Found { dir, marker, newest }
+                let newest = inside
+                    .iter()
+                    .filter_map(|file| file.modified)
+                    .chain(listed.modified)
+                    .max();
+                Found {
+                    dir,
+                    marker,
+                    newest,
+                }
             })
             .collect();
-        let live: BTreeSet<String> = self.kept.values().filter_map(|kept| kept.store.dir()).collect();
+        let live: BTreeSet<String> = self
+            .kept
+            .values()
+            .filter_map(|kept| kept.store.dir())
+            .collect();
         for step in attachments::sweep(&found, &live, now_secs()) {
             if let Step::RemoveDir { dir } = step {
                 match store::remove_dir(Path::new(&dir)) {

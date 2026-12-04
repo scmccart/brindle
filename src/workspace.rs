@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Action, AnyElement, App, AppContext as _, BorrowAppContext as _, Bounds, Context, CursorStyle, Decorations, ElementId, Entity,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point,
-    Render, ResizeEdge, SharedString, Size, StatefulInteractiveElement, Styled, Subscription,
-    Task, WeakEntity, Window, WindowBounds, WindowControlArea, canvas, div, point, px, rems,
+    Action, AnyElement, App, AppContext as _, BorrowAppContext as _, Bounds, Context, CursorStyle,
+    Decorations, ElementId, Entity, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
+    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    ResizeEdge, SharedString, Size, StatefulInteractiveElement, Styled, Subscription, Task,
+    WeakEntity, Window, WindowBounds, WindowControlArea, canvas, div, point, px, rems,
 };
 
 mod conversations;
@@ -30,51 +30,54 @@ use self::notices::Notices;
 use self::overlays::{Opens, OverlayKind, PaletteRole, Toggle, toggle};
 use self::previews::Previews;
 use self::tabs::{Pick, Removed, Shift, Tabs};
-use crate::actions::*;
-use crate::agent::conversations::ZoneAt;
-use crate::agent::commands::OptionPick;
-use crate::agent::{Agent, AttachRefused, OptionRefused};
-use crate::agent::spawn::OpenedBy;
-use crate::config::{Config, Profile, ProfileKey, ProfileKind};
-use crate::ids::TabId;
-use crate::mark;
 use crate::TabKind;
+use crate::actions::*;
+use crate::agent::close::{BusyAgent, ClosePlan, close_plan, close_text, describe_busy};
+use crate::agent::commands::OptionPick;
+use crate::agent::conversations::ZoneAt;
+use crate::agent::spawn::OpenedBy;
+use crate::agent::view::ConfirmLink;
+use crate::agent::{Agent, AttachRefused, OptionRefused};
+use crate::close_confirm::{CloseConfirm, Confirmed};
+use crate::config::{Config, Profile, ProfileKey, ProfileKind};
 use crate::config_edit;
+use crate::ids::TabId;
+use crate::link_confirm::{self, LinkConfirm, OpenLink};
+use crate::links;
+use crate::mark;
+use crate::motion::Motion;
 use crate::notify::osc::Source;
 use crate::notify::{self, Notifier};
 use crate::palette_rows::PaletteRow;
 use crate::picker::{
-    KillOutcome, Listing, Palette, PaletteEvent, PromptRequest, SessionRef, SessionRow, SessionsModel, SubmitFn,
-};
-use crate::settings::Zoom;
-use crate::motion::Motion;
-use brindle_ui::{
-    ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu, DropdownMenu, EdgeBar, Icon, ItemKey, Loader, MenuEntry, MenuEvent, MenuItem,
-    LEGIBLE_ICON_STROKE, Modality, Overlay as UiOverlay, TabActivate, TabContextMenu, TabList, TabMove, TabTrigger,
-    TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
+    KillOutcome, Listing, Palette, PaletteEvent, PromptRequest, SessionRef, SessionRow,
+    SessionsModel, SubmitFn,
 };
 use crate::server::Host;
 use crate::server::hosts::{HostState, Hosts};
-use brindle_remote_protocol::client::SessionInfo;
 use crate::session::{self, RestoredTab, RestoredZoneNode, SessionStore, SnapshotTab, WindowState};
+use crate::settings::Zoom;
 use crate::settings::{FontPreview, Settings};
 use crate::settings_dialog::{self, SettingsDialog, SettingsEvent};
-use crate::terminal::process::{self, ElevationCache};
 use crate::terminal::context::Badge;
+use crate::terminal::process::{self, ElevationCache};
 use crate::terminal::progress::Progress;
 use crate::terminal::status::State;
 use crate::terminal::{Request99, Terminal, TerminalEvent};
 use crate::terminal_view::{GridLayout, LinkFailed, PointerStep, SendOutput, TerminalView};
 use crate::theme::Theme;
 use crate::zone_view::{
-    AttachFileAsk, CloseZoneAsk, ConversationsAsk, OptionsAsk, SplitAsk, SplitAxis, SplitRefused, SplitWith, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart,
-    ZoneTreeView, describe_badge, ui_badge,
+    AttachFileAsk, CloseZoneAsk, ConversationsAsk, OptionsAsk, SplitAsk, SplitAxis, SplitRefused,
+    SplitWith, ZONE_GAP, ZoneId, ZoneMenuRequest, ZoneSpec, ZoneStart, ZoneTreeView,
+    describe_badge, ui_badge,
 };
-use crate::agent::close::{BusyAgent, ClosePlan, close_plan, close_text, describe_busy};
-use crate::agent::view::ConfirmLink;
-use crate::link_confirm::{self, LinkConfirm, OpenLink};
-use crate::links;
-use crate::close_confirm::{CloseConfirm, Confirmed};
+use brindle_remote_protocol::client::SessionInfo;
+use brindle_ui::{
+    ActiveFont as _, ActiveTheme as _, Button, ButtonSize, ButtonVariant, ContextMenu,
+    DropdownMenu, EdgeBar, Icon, ItemKey, LEGIBLE_ICON_STROKE, MenuEntry, MenuEvent, MenuItem,
+    Modality, Overlay as UiOverlay, Spinner, TabActivate, TabContextMenu, TabList, TabMove,
+    TabTrigger, TabWidth, TextInput, Tokens, Tooltip, TooltipFor as _, button_style, entry_keyed,
+};
 
 /// The tab strip's height in logical pixels: the pill tab list's
 /// (`TAB_LIST_HEIGHT`, shadcn's `h-9`, at the default rem,
@@ -85,7 +88,9 @@ use crate::close_confirm::{CloseConfirm, Confirmed};
 /// below. (A function, not a constant: gpui reads a `Pixels` value only
 /// outside a constant.)
 fn tab_bar_height() -> f32 {
-    f32::from(brindle_ui::style::rems_at_default(brindle_ui::style::TAB_LIST_HEIGHT)) + ZONE_GAP
+    f32::from(brindle_ui::style::rems_at_default(
+        brindle_ui::style::TAB_LIST_HEIGHT,
+    )) + ZONE_GAP
 }
 /// The room between two tab faces, in logical pixels.
 const TAB_FACE_GAP: f32 = 4.0;
@@ -131,7 +136,12 @@ pub struct Tab {
 }
 
 impl Tab {
-    fn new(zones: Entity<ZoneTreeView>, origin: TabOrigin, subscriptions: Vec<Subscription>, cx: &mut App) -> Self {
+    fn new(
+        zones: Entity<ZoneTreeView>,
+        origin: TabOrigin,
+        subscriptions: Vec<Subscription>,
+        cx: &mut App,
+    ) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mut tab = Self {
             id: TabId(NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)),
@@ -161,7 +171,8 @@ impl Tab {
     fn refresh_title(&mut self, cx: &mut App) -> bool {
         let zone_changed = self.zones.update(cx, |v, cx| v.refresh_titles(cx));
         let automatic = self.zones.read(cx).active_title();
-        let changed = refresh_displayed_title(&mut self.title, self.manual_title.as_deref(), &automatic);
+        let changed =
+            refresh_displayed_title(&mut self.title, self.manual_title.as_deref(), &automatic);
         changed || zone_changed
     }
 
@@ -223,7 +234,11 @@ pub struct LaunchRequest {
 
 impl LaunchRequest {
     pub fn profile(profile: usize) -> Self {
-        Self { profile, with: LaunchWith::Profile, cwd: None }
+        Self {
+            profile,
+            with: LaunchWith::Profile,
+            cwd: None,
+        }
     }
 }
 
@@ -234,23 +249,43 @@ pub enum LaunchRefusal {
     /// No profile has the name. `known` is every profile's name, in config
     /// order; `config_error` says the config failed to load, so they are
     /// the default config's.
-    UnknownProfile { name: String, known: Vec<String>, config_error: bool },
+    UnknownProfile {
+        name: String,
+        known: Vec<String>,
+        config_error: bool,
+    },
     /// The profile is of another kind than the subcommand's: `kind` is the
     /// profile's.
     KindMismatch { profile: String, kind: ProfileKind },
     /// The launch names no profile and the config has none of the
     /// subcommand's `kind`. `known` and `config_error` as for
     /// [`Self::UnknownProfile`].
-    NoProfileOfKind { kind: ProfileKind, known: Vec<String>, config_error: bool },
+    NoProfileOfKind {
+        kind: ProfileKind,
+        known: Vec<String>,
+        config_error: bool,
+    },
 }
 
 impl std::fmt::Display for LaunchRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnknownProfile { name, known, config_error: false } => {
-                write!(f, "no profile is named {name:?} (the profiles are: {})", known.join(", "))
+            Self::UnknownProfile {
+                name,
+                known,
+                config_error: false,
+            } => {
+                write!(
+                    f,
+                    "no profile is named {name:?} (the profiles are: {})",
+                    known.join(", ")
+                )
             }
-            Self::UnknownProfile { name, known, config_error: true } => write!(
+            Self::UnknownProfile {
+                name,
+                known,
+                config_error: true,
+            } => write!(
                 f,
                 "no profile is named {name:?} (the config has an error, so Brindle is using the default config, \
                  whose profiles are: {})",
@@ -261,9 +296,16 @@ impl std::fmt::Display for LaunchRefusal {
                     ProfileKind::Terminal => ("a terminal", "terminal"),
                     ProfileKind::Agent => ("an agent", "agent"),
                 };
-                write!(f, "{profile:?} is {kind} profile: open it with brindle {subcommand} {profile}")
+                write!(
+                    f,
+                    "{profile:?} is {kind} profile: open it with brindle {subcommand} {profile}"
+                )
             }
-            Self::NoProfileOfKind { kind, known, config_error } => {
+            Self::NoProfileOfKind {
+                kind,
+                known,
+                config_error,
+            } => {
                 let (kind, add) = match kind {
                     ProfileKind::Terminal => ("terminal", "no type, or type = \"terminal\""),
                     ProfileKind::Agent => ("agent", "type = \"agent\""),
@@ -273,7 +315,11 @@ impl std::fmt::Display for LaunchRefusal {
                 } else {
                     "the profiles are"
                 };
-                write!(f, "the config has no {kind} profile (add one with {add}; {whose}: {})", known.join(", "))
+                write!(
+                    f,
+                    "the config has no {kind} profile (add one with {add}; {whose}: {})",
+                    known.join(", ")
+                )
             }
         }
     }
@@ -301,26 +347,49 @@ pub fn profile_for(
     config_error: bool,
 ) -> Result<usize, LaunchRefusal> {
     let wanted = profile_kind(kind);
-    let known = || config.profiles.iter().map(|profile| profile.name.clone()).collect();
+    let known = || {
+        config
+            .profiles
+            .iter()
+            .map(|profile| profile.name.clone())
+            .collect()
+    };
     let Some(name) = name else {
         let default = config.default_profile_index();
-        if config.profiles.get(default).is_some_and(|profile| profile.kind() == wanted) {
+        if config
+            .profiles
+            .get(default)
+            .is_some_and(|profile| profile.kind() == wanted)
+        {
             return Ok(default);
         }
         return config
             .profiles
             .iter()
             .position(|profile| profile.kind() == wanted)
-            .ok_or_else(|| LaunchRefusal::NoProfileOfKind { kind: wanted, known: known(), config_error });
+            .ok_or_else(|| LaunchRefusal::NoProfileOfKind {
+                kind: wanted,
+                known: known(),
+                config_error,
+            });
     };
     let Some(index) = config.profile_index(name) else {
-        return Err(LaunchRefusal::UnknownProfile { name: name.to_string(), known: known(), config_error });
+        return Err(LaunchRefusal::UnknownProfile {
+            name: name.to_string(),
+            known: known(),
+            config_error,
+        });
     };
     let profile = &config.profiles[index];
     match (kind, profile.kind()) {
-        (TabKind::Terminal, ProfileKind::Terminal) | (TabKind::Agent, ProfileKind::Agent) => Ok(index),
+        (TabKind::Terminal, ProfileKind::Terminal) | (TabKind::Agent, ProfileKind::Agent) => {
+            Ok(index)
+        }
         (TabKind::Terminal, ProfileKind::Agent) | (TabKind::Agent, ProfileKind::Terminal) => {
-            Err(LaunchRefusal::KindMismatch { profile: profile.name.clone(), kind: profile.kind() })
+            Err(LaunchRefusal::KindMismatch {
+                profile: profile.name.clone(),
+                kind: profile.kind(),
+            })
         }
     }
 }
@@ -328,8 +397,15 @@ pub fn profile_for(
 /// What a message tab says when a shortcut or a stale menu named profile
 /// `index` (from 0) and the config has `count`.
 fn no_such_profile_text(index: usize, count: usize) -> String {
-    let profiles = if count == 1 { "1 profile".to_string() } else { format!("{count} profiles") };
-    format!("There is no profile {}: the config has {profiles}.\r\n", index + 1)
+    let profiles = if count == 1 {
+        "1 profile".to_string()
+    } else {
+        format!("{count} profiles")
+    };
+    format!(
+        "There is no profile {}: the config has {profiles}.\r\n",
+        index + 1
+    )
 }
 
 /// What a restored tab says when the profile it was recorded with is gone
@@ -346,41 +422,65 @@ pub enum Launch {
     Restore(WindowState),
     /// `brindle --attach ID`: that detached session, or why it can't be
     /// (boxed, as a session's listing is far larger than the others).
-    Attach { session: u32, target: Box<Result<SessionInfo, String>> },
+    Attach {
+        session: u32,
+        target: Box<Result<SessionInfo, String>>,
+    },
 }
 
 enum PaletteKind {
     /// The profiles, by row: each one's key when the palette opened, which
     /// finds it in the config as it is when the row is chosen.
-    NewTab { keys: Vec<ProfileKey> },
+    NewTab {
+        keys: Vec<ProfileKey>,
+    },
     /// The command palette: its actions by row, and the tab that had focus
     /// when it opened, which they run in.
-    Commands { actions: Vec<Box<dyn Action>>, tab_focus: FocusHandle },
+    Commands {
+        actions: Vec<Box<dyn Action>>,
+        tab_focus: FocusHandle,
+    },
     Prompt,
     /// The detached sessions of this machine's terminal server and of each
     /// remote endpoint's: the model that holds what each endpoint listed,
     /// the sessions killed from it and the highlighted row, and knows what
     /// each row stands for (enter attaches a session into a new tab,
     /// `picker_kill` ends it, both on its endpoint's connection).
-    Sessions { model: SessionsModel },
+    Sessions {
+        model: SessionsModel,
+    },
     /// The profiles a split asks which of, by row (each one's key when the
     /// palette opened), and the zone of tab `tab` it splits along `axis`:
     /// the zone that was active when it opened, split only if it is still
     /// there and fits.
-    SplitProfile { keys: Vec<ProfileKey>, tab: TabId, zone: ZoneId, axis: SplitAxis },
+    SplitProfile {
+        keys: Vec<ProfileKey>,
+        tab: TabId,
+        zone: ZoneId,
+        axis: SplitAxis,
+    },
     /// An agent profile's earlier conversations (OpenSpec change
     /// `agents-session-list`).
     Conversations(Box<ConversationsPalette>),
     /// Which agent profile's conversations to list, by row (each one's key
     /// when the palette opened), for the pane `from`.
-    ConversationsProfile { keys: Vec<ProfileKey>, from: ZoneAt },
+    ConversationsProfile {
+        keys: Vec<ProfileKey>,
+        from: ZoneAt,
+    },
     /// An agent zone's session options, or one option's choices (OpenSpec
     /// change `agents-commands`): what each row does, by row, for the zone
     /// `from`.
-    AgentOptions { from: ZoneAt, picks: Vec<OptionPick> },
+    AgentOptions {
+        from: ZoneAt,
+        picks: Vec<OptionPick>,
+    },
     /// Which agent zone takes a terminal's output (OpenSpec change
     /// `agents-prompt-context`): the zones by row, and the output.
-    AgentTarget { targets: Vec<ZoneAt>, output: send_output::Output },
+    AgentTarget {
+        targets: Vec<ZoneAt>,
+        output: send_output::Output,
+    },
 }
 
 impl PaletteKind {
@@ -391,7 +491,9 @@ impl PaletteKind {
             Self::Prompt => PaletteRole::Prompt,
             Self::Sessions { .. } => PaletteRole::Sessions,
             Self::SplitProfile { .. } => PaletteRole::SplitProfile,
-            Self::Conversations(_) | Self::ConversationsProfile { .. } => PaletteRole::Conversations,
+            Self::Conversations(_) | Self::ConversationsProfile { .. } => {
+                PaletteRole::Conversations
+            }
             Self::AgentOptions { .. } => PaletteRole::AgentOptions,
             Self::AgentTarget { .. } => PaletteRole::AgentTarget,
         }
@@ -411,18 +513,30 @@ enum Overlay {
     /// opens meanwhile takes its place, so it never opens over another.
     SessionsOpening(SessionsModel),
     /// What the open palette is for, and the subscription to its events.
-    Palette { kind: PaletteKind, _subscription: Subscription },
+    Palette {
+        kind: PaletteKind,
+        _subscription: Subscription,
+    },
     Settings,
     ProfileMenu,
     /// A tab's or a zone header's menu: its entries and what its items
     /// run, and what it was opened on.
-    ContextMenu { menu: ActionMenu, on: MenuFor },
+    ContextMenu {
+        menu: ActionMenu,
+        on: MenuFor,
+    },
     /// The close confirmation: what a Close closes, and the busy agents it
     /// names.
-    CloseConfirm { target: CloseTarget, busy: Vec<BusyAgent> },
+    CloseConfirm {
+        target: CloseTarget,
+        busy: Vec<BusyAgent>,
+    },
     /// The link confirmation: the link it asks about, and the agent zone's
     /// prompt input, which has focus again when it closes.
-    LinkConfirm { uri: String, back: FocusHandle },
+    LinkConfirm {
+        uri: String,
+        back: FocusHandle,
+    },
 }
 
 /// What the close confirmation closes once the user confirms.
@@ -490,7 +604,8 @@ fn menu_tokens(on: MenuFor, requested: Option<Tokens>) -> Option<Tokens> {
 }
 
 /// What `--attach-file` says in a zone that takes no attachments.
-pub const ATTACH_FILE_NO_AGENT: &str = "--attach-file: the active zone isn't an agent's, so it attaches nothing";
+pub const ATTACH_FILE_NO_AGENT: &str =
+    "--attach-file: the active zone isn't an agent's, so it attaches nothing";
 
 /// How long the sessions palette waits for a remote endpoint's listing
 /// before it counts the endpoint as offline.
@@ -499,7 +614,9 @@ const LIST_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Unix seconds now.
 fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// The endpoints the sessions palette lists, with how each stands: this
@@ -526,7 +643,11 @@ fn asks(host: &Host, state: &HostState) -> bool {
 /// this machine's failure is unlisted (its server isn't offline when it
 /// can't be listed), and any other endpoint that can't answer is offline,
 /// the text naming what failed. Sessions attached to a client are left out.
-fn listing_from(host: &Host, state: &HostState, listed: Result<Vec<SessionInfo>, String>) -> Listing {
+fn listing_from(
+    host: &Host,
+    state: &HostState,
+    listed: Result<Vec<SessionInfo>, String>,
+) -> Listing {
     match (host, state, listed) {
         (Host::Remote(_), HostState::Connecting, _) => Listing::Connecting,
         (Host::Remote(_), HostState::Offline(why), _) => Listing::Offline(why.clone()),
@@ -534,7 +655,11 @@ fn listing_from(host: &Host, state: &HostState, listed: Result<Vec<SessionInfo>,
         | (Host::Local, HostState::Connecting | HostState::Offline(_), Ok(sessions)) => {
             Listing::Sessions(sessions.into_iter().filter(|s| !s.attached).collect())
         }
-        (Host::Local, HostState::Connecting | HostState::Connected | HostState::Offline(_), Err(why)) => Listing::Unlisted(why),
+        (
+            Host::Local,
+            HostState::Connecting | HostState::Connected | HostState::Offline(_),
+            Err(why),
+        ) => Listing::Unlisted(why),
         (Host::Remote(_), HostState::Connected, Err(why)) => {
             Listing::Offline(format!("listing sessions on {}: {why}", host.name()))
         }
@@ -555,9 +680,18 @@ struct Listed {
 /// on the connection the process has (none is made), within [`LIST_LIMIT`];
 /// [`listing_from`] decides what that gives. A kill on an endpoint that
 /// isn't asked fails, so its session's row comes back.
-fn listing_of(host: &Host, state: &HostState, kill: Option<&SessionRef>) -> (Listing, Option<KillOutcome>) {
+fn listing_of(
+    host: &Host,
+    state: &HostState,
+    kill: Option<&SessionRef>,
+) -> (Listing, Option<KillOutcome>) {
     if !asks(host, state) {
-        let kill = kill.map(|target| (target.session, Err(format!("{} is not connected", host.name()))));
+        let kill = kill.map(|target| {
+            (
+                target.session,
+                Err(format!("{} is not connected", host.name())),
+            )
+        });
         return (listing_from(host, state, Ok(Vec::new())), kill);
     }
     let listed = list_sessions(host, kill);
@@ -575,23 +709,43 @@ fn list_sessions(host: &Host, kill: Option<&SessionRef>) -> Listed {
 
         let connection = match host {
             Host::Local => client::shared(host).map_err(|why| format!("{why:#}")),
-            Host::Remote(_) => client::existing(host).ok_or_else(|| format!("the connection to {} ended", host.name())),
+            Host::Remote(_) => client::existing(host)
+                .ok_or_else(|| format!("the connection to {} ended", host.name())),
         };
         let connection = match connection {
             Ok(connection) => connection,
-            Err(why) => return Listed { kill: kill.map(|id| (id, Err(why.clone()))), sessions: Err(why) },
+            Err(why) => {
+                return Listed {
+                    kill: kill.map(|id| (id, Err(why.clone()))),
+                    sessions: Err(why),
+                };
+            }
         };
         let limit = (!host.is_local()).then_some(LIST_LIMIT);
-        let kill = kill.map(|id| (id, connection.kill_within(id, limit).map_err(|why| format!("{why:#}"))));
-        Listed { sessions: connection.list_within(limit).map_err(|why| format!("{why:#}")), kill }
+        let kill = kill.map(|id| {
+            (
+                id,
+                connection
+                    .kill_within(id, limit)
+                    .map_err(|why| format!("{why:#}")),
+            )
+        });
+        Listed {
+            sessions: connection
+                .list_within(limit)
+                .map_err(|why| format!("{why:#}")),
+            kill,
+        }
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = host;
-        Listed { sessions: Ok(Vec::new()), kill: kill.map(|id| (id, Ok(()))) }
+        Listed {
+            sessions: Ok(Vec::new()),
+            kill: kill.map(|id| (id, Ok(()))),
+        }
     }
 }
-
 
 pub struct Workspace {
     /// The tabs, in the strip's order.
@@ -675,36 +829,55 @@ pub struct Workspace {
 impl Workspace {
     /// The window's workspace, opening what `launch` asks for. `origin` is
     /// this Brindle's id in its tabs' layouts ([`crate::layout::origin_id`]).
-    pub fn new(launch: Launch, origin: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        launch: Launch,
+        origin: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         static NEXT_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let focus_handle = cx.focus_handle();
-        let profile_menu = cx.new(|_| DropdownMenu::new(profile_menu_trigger(focus_handle.clone()), Vec::<MenuEntry>::new()));
+        let profile_menu = cx.new(|_| {
+            DropdownMenu::new(
+                profile_menu_trigger(focus_handle.clone()),
+                Vec::<MenuEntry>::new(),
+            )
+        });
         // The menu has closed and given focus back to the tab by now, which
         // is the focus the settings dialog records. A profile item's key is
         // its profile's key (`profile_menu_entries`), found in the config as
         // it is now, else by its place in the menu.
-        let profile_menu_subscription =
-            cx.subscribe_in(&profile_menu, window, |this, menu, event: &MenuEvent, window, cx| {
+        let profile_menu_subscription = cx.subscribe_in(
+            &profile_menu,
+            window,
+            |this, menu, event: &MenuEvent, window, cx| {
                 let MenuEvent::Selected(key) = event;
                 match profile_menu_choice(menu.read(cx).entries(), key) {
                     Some(ProfileMenuChoice::Profile { key, listed }) => {
                         this.open_profile_keyed(key.as_ref(), listed, window, cx);
                     }
-                    Some(ProfileMenuChoice::Settings) => this.open_settings(&OpenSettings, window, cx),
+                    Some(ProfileMenuChoice::Settings) => {
+                        this.open_settings(&OpenSettings, window, cx)
+                    }
                     None => {}
                 }
-            });
+            },
+        );
         let context_menu = cx.new(|_| ContextMenu::new());
-        let context_menu_subscription =
-            cx.subscribe_in(&context_menu, window, |this, _, event: &MenuEvent, window, cx| {
+        let context_menu_subscription = cx.subscribe_in(
+            &context_menu,
+            window,
+            |this, _, event: &MenuEvent, window, cx| {
                 let MenuEvent::Selected(key) = event;
                 this.context_menu_selected(key, window, cx);
-            });
-        let notify_subscription =
-            Notifier::events(cx).map(|events| cx.subscribe_in(&events, window, Self::on_notify_outcome));
+            },
+        );
+        let notify_subscription = Notifier::events(cx)
+            .map(|events| cx.subscribe_in(&events, window, Self::on_notify_outcome));
         // A closed window can't keep the motion clock running.
         let motion_id = cx.entity_id();
-        cx.on_release(move |_, cx| Motion::want(motion_id, false, cx)).detach();
+        cx.on_release(move |_, cx| Motion::want(motion_id, false, cx))
+            .detach();
         let mut this = Self {
             tabs: Vec::new(),
             strip: Tabs::default(),
@@ -754,8 +927,12 @@ impl Workspace {
             // elevations read stay known between looks.
             let mut elevations = ElevationCache::default();
             loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                let Ok(roots) = this.update(cx, |this, cx| this.detection_roots(cx)) else { break };
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let Ok(roots) = this.update(cx, |this, cx| this.detection_roots(cx)) else {
+                    break;
+                };
                 let found = if roots.is_empty() {
                     Vec::new()
                 } else {
@@ -773,7 +950,9 @@ impl Workspace {
                 let alive = this.update_in(cx, |this, window, cx| {
                     // One finding per root, in the order gathered.
                     for ((terminal, root), detected) in roots.into_iter().zip(found) {
-                        terminal.update(cx, |terminal, cx| terminal.set_detected(root, detected, cx)).ok();
+                        terminal
+                            .update(cx, |terminal, cx| terminal.set_detected(root, detected, cx))
+                            .ok();
                     }
                     let mut changed = false;
                     for tab in &mut this.tabs {
@@ -801,7 +980,9 @@ impl Workspace {
         self.tabs
             .iter()
             .flat_map(|tab| tab.zones.read(cx).terminals(cx))
-            .filter_map(|terminal| Some((terminal.downgrade(), terminal.read(cx).detection_root()?)))
+            .filter_map(|terminal| {
+                Some((terminal.downgrade(), terminal.read(cx).detection_root()?))
+            })
             .collect()
     }
 
@@ -816,14 +997,22 @@ impl Workspace {
 
     /// The tab `brindle --attach` opens: the session attached, or a message
     /// naming it and why not.
-    fn launch_attach(&mut self, session: u32, target: Result<SessionInfo, String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn launch_attach(
+        &mut self,
+        session: u32,
+        target: Result<SessionInfo, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match target {
             Ok(info) => self.attach_detached_here(Host::Local, info, window, cx),
             Err(why) => {
                 // A message tab: never recorded for session restore.
                 let config = Self::settings(cx);
                 let profile = config.profiles[config.default_profile_index()].clone();
-                let text = format!("\x1b[31mBrindle could not attach session {session}:\x1b[0m\r\n{why}\r\n");
+                let text = format!(
+                    "\x1b[31mBrindle could not attach session {session}:\x1b[0m\r\n{why}\r\n"
+                );
                 self.open_message_tab(profile, &text, window, cx);
             }
         }
@@ -843,12 +1032,22 @@ impl Workspace {
             let style = crate::terminal::process::LOCAL_PATH_STYLE;
             match session::resolve_tab(entry, &config, &home, style, &|dir: &Path| dir.is_dir()) {
                 None => {}
-                Some(RestoredTab::Local { profile, host, cwd, title, zones, session, missing_profile }) => {
+                Some(RestoredTab::Local {
+                    profile,
+                    host,
+                    cwd,
+                    title,
+                    zones,
+                    session,
+                    missing_profile,
+                }) => {
                     // The profile the tab's sessions were started with, when
                     // the tab now uses another.
                     let gone = missing_profile.clone();
                     let mut missing_note = missing_profile.map(|name| {
-                        log::warn!("session restore: no profile named {name:?}, using the default profile");
+                        log::warn!(
+                            "session restore: no profile named {name:?}, using the default profile"
+                        );
                         missing_profile_text(&name, &config.profiles[profile].name)
                     });
                     match (zones, session) {
@@ -860,19 +1059,37 @@ impl Workspace {
                         (None, Some(recorded)) => {
                             self.note_restored_host(&host);
                             let profile = config.profiles[profile].clone();
-                            let (profile, start) =
-                                self.restored_zone(&profile, &host, cwd, Some(&recorded), gone.as_deref(), &config, cx);
+                            let (profile, start) = self.restored_zone(
+                                &profile,
+                                &host,
+                                cwd,
+                                Some(&recorded),
+                                gone.as_deref(),
+                                &config,
+                                cx,
+                            );
                             self.insert_zone_tab(profile, host, start, true, window, cx);
                         }
                         // No record: the tab follows its profile.
                         (None, None) => {
                             self.note_restored_host(&host);
-                            self.launch(LaunchRequest { profile, with: LaunchWith::Profile, cwd: Some(cwd) }, window, cx)
+                            self.launch(
+                                LaunchRequest {
+                                    profile,
+                                    with: LaunchWith::Profile,
+                                    cwd: Some(cwd),
+                                },
+                                window,
+                                cx,
+                            )
                         }
                     }
-                    let Some(tab) = self.active_ix().and_then(|ix| self.tabs.get_mut(ix)) else { continue };
+                    let Some(tab) = self.active_ix().and_then(|ix| self.tabs.get_mut(ix)) else {
+                        continue;
+                    };
                     if let Some(note) = &missing_note {
-                        tab.zones.update(cx, |zones, cx| zones.note_active(note, cx));
+                        tab.zones
+                            .update(cx, |zones, cx| zones.note_active(note, cx));
                     }
                     if let Some(title) = title {
                         tab.set_manual_title(&title, cx);
@@ -900,7 +1117,12 @@ impl Workspace {
     /// own host, attaching or starting there independently
     /// (`session::resolve_zone`, [`Workspace::restored_zone`]), and saying
     /// in its own dim line when its recorded profile is gone.
-    fn restore_zones(&mut self, zones: RestoredZoneNode, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore_zones(
+        &mut self,
+        zones: RestoredZoneNode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let config = Self::settings(cx).clone();
         let (tree, leaves, active_id) = zones.into_tree();
         let mut started = Vec::new();
@@ -913,10 +1135,21 @@ impl Workspace {
                 notes.push((id, missing_profile_text(name, &profile.name)));
             }
             let gone = zone.missing.as_deref();
-            let (profile, start) = self.restored_zone(&profile, &zone.host, zone.cwd, zone.session.as_ref(), gone, &config, cx);
+            let (profile, start) = self.restored_zone(
+                &profile,
+                &zone.host,
+                zone.cwd,
+                zone.session.as_ref(),
+                gone,
+                &config,
+                cx,
+            );
             started.push((id, ZoneSpec::of(profile, zone.host, &config), start));
         }
-        let view = cx.new(|cx| ZoneTreeView::from_restored(tree, started, active_id, window, cx).with_strip_height(tab_bar_height()));
+        let view = cx.new(|cx| {
+            ZoneTreeView::from_restored(tree, started, active_id, window, cx)
+                .with_strip_height(tab_bar_height())
+        });
         for (id, note) in notes {
             view.update(cx, |zones, cx| zones.note_zone(id, &note, cx));
         }
@@ -962,7 +1195,8 @@ impl Workspace {
         if !maximized {
             let outer = window.window_bounds().get_bounds().size;
             let inner = window.inner_window_bounds().get_bounds().size;
-            self.windowed_size.set(recorded_size(self.windowed_size.get(), outer, inner));
+            self.windowed_size
+                .set(recorded_size(self.windowed_size.get(), outer, inner));
         }
         let size = self.windowed_size.get();
         WindowState {
@@ -1004,7 +1238,9 @@ impl Workspace {
         // Each tab's kept sessions are detached with its layout.
         for (index, tab) in self.tabs.iter().enumerate() {
             let title = tab.manual_title.clone();
-            tab.zones.update(cx, |zones, cx| zones.quit_all(&self.origin, index, title.as_deref(), cx));
+            tab.zones.update(cx, |zones, cx| {
+                zones.quit_all(&self.origin, index, title.as_deref(), cx)
+            });
         }
     }
 
@@ -1018,7 +1254,12 @@ impl Workspace {
         }
         for (index, tab) in self.tabs.iter().enumerate() {
             if tab.origin == TabOrigin::Local {
-                tab.zones.read(cx).send_layout(&self.origin, index, tab.manual_title.as_deref(), cx);
+                tab.zones.read(cx).send_layout(
+                    &self.origin,
+                    index,
+                    tab.manual_title.as_deref(),
+                    cx,
+                );
             }
         }
     }
@@ -1065,7 +1306,11 @@ impl Workspace {
 
     /// Opens a tab for the request on its profile's endpoint.
     pub fn launch(&mut self, request: LaunchRequest, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(host) = Self::settings(cx).profiles.get(request.profile).map(Host::of) else {
+        let Some(host) = Self::settings(cx)
+            .profiles
+            .get(request.profile)
+            .map(Host::of)
+        else {
             // A shortcut past the last profile, or a menu choice a reload
             // made stale: a message tab says so.
             let config = Self::settings(cx);
@@ -1082,7 +1327,13 @@ impl Workspace {
     /// from now on, its splits: the profile's endpoint for an ordinary
     /// launch ([`Workspace::launch`]), this machine for the config editor
     /// ([`config_editor_launch`]).
-    fn launch_on(&mut self, request: LaunchRequest, host: Host, window: &mut Window, cx: &mut Context<Self>) {
+    fn launch_on(
+        &mut self,
+        request: LaunchRequest,
+        host: Host,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let config = Self::settings(cx).clone();
         let Some(profile) = config.profiles.get(request.profile).cloned() else {
             log::warn!("no profile #{}", request.profile + 1);
@@ -1097,19 +1348,29 @@ impl Workspace {
                     NewTabCwd::FollowActive => self.active_cwd_for(&host, cx),
                     NewTabCwd::ProfileDefault => None,
                 };
-                ZoneStart::Terminal(cx.new(|cx| Terminal::spawn(&profile, &host, command, cwd, &config, cx)))
+                ZoneStart::Terminal(
+                    cx.new(|cx| Terminal::spawn(&profile, &host, command, cwd, &config, cx)),
+                )
             }
-            LaunchPlan::Agent { opened, first, choose: None } => {
+            LaunchPlan::Agent {
+                opened,
+                first,
+                choose: None,
+            } => {
                 let cwd = agent_cwd(request.cwd, &host);
                 ZoneStart::Agent(cx.new(|cx| Agent::spawn(&profile, &host, cwd, opened, first, cx)))
             }
             // `-c`, `-r`: the zone's agent starts choosing (OpenSpec change
             // `agents-session-list` decision 8).
-            LaunchPlan::Agent { opened, first, choose: Some(choose) } => {
+            LaunchPlan::Agent {
+                opened,
+                first,
+                choose: Some(choose),
+            } => {
                 let cwd = agent_cwd(request.cwd, &host);
-                ZoneStart::Agent(
-                    cx.new(|cx| Agent::spawn_choosing(&profile, &host, cwd, opened, first, Some(choose), cx)),
-                )
+                ZoneStart::Agent(cx.new(|cx| {
+                    Agent::spawn_choosing(&profile, &host, cwd, opened, first, Some(choose), cx)
+                }))
             }
         };
         self.insert_zone_tab(profile, host, start, true, window, cx);
@@ -1129,7 +1390,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> TabId {
         let spec = ZoneSpec::of(profile, host, Self::settings(cx));
-        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height()));
+        let view = cx.new(|cx| {
+            ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height())
+        });
         let subscriptions = Self::zone_tab_subscriptions(&view, window, cx);
         let tab = Tab::new(view, TabOrigin::Local, subscriptions, cx);
         let id = tab.id;
@@ -1176,7 +1439,10 @@ impl Workspace {
                         (id, ZoneSpec::of(profile, host.clone(), &config), start)
                     })
                     .collect();
-                let view = cx.new(|cx| ZoneTreeView::from_restored(tree, zones, active, window, cx).with_strip_height(tab_bar_height()));
+                let view = cx.new(|cx| {
+                    ZoneTreeView::from_restored(tree, zones, active, window, cx)
+                        .with_strip_height(tab_bar_height())
+                });
                 let subscriptions = Self::zone_tab_subscriptions(&view, window, cx);
                 let tab = Tab::new(view, TabOrigin::Local, subscriptions, cx);
                 let id = tab.id;
@@ -1216,13 +1482,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> ZoneStart {
         match crate::reattach::session_kind(info) {
-            TabKind::Terminal => ZoneStart::Terminal(Self::attached_terminal(host, info, profile, config, cx)),
+            TabKind::Terminal => {
+                ZoneStart::Terminal(Self::attached_terminal(host, info, profile, config, cx))
+            }
             TabKind::Agent => {
                 let listed = crate::server::ListedSession::of(info);
                 let directory = info.cwd.as_ref().map(PathBuf::from);
                 let started_with = info.profile.clone();
                 ZoneStart::Agent(cx.new(|cx| {
-                    Agent::attach(profile, host, listed.session, listed.key, false, directory, started_with, cx)
+                    Agent::attach(
+                        profile,
+                        host,
+                        listed.session,
+                        listed.key,
+                        false,
+                        directory,
+                        started_with,
+                        cx,
+                    )
                 }))
             }
         }
@@ -1245,7 +1522,10 @@ impl Workspace {
         let request = crate::server::client::AttachRequest {
             session: listed.session,
             key: listed.key,
-            when: crate::server::client::Attaching::Now { cols: size.cols, rows: size.rows },
+            when: crate::server::client::Attaching::Now {
+                cols: size.cols,
+                rows: size.rows,
+            },
         };
         let what = crate::reattach::label(info);
         cx.new(|cx| Terminal::attach(host, request, what, profile, config, cx))
@@ -1261,7 +1541,10 @@ impl Workspace {
     /// started anew in `cwd`. `gone` names the profile the zone recorded
     /// when `profile` stands in for it: an agent zone attached under it
     /// continues only with that one.
-    #[allow(clippy::too_many_arguments, reason = "the recorded zone's parts, each a value the caller holds")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the recorded zone's parts, each a value the caller holds"
+    )]
     fn restored_zone(
         &mut self,
         profile: &Profile,
@@ -1276,7 +1559,8 @@ impl Workspace {
         #[cfg(any(target_os = "linux", windows))]
         match recorded {
             Some(recorded) if !host.is_local() => {
-                self.restored_sessions.push((host.clone(), recorded.clone()));
+                self.restored_sessions
+                    .push((host.clone(), recorded.clone()));
                 let key = crate::server::SessionKey::from_wire(&recorded.key);
                 let start = match kind {
                     TabKind::Terminal => {
@@ -1286,11 +1570,22 @@ impl Workspace {
                             when: crate::server::client::Attaching::Recorded,
                         };
                         let what = host.name();
-                        ZoneStart::Terminal(cx.new(|cx| Terminal::attach(host, request, what, profile, config, cx)))
+                        ZoneStart::Terminal(
+                            cx.new(|cx| Terminal::attach(host, request, what, profile, config, cx)),
+                        )
                     }
                     TabKind::Agent => ZoneStart::Agent(cx.new(|cx| {
                         let started_with = gone.map(str::to_string);
-                        Agent::attach(profile, host, recorded.id, key, true, Some(cwd), started_with, cx)
+                        Agent::attach(
+                            profile,
+                            host,
+                            recorded.id,
+                            key,
+                            true,
+                            Some(cwd),
+                            started_with,
+                            cx,
+                        )
                     })),
                 };
                 return (profile.clone(), start);
@@ -1299,7 +1594,9 @@ impl Workspace {
                 if let Some(info) = Self::take_detached(recorded, cx) {
                     // `profile` is the config's own (`session::resolve_zone`).
                     let profile = match config.profile_index(&profile.name) {
-                        Some(ix) => config.profiles[crate::reattach::restored_profile(&info, ix, host, config)].clone(),
+                        Some(ix) => config.profiles
+                            [crate::reattach::restored_profile(&info, ix, host, config)]
+                        .clone(),
                         None => profile.clone(),
                     };
                     let start = Self::attached_zone(host, &info, &profile, config, cx);
@@ -1311,10 +1608,12 @@ impl Workspace {
         #[cfg(not(any(target_os = "linux", windows)))]
         let _ = (recorded, gone);
         let start = match kind {
-            TabKind::Terminal => ZoneStart::Terminal(cx.new(|cx| Terminal::spawn(profile, host, None, Some(cwd), config, cx))),
-            TabKind::Agent => {
-                ZoneStart::Agent(cx.new(|cx| Agent::spawn(profile, host, Some(cwd), OpenedBy::Window, None, cx)))
-            }
+            TabKind::Terminal => ZoneStart::Terminal(
+                cx.new(|cx| Terminal::spawn(profile, host, None, Some(cwd), config, cx)),
+            ),
+            TabKind::Agent => ZoneStart::Agent(
+                cx.new(|cx| Agent::spawn(profile, host, Some(cwd), OpenedBy::Window, None, cx)),
+            ),
         };
         (profile.clone(), start)
     }
@@ -1326,7 +1625,12 @@ impl Workspace {
     /// profile its own session was started with, or the default one when
     /// that is gone or remote ([`crate::reattach::local_profile`]). The
     /// active tab stays the same.
-    pub fn attach_detached(&mut self, sessions: Vec<SessionInfo>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn attach_detached(
+        &mut self,
+        sessions: Vec<SessionInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(any(target_os = "linux", windows))]
         {
             let config = Self::settings(cx).clone();
@@ -1353,17 +1657,31 @@ impl Workspace {
     /// whatever that profile targets. The active tab stays the same, and
     /// the replays raise no bells or notifications.
     #[cfg(any(target_os = "linux", windows))]
-    pub fn attach_swept(&mut self, host: Host, listed: Vec<SessionInfo>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn attach_swept(
+        &mut self,
+        host: Host,
+        listed: Vec<SessionInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let config = Self::settings(cx).clone();
-        let mut skip: Vec<session::ServerSession> =
-            self.restored_sessions.iter().filter(|(on, _)| *on == host).map(|(_, s)| s.clone()).collect();
+        let mut skip: Vec<session::ServerSession> = self
+            .restored_sessions
+            .iter()
+            .filter(|(on, _)| *on == host)
+            .map(|(_, s)| s.clone())
+            .collect();
         skip.extend(self.sessions_on(&host, cx));
         let first = self.profile_on(&host, cx);
         let tabs = crate::reattach::swept_tabs(listed, &skip, &host, &config, first.as_deref());
         if tabs.is_empty() {
             return;
         }
-        log::info!("attaching {} detached session tab(s) on {}", tabs.len(), host.name());
+        log::info!(
+            "attaching {} detached session tab(s) on {}",
+            tabs.len(),
+            host.name()
+        );
         for tab in tabs {
             self.insert_layout_tab(host.clone(), tab, window, cx);
         }
@@ -1374,17 +1692,28 @@ impl Workspace {
     /// needs from the window.
     #[cfg(any(target_os = "linux", windows))]
     fn profile_on(&self, host: &Host, cx: &App) -> Option<String> {
-        self.tabs.iter().find_map(|tab| tab.zones.read(cx).profile_on(host))
+        self.tabs
+            .iter()
+            .find_map(|tab| tab.zones.read(cx).profile_on(host))
     }
 
     /// The sessions this window's zones on `host` show (or are attaching).
     #[cfg(any(target_os = "linux", windows))]
     fn sessions_on(&self, host: &Host, cx: &App) -> Vec<session::ServerSession> {
-        self.tabs.iter().flat_map(|tab| tab.zones.read(cx).sessions_on(host, cx)).collect()
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.zones.read(cx).sessions_on(host, cx))
+            .collect()
     }
 
     /// Inserts `tab` at `index` (default: after the active tab) and activates it.
-    fn insert_tab(&mut self, tab: Tab, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn insert_tab(
+        &mut self,
+        tab: Tab,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = tab.id;
         self.insert_tab_inactive(tab, index, cx);
         self.activate(Pick::Tab(id), window, cx);
@@ -1411,8 +1740,16 @@ impl Workspace {
     /// key and `listed` its place when it was listed: the profile the config
     /// has under that key now, else (renamed or removed since) the one at
     /// `listed`, as before keys.
-    fn open_profile_keyed(&mut self, key: Option<&ProfileKey>, listed: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let ix = key.and_then(|key| Self::settings(cx).find_profile(key)).unwrap_or(listed);
+    fn open_profile_keyed(
+        &mut self,
+        key: Option<&ProfileKey>,
+        listed: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ix = key
+            .and_then(|key| Self::settings(cx).find_profile(key))
+            .unwrap_or(listed);
         self.open_profile(ix, window, cx);
     }
 
@@ -1422,66 +1759,154 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<Subscription> {
         vec![
-            cx.subscribe_in(view, window, |this, view, event, window, cx| this.on_zone_tree_event(view, event, window, cx)),
-            cx.subscribe_in(view, window, |this, view, request: &ZoneMenuRequest, window, cx| {
-                this.open_zone_menu(view, request, window, cx)
+            cx.subscribe_in(view, window, |this, view, event, window, cx| {
+                this.on_zone_tree_event(view, event, window, cx)
             }),
-            cx.subscribe_in(view, window, |this, view, ask: &CloseZoneAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
-                this.open_close_confirm(CloseTarget::Zone { tab, zone: ask.zone }, ask.busy.clone(), window, cx);
-            }),
+            cx.subscribe_in(
+                view,
+                window,
+                |this, view, request: &ZoneMenuRequest, window, cx| {
+                    this.open_zone_menu(view, request, window, cx)
+                },
+            ),
+            cx.subscribe_in(
+                view,
+                window,
+                |this, view, ask: &CloseZoneAsk, window, cx| {
+                    let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id)
+                    else {
+                        return;
+                    };
+                    this.open_close_confirm(
+                        CloseTarget::Zone {
+                            tab,
+                            zone: ask.zone,
+                        },
+                        ask.busy.clone(),
+                        window,
+                        cx,
+                    );
+                },
+            ),
             // From any tab: an opener can fail after its tab went to the
             // background.
-            cx.subscribe(view, |this, _, LinkFailed(text): &LinkFailed, cx| this.show_notice(text.clone(), cx)),
-            cx.subscribe_in(view, window, |this, _, confirm: &ConfirmLink, window, cx| {
-                this.open_link_confirm(confirm.uri.clone(), confirm.back.clone(), window, cx);
+            cx.subscribe(view, |this, _, LinkFailed(text): &LinkFailed, cx| {
+                this.show_notice(text.clone(), cx)
             }),
+            cx.subscribe_in(
+                view,
+                window,
+                |this, _, confirm: &ConfirmLink, window, cx| {
+                    this.open_link_confirm(confirm.uri.clone(), confirm.back.clone(), window, cx);
+                },
+            ),
             cx.subscribe_in(view, window, |this, view, ask: &SplitAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else {
+                    return;
+                };
                 this.open_split_palette(tab, ask, window, cx);
             }),
             cx.subscribe(view, |this, _, SplitRefused(refusal): &SplitRefused, cx| {
                 this.show_notice(refusal.text().to_string(), cx);
             }),
-            cx.subscribe_in(view, window, |this, view, ask: &ConversationsAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
-                this.open_zone_conversations(ZoneAt { tab, zone: ask.zone }, window, cx);
-            }),
+            cx.subscribe_in(
+                view,
+                window,
+                |this, view, ask: &ConversationsAsk, window, cx| {
+                    let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id)
+                    else {
+                        return;
+                    };
+                    this.open_zone_conversations(
+                        ZoneAt {
+                            tab,
+                            zone: ask.zone,
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            ),
             // An agent zone's options palette and a set its server refused
             // (OpenSpec change `agents-commands`).
             cx.subscribe_in(view, window, |this, view, ask: &OptionsAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
-                this.open_agent_options(ZoneAt { tab, zone: ask.zone }, ask.option.as_deref(), window, cx);
+                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else {
+                    return;
+                };
+                this.open_agent_options(
+                    ZoneAt {
+                        tab,
+                        zone: ask.zone,
+                    },
+                    ask.option.as_deref(),
+                    window,
+                    cx,
+                );
             }),
-            cx.subscribe(view, |this, _, OptionRefused(text): &OptionRefused, cx| this.show_notice(text.clone(), cx)),
+            cx.subscribe(view, |this, _, OptionRefused(text): &OptionRefused, cx| {
+                this.show_notice(text.clone(), cx)
+            }),
             // A prompt's attachments (OpenSpec change
             // `agents-prompt-context`): Attach File…'s path, a terminal's
             // output for an agent zone, and a refused attachment.
-            cx.subscribe_in(view, window, |this, view, ask: &AttachFileAsk, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
-                this.ask_attach_file(ZoneAt { tab, zone: ask.zone }, window, cx);
-            }),
+            cx.subscribe_in(
+                view,
+                window,
+                |this, view, ask: &AttachFileAsk, window, cx| {
+                    let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id)
+                    else {
+                        return;
+                    };
+                    this.ask_attach_file(
+                        ZoneAt {
+                            tab,
+                            zone: ask.zone,
+                        },
+                        window,
+                        cx,
+                    );
+                },
+            ),
             cx.subscribe_in(view, window, |this, view, send: &SendOutput, window, cx| {
-                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else { return };
+                let Some(tab) = this.tabs.iter().find(|t| &t.zones == view).map(|t| t.id) else {
+                    return;
+                };
                 this.send_output(tab, send, window, cx);
             }),
-            cx.subscribe(view, |this, _, AttachRefused(text): &AttachRefused, cx| this.show_notice(text.clone(), cx)),
+            cx.subscribe(view, |this, _, AttachRefused(text): &AttachRefused, cx| {
+                this.show_notice(text.clone(), cx)
+            }),
         ]
     }
 
     /// The palette a split asks with: `ask`'s profiles, each row as the
     /// profile picker shows it, choosing one splitting `ask`'s zone of tab
     /// `tab` with it.
-    fn open_split_palette(&mut self, tab: TabId, ask: &SplitAsk, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_split_palette(
+        &mut self,
+        tab: TabId,
+        ask: &SplitAsk,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let config = Self::settings(cx);
         let (keys, profiles): (Vec<ProfileKey>, Vec<Profile>) = ask
             .profiles
             .iter()
-            .filter_map(|key| config.find_profile(key).map(|ix| (key.clone(), config.profiles[ix].clone())))
+            .filter_map(|key| {
+                config
+                    .find_profile(key)
+                    .map(|ix| (key.clone(), config.profiles[ix].clone()))
+            })
             .unzip();
         let rows = profile_rows(&profiles, &[]);
         let palette = cx.new(|cx| Palette::list(rows, "Split with profile…", cx));
-        let kind = PaletteKind::SplitProfile { keys, tab, zone: ask.zone, axis: ask.axis };
+        let kind = PaletteKind::SplitProfile {
+            keys,
+            tab,
+            zone: ask.zone,
+            axis: ask.axis,
+        };
         self.show_palette(palette, kind, window, cx);
     }
 
@@ -1544,7 +1969,15 @@ impl Workspace {
         }
         let menu = ActionMenu::new(request.rows.clone(), &menu_shortcuts(&request.rows, cx));
         let at = request.at;
-        self.open_context_menu(menu, MenuFor::Zone, request.tokens, at, request.press.as_ref(), window, cx);
+        self.open_context_menu(
+            menu,
+            MenuFor::Zone,
+            request.tokens,
+            at,
+            request.press.as_ref(),
+            window,
+            cx,
+        );
     }
 
     fn on_zone_tree_event(
@@ -1565,7 +1998,9 @@ impl Workspace {
             TerminalEvent::Notify99(notify) => match &notify.request {
                 Request99::Show(_) => self.on_attention(ix, event, window, cx),
                 Request99::Close(id) => {
-                    if let Some(report) = Notifier::close_program(notify.terminal.entity_id(), id, cx) {
+                    if let Some(report) =
+                        Notifier::close_program(notify.terminal.entity_id(), id, cx)
+                    {
                         Self::write_osc99_report(&notify.terminal, report, cx);
                     }
                 }
@@ -1601,7 +2036,13 @@ impl Workspace {
     /// `ix`: marks the tab (the bell dot, the status dot),
     /// and raises a desktop notification if the tab isn't in front of the
     /// user (or the settings say always).
-    fn on_attention(&mut self, ix: usize, event: &TerminalEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_attention(
+        &mut self,
+        ix: usize,
+        event: &TerminalEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if ix >= self.tabs.len() {
             return;
         }
@@ -1616,20 +2057,49 @@ impl Workspace {
                 }
                 (Source::Bell, "", "", always, None)
             }
-            TerminalEvent::Notify(notice) => (notice.source, notice.title.as_str(), notice.body.as_str(), always, None),
+            TerminalEvent::Notify(notice) => (
+                notice.source,
+                notice.title.as_str(),
+                notice.body.as_str(),
+                always,
+                None,
+            ),
             TerminalEvent::Notify99(notify) => {
-                let Request99::Show(notice) = &notify.request else { return };
-                let program = notify::ProgramNotice { source: notify.terminal.entity_id(), program: notice.program.clone() };
-                (Source::Osc99, notice.title.as_str(), notice.body.as_str(), notice.occasion, Some(program))
+                let Request99::Show(notice) = &notify.request else {
+                    return;
+                };
+                let program = notify::ProgramNotice {
+                    source: notify.terminal.entity_id(),
+                    program: notice.program.clone(),
+                };
+                (
+                    Source::Osc99,
+                    notice.title.as_str(),
+                    notice.body.as_str(),
+                    notice.occasion,
+                    Some(program),
+                )
             }
             TerminalEvent::Status(notice) => {
                 self.refresh_status(ix, cx);
                 let Some(notice) = notice else { return };
-                (notice.source, notice.title.as_str(), notice.body.as_str(), always, None)
+                (
+                    notice.source,
+                    notice.title.as_str(),
+                    notice.body.as_str(),
+                    always,
+                    None,
+                )
             }
             TerminalEvent::TitleChanged | TerminalEvent::Exited => return,
         };
-        if !notify::policy::wanted(&Self::settings(cx).notifications, source, occasion, visible, active) {
+        if !notify::policy::wanted(
+            &Self::settings(cx).notifications,
+            source,
+            occasion,
+            visible,
+            active,
+        ) {
             return;
         }
         let tab = &self.tabs[ix];
@@ -1649,7 +2119,10 @@ impl Workspace {
     }
 
     fn write_osc99_report(terminal: &WeakEntity<Terminal>, text: String, cx: &mut App) {
-        if terminal.update(cx, |terminal, _| terminal.write(text.into_bytes())).is_err() {
+        if terminal
+            .update(cx, |terminal, _| terminal.write(text.into_bytes()))
+            .is_err()
+        {
             log::debug!("an OSC 99 reply found its terminal closed");
         }
     }
@@ -1670,13 +2143,21 @@ impl Workspace {
     ) {
         let this_window = window.window_handle().window_id();
         match outcome {
-            notify::Outcome::Show { window: target, tab, token } => {
+            notify::Outcome::Show {
+                window: target,
+                tab,
+                token,
+            } => {
                 if *target == this_window {
                     self.show_tab(*tab, window, cx);
                     notify::activation::raise(window, token.as_deref(), cx);
                 }
             }
-            notify::Outcome::Report { window: target, source, text } => {
+            notify::Outcome::Report {
+                window: target,
+                source,
+                text,
+            } => {
                 if *target != this_window {
                     return;
                 }
@@ -1699,7 +2180,9 @@ impl Workspace {
         let progress = self.tabs[ix].zones.read(cx).progress_summary();
         let badge = self.refresh_badge(ix, cx);
         let tab = &mut self.tabs[ix];
-        if (tab.status, tab.agent_working, tab.progress) != (status, agent_working, progress) || badge {
+        if (tab.status, tab.agent_working, tab.progress) != (status, agent_working, progress)
+            || badge
+        {
             (tab.status, tab.agent_working, tab.progress) = (status, agent_working, progress);
             cx.notify();
         }
@@ -1708,7 +2191,9 @@ impl Workspace {
 
     /// Each tab's face mark ([`mark::mark`]), in the strip's order.
     fn face_marks(&self) -> impl Iterator<Item = mark::Mark> + '_ {
-        self.tabs.iter().map(|tab| mark::mark(tab.status, tab.agent_working))
+        self.tabs
+            .iter()
+            .map(|tab| mark::mark(tab.status, tab.agent_working))
     }
 
     /// Wants the motion clock while a tab's face shows a spinner (OpenSpec
@@ -1740,7 +2225,9 @@ impl Workspace {
     /// False, changing nothing, when there is no such tab.
     fn select(&mut self, pick: Pick, cx: &mut Context<Self>) -> bool {
         let order = self.order();
-        let Some(id) = self.strip.pick(&order, pick) else { return false };
+        let Some(id) = self.strip.pick(&order, pick) else {
+            return false;
+        };
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
             tab.bell = false;
         }
@@ -1761,8 +2248,15 @@ impl Workspace {
     /// focus stays on the strip, resting on the new active tab. The strip
     /// names the tab by its place as it last drew it, so the tab is found
     /// there at once.
-    fn activate_from_strip(&mut self, request: &TabActivate, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pick) = self.tabs.get(request.index).map(|tab| Pick::Tab(tab.id)) else { return };
+    fn activate_from_strip(
+        &mut self,
+        request: &TabActivate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pick) = self.tabs.get(request.index).map(|tab| Pick::Tab(tab.id)) else {
+            return;
+        };
         match request.by {
             Modality::Pointer => self.activate(pick, window, cx),
             Modality::Keyboard => {
@@ -1784,8 +2278,15 @@ impl Workspace {
     /// A key while the strip has focus, after the tab list took its own
     /// (arrows, home, end): enter and escape return focus to the active
     /// tab's terminal. Anything else goes on to the window's bindings.
-    fn strip_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.strip_focus.is_focused(window) || !returns_from_strip(&event.keystroke.key, event.keystroke.modifiers) {
+    fn strip_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.strip_focus.is_focused(window)
+            || !returns_from_strip(&event.keystroke.key, event.keystroke.modifiers)
+        {
             return;
         }
         cx.stop_propagation();
@@ -1828,14 +2329,22 @@ impl Workspace {
 
     // ---- actions ----------------------------------------------------------------
 
-    fn open_message_tab(&mut self, profile: Profile, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_message_tab(
+        &mut self,
+        profile: Profile,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let config = Self::settings(cx).clone();
         let theme = config.profile_theme(&profile);
         let terminal = cx.new(|cx| Terminal::message(text, theme, &config, cx));
         let host = Host::of(&profile);
         let start = ZoneStart::Terminal(terminal);
         let spec = ZoneSpec::of(profile, host, &config);
-        let view = cx.new(|cx| ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height()));
+        let view = cx.new(|cx| {
+            ZoneTreeView::new(spec, start, window, cx).with_strip_height(tab_bar_height())
+        });
         let tab = Tab::new(view, TabOrigin::Message, Vec::new(), cx);
         self.insert_tab(tab, None, window, cx);
     }
@@ -1845,7 +2354,12 @@ impl Workspace {
         self.open_profile(profile, window, cx);
     }
 
-    fn new_tab_with_profile(&mut self, action: &NewTabWithProfile, window: &mut Window, cx: &mut Context<Self>) {
+    fn new_tab_with_profile(
+        &mut self,
+        action: &NewTabWithProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_profile(action.0, window, cx);
     }
 
@@ -1870,21 +2384,31 @@ impl Workspace {
     /// Opens the close confirmation for `target`, naming `busy`, in place
     /// of any overlay. Cancel, escape and the backdrop leave everything as
     /// it was, focus going back to where it was; Close closes `target`.
-    fn open_close_confirm(&mut self, target: CloseTarget, busy: Vec<BusyAgent>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_close_confirm(
+        &mut self,
+        target: CloseTarget,
+        busy: Vec<BusyAgent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.replace_overlay(OverlayKind::CloseConfirm, window, cx);
         let dialog = cx.new(|cx| CloseConfirm::new(close_text(&busy), cx));
-        let confirmed = cx.subscribe_in(&dialog, window, |this, _, _: &Confirmed, window, cx| this.confirm_close(window, cx));
+        let confirmed = cx.subscribe_in(&dialog, window, |this, _, _: &Confirmed, window, cx| {
+            this.confirm_close(window, cx)
+        });
         // The slot closes itself on the dialog's `DismissEvent` (Cancel,
         // escape, the backdrop).
-        let dismissed = cx.subscribe_in(&dialog, window, |this, _, _: &gpui::DismissEvent, _, cx| {
-            if matches!(this.overlay, Overlay::CloseConfirm { .. }) {
-                this.overlay = Overlay::Closed;
-            }
-            cx.notify();
-        });
+        let dismissed =
+            cx.subscribe_in(&dialog, window, |this, _, _: &gpui::DismissEvent, _, cx| {
+                if matches!(this.overlay, Overlay::CloseConfirm { .. }) {
+                    this.overlay = Overlay::Closed;
+                }
+                cx.notify();
+            });
         self._confirm_subscriptions = vec![confirmed, dismissed];
         self.overlay = Overlay::CloseConfirm { target, busy };
-        self.confirm.open(dialog, |this| &mut this.confirm, window, cx);
+        self.confirm
+            .open(dialog, |this| &mut this.confirm, window, cx);
         cx.notify();
     }
 
@@ -1892,7 +2416,9 @@ impl Workspace {
     /// it asked about closes, if it is still there. Nothing is asked
     /// again, even if the agent went idle meanwhile.
     fn confirm_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Overlay::CloseConfirm { target, .. } = std::mem::replace(&mut self.overlay, Overlay::Closed) else {
+        let Overlay::CloseConfirm { target, .. } =
+            std::mem::replace(&mut self.overlay, Overlay::Closed)
+        else {
             return;
         };
         self.confirm.close(window, cx);
@@ -1912,12 +2438,14 @@ impl Workspace {
     /// One whose tab or zone went by another path (closed, exited) closes
     /// itself.
     fn drop_stale_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Overlay::CloseConfirm { target, .. } = &self.overlay else { return };
+        let Overlay::CloseConfirm { target, .. } = &self.overlay else {
+            return;
+        };
         let there = match *target {
             CloseTarget::Tab(id) => self.tab_ix(id).is_some(),
-            CloseTarget::Zone { tab, zone } => {
-                self.tab_ix(tab).is_some_and(|ix| self.tabs[ix].zones.read(cx).has_zone(zone))
-            }
+            CloseTarget::Zone { tab, zone } => self
+                .tab_ix(tab)
+                .is_some_and(|ix| self.tabs[ix].zones.read(cx).has_zone(zone)),
         };
         if !there {
             self.overlay = Overlay::Closed;
@@ -1931,21 +2459,36 @@ impl Workspace {
     /// place of any overlay. Cancel, escape and the backdrop open nothing;
     /// Open opens it. Either way focus goes back to `back`, the zone's
     /// prompt input.
-    fn open_link_confirm(&mut self, uri: String, back: FocusHandle, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_link_confirm(
+        &mut self,
+        uri: String,
+        back: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.replace_overlay(OverlayKind::LinkConfirm, window, cx);
         let dialog = cx.new(|cx| LinkConfirm::new(uri.clone(), cx));
-        let opened = cx.subscribe_in(&dialog, window, |this, _, _: &OpenLink, window, cx| this.open_confirmed_link(window, cx));
+        let opened = cx.subscribe_in(&dialog, window, |this, _, _: &OpenLink, window, cx| {
+            this.open_confirmed_link(window, cx)
+        });
         // The slot closes itself on the dialog's `DismissEvent` (Cancel,
         // escape, the backdrop).
-        let dismissed = cx.subscribe_in(&dialog, window, |this, _, _: &gpui::DismissEvent, window, cx| {
-            if let Overlay::LinkConfirm { back, .. } = std::mem::replace(&mut this.overlay, Overlay::Closed) {
-                window.focus(&back);
-            }
-            cx.notify();
-        });
+        let dismissed = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, _: &gpui::DismissEvent, window, cx| {
+                if let Overlay::LinkConfirm { back, .. } =
+                    std::mem::replace(&mut this.overlay, Overlay::Closed)
+                {
+                    window.focus(&back);
+                }
+                cx.notify();
+            },
+        );
         self._confirm_subscriptions = vec![opened, dismissed];
         self.overlay = Overlay::LinkConfirm { uri, back };
-        self.link_confirm.open(dialog, |this| &mut this.link_confirm, window, cx);
+        self.link_confirm
+            .open(dialog, |this| &mut this.link_confirm, window, cx);
         cx.notify();
     }
 
@@ -1953,7 +2496,9 @@ impl Workspace {
     /// zone's prompt input, and the link goes to the opener, which plans it
     /// again; a failure shows on the config line as a terminal's does.
     fn open_confirmed_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Overlay::LinkConfirm { uri, back } = std::mem::replace(&mut self.overlay, Overlay::Closed) else {
+        let Overlay::LinkConfirm { uri, back } =
+            std::mem::replace(&mut self.overlay, Overlay::Closed)
+        else {
             return;
         };
         self.link_confirm.close(window, cx);
@@ -2016,12 +2561,16 @@ impl Workspace {
     /// Asks for a new title for the tab `tab_id`, which it gets whatever
     /// moves meanwhile.
     fn rename_tab_at(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else { return };
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return;
+        };
         let initial = tab.title.to_string();
         let this = cx.entity().downgrade();
         let submit: SubmitFn = Rc::new(move |text, cx| {
             this.update(cx, |this, cx| {
-                let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
+                let Some(tab) = this.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                    return;
+                };
                 if tab.set_manual_title(&text, cx) {
                     cx.notify();
                 }
@@ -2029,13 +2578,22 @@ impl Workspace {
                 // (`agents-session-info` decision 8); a cleared one sends
                 // nothing, since ACP can't unset a title.
                 if let Some(title) = tab.manual_title.clone() {
-                    tab.zones.update(cx, |zones, cx| zones.retitle_active(&title, cx));
+                    tab.zones
+                        .update(cx, |zones, cx| zones.retitle_active(&title, cx));
                 }
             })
             .ok();
         });
         let label = "Rename tab".into();
-        self.open_prompt(PromptRequest { label, initial, submit }, window, cx);
+        self.open_prompt(
+            PromptRequest {
+                label,
+                initial,
+                submit,
+            },
+            window,
+            cx,
+        );
     }
 
     /// A tab dragged onto another: the tab whose trigger the move names
@@ -2044,7 +2602,13 @@ impl Workspace {
     /// stays active wherever it ends up. A tab gone since the drag began
     /// moves nothing.
     fn move_dragged_tab(&mut self, request: &TabMove, cx: &mut Context<Self>) {
-        let Some(from) = self.tabs.iter().position(|t| tab_trigger_id(t.id) == request.from) else { return };
+        let Some(from) = self
+            .tabs
+            .iter()
+            .position(|t| tab_trigger_id(t.id) == request.from)
+        else {
+            return;
+        };
         if reorder(&mut self.tabs, from, request.to) {
             cx.notify();
         }
@@ -2056,7 +2620,12 @@ impl Workspace {
         window.remove_window();
     }
 
-    fn open_profile_picker(&mut self, _: &OpenProfilePicker, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_profile_picker(
+        &mut self,
+        _: &OpenProfilePicker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.toggles_open(OverlayKind::Palette(PaletteRole::NewTab), window, cx) {
             return;
         }
@@ -2069,10 +2638,13 @@ impl Workspace {
     /// The profiles as the picker and the profile menu list them
     /// ([`profile_rows`]), with the keys that open each in the active tab.
     fn profile_rows(&self, window: &Window, cx: &App) -> Vec<PaletteRow> {
-        let focus = self.active_tab().map_or_else(|| self.focus_handle.clone(), |t| t.focus_handle(cx));
+        let focus = self
+            .active_tab()
+            .map_or_else(|| self.focus_handle.clone(), |t| t.focus_handle(cx));
         let profiles = &Self::settings(cx).profiles;
-        let shortcuts: Vec<Option<SharedString>> =
-            (0..profiles.len()).map(|ix| shortcut(&NewTabWithProfile(ix), &focus, window)).collect();
+        let shortcuts: Vec<Option<SharedString>> = (0..profiles.len())
+            .map(|ix| shortcut(&NewTabWithProfile(ix), &focus, window))
+            .collect();
         profile_rows(profiles, &shortcuts)
     }
 
@@ -2080,21 +2652,30 @@ impl Workspace {
     /// next opening, each keyed by its profile's key.
     fn refresh_profile_menu(&mut self, window: &Window, cx: &mut Context<Self>) {
         let keys = Self::settings(cx).profile_keys();
-        let focus = self.active_tab().map_or_else(|| self.focus_handle.clone(), |t| t.focus_handle(cx));
+        let focus = self
+            .active_tab()
+            .map_or_else(|| self.focus_handle.clone(), |t| t.focus_handle(cx));
         let settings_shortcut = shortcut(&OpenSettings, &focus, window);
         let entries = profile_menu_entries(self.profile_rows(window, cx), &keys, settings_shortcut);
-        self.profile_menu.update(cx, |menu, _| menu.set_entries(entries));
+        self.profile_menu
+            .update(cx, |menu, _| menu.set_entries(entries));
     }
 
     /// `OpenProfileMenu`: opens the `⌄` button's menu below it, as a press
     /// on the button does, or closes it when it is open. Another overlay
     /// closes first, so the menu gives focus back to the tab.
-    fn open_profile_menu(&mut self, _: &OpenProfileMenu, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_profile_menu(
+        &mut self,
+        _: &OpenProfileMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.toggles_open(OverlayKind::ProfileMenu, window, cx) {
             return;
         }
         self.refresh_profile_menu(window, cx);
-        self.profile_menu.update(cx, |menu, cx| menu.open(window, cx));
+        self.profile_menu
+            .update(cx, |menu, cx| menu.open(window, cx));
         self.overlay = Overlay::ProfileMenu;
         cx.notify();
     }
@@ -2104,7 +2685,10 @@ impl Workspace {
     fn open_tab_menu(&mut self, _: &OpenTabMenu, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.active_ix() else { return };
         let face = self.tab_bounds.borrow().get(ix).copied();
-        let at = face.map_or_else(|| point(px(0.), px(tab_bar_height())), |face| face.bottom_left());
+        let at = face.map_or_else(
+            || point(px(0.), px(tab_bar_height())),
+            |face| face.bottom_left(),
+        );
         self.open_tab_menu_at(self.tabs[ix].id, at, None, window, cx);
     }
 
@@ -2164,8 +2748,15 @@ impl Workspace {
     /// menu's tab (gone by now: nothing); a zone menu's action runs from the
     /// focused zone, exactly as its keybinding would (as the command palette
     /// runs one).
-    fn context_menu_selected(&mut self, key: &ItemKey, window: &mut Window, cx: &mut Context<Self>) {
-        let Overlay::ContextMenu { menu, on } = std::mem::replace(&mut self.overlay, Overlay::Closed) else {
+    fn context_menu_selected(
+        &mut self,
+        key: &ItemKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Overlay::ContextMenu { menu, on } =
+            std::mem::replace(&mut self.overlay, Overlay::Closed)
+        else {
             return;
         };
         let Some(action) = menu.chosen(key).map(|a| a.boxed_clone()) else {
@@ -2192,31 +2783,71 @@ impl Workspace {
         window.dispatch_action(action, cx);
     }
 
-    fn open_command_palette(&mut self, _: &OpenCommandPalette, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_command_palette(
+        &mut self,
+        _: &OpenCommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.toggles_open(OverlayKind::Palette(PaletteRole::Commands), window, cx) {
             return;
         }
-        let Some(tab_focus) = self.active_tab().map(|t| t.focus_handle(cx)) else { return };
+        let Some(tab_focus) = self.active_tab().map(|t| t.focus_handle(cx)) else {
+            return;
+        };
         // Snapshot what the tab can do while it still has focus.
         window.focus(&tab_focus);
-        let types: std::collections::HashSet<std::any::TypeId> =
-            window.available_actions(cx).iter().map(|a| a.as_any().type_id()).collect();
+        let types: std::collections::HashSet<std::any::TypeId> = window
+            .available_actions(cx)
+            .iter()
+            .map(|a| a.as_any().type_id())
+            .collect();
         // The palette lists what the tab can run: GPUI's answer, applied.
-        let agent = self.active_tab().is_some_and(|t| t.zones.read(cx).active_content().is_some_and(|c| c.agent_view().is_some()));
+        let agent = self.active_tab().is_some_and(|t| {
+            t.zones
+                .read(cx)
+                .active_content()
+                .is_some_and(|c| c.agent_view().is_some())
+        });
         // What the active agent zone's session offers (OpenSpec change
         // `agents-commands`, flag 8).
         let (agent_options, agent_modes) = self
             .active_tab()
-            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
-            .map_or((false, false), |view| view.read(cx).agent().read(cx).model().has_options());
+            .and_then(|t| {
+                t.zones
+                    .read(cx)
+                    .active_content()
+                    .and_then(|c| c.agent_view().cloned())
+            })
+            .map_or((false, false), |view| {
+                view.read(cx).agent().read(cx).model().has_options()
+            });
         let profiles = &Self::settings(cx).profiles;
         let agent_attachments = self
             .active_tab()
-            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
-            .is_some_and(|view| !view.read(cx).agent().read(cx).model().attachments().is_empty());
+            .and_then(|t| {
+                t.zones
+                    .read(cx)
+                    .active_content()
+                    .and_then(|c| c.agent_view().cloned())
+            })
+            .is_some_and(|view| {
+                !view
+                    .read(cx)
+                    .agent()
+                    .read(cx)
+                    .model()
+                    .attachments()
+                    .is_empty()
+            });
         let agent_plans = self
             .active_tab()
-            .and_then(|t| t.zones.read(cx).active_content().and_then(|c| c.agent_view().cloned()))
+            .and_then(|t| {
+                t.zones
+                    .read(cx)
+                    .active_content()
+                    .and_then(|c| c.agent_view().cloned())
+            })
             .is_some_and(|view| !view.read(cx).agent().read(cx).model().plans().is_empty());
         let facts = PaletteFacts {
             agent_options,
@@ -2225,7 +2856,11 @@ impl Workspace {
             agent_plans,
             terminal_profiles: profiles.iter().any(|p| p.kind() == ProfileKind::Terminal),
             agent_profiles: profiles.iter().any(|p| p.kind() == ProfileKind::Agent),
-            zone: if agent { PaletteZone::Agent } else { PaletteZone::Terminal },
+            zone: if agent {
+                PaletteZone::Agent
+            } else {
+                PaletteZone::Terminal
+            },
             prompt_marks: self
                 .active_tab()
                 .and_then(|t| t.active_terminal(cx))
@@ -2234,7 +2869,9 @@ impl Workspace {
         let commands: Vec<_> = palette_commands()
             .into_iter()
             .filter(|(_, a)| palette_lists(&**a, facts))
-            .filter(|(_, a)| types.contains(&a.as_any().type_id()) || window.is_action_available(&**a, cx))
+            .filter(|(_, a)| {
+                types.contains(&a.as_any().type_id()) || window.is_action_available(&**a, cx)
+            })
             .collect();
         let rows = commands
             .iter()
@@ -2247,7 +2884,12 @@ impl Workspace {
             .collect();
         let actions = commands.into_iter().map(|(_, a)| a).collect();
         let palette = cx.new(|cx| Palette::list(rows, "Run a command…", cx));
-        self.show_palette(palette, PaletteKind::Commands { actions, tab_focus }, window, cx);
+        self.show_palette(
+            palette,
+            PaletteKind::Commands { actions, tab_focus },
+            window,
+            cx,
+        );
     }
 
     /// Asks for a line of text, replacing any overlay.
@@ -2260,7 +2902,12 @@ impl Workspace {
     /// on the overlay open now): closes whatever is open, giving focus back
     /// to the tab, and returns whether `wanted` opens now, which it doesn't
     /// when it was the one open.
-    fn toggles_open(&mut self, wanted: OverlayKind, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn toggles_open(
+        &mut self,
+        wanted: OverlayKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match toggle(self.open_overlay(cx), wanted, Opens::Toggles) {
             Toggle::Open => true,
             Toggle::CloseThenOpen => {
@@ -2278,7 +2925,12 @@ impl Workspace {
     /// open ([`toggle`] with [`Opens::Replaces`]): a prompt a command asks
     /// for, a tab or zone menu, the sessions palette once its listings are
     /// in. Focus stays where it is.
-    fn replace_overlay(&mut self, wanted: OverlayKind, window: &mut Window, cx: &mut Context<Self>) {
+    fn replace_overlay(
+        &mut self,
+        wanted: OverlayKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match toggle(self.open_overlay(cx), wanted, Opens::Replaces) {
             Toggle::Open => {}
             Toggle::CloseThenOpen | Toggle::CloseOnly => self.close_overlay(window, cx),
@@ -2296,13 +2948,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.replace_overlay(OverlayKind::Palette(kind.role()), window, cx);
-        let subscription = cx.subscribe_in(&palette, window, |this, _, event, window, cx| match event {
-            PaletteEvent::Confirmed(ix) => this.palette_confirmed(*ix, window, cx),
-            PaletteEvent::Kill(ix) => this.palette_kill(*ix, window, cx),
-            PaletteEvent::Dismissed => this.palette_dismissed(window, cx),
-        });
-        self.overlay = Overlay::Palette { kind, _subscription: subscription };
-        self.palette.open(palette, |this| &mut this.palette, window, cx);
+        let subscription =
+            cx.subscribe_in(&palette, window, |this, _, event, window, cx| match event {
+                PaletteEvent::Confirmed(ix) => this.palette_confirmed(*ix, window, cx),
+                PaletteEvent::Kill(ix) => this.palette_kill(*ix, window, cx),
+                PaletteEvent::Dismissed => this.palette_dismissed(window, cx),
+            });
+        self.overlay = Overlay::Palette {
+            kind,
+            _subscription: subscription,
+        };
+        self.palette
+            .open(palette, |this| &mut this.palette, window, cx);
         cx.notify();
     }
 
@@ -2310,7 +2967,10 @@ impl Workspace {
     fn palette_dismissed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Escape at the conversations palette's question goes back to the
         // list.
-        if self.conversations_palette().is_some_and(|palette| palette.model.back()) {
+        if self
+            .conversations_palette()
+            .is_some_and(|palette| palette.model.back())
+        {
             self.show_conversations(false, cx);
             return;
         }
@@ -2318,7 +2978,9 @@ impl Workspace {
     }
 
     fn palette_confirmed(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Overlay::Palette { kind, .. } = &self.overlay else { return };
+        let Overlay::Palette { kind, .. } = &self.overlay else {
+            return;
+        };
         match kind {
             PaletteKind::Conversations(_) => self.conversations_confirmed(ix, window, cx),
             PaletteKind::AgentOptions { from, picks } => {
@@ -2335,7 +2997,9 @@ impl Workspace {
             PaletteKind::ConversationsProfile { keys, from } => {
                 let (key, from) = (keys.get(ix).cloned(), *from);
                 let config = Self::settings(cx);
-                let Some(profile) = key.and_then(|key| config.find_profile(&key)).map(|ix| config.profiles[ix].clone())
+                let Some(profile) = key
+                    .and_then(|key| config.find_profile(&key))
+                    .map(|ix| config.profiles[ix].clone())
                 else {
                     return;
                 };
@@ -2365,21 +3029,40 @@ impl Workspace {
             PaletteKind::Sessions { model } => {
                 // A row that does nothing (the command list confirms none
                 // of them anyway) leaves the palette open.
-                let Some((host, info)) =
-                    model.rows().get(ix).and_then(SessionRow::session).map(|(host, info)| (host.clone(), info.clone()))
+                let Some((host, info)) = model
+                    .rows()
+                    .get(ix)
+                    .and_then(SessionRow::session)
+                    .map(|(host, info)| (host.clone(), info.clone()))
                 else {
                     return;
                 };
                 self.dismiss_overlay(window, cx);
                 self.attach_detached_here(host, info, window, cx);
             }
-            PaletteKind::SplitProfile { keys, tab, zone, axis } => {
-                let Some(key) = keys.get(ix).cloned() else { return };
+            PaletteKind::SplitProfile {
+                keys,
+                tab,
+                zone,
+                axis,
+            } => {
+                let Some(key) = keys.get(ix).cloned() else {
+                    return;
+                };
                 let (tab, zone, axis) = (*tab, *zone, *axis);
                 // Focus goes back to the tab first, then to the new zone.
                 self.dismiss_overlay(window, cx);
-                let Some(zones) = self.tabs.iter().find(|t| t.id == tab).map(|t| t.zones.clone()) else { return };
-                zones.update(cx, |zones, cx| zones.split_zone(zone, axis, SplitWith::Profile(key), window, cx));
+                let Some(zones) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab)
+                    .map(|t| t.zones.clone())
+                else {
+                    return;
+                };
+                zones.update(cx, |zones, cx| {
+                    zones.split_zone(zone, axis, SplitWith::Profile(key), window, cx)
+                });
             }
         }
     }
@@ -2396,7 +3079,13 @@ impl Workspace {
     /// The remote endpoints' states changed (the [`Hosts`] global): an open
     /// sessions palette lists them again.
     pub fn hosts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.overlay, Overlay::Palette { kind: PaletteKind::Sessions { .. }, .. }) {
+        if matches!(
+            self.overlay,
+            Overlay::Palette {
+                kind: PaletteKind::Sessions { .. },
+                ..
+            }
+        ) {
             self.refresh_sessions_palette(None, false, window, cx);
         }
     }
@@ -2416,14 +3105,28 @@ impl Workspace {
     /// `opening`, the answers go to the open sessions palette's model, which
     /// keeps the highlighted row where it was; a palette closed meanwhile
     /// stays closed.
-    fn refresh_sessions_palette(&mut self, kill: Option<SessionRef>, opening: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let endpoints = palette_endpoints(cx.try_global::<Hosts>().map(Hosts::states).unwrap_or_default());
+    fn refresh_sessions_palette(
+        &mut self,
+        kill: Option<SessionRef>,
+        opening: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let endpoints = palette_endpoints(
+            cx.try_global::<Hosts>()
+                .map(Hosts::states)
+                .unwrap_or_default(),
+        );
         self.sessions_listing += 1;
         let round = self.sessions_listing;
         let hosts = endpoints.iter().map(|(host, _)| host.clone());
         if opening {
             self.overlay = Overlay::SessionsOpening(SessionsModel::new(round, hosts));
-        } else if let Overlay::Palette { kind: PaletteKind::Sessions { model }, .. } = &mut self.overlay {
+        } else if let Overlay::Palette {
+            kind: PaletteKind::Sessions { model },
+            ..
+        } = &mut self.overlay
+        {
             model.start_round(round, hosts);
         } else {
             return;
@@ -2432,11 +3135,15 @@ impl Workspace {
             let kill = kill.as_ref().filter(|target| target.host == host).cloned();
             let listing = {
                 let host = host.clone();
-                cx.background_executor().spawn(async move { listing_of(&host, &state, kill.as_ref()) })
+                cx.background_executor()
+                    .spawn(async move { listing_of(&host, &state, kill.as_ref()) })
             };
             cx.spawn_in(window, async move |this, cx| {
                 let (listed, killed) = listing.await;
-                this.update_in(cx, |this, window, cx| this.sessions_answered(round, host, listed, killed, window, cx)).ok();
+                this.update_in(cx, |this, window, cx| {
+                    this.sessions_answered(round, host, listed, killed, window, cx)
+                })
+                .ok();
             })
             .detach();
         }
@@ -2468,7 +3175,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match &mut self.overlay {
-            Overlay::Palette { kind: PaletteKind::Sessions { model }, .. } => {
+            Overlay::Palette {
+                kind: PaletteKind::Sessions { model },
+                ..
+            } => {
                 if model.answer(round, &host, listed, killed) {
                     self.show_sessions_palette(cx);
                 }
@@ -2502,9 +3212,15 @@ impl Workspace {
 
     /// Opens the sessions palette with what the endpoints have listed so far.
     fn open_sessions_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Overlay::SessionsOpening(mut model) = std::mem::replace(&mut self.overlay, Overlay::Closed) else { return };
+        let Overlay::SessionsOpening(mut model) =
+            std::mem::replace(&mut self.overlay, Overlay::Closed)
+        else {
+            return;
+        };
         let view = model.view(Self::settings(cx), unix_now());
-        let palette = cx.new(|cx| Palette::list_grouped(view.groups, "Attach a detached session", view.empty, cx));
+        let palette = cx.new(|cx| {
+            Palette::list_grouped(view.groups, "Attach a detached session", view.empty, cx)
+        });
         self.show_palette(palette, PaletteKind::Sessions { model }, window, cx);
     }
 
@@ -2512,11 +3228,21 @@ impl Workspace {
     /// stays, and so does the highlighted row (by identity, as the user left
     /// it in the list).
     fn show_sessions_palette(&mut self, cx: &mut Context<Self>) {
-        let Overlay::Palette { kind: PaletteKind::Sessions { model }, .. } = &mut self.overlay else { return };
-        let Some(palette) = self.palette.view().cloned() else { return };
+        let Overlay::Palette {
+            kind: PaletteKind::Sessions { model },
+            ..
+        } = &mut self.overlay
+        else {
+            return;
+        };
+        let Some(palette) = self.palette.view().cloned() else {
+            return;
+        };
         model.highlight(palette.read(cx).highlighted(cx));
         let view = model.view(Self::settings(cx), unix_now());
-        palette.update(cx, |palette, cx| palette.set_groups(view.groups, view.empty, view.keep, cx));
+        palette.update(cx, |palette, cx| {
+            palette.set_groups(view.groups, view.empty, view.keep, cx)
+        });
         cx.notify();
     }
 
@@ -2524,12 +3250,21 @@ impl Workspace {
     /// endpoint (by its row's endpoint, id and key), and shows the list
     /// again.
     fn palette_kill(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Overlay::Palette { kind: PaletteKind::Sessions { model }, .. } = &mut self.overlay else {
+        let Overlay::Palette {
+            kind: PaletteKind::Sessions { model },
+            ..
+        } = &mut self.overlay
+        else {
             return;
         };
-        let Some(target) = model.rows().get(ix).and_then(SessionRow::target) else { return };
+        let Some(target) = model.rows().get(ix).and_then(SessionRow::target) else {
+            return;
+        };
         // The model keeps the key as the wire writes it (empty for none).
-        let key = target.key.clone().map_or_else(String::new, |key| key.into_string());
+        let key = target
+            .key
+            .clone()
+            .map_or_else(String::new, |key| key.into_string());
         model.kill(target.host.clone(), target.session, key);
         // Its row goes at once, so enter can't attach it meanwhile, and the
         // highlight passes to the row that takes its place.
@@ -2540,7 +3275,13 @@ impl Workspace {
     /// Attaches a detached session of `host` into a new tab after the
     /// active one, on `host`, with the profile
     /// [`crate::reattach::session_profile`] gives it.
-    fn attach_detached_here(&mut self, host: Host, info: SessionInfo, window: &mut Window, cx: &mut Context<Self>) {
+    fn attach_detached_here(
+        &mut self,
+        host: Host,
+        info: SessionInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(any(target_os = "linux", windows))]
         {
             let config = Self::settings(cx).clone();
@@ -2572,7 +3313,11 @@ impl Workspace {
             config.profiles.clone(),
             config.default_profile.clone(),
         )
-        .with_fonts(&text, (config.font.clone(), config.ui_font.clone()), settings.installed_fonts().to_vec())
+        .with_fonts(
+            &text,
+            (config.font.clone(), config.ui_font.clone()),
+            settings.installed_fonts().to_vec(),
+        )
         .with_clipboard(&text, config_edit::ClipboardValues::of(config));
         let theme = config.theme(None);
         let dialog = cx.new(|cx| SettingsDialog::new(model, theme, window, cx));
@@ -2583,16 +3328,19 @@ impl Workspace {
             SettingsEvent::FontPreview(preview) => this.set_font_preview(preview.clone(), cx),
             // Queued: the reload worker applies it outside this window's
             // update, after the reloads asked for before.
-            SettingsEvent::ConfigWritten(renames) => crate::request_config_reload(renames.clone(), cx),
+            SettingsEvent::ConfigWritten(renames) => {
+                crate::request_config_reload(renames.clone(), cx)
+            }
         });
         // The slot closes itself on the dialog's `DismissEvent`; this ends
         // the previews, as closing it any other way does.
-        let dismissed = cx.subscribe_in(&dialog, window, |this, _, _: &gpui::DismissEvent, _, cx| {
-            if matches!(this.overlay, Overlay::Settings) {
-                this.overlay = Overlay::Closed;
-            }
-            this.end_previews(cx)
-        });
+        let dismissed =
+            cx.subscribe_in(&dialog, window, |this, _, _: &gpui::DismissEvent, _, cx| {
+                if matches!(this.overlay, Overlay::Settings) {
+                    this.overlay = Overlay::Closed;
+                }
+                this.end_previews(cx)
+            });
         // A palette or the profile menu goes first, with focus back on the
         // tab, so that is the focus the dialog records and puts back when it
         // closes (the palette's input is gone by then).
@@ -2602,7 +3350,8 @@ impl Workspace {
         }
         self._settings_subscriptions = vec![subscription, dismissed];
         self.overlay = Overlay::Settings;
-        self.settings.open(dialog, |this| &mut this.settings, window, cx);
+        self.settings
+            .open(dialog, |this| &mut this.settings, window, cx);
         cx.notify();
     }
 
@@ -2635,7 +3384,11 @@ impl Workspace {
 
     /// The open menu: the profile menu, or a tab or zone menu.
     fn open_menu(&self, cx: &App) -> Option<Entity<brindle_ui::Menu>> {
-        self.profile_menu.read(cx).menu().or_else(|| self.context_menu.read(cx).menu()).cloned()
+        self.profile_menu
+            .read(cx)
+            .menu()
+            .or_else(|| self.context_menu.read(cx).menu())
+            .cloned()
     }
 
     /// Closes whatever overlay is open and gives focus back to the tab.
@@ -2659,8 +3412,10 @@ impl Workspace {
         self.confirm.close(window, cx);
         self.link_confirm.close(window, cx);
         self._confirm_subscriptions.clear();
-        self.profile_menu.update(cx, |menu, cx| menu.close(window, cx));
-        self.context_menu.update(cx, |menu, cx| menu.close(window, cx));
+        self.profile_menu
+            .update(cx, |menu, cx| menu.close(window, cx));
+        self.context_menu
+            .update(cx, |menu, cx| menu.close(window, cx));
         self.end_previews(cx);
     }
 
@@ -2689,7 +3444,9 @@ impl Workspace {
     }
 
     fn change_font_size(&mut self, change: Zoom, cx: &mut Context<Self>) {
-        cx.update_global::<Settings, _>(|settings, _| settings.zoom = Settings::zoomed(settings.zoom, change));
+        cx.update_global::<Settings, _>(|settings, _| {
+            settings.zoom = Settings::zoomed(settings.zoom, change)
+        });
         cx.refresh_windows();
     }
 
@@ -2723,12 +3480,18 @@ impl Workspace {
     fn restyle_tab(&self, tab: &Tab, cx: &mut Context<Self>) {
         let config = Self::settings(cx).clone();
         let previews = &self.previews;
-        tab.zones.update(cx, |zones, cx| zones.restyle(&|profile| zone_look(previews, &config, profile), cx));
+        tab.zones.update(cx, |zones, cx| {
+            zones.restyle(&|profile| zone_look(previews, &config, profile), cx)
+        });
     }
 
     /// Shows the edited profile's theme and font size on its tabs, or, with
     /// `None`, puts their configured ones back.
-    pub fn set_profile_preview(&mut self, preview: Option<(String, Profile)>, cx: &mut Context<Self>) {
+    pub fn set_profile_preview(
+        &mut self,
+        preview: Option<(String, Profile)>,
+        cx: &mut Context<Self>,
+    ) {
         self.previews.profile = preview;
         self.apply_tab_themes(cx);
         cx.notify();
@@ -2773,16 +3536,30 @@ impl Workspace {
     fn focused_input(&self, window: &Window, cx: &App) -> Option<FocusedInput> {
         if let Some(palette) = self.palette.view() {
             let input = palette.read(cx).input(cx);
-            return input.read(cx).is_focused(window).then_some(FocusedInput::Line(input));
+            return input
+                .read(cx)
+                .is_focused(window)
+                .then_some(FocusedInput::Line(input));
         }
         if self.settings.is_open() {
-            return self.settings.view()?.read(cx).focused_input(window, cx).map(FocusedInput::Line);
+            return self
+                .settings
+                .view()?
+                .read(cx)
+                .focused_input(window, cx)
+                .map(FocusedInput::Line);
         }
         if let Some(area) = self.active_prompt_area(cx) {
-            return area.read(cx).is_focused(window).then_some(FocusedInput::Area(area));
+            return area
+                .read(cx)
+                .is_focused(window)
+                .then_some(FocusedInput::Area(area));
         }
         let input = self.active_tab()?.active_view(cx)?.read(cx).find_input()?;
-        input.read(cx).is_focused(window).then_some(FocusedInput::Line(input))
+        input
+            .read(cx)
+            .is_focused(window)
+            .then_some(FocusedInput::Line(input))
     }
 
     /// The active agent zone's prompt input's text area.
@@ -2796,7 +3573,9 @@ impl Workspace {
     /// the active tab: its terminal, or its agent zone's prompt input.
     pub fn send_to_active(&mut self, bytes: &[u8], window: &mut Window, cx: &mut Context<Self>) {
         let text = String::from_utf8_lossy(bytes);
-        let input = self.focused_input(window, cx).or_else(|| self.active_prompt_area(cx).map(FocusedInput::Area));
+        let input = self
+            .focused_input(window, cx)
+            .or_else(|| self.active_prompt_area(cx).map(FocusedInput::Area));
         match input {
             Some(FocusedInput::Line(input)) => {
                 let text: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -2819,10 +3598,17 @@ impl Workspace {
     /// Debug hook for `--hover` / `--click` / `--right-click` / `--press` /
     /// `--release`: mouse events for a cell of the active terminal, through
     /// its own handlers.
-    pub fn debug_pointer(&mut self, step: &PointerStep, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn debug_pointer(
+        &mut self,
+        step: &PointerStep,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.active_tab().and_then(|t| t.active_view(cx)) {
             Some(view) => view.update(cx, |view, cx| view.debug_pointer(step, window, cx)),
-            None => log::error!("--hover/--click/--right-click/--press/--release: no active terminal"),
+            None => {
+                log::error!("--hover/--click/--right-click/--press/--release: no active terminal")
+            }
         }
     }
 
@@ -2833,10 +3619,15 @@ impl Workspace {
     pub fn attach_file_to_active(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         let agent = self.active_tab().and_then(|tab| {
             let zones = tab.zones.read(cx);
-            zones.active_content()?.agent_view().map(|view| view.read(cx).agent().clone())
+            zones
+                .active_content()?
+                .agent_view()
+                .map(|view| view.read(cx).agent().clone())
         });
         match agent {
-            Some(agent) => agent.update(cx, |agent, cx| agent.drop_paths(vec![path.to_path_buf()], cx)),
+            Some(agent) => agent.update(cx, |agent, cx| {
+                agent.drop_paths(vec![path.to_path_buf()], cx)
+            }),
             None => self.show_notice(ATTACH_FILE_NO_AGENT.into(), cx),
         }
     }
@@ -2850,10 +3641,19 @@ impl Workspace {
     /// What `--wait-for` matches in the active zone: the terminal's visible
     /// screen text, or the agent zone's dump lines.
     pub fn active_screen_text(&self, cx: &App) -> Option<String> {
-        let mut text = self.active_tab()?.zones.read(cx).active_content()?.wait_text(cx);
+        let mut text = self
+            .active_tab()?
+            .zones
+            .read(cx)
+            .active_content()?
+            .wait_text(cx);
         // The conversations palette's line too (`agents-session-list`), so a
         // step can wait for its list.
-        if let Overlay::Palette { kind: PaletteKind::Conversations(palette), .. } = &self.overlay {
+        if let Overlay::Palette {
+            kind: PaletteKind::Conversations(palette),
+            ..
+        } = &self.overlay
+        {
             text.push('\n');
             text.push_str(&palette.model.describe());
         }
@@ -2869,13 +3669,22 @@ impl Workspace {
                 "--- tab {} {:?}{}\n",
                 ix + 1,
                 tab.title,
-                if Some(tab.id) == self.strip.active() { " (active)" } else { "" }
+                if Some(tab.id) == self.strip.active() {
+                    " (active)"
+                } else {
+                    ""
+                }
             ));
         }
         if let Some(terminal) = self.active_tab().and_then(|t| t.active_terminal(cx)) {
             let terminal = terminal.read(cx);
             let size = terminal.size();
-            out.push_str(&format!("--- screen {}x{} mode {:?}\n", size.cols, size.rows, terminal.mode()));
+            out.push_str(&format!(
+                "--- screen {}x{} mode {:?}\n",
+                size.cols,
+                size.rows,
+                terminal.mode()
+            ));
             if let Some(grid) = self.active_tab().and_then(|t| t.active_grid(cx)) {
                 out.push_str(&grid.describe(scale));
             }
@@ -2893,13 +3702,20 @@ impl Workspace {
             // The pointer the grid's last painted frame chose, so a check
             // sees what the frame set, not what the state would choose now.
             if let Some(style) = view.as_ref().and_then(|v| v.read(cx).shown_pointer()) {
-                out.push_str(&format!("--- grid-pointer {}\n", crate::terminal::pointer::css_name(style)));
+                out.push_str(&format!(
+                    "--- grid-pointer {}\n",
+                    crate::terminal::pointer::css_name(style)
+                ));
             }
-            out.push_str(&describe_tab_progress(self.tabs.iter().map(|tab| tab.progress)));
+            out.push_str(&describe_tab_progress(
+                self.tabs.iter().map(|tab| tab.progress),
+            ));
             if let Some(tab) = self.active_tab() {
                 out.push_str(&tab.zones.read(cx).describe_progress());
             }
-            out.push_str(&describe_tab_badges(self.tabs.iter().map(|tab| tab.badge.as_ref())));
+            out.push_str(&describe_tab_badges(
+                self.tabs.iter().map(|tab| tab.badge.as_ref()),
+            ));
             if let Some(tab) = self.active_tab() {
                 out.push_str(&tab.zones.read(cx).describe_badges());
             }
@@ -2914,15 +3730,22 @@ impl Workspace {
                 out.push_str(&tab.zones.read(cx).describe_zones());
             }
             out.push_str(&terminal.screen_text());
-        } else if let Some(agent) = self.active_tab().and_then(|t| t.zones.read(cx).describe_active_agent(cx)) {
+        } else if let Some(agent) = self
+            .active_tab()
+            .and_then(|t| t.zones.read(cx).describe_active_agent(cx))
+        {
             // An agent zone (design.md decision 15): the fonts, progress,
             // badges and zone lines, then its block in place of a screen.
             out.push_str(&describe_fonts(cx));
-            out.push_str(&describe_tab_progress(self.tabs.iter().map(|tab| tab.progress)));
+            out.push_str(&describe_tab_progress(
+                self.tabs.iter().map(|tab| tab.progress),
+            ));
             if let Some(tab) = self.active_tab() {
                 out.push_str(&tab.zones.read(cx).describe_progress());
             }
-            out.push_str(&describe_tab_badges(self.tabs.iter().map(|tab| tab.badge.as_ref())));
+            out.push_str(&describe_tab_badges(
+                self.tabs.iter().map(|tab| tab.badge.as_ref()),
+            ));
             if let Some(tab) = self.active_tab() {
                 out.push_str(&tab.zones.read(cx).describe_badges());
             }
@@ -2935,11 +3758,19 @@ impl Workspace {
         } else {
             out.push_str(&describe_fonts(cx));
         }
-        if let Some(find) = self.active_tab().and_then(|t| t.active_view(cx)).and_then(|v| v.read(cx).describe_find(cx)) {
+        if let Some(find) = self
+            .active_tab()
+            .and_then(|t| t.active_view(cx))
+            .and_then(|v| v.read(cx).describe_find(cx))
+        {
             out.push_str(&find);
         }
         if let Some(palette) = self.palette.view() {
-            if let Overlay::Palette { kind: PaletteKind::Conversations(conversations), .. } = &self.overlay {
+            if let Overlay::Palette {
+                kind: PaletteKind::Conversations(conversations),
+                ..
+            } = &self.overlay
+            {
                 out.push_str(&conversations.model.describe());
             }
             out.push_str(&palette.read(cx).describe(cx));
@@ -2951,14 +3782,21 @@ impl Workspace {
             let menu = menu.read(cx);
             out.push_str(&describe_menu(menu.entries(), menu.highlighted()));
         }
-        if let (Overlay::CloseConfirm { target, busy }, true) = (&self.overlay, self.confirm.is_open()) {
+        if let (Overlay::CloseConfirm { target, busy }, true) =
+            (&self.overlay, self.confirm.is_open())
+        {
             let target = match *target {
                 CloseTarget::Zone { zone, .. } => format!("zone:{}", zone.0),
                 CloseTarget::Tab(id) => format!("tab:{}", self.tab_ix(id).map_or(0, |ix| ix + 1)),
             };
-            out.push_str(&format!("--- confirm close target={target} busy={}\n", describe_busy(busy)));
+            out.push_str(&format!(
+                "--- confirm close target={target} busy={}\n",
+                describe_busy(busy)
+            ));
         }
-        if let (Overlay::LinkConfirm { uri, .. }, true) = (&self.overlay, self.link_confirm.is_open()) {
+        if let (Overlay::LinkConfirm { uri, .. }, true) =
+            (&self.overlay, self.link_confirm.is_open())
+        {
             out.push_str(&link_confirm::describe(uri));
         }
         if let Some(input) = self.focused_input(window, cx) {
@@ -2984,31 +3822,55 @@ impl Workspace {
         let terminal = self.active_tab().and_then(|t| t.active_view(cx));
         let agent_stop = self.active_tab().and_then(|t| {
             let zones = t.zones.read(cx);
-            zones.active_content()?.agent_view()?.read(cx).focused_stop(window, cx)
+            zones
+                .active_content()?
+                .agent_view()?
+                .read(cx)
+                .focused_stop(window, cx)
         });
         let place = if terminal.is_some_and(|v| v.read(cx).focus_handle.is_focused(window)) {
             "terminal".to_string()
         } else if let Some(stop) = agent_stop {
             format!("agent stop={stop}")
-        } else if self.palette.view().is_some_and(|p| p.read(cx).focus_handle(cx).contains_focused(window, cx)) {
-            "palette".to_string()
-        } else if let Some(dialog) =
-            self.settings.view().filter(|d| d.read(cx).focus_handle(cx).contains_focused(window, cx))
+        } else if self
+            .palette
+            .view()
+            .is_some_and(|p| p.read(cx).focus_handle(cx).contains_focused(window, cx))
         {
-            format!("settings stop={:?}", dialog.read(cx).focused_label(window, cx).unwrap_or(""))
-        } else if let Some(dialog) = self.confirm.view().filter(|d| d.read(cx).contains_focused(window, cx)) {
+            "palette".to_string()
+        } else if let Some(dialog) = self
+            .settings
+            .view()
+            .filter(|d| d.read(cx).focus_handle(cx).contains_focused(window, cx))
+        {
+            format!(
+                "settings stop={:?}",
+                dialog.read(cx).focused_label(window, cx).unwrap_or("")
+            )
+        } else if let Some(dialog) = self
+            .confirm
+            .view()
+            .filter(|d| d.read(cx).contains_focused(window, cx))
+        {
             match dialog.read(cx).focused_stop(window) {
                 Some(stop) => format!("confirm stop={}", stop.word()),
                 None => "confirm".to_string(),
             }
-        } else if let Some(dialog) = self.link_confirm.view().filter(|d| d.read(cx).contains_focused(window, cx)) {
+        } else if let Some(dialog) = self
+            .link_confirm
+            .view()
+            .filter(|d| d.read(cx).contains_focused(window, cx))
+        {
             match dialog.read(cx).focused_stop(window) {
                 Some(stop) => format!("confirm stop={}", stop.word()),
                 None => "confirm".to_string(),
             }
         } else if self.strip_focus.is_focused(window) {
             "tabs".to_string()
-        } else if self.open_menu(cx).is_some_and(|m| m.read(cx).focus_handle(cx).contains_focused(window, cx)) {
+        } else if self
+            .open_menu(cx)
+            .is_some_and(|m| m.read(cx).focus_handle(cx).contains_focused(window, cx))
+        {
             "menu".to_string()
         } else if window.focused(cx).is_none() {
             "none".to_string()
@@ -3064,7 +3926,9 @@ impl Workspace {
         let focus = self.focus_handle.clone();
         let tip = move |label: &'static str, action: Box<dyn Action>| {
             let (focus, action): (FocusHandle, Rc<dyn Action>) = (focus.clone(), Rc::from(action));
-            move |window: &mut Window, _: &mut App| Tooltip::new(label).shortcut_opt(shortcut(&*action, &focus, window))
+            move |window: &mut Window, _: &mut App| {
+                Tooltip::new(label).shortcut_opt(shortcut(&*action, &focus, window))
+            }
         };
         let close_tip = tip("Close tab", Box::new(CloseTab));
 
@@ -3085,8 +3949,12 @@ impl Workspace {
                     mark::Mark::None => {}
                     mark::Mark::Dot(state) => trigger = trigger.leading(dot(status_color(state))),
                     mark::Mark::Spinner => {
-                        let step = crate::motion::loader_step(Motion::step(cx));
-                        trigger = trigger.leading(Loader::new().step(step).color(status_color(State::Working)));
+                        let step = crate::motion::spinner_step(Motion::step(cx));
+                        trigger = trigger.leading(
+                            Spinner::new()
+                                .step(step)
+                                .color(status_color(State::Working)),
+                        );
                     }
                 }
                 if tab.bell {
@@ -3111,20 +3979,30 @@ impl Workspace {
             .children(triggers)
             .focus(&self.strip_focus)
             .trigger_width(TabWidth::new(rems(5.), rems(15.)))
-            .on_activate(cx.listener(|this, request: &TabActivate, window, cx| this.activate_from_strip(request, window, cx)))
+            .on_activate(cx.listener(|this, request: &TabActivate, window, cx| {
+                this.activate_from_strip(request, window, cx)
+            }))
             .on_close(cx.listener(|this, ix: &usize, window, cx| {
                 if let Some(id) = this.tabs.get(*ix).map(|tab| tab.id) {
                     this.request_close_tab(id, window, cx);
                 }
             }))
-            .on_move(cx.listener(|this, request: &TabMove, _, cx| this.move_dragged_tab(request, cx)))
+            .on_move(
+                cx.listener(|this, request: &TabMove, _, cx| this.move_dragged_tab(request, cx)),
+            )
             // A right-click on a tab opens its menu at the pointer; the press
             // goes no further, so the strip's window menu doesn't open too.
             // (On Windows a tab isn't a caption area: only the empty
             // `caption` element is, so the system menu doesn't open either.)
             .on_context_menu(cx.listener(|this, request: &TabContextMenu, window, cx| {
                 if let Some(id) = this.tabs.get(request.index).map(|tab| tab.id) {
-                    this.open_tab_menu_at(id, request.event.position, Some(&request.event), window, cx);
+                    this.open_tab_menu_at(
+                        id,
+                        request.event.position,
+                        Some(&request.event),
+                        window,
+                        cx,
+                    );
                 }
             }))
             .on_trigger_bounds({
@@ -3166,14 +4044,18 @@ impl Workspace {
         // press. The capture phase runs before the dropdown's own handler,
         // so the items it opens with are the picker's rows as they are now.
         // While the menu is open its cover takes the press, which closes it.
-        let profiles = inert("profiles-press", self.profile_menu.clone().into_any_element()).capture_any_mouse_down(
-            cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+        let profiles = inert(
+            "profiles-press",
+            self.profile_menu.clone().into_any_element(),
+        )
+        .capture_any_mouse_down(cx.listener(
+            |this, event: &gpui::MouseDownEvent, window, cx| {
                 if event.button == MouseButton::Left {
                     this.refresh_profile_menu(window, cx);
                     this.overlay = Overlay::ProfileMenu;
                 }
-            }),
-        );
+            },
+        ));
 
         // The caption buttons stay hand-built faces, in the strip buttons'
         // ghost `IconSm` size and hover colours, drawing icons at the same
@@ -3218,7 +4100,11 @@ impl Workspace {
         };
         let window_controls = csd.then(|| {
             let controls = window.window_controls();
-            let maximize = if window.is_maximized() { Icon::Copy } else { Icon::Square };
+            let maximize = if window.is_maximized() {
+                Icon::Copy
+            } else {
+                Icon::Square
+            };
             div()
                 .flex()
                 .flex_none()
@@ -3226,14 +4112,27 @@ impl Workspace {
                 .gap_1()
                 .pr_2()
                 .when(controls.minimize, |d| {
-                    d.child(control("minimize", Icon::Minus, WindowControlArea::Min, |window, _| window.minimize_window()))
+                    d.child(control(
+                        "minimize",
+                        Icon::Minus,
+                        WindowControlArea::Min,
+                        |window, _| window.minimize_window(),
+                    ))
                 })
                 .when(controls.maximize, |d| {
-                    d.child(control("maximize", maximize, WindowControlArea::Max, |window, _| window.zoom_window()))
+                    d.child(control(
+                        "maximize",
+                        maximize,
+                        WindowControlArea::Max,
+                        |window, _| window.zoom_window(),
+                    ))
                 })
-                .child(control("close-window", Icon::X, WindowControlArea::Close, |window, cx| {
-                    window.dispatch_action(Box::new(CloseWindow), cx)
-                }))
+                .child(control(
+                    "close-window",
+                    Icon::X,
+                    WindowControlArea::Close,
+                    |window, cx| window.dispatch_action(Box::new(CloseWindow), cx),
+                ))
         });
 
         div()
@@ -3262,7 +4161,9 @@ impl Workspace {
                         window.start_window_move();
                     }
                 })
-                .on_mouse_down(MouseButton::Right, |e, window, _| window.show_window_menu(e.position))
+                .on_mouse_down(MouseButton::Right, |e, window, _| {
+                    window.show_window_menu(e.position)
+                })
             })
             .child(
                 div()
@@ -3289,7 +4190,15 @@ impl Workspace {
             // Windows hit-tests this as the caption: drag, double-click,
             // the system menu and Snap. Only empty space is marked, since a
             // marked area wins over everything inside it.
-            .child(div().id("caption").flex_1().h_full().when(cfg!(windows), |d| d.window_control_area(WindowControlArea::Drag)))
+            .child(
+                div()
+                    .id("caption")
+                    .flex_1()
+                    .h_full()
+                    .when(cfg!(windows), |d| {
+                        d.window_control_area(WindowControlArea::Drag)
+                    }),
+            )
             .children(window_controls.map(|c| div().flex().h_full().items_center().child(c)))
     }
 
@@ -3298,12 +4207,17 @@ impl Workspace {
     /// the line's own colour, since the line is drawn in the tab's theme.
     fn render_dismiss_notices(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let focus = self.focus_handle.clone();
-        let button = Button::icon_only("dismiss-notices", Icon::X)
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::IconXs)
-            .text_color(theme.foreground.hsla())
-            .tooltip_with(move |window, _| Tooltip::new("Dismiss").shortcut_opt(shortcut(&DismissNotices, &focus, window)))
-            .on_click(cx.listener(|this, _, window, cx| this.dismiss_notices(&DismissNotices, window, cx)));
+        let button =
+            Button::icon_only("dismiss-notices", Icon::X)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconXs)
+                .text_color(theme.foreground.hsla())
+                .tooltip_with(move |window, _| {
+                    Tooltip::new("Dismiss").shortcut_opt(shortcut(&DismissNotices, &focus, window))
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.dismiss_notices(&DismissNotices, window, cx)
+                }));
         // A press stops here, so it moves focus nowhere (a `Button` without
         // a handle lets a press bubble to the workspace, which tracks focus).
         // The button (1.5rem) is taller than a line of text, so it reaches
@@ -3329,7 +4243,6 @@ impl Workspace {
         }
     }
 }
-
 
 /// Moves `items[from]` to `to`'s place: after it when it came from the
 /// left (the items between move left), before it when it came from the
@@ -3366,7 +4279,11 @@ fn parse_manual_title(text: &str) -> Option<String> {
 
 /// Updates `displayed` to `manual_title` when set, else to `automatic_title`.
 /// Returns whether `displayed` changed.
-fn refresh_displayed_title(displayed: &mut SharedString, manual_title: Option<&str>, automatic_title: &str) -> bool {
+fn refresh_displayed_title(
+    displayed: &mut SharedString,
+    manual_title: Option<&str>,
+    automatic_title: &str,
+) -> bool {
     let title = manual_title.unwrap_or(automatic_title);
     let changed = displayed.as_ref() != title;
     if changed {
@@ -3378,7 +4295,10 @@ fn refresh_displayed_title(displayed: &mut SharedString, manual_title: Option<&s
 /// The new name for a profile called `name`, if it was renamed (names
 /// match ignoring case, as profile lookups do).
 fn renamed<'a>(name: &str, renames: &'a [(String, String)]) -> Option<&'a str> {
-    renames.iter().find(|(old, _)| old.eq_ignore_ascii_case(name)).map(|(_, new)| new.as_str())
+    renames
+        .iter()
+        .find(|(old, _)| old.eq_ignore_ascii_case(name))
+        .map(|(_, new)| new.as_str())
 }
 
 /// A tab face's background and foreground: its active zone's theme's
@@ -3405,10 +4325,17 @@ fn zone_look(previews: &Previews, config: &Config, profile: &Profile) -> (Theme,
 /// profile renamed in the settings dialog (`renames`, old to new), then the
 /// config's profile of that name, whatever it targets now; `None` when the
 /// config has none, and the zone keeps its own.
-fn followed_profile(profile: &Profile, renames: &[(String, String)], config: &Config) -> Option<Profile> {
+fn followed_profile(
+    profile: &Profile,
+    renames: &[(String, String)],
+    config: &Config,
+) -> Option<Profile> {
     let name = renamed(&profile.name, renames).unwrap_or(&profile.name);
     config.profile(name).cloned().or_else(|| {
-        (name != profile.name).then(|| Profile { name: name.to_string(), ..profile.clone() })
+        (name != profile.name).then(|| Profile {
+            name: name.to_string(),
+            ..profile.clone()
+        })
     })
 }
 
@@ -3431,10 +4358,19 @@ fn config_editor_launch(config: &Config, editor: (String, Vec<String>)) -> (Laun
             Host::of(profile).is_local() && profile.kind() == ProfileKind::Terminal
         })
     };
-    let profile = Some(default).filter(local).or_else(|| (0..config.profiles.len()).find(local)).unwrap_or(default);
-    (LaunchRequest { profile, with: LaunchWith::Command(editor.0, editor.1), cwd: None }, Host::Local)
+    let profile = Some(default)
+        .filter(local)
+        .or_else(|| (0..config.profiles.len()).find(local))
+        .unwrap_or(default);
+    (
+        LaunchRequest {
+            profile,
+            with: LaunchWith::Command(editor.0, editor.1),
+            cwd: None,
+        },
+        Host::Local,
+    )
 }
-
 
 /// The size to record for a window last recorded (or opened) at `known`,
 /// whose platform bounds are now `outer`, or `inner` without the client
@@ -3448,7 +4384,11 @@ fn recorded_size(known: Size<Pixels>, outer: Size<Pixels>, inner: Size<Pixels>) 
         (f32::from(a.width) - f32::from(known.width)).abs() <= slack
             && (f32::from(a.height) - f32::from(known.height)).abs() <= slack
     };
-    if near(outer) && near(inner) { known } else { inner }
+    if near(outer) && near(inner) {
+        known
+    } else {
+        inner
+    }
 }
 
 /// The profiles as the profile picker and the profile menu list them, in
@@ -3496,8 +4436,18 @@ fn profile_menu_entries(
     rows.into_iter()
         .enumerate()
         .map(|(ix, row)| {
-            let key = ItemKey::new(keys.get(ix).map_or_else(|| ix.to_string(), ProfileKey::to_string));
-            MenuItem { key, label: row.label, description: row.detail, shortcut: row.shortcut, disabled: false }.into()
+            let key = ItemKey::new(
+                keys.get(ix)
+                    .map_or_else(|| ix.to_string(), ProfileKey::to_string),
+            );
+            MenuItem {
+                key,
+                label: row.label,
+                description: row.detail,
+                shortcut: row.shortcut,
+                disabled: false,
+            }
+            .into()
         })
         .chain([MenuEntry::Separator, settings.into()])
         .collect()
@@ -3508,7 +4458,10 @@ fn profile_menu_entries(
 enum ProfileMenuChoice {
     /// Open a profile: the one the config has under `key` now, else the one
     /// at `listed`, its place in the menu when it was listed.
-    Profile { key: Option<ProfileKey>, listed: usize },
+    Profile {
+        key: Option<ProfileKey>,
+        listed: usize,
+    },
     /// Open the settings dialog.
     Settings,
 }
@@ -3520,7 +4473,10 @@ fn profile_menu_choice(entries: &[MenuEntry], key: &ItemKey) -> Option<ProfileMe
     if key.as_str() == SETTINGS_ITEM_KEY {
         return Some(ProfileMenuChoice::Settings);
     }
-    Some(ProfileMenuChoice::Profile { key: ProfileKey::parse(key.as_str()), listed: at })
+    Some(ProfileMenuChoice::Profile {
+        key: ProfileKey::parse(key.as_str()),
+        listed: at,
+    })
 }
 
 /// The menu of tab `ix` of `count`: Rename Tab, Move Tab Left (disabled on
@@ -3588,7 +4544,9 @@ fn tab_shortcut(action: &dyn Action, cx: &App) -> Option<SharedString> {
 /// The keys each of a menu's `rows` shows, as [`ActionMenu::new`] takes
 /// them: its action's [`tab_shortcut`], none for a separator.
 fn menu_shortcuts(rows: &[ActionRow], cx: &App) -> Vec<Option<SharedString>> {
-    rows.iter().map(|row| row.action().and_then(|action| tab_shortcut(action, cx))).collect()
+    rows.iter()
+        .map(|row| row.action().and_then(|action| tab_shortcut(action, cx)))
+        .collect()
 }
 
 /// [`tab_shortcut`] in `keymap`.
@@ -3604,7 +4562,9 @@ fn tab_keys(keymap: &gpui::Keymap, action: &dyn Action) -> Option<SharedString> 
             // The binding counts only when its keys reach it there, rather
             // than another binding of the same keys.
             let (found, _) = keymap.bindings_for_input(binding.keystrokes(), &contexts);
-            found.first().is_some_and(|first| first.action().partial_eq(binding.action()))
+            found
+                .first()
+                .is_some_and(|first| first.action().partial_eq(binding.action()))
         })
         .map(keys_text)
 }
@@ -3613,13 +4573,23 @@ fn tab_keys(keymap: &gpui::Keymap, action: &dyn Action) -> Option<SharedString> 
 /// frame: a strip button with no `on_click` (the dropdown takes the press)
 /// and no focus handle (a press moves focus nowhere), whose tooltip names
 /// the picker's key, looked up in `focus` when it is shown.
-fn profile_menu_trigger(focus: FocusHandle) -> impl Fn(bool, &mut Window, &mut App) -> Button + 'static {
+fn profile_menu_trigger(
+    focus: FocusHandle,
+) -> impl Fn(bool, &mut Window, &mut App) -> Button + 'static {
     move |_open, _, cx| {
         let focus = focus.clone();
-        strip_button("profiles", Icon::ChevronDown, cx.ui_theme().muted_foreground)
-            .tooltip_with(move |window, _| {
-                Tooltip::new("New tab from profile…").shortcut_opt(shortcut(&OpenProfilePicker, &focus, window))
-            })
+        strip_button(
+            "profiles",
+            Icon::ChevronDown,
+            cx.ui_theme().muted_foreground,
+        )
+        .tooltip_with(move |window, _| {
+            Tooltip::new("New tab from profile…").shortcut_opt(shortcut(
+                &OpenProfilePicker,
+                &focus,
+                window,
+            ))
+        })
     }
 }
 
@@ -3648,7 +4618,13 @@ fn describe_config(line: Option<&str>) -> String {
 fn describe_tab_progress(tabs: impl IntoIterator<Item = Option<Progress>>) -> String {
     tabs.into_iter()
         .enumerate()
-        .filter_map(|(ix, progress)| Some(format!("--- progress tab={} {}\n", ix + 1, progress?.describe())))
+        .filter_map(|(ix, progress)| {
+            Some(format!(
+                "--- progress tab={} {}\n",
+                ix + 1,
+                progress?.describe()
+            ))
+        })
         .collect()
 }
 
@@ -3658,7 +4634,13 @@ fn describe_tab_progress(tabs: impl IntoIterator<Item = Option<Progress>>) -> St
 fn describe_tab_badges<'a>(tabs: impl IntoIterator<Item = Option<&'a Badge>>) -> String {
     tabs.into_iter()
         .enumerate()
-        .filter_map(|(ix, badge)| Some(format!("--- badge tab={} {}\n", ix + 1, describe_badge(badge?))))
+        .filter_map(|(ix, badge)| {
+            Some(format!(
+                "--- badge tab={} {}\n",
+                ix + 1,
+                describe_badge(badge?)
+            ))
+        })
         .collect()
 }
 
@@ -3676,7 +4658,10 @@ fn describe_tab_spinners(marks: impl IntoIterator<Item = mark::Mark>) -> String 
 
 /// Whether the window's motion clock runs, for `--dump-screen-after`.
 fn describe_motion(running: bool) -> String {
-    format!("--- motion {}\n", if running { "running" } else { "stopped" })
+    format!(
+        "--- motion {}\n",
+        if running { "running" } else { "stopped" }
+    )
 }
 
 /// An open menu, for `--dump-screen-after`: `--- menu items=A|[B]|-|C
@@ -3694,7 +4679,10 @@ fn describe_menu(entries: &[MenuEntry], highlighted: Option<usize>) -> String {
         })
         .collect();
     let highlighted = highlighted.map_or_else(|| "none".to_string(), |ix| ix.to_string());
-    let mut out = format!("--- menu items={} highlighted={highlighted}\n", items.join("|"));
+    let mut out = format!(
+        "--- menu items={} highlighted={highlighted}\n",
+        items.join("|")
+    );
     for item in entries.iter().filter_map(MenuEntry::item) {
         out.push_str(&item.label);
         if let Some(description) = &item.description {
@@ -3750,7 +4738,10 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self.active_tab().map(|t| t.title.clone()).unwrap_or_default();
+        let title = self
+            .active_tab()
+            .map(|t| t.title.clone())
+            .unwrap_or_default();
         if title != self.last_title {
             window.set_window_title(&title);
             self.last_title = title;
@@ -3767,7 +4758,8 @@ impl Render for Workspace {
         // toggles act, so nothing (such as a new tab) changes underneath it.
         // The close confirmation holds them back the same way: its own
         // buttons, escape and backdrop are what act.
-        let settings_open = self.settings.is_open() || self.confirm.is_open() || self.link_confirm.is_open();
+        let settings_open =
+            self.settings.is_open() || self.confirm.is_open() || self.link_confirm.is_open();
         let body = div()
             .id("workspace")
             .key_context("Workspace")
@@ -3778,7 +4770,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_settings))
             // Only while a transient notice shows, so the palette lists it
             // only then.
-            .when(dismissable, |d| d.on_action(cx.listener(Self::dismiss_notices)))
+            .when(dismissable, |d| {
+                d.on_action(cx.listener(Self::dismiss_notices))
+            })
             .when(!settings_open, |d| {
                 d.on_action(cx.listener(Self::new_tab))
                     .on_action(cx.listener(Self::new_tab_with_profile))
@@ -3807,28 +4801,31 @@ impl Render for Workspace {
             .bg(theme.background.hsla())
             .font_family(cx.ui_font())
             .cursor(CursorStyle::Arrow)
-            .when_some(match decorations {
-                Decorations::Client { tiling } => Some(tiling),
-                Decorations::Server => None,
-            }, |d, tiling| {
-                d.border_color(cx.ui_theme().border)
-                    .when(!(tiling.top || tiling.left), |d| d.rounded_tl(rounding))
-                    .when(!(tiling.top || tiling.right), |d| d.rounded_tr(rounding))
-                    .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(rounding))
-                    .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(rounding))
-                    .when(!tiling.top, |d| d.border_t_1())
-                    .when(!tiling.bottom, |d| d.border_b_1())
-                    .when(!tiling.left, |d| d.border_l_1())
-                    .when(!tiling.right, |d| d.border_r_1())
-                    .when(!tiling.is_tiled(), |d| {
-                        d.shadow(vec![gpui::BoxShadow {
-                            color: gpui::black().opacity(0.35),
-                            blur_radius: inset / 2.,
-                            spread_radius: px(0.),
-                            offset: point(px(0.0), px(0.0)),
-                        }])
-                    })
-            })
+            .when_some(
+                match decorations {
+                    Decorations::Client { tiling } => Some(tiling),
+                    Decorations::Server => None,
+                },
+                |d, tiling| {
+                    d.border_color(cx.ui_theme().border)
+                        .when(!(tiling.top || tiling.left), |d| d.rounded_tl(rounding))
+                        .when(!(tiling.top || tiling.right), |d| d.rounded_tr(rounding))
+                        .when(!(tiling.bottom || tiling.left), |d| d.rounded_bl(rounding))
+                        .when(!(tiling.bottom || tiling.right), |d| d.rounded_br(rounding))
+                        .when(!tiling.top, |d| d.border_t_1())
+                        .when(!tiling.bottom, |d| d.border_b_1())
+                        .when(!tiling.left, |d| d.border_l_1())
+                        .when(!tiling.right, |d| d.border_r_1())
+                        .when(!tiling.is_tiled(), |d| {
+                            d.shadow(vec![gpui::BoxShadow {
+                                color: gpui::black().opacity(0.35),
+                                blur_radius: inset / 2.,
+                                spread_radius: px(0.),
+                                offset: point(px(0.0), px(0.0)),
+                            }])
+                        })
+                },
+            )
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .child(self.render_tab_bar(window, cx))
             .when_some(config_line, |d, line| {
@@ -3844,7 +4841,9 @@ impl Render for Workspace {
                         .bg(theme.ansi[1].mix(theme.background, 0.6).hsla())
                         .text_color(theme.foreground.hsla())
                         .child(div().flex_1().min_w_0().child(line))
-                        .when(dismissable, |d| d.child(self.render_dismiss_notices(&theme, cx))),
+                        .when(dismissable, |d| {
+                            d.child(self.render_dismiss_notices(&theme, cx))
+                        }),
                 )
             })
             .child(div().flex_1().min_h_0().child(self.render_content()))
@@ -3875,20 +4874,33 @@ impl Render for Workspace {
                         canvas(
                             |_, window, _| {
                                 window.insert_hitbox(
-                                    gpui::Bounds::new(point(px(0.0), px(0.0)), window.window_bounds().get_bounds().size),
+                                    gpui::Bounds::new(
+                                        point(px(0.0), px(0.0)),
+                                        window.window_bounds().get_bounds().size,
+                                    ),
                                     gpui::HitboxBehavior::Normal,
                                 )
                             },
                             move |_, hitbox, window, _| {
                                 let mouse = window.mouse_position();
                                 let size = window.window_bounds().get_bounds().size;
-                                let Some(edge) = resize_edge(mouse, inset, size) else { return };
+                                let Some(edge) = resize_edge(mouse, inset, size) else {
+                                    return;
+                                };
                                 window.set_cursor_style(
                                     match edge {
-                                        ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
-                                        ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
-                                        ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
-                                        ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+                                        ResizeEdge::Top | ResizeEdge::Bottom => {
+                                            CursorStyle::ResizeUpDown
+                                        }
+                                        ResizeEdge::Left | ResizeEdge::Right => {
+                                            CursorStyle::ResizeLeftRight
+                                        }
+                                        ResizeEdge::TopLeft | ResizeEdge::BottomRight => {
+                                            CursorStyle::ResizeUpLeftDownRight
+                                        }
+                                        ResizeEdge::TopRight | ResizeEdge::BottomLeft => {
+                                            CursorStyle::ResizeUpRightDownLeft
+                                        }
                                     },
                                     &hitbox,
                                 );
@@ -3923,7 +4935,8 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         }
     }
 
@@ -3935,7 +4948,12 @@ mod tests {
     /// whose directory exists on no machine.
     #[cfg(any(target_os = "linux", windows))]
     fn profile_on(name: &str, remote: Option<&str>) -> Profile {
-        Profile { name: name.into(), remote: remote.map(ssh_target), cwd: Some("/brindle-nowhere".into()), ..Default::default() }
+        Profile {
+            name: name.into(),
+            remote: remote.map(ssh_target),
+            cwd: Some("/brindle-nowhere".into()),
+            ..Default::default()
+        }
     }
 
     #[cfg(any(target_os = "linux", windows))]
@@ -3950,8 +4968,14 @@ mod tests {
     fn shell_and_work() -> Config {
         let mut config = Config::default();
         config.profiles = vec![
-            Profile { name: "Shell".into(), ..Default::default() },
-            Profile { name: "Work".into(), ..Default::default() },
+            Profile {
+                name: "Shell".into(),
+                ..Default::default()
+            },
+            Profile {
+                name: "Work".into(),
+                ..Default::default()
+            },
         ];
         config.default_profile = Some("Shell".into());
         config
@@ -3959,13 +4983,20 @@ mod tests {
 
     #[test]
     fn a_name_matches_case_insensitively() {
-        assert_eq!(profile_for(&shell_and_work(), TabKind::Terminal, Some("Work"), false), Ok(1));
-        assert_eq!(profile_for(&shell_and_work(), TabKind::Terminal, Some("wORK"), false), Ok(1));
+        assert_eq!(
+            profile_for(&shell_and_work(), TabKind::Terminal, Some("Work"), false),
+            Ok(1)
+        );
+        assert_eq!(
+            profile_for(&shell_and_work(), TabKind::Terminal, Some("wORK"), false),
+            Ok(1)
+        );
     }
 
     #[test]
     fn an_unknown_name_is_refused_listing_the_profiles() {
-        let refusal = profile_for(&shell_and_work(), TabKind::Terminal, Some("wrk"), false).unwrap_err();
+        let refusal =
+            profile_for(&shell_and_work(), TabKind::Terminal, Some("wrk"), false).unwrap_err();
         assert_eq!(
             refusal,
             LaunchRefusal::UnknownProfile {
@@ -3974,7 +5005,10 @@ mod tests {
                 config_error: false
             }
         );
-        assert_eq!(refusal.to_string(), "no profile is named \"wrk\" (the profiles are: Shell, Work)");
+        assert_eq!(
+            refusal.to_string(),
+            "no profile is named \"wrk\" (the profiles are: Shell, Work)"
+        );
     }
 
     #[test]
@@ -3999,10 +5033,22 @@ mod tests {
 
     #[test]
     fn a_kind_mismatch_names_the_profile_its_kind_and_its_subcommand() {
-        let refusal = LaunchRefusal::KindMismatch { profile: "Work".into(), kind: ProfileKind::Terminal };
-        assert_eq!(refusal.to_string(), "\"Work\" is a terminal profile: open it with brindle terminal Work");
-        let refusal = LaunchRefusal::KindMismatch { profile: "Fake".into(), kind: ProfileKind::Agent };
-        assert_eq!(refusal.to_string(), "\"Fake\" is an agent profile: open it with brindle agent Fake");
+        let refusal = LaunchRefusal::KindMismatch {
+            profile: "Work".into(),
+            kind: ProfileKind::Terminal,
+        };
+        assert_eq!(
+            refusal.to_string(),
+            "\"Work\" is a terminal profile: open it with brindle terminal Work"
+        );
+        let refusal = LaunchRefusal::KindMismatch {
+            profile: "Fake".into(),
+            kind: ProfileKind::Agent,
+        };
+        assert_eq!(
+            refusal.to_string(),
+            "\"Fake\" is an agent profile: open it with brindle agent Fake"
+        );
     }
 
     /// `brindle terminal NAME` naming an agent profile is refused.
@@ -4015,7 +5061,10 @@ mod tests {
         .config;
         assert_eq!(
             profile_for(&config, TabKind::Terminal, Some("fake"), false),
-            Err(LaunchRefusal::KindMismatch { profile: "Fake".into(), kind: ProfileKind::Agent })
+            Err(LaunchRefusal::KindMismatch {
+                profile: "Fake".into(),
+                kind: ProfileKind::Agent
+            })
         );
     }
 
@@ -4035,13 +5084,31 @@ mod tests {
     #[test]
     fn a_profile_of_the_other_kind_is_refused_under_either_subcommand() {
         let config = both_kinds("Shell");
-        assert_eq!(profile_for(&config, TabKind::Agent, Some("fake"), false), Ok(1));
-        assert_eq!(profile_for(&config, TabKind::Terminal, Some("work"), false), Ok(2));
+        assert_eq!(
+            profile_for(&config, TabKind::Agent, Some("fake"), false),
+            Ok(1)
+        );
+        assert_eq!(
+            profile_for(&config, TabKind::Terminal, Some("work"), false),
+            Ok(2)
+        );
         let refusal = profile_for(&config, TabKind::Agent, Some("shell"), false).unwrap_err();
-        assert_eq!(refusal, LaunchRefusal::KindMismatch { profile: "Shell".into(), kind: ProfileKind::Terminal });
-        assert_eq!(refusal.to_string(), "\"Shell\" is a terminal profile: open it with brindle terminal Shell");
+        assert_eq!(
+            refusal,
+            LaunchRefusal::KindMismatch {
+                profile: "Shell".into(),
+                kind: ProfileKind::Terminal
+            }
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "\"Shell\" is a terminal profile: open it with brindle terminal Shell"
+        );
         let refusal = profile_for(&config, TabKind::Terminal, Some("Other"), false).unwrap_err();
-        assert_eq!(refusal.to_string(), "\"Other\" is an agent profile: open it with brindle agent Other");
+        assert_eq!(
+            refusal.to_string(),
+            "\"Other\" is an agent profile: open it with brindle agent Other"
+        );
     }
 
     /// With no name: the default profile when it is of the kind, else the
@@ -4049,11 +5116,27 @@ mod tests {
     #[test]
     fn no_name_is_the_default_profile_of_the_kind() {
         let config = both_kinds("Shell");
-        assert_eq!(profile_for(&config, TabKind::Terminal, None, false), Ok(0), "the default is a terminal");
-        assert_eq!(profile_for(&config, TabKind::Agent, None, false), Ok(1), "the first agent profile");
+        assert_eq!(
+            profile_for(&config, TabKind::Terminal, None, false),
+            Ok(0),
+            "the default is a terminal"
+        );
+        assert_eq!(
+            profile_for(&config, TabKind::Agent, None, false),
+            Ok(1),
+            "the first agent profile"
+        );
         let config = both_kinds("Other");
-        assert_eq!(profile_for(&config, TabKind::Agent, None, false), Ok(3), "the default is an agent");
-        assert_eq!(profile_for(&config, TabKind::Terminal, None, false), Ok(0), "the first terminal profile");
+        assert_eq!(
+            profile_for(&config, TabKind::Agent, None, false),
+            Ok(3),
+            "the default is an agent"
+        );
+        assert_eq!(
+            profile_for(&config, TabKind::Terminal, None, false),
+            Ok(0),
+            "the first terminal profile"
+        );
         let config = both_kinds("Work");
         assert_eq!(profile_for(&config, TabKind::Terminal, None, false), Ok(2));
         assert_eq!(profile_for(&config, TabKind::Agent, None, false), Ok(1));
@@ -4066,7 +5149,10 @@ mod tests {
         let config = both_kinds("Shell");
         for kind in [TabKind::Terminal, TabKind::Agent] {
             let refusal = profile_for(&config, kind, Some("agnt"), false).unwrap_err();
-            assert_eq!(refusal.to_string(), "no profile is named \"agnt\" (the profiles are: Shell, Fake, Work, Other)");
+            assert_eq!(
+                refusal.to_string(),
+                "no profile is named \"agnt\" (the profiles are: Shell, Fake, Work, Other)"
+            );
             let defaults = Config::parse("").unwrap().config;
             let refusal = profile_for(&defaults, kind, Some("agnt"), true).unwrap_err();
             assert_eq!(
@@ -4095,14 +5181,20 @@ mod tests {
         );
         let defaults = Config::parse("").unwrap().config;
         assert_eq!(
-            profile_for(&defaults, TabKind::Agent, None, true).unwrap_err().to_string(),
+            profile_for(&defaults, TabKind::Agent, None, true)
+                .unwrap_err()
+                .to_string(),
             "the config has no agent profile (add one with type = \"agent\"; the config has an error, so Brindle \
              is using the default config, whose profiles are: Shell)"
         );
         let agents_only =
-            Config::parse("[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n").unwrap().config;
+            Config::parse("[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake\"\n")
+                .unwrap()
+                .config;
         assert_eq!(
-            profile_for(&agents_only, TabKind::Terminal, None, false).unwrap_err().to_string(),
+            profile_for(&agents_only, TabKind::Terminal, None, false)
+                .unwrap_err()
+                .to_string(),
             "the config has no terminal profile (add one with no type, or type = \"terminal\"; \
              the profiles are: Fake)"
         );
@@ -4110,16 +5202,31 @@ mod tests {
 
     #[test]
     fn a_missing_index_and_a_missing_restored_profile_are_worded() {
-        assert_eq!(no_such_profile_text(4, 1), "There is no profile 5: the config has 1 profile.\r\n");
-        assert_eq!(no_such_profile_text(4, 3), "There is no profile 5: the config has 3 profiles.\r\n");
-        assert_eq!(missing_profile_text("Work", "Shell"), "this tab's profile \"Work\" is gone from the config; using Shell");
+        assert_eq!(
+            no_such_profile_text(4, 1),
+            "There is no profile 5: the config has 1 profile.\r\n"
+        );
+        assert_eq!(
+            no_such_profile_text(4, 3),
+            "There is no profile 5: the config has 3 profiles.\r\n"
+        );
+        assert_eq!(
+            missing_profile_text("Work", "Shell"),
+            "this tab's profile \"Work\" is gone from the config; using Shell"
+        );
     }
 
     /// An editor command as `editor_command` makes one, without reading the
     /// environment.
     #[cfg(any(target_os = "linux", windows))]
     fn editor() -> (String, Vec<String>) {
-        ("/bin/sh".into(), vec!["-c".into(), "vi '/home/me/.config/brindle/config.toml'".into()])
+        (
+            "/bin/sh".into(),
+            vec![
+                "-c".into(),
+                "vi '/home/me/.config/brindle/config.toml'".into(),
+            ],
+        )
     }
 
     /// The profile of the config editor's tab under `config`, once checked
@@ -4134,7 +5241,8 @@ mod tests {
         assert_eq!(request.with, LaunchWith::Command(editor().0, editor().1));
         assert_eq!(request.cwd, None);
         let profile = &config.profiles[request.profile];
-        let (spawn, doing) = crate::terminal::spawn_request(profile, &host, Some(editor()), None, config, None);
+        let (spawn, doing) =
+            crate::terminal::spawn_request(profile, &host, Some(editor()), None, config, None);
         // Nothing is here: what the thread that starts the session finds.
         let spawn = crate::terminal::with_checked_dir(spawn, false);
         let (program, args) = editor();
@@ -4149,7 +5257,11 @@ mod tests {
     #[test]
     fn the_config_editor_takes_a_local_default_profile() {
         let config = config_with(
-            vec![profile_on("Away", Some("A8")), profile_on("Shell", None), profile_on("Work", None)],
+            vec![
+                profile_on("Away", Some("A8")),
+                profile_on("Shell", None),
+                profile_on("Work", None),
+            ],
             "Work",
         );
         assert_eq!(editor_tab(&config), 2);
@@ -4177,7 +5289,10 @@ mod tests {
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn the_config_editor_runs_here_under_the_default_when_no_profile_is_local() {
-        let config = config_with(vec![profile_on("A8", Some("A8")), profile_on("Away", Some("B9"))], "Away");
+        let config = config_with(
+            vec![profile_on("A8", Some("A8")), profile_on("Away", Some("B9"))],
+            "Away",
+        );
         assert_eq!(editor_tab(&config), 1);
     }
 
@@ -4185,7 +5300,10 @@ mod tests {
     /// `Hosts` endpoints in their order, each with its state.
     #[test]
     fn palette_endpoints_list_this_machine_first_then_the_hosts_in_order() {
-        assert_eq!(palette_endpoints(Vec::new()), [(Host::Local, HostState::Connected)]);
+        assert_eq!(
+            palette_endpoints(Vec::new()),
+            [(Host::Local, HostState::Connected)]
+        );
         let states = vec![
             (ssh_host("B9"), HostState::Connecting),
             (ssh_host("A8"), HostState::Offline("refused".into())),
@@ -4203,14 +5321,24 @@ mod tests {
         // This machine is never listed twice.
         let mut again = states;
         again.insert(0, (Host::Local, HostState::Connected));
-        assert_eq!(palette_endpoints(again).iter().filter(|(host, _)| host.is_local()).count(), 1);
+        assert_eq!(
+            palette_endpoints(again)
+                .iter()
+                .filter(|(host, _)| host.is_local())
+                .count(),
+            1
+        );
     }
 
     /// 5.3: what the palette lists for an endpoint, from its state and what
     /// asking it gave, without the I/O.
     #[test]
     fn listing_from_decides_what_the_palette_lists() {
-        let (a8, session) = (ssh_host("A8"), |id, attached| SessionInfo { session: id, attached, ..Default::default() });
+        let (a8, session) = (ssh_host("A8"), |id, attached| SessionInfo {
+            session: id,
+            attached,
+            ..Default::default()
+        });
         let sessions = || Ok(vec![session(1, false), session(2, true), session(3, false)]);
         let kept = |listing: Listing| match listing {
             Listing::Sessions(sessions) => sessions.iter().map(|s| s.session).collect::<Vec<_>>(),
@@ -4218,13 +5346,28 @@ mod tests {
         };
 
         // Attached sessions are left out, on this machine and elsewhere.
-        assert_eq!(kept(listing_from(&Host::Local, &HostState::Connected, sessions())), [1, 3]);
-        assert_eq!(kept(listing_from(&a8, &HostState::Connected, sessions())), [1, 3]);
+        assert_eq!(
+            kept(listing_from(
+                &Host::Local,
+                &HostState::Connected,
+                sessions()
+            )),
+            [1, 3]
+        );
+        assert_eq!(
+            kept(listing_from(&a8, &HostState::Connected, sessions())),
+            [1, 3]
+        );
 
         // A connecting or offline endpoint says so, whatever was asked.
-        assert!(!asks(&a8, &HostState::Connecting) && !asks(&a8, &HostState::Offline("refused".into())));
+        assert!(
+            !asks(&a8, &HostState::Connecting) && !asks(&a8, &HostState::Offline("refused".into()))
+        );
         assert!(asks(&a8, &HostState::Connected) && asks(&Host::Local, &HostState::Connected));
-        assert_eq!(listing_from(&a8, &HostState::Connecting, sessions()), Listing::Connecting);
+        assert_eq!(
+            listing_from(&a8, &HostState::Connecting, sessions()),
+            Listing::Connecting
+        );
         assert_eq!(
             listing_from(&a8, &HostState::Offline("refused".into()), Ok(Vec::new())),
             Listing::Offline("refused".into())
@@ -4236,7 +5379,10 @@ mod tests {
     #[test]
     fn this_machines_failure_is_unlisted() {
         let why = "connecting to the terminal server: brindle-remote is missing";
-        assert_eq!(listing_from(&Host::Local, &HostState::Connected, Err(why.into())), Listing::Unlisted(why.into()));
+        assert_eq!(
+            listing_from(&Host::Local, &HostState::Connected, Err(why.into())),
+            Listing::Unlisted(why.into())
+        );
     }
 
     /// A remote endpoint that can't be listed is offline, the text naming
@@ -4244,7 +5390,11 @@ mod tests {
     #[test]
     fn a_remote_failure_is_offline() {
         assert_eq!(
-            listing_from(&ssh_host("A8"), &HostState::Connected, Err("the connection to A8 ended".into())),
+            listing_from(
+                &ssh_host("A8"),
+                &HostState::Connected,
+                Err("the connection to A8 ended".into())
+            ),
             Listing::Offline("listing sessions on A8: the connection to A8 ended".into())
         );
     }
@@ -4264,7 +5414,8 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         };
         let before = Profile {
             name: "logs".into(),
@@ -4273,7 +5424,10 @@ mod tests {
             ..Default::default()
         };
         let tab_host = Host::of(&before);
-        let moved = Profile { remote: Some(ssh("new-host")), ..before.clone() };
+        let moved = Profile {
+            remote: Some(ssh("new-host")),
+            ..before.clone()
+        };
         let mut config = Config::default();
         config.profiles = vec![moved.clone()];
 
@@ -4281,7 +5435,8 @@ mod tests {
         assert_eq!(reloaded.remote, moved.remote);
         let split = |profile: &Profile, host: &Host| {
             let cwd = Some("/var/log/brindle-nowhere".into());
-            let (request, doing) = crate::terminal::spawn_request(profile, host, None, cwd, &config, None);
+            let (request, doing) =
+                crate::terminal::spawn_request(profile, host, None, cwd, &config, None);
             // Nothing is here: what the thread that starts a session on
             // this machine finds. A remote host's directory isn't checked.
             let request = match host {
@@ -4292,7 +5447,11 @@ mod tests {
         };
         let (request, doing) = split(&reloaded, &tab_host);
         assert_eq!(doing, "start \"htop\" on old-host");
-        assert_eq!(request.cwd.as_deref(), Some("/var/log/brindle-nowhere"), "the old host's directory, unchecked");
+        assert_eq!(
+            request.cwd.as_deref(),
+            Some("/var/log/brindle-nowhere"),
+            "the old host's directory, unchecked"
+        );
         assert!(same_endpoint(&tab_host, &Host::of(&before)));
         assert!(!same_endpoint(&tab_host, &Host::of(&reloaded)));
 
@@ -4308,10 +5467,15 @@ mod tests {
         let renames = [("logs".to_string(), "Logs on A8".to_string())];
         let mut renamed_config = config.clone();
         renamed_config.profiles[0].name = "Logs on A8".into();
-        let followed = followed_profile(&before, &renames, &renamed_config).expect("the renamed profile");
+        let followed =
+            followed_profile(&before, &renames, &renamed_config).expect("the renamed profile");
         assert_eq!(followed.name, "Logs on A8");
-        let kept = followed_profile(&before, &renames, &Config::default()).expect("the new name, kept");
-        assert_eq!((kept.name.as_str(), kept.command.as_deref()), ("Logs on A8", Some("htop")));
+        let kept =
+            followed_profile(&before, &renames, &Config::default()).expect("the new name, kept");
+        assert_eq!(
+            (kept.name.as_str(), kept.command.as_deref()),
+            ("Logs on A8", Some("htop"))
+        );
     }
 
     /// `zones-mixed-tabs` decision 5: each zone of a tab looks as its own
@@ -4325,23 +5489,47 @@ mod tests {
         )
         .unwrap()
         .config;
-        let (shell, fake) = (config.profile("Shell").unwrap().clone(), config.profile("Fake").unwrap().clone());
+        let (shell, fake) = (
+            config.profile("Shell").unwrap().clone(),
+            config.profile("Fake").unwrap().clone(),
+        );
         let light = crate::theme::builtin_theme("brindle-light").unwrap();
         let none = Previews::default();
-        assert_eq!(zone_look(&none, &config, &shell), (config.theme(None), None));
-        assert_eq!(zone_look(&none, &config, &fake), (light.clone(), Some(18.0)));
+        assert_eq!(
+            zone_look(&none, &config, &shell),
+            (config.theme(None), None)
+        );
+        assert_eq!(
+            zone_look(&none, &config, &fake),
+            (light.clone(), Some(18.0))
+        );
 
         // A previewed global theme reaches only the zone that follows it,
         // and an edited profile's preview only that profile's zones.
         let solarized = crate::theme::builtin_theme("solarized-dark").unwrap();
-        let edited = Profile { font_size: Some(20.0), ..fake.clone() };
-        let previews = Previews { theme: Some(solarized.clone()), profile: Some(("Fake".into(), edited)) };
+        let edited = Profile {
+            font_size: Some(20.0),
+            ..fake.clone()
+        };
+        let previews = Previews {
+            theme: Some(solarized.clone()),
+            profile: Some(("Fake".into(), edited)),
+        };
         assert_eq!(zone_look(&previews, &config, &shell), (solarized, None));
-        assert_eq!(zone_look(&previews, &config, &fake), (light.clone(), Some(20.0)));
+        assert_eq!(
+            zone_look(&previews, &config, &fake),
+            (light.clone(), Some(20.0))
+        );
 
-        assert_eq!(face_colors(Some(&light)), (light.background.hsla(), light.foreground.hsla()));
+        assert_eq!(
+            face_colors(Some(&light)),
+            (light.background.hsla(), light.foreground.hsla())
+        );
         let default = Theme::default();
-        assert_eq!(face_colors(None), (default.background.hsla(), default.foreground.hsla()));
+        assert_eq!(
+            face_colors(None),
+            (default.background.hsla(), default.foreground.hsla())
+        );
     }
 
     /// The spec's drag scenario: the first tab dropped on the third lands in
@@ -4367,7 +5555,9 @@ mod tests {
         let none = Modifiers::default();
         assert!(returns_from_strip("enter", none));
         assert!(returns_from_strip("escape", none));
-        for key in ["left", "right", "home", "end", "pageup", "pagedown", "tab", "space", "a"] {
+        for key in [
+            "left", "right", "home", "end", "pageup", "pagedown", "tab", "space", "a",
+        ] {
             assert!(!returns_from_strip(key, none), "{key}");
         }
         assert!(!returns_from_strip("enter", Modifiers::shift()));
@@ -4378,14 +5568,18 @@ mod tests {
     /// the default keymap: the last binding that matches there and isn't
     /// shadowed, as gpui's `highest_precedence_binding_for_action_in` finds it.
     fn default_keys(keymap: &gpui::Keymap, action: &dyn Action) -> Option<SharedString> {
-        let contexts: Vec<gpui::KeyContext> =
-            ["Workspace", "ZoneTree", "Terminal"].iter().map(|c| gpui::KeyContext::parse(c).unwrap()).collect();
+        let contexts: Vec<gpui::KeyContext> = ["Workspace", "ZoneTree", "Terminal"]
+            .iter()
+            .map(|c| gpui::KeyContext::parse(c).unwrap())
+            .collect();
         keymap
             .bindings_for_action(action)
             .rev()
             .find(|binding| {
                 let (found, _) = keymap.bindings_for_input(binding.keystrokes(), &contexts);
-                found.first().is_some_and(|f| f.action().partial_eq(binding.action()))
+                found
+                    .first()
+                    .is_some_and(|f| f.action().partial_eq(binding.action()))
             })
             .map(keys_text)
     }
@@ -4398,7 +5592,9 @@ mod tests {
     /// as `Workspace::profile_rows` gathers them from the window's keymap.
     fn profile_shortcuts(count: usize) -> Vec<Option<SharedString>> {
         let keymap = gpui::Keymap::new(crate::actions::default_bindings());
-        (0..count).map(|ix| default_keys(&keymap, &NewTabWithProfile(ix))).collect()
+        (0..count)
+            .map(|ix| default_keys(&keymap, &NewTabWithProfile(ix)))
+            .collect()
     }
 
     /// The picker's rows and the menu's items: names in configuration
@@ -4409,17 +5605,24 @@ mod tests {
             "[[profiles]]\nname = \"Shell\"\ncommand = \"bash\"\n\
              [[profiles]]\nname = \"htop\"\ncommand = \"htop\"\n[[profiles]]\nname = \"work\"\n",
         )
-        .unwrap().config;
+        .unwrap()
+        .config;
         let shortcuts = profile_shortcuts(config.profiles.len());
         let build = || profile_rows(&config.profiles, &shortcuts);
         let rows = build();
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_ref()).collect();
         assert_eq!(labels, ["Shell", "htop", "work"]);
-        assert_eq!(text(&rows[0].detail), Some(config.profiles[0].description().as_str()));
+        assert_eq!(
+            text(&rows[0].detail),
+            Some(config.profiles[0].description().as_str())
+        );
         assert_eq!(text(&rows[1].detail), Some("htop"));
         assert_eq!(text(&rows[2].detail), Some("default shell"));
         let keys: Vec<Option<&str>> = rows.iter().map(|r| text(&r.shortcut)).collect();
-        assert_eq!(keys, [Some("ctrl-alt-1"), Some("ctrl-alt-2"), Some("ctrl-alt-3")]);
+        assert_eq!(
+            keys,
+            [Some("ctrl-alt-1"), Some("ctrl-alt-2"), Some("ctrl-alt-3")]
+        );
         // A profile without a gathered shortcut is listed with no keys.
         let unbound = profile_rows(&config.profiles, &shortcuts[..1]);
         let keys: Vec<Option<&str>> = unbound.iter().map(|r| text(&r.shortcut)).collect();
@@ -4442,14 +5645,25 @@ mod tests {
             assert_eq!(config.find_profile(&key), Some(ix));
         }
         // Two profiles of one name are still told apart.
-        let twins = Config::parse("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Shell\"\n").unwrap().config;
-        let twins = profile_menu_entries(vec![rows[0].clone(), rows[0].clone()], &twins.profile_keys(), None);
+        let twins =
+            Config::parse("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Shell\"\n")
+                .unwrap()
+                .config;
+        let twins = profile_menu_entries(
+            vec![rows[0].clone(), rows[0].clone()],
+            &twins.profile_keys(),
+            None,
+        );
         let keys: Vec<&ItemKey> = twins.iter().filter_map(MenuEntry::key).collect();
         assert_eq!(entry_keyed(&twins, keys[1]), Some(1));
         // A key the config no longer has is found by its place in the menu.
         let rows = vec![rows[0].clone(), rows[1].clone()];
         let unkeyed = profile_menu_entries(rows, &config.profile_keys()[..1], None);
-        let keys: Vec<&str> = unkeyed.iter().filter_map(MenuEntry::key).map(ItemKey::as_str).collect();
+        let keys: Vec<&str> = unkeyed
+            .iter()
+            .filter_map(MenuEntry::key)
+            .map(ItemKey::as_str)
+            .collect();
         assert_eq!(keys, ["0:Shell", "1", "settings"]);
     }
 
@@ -4457,9 +5671,12 @@ mod tests {
     /// open the dialog.
     #[test]
     fn the_profile_menu_ends_with_settings() {
-        let config = Config::parse("[[profiles]]\nname = \"Shell\"\n").unwrap().config;
+        let config = Config::parse("[[profiles]]\nname = \"Shell\"\n")
+            .unwrap()
+            .config;
         let rows = profile_rows(&config.profiles, &profile_shortcuts(1));
-        let entries = profile_menu_entries(rows, &config.profile_keys(), Some("ctrl-shift-,".into()));
+        let entries =
+            profile_menu_entries(rows, &config.profile_keys(), Some("ctrl-shift-,".into()));
         assert_eq!(entries.len(), 3);
         assert!(matches!(entries[1], MenuEntry::Separator));
         let item = entries[2].item().expect("Settings is an item");
@@ -4479,38 +5696,72 @@ mod tests {
         assert_eq!(ProfileKey::parse(SETTINGS_ITEM_KEY), None);
         assert!(SETTINGS_ITEM_KEY.parse::<usize>().is_err());
         // Even a profile named "settings" is keyed `0:settings`.
-        let config = Config::parse("[[profiles]]\nname = \"settings\"\n").unwrap().config;
+        let config = Config::parse("[[profiles]]\nname = \"settings\"\n")
+            .unwrap()
+            .config;
         let rows = profile_rows(&config.profiles, &[]);
         let entries = profile_menu_entries(rows, &config.profile_keys(), None);
-        let keys: Vec<&str> = entries.iter().filter_map(MenuEntry::key).map(ItemKey::as_str).collect();
+        let keys: Vec<&str> = entries
+            .iter()
+            .filter_map(MenuEntry::key)
+            .map(ItemKey::as_str)
+            .collect();
         assert_eq!(keys, ["0:settings", "settings"]);
     }
 
     #[test]
     fn profile_menu_choice_decodes_profiles_and_settings() {
-        let config = Config::parse("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Shell\"\n").unwrap().config;
+        let config =
+            Config::parse("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Shell\"\n")
+                .unwrap()
+                .config;
         let rows = profile_rows(&config.profiles, &[]);
         let entries = profile_menu_entries(rows.clone(), &config.profile_keys(), None);
         let choice = |key: &str| profile_menu_choice(&entries, &ItemKey::new(key.to_string()));
-        let twin = |nth| Some(ProfileKey { name: "Shell".into(), nth });
-        assert_eq!(choice("0:Shell"), Some(ProfileMenuChoice::Profile { key: twin(0), listed: 0 }));
-        assert_eq!(choice("1:Shell"), Some(ProfileMenuChoice::Profile { key: twin(1), listed: 1 }));
+        let twin = |nth| {
+            Some(ProfileKey {
+                name: "Shell".into(),
+                nth,
+            })
+        };
+        assert_eq!(
+            choice("0:Shell"),
+            Some(ProfileMenuChoice::Profile {
+                key: twin(0),
+                listed: 0
+            })
+        );
+        assert_eq!(
+            choice("1:Shell"),
+            Some(ProfileMenuChoice::Profile {
+                key: twin(1),
+                listed: 1
+            })
+        );
         assert_eq!(choice("settings"), Some(ProfileMenuChoice::Settings));
         assert_eq!(choice("nothing"), None);
         // A row without a key is chosen by its index, and has no profile key.
         let unkeyed = profile_menu_entries(rows, &config.profile_keys()[..1], None);
         assert_eq!(
             profile_menu_choice(&unkeyed, &ItemKey::new("1")),
-            Some(ProfileMenuChoice::Profile { key: None, listed: 1 })
+            Some(ProfileMenuChoice::Profile {
+                key: None,
+                listed: 1
+            })
         );
-        assert_eq!(profile_menu_choice(&unkeyed, &ItemKey::new("settings")), Some(ProfileMenuChoice::Settings));
+        assert_eq!(
+            profile_menu_choice(&unkeyed, &ItemKey::new("settings")),
+            Some(ProfileMenuChoice::Settings)
+        );
     }
 
     /// ctrl-alt-1 … ctrl-alt-9 are bound to the first nine profiles; a tenth
     /// and eleventh are listed with no keys.
     #[test]
     fn only_the_first_nine_profiles_have_keys() {
-        let toml: String = (1..=11).map(|n| format!("[[profiles]]\nname = \"p{n}\"\ncommand = \"bash\"\n")).collect();
+        let toml: String = (1..=11)
+            .map(|n| format!("[[profiles]]\nname = \"p{n}\"\ncommand = \"bash\"\n"))
+            .collect();
         let config = Config::parse(&toml).unwrap().config;
         let rows = profile_rows(&config.profiles, &profile_shortcuts(config.profiles.len()));
         let entries = profile_menu_entries(rows, &config.profile_keys(), None);
@@ -4526,7 +5777,10 @@ mod tests {
     #[test]
     fn menus_dump_their_items_and_highlight() {
         let entries = vec![
-            MenuItem::new("Shell").description("bash").shortcut("ctrl-alt-1").into(),
+            MenuItem::new("Shell")
+                .description("bash")
+                .shortcut("ctrl-alt-1")
+                .into(),
             MenuItem::new("Off").disabled(true).into(),
             MenuEntry::Separator,
             MenuItem::new("htop").into(),
@@ -4535,14 +5789,25 @@ mod tests {
             describe_menu(&entries, None),
             "--- menu items=Shell|[Off]|-|htop highlighted=none\nShell  bash  [ctrl-alt-1]\nOff\nhtop\n"
         );
-        assert!(describe_menu(&entries, Some(3)).starts_with("--- menu items=Shell|[Off]|-|htop highlighted=3\n"));
+        assert!(
+            describe_menu(&entries, Some(3))
+                .starts_with("--- menu items=Shell|[Off]|-|htop highlighted=3\n")
+        );
     }
 
     #[test]
     fn tab_spinner_and_motion_lines() {
         use mark::Mark;
-        let marks = [Mark::Dot(State::Working), Mark::Spinner, Mark::None, Mark::Spinner];
-        assert_eq!(describe_tab_spinners(marks), "--- spinner tab=2\n--- spinner tab=4\n");
+        let marks = [
+            Mark::Dot(State::Working),
+            Mark::Spinner,
+            Mark::None,
+            Mark::Spinner,
+        ];
+        assert_eq!(
+            describe_tab_spinners(marks),
+            "--- spinner tab=2\n--- spinner tab=4\n"
+        );
         assert_eq!(describe_tab_spinners([Mark::Dot(State::Done)]), "");
         assert_eq!(describe_motion(true), "--- motion running\n");
         assert_eq!(describe_motion(false), "--- motion stopped\n");
@@ -4555,7 +5820,10 @@ mod tests {
         contexts.apply(parse(b"start=a;type=remote;targetuser=me;targethost=box").unwrap());
         let badge = contexts.notable();
         assert_eq!(describe_tab_badges([None, None]), "");
-        assert_eq!(describe_tab_badges([None, badge.as_ref()]), "--- badge tab=2 kind=elsewhere label=\"me@box\" draw=text\n");
+        assert_eq!(
+            describe_tab_badges([None, badge.as_ref()]),
+            "--- badge tab=2 kind=elsewhere label=\"me@box\" draw=text\n"
+        );
     }
 
     #[test]
@@ -4563,7 +5831,11 @@ mod tests {
         use crate::terminal::progress::Percent;
         assert_eq!(describe_tab_progress([None, None]), "");
         assert_eq!(
-            describe_tab_progress([None, Some(Progress::Normal(Percent::clamped(25))), Some(Progress::Indeterminate)]),
+            describe_tab_progress([
+                None,
+                Some(Progress::Normal(Percent::clamped(25))),
+                Some(Progress::Indeterminate)
+            ]),
             "--- progress tab=2 state=normal percent=25\n--- progress tab=3 state=indeterminate\n"
         );
     }
@@ -4582,8 +5854,10 @@ mod tests {
     fn tab_menu_line(ix: usize, count: usize) -> String {
         let keymap = gpui::Keymap::new(default_bindings());
         let rows = tab_menu_rows(ix, count);
-        let shortcuts: Vec<Option<SharedString>> =
-            rows.iter().map(|row| row.action().and_then(|action| tab_keys(&keymap, action))).collect();
+        let shortcuts: Vec<Option<SharedString>> = rows
+            .iter()
+            .map(|row| row.action().and_then(|action| tab_keys(&keymap, action)))
+            .collect();
         let menu = ActionMenu::new(rows, &shortcuts);
         describe_menu(&menu.entries, None)
     }
@@ -4612,7 +5886,10 @@ mod tests {
             })
             .collect();
         use TabMenuItem::*;
-        assert_eq!(items, [Some(Rename), Some(MoveLeft), Some(MoveRight), Some(Close)]);
+        assert_eq!(
+            items,
+            [Some(Rename), Some(MoveLeft), Some(MoveRight), Some(Close)]
+        );
         assert_eq!(TabMenuItem::of(&crate::actions::SplitTerminalRight), None);
     }
 
@@ -4628,7 +5905,10 @@ mod tests {
             tabs.pick(&ids, Pick::Tab(ids[active]));
             let shifted = tabs.shift(&ids, ids[from], Shift::Within(delta));
             let moved = shifted.is_some_and(|(from, to)| reorder(&mut ids, from, to));
-            (ids.iter().map(|id| id.0).collect::<Vec<_>>(), moved.then(|| tabs.active_in(&ids)).flatten())
+            (
+                ids.iter().map(|id| id.0).collect::<Vec<_>>(),
+                moved.then(|| tabs.active_in(&ids)).flatten(),
+            )
         };
         // The third tab moves left while the first is active.
         assert_eq!(moved(0, 2, -1), (vec![10, 12, 11], Some(0)));
@@ -4658,12 +5938,24 @@ mod tests {
              Rename Tab\nMove Tab Left  [ctrl-shift-pageup]\nMove Tab Right  [ctrl-shift-pagedown]\n\
              Close Tab  [ctrl-shift-w]\n"
         );
-        assert!(tab_menu_line(2, 4).starts_with("--- menu items=Rename Tab|Move Tab Left|Move Tab Right|-|Close Tab "));
-        assert!(tab_menu_line(2, 3).starts_with("--- menu items=Rename Tab|Move Tab Left|[Move Tab Right]|-|Close Tab "));
-        assert!(tab_menu_line(0, 1).starts_with("--- menu items=Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab "));
+        assert!(
+            tab_menu_line(2, 4)
+                .starts_with("--- menu items=Rename Tab|Move Tab Left|Move Tab Right|-|Close Tab ")
+        );
+        assert!(
+            tab_menu_line(2, 3).starts_with(
+                "--- menu items=Rename Tab|Move Tab Left|[Move Tab Right]|-|Close Tab "
+            )
+        );
+        assert!(tab_menu_line(0, 1).starts_with(
+            "--- menu items=Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab "
+        ));
         let menu = ActionMenu::new(tab_menu_rows(0, 2), &[]);
         assert!(menu.action(0).is_some_and(|a| a.partial_eq(&RenameTab)));
-        assert!(menu.action(1).is_none(), "Move Tab Left on the first tab runs nothing");
+        assert!(
+            menu.action(1).is_none(),
+            "Move Tab Left on the first tab runs nothing"
+        );
         assert!(menu.action(4).is_some_and(|a| a.partial_eq(&CloseTab)));
     }
 
@@ -4675,22 +5967,45 @@ mod tests {
     fn tab_menu_keys_follow_the_tab_contexts() {
         let mut bindings = default_bindings();
         bindings.push(gpui::KeyBinding::new("f2", RenameTab, Some("Terminal")));
-        bindings.push(gpui::KeyBinding::new("f3", MoveTabRight, Some("SettingsDialog")));
-        bindings.push(gpui::KeyBinding::new("ctrl-shift-w", NewTab, Some("Terminal")));
+        bindings.push(gpui::KeyBinding::new(
+            "f3",
+            MoveTabRight,
+            Some("SettingsDialog"),
+        ));
+        bindings.push(gpui::KeyBinding::new(
+            "ctrl-shift-w",
+            NewTab,
+            Some("Terminal"),
+        ));
         let keymap = gpui::Keymap::new(bindings);
         assert_eq!(tab_keys(&keymap, &RenameTab), Some("f2".into()));
-        assert_eq!(tab_keys(&keymap, &MoveTabRight), Some("ctrl-shift-pagedown".into()));
+        assert_eq!(
+            tab_keys(&keymap, &MoveTabRight),
+            Some("ctrl-shift-pagedown".into())
+        );
         assert_eq!(tab_keys(&keymap, &CloseTab), None);
-        assert_eq!(tab_keys(&keymap, &MoveTabLeft), Some("ctrl-shift-pageup".into()));
+        assert_eq!(
+            tab_keys(&keymap, &MoveTabLeft),
+            Some("ctrl-shift-pageup".into())
+        );
     }
 
     #[test]
     fn resize_edges() {
         let s = size(px(800.0), px(600.0));
         let i = px(6.0);
-        assert_eq!(resize_edge(point(px(2.0), px(2.0)), i, s), Some(ResizeEdge::TopLeft));
-        assert_eq!(resize_edge(point(px(400.0), px(598.0)), i, s), Some(ResizeEdge::Bottom));
-        assert_eq!(resize_edge(point(px(799.0), px(300.0)), i, s), Some(ResizeEdge::Right));
+        assert_eq!(
+            resize_edge(point(px(2.0), px(2.0)), i, s),
+            Some(ResizeEdge::TopLeft)
+        );
+        assert_eq!(
+            resize_edge(point(px(400.0), px(598.0)), i, s),
+            Some(ResizeEdge::Bottom)
+        );
+        assert_eq!(
+            resize_edge(point(px(799.0), px(300.0)), i, s),
+            Some(ResizeEdge::Right)
+        );
         assert_eq!(resize_edge(point(px(400.0), px(300.0)), i, s), None);
     }
 
@@ -4698,11 +6013,20 @@ mod tests {
     fn recorded_sizes() {
         let known = size(px(1000.0), px(660.0));
         // Before and after the window manager adds the inset.
-        assert_eq!(recorded_size(known, known, size(px(988.0), px(648.0))), known);
-        assert_eq!(recorded_size(known, size(px(1012.0), px(672.0)), known), known);
+        assert_eq!(
+            recorded_size(known, known, size(px(988.0), px(648.0))),
+            known
+        );
+        assert_eq!(
+            recorded_size(known, size(px(1012.0), px(672.0)), known),
+            known
+        );
         // Resized by the user.
         let inner = size(px(1188.0), px(748.0));
-        assert_eq!(recorded_size(known, size(px(1200.0), px(760.0)), inner), inner);
+        assert_eq!(
+            recorded_size(known, size(px(1200.0), px(760.0)), inner),
+            inner
+        );
     }
 
     #[test]
@@ -4720,24 +6044,48 @@ mod tests {
         let mut manual = None;
 
         // No manual title: the automatic one.
-        assert!(refresh_displayed_title(&mut displayed, manual.as_deref(), "Shell"));
+        assert!(refresh_displayed_title(
+            &mut displayed,
+            manual.as_deref(),
+            "Shell"
+        ));
         assert_eq!(displayed.as_ref(), "Shell");
-        assert!(!refresh_displayed_title(&mut displayed, manual.as_deref(), "Shell"));
-        assert!(refresh_displayed_title(&mut displayed, manual.as_deref(), "htop"));
+        assert!(!refresh_displayed_title(
+            &mut displayed,
+            manual.as_deref(),
+            "Shell"
+        ));
+        assert!(refresh_displayed_title(
+            &mut displayed,
+            manual.as_deref(),
+            "htop"
+        ));
         assert_eq!(displayed.as_ref(), "htop");
 
         // A manual title is trimmed and wins over every automatic change.
         manual = parse_manual_title("  prod logs  ");
         assert_eq!(manual.as_deref(), Some("prod logs"));
-        assert!(refresh_displayed_title(&mut displayed, manual.as_deref(), "htop"));
+        assert!(refresh_displayed_title(
+            &mut displayed,
+            manual.as_deref(),
+            "htop"
+        ));
         assert_eq!(displayed.as_ref(), "prod logs");
-        assert!(!refresh_displayed_title(&mut displayed, manual.as_deref(), "python"));
+        assert!(!refresh_displayed_title(
+            &mut displayed,
+            manual.as_deref(),
+            "python"
+        ));
         assert_eq!(displayed.as_ref(), "prod logs");
 
         // Clearing it with blank input brings back the automatic title.
         manual = parse_manual_title("   \t ");
         assert_eq!(manual, None);
-        assert!(refresh_displayed_title(&mut displayed, manual.as_deref(), "bash"));
+        assert!(refresh_displayed_title(
+            &mut displayed,
+            manual.as_deref(),
+            "bash"
+        ));
         assert_eq!(displayed.as_ref(), "bash");
     }
 
@@ -4757,7 +6105,10 @@ mod tests {
 
         let (workspace, cx) = cx.add_window_view(|window, cx| {
             Workspace::new(
-                Launch::Attach { session: 1, target: Box::new(Err("first".into())) },
+                Launch::Attach {
+                    session: 1,
+                    target: Box::new(Err("first".into())),
+                },
                 "test".into(),
                 window,
                 cx,
@@ -4765,27 +6116,41 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let (this_window, tab1_id, tab2_id, t1_id, t2_id) = workspace.update_in(cx, |ws, window, cx| {
-            ws.launch_attach(2, Err("second".into()), window, cx);
-            assert_eq!(ws.tabs.len(), 2);
-            ws.tabs[0].bell = true;
-            let tab1_id = ws.tabs[0].id;
-            let tab2_id = ws.tabs[1].id;
-            assert_eq!(ws.strip.active(), Some(tab2_id));
-            let t1_id = ws.tabs[0].zones.read(cx).terminals(cx)[0].entity_id();
-            let t2_id = ws.tabs[1].zones.read(cx).terminals(cx)[0].entity_id();
-            assert!(ws.terminal_by_id(t1_id, cx).is_some());
-            assert!(ws.terminal_by_id(t2_id, cx).is_some());
-            assert!(ws.terminal_by_id(gpui::EntityId::from(999_999u64), cx).is_none());
-            (window.window_handle().window_id(), tab1_id, tab2_id, t1_id, t2_id)
-        });
+        let (this_window, tab1_id, tab2_id, t1_id, t2_id) =
+            workspace.update_in(cx, |ws, window, cx| {
+                ws.launch_attach(2, Err("second".into()), window, cx);
+                assert_eq!(ws.tabs.len(), 2);
+                ws.tabs[0].bell = true;
+                let tab1_id = ws.tabs[0].id;
+                let tab2_id = ws.tabs[1].id;
+                assert_eq!(ws.strip.active(), Some(tab2_id));
+                let t1_id = ws.tabs[0].zones.read(cx).terminals(cx)[0].entity_id();
+                let t2_id = ws.tabs[1].zones.read(cx).terminals(cx)[0].entity_id();
+                assert!(ws.terminal_by_id(t1_id, cx).is_some());
+                assert!(ws.terminal_by_id(t2_id, cx).is_some());
+                assert!(
+                    ws.terminal_by_id(gpui::EntityId::from(999_999u64), cx)
+                        .is_none()
+                );
+                (
+                    window.window_handle().window_id(),
+                    tab1_id,
+                    tab2_id,
+                    t1_id,
+                    t2_id,
+                )
+            });
         cx.run_until_parked();
 
         let other_window = gpui::WindowId::from(this_window.as_u64() + 100);
         // Outcome for another window does not switch tabs or clear bell.
         cx.update(|_, cx| {
             events.update(cx, |_, cx| {
-                cx.emit(notify::Outcome::Show { window: other_window, tab: tab1_id, token: None });
+                cx.emit(notify::Outcome::Show {
+                    window: other_window,
+                    tab: tab1_id,
+                    token: None,
+                });
             });
         });
         cx.run_until_parked();
@@ -4797,7 +6162,11 @@ mod tests {
         // Unknown tab id in this window is a no-op.
         cx.update(|_, cx| {
             events.update(cx, |_, cx| {
-                cx.emit(notify::Outcome::Show { window: this_window, tab: TabId(999_999), token: None });
+                cx.emit(notify::Outcome::Show {
+                    window: this_window,
+                    tab: TabId(999_999),
+                    token: None,
+                });
             });
         });
         cx.run_until_parked();
@@ -4809,7 +6178,11 @@ mod tests {
         // Matching window + tab activates the tab and clears its bell.
         cx.update(|_, cx| {
             events.update(cx, |_, cx| {
-                cx.emit(notify::Outcome::Show { window: this_window, tab: tab1_id, token: None });
+                cx.emit(notify::Outcome::Show {
+                    window: this_window,
+                    tab: tab1_id,
+                    token: None,
+                });
             });
         });
         cx.run_until_parked();
@@ -4822,7 +6195,11 @@ mod tests {
         // closed terminal or another window writes nothing anywhere.
         cx.update(|_, cx| {
             events.update(cx, |_, cx| {
-                cx.emit(notify::Outcome::Report { window: this_window, source: t1_id, text: "\x1b]99;i=1;\x1b\\".into() });
+                cx.emit(notify::Outcome::Report {
+                    window: this_window,
+                    source: t1_id,
+                    text: "\x1b]99;i=1;\x1b\\".into(),
+                });
                 cx.emit(notify::Outcome::Report {
                     window: this_window,
                     source: gpui::EntityId::from(999_999u64),

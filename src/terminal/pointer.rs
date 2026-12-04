@@ -41,7 +41,12 @@ pub fn cursor_style(shape: Shape) -> CursorStyle {
 /// (`selecting`), else the program's shape (`program`, the top of the
 /// active screen's stack), else Brindle's own: the arrow while the program
 /// reports the mouse (`mouse_mode`), the text beam otherwise.
-pub fn choose(link_hovered: bool, selecting: bool, program: Option<Shape>, mouse_mode: bool) -> CursorStyle {
+pub fn choose(
+    link_hovered: bool,
+    selecting: bool,
+    program: Option<Shape>,
+    mouse_mode: bool,
+) -> CursorStyle {
     if link_hovered {
         CursorStyle::PointingHand
     } else if selecting {
@@ -126,7 +131,11 @@ mod tests {
     fn every_shape_shows_as_the_pointer_of_its_name() {
         for shape in Shape::ALL {
             let style = cursor_style(shape);
-            let want = if shape == Shape::NoDrop { "not-allowed" } else { shape.name() };
+            let want = if shape == Shape::NoDrop {
+                "not-allowed"
+            } else {
+                shape.name()
+            };
             assert_eq!(css_name(style), want, "{shape:?} shows as {style:?}");
         }
     }
@@ -142,11 +151,23 @@ mod tests {
             let chosen = choose(false, selecting, program, false);
             (chosen, shown.frame(chosen, over_grid))
         };
-        assert_eq!(frame(false, true), (CursorStyle::Crosshair, true), "the first frame");
-        assert_eq!(frame(false, true), (CursorStyle::Crosshair, false), "output, no change");
+        assert_eq!(
+            frame(false, true),
+            (CursorStyle::Crosshair, true),
+            "the first frame"
+        );
+        assert_eq!(
+            frame(false, true),
+            (CursorStyle::Crosshair, false),
+            "output, no change"
+        );
         assert_eq!(frame(true, true), (CursorStyle::IBeam, true), "the press");
         assert_eq!(frame(true, true), (CursorStyle::IBeam, false), "the drag");
-        assert_eq!(frame(false, true), (CursorStyle::Crosshair, true), "the release");
+        assert_eq!(
+            frame(false, true),
+            (CursorStyle::Crosshair, true),
+            "the release"
+        );
         assert_eq!(shown.last(), Some(CursorStyle::Crosshair));
     }
 
@@ -154,7 +175,10 @@ mod tests {
     fn a_change_away_from_the_grid_is_recorded_but_not_shown() {
         let mut shown = Shown::default();
         assert_eq!(shown.last(), None, "nothing painted yet");
-        assert!(!shown.frame(CursorStyle::IBeam, false), "the mouse is elsewhere");
+        assert!(
+            !shown.frame(CursorStyle::IBeam, false),
+            "the mouse is elsewhere"
+        );
         assert_eq!(shown.last(), Some(CursorStyle::IBeam));
         // Released past the grid's edge: the next frame over it, with no
         // change, needs nothing; a change there does.
@@ -190,7 +214,8 @@ mod tests {
             CursorStyle::ContextualMenu,
             CursorStyle::None,
         ];
-        let names: std::collections::BTreeSet<_> = all.iter().map(|&style| css_name(style)).collect();
+        let names: std::collections::BTreeSet<_> =
+            all.iter().map(|&style| css_name(style)).collect();
         assert_eq!(names.len(), all.len());
     }
 
@@ -199,14 +224,23 @@ mod tests {
         let program = Some(Shape::Crosshair);
         // A ctrl-hovered link wins over everything, and the program's
         // shape returns when ctrl is released.
-        assert_eq!(choose(true, false, program, true), CursorStyle::PointingHand);
-        assert_eq!(choose(true, true, program, false), CursorStyle::PointingHand);
+        assert_eq!(
+            choose(true, false, program, true),
+            CursorStyle::PointingHand
+        );
+        assert_eq!(
+            choose(true, true, program, false),
+            CursorStyle::PointingHand
+        );
         assert_eq!(choose(false, false, program, false), CursorStyle::Crosshair);
         // A selection drag shows the text beam.
         assert_eq!(choose(false, true, program, true), CursorStyle::IBeam);
         // The program's shape applies whether it reports the mouse or not.
         assert_eq!(choose(false, false, program, true), CursorStyle::Crosshair);
-        assert_eq!(choose(false, false, Some(Shape::EwResize), false), CursorStyle::ResizeLeftRight);
+        assert_eq!(
+            choose(false, false, Some(Shape::EwResize), false),
+            CursorStyle::ResizeLeftRight
+        );
         // None: Brindle's own.
         assert_eq!(choose(false, false, None, true), CursorStyle::Arrow);
         assert_eq!(choose(false, false, None, false), CursorStyle::IBeam);
@@ -222,8 +256,17 @@ mod tests {
             }
             stacks.top(Screen::Primary)
         };
-        assert_eq!(choose(false, false, top(&[b"zoom-in,pointer"]), false), CursorStyle::PointingHand);
-        assert_eq!(choose(false, false, top(&[b"crosshair", b"zoom-in"]), false), CursorStyle::Crosshair);
-        assert_eq!(choose(false, false, top(&[b">crosshair", b""]), true), CursorStyle::Arrow);
+        assert_eq!(
+            choose(false, false, top(&[b"zoom-in,pointer"]), false),
+            CursorStyle::PointingHand
+        );
+        assert_eq!(
+            choose(false, false, top(&[b"crosshair", b"zoom-in"]), false),
+            CursorStyle::Crosshair
+        );
+        assert_eq!(
+            choose(false, false, top(&[b">crosshair", b""]), true),
+            CursorStyle::Arrow
+        );
     }
 }

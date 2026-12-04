@@ -31,7 +31,15 @@ pub const SEARCH_TIME: Duration = Duration::from_millis(250);
 pub const MAX_SEARCHES: usize = 4;
 /// Directories never descended, whatever the query: version-control
 /// internals and build outputs.
-pub const SKIPPED: [&str; 7] = [".git", ".hg", ".svn", ".jj", "node_modules", "target", "__pycache__"];
+pub const SKIPPED: [&str; 7] = [
+    ".git",
+    ".hg",
+    ".svn",
+    ".jj",
+    "node_modules",
+    "target",
+    "__pycache__",
+];
 
 /// A query as a search reads it: control characters dropped, `\` read as
 /// `/`, lower-cased for matching.
@@ -53,7 +61,9 @@ impl QueryRefusal {
     pub fn text(self) -> String {
         match self {
             Self::TooLong { bytes } => {
-                format!("a file search takes a query of at most {MAX_FIND_QUERY} bytes, not {bytes}")
+                format!(
+                    "a file search takes a query of at most {MAX_FIND_QUERY} bytes, not {bytes}"
+                )
             }
         }
     }
@@ -64,8 +74,11 @@ impl Query {
         if raw.len() > MAX_FIND_QUERY {
             return Err(QueryRefusal::TooLong { bytes: raw.len() });
         }
-        let text: String =
-            raw.chars().filter(|c| !c.is_control()).map(|c| if c == '\\' { '/' } else { c }).collect();
+        let text: String = raw
+            .chars()
+            .filter(|c| !c.is_control())
+            .map(|c| if c == '\\' { '/' } else { c })
+            .collect();
         let lower = text.to_lowercase();
         Ok(Self { text, lower })
     }
@@ -98,7 +111,10 @@ pub fn rank(query: &Query, path: &str) -> Option<u8> {
         Some(1)
     } else {
         let mut chars = lower.chars();
-        q.chars().filter(|c| !c.is_whitespace()).all(|wanted| chars.any(|c| c == wanted)).then_some(2)
+        q.chars()
+            .filter(|c| !c.is_whitespace())
+            .all(|wanted| chars.any(|c| c == wanted))
+            .then_some(2)
     }
 }
 
@@ -169,7 +185,11 @@ pub fn search(
             if !plain(&entry.name) || (entry.hidden && !query.hidden()) {
                 continue;
             }
-            let path = if dir.is_empty() { entry.name.clone() } else { format!("{dir}/{}", entry.name) };
+            let path = if dir.is_empty() {
+                entry.name.clone()
+            } else {
+                format!("{dir}/{}", entry.name)
+            };
             if path.len() > MAX_FOUND_PATH {
                 continue;
             }
@@ -239,7 +259,10 @@ mod tests {
         }
 
         fn read(&self, dir: &str) -> io::Result<Vec<DirEntry>> {
-            self.0.get(dir).cloned().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+            self.0
+                .get(dir)
+                .cloned()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         }
     }
 
@@ -259,24 +282,49 @@ mod tests {
         let found = tree.search("main");
         // Names first (equal lengths by path), then a path holding it, then
         // one holding m…a…i…n in order.
-        assert_eq!(paths(&found), ["main.rs", "a/b/main.rs", "src/main.rs", "docs/domain.md", "my/archive/notes.txt"]);
+        assert_eq!(
+            paths(&found),
+            [
+                "main.rs",
+                "a/b/main.rs",
+                "src/main.rs",
+                "docs/domain.md",
+                "my/archive/notes.txt"
+            ]
+        );
         assert!(!found.partial);
-        assert_eq!(paths(&tree.search("mnr")), ["main.rs", "a/b/main.rs", "src/main.rs"]);
+        assert_eq!(
+            paths(&tree.search("mnr")),
+            ["main.rs", "a/b/main.rs", "src/main.rs"]
+        );
         // A path's start ranks as a name's does, and `\` is `/`.
         assert_eq!(paths(&tree.search("src\\ma")), ["src/main.rs"]);
-        assert_eq!(paths(&tree.search("MAIN.RS"))[0], "main.rs", "case is ignored");
+        assert_eq!(
+            paths(&tree.search("MAIN.RS"))[0],
+            "main.rs",
+            "case is ignored"
+        );
         assert!(tree.search("zzz").paths.is_empty());
     }
 
     #[test]
     fn an_empty_query_lists_every_file_the_shortest_first() {
-        let tree = Tree::default().file("src/lib.rs").file("Cargo.toml").file("a.rs");
-        assert_eq!(paths(&tree.search("")), ["a.rs", "Cargo.toml", "src/lib.rs"]);
+        let tree = Tree::default()
+            .file("src/lib.rs")
+            .file("Cargo.toml")
+            .file("a.rs");
+        assert_eq!(
+            paths(&tree.search("")),
+            ["a.rs", "Cargo.toml", "src/lib.rs"]
+        );
     }
 
     #[test]
     fn hidden_entries_show_only_for_a_query_that_starts_with_a_dot() {
-        let tree = Tree::default().file(".env/main.txt").file("src/main.rs").file(".mainrc");
+        let tree = Tree::default()
+            .file(".env/main.txt")
+            .file("src/main.rs")
+            .file(".mainrc");
         assert_eq!(paths(&tree.search("main")), ["src/main.rs"]);
         assert_eq!(paths(&tree.search(".env")), [".env/main.txt"]);
         assert_eq!(paths(&tree.search(".main")), [".mainrc", ".env/main.txt"]);
@@ -289,7 +337,11 @@ mod tests {
             tree = tree.file(&format!("{dir}/main.rs"));
         }
         assert_eq!(paths(&tree.search("main")), ["src/main.rs"]);
-        assert_eq!(paths(&tree.search(".git")), Vec::<&str>::new(), "not even when asked for");
+        assert_eq!(
+            paths(&tree.search(".git")),
+            Vec::<&str>::new(),
+            "not even when asked for"
+        );
     }
 
     #[test]
@@ -304,14 +356,22 @@ mod tests {
 
     #[test]
     fn names_that_cant_be_sent_are_skipped() {
-        let tree = Tree::default().file("ok.rs").file("bad\u{7}.rs").file("a\\b.rs");
+        let tree = Tree::default()
+            .file("ok.rs")
+            .file("bad\u{7}.rs")
+            .file("a\\b.rs");
         assert_eq!(paths(&tree.search(".rs")), ["ok.rs"]);
     }
 
     #[test]
     fn a_query_past_its_bound_is_refused_and_control_characters_are_dropped() {
         let long = "a".repeat(MAX_FIND_QUERY + 1);
-        assert_eq!(Query::parse(&long), Err(QueryRefusal::TooLong { bytes: MAX_FIND_QUERY + 1 }));
+        assert_eq!(
+            Query::parse(&long),
+            Err(QueryRefusal::TooLong {
+                bytes: MAX_FIND_QUERY + 1
+            })
+        );
         assert_eq!(
             QueryRefusal::TooLong { bytes: 300 }.text(),
             "a file search takes a query of at most 256 bytes, not 300"
@@ -335,13 +395,21 @@ mod tests {
 
     #[test]
     fn the_depth_bound_stops_the_walk_and_says_so() {
-        let deep = (0..=SEARCH_DEPTH).map(|n| format!("d{n}")).collect::<Vec<_>>().join("/");
-        let tree = Tree::default().file(&format!("{deep}/main.rs")).file("main.rs");
+        let deep = (0..=SEARCH_DEPTH)
+            .map(|n| format!("d{n}"))
+            .collect::<Vec<_>>()
+            .join("/");
+        let tree = Tree::default()
+            .file(&format!("{deep}/main.rs"))
+            .file("main.rs");
         let found = tree.search("main");
         assert_eq!(paths(&found), ["main.rs"]);
         assert!(found.partial);
         // One level less is read.
-        let shallower = (0..SEARCH_DEPTH).map(|n| format!("d{n}")).collect::<Vec<_>>().join("/");
+        let shallower = (0..SEARCH_DEPTH)
+            .map(|n| format!("d{n}"))
+            .collect::<Vec<_>>()
+            .join("/");
         let tree = Tree::default().file(&format!("{shallower}/main.rs"));
         let found = tree.search("main");
         assert_eq!(found.paths.len(), 1);
@@ -354,19 +422,30 @@ mod tests {
         tree.0.insert(
             String::new(),
             (0..SEARCH_ENTRIES + 10)
-                .map(|n| DirEntry { name: format!("f{n:06}"), kind: EntryKind::File, hidden: false })
+                .map(|n| DirEntry {
+                    name: format!("f{n:06}"),
+                    kind: EntryKind::File,
+                    hidden: false,
+                })
                 .collect(),
         );
         let found = tree.search("f0000");
         assert!(found.partial);
         assert_eq!(found.paths.len(), MAX_FOUND);
         // The last ten were never read.
-        assert!(found.paths.iter().all(|path| path.as_str() < "f050000"), "{:?}", found.paths);
+        assert!(
+            found.paths.iter().all(|path| path.as_str() < "f050000"),
+            "{:?}",
+            found.paths
+        );
     }
 
     #[test]
     fn the_time_bound_stops_the_walk_breadth_first_and_says_so() {
-        let tree = Tree::default().file("main.rs").file("a/main.rs").file("a/b/main.rs");
+        let tree = Tree::default()
+            .file("main.rs")
+            .file("a/main.rs")
+            .file("a/b/main.rs");
         let query = Query::parse("main").unwrap();
         let mut reads = 0;
         // Out of time after the first two directories.
@@ -386,12 +465,22 @@ mod tests {
     #[test]
     fn an_unreadable_start_fails_and_an_unreadable_directory_below_is_passed_over() {
         let query = Query::parse("main").unwrap();
-        let failed = search(&query, |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)), || false);
+        let failed = search(
+            &query,
+            |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            || false,
+        );
         assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         let tree = Tree::default().file("main.rs").file("locked/main.rs");
         let found = search(
             &query,
-            |dir| if dir == "locked" { Err(io::ErrorKind::PermissionDenied.into()) } else { tree.read(dir) },
+            |dir| {
+                if dir == "locked" {
+                    Err(io::ErrorKind::PermissionDenied.into())
+                } else {
+                    tree.read(dir)
+                }
+            },
             || false,
         )
         .unwrap();

@@ -122,11 +122,7 @@ pub enum Resolved {
 ///
 /// `exists` says whether a path is a file. Paths are text, joined with
 /// `\`, so the same code runs and is tested on every platform.
-pub fn resolve_program(
-    name: &str,
-    path_var: &str,
-    exists: impl Fn(&str) -> bool,
-) -> Resolved {
+pub fn resolve_program(name: &str, path_var: &str, exists: impl Fn(&str) -> bool) -> Resolved {
     if name.is_empty() {
         return Resolved::NotFound;
     }
@@ -408,10 +404,7 @@ mod tests {
             r#"C:\Program Files\PowerShell\7\pwsh.exe"#,
             &["-NoLogo".into()],
         );
-        assert_eq!(
-            line,
-            r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo"#
-        );
+        assert_eq!(line, r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo"#);
     }
 
     #[test]
@@ -429,11 +422,17 @@ mod tests {
             r#"cmd.exe /C "dir C:\a b""#
         );
         assert_eq!(
-            launch_line(r"C:\Windows\System32\CMD.EXE", &args(&["/s", "/c", "\"x\""])),
+            launch_line(
+                r"C:\Windows\System32\CMD.EXE",
+                &args(&["/s", "/c", "\"x\""])
+            ),
             r#"C:\Windows\System32\CMD.EXE /s /c "x""#
         );
         assert_eq!(
-            launch_line("C:/tools/cmd.exe", &args(&["/D", "/S", "/C", "\"code -w \"C:\\a b\\c.toml\"\""])),
+            launch_line(
+                "C:/tools/cmd.exe",
+                &args(&["/D", "/S", "/C", "\"code -w \"C:\\a b\\c.toml\"\""])
+            ),
             r#"C:/tools/cmd.exe /D /S /C "code -w "C:\a b\c.toml"""#
         );
         assert_eq!(
@@ -473,30 +472,51 @@ mod tests {
     #[test]
     fn a_bare_name_is_found_in_path_in_its_order() {
         let pwsh = r"C:\Program Files\PowerShell\7\pwsh.EXE";
-        assert_eq!(resolve("pwsh", &[pwsh]), found(r"C:\Program Files\PowerShell\7\pwsh.exe"));
+        assert_eq!(
+            resolve("pwsh", &[pwsh]),
+            found(r"C:\Program Files\PowerShell\7\pwsh.exe")
+        );
         // The first directory of `PATH` that has it wins.
         let (system, windows) = (r"C:\Windows\System32\cmd.exe", r"C:\Windows\cmd.exe");
         assert_eq!(resolve("cmd.exe", &[windows, system]), found(system));
         assert_eq!(resolve("cmd.exe", &[windows]), found(windows));
         // Whatever the case of the name: Windows names have none.
-        assert_eq!(resolve("CMD.EXE", &[system]), found(r"C:\Windows\System32\CMD.EXE"));
+        assert_eq!(
+            resolve("CMD.EXE", &[system]),
+            found(r"C:\Windows\System32\CMD.EXE")
+        );
     }
 
     #[test]
     fn a_name_with_no_extension_tries_exe_then_com_in_each_directory() {
         // `.exe` before `.com`, within a directory.
-        let (com, exe) = (r"C:\Windows\System32\more.COM", r"C:\Windows\System32\more.EXE");
-        assert_eq!(resolve("more", &[com, exe]), found(r"C:\Windows\System32\more.exe"));
-        assert_eq!(resolve("more", &[com]), found(r"C:\Windows\System32\more.com"));
+        let (com, exe) = (
+            r"C:\Windows\System32\more.COM",
+            r"C:\Windows\System32\more.EXE",
+        );
+        assert_eq!(
+            resolve("more", &[com, exe]),
+            found(r"C:\Windows\System32\more.exe")
+        );
+        assert_eq!(
+            resolve("more", &[com]),
+            found(r"C:\Windows\System32\more.com")
+        );
         // The directories in `PATH`'s order, before the extensions.
         let later_exe = r"C:\Windows\tool.EXE";
         let earlier_com = r"C:\Windows\System32\tool.COM";
-        assert_eq!(resolve("tool", &[later_exe, earlier_com]), found(r"C:\Windows\System32\tool.com"));
+        assert_eq!(
+            resolve("tool", &[later_exe, earlier_com]),
+            found(r"C:\Windows\System32\tool.com")
+        );
         // Every candidate was asked about in that order.
         let asked = RefCell::default();
         let resolved = resolve_program("x", r"C:\a;C:\b", files(&[], &asked));
         assert_eq!(resolved, Resolved::NotFound);
-        assert_eq!(*asked.borrow(), [r"C:\a\x.exe", r"C:\a\x.com", r"C:\b\x.exe", r"C:\b\x.com"]);
+        assert_eq!(
+            *asked.borrow(),
+            [r"C:\a\x.exe", r"C:\a\x.com", r"C:\b\x.exe", r"C:\b\x.com"]
+        );
     }
 
     /// A batch file runs through `cmd /c`, which would look its name up
@@ -525,9 +545,15 @@ mod tests {
             resolve_program("run.cmd", PATH, files(&existing, &asked)),
             found(r"C:\Windows\run.cmd")
         );
-        assert_eq!(*asked.borrow(), [r"C:\Windows\System32\run.cmd", r"C:\Windows\run.cmd"]);
+        assert_eq!(
+            *asked.borrow(),
+            [r"C:\Windows\System32\run.cmd", r"C:\Windows\run.cmd"]
+        );
         // A dot anywhere counts: no extension is added to `python3.12`.
-        assert_eq!(resolve("python3.12", &[r"C:\Windows\python3.12.EXE"]), Resolved::NotFound);
+        assert_eq!(
+            resolve("python3.12", &[r"C:\Windows\python3.12.EXE"]),
+            Resolved::NotFound
+        );
     }
 
     /// The point of resolving here: nothing is ever looked for in the
@@ -537,7 +563,14 @@ mod tests {
     fn only_the_directories_of_path_are_searched() {
         let asked = RefCell::default();
         // What a search of the current directory would find.
-        let planted = ["cmd.exe", r".\cmd.exe", "cmd.EXE", r"bin\cmd.exe", r"C:cmd.exe", r"\tools\cmd.exe"];
+        let planted = [
+            "cmd.exe",
+            r".\cmd.exe",
+            "cmd.EXE",
+            r"bin\cmd.exe",
+            r"C:cmd.exe",
+            r"\tools\cmd.exe",
+        ];
         let path = r".;;bin;C:tools;\tools;C:\Windows\System32;..";
         let resolved = resolve_program("cmd.exe", path, files(&planted, &asked));
         assert_eq!(resolved, Resolved::NotFound);
@@ -546,30 +579,72 @@ mod tests {
 
         // With no `PATH` at all, nothing is searched.
         let asked = RefCell::default();
-        assert_eq!(resolve_program("cmd", "", files(&planted, &asked)), Resolved::NotFound);
+        assert_eq!(
+            resolve_program("cmd", "", files(&planted, &asked)),
+            Resolved::NotFound
+        );
         assert_eq!(*asked.borrow(), Vec::<String>::new());
     }
 
     #[test]
     fn a_directory_of_path_is_spelled_from_a_drive_or_a_share() {
-        for dir in [r"C:\tools", "c:/tools", r"\\server\tools", "//server/tools", r"\\?\C:\tools", r"Z:\"] {
+        for dir in [
+            r"C:\tools",
+            "c:/tools",
+            r"\\server\tools",
+            "//server/tools",
+            r"\\?\C:\tools",
+            r"Z:\",
+        ] {
             assert!(is_rooted(dir), "{dir}");
         }
-        for dir in ["", ".", "..", "bin", r"bin\tools", "C:", "C:tools", r"\tools", "/tools", r"1:\tools", r"é:\tools"] {
+        for dir in [
+            "",
+            ".",
+            "..",
+            "bin",
+            r"bin\tools",
+            "C:",
+            "C:tools",
+            r"\tools",
+            "/tools",
+            r"1:\tools",
+            r"é:\tools",
+        ] {
             assert!(!is_rooted(dir), "{dir:?}");
         }
         // A share's directory is searched like a drive's.
         let tool = r"\\server\tools\tool.exe";
-        assert_eq!(resolve_program("tool", r"\\server\tools", files(&[tool], &RefCell::default())), found(tool));
+        assert_eq!(
+            resolve_program(
+                "tool",
+                r"\\server\tools",
+                files(&[tool], &RefCell::default())
+            ),
+            found(tool)
+        );
     }
 
     #[test]
     fn a_directory_of_path_may_be_quoted_and_end_with_a_separator() {
-        assert_eq!(path_dirs(r#"C:\a;"C:\b;c";C:\d"#), [r"C:\a", r"C:\b;c", r"C:\d"]);
-        assert_eq!(path_dirs(r#""C:\Program Files"\x;;C:\y"#), [r"C:\Program Files\x", "", r"C:\y"]);
+        assert_eq!(
+            path_dirs(r#"C:\a;"C:\b;c";C:\d"#),
+            [r"C:\a", r"C:\b;c", r"C:\d"]
+        );
+        assert_eq!(
+            path_dirs(r#""C:\Program Files"\x;;C:\y"#),
+            [r"C:\Program Files\x", "", r"C:\y"]
+        );
         assert_eq!(path_dirs(""), [""]);
         let tool = r"C:\b;c\tool.exe";
-        assert_eq!(resolve_program("tool", r#"C:\a;"C:\b;c""#, files(&[tool], &RefCell::default())), found(tool));
+        assert_eq!(
+            resolve_program(
+                "tool",
+                r#"C:\a;"C:\b;c""#,
+                files(&[tool], &RefCell::default())
+            ),
+            found(tool)
+        );
         // The separator a directory ends with isn't doubled.
         let asked = RefCell::default();
         resolve_program("x.exe", r"C:\a\;C:/b/;C:\", files(&[], &asked));
@@ -580,7 +655,10 @@ mod tests {
     fn a_name_with_a_directory_is_not_searched_for() {
         let asked = RefCell::default();
         // Where a search would find another file of the same name.
-        let elsewhere = [r"C:\Windows\System32\pwsh.exe", r"C:\Windows\System32\tool.exe"];
+        let elsewhere = [
+            r"C:\Windows\System32\pwsh.exe",
+            r"C:\Windows\System32\tool.exe",
+        ];
         let named = [
             r"C:\Program Files\PowerShell\7\pwsh.exe",
             r"C:\tools\PWSH.EXE",
@@ -592,7 +670,11 @@ mod tests {
             "C:pwsh.exe",
         ];
         for name in named {
-            assert_eq!(resolve_program(name, PATH, files(&elsewhere, &asked)), found(name), "{name}");
+            assert_eq!(
+                resolve_program(name, PATH, files(&elsewhere, &asked)),
+                found(name),
+                "{name}"
+            );
         }
         // A name that ends in `.exe` is the file: nothing is asked.
         assert_eq!(*asked.borrow(), Vec::<String>::new());
@@ -603,7 +685,10 @@ mod tests {
         let asked = RefCell::default();
         let existing = [r"C:\msys64\usr\bin\bash.exe", r"C:\tools\run.cmd"];
         let resolve = |name: &str| resolve_program(name, PATH, files(&existing, &asked));
-        assert_eq!(resolve(r"C:\msys64\usr\bin\bash"), found(r"C:\msys64\usr\bin\bash.exe"));
+        assert_eq!(
+            resolve(r"C:\msys64\usr\bin\bash"),
+            found(r"C:\msys64\usr\bin\bash.exe")
+        );
         // Another extension stays, since no `run.cmd.exe` exists.
         assert_eq!(resolve(r"C:\tools\run.cmd"), found(r"C:\tools\run.cmd"));
         // Neither exists: the name as given, for `CreateProcessW` to refuse.
@@ -611,15 +696,28 @@ mod tests {
         // Only the name with `.exe` was asked about, never `PATH`.
         assert_eq!(
             *asked.borrow(),
-            [r"C:\msys64\usr\bin\bash.exe", r"C:\tools\run.cmd.exe", r"C:\tools\missing.exe"]
+            [
+                r"C:\msys64\usr\bin\bash.exe",
+                r"C:\tools\run.cmd.exe",
+                r"C:\tools\missing.exe"
+            ]
         );
     }
 
     #[test]
     fn a_program_that_path_does_not_have_is_not_found() {
         assert_eq!(resolve("no-such-program", &[]), Resolved::NotFound);
-        assert_eq!(resolve("no-such-program.exe", &[r"C:\Elsewhere\no-such-program.exe"]), Resolved::NotFound);
-        assert_eq!(resolve("", &[r"C:\Windows\System32\.EXE"]), Resolved::NotFound);
+        assert_eq!(
+            resolve(
+                "no-such-program.exe",
+                &[r"C:\Elsewhere\no-such-program.exe"]
+            ),
+            Resolved::NotFound
+        );
+        assert_eq!(
+            resolve("", &[r"C:\Windows\System32\.EXE"]),
+            Resolved::NotFound
+        );
     }
 
     #[test]
@@ -696,13 +794,20 @@ mod tests {
 
     #[test]
     fn a_variable_is_read_by_its_name_in_any_case() {
-        let env = vars(&[("Path", r"C:\tools"), ("PATHEXT", ".COM;.EXE"), ("Empty", "")]);
+        let env = vars(&[
+            ("Path", r"C:\tools"),
+            ("PATHEXT", ".COM;.EXE"),
+            ("Empty", ""),
+        ]);
         assert_eq!(variable(&env, "PATH"), r"C:\tools");
         assert_eq!(variable(&env, "path"), r"C:\tools");
         assert_eq!(variable(&env, "PathExt"), ".COM;.EXE");
         assert_eq!(variable(&env, "EMPTY"), "");
         // An unset one reads as empty, which searches nothing.
         assert_eq!(variable(&env, "COMSPEC"), "");
-        assert_eq!(resolve_program("cmd.exe", variable(&env, "COMSPEC"), |_| true), Resolved::NotFound);
+        assert_eq!(
+            resolve_program("cmd.exe", variable(&env, "COMSPEC"), |_| true),
+            Resolved::NotFound
+        );
     }
 }

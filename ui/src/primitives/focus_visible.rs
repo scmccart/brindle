@@ -44,7 +44,12 @@ impl Global for Modalities {}
 /// The modality of `window`. Read-only, so it can be called while rendering.
 pub fn modality(window: &Window, cx: &App) -> Modality {
     cx.try_global::<Modalities>()
-        .and_then(|modalities| modalities.windows.get(&window.window_handle().window_id()).copied())
+        .and_then(|modalities| {
+            modalities
+                .windows
+                .get(&window.window_handle().window_id())
+                .copied()
+        })
         .unwrap_or_default()
 }
 
@@ -52,7 +57,10 @@ pub fn modality(window: &Window, cx: &App) -> Modality {
 /// changed, since its rings change with it.
 pub fn set_modality(window: &mut Window, modality: Modality, cx: &mut App) {
     let id = window.window_handle().window_id();
-    let previous = cx.default_global::<Modalities>().windows.insert(id, modality);
+    let previous = cx
+        .default_global::<Modalities>()
+        .windows
+        .insert(id, modality);
     if previous != Some(modality) {
         window.refresh();
     }

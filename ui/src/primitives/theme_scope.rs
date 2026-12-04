@@ -20,8 +20,8 @@
 //! (`Tooltip::tokens`, which `Button`, `Badge` and `Response` fill).
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels,
-    Window,
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
+    LayoutId, Pixels, Window,
 };
 
 use crate::theme::{Tokens, UiTheme};
@@ -35,7 +35,10 @@ pub struct ThemeScope {
 
 impl ThemeScope {
     pub fn new(tokens: Tokens, child: impl IntoElement) -> Self {
-        Self { tokens, child: child.into_any_element() }
+        Self {
+            tokens,
+            child: child.into_any_element(),
+        }
     }
 
     /// Runs `phase` with the scope's set active, restoring the outer one.
@@ -75,7 +78,10 @@ impl Element for ThemeScope {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let child = &mut self.child;
-        (Self::within(self.tokens, cx, |cx| child.request_layout(window, cx)), ())
+        (
+            Self::within(self.tokens, cx, |cx| child.request_layout(window, cx)),
+            (),
+        )
     }
 
     fn prepaint(
@@ -112,7 +118,8 @@ pub(crate) mod tests {
     use std::rc::Rc;
 
     use gpui::{
-        AppContext, Context, Entity, ParentElement, Render, Styled, TestAppContext, VisualTestContext, div, px,
+        AppContext, Context, Entity, ParentElement, Render, Styled, TestAppContext,
+        VisualTestContext, div, px,
     };
 
     use super::*;
@@ -139,11 +146,16 @@ pub(crate) mod tests {
 
     impl Probe {
         pub(crate) fn new(name: &'static str, readings: &Readings) -> Self {
-            Self { name, readings: readings.clone() }
+            Self {
+                name,
+                readings: readings.clone(),
+            }
         }
 
         fn record(&self, phase: Phase, cx: &App) {
-            self.readings.borrow_mut().push((self.name, phase, cx.ui_theme().background));
+            self.readings
+                .borrow_mut()
+                .push((self.name, phase, cx.ui_theme().background));
         }
     }
 
@@ -175,7 +187,10 @@ pub(crate) mod tests {
             cx: &mut App,
         ) -> (LayoutId, ()) {
             self.record(Phase::Layout, cx);
-            let style = gpui::Style { size: gpui::size(px(10.).into(), px(10.).into()), ..Default::default() };
+            let style = gpui::Style {
+                size: gpui::size(px(10.).into(), px(10.).into()),
+                ..Default::default()
+            };
             (window.request_layout(style, None, cx), ())
         }
 
@@ -207,11 +222,20 @@ pub(crate) mod tests {
 
     /// The backgrounds the probe `name` read, one per phase it ran.
     pub(crate) fn read(readings: &Readings, name: &str) -> Vec<(Phase, gpui::Hsla)> {
-        readings.borrow().iter().filter(|(n, ..)| *n == name).map(|&(_, phase, bg)| (phase, bg)).collect()
+        readings
+            .borrow()
+            .iter()
+            .filter(|(n, ..)| *n == name)
+            .map(|&(_, phase, bg)| (phase, bg))
+            .collect()
     }
 
     fn every_phase(bg: gpui::Hsla) -> Vec<(Phase, gpui::Hsla)> {
-        vec![(Phase::Layout, bg), (Phase::Prepaint, bg), (Phase::Paint, bg)]
+        vec![
+            (Phase::Layout, bg),
+            (Phase::Prepaint, bg),
+            (Phase::Paint, bg),
+        ]
     }
 
     /// A probe before a scope, one inside it, one in a scope nested in it,
@@ -248,15 +272,28 @@ pub(crate) mod tests {
         let mut app: TestAppContext = test_support::app();
         let readings = Readings::default();
         let window = Tokens::neutral_light();
-        let outer = Tokens { background: gpui::red(), ..Tokens::neutral_dark() };
-        let inner = Tokens { background: gpui::blue(), ..Tokens::neutral_dark() };
+        let outer = Tokens {
+            background: gpui::red(),
+            ..Tokens::neutral_dark()
+        };
+        let inner = Tokens {
+            background: gpui::blue(),
+            ..Tokens::neutral_dark()
+        };
         let r = readings.clone();
-        let (_, cx) = app.add_window_view(move |_, _| Nested { readings: r, outer, inner });
+        let (_, cx) = app.add_window_view(move |_, _| Nested {
+            readings: r,
+            outer,
+            inner,
+        });
         cx.run_until_parked();
         assert_eq!(read(&readings, "before"), every_phase(window.background));
         assert_eq!(read(&readings, "outer"), every_phase(outer.background));
         assert_eq!(read(&readings, "inner"), every_phase(inner.background));
-        assert_eq!(read(&readings, "outer-after"), every_phase(outer.background));
+        assert_eq!(
+            read(&readings, "outer-after"),
+            every_phase(outer.background)
+        );
         assert_eq!(read(&readings, "after"), every_phase(window.background));
         // Nothing is left set once the frame is drawn.
         cx.update(|_, cx| {
@@ -272,11 +309,18 @@ pub(crate) mod tests {
         let mut app: TestAppContext = test_support::app();
         let notified = Rc::new(RefCell::new(0));
         let n = notified.clone();
-        app.update(|cx| cx.observe_global::<UiTheme>(move |_| *n.borrow_mut() += 1).detach());
+        app.update(|cx| {
+            cx.observe_global::<UiTheme>(move |_| *n.borrow_mut() += 1)
+                .detach()
+        });
         let readings = Readings::default();
         let r = readings.clone();
         let dark = Tokens::neutral_dark();
-        let (_, cx) = app.add_window_view(move |_, _| Nested { readings: r, outer: dark, inner: dark });
+        let (_, cx) = app.add_window_view(move |_, _| Nested {
+            readings: r,
+            outer: dark,
+            inner: dark,
+        });
         cx.run_until_parked();
         assert!(!readings.borrow().is_empty(), "the frame was drawn");
         assert_eq!(*notified.borrow(), 0);
@@ -292,7 +336,12 @@ pub(crate) mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             ThemeScope::new(
                 self.tokens,
-                div().w(px(400.)).h(px(300.)).flex().flex_col().child(self.scroller.clone()),
+                div()
+                    .w(px(400.))
+                    .h(px(300.))
+                    .flex()
+                    .flex_col()
+                    .child(self.scroller.clone()),
             )
         }
     }
@@ -304,7 +353,10 @@ pub(crate) mod tests {
     fn a_list_item_scrolled_into_view_takes_the_scopes_set() {
         let mut app: TestAppContext = test_support::app();
         let rendered: Rc<RefCell<Vec<(usize, gpui::Hsla)>>> = Rc::default();
-        let tokens = Tokens { background: gpui::red(), ..Tokens::neutral_dark() };
+        let tokens = Tokens {
+            background: gpui::red(),
+            ..Tokens::neutral_dark()
+        };
         let r = rendered.clone();
         let (host, cx) = app.add_window_view(move |_, cx| {
             let scroller = cx.new(|cx| {
@@ -321,14 +373,25 @@ pub(crate) mod tests {
         });
         let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
-        assert!(!rendered.borrow().iter().any(|(ix, _)| *ix == 0), "the first item starts out of view");
+        assert!(
+            !rendered.borrow().iter().any(|(ix, _)| *ix == 0),
+            "the first item starts out of view"
+        );
         let scroller = host.read_with(cx, |h, _| h.scroller.clone());
         for _ in 0..4 {
-            cx.update(|_, cx| scroller.update(cx, |s, cx| s.scroll_page(crate::PageDirection::Up, cx)));
+            cx.update(|_, cx| {
+                scroller.update(cx, |s, cx| s.scroll_page(crate::PageDirection::Up, cx))
+            });
             cx.run_until_parked();
         }
         let rendered = rendered.borrow();
-        assert!(rendered.iter().any(|(ix, _)| *ix == 0), "the first item came into view");
-        assert!(rendered.iter().all(|(_, bg)| *bg == tokens.background), "{rendered:?}");
+        assert!(
+            rendered.iter().any(|(ix, _)| *ix == 0),
+            "the first item came into view"
+        );
+        assert!(
+            rendered.iter().all(|(_, bg)| *bg == tokens.background),
+            "{rendered:?}"
+        );
     }
 }

@@ -319,7 +319,8 @@ pub fn agent_ssh(ctx: &Ctx) -> Result<Outcome> {
     // The first agent answers, then exits once the case opens `gate`; the
     // continue runs the profile's command again, so the case first puts
     // the second agent's script in the first's place in the container.
-    let first_agent = super::agent::turn_then_exit(Path::new(first), RESUME, Path::new(gate)).write(ctx, "agent")?;
+    let first_agent = super::agent::turn_then_exit(Path::new(first), RESUME, Path::new(gate))
+        .write(ctx, "agent")?;
     let second_agent = Script::initialized(Path::new(second), RESUME)
         .step("expect session/resume")
         .step("respond {}")
@@ -341,7 +342,9 @@ pub fn agent_ssh(ctx: &Ctx) -> Result<Outcome> {
         // started), the second's script takes its place and the gate opens.
         .call_at(1.0, move |_| {
             scale.eventually(60.0, "the first agent's prompt", || {
-                docker.exec(&["cat", first]).is_ok_and(|sent| sent.contains("\"session/prompt\""))
+                docker
+                    .exec(&["cat", first])
+                    .is_ok_and(|sent| sent.contains("\"session/prompt\""))
             })?;
             docker.exec(&["sh", "-c", &format!("cp {next} {script} && touch {gate}")])?;
             Ok(())
@@ -357,26 +360,65 @@ pub fn agent_ssh(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(25.0)
         .run()?;
     super::agent::waited(&out)?;
-    let want = ["user \"hi\"", "agent \"Hello!\"", "user \"again\"", "agent \"Again from the container\""];
-    ensure!(super::agent::messages(&out) == want, "messages: {:?}", out.dump.agent);
-    ensure!(super::agent::has_notice(&out, RESTARTED), "no restart notice: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("turn") == Some("ended:end_turn"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("session") == Some("open"), "agent: {:?}", out.dump.agent);
-    let prompts = |sent: &str| sent.lines().filter(|line| line.contains("\"session/prompt\"")).count();
-    let sent = ssh.container.exec(&["cat", first])?;
-    ensure!(prompts(&sent) == 1, "the first agent was sent one prompt: {sent}");
-    let sent = ssh.container.exec(&["cat", second])?;
-    ensure!(prompts(&sent) == 1 && sent.contains("\"text\":\"again\""), "the continued agent was sent `again` alone: {sent}");
+    let want = [
+        "user \"hi\"",
+        "agent \"Hello!\"",
+        "user \"again\"",
+        "agent \"Again from the container\"",
+    ];
     ensure!(
-        sent.lines().any(|line| line.contains("\"session/resume\"") && line.contains("\"sessionId\":\"s1\"")),
+        super::agent::messages(&out) == want,
+        "messages: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        super::agent::has_notice(&out, RESTARTED),
+        "no restart notice: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("turn") == Some("ended:end_turn"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    ensure!(
+        out.dump.agent_field("session") == Some("open"),
+        "agent: {:?}",
+        out.dump.agent
+    );
+    let prompts = |sent: &str| {
+        sent.lines()
+            .filter(|line| line.contains("\"session/prompt\""))
+            .count()
+    };
+    let sent = ssh.container.exec(&["cat", first])?;
+    ensure!(
+        prompts(&sent) == 1,
+        "the first agent was sent one prompt: {sent}"
+    );
+    let sent = ssh.container.exec(&["cat", second])?;
+    ensure!(
+        prompts(&sent) == 1 && sent.contains("\"text\":\"again\""),
+        "the continued agent was sent `again` alone: {sent}"
+    );
+    ensure!(
+        sent.lines().any(
+            |line| line.contains("\"session/resume\"") && line.contains("\"sessionId\":\"s1\"")
+        ),
         "no session/resume of s1: {sent}"
     );
-    ensure!(!sent.contains("\"session/new\""), "a new conversation was started: {sent}");
+    ensure!(
+        !sent.contains("\"session/new\""),
+        "a new conversation was started: {sent}"
+    );
     ssh.container.assert_cached_agent("/root/.cache/brindle")?;
     // Quitting left the continued agent's session, the same one, detached
     // in root's server.
     let listed = parse_list(&ssh.container.helper(&["list"])?);
-    ensure!(listed.len() == 1 && !listed[0].attached, "root's server lists {listed:?}");
+    ensure!(
+        listed.len() == 1 && !listed[0].attached,
+        "root's server lists {listed:?}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -425,7 +467,12 @@ pub fn agent_login_terminal(ctx: &Ctx) -> Result<Outcome> {
              mkdir -p {agent_dir}"
         ),
     ])?;
-    let (script, next, env, gate) = ("/root/agent.script", "/root/next.script", "/root/login.env", "/root/login-done");
+    let (script, next, env, gate) = (
+        "/root/agent.script",
+        "/root/next.script",
+        "/root/login.env",
+        "/root/login-done",
+    );
     let (first, second) = ("/root/first.jsonl", "/root/second.jsonl");
     let (first_env, second_env) = ("/root/first.env", "/root/second.env");
     ssh.container.copy_to(&fake, &installed)?;
@@ -435,8 +482,10 @@ pub fn agent_login_terminal(ctx: &Ctx) -> Result<Outcome> {
     // profile's command, so the case first puts the second agent's script
     // in the first's place in the container.
     let login = [format!("wait-file {gate}"), "exit 0".to_string()];
-    let first_agent = Script::login_at_start(Path::new(first), TERMINAL_LOGIN).recording_env(Path::new(first_env));
-    let first_agent = super::agent::with_terminal_login(first_agent, Path::new(env), &login).write(ctx, "agent")?;
+    let first_agent = Script::login_at_start(Path::new(first), TERMINAL_LOGIN)
+        .recording_env(Path::new(first_env));
+    let first_agent = super::agent::with_terminal_login(first_agent, Path::new(env), &login)
+        .write(ctx, "agent")?;
     let second_agent = Script::initialized(Path::new(second), NEITHER)
         .then_hello()
         .recording_env(Path::new(second_env))
@@ -455,9 +504,11 @@ pub fn agent_login_terminal(ctx: &Ctx) -> Result<Outcome> {
         // recorded), the second agent's script takes the first's place and
         // the gate opens.
         .call_at(1.0, move |_| {
-            scale.eventually(60.0, "the login program's environment in the container", || {
-                docker.exec(&["test", "-s", env]).is_ok()
-            })?;
+            scale.eventually(
+                60.0,
+                "the login program's environment in the container",
+                || docker.exec(&["test", "-s", env]).is_ok(),
+            )?;
             docker.exec(&["sh", "-c", &format!("cp {next} {script} && touch {gate}")])?;
             Ok(())
         })
@@ -471,44 +522,92 @@ pub fn agent_login_terminal(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(25.0)
         .run()?;
     super::agent::waited(&out)?;
-    ensure!(out.dump.zones.is_none(), "the login zone closed: {:?}", out.dump.zones);
-    ensure!(super::agent::messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
+    ensure!(
+        out.dump.zones.is_none(),
+        "the login zone closed: {:?}",
+        out.dump.zones
+    );
+    ensure!(
+        super::agent::messages(&out) == ["user \"hi\"", "agent \"Hello!\""],
+        "messages: {:?}",
+        out.dump.agent
+    );
     ensure!(
         super::agent::has_notice(&out, "the agent is started again after its login"),
         "no restart notice: {:?}",
         out.dump.agent
     );
     let recorded = ssh.container.exec(&["cat", env])?;
-    ensure!(recorded.lines().any(|l| l == "LOGIN_MODE=device"), "LOGIN_MODE not applied: {recorded}");
-    ensure!(!recorded.lines().any(|l| l == "PATH=/nowhere"), "PATH applied: {recorded}");
+    ensure!(
+        recorded.lines().any(|l| l == "LOGIN_MODE=device"),
+        "LOGIN_MODE not applied: {recorded}"
+    );
+    ensure!(
+        !recorded.lines().any(|l| l == "PATH=/nowhere"),
+        "PATH applied: {recorded}"
+    );
     let sent = ssh.container.exec(&["cat", first])?;
-    ensure!(!sent.contains("\"authenticate\"") && !sent.contains("\"session/prompt\""), "the first agent was sent: {sent}");
+    ensure!(
+        !sent.contains("\"authenticate\"") && !sent.contains("\"session/prompt\""),
+        "the first agent was sent: {sent}"
+    );
     let sent = ssh.container.exec(&["cat", second])?;
-    let prompts = sent.lines().filter(|line| line.contains("\"session/prompt\"")).count();
-    ensure!(prompts == 1 && sent.contains("\"text\":\"hi\""), "the agent started again was sent `hi` once: {sent}");
-    ensure!(sent.contains("\"session/new\""), "no new conversation: {sent}");
+    let prompts = sent
+        .lines()
+        .filter(|line| line.contains("\"session/prompt\""))
+        .count();
+    ensure!(
+        prompts == 1 && sent.contains("\"text\":\"hi\""),
+        "the agent started again was sent `hi` once: {sent}"
+    );
+    ensure!(
+        sent.contains("\"session/new\""),
+        "no new conversation: {sent}"
+    );
     let listed = parse_list(&ssh.container.helper(&["list"])?);
-    ensure!(listed.len() == 1 && !listed[0].attached, "root's server lists {listed:?}");
+    ensure!(
+        listed.len() == 1 && !listed[0].attached,
+        "root's server lists {listed:?}"
+    );
     // `remote-login-environment`: the agent started again after the login
     // got the login shell's environment, as the first agent and the login
     // program did.
     let read = |path: &str| -> Result<Vec<String>> {
-        Ok(ssh.container.exec(&["cat", path])?.lines().map(str::to_string).collect())
+        Ok(ssh
+            .container
+            .exec(&["cat", path])?
+            .lines()
+            .map(str::to_string)
+            .collect())
     };
     let (first_vars, second_vars, login_vars) = (read(first_env)?, read(second_env)?, read(env)?);
     ctx.save("second.env", second_vars.join("\n"));
     let value = |vars: &[String], name: &str| {
-        vars.iter().find_map(|line| line.strip_prefix(&format!("{name}=")).map(str::to_string))
+        vars.iter()
+            .find_map(|line| line.strip_prefix(&format!("{name}=")).map(str::to_string))
     };
     let path = value(&second_vars, "PATH").unwrap_or_default();
-    ensure!(path.starts_with(&format!("{agent_dir}:")), "the restarted agent's PATH: {path:?}");
-    for (name, expected) in [("HOME", Some("/root")), ("BRINDLE_E2E_PROFILE", Some("1")), ("BRINDLE_E2E_BASHRC", Some("1"))] {
+    ensure!(
+        path.starts_with(&format!("{agent_dir}:")),
+        "the restarted agent's PATH: {path:?}"
+    );
+    for (name, expected) in [
+        ("HOME", Some("/root")),
+        ("BRINDLE_E2E_PROFILE", Some("1")),
+        ("BRINDLE_E2E_BASHRC", Some("1")),
+    ] {
         let got = value(&second_vars, name);
-        ensure!(got.as_deref() == expected, "the restarted agent's {name}: {got:?}");
+        ensure!(
+            got.as_deref() == expected,
+            "the restarted agent's {name}: {got:?}"
+        );
     }
     for name in ["HOME", "BRINDLE_E2E_PROFILE", "BRINDLE_E2E_BASHRC", "PATH"] {
-        let (restarted, started, login) =
-            (value(&second_vars, name), value(&first_vars, name), value(&login_vars, name));
+        let (restarted, started, login) = (
+            value(&second_vars, name),
+            value(&first_vars, name),
+            value(&login_vars, name),
+        );
         ensure!(
             restarted == started && restarted == login,
             "{name}: restarted {restarted:?}, first {started:?}, login program {login:?}"
@@ -532,7 +631,13 @@ fn static_fake_agent() -> Result<Option<PathBuf>> {
         }
         return Ok(None);
     }
-    fake_agent::check_built_by(&FakeAgent { path: path.clone(), named: false }, STATIC_LINUX_BUILD)?;
+    fake_agent::check_built_by(
+        &FakeAgent {
+            path: path.clone(),
+            named: false,
+        },
+        STATIC_LINUX_BUILD,
+    )?;
     Ok(Some(path))
 }
 
@@ -561,9 +666,16 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
     ssh.container.exec(&["chmod", "755", agent])?;
     for (label, dir, remote) in [
         ("default", "/root/.cache/brindle/attachments", String::new()),
-        ("dir", "/root/kept", ", attachments_dir = \"/root/kept\"".to_string()),
+        (
+            "dir",
+            "/root/kept",
+            ", attachments_dir = \"/root/kept\"".to_string(),
+        ),
     ] {
-        let (script, received) = (format!("/root/{label}.script"), format!("/root/{label}.jsonl"));
+        let (script, received) = (
+            format!("/root/{label}.script"),
+            format!("/root/{label}.jsonl"),
+        );
         let local = Script::initialized(Path::new(&received), super::attach::EMBEDS)
             .step("expect session/new")
             .step(r#"respond {"sessionId":"s1"}"#)
@@ -572,8 +684,15 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
             .step(stop("end_turn"))
             .write(ctx, label)?;
         ssh.container.copy_to(&local, &script)?;
-        let config = ssh.agent_profile(AGENT_PROFILE, agent, &script).replacen(" }\n", &format!("{remote} }}\n"), 1);
-        let run = needs.run(ctx, label, &config).agent(AGENT_PROFILE).wait_for(READY);
+        let config = ssh.agent_profile(AGENT_PROFILE, agent, &script).replacen(
+            " }\n",
+            &format!("{remote} }}\n"),
+            1,
+        );
+        let run = needs
+            .run(ctx, label, &config)
+            .agent(AGENT_PROFILE)
+            .wait_for(READY);
         let out = super::attach::send_output(ctx, run, true, 2, "echo r-$((1+1))", "r-2")
             .wait_for("draft index=0")
             .send("look")
@@ -582,7 +701,11 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
             .dump_at(30.0)
             .run()?;
         super::agent::waited(&out)?;
-        let kept = ssh.container.exec(&["sh", "-c", &format!("find {dir} -type f ! -name expires -exec cat {{}} +")])?;
+        let kept = ssh.container.exec(&[
+            "sh",
+            "-c",
+            &format!("find {dir} -type f ! -name expires -exec cat {{}} +"),
+        ])?;
         ensure!(kept == "r-2", "{label}: kept under {dir}: {kept:?}");
         let sent = ssh.container.exec(&["cat", &received])?;
         ensure!(
@@ -595,16 +718,20 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
     // machine named `.png` that is text by its bytes is uploaded as text,
     // though the agent takes images.
     let (script, received) = ("/root/png.script", "/root/png.jsonl");
-    let local = Script::initialized(Path::new(received), r#"{"promptCapabilities":{"embeddedContext":true,"image":true}}"#)
-        .step("expect session/new")
-        .step(r#"respond {"sessionId":"s1"}"#)
-        .step("expect session/prompt")
-        .step(says("Hello!"))
-        .step(stop("end_turn"))
-        .write(ctx, "png")?;
+    let local = Script::initialized(
+        Path::new(received),
+        r#"{"promptCapabilities":{"embeddedContext":true,"image":true}}"#,
+    )
+    .step("expect session/new")
+    .step(r#"respond {"sessionId":"s1"}"#)
+    .step("expect session/prompt")
+    .step(says("Hello!"))
+    .step(stop("end_turn"))
+    .write(ctx, "png")?;
     ssh.container.copy_to(&local, script)?;
     let notes = ctx.dir.join("notes.png");
-    std::fs::write(&notes, "not-a-picture\n").map_err(|e| format!("writing {}: {e}", notes.display()))?;
+    std::fs::write(&notes, "not-a-picture\n")
+        .map_err(|e| format!("writing {}: {e}", notes.display()))?;
     let config = ssh.agent_profile(AGENT_PROFILE, agent, script);
     let out = needs
         .run(ctx, "png", &config)
@@ -619,7 +746,10 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     super::agent::waited(&out)?;
     let attached = out.dump.agent_attached(1);
-    ensure!(attached.len() == 1 && attached[0].contains(r#"kind=text "#), "png: attached {attached:?}");
+    ensure!(
+        attached.len() == 1 && attached[0].contains(r#"kind=text "#),
+        "png: attached {attached:?}"
+    );
     let sent = ssh.container.exec(&["cat", received])?;
     ensure!(
         sent.contains("\"text\":\"not-a-picture\\n\"") && !sent.contains("\"type\":\"image\""),
@@ -812,14 +942,16 @@ pub fn ssh_reattach_background(ctx: &Ctx) -> Result<Outcome> {
     let tabs = &first.dump.tabs;
     ensure!(tabs.len() == 2 && tabs[0].1, "tabs: {tabs:?}");
     let docker = ssh.container.docker.clone();
-    ctx.scale().poll(10.0, "the SSH tab's session detached", || {
-        let sessions = docker.sessions()?;
-        Ok(matches!(sessions.as_slice(), [session] if !session.attached).then_some(()))
-    })?;
-    ctx.scale().poll(10.0, "the local tab's session detached", || {
-        let local = local_sessions(&ctx.helper, &ctx.server_dir)?;
-        Ok(matches!(local.as_slice(), [session] if !session.attached).then_some(()))
-    })?;
+    ctx.scale()
+        .poll(10.0, "the SSH tab's session detached", || {
+            let sessions = docker.sessions()?;
+            Ok(matches!(sessions.as_slice(), [session] if !session.attached).then_some(()))
+        })?;
+    ctx.scale()
+        .poll(10.0, "the local tab's session detached", || {
+            let local = local_sessions(&ctx.helper, &ctx.server_dir)?;
+            Ok(matches!(local.as_slice(), [session] if !session.attached).then_some(()))
+        })?;
 
     let (helper, server_dir, scale) = (ctx.helper.clone(), ctx.server_dir.clone(), ctx.scale());
     let second = needs
@@ -832,7 +964,10 @@ pub fn ssh_reattach_background(ctx: &Ctx) -> Result<Outcome> {
             })?;
             docker.exec(&["touch", "/tmp/go"])?;
             scale.poll(10.0, "the SSH tab's program drawn", || {
-                Ok(docker.exec(&["test", "-e", "/tmp/drawn"]).is_ok().then_some(()))
+                Ok(docker
+                    .exec(&["test", "-e", "/tmp/drawn"])
+                    .is_ok()
+                    .then_some(()))
             })?;
             let local = scale.poll(10.0, "the restored local tab", || {
                 Ok(local_sessions(&helper, &server_dir)?
@@ -937,8 +1072,14 @@ pub fn mixed_tab(ctx: &Ctx) -> Result<Outcome> {
     let lines = |active: usize| {
         let mark = |id: usize| if id == active { " active" } else { "" };
         [
-            format!("id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"{}", mark(1)),
-            format!("id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"{SSH_PROFILE}\" host=\"{host}\"{}", mark(2)),
+            format!(
+                "id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"{}",
+                mark(1)
+            ),
+            format!(
+                "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"{SSH_PROFILE}\" host=\"{host}\"{}",
+                mark(2)
+            ),
         ]
     };
     let first = needs
@@ -956,7 +1097,11 @@ pub fn mixed_tab(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(15.0)
         .run()?;
     no_waits_left(&first.dump)?;
-    ensure!(first.dump.zone_list == lines(2), "first: zones {:#?}", first.dump.zone_list);
+    ensure!(
+        first.dump.zone_list == lines(2),
+        "first: zones {:#?}",
+        first.dump.zone_list
+    );
 
     let restored = needs
         .run(ctx, "restored", &config)
@@ -968,8 +1113,16 @@ pub fn mixed_tab(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(12.0)
         .run()?;
     no_waits_left(&restored.dump)?;
-    ensure!(restored.dump.tabs.len() == 1, "restored: tabs {:?}", restored.dump.tabs);
-    ensure!(restored.dump.zone_list == lines(1), "restored: zones {:#?}", restored.dump.zone_list);
+    ensure!(
+        restored.dump.tabs.len() == 1,
+        "restored: tabs {:?}",
+        restored.dump.tabs
+    );
+    ensure!(
+        restored.dump.zone_list == lines(1),
+        "restored: zones {:#?}",
+        restored.dump.zone_list
+    );
 
     // Nothing records the tab in this state directory, so the sweeps bring
     // it back: the local zone from this machine's, the SSH zone from the
@@ -987,8 +1140,16 @@ pub fn mixed_tab(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(15.0)
         .run()?;
     no_waits_left(&swept.dump)?;
-    ensure!(swept.dump.tabs.len() == 3, "swept: tabs {:?}", swept.dump.tabs);
-    ensure!(swept.dump.zones.is_none(), "swept: the SSH tab's zones {:?}", swept.dump.zone_list);
+    ensure!(
+        swept.dump.tabs.len() == 3,
+        "swept: tabs {:?}",
+        swept.dump.tabs
+    );
+    ensure!(
+        swept.dump.zones.is_none(),
+        "swept: the SSH tab's zones {:?}",
+        swept.dump.zone_list
+    );
 
     ssh.container.stop()?;
     let stopped = needs
@@ -1002,7 +1163,11 @@ pub fn mixed_tab(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(15.0)
         .run()?;
     no_waits_left(&stopped.dump)?;
-    ensure!(stopped.dump.zone_list == lines(2), "stopped: zones {:#?}", stopped.dump.zone_list);
+    ensure!(
+        stopped.dump.zone_list == lines(2),
+        "stopped: zones {:#?}",
+        stopped.dump.zone_list
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1179,7 +1344,8 @@ impl Cut {
         // limit, and never the local core's wording.
         let line = log_line(&self.log, &ended).ok_or("the link's end isn't in Brindle's log")?;
         ensure!(
-            line.contains(&format!("{ended} (")) && !line.contains("the terminal server closed the connection"),
+            line.contains(&format!("{ended} ("))
+                && !line.contains("the terminal server closed the connection"),
             "the link ended without a cause of its own: {line:?}"
         );
         ensure!(
@@ -1335,19 +1501,24 @@ pub fn ssh_restored_closed(ctx: &Ctx) -> Result<Outcome> {
     let tabs = &first.dump.tabs;
     ensure!(tabs.len() == 2 && tabs[1].1, "tabs: {tabs:?}");
     let docker = ssh.container.docker.clone();
-    ctx.scale().poll(10.0, "the SSH tab's session detached", || {
-        let sessions = docker.sessions()?;
-        Ok(matches!(sessions.as_slice(), [session] if !session.attached).then_some(()))
-    })?;
-    ctx.scale().poll(10.0, "the local tab's session detached", || {
-        let local = local_sessions(&ctx.helper, &ctx.server_dir)?;
-        Ok(matches!(local.as_slice(), [session] if !session.attached).then_some(()))
-    })?;
+    ctx.scale()
+        .poll(10.0, "the SSH tab's session detached", || {
+            let sessions = docker.sessions()?;
+            Ok(matches!(sessions.as_slice(), [session] if !session.attached).then_some(()))
+        })?;
+    ctx.scale()
+        .poll(10.0, "the local tab's session detached", || {
+            let local = local_sessions(&ctx.helper, &ctx.server_dir)?;
+            Ok(matches!(local.as_slice(), [session] if !session.attached).then_some(()))
+        })?;
     ssh.container.stop()?;
     let (host, port) = (ssh.host.clone(), ssh.port);
-    ctx.scale().poll(10.0, "the stopped fixture's port refusing", || {
-        Ok(TcpStream::connect((host.as_str(), port)).is_err().then_some(()))
-    })?;
+    ctx.scale()
+        .poll(10.0, "the stopped fixture's port refusing", || {
+            Ok(TcpStream::connect((host.as_str(), port))
+                .is_err()
+                .then_some(()))
+        })?;
 
     let endpoint = format!("root@{}:{}", ssh.host, ssh.port);
     let checks = ctx.dir.join("checks.txt");
@@ -1375,11 +1546,7 @@ pub fn ssh_restored_closed(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(40.0)
         .run()?;
     no_waits_left(&second.dump)?;
-    ensure!(
-        second.dump.tabs.len() == 1,
-        "tabs: {:?}",
-        second.dump.tabs
-    );
+    ensure!(second.dump.tabs.len() == 1, "tabs: {:?}", second.dump.tabs);
     ensure!(
         fs::read_to_string(&checks).is_ok(),
         "the closed tab's connection wasn't checked"
@@ -1417,9 +1584,11 @@ impl ClosedTab {
     fn run(&self, brindle: u32) -> Result {
         let scale = self.scale;
         let withdrawn = format!("not waiting for {}'s sessions any more", self.endpoint);
-        scale.poll(30.0, "the SSH tab closed, withdrawing the launch's wait", || {
-            Ok((logged(&self.log, &withdrawn) > 0).then_some(()))
-        })?;
+        scale.poll(
+            30.0,
+            "the SSH tab closed, withdrawing the launch's wait",
+            || Ok((logged(&self.log, &withdrawn) > 0).then_some(())),
+        )?;
         let closed = Instant::now();
         // It was dialling the stopped endpoint until then.
         let failed = format!("can't connect to {}", self.endpoint);
@@ -1512,7 +1681,10 @@ pub fn offline(ctx: &Ctx) -> Result<Outcome> {
             return Err(format!("no offline row for {endpoint}: {palette:?}"));
         };
         let row = &palette[at];
-        ensure!(row.contains(cause), "{endpoint}'s row doesn't say {cause:?}: {row:?}");
+        ensure!(
+            row.contains(cause),
+            "{endpoint}'s row doesn't say {cause:?}: {row:?}"
+        );
         offline_rows.push(at);
     }
     // Nothing is detached anywhere, and every endpoint has answered: the
@@ -1558,7 +1730,9 @@ pub fn palette_slow_host(ctx: &Ctx) -> Result<Outcome> {
     const INTERVAL: f64 = 3.0;
     // Under ssh's keepalive limit (about 15 s), with room for the pause.
     if ctx.secs(INTERVAL) >= 12.0 {
-        return Ok(Outcome::Skip("BRINDLE_E2E_SLOW stretches the palette step past ssh's 15 s keepalive limit".into()));
+        return Ok(Outcome::Skip(
+            "BRINDLE_E2E_SLOW stretches the palette step past ssh's 15 s keepalive limit".into(),
+        ));
     }
     let needs = match Needs::check(ctx)? {
         Ok(needs) => needs,
@@ -1572,20 +1746,26 @@ pub fn palette_slow_host(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("left-2")
         .dump_at(5.0)
         .run()?;
-    let left = ctx.scale().poll(10.0, "the first run's shell detached", || {
-        let sessions = local_sessions(&ctx.helper, &ctx.server_dir)?;
-        Ok(match sessions.as_slice() {
-            [session] if !session.attached => Some(session.clone()),
-            _ => None,
-        })
-    })?;
+    let left = ctx
+        .scale()
+        .poll(10.0, "the first run's shell detached", || {
+            let sessions = local_sessions(&ctx.helper, &ctx.server_dir)?;
+            Ok(match sessions.as_slice() {
+                [session] if !session.attached => Some(session.clone()),
+                _ => None,
+            })
+        })?;
 
     let docker = ssh.container.docker.clone();
     let scale = ctx.scale();
     let stepped = ctx.dir.join("stepped");
     let seen = stepped.clone();
     let out = needs
-        .run(ctx, "second", &ssh.profile(SSH_PROFILE, "ssh-slow-host", true))
+        .run(
+            ctx,
+            "second",
+            &ssh.profile(SSH_PROFILE, "ssh-slow-host", true),
+        )
         .step_interval(INTERVAL)
         .modality("keyboard")
         .send(&format!("touch '{}'\r", stepped.display()))
@@ -1597,7 +1777,9 @@ pub fn palette_slow_host(ctx: &Ctx) -> Result<Outcome> {
             scale.poll(10.0, "Brindle's relay in the container", || {
                 Ok((!docker.relays()?.is_empty()).then_some(()))
             })?;
-            scale.poll(30.0, "the step before the palette's", || Ok(seen.exists().then_some(())))?;
+            scale.poll(30.0, "the step before the palette's", || {
+                Ok(seen.exists().then_some(()))
+            })?;
             docker.pause()
         })
         // Within `LIST_LIMIT` (2 s) of the palette's step, unstretched.
@@ -2019,7 +2201,6 @@ fn refused_port() -> Result<u16> {
         .map_err(|error| format!("finding a free port: {error}"))
 }
 
-
 /// The number after `prefix` on a line of the dumped screen.
 fn shown_pid(dump: &Dump, prefix: &str) -> Result<u32> {
     dump.screen
@@ -2042,9 +2223,13 @@ fn no_waits_left(dump: &Dump) -> Result {
 
 /// The harness's own tests of this file's parsers (`--self-test`).
 pub fn self_test() -> Result {
-    ensure!(stty_size("after=24 80", "after=") == Some((80, 24)), "stty size");
     ensure!(
-        stty_size("after=24", "after=").is_none() && stty_size("echo \"aft\"\"er=", "after=").is_none(),
+        stty_size("after=24 80", "after=") == Some((80, 24)),
+        "stty size"
+    );
+    ensure!(
+        stty_size("after=24", "after=").is_none()
+            && stty_size("echo \"aft\"\"er=", "after=").is_none(),
         "stty size junk"
     );
     let listed = parse_list(
@@ -2160,18 +2345,30 @@ impl Agent {
 /// `BRINDLE_REMOTE_E2E_REQUIRED=1` makes an error.
 fn remote_agent(ctx: &Ctx) -> Result<Option<Agent>> {
     use crate::common::server::{LINUX_HELPER_NAMES, beside, bin_paths};
-    let named = std::env::var_os("BRINDLE_REMOTE_AGENT").filter(|value| !value.is_empty()).map(PathBuf::from);
+    let named = std::env::var_os("BRINDLE_REMOTE_AGENT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
     let found = match &named {
         Some(path) => path.is_file().then(|| path.clone()),
-        None => beside(&bin_paths(&ctx.bin), &LINUX_HELPER_NAMES, &|path: &Path| path.is_file()),
+        None => beside(&bin_paths(&ctx.bin), &LINUX_HELPER_NAMES, &|path: &Path| {
+            path.is_file()
+        }),
     };
     let Some(path) = found else {
         if std::env::var("BRINDLE_REMOTE_E2E_REQUIRED").as_deref() == Ok("1") {
             let looked = named.map_or_else(
-                || format!("beside {} ({})", ctx.bin.display(), LINUX_HELPER_NAMES.join(", ")),
+                || {
+                    format!(
+                        "beside {} ({})",
+                        ctx.bin.display(),
+                        LINUX_HELPER_NAMES.join(", ")
+                    )
+                },
                 |path| format!("at {}", path.display()),
             );
-            return Err(format!("Linux remote helper not found {looked}; run `cargo build -p brindle-remote-agent`"));
+            return Err(format!(
+                "Linux remote helper not found {looked}; run `cargo build -p brindle-remote-agent`"
+            ));
         }
         return Ok(None);
     };
@@ -2296,17 +2493,20 @@ impl Container {
 
 impl Docker {
     fn wait_running(&self, ctx: &Ctx) -> Result {
-        ctx.scale().poll(10.0, "the Docker fixture container running", || {
-            let output = Command::new("docker")
-                .args(["inspect", "--format", "{{.State.Running}}", &self.name])
-                .output()
-                .map_err(|error| format!("probing Docker fixture container: {error}"))?;
-            if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true" {
-                Ok(Some(()))
-            } else {
-                Err(output_message(&output))
-            }
-        })
+        ctx.scale()
+            .poll(10.0, "the Docker fixture container running", || {
+                let output = Command::new("docker")
+                    .args(["inspect", "--format", "{{.State.Running}}", &self.name])
+                    .output()
+                    .map_err(|error| format!("probing Docker fixture container: {error}"))?;
+                if output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).trim() == "true"
+                {
+                    Ok(Some(()))
+                } else {
+                    Err(output_message(&output))
+                }
+            })
     }
 
     fn exec_output(&self, args: &[&str]) -> Result<Output> {
@@ -2566,7 +2766,8 @@ fn wait_for_ssh(ctx: &Ctx, identity: &Path, host: &str, port: u16) -> Result {
             .arg("printf BRINDLE_SSH_READY")
             .output()
             .map_err(|error| format!("probing fixture SSH server: {error}"))?;
-        if output.status.success() && String::from_utf8_lossy(&output.stdout) == "BRINDLE_SSH_READY" {
+        if output.status.success() && String::from_utf8_lossy(&output.stdout) == "BRINDLE_SSH_READY"
+        {
             Ok(Some(()))
         } else {
             Err(output_message(&output))
@@ -2601,7 +2802,10 @@ fn ssh_command(identity: &Path, port: u16) -> Command {
 /// Where a run labelled `label` logs its notifications
 /// (`BRINDLE_NOTIFY_LOG`): `<label>.notify` in the case's directory.
 fn notify_log(ctx: &Ctx, label: &str) -> String {
-    ctx.dir.join(format!("{label}.notify")).to_string_lossy().into_owned()
+    ctx.dir
+        .join(format!("{label}.notify"))
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn output_message(output: &Output) -> String {

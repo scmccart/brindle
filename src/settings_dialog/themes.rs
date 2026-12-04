@@ -42,7 +42,10 @@ pub struct ThemeKey {
 
 impl ThemeKey {
     fn of(entry: &ThemeEntry) -> Self {
-        Self { name: entry.name.clone(), custom: entry.custom }
+        Self {
+            name: entry.name.clone(),
+            custom: entry.custom,
+        }
     }
 
     fn names(&self, entry: &ThemeEntry) -> bool {
@@ -59,18 +62,32 @@ pub fn theme_entries(
     read: Result<toml_edit::DocumentMut, String>,
     fallback: &BTreeMap<String, Theme>,
 ) -> (Vec<ThemeEntry>, Option<String>) {
-    let (customs, note) = match read.and_then(|doc| config_edit::custom_themes(&doc).map_err(|shape| shape.describe(path))) {
+    let (customs, note) = match read
+        .and_then(|doc| config_edit::custom_themes(&doc).map_err(|shape| shape.describe(path)))
+    {
         Ok(customs) => (customs, None),
-        Err(note) => (fallback.iter().map(|(name, theme)| (name.clone(), Ok(theme.clone()))).collect(), Some(note)),
+        Err(note) => (
+            fallback
+                .iter()
+                .map(|(name, theme)| (name.clone(), Ok(theme.clone())))
+                .collect(),
+            Some(note),
+        ),
     };
     let entries = BUILTIN_THEMES
         .iter()
         .map(|name| ThemeEntry {
             name: name.to_string(),
             custom: false,
-            theme: Ok(builtin_theme(name).expect("every name in BUILTIN_THEMES is a built-in theme")),
+            theme: Ok(
+                builtin_theme(name).expect("every name in BUILTIN_THEMES is a built-in theme")
+            ),
         })
-        .chain(customs.into_iter().map(|(name, theme)| ThemeEntry { name, custom: true, theme }))
+        .chain(customs.into_iter().map(|(name, theme)| ThemeEntry {
+            name,
+            custom: true,
+            theme,
+        }))
         .collect();
     (entries, note)
 }
@@ -207,8 +224,12 @@ impl Slot {
             (Slot::Accent, Some(c)) => theme.accent = Some(c),
             (Slot::SearchMatchBackground, Some(c)) => theme.search_match_background = Some(c),
             (Slot::SearchMatchForeground, Some(c)) => theme.search_match_foreground = Some(c),
-            (Slot::SearchFocusedBackground, Some(c)) => theme.search_focused_match_background = Some(c),
-            (Slot::SearchFocusedForeground, Some(c)) => theme.search_focused_match_foreground = Some(c),
+            (Slot::SearchFocusedBackground, Some(c)) => {
+                theme.search_focused_match_background = Some(c)
+            }
+            (Slot::SearchFocusedForeground, Some(c)) => {
+                theme.search_focused_match_foreground = Some(c)
+            }
             (Slot::Ansi(i), Some(c)) => theme.ansi[i] = c,
         }
     }
@@ -270,14 +291,30 @@ pub struct Editor {
 }
 
 impl Editor {
-    fn new(original: Option<String>, name: String, theme: &Theme, return_to: Option<ThemeKey>) -> Self {
+    fn new(
+        original: Option<String>,
+        name: String,
+        theme: &Theme,
+        return_to: Option<ThemeKey>,
+    ) -> Self {
         let current = theme.with_effective_colors();
         let colors: Vec<String> = SLOTS
             .iter()
-            .map(|slot| slot.get(&current).map(|c| c.to_string()).unwrap_or_default())
+            .map(|slot| {
+                slot.get(&current)
+                    .map(|c| c.to_string())
+                    .unwrap_or_default()
+            })
             .collect();
         let initial = (name.clone(), colors.clone());
-        Self { original, return_to, name, colors, current, initial }
+        Self {
+            original,
+            return_to,
+            name,
+            colors,
+            current,
+            initial,
+        }
     }
 
     /// Parses the color of slot `ix`: `Ok(None)` is a cleared optional
@@ -291,7 +328,9 @@ impl Editor {
     }
 
     fn invalid_colors(&self) -> Vec<usize> {
-        (0..SLOTS.len()).filter(|&ix| self.parse_color(ix).is_err()).collect()
+        (0..SLOTS.len())
+            .filter(|&ix| self.parse_color(ix).is_err())
+            .collect()
     }
 
     fn name_result(&self, others: &[&str]) -> Result<String, String> {
@@ -364,7 +403,12 @@ pub struct ThemesState {
 impl ThemesState {
     /// The list read from `text` (the file at `path`), with the `active`
     /// theme selected, or brindle-dark when it can't be.
-    pub fn new(path: &Path, text: &FileText, active: String, fallback: BTreeMap<String, Theme>) -> Self {
+    pub fn new(
+        path: &Path,
+        text: &FileText,
+        active: String,
+        fallback: BTreeMap<String, Theme>,
+    ) -> Self {
         let mut state = Self {
             entries: Vec::new(),
             active,
@@ -382,7 +426,8 @@ impl ThemesState {
     /// read as themes, the list has the config in effect's, and [`Self::note`]
     /// says why.
     fn reload(&mut self, path: &Path, text: &FileText) {
-        let (entries, note) = theme_entries(path, config_edit::document_in(path, text), &self.fallback);
+        let (entries, note) =
+            theme_entries(path, config_edit::document_in(path, text), &self.fallback);
         self.entries = entries;
         self.note = note;
     }
@@ -423,7 +468,10 @@ impl ThemesState {
 
     /// Selects the active theme, else brindle-dark, else the first.
     fn select_active(&mut self) {
-        let ix = self.selectable_index(&self.active).or_else(|| self.selectable_index("brindle-dark")).unwrap_or(0);
+        let ix = self
+            .selectable_index(&self.active)
+            .or_else(|| self.selectable_index("brindle-dark"))
+            .unwrap_or(0);
         self.select_index(ix);
     }
 
@@ -450,7 +498,11 @@ impl ThemesState {
     }
 
     fn custom_names(&self) -> Vec<&str> {
-        self.entries.iter().filter(|e| e.custom).map(|e| e.name.as_str()).collect()
+        self.entries
+            .iter()
+            .filter(|e| e.custom)
+            .map(|e| e.name.as_str())
+            .collect()
     }
 
     /// Every theme a profile can choose: built-ins, then custom themes,
@@ -482,7 +534,11 @@ impl ThemesState {
                 let count = self.entries.len();
                 let mut ix = self.selected_index().unwrap_or(0);
                 for _ in 0..count {
-                    ix = if forward { (ix + 1) % count } else { (ix + count - 1) % count };
+                    ix = if forward {
+                        (ix + 1) % count
+                    } else {
+                        (ix + count - 1) % count
+                    };
                     if self.entries[ix].theme.is_ok() {
                         self.select_index(ix);
                         return Reply::Done(Step::Nothing);
@@ -498,7 +554,11 @@ impl ThemesState {
     pub fn select_edge(&mut self, last: bool) -> Reply {
         let readable = |ix: &usize| self.entries[*ix].theme.is_ok();
         let mut ixs = 0..self.entries.len();
-        let found = if last { ixs.rfind(readable) } else { ixs.find(readable) };
+        let found = if last {
+            ixs.rfind(readable)
+        } else {
+            ixs.find(readable)
+        };
         match found {
             Some(ix) => self.select(ix),
             None => Reply::Quiet,
@@ -507,7 +567,8 @@ impl ThemesState {
 
     /// A click on row `ix`: selects it in the list when it is readable.
     pub fn select(&mut self, ix: usize) -> Reply {
-        if matches!(self.mode, Mode::List) && self.entries.get(ix).is_some_and(|e| e.theme.is_ok()) {
+        if matches!(self.mode, Mode::List) && self.entries.get(ix).is_some_and(|e| e.theme.is_ok())
+        {
             self.select_index(ix);
             return Reply::Done(Step::Nothing);
         }
@@ -531,12 +592,16 @@ impl ThemesState {
     pub fn confirm(&mut self) -> Reply {
         match &self.mode {
             Mode::List => match self.selected_entry().filter(|e| e.theme.is_ok()) {
-                Some(entry) => Reply::Done(Step::Write(ConfigEdit::SetGlobalTheme { name: entry.name.clone() })),
+                Some(entry) => Reply::Done(Step::Write(ConfigEdit::SetGlobalTheme {
+                    name: entry.name.clone(),
+                })),
                 None => Reply::Quiet,
             },
             Mode::Editor(editor) => self.save_editor(editor),
             Mode::ConfirmDelete => {
-                let Some(name) = self.selected_entry().map(|e| e.name.clone()) else { return Reply::Quiet };
+                let Some(name) = self.selected_entry().map(|e| e.name.clone()) else {
+                    return Reply::Quiet;
+                };
                 self.mode = Mode::List;
                 Reply::Done(Step::Write(ConfigEdit::DeleteTheme { name }))
             }
@@ -551,7 +616,11 @@ impl ThemesState {
         if !editor.invalid_colors().is_empty() {
             return Reply::Refused("Fix the colors marked invalid first".into());
         }
-        let edit = ConfigEdit::SaveTheme { original: editor.original.clone(), name, theme: editor.current.clone() };
+        let edit = ConfigEdit::SaveTheme {
+            original: editor.original.clone(),
+            name,
+            theme: editor.current.clone(),
+        };
         Reply::Done(Step::Write(edit))
     }
 
@@ -606,7 +675,14 @@ impl ThemesState {
         if !matches!(self.mode, Mode::List) {
             return Reply::Quiet;
         }
-        let Some(ThemeEntry { name, theme: Ok(theme), .. }) = self.selected_entry().cloned() else { return Reply::Quiet };
+        let Some(ThemeEntry {
+            name,
+            theme: Ok(theme),
+            ..
+        }) = self.selected_entry().cloned()
+        else {
+            return Reply::Quiet;
+        };
         let name = config_edit::unused_name(&name, self.custom_names());
         self.mode = Mode::Editor(Editor::new(None, name, &theme, self.selected.clone()));
         Reply::Done(Step::Nothing)
@@ -619,25 +695,46 @@ impl ThemesState {
             return Reply::Quiet;
         }
         match self.selected_entry().cloned() {
-            Some(ThemeEntry { name, custom: true, theme: Ok(theme) }) => {
-                self.mode = Mode::Editor(Editor::new(Some(name.clone()), name, &theme, self.selected.clone()));
+            Some(ThemeEntry {
+                name,
+                custom: true,
+                theme: Ok(theme),
+            }) => {
+                self.mode = Mode::Editor(Editor::new(
+                    Some(name.clone()),
+                    name,
+                    &theme,
+                    self.selected.clone(),
+                ));
                 Reply::Done(Step::Nothing)
             }
-            Some(ThemeEntry { name, custom: false, .. }) => {
-                Reply::Refused(format!("{name:?} is built in: New makes an editable copy"))
-            }
-            Some(ThemeEntry { custom: true, theme: Err(_), .. }) | None => Reply::Quiet,
+            Some(ThemeEntry {
+                name,
+                custom: false,
+                ..
+            }) => Reply::Refused(format!("{name:?} is built in: New makes an editable copy")),
+            Some(ThemeEntry {
+                custom: true,
+                theme: Err(_),
+                ..
+            })
+            | None => Reply::Quiet,
         }
     }
 
     pub fn editor_can_save(&self) -> bool {
-        let Mode::Editor(editor) = &self.mode else { return false };
+        let Mode::Editor(editor) = &self.mode else {
+            return false;
+        };
         editor.invalid_colors().is_empty() && editor.name_result(&self.other_names(editor)).is_ok()
     }
 
     /// The other custom themes' names, which the edited one can't take.
     fn other_names(&self, editor: &Editor) -> Vec<&str> {
-        self.custom_names().into_iter().filter(|n| Some(*n) != editor.original.as_deref()).collect()
+        self.custom_names()
+            .into_iter()
+            .filter(|n| Some(*n) != editor.original.as_deref())
+            .collect()
     }
 
     /// The editor's name error, if its name can't be saved.
@@ -651,7 +748,9 @@ impl ThemesState {
         if !matches!(self.mode, Mode::List) {
             return Reply::Quiet;
         }
-        let Some(entry) = self.selected_entry() else { return Reply::Quiet };
+        let Some(entry) = self.selected_entry() else {
+            return Reply::Quiet;
+        };
         if !entry.custom {
             return Reply::Refused(format!("{:?} is built in and can't be deleted", entry.name));
         }
@@ -684,12 +783,18 @@ impl ThemesState {
     /// The editor's fields and their texts, in Tab order, when editing.
     pub fn editor_fields(&self) -> Option<Vec<(FieldId, String)>> {
         let editor = self.editor()?;
-        Some(FieldId::all().map(|field| (field, editor.field(field).to_string())).collect())
+        Some(
+            FieldId::all()
+                .map(|field| (field, editor.field(field).to_string()))
+                .collect(),
+        )
     }
 
     /// Clears the selection foreground; returns its field.
     pub fn clear_selection_foreground(&mut self) -> Option<FieldId> {
-        let Mode::Editor(editor) = &mut self.mode else { return None };
+        let Mode::Editor(editor) = &mut self.mode else {
+            return None;
+        };
         let field = FieldId::selection_foreground();
         editor.set_field(field, "");
         Some(field)
@@ -698,14 +803,17 @@ impl ThemesState {
     /// Whether the editor's selection foreground holds a color, so Clear
     /// has something to clear.
     pub fn selection_foreground_set(&self) -> bool {
-        self.editor().is_some_and(|editor| Slot::SelectionForeground.get(&editor.current).is_some())
+        self.editor()
+            .is_some_and(|editor| Slot::SelectionForeground.get(&editor.current).is_some())
     }
 
     /// Whether button `b` can be pressed (and focused) in this section.
     pub fn enabled(&self, b: Btn) -> bool {
         match b {
             Btn::Delete => self.selected_entry().is_some_and(|e| e.custom),
-            Btn::Edit => self.selected_entry().is_some_and(|e| e.custom && e.theme.is_ok()),
+            Btn::Edit => self
+                .selected_entry()
+                .is_some_and(|e| e.custom && e.theme.is_ok()),
             Btn::Clear => self.selection_foreground_set(),
             Btn::Save => self.editor_can_save(),
             Btn::New
@@ -735,10 +843,16 @@ impl ThemesState {
             Mode::Editor(editor) => format!(
                 "--- settings section={section} mode=editor name={:?} field={field:?} invalid={:?} can_save={} error={error:?}\n",
                 editor.name,
-                editor.invalid_colors().iter().map(|&ix| SLOTS[ix].label()).collect::<Vec<_>>(),
+                editor
+                    .invalid_colors()
+                    .iter()
+                    .map(|&ix| SLOTS[ix].label())
+                    .collect::<Vec<_>>(),
                 self.editor_can_save(),
             ),
-            Mode::ConfirmDelete => format!("--- settings section={section} mode=confirm-delete theme={selected:?}\n"),
+            Mode::ConfirmDelete => {
+                format!("--- settings section={section} mode=confirm-delete theme={selected:?}\n")
+            }
         }
     }
 }
@@ -768,7 +882,12 @@ background = "nope"
     }
 
     fn state(text: &str, active: &str) -> ThemesState {
-        ThemesState::new(path(), &Ok(Some(text.to_string())), active.into(), BTreeMap::new())
+        ThemesState::new(
+            path(),
+            &Ok(Some(text.to_string())),
+            active.into(),
+            BTreeMap::new(),
+        )
     }
 
     fn selected(state: &ThemesState) -> &str {
@@ -786,30 +905,54 @@ background = "nope"
         let path = path();
         let fallback = BTreeMap::from([("mine".to_string(), Theme::default())]);
         let customs = |entries: &[ThemeEntry]| -> Vec<String> {
-            entries.iter().filter(|e| e.custom).map(|e| e.name.clone()).collect()
+            entries
+                .iter()
+                .filter(|e| e.custom)
+                .map(|e| e.name.clone())
+                .collect()
         };
         let document = |read| config_edit::document_in(path, &config_edit::text_from(path, read));
 
         let (entries, note) = theme_entries(path, config_edit::parse("themes = 3\n"), &fallback);
-        assert_eq!(note.as_deref(), Some("themes in /c/config.toml is not a table"));
+        assert_eq!(
+            note.as_deref(),
+            Some("themes in /c/config.toml is not a table")
+        );
         assert_eq!(customs(&entries), ["mine"]);
-        assert_eq!(entries.len(), BUILTIN_THEMES.len() + 1, "the built-ins are listed too");
+        assert_eq!(
+            entries.len(),
+            BUILTIN_THEMES.len() + 1,
+            "the built-ins are listed too"
+        );
 
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         let (entries, note) = theme_entries(path, document(Err(denied)), &BTreeMap::new());
-        assert!(note.as_deref().unwrap().starts_with("reading /c/config.toml: "), "{note:?}");
+        assert!(
+            note.as_deref()
+                .unwrap()
+                .starts_with("reading /c/config.toml: "),
+            "{note:?}"
+        );
         assert!(customs(&entries).is_empty());
 
         let (entries, note) = theme_entries(path, document(Ok("[oops\n".into())), &fallback);
-        assert!(note.as_deref().unwrap().starts_with("/c/config.toml isn't valid TOML: "), "{note:?}");
+        assert!(
+            note.as_deref()
+                .unwrap()
+                .starts_with("/c/config.toml isn't valid TOML: "),
+            "{note:?}"
+        );
         assert_eq!(customs(&entries), ["mine"]);
 
         // A file that doesn't exist, or that holds its own themes, has no note.
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
         let (entries, note) = theme_entries(path, document(Err(missing)), &fallback);
         assert_eq!((note, customs(&entries)), (None, Vec::<String>::new()));
-        let (entries, note) =
-            theme_entries(path, config_edit::parse("[themes.own]\nbackground = \"#000000\"\n"), &fallback);
+        let (entries, note) = theme_entries(
+            path,
+            config_edit::parse("[themes.own]\nbackground = \"#000000\"\n"),
+            &fallback,
+        );
         assert_eq!((note, customs(&entries)), (None, vec!["own".to_string()]));
     }
 
@@ -823,17 +966,33 @@ background = "nope"
         // The editor saves a copy, renamed or not.
         themes.start_edit();
         themes.set_field(FieldId::Name, "ours");
-        let Reply::Done(Step::Write(ConfigEdit::SaveTheme { original, name, theme })) = themes.confirm() else {
+        let Reply::Done(Step::Write(ConfigEdit::SaveTheme {
+            original,
+            name,
+            theme,
+        })) = themes.confirm()
+        else {
             panic!("a save")
         };
-        assert_eq!((original.as_deref(), name.as_str()), (Some("spare"), "ours"));
+        assert_eq!(
+            (original.as_deref(), name.as_str()),
+            (Some("spare"), "ours")
+        );
         assert_eq!(theme.background, Color::hex(0x111111));
-        assert!(matches!(themes.mode, Mode::Editor(_)), "the editor stays open until the write is done");
+        assert!(
+            matches!(themes.mode, Mode::Editor(_)),
+            "the editor stays open until the write is done"
+        );
         themes.cancel();
         // The delete question deletes the selected theme.
         let text = Ok(Some(CONFIG.to_string()));
         assert_eq!(themes.request_delete(&text), Reply::Done(Step::Nothing));
-        assert_eq!(themes.confirm(), Reply::Done(Step::Write(ConfigEdit::DeleteTheme { name: "spare".into() })));
+        assert_eq!(
+            themes.confirm(),
+            Reply::Done(Step::Write(ConfigEdit::DeleteTheme {
+                name: "spare".into()
+            }))
+        );
         assert_eq!(themes.list_mode(), ListMode::List);
     }
 
@@ -842,13 +1001,22 @@ background = "nope"
         let mut themes = state(CONFIG, "mine");
         let text = Ok(Some(CONFIG.to_string()));
         // In use, built in, or the file can't be read.
-        assert!(matches!(themes.request_delete(&text), Reply::Refused(e) if e.contains("the global theme")));
+        assert!(
+            matches!(themes.request_delete(&text), Reply::Refused(e) if e.contains("the global theme"))
+        );
         themes.select(0);
-        assert!(matches!(themes.request_delete(&text), Reply::Refused(e) if e.contains("built in and can't be deleted")));
+        assert!(
+            matches!(themes.request_delete(&text), Reply::Refused(e) if e.contains("built in and can't be deleted"))
+        );
         themes.select(7);
         let unreadable = Err("reading /c/config.toml: denied".to_string());
-        assert_eq!(themes.request_delete(&unreadable), Reply::Refused("reading /c/config.toml: denied".into()));
-        assert!(matches!(themes.request_delete(&Ok(Some("[oops\n".into()))), Reply::Refused(e) if e.contains("not valid TOML")));
+        assert_eq!(
+            themes.request_delete(&unreadable),
+            Reply::Refused("reading /c/config.toml: denied".into())
+        );
+        assert!(
+            matches!(themes.request_delete(&Ok(Some("[oops\n".into()))), Reply::Refused(e) if e.contains("not valid TOML"))
+        );
         // A file that isn't there refers to nothing.
         assert_eq!(themes.request_delete(&Ok(None)), Reply::Done(Step::Nothing));
         themes.cancel();
@@ -858,7 +1026,10 @@ background = "nope"
         assert!(matches!(themes.confirm(), Reply::Refused(e) if e.contains("already exists")));
         themes.set_field(FieldId::Name, "spare");
         themes.set_field(FieldId::Color(1), "#12");
-        assert_eq!(themes.confirm(), Reply::Refused("Fix the colors marked invalid first".into()));
+        assert_eq!(
+            themes.confirm(),
+            Reply::Refused("Fix the colors marked invalid first".into())
+        );
     }
 
     /// The selection is kept by name, a built-in apart from a custom theme
@@ -869,7 +1040,10 @@ background = "nope"
         let mut themes = state(shadow, "tokyo-night");
         // The active theme is the custom one, which shadows the built-in.
         assert_eq!(themes.selected_index(), Some(BUILTIN_THEMES.len()));
-        let builtin = BUILTIN_THEMES.iter().position(|t| *t == "tokyo-night").unwrap();
+        let builtin = BUILTIN_THEMES
+            .iter()
+            .position(|t| *t == "tokyo-night")
+            .unwrap();
         themes.select(builtin);
         assert_eq!(themes.selected_index(), Some(builtin));
         assert_eq!(themes.preview(), builtin_theme("tokyo-night"));
@@ -883,27 +1057,43 @@ background = "nope"
         let mut themes = state(CONFIG, "mine");
         themes.start_edit();
         themes.set_field(FieldId::Name, "ours");
-        let Reply::Done(Step::Write(edit)) = themes.confirm() else { panic!("a save") };
+        let Reply::Done(Step::Write(edit)) = themes.confirm() else {
+            panic!("a save")
+        };
         let renamed = CONFIG.replace("mine", "ours");
         themes.written(&edit, path(), &Ok(Some(renamed.clone())));
-        assert_eq!((themes.list_mode(), selected(&themes), themes.active()), (ListMode::List, "ours", "ours"));
+        assert_eq!(
+            (themes.list_mode(), selected(&themes), themes.active()),
+            (ListMode::List, "ours", "ours")
+        );
 
         // Deleting spare, the last row, selects ours before it.
         themes.select_edge(true);
         assert_eq!(selected(&themes), "spare");
         themes.request_delete(&Ok(Some(renamed.clone())));
-        let Reply::Done(Step::Write(edit)) = themes.confirm() else { panic!("a delete") };
+        let Reply::Done(Step::Write(edit)) = themes.confirm() else {
+            panic!("a delete")
+        };
         let without = renamed.replace("[themes.spare]\nbackground = \"#111111\"\n", "");
         themes.written(&edit, path(), &Ok(Some(without.clone())));
         assert_eq!(selected(&themes), "ours");
         // Deleting a theme that leaves an unreadable one in its place goes
         // to the active theme.
-        let mut themes = state(&format!("{without}[themes.zz]\nbackground = \"#222222\"\n"), "brindle-dark");
+        let mut themes = state(
+            &format!("{without}[themes.zz]\nbackground = \"#222222\"\n"),
+            "brindle-dark",
+        );
         themes.select_edge(true);
         themes.request_delete(&Ok(Some(without.clone())));
-        let Reply::Done(Step::Write(edit)) = themes.confirm() else { panic!("a delete") };
+        let Reply::Done(Step::Write(edit)) = themes.confirm() else {
+            panic!("a delete")
+        };
         // broken is now last, where zz was.
-        themes.written(&edit, path(), &Ok(Some(without.replace("[themes.broken]", "[themes.zbroken]"))));
+        themes.written(
+            &edit,
+            path(),
+            &Ok(Some(without.replace("[themes.broken]", "[themes.zbroken]"))),
+        );
         assert_eq!(selected(&themes), "brindle-dark");
     }
 
@@ -954,7 +1144,14 @@ background = "nope"
         assert!(!themes.enabled(Btn::Clear));
         themes.set_field(FieldId::Color(0), "nope");
         assert!(!themes.enabled(Btn::Save));
-        for b in [Btn::New, Btn::Cancel, Btn::Apply, Btn::Discard, Btn::Keep, Btn::ConfirmDelete] {
+        for b in [
+            Btn::New,
+            Btn::Cancel,
+            Btn::Apply,
+            Btn::Discard,
+            Btn::Keep,
+            Btn::ConfirmDelete,
+        ] {
             assert!(themes.enabled(b), "{b:?}");
         }
     }
@@ -963,10 +1160,18 @@ background = "nope"
     fn every_theme_is_tagged_built_in_or_custom() {
         let themes = state(CONFIG, "mine");
         for entry in themes.entries() {
-            assert_eq!(entry.tag(), if entry.custom { "custom" } else { "built-in" }, "{}", entry.name);
+            assert_eq!(
+                entry.tag(),
+                if entry.custom { "custom" } else { "built-in" },
+                "{}",
+                entry.name
+            );
         }
         let tags: Vec<&str> = themes.entries().iter().map(ThemeEntry::tag).collect();
-        assert_eq!(tags.iter().filter(|t| **t == "built-in").count(), BUILTIN_THEMES.len());
+        assert_eq!(
+            tags.iter().filter(|t| **t == "built-in").count(),
+            BUILTIN_THEMES.len()
+        );
         assert_eq!(&tags[BUILTIN_THEMES.len()..], ["custom"; 3]);
         let mut themes = themes;
         themes.select(0);
@@ -985,7 +1190,11 @@ background = "nope"
         assert!(themes.enabled(Btn::Edit), "mine is a custom theme");
         // A custom theme that can't be read can't be selected, so Edit
         // stays where it was.
-        let broken = themes.entries().iter().position(|e| e.theme.is_err()).unwrap();
+        let broken = themes
+            .entries()
+            .iter()
+            .position(|e| e.theme.is_err())
+            .unwrap();
         assert_eq!(themes.select(broken), Reply::Quiet);
         assert!(themes.enabled(Btn::Edit));
     }
@@ -1009,7 +1218,10 @@ background = "nope"
         themes.select(0);
         let name = themes.selected_entry().unwrap().name.clone();
         let text = Ok(Some(CONFIG.to_string()));
-        assert_eq!(themes.request_delete(&text), Reply::Refused(format!("{name:?} is built in and can't be deleted")));
+        assert_eq!(
+            themes.request_delete(&text),
+            Reply::Refused(format!("{name:?} is built in and can't be deleted"))
+        );
         assert_eq!(themes.list_mode(), ListMode::List);
     }
 }

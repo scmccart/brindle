@@ -76,8 +76,14 @@ mod tests {
     #[test]
     fn a_windows_drive_path_keeps_its_drive_and_turns_its_separators() {
         assert_eq!(file("C:\\Users\\u\\a.rs", true), "file:///C:/Users/u/a.rs");
-        assert_eq!(file("c:/Users/u/a b.rs", true), "file:///c:/Users/u/a%20b.rs");
-        assert_eq!(file("D:\\t\\100%#1?.log", true), "file:///D:/t/100%25%231%3F.log");
+        assert_eq!(
+            file("c:/Users/u/a b.rs", true),
+            "file:///c:/Users/u/a%20b.rs"
+        );
+        assert_eq!(
+            file("D:\\t\\100%#1?.log", true),
+            "file:///D:/t/100%25%231%3F.log"
+        );
         assert_eq!(file("C:\\ñ.txt", true), "file:///C:/%C3%B1.txt");
         // A drive with no separator after it, and a bare drive.
         assert_eq!(file("C:a.rs", true), "file:///C:/a.rs");
@@ -86,7 +92,10 @@ mod tests {
 
     #[test]
     fn a_unc_path_names_its_server_as_the_host() {
-        assert_eq!(file("\\\\srv\\share\\a b.rs", true), "file://srv/share/a%20b.rs");
+        assert_eq!(
+            file("\\\\srv\\share\\a b.rs", true),
+            "file://srv/share/a%20b.rs"
+        );
         assert_eq!(file("//srv/share", true), "file://srv/share");
         assert_eq!(file("\\\\srv", true), "file://srv/");
     }

@@ -54,7 +54,9 @@ fn pick<'a>(rng: &mut XorShift, items: &[&'a str]) -> &'a str {
 
 fn name(rng: &mut XorShift, max: usize) -> String {
     let len = 1 + rng.below(max);
-    (0..len).map(|_| NAME_BYTES[rng.below(NAME_BYTES.len())] as char).collect()
+    (0..len)
+        .map(|_| NAME_BYTES[rng.below(NAME_BYTES.len())] as char)
+        .collect()
 }
 
 /// A path-ish string, with `%XX` escapes (valid and not) and separators.
@@ -64,7 +66,10 @@ fn path(rng: &mut XorShift) -> String {
         match rng.below(6) {
             0 => out.push_str(&format!("%{:02X}", rng.next() as u8)),
             1 => out.push_str(pick(rng, &["%20", "%2F", "%E2%82%AC", "%", "%G1", "%C3"])),
-            2 => out.push_str(pick(rng, &["/", "/", "\\", "C:", "C:/", "//", "\\\\srv\\share"])),
+            2 => out.push_str(pick(
+                rng,
+                &["/", "/", "\\", "C:", "C:/", "//", "\\\\srv\\share"],
+            )),
             3 => out.push(char::from_u32(0x80 + rng.below(0x500) as u32).unwrap_or('?')),
             _ => {
                 let len = 1 + rng.below(6);
@@ -85,7 +90,12 @@ pub(crate) fn status_body(rng: &mut XorShift) -> Vec<u8> {
     if rng.below(10) != 0 {
         parts.push(format!(
             "state={}",
-            pick(rng, &["idle", "working", "done", "blocked", "error", "clear", "bogus", ""])
+            pick(
+                rng,
+                &[
+                    "idle", "working", "done", "blocked", "error", "clear", "bogus", ""
+                ]
+            )
         ));
     }
     if rng.below(2) == 0 {
@@ -93,10 +103,16 @@ pub(crate) fn status_body(rng: &mut XorShift) -> Vec<u8> {
         parts.push(format!("id={}", segments.join("/")));
     }
     if rng.below(3) == 0 {
-        parts.push(format!("kind={}", pick(rng, &["permission", "question", "auth", "other"])));
+        parts.push(format!(
+            "kind={}",
+            pick(rng, &["permission", "question", "auth", "other"])
+        ));
     }
     if rng.below(3) == 0 {
-        parts.push(format!("progress={}", pick(rng, &["0", "50", "100", "101", "-1", "x", "999999999999"])));
+        parts.push(format!(
+            "progress={}",
+            pick(rng, &["0", "50", "100", "101", "-1", "x", "999999999999"])
+        ));
     }
     if rng.below(3) == 0 {
         parts.push(format!("app={}", name(rng, 12)));
@@ -140,10 +156,21 @@ pub(crate) fn status_body(rng: &mut XorShift) -> Vec<u8> {
 pub(crate) fn kitty_body(rng: &mut XorShift) -> Vec<u8> {
     let mut parts: Vec<String> = Vec::new();
     if rng.below(3) != 0 {
-        parts.push(format!("i={}", pick(rng, &["a", "b", "job", "q", "0", "a b", "", "x/y", "é"])));
+        parts.push(format!(
+            "i={}",
+            pick(rng, &["a", "b", "job", "q", "0", "a b", "", "x/y", "é"])
+        ));
     }
     if rng.below(2) == 0 {
-        parts.push(format!("p={}", pick(rng, &["title", "body", "buttons", "close", "?", "alive", "icon", "bogus"])));
+        parts.push(format!(
+            "p={}",
+            pick(
+                rng,
+                &[
+                    "title", "body", "buttons", "close", "?", "alive", "icon", "bogus"
+                ]
+            )
+        ));
     }
     if rng.below(2) == 0 {
         parts.push(format!("d={}", pick(rng, &["0", "0", "1", "x"])));
@@ -153,11 +180,17 @@ pub(crate) fn kitty_body(rng: &mut XorShift) -> Vec<u8> {
         parts.push("e=1".to_string());
     }
     for (key, values) in [
-        ("a", &["focus", "-focus", "report", "-focus,report", "wiggle"][..]),
+        (
+            "a",
+            &["focus", "-focus", "report", "-focus,report", "wiggle"][..],
+        ),
         ("c", &["0", "1"][..]),
         ("o", &["always", "unfocused", "invisible", "never"][..]),
         ("u", &["0", "1", "2", "9"][..]),
-        ("w", &["-1", "0", "1500", "-7", "x", "99999999999999999999"][..]),
+        (
+            "w",
+            &["-1", "0", "1500", "-7", "x", "99999999999999999999"][..],
+        ),
         ("s", &["c2lsZW50", "c3lzdGVt", "silent", "!!"][..]),
         ("f", &["a2l0dHk=", "?"][..]),
     ] {
@@ -194,7 +227,11 @@ pub(crate) fn kitty_body(rng: &mut XorShift) -> Vec<u8> {
 /// parsers act on, or noise.
 pub(crate) fn osc_body(rng: &mut XorShift) -> Vec<u8> {
     let text = match rng.below(14) {
-        0..=2 => format!("7;file://{}/{}", pick(rng, &["", "host", "localhost", "h:1"]), path(rng)),
+        0..=2 => format!(
+            "7;file://{}/{}",
+            pick(rng, &["", "host", "localhost", "h:1"]),
+            path(rng)
+        ),
         3 => format!("7;{}", path(rng)),
         4 => {
             let quote = pick(rng, &["", "\""]);
@@ -202,33 +239,113 @@ pub(crate) fn osc_body(rng: &mut XorShift) -> Vec<u8> {
         }
         // VS Code's directory report and command line, with its escapes.
         5 => {
-            let escape = pick(rng, &["", "\\\\", "\\x3b", "\\x5c", "\\x0a", "\\x07", "\\xff", "\\x", "\\q", ";", ";nonce"]);
-            let kind = pick(rng, &["P;Cwd=", "E;", "E", "P;IsWindows=True;", "C;cmdline_url="]);
+            let escape = pick(
+                rng,
+                &[
+                    "", "\\\\", "\\x3b", "\\x5c", "\\x0a", "\\x07", "\\xff", "\\x", "\\q", ";",
+                    ";nonce",
+                ],
+            );
+            let kind = pick(
+                rng,
+                &["P;Cwd=", "E;", "E", "P;IsWindows=True;", "C;cmdline_url="],
+            );
             format!("633;{kind}{}{escape}{}", path(rng), path(rng))
         }
         6 | 7 => {
             let number = pick(rng, &["133", "633"]);
-            let mark = pick(rng, &["A", "B", "C", "D", "D;0", "D;1", "D;-3", "D;x", "D;999999999999", "E", "F", ""]);
+            let mark = pick(
+                rng,
+                &[
+                    "A",
+                    "B",
+                    "C",
+                    "D",
+                    "D;0",
+                    "D;1",
+                    "D;-3",
+                    "D;x",
+                    "D;999999999999",
+                    "E",
+                    "F",
+                    "",
+                ],
+            );
             format!("{number};{mark}")
         }
         8 | 9 => return [b"7501;".as_slice(), &status_body(rng)].concat(),
         // ConEmu's progress: every state, a known one more often, and
         // percents in range, over it, negative and not numbers.
         10 if rng.below(2) == 0 => {
-            let state = pick(rng, &["0", "1", "1", "2", "3", "4", "4", "5", "7", "", "x", "01"]);
-            let percent = pick(rng, &["", ";0", ";30", ";100", ";250", ";-1", ";x", ";99999999999999999999", ";5;extra"]);
+            let state = pick(
+                rng,
+                &["0", "1", "1", "2", "3", "4", "4", "5", "7", "", "x", "01"],
+            );
+            let percent = pick(
+                rng,
+                &[
+                    "",
+                    ";0",
+                    ";30",
+                    ";100",
+                    ";250",
+                    ";-1",
+                    ";x",
+                    ";99999999999999999999",
+                    ";5;extra",
+                ],
+            );
             format!("9;4;{state}{percent}")
         }
-        10 => format!("{};{}", pick(rng, &["9", "777", "777;notify", "0009;x", "9;4"]), name(rng, 20)),
+        10 => format!(
+            "{};{}",
+            pick(rng, &["9", "777", "777;notify", "0009;x", "9;4"]),
+            name(rng, 20)
+        ),
         // UAPI.15's contexts: starts and ends of a few ids (so they nest,
         // update and end), escapes good and bad, long values, unknown
         // types and fields, and a missing or misplaced `start=`.
         11 if rng.below(2) == 0 => {
-            let id = pick(rng, &["a", "b", "c", "d", "a\\x3bb", "", "\\x", "\\x0a", "é"]);
-            let verb = pick(rng, &["start=", "start=", "start=", "end=", "type=shell;start=", "", "start"]);
-            let kind = pick(rng, &["", ";type=elevate", ";type=container", ";type=remote", ";type=shell", ";type=spaceship"]);
+            let id = pick(
+                rng,
+                &["a", "b", "c", "d", "a\\x3bb", "", "\\x", "\\x0a", "é"],
+            );
+            let verb = pick(
+                rng,
+                &[
+                    "start=",
+                    "start=",
+                    "start=",
+                    "end=",
+                    "type=shell;start=",
+                    "",
+                    "start",
+                ],
+            );
+            let kind = pick(
+                rng,
+                &[
+                    "",
+                    ";type=elevate",
+                    ";type=container",
+                    ";type=remote",
+                    ";type=shell",
+                    ";type=spaceship",
+                ],
+            );
             let long = "v".repeat(rng.below(300));
-            let field = pick(rng, &["", ";targetuser=root", ";container=web\\x3bdb", ";vm=\\xff", ";hostname=h\\q", ";pid=12", ";novalue"]);
+            let field = pick(
+                rng,
+                &[
+                    "",
+                    ";targetuser=root",
+                    ";container=web\\x3bdb",
+                    ";vm=\\xff",
+                    ";hostname=h\\q",
+                    ";pid=12",
+                    ";novalue",
+                ],
+            );
             format!("3008;{verb}{id}{kind}{field};comm={long}")
         }
         // OSC 22 pointer shapes: every first character, names Brindle
@@ -237,7 +354,23 @@ pub(crate) fn osc_body(rng: &mut XorShift) -> Vec<u8> {
             let first = pick(rng, &["", "=", ">", ">", "<", "?", "x"]);
             let names: Vec<&str> = (0..rng.below(5))
                 .map(|_| {
-                    pick(rng, &["pointer", "crosshair", "ew-resize", "text", "", "wait", "zoom-in", "__current__", "__default__", "Pointer", "é", "a b"])
+                    pick(
+                        rng,
+                        &[
+                            "pointer",
+                            "crosshair",
+                            "ew-resize",
+                            "text",
+                            "",
+                            "wait",
+                            "zoom-in",
+                            "__current__",
+                            "__default__",
+                            "Pointer",
+                            "é",
+                            "a b",
+                        ],
+                    )
                 })
                 .collect();
             format!("22;{first}{}", names.join(","))
@@ -245,7 +378,11 @@ pub(crate) fn osc_body(rng: &mut XorShift) -> Vec<u8> {
         13 if rng.below(4) != 0 => return [b"99;".as_slice(), &kitty_body(rng)].concat(),
         _ => {
             let len = rng.below(24);
-            return [format!("{};", rng.below(10_000)).into_bytes(), rng.bytes(len)].concat();
+            return [
+                format!("{};", rng.below(10_000)).into_bytes(),
+                rng.bytes(len),
+            ]
+            .concat();
         }
     };
     text.into_bytes()
@@ -265,9 +402,23 @@ pub(crate) fn stream(rng: &mut XorShift, pieces: usize) -> Vec<u8> {
                 out.extend_from_slice(TERMINATORS[rng.below(TERMINATORS.len())]);
             }
             6 => out.extend_from_slice(b"\x1bc"),
-            7 => out.extend_from_slice(pick(rng, &["\x1b[?1049h", "\x1b[?1049l", "\x1b[?2026h", "\x1b[?2026l"]).as_bytes()),
-            8 => out.extend_from_slice(pick(rng, &["\x1b[3J", "\x1b[J", "\x1b[2J", "\x1b[H", "\x1b[1;1H"]).as_bytes()),
-            9 => out.extend_from_slice(format!("\x1b[{};{}m", rng.below(110), rng.below(256)).as_bytes()),
+            7 => out.extend_from_slice(
+                pick(
+                    rng,
+                    &["\x1b[?1049h", "\x1b[?1049l", "\x1b[?2026h", "\x1b[?2026l"],
+                )
+                .as_bytes(),
+            ),
+            8 => out.extend_from_slice(
+                pick(
+                    rng,
+                    &["\x1b[3J", "\x1b[J", "\x1b[2J", "\x1b[H", "\x1b[1;1H"],
+                )
+                .as_bytes(),
+            ),
+            9 => out.extend_from_slice(
+                format!("\x1b[{};{}m", rng.below(110), rng.below(256)).as_bytes(),
+            ),
             10 => out.extend_from_slice(b"\r\n"),
             11 => {
                 let len = rng.below(40);
@@ -367,7 +518,10 @@ fn the_osc_scanner_finds_the_same_sequences_however_the_stream_is_cut() {
         assert_eq!(whole, cut, "stream {bytes:?}");
         found_any += whole.len();
     }
-    assert!(found_any > 0, "the generator never produced a sequence the scanner finds");
+    assert!(
+        found_any > 0,
+        "the generator never produced a sequence the scanner finds"
+    );
 }
 
 #[test]
@@ -390,14 +544,21 @@ fn pointer_stacks_stay_bounded_and_every_query_gets_a_well_formed_reply() {
                     .and_then(|rest| rest.strip_suffix("\x1b\\"))
                     .unwrap_or_else(|| panic!("reply {reply:?}"));
                 for answer in answers.split(',') {
-                    let known = ["0", "1"].contains(&answer) || Shape::from_name(answer.as_bytes()).is_some();
+                    let known = ["0", "1"].contains(&answer)
+                        || Shape::from_name(answer.as_bytes()).is_some();
                     assert!(known, "answer {answer:?} in {reply:?}");
                 }
             }
-            assert!(stacks.depth(Screen::Primary) <= STACK_DEPTH && stacks.depth(Screen::Alternate) <= STACK_DEPTH);
+            assert!(
+                stacks.depth(Screen::Primary) <= STACK_DEPTH
+                    && stacks.depth(Screen::Alternate) <= STACK_DEPTH
+            );
         }
     }
-    assert!(ops > 100 && replies > 10, "only {ops} pointer ops and {replies} replies");
+    assert!(
+        ops > 100 && replies > 10,
+        "only {ops} pointer ops and {replies} replies"
+    );
 }
 
 #[test]
@@ -407,16 +568,27 @@ fn kitty_chunks_hold_only_checked_ids_and_bounded_data() {
     let mut chunks = 0usize;
     for _ in 0..3000 {
         let body = kitty_body(&mut rng);
-        let Some(chunk) = kitty::parse(&body) else { continue };
+        let Some(chunk) = kitty::parse(&body) else {
+            continue;
+        };
         chunks += 1;
         if let Some(id) = &chunk.id {
-            assert_eq!(KittyId::parse(id.as_str().as_bytes()).as_ref(), Some(id), "body {body:?}");
+            assert_eq!(
+                KittyId::parse(id.as_str().as_bytes()).as_ref(),
+                Some(id),
+                "body {body:?}"
+            );
         }
         match &chunk.data {
             Data::Plain(bytes) => assert!(bytes.len() <= kitty::MAX_PAYLOAD),
             Data::Base64(bytes) => {
                 assert!(bytes.len() <= kitty::MAX_PAYLOAD);
-                assert!(bytes.iter().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(b)), "body {body:?}");
+                assert!(
+                    bytes
+                        .iter()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(b)),
+                    "body {body:?}"
+                );
             }
         }
         assert!(chunk.payload.is_text() || chunk.data.is_empty());
@@ -443,7 +615,10 @@ fn status_reports_survive_encode_and_a_second_parse() {
             let encoded = record.encode(&id);
             assert_eq!(
                 status::parse(encoded.as_bytes()),
-                Some(Message::Report { id: id.clone(), record: record.clone() }),
+                Some(Message::Report {
+                    id: id.clone(),
+                    record: record.clone()
+                }),
                 "body {:?} encoded as {encoded:?}",
                 String::from_utf8_lossy(&body),
             );

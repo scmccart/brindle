@@ -12,15 +12,12 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use std::os::windows::fs::MetadataExt;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree, WIN32_ERROR};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
     GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
     SetNamedSecurityInfoW,
-};
-use windows::Win32::Security::{
-    LABEL_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, SYSTEM_MANDATORY_LABEL_ACE, SetKernelObjectSecurity,
 };
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, GetAce, GetSecurityDescriptorControl,
@@ -29,16 +26,19 @@ use windows::Win32::Security::{
     SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER,
     TokenIntegrityLevel, TokenUser,
 };
+use windows::Win32::Security::{
+    LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SYSTEM_MANDATORY_LABEL_ACE,
+    SetKernelObjectSecurity,
+};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_DELETE,
-    FILE_WRITE_DATA, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-    GetLongPathNameW, MOVE_FILE_FLAGS, MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL, WRITE_DAC,
-    WRITE_OWNER,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA,
+    GETFINALPATHNAMEBYHANDLE_FLAGS, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    GetLongPathNameW, MOVE_FILE_FLAGS, MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
+    WRITE_DAC, WRITE_OWNER,
 };
-use std::os::windows::fs::MetadataExt;
 use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
@@ -46,11 +46,11 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{BOOL, HSTRING, PWSTR};
 
+use crate::access::{self, DirSecurity, Found, Label, Step};
 pub use crate::access::{
     Ace, Contents, Dacl, Integrity, Principal, Refusal, SYSTEM_SID, Side, dir_sddl, peer_allowed,
     pipe_sddl,
 };
-use crate::access::{self, DirSecurity, Found, Label, Step};
 use crate::server_dir::{self, EntryKind, ImageRemoval, LostRename, PruneDir};
 
 /// `ACCESS_ALLOWED_ACE_TYPE`: the only entry type [`Dacl`] reads a SID from.
@@ -583,7 +583,9 @@ pub fn prune_helper_copies(copies: &Path, keep: &str) -> Pruned {
             // A reparse point is never a build's copy, whatever it points to,
             // and is never descended into.
             let kind = match entry.metadata() {
-                Ok(metadata) if metadata.is_dir() && !is_reparse_point(metadata.file_attributes()) => {
+                Ok(metadata)
+                    if metadata.is_dir() && !is_reparse_point(metadata.file_attributes()) =>
+                {
                     EntryKind::Dir
                 }
                 Ok(_) | Err(_) => EntryKind::Other,
@@ -608,7 +610,9 @@ pub fn prune_helper_copies(copies: &Path, keep: &str) -> Pruned {
             PruneDir::Keep => {
                 let why = removal.err().map_or_else(
                     || "its image stays".to_string(),
-                    |error| format!("its image can't be removed, so a role may run from it: {error}"),
+                    |error| {
+                        format!("its image can't be removed, so a role may run from it: {error}")
+                    },
                 );
                 pruned.kept.push((dir, why));
             }
@@ -724,9 +728,14 @@ fn protected_dir_as(
     matches: &dyn Fn(&DirSecurity) -> bool,
 ) -> io::Result<ProtectedDir> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let failed = |what: String, error: io::Error| context(format_args!("{what} {}", path.display()), error);
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|error| failed("can't make the parent of".into(), error))?;
+    let failed =
+        |what: String, error: io::Error| context(format_args!("{what} {}", path.display()), error);
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| failed("can't make the parent of".into(), error))?;
     }
     // Held from here on: what is made, set aside or protected below is in
     // the parent that was checked.
@@ -753,7 +762,10 @@ fn protected_dir_as(
             (Step::SetAside, held) => {
                 // This process's own handle would stop the rename too.
                 drop(held);
-                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let aside = path.with_file_name(server_dir::untrusted_name(
                     &name,
                     std::process::id(),
@@ -762,11 +774,23 @@ fn protected_dir_as(
                 // Without `MOVEFILE_COPY_ALLOWED`: a link is renamed, never
                 // followed, and nothing is copied.
                 // SAFETY: both names are NUL-terminated and outlive the call.
-                unsafe { MoveFileExW(&HSTRING::from(path), &HSTRING::from(aside.as_path()), MOVE_FILE_FLAGS(0)) }
-                    .map_err(|error| failed(format!("can't set aside ({})", found_text(found)), os(error)))?;
+                unsafe {
+                    MoveFileExW(
+                        &HSTRING::from(path),
+                        &HSTRING::from(aside.as_path()),
+                        MOVE_FILE_FLAGS(0),
+                    )
+                }
+                .map_err(|error| {
+                    failed(
+                        format!("can't set aside ({})", found_text(found)),
+                        os(error),
+                    )
+                })?;
             }
             (Step::Reprotect, Some(handle)) => {
-                reprotect(&handle, path, sddl, matches).map_err(|error| failed("can't protect".into(), error))?;
+                reprotect(&handle, path, sddl, matches)
+                    .map_err(|error| failed("can't protect".into(), error))?;
                 return Ok(ProtectedDir {
                     path: path.to_path_buf(),
                     _handle: handle,
@@ -824,7 +848,8 @@ fn open_entry(path: &Path, access: u32, follow: bool) -> io::Result<OwnedHandle>
 /// Refuses `handle`, opened by `path`, when the system has it somewhere
 /// else: a directory on the way is a link.
 fn check_final_path(path: &Path, handle: &OwnedHandle) -> io::Result<()> {
-    let held = final_path(HANDLE(handle.as_raw_handle())).map_err(|error| context(path.display(), error))?;
+    let held = final_path(HANDLE(handle.as_raw_handle()))
+        .map_err(|error| context(path.display(), error))?;
     if server_dir::same_final_path(&long_path(path), &held) {
         return Ok(());
     }
@@ -843,7 +868,12 @@ fn hold_parent(path: &Path) -> io::Result<OwnedHandle> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} has no parent", path.display())))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} has no parent", path.display()),
+            )
+        })?;
     let handle = open_entry(parent, FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0, true)
         .map_err(|error| context(parent.display(), error))?;
     check_final_path(parent, &handle)?;
@@ -861,10 +891,16 @@ fn look_held(
 ) -> io::Result<(Found, Option<OwnedHandle>)> {
     // `FILE_LIST_DIRECTORY` is data access, which is what takes part in
     // sharing: a handle with only `READ_CONTROL` would block no rename.
-    let handle = match open_entry(path, FILE_LIST_DIRECTORY.0 | READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0, false) {
+    let handle = match open_entry(
+        path,
+        FILE_LIST_DIRECTORY.0 | READ_CONTROL.0 | FILE_READ_ATTRIBUTES.0,
+        false,
+    ) {
         Ok(handle) => handle,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Found::Missing, None)),
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok((Found::Other, None)),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Ok((Found::Other, None));
+        }
         Err(error) => return Err(context(path.display(), error)),
     };
     // Before anything is read from it or done to it: what is set aside or
@@ -873,7 +909,8 @@ fn look_held(
     let raw = HANDLE(handle.as_raw_handle());
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is open for the call and `info` is writable.
-    unsafe { GetFileInformationByHandle(raw, &mut info) }.map_err(|error| context(path.display(), os(error)))?;
+    unsafe { GetFileInformationByHandle(raw, &mut info) }
+        .map_err(|error| context(path.display(), os(error)))?;
     if is_reparse_point(info.dwFileAttributes) {
         return Ok((Found::Link, Some(handle)));
     }
@@ -893,8 +930,9 @@ fn final_path(handle: HANDLE) -> io::Result<String> {
     let mut buffer = vec![0u16; 1024];
     loop {
         // SAFETY: the handle is open and the buffer writable.
-        let len = unsafe { GetFinalPathNameByHandleW(handle, &mut buffer, GETFINALPATHNAMEBYHANDLE_FLAGS(0)) }
-            as usize;
+        let len = unsafe {
+            GetFinalPathNameByHandleW(handle, &mut buffer, GETFINALPATHNAMEBYHANDLE_FLAGS(0))
+        } as usize;
         if len == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -946,7 +984,10 @@ fn read_dir_security(handle: HANDLE) -> io::Result<DirSecurity> {
     })?;
     let _free = Local(descriptor.0);
     if owner.is_invalid() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "the object has no owner"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the object has no owner",
+        ));
     }
     // SAFETY: the owner SID points into the descriptor, which lives here.
     let owner = unsafe { sid_string(owner) }?;
@@ -1007,15 +1048,24 @@ fn create_dir_as(path: &Path, sddl: &str) -> io::Result<()> {
 fn set_security(path: &Path, security: &Security) -> io::Result<()> {
     let steps = [
         (WRITE_DAC.0, DACL_SECURITY_INFORMATION),
-        (WRITE_OWNER.0, OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION),
+        (
+            WRITE_OWNER.0,
+            OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
+        ),
     ];
     for (access, information) in steps {
-        let handle =
-            open_entry(path, access | READ_CONTROL.0, false).map_err(|error| context(path.display(), error))?;
+        let handle = open_entry(path, access | READ_CONTROL.0, false)
+            .map_err(|error| context(path.display(), error))?;
         // SAFETY: an open handle with the access the call needs, and a
         // valid descriptor that outlives it.
-        unsafe { SetKernelObjectSecurity(HANDLE(handle.as_raw_handle()), information, security.descriptor()) }
-            .map_err(|error| context(path.display(), os(error)))?;
+        unsafe {
+            SetKernelObjectSecurity(
+                HANDLE(handle.as_raw_handle()),
+                information,
+                security.descriptor(),
+            )
+        }
+        .map_err(|error| context(path.display(), os(error)))?;
     }
     Ok(())
 }
@@ -1043,7 +1093,8 @@ fn reprotect(
     let file = Security::from_sddl(&access::contained_file_sddl(sddl))?;
     for entry in std::fs::read_dir(path)? {
         let entry = entry?.path();
-        let metadata = std::fs::symlink_metadata(&entry).map_err(|error| context(entry.display(), error))?;
+        let metadata =
+            std::fs::symlink_metadata(&entry).map_err(|error| context(entry.display(), error))?;
         let attributes = metadata.file_attributes();
         let removed = if is_reparse_point(attributes) {
             if attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
@@ -1091,7 +1142,12 @@ pub fn open_elevated_file(path: &Path, open: FileOpen) -> io::Result<File> {
 /// [`open_elevated_file`], making a file with the descriptor `sddl` and
 /// requiring the owner `owner`.
 fn open_owned_file(path: &Path, open: FileOpen, sddl: &str, owner: &str) -> io::Result<File> {
-    let refused = |why: String| io::Error::new(io::ErrorKind::PermissionDenied, format!("refusing {}: {why}", path.display()));
+    let refused = |why: String| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("refusing {}: {why}", path.display()),
+        )
+    };
     // Applied only to a file this call makes.
     let security = Security::from_sddl(sddl)?;
     let (access, disposition) = match open {
@@ -1100,7 +1156,10 @@ fn open_owned_file(path: &Path, open: FileOpen, sddl: &str, owner: &str) -> io::
             if create { OPEN_ALWAYS } else { OPEN_EXISTING },
         ),
         // Appending only, as std's `append`, and reading its attributes.
-        FileOpen::Log => ((FILE_GENERIC_WRITE.0 & !FILE_WRITE_DATA.0) | FILE_READ_ATTRIBUTES.0, OPEN_ALWAYS),
+        FileOpen::Log => (
+            (FILE_GENERIC_WRITE.0 & !FILE_WRITE_DATA.0) | FILE_READ_ATTRIBUTES.0,
+            OPEN_ALWAYS,
+        ),
     };
     // SAFETY: the name is NUL-terminated and the attributes outlive the
     // call; the handle is owned below.
@@ -1121,11 +1180,14 @@ fn open_owned_file(path: &Path, open: FileOpen, sddl: &str, owner: &str) -> io::
     let raw = HANDLE(file.as_raw_handle());
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is open for the call and `info` is writable.
-    unsafe { GetFileInformationByHandle(raw, &mut info) }.map_err(|error| context(path.display(), os(error)))?;
+    unsafe { GetFileInformationByHandle(raw, &mut info) }
+        .map_err(|error| context(path.display(), os(error)))?;
     let facts = access::FileFacts {
         reparse_point: is_reparse_point(info.dwFileAttributes),
         links: info.nNumberOfLinks,
-        owner: read_dir_security(raw).map_err(|error| context(path.display(), error))?.owner,
+        owner: read_dir_security(raw)
+            .map_err(|error| context(path.display(), error))?
+            .owner,
     };
     access::check_file(&facts, owner).map_err(|refusal| refused(refusal.to_string()))?;
     Ok(file)
@@ -1151,11 +1213,16 @@ pub fn remove_untrusted(dir: &Path) -> Removed {
         return removed;
     };
     for entry in entries.flatten() {
-        if !entry.file_name().to_str().is_some_and(server_dir::is_untrusted_name) {
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(server_dir::is_untrusted_name)
+        {
             continue;
         }
         let path = entry.path();
-        let link = std::fs::symlink_metadata(&path).map(|metadata| is_reparse_point(metadata.file_attributes()));
+        let link = std::fs::symlink_metadata(&path)
+            .map(|metadata| is_reparse_point(metadata.file_attributes()));
         match link {
             Ok(true) => removed.kept.push((path, "it is a link".into())),
             // `remove_dir_all` opens what it removes without following it and
@@ -1163,10 +1230,14 @@ pub fn remove_untrusted(dir: &Path) -> Removed {
             // for a link after this check, or a link inside, is deleted as a
             // link and never descended into. A file set aside is removed as
             // a file (a file link as the link itself).
-            Ok(false) => match std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path)) {
-                Ok(()) => removed.removed += 1,
-                Err(error) => removed.kept.push((path, format!("can't remove it: {error}"))),
-            },
+            Ok(false) => {
+                match std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path)) {
+                    Ok(()) => removed.removed += 1,
+                    Err(error) => removed
+                        .kept
+                        .push((path, format!("can't remove it: {error}"))),
+                }
+            }
             Err(error) => removed.kept.push((path, format!("can't read it: {error}"))),
         }
     }
@@ -1597,7 +1668,9 @@ mod tests {
     fn own_protection() -> (String, impl Fn(&DirSecurity) -> bool) {
         let sid = own_sid().unwrap();
         let sddl = format!("O:{sid}D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)S:(ML;OICI;NW;;;ME)");
-        (sddl, move |found: &DirSecurity| access::matches_owned(found, &sid, Integrity::MEDIUM))
+        (sddl, move |found: &DirSecurity| {
+            access::matches_owned(found, &sid, Integrity::MEDIUM)
+        })
     }
 
     fn protect(path: &Path, contents: Contents) -> io::Result<ProtectedDir> {
@@ -1621,11 +1694,19 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap();
-        assert!(status.success(), "mklink /J {} {}", link.display(), target.display());
+        assert!(
+            status.success(),
+            "mklink /J {} {}",
+            link.display(),
+            target.display()
+        );
     }
 
     fn set_aside(dir: &Path) -> Vec<String> {
-        names(dir).into_iter().filter(|name| server_dir::is_untrusted_name(name)).collect()
+        names(dir)
+            .into_iter()
+            .filter(|name| server_dir::is_untrusted_name(name))
+            .collect()
     }
 
     #[test]
@@ -1659,7 +1740,9 @@ mod tests {
         junction(&path, &target);
         for contents in [Contents::Executables, Contents::State] {
             let held = protect(&path, contents).unwrap();
-            assert!(!is_reparse_point(std::fs::symlink_metadata(&path).unwrap().file_attributes()));
+            assert!(!is_reparse_point(
+                std::fs::symlink_metadata(&path).unwrap().file_attributes()
+            ));
             assert!(names(&path).is_empty(), "{:?}", names(&path));
             drop(held);
             std::fs::remove_dir(&path).unwrap();
@@ -1669,7 +1752,11 @@ mod tests {
         assert_eq!(read_security(&target), before);
         assert_eq!(set_aside(&dir).len(), 2, "{:?}", names(&dir));
         std::fs::remove_dir(&path).unwrap();
-        assert_eq!(remove_untrusted(&dir).removed, 0, "both set aside are links");
+        assert_eq!(
+            remove_untrusted(&dir).removed,
+            0,
+            "both set aside are links"
+        );
         assert_eq!(names(&target), ["planted.exe"]);
         for name in set_aside(&dir) {
             std::fs::remove_dir(dir.join(name)).unwrap();
@@ -1722,13 +1809,19 @@ mod tests {
         let held = protect(&path, Contents::State).unwrap();
         assert!(matches(&read_security(&path)), "{:?}", read_security(&path));
         assert_eq!(names(&path), ["core.lock", "core.log"]);
-        assert_eq!(std::fs::read_to_string(path.join("core.log")).unwrap(), "log");
+        assert_eq!(
+            std::fs::read_to_string(path.join("core.log")).unwrap(),
+            "log"
+        );
         let sid = own_sid().unwrap();
         for file in ["core.lock", "core.log"] {
             let found = read_security(&path.join(file));
             assert_eq!(found.owner, sid, "{file}");
             assert!(found.dacl.protected, "{file}: {found:?}");
-            assert!(found.dacl.allows_only(&[&sid, SYSTEM_SID]), "{file}: {found:?}");
+            assert!(
+                found.dacl.allows_only(&[&sid, SYSTEM_SID]),
+                "{file}: {found:?}"
+            );
         }
         assert_eq!(names(&target), ["outside"]);
         assert!(set_aside(&dir).is_empty(), "{:?}", names(&dir));
@@ -1745,7 +1838,10 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
         let linked = dir.join("brindle");
         junction(&linked, &target);
-        for path in [linked.join("server-elevated"), linked.join("deeper").join("server-elevated")] {
+        for path in [
+            linked.join("server-elevated"),
+            linked.join("deeper").join("server-elevated"),
+        ] {
             let error = protect(&path, Contents::Executables).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
             assert!(error.to_string().contains("resolves to"), "{error}");
@@ -1783,11 +1879,19 @@ mod tests {
         let mut buffer = vec![0u16; 1024];
         // SAFETY: the name is NUL-terminated and the buffer writable.
         let len = unsafe { GetShortPathNameW(&long, Some(&mut buffer)) } as usize;
-        assert!(len > 0 && len < buffer.len(), "{}", io::Error::last_os_error());
+        assert!(
+            len > 0 && len < buffer.len(),
+            "{}",
+            io::Error::last_os_error()
+        );
         let short = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
         let path = short.join("server-elevated");
         let held = protect(&path, Contents::Executables).unwrap();
-        assert!(hold_protected_dir_as(&path, &own_protection().1).unwrap().is_some());
+        assert!(
+            hold_protected_dir_as(&path, &own_protection().1)
+                .unwrap()
+                .is_some()
+        );
         drop(held);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1825,8 +1929,14 @@ mod tests {
         assert_eq!(read_security(&lock).owner, sid);
         {
             use std::io::Write as _;
-            open(&log, FileOpen::Log).unwrap().write_all(b"one\n").unwrap();
-            open(&log, FileOpen::Log).unwrap().write_all(b"two\n").unwrap();
+            open(&log, FileOpen::Log)
+                .unwrap()
+                .write_all(b"one\n")
+                .unwrap();
+            open(&log, FileOpen::Log)
+                .unwrap()
+                .write_all(b"two\n")
+                .unwrap();
         }
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "one\ntwo\n");
         let missing = open(&dir.join("absent.lock"), FileOpen::Lock { create: false }).unwrap_err();
@@ -1843,12 +1953,22 @@ mod tests {
         let target = dir.join("elsewhere");
         std::fs::create_dir(&target).unwrap();
         junction(&dir.join("holder-b-1.lock"), &target);
-        assert!(open(&dir.join("holder-b-1.lock"), FileOpen::Lock { create: true }).is_err());
+        assert!(
+            open(
+                &dir.join("holder-b-1.lock"),
+                FileOpen::Lock { create: true }
+            )
+            .is_err()
+        );
         assert!(names(&target).is_empty());
         // A file another owner made.
-        let error = open_owned_file(&lock, FileOpen::Lock { create: true }, &sddl, SYSTEM_SID).unwrap_err();
+        let error =
+            open_owned_file(&lock, FileOpen::Lock { create: true }, &sddl, SYSTEM_SID).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
-        assert!(error.to_string().contains(&format!("owned by {sid}")), "{error}");
+        assert!(
+            error.to_string().contains(&format!("owned by {sid}")),
+            "{error}"
+        );
         assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
         std::fs::remove_dir(dir.join("holder-b-1.lock")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

@@ -73,11 +73,18 @@ impl Hosts {
             entry.eager = wanted;
         }
         let before = self.entries.len();
-        self.entries.retain(|entry| entry.eager || entry.conn.is_some());
+        self.entries
+            .retain(|entry| entry.eager || entry.conn.is_some());
         changed |= self.entries.len() != before;
         for host in eager.iter().filter(|host| !host.is_local()) {
             if !self.entries.iter().any(|entry| entry.host == *host) {
-                self.entries.push(Entry { host: host.clone(), state: HostState::Connecting, conn: None, newest: 0, eager: true });
+                self.entries.push(Entry {
+                    host: host.clone(),
+                    state: HostState::Connecting,
+                    conn: None,
+                    newest: 0,
+                    eager: true,
+                });
                 changed = true;
             }
         }
@@ -95,7 +102,13 @@ impl Hosts {
                 LinkState::Connected => HostState::Connected,
                 LinkState::Offline(why) => HostState::Offline(why),
             };
-            self.entries.push(Entry { host: host.clone(), state, conn: Some(conn), newest: conn, eager: false });
+            self.entries.push(Entry {
+                host: host.clone(),
+                state,
+                conn: Some(conn),
+                newest: conn,
+                eager: false,
+            });
             return true;
         };
         let entry = &mut self.entries[ix];
@@ -125,17 +138,27 @@ impl Hosts {
     /// state)`, in order. Says whether any changed what the palette shows.
     pub fn apply_all(&mut self, batch: impl IntoIterator<Item = (Host, u64, LinkState)>) -> bool {
         // `|`, not `||`: every report applies, whatever the earlier ones did.
-        batch.into_iter().fold(false, |changed, (host, conn, state)| self.apply(&host, conn, state) | changed)
+        batch
+            .into_iter()
+            .fold(false, |changed, (host, conn, state)| {
+                self.apply(&host, conn, state) | changed
+            })
     }
 
     /// Each endpoint and its state, in the order they were first known.
     pub fn states(&self) -> Vec<(Host, HostState)> {
-        self.entries.iter().map(|entry| (entry.host.clone(), entry.state.clone())).collect()
+        self.entries
+            .iter()
+            .map(|entry| (entry.host.clone(), entry.state.clone()))
+            .collect()
     }
 
     #[cfg(test)]
     pub fn state(&self, host: &Host) -> Option<&HostState> {
-        self.entries.iter().find(|entry| entry.host == *host).map(|entry| &entry.state)
+        self.entries
+            .iter()
+            .find(|entry| entry.host == *host)
+            .map(|entry| &entry.state)
     }
 }
 
@@ -151,7 +174,8 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         })
     }
 
@@ -184,12 +208,23 @@ mod tests {
     fn an_ended_connection_leaves_only_an_eager_host() {
         let (mut hosts, a8, b9) = (Hosts::default(), ssh("A8"), ssh("B9"));
         assert!(hosts.want(std::slice::from_ref(&b9)));
-        assert_eq!(hosts.states(), [(b9.clone(), HostState::Connecting)], "listed before it reports");
+        assert_eq!(
+            hosts.states(),
+            [(b9.clone(), HostState::Connecting)],
+            "listed before it reports"
+        );
         hosts.apply(&a8, 1, LinkState::Connected);
         hosts.apply(&b9, 2, LinkState::Connected);
-        assert!(hosts.apply(&a8, 1, LinkState::Ended("the connection was no longer used".into())));
+        assert!(hosts.apply(
+            &a8,
+            1,
+            LinkState::Ended("the connection was no longer used".into())
+        ));
         assert_eq!(hosts.state(&a8), None);
-        assert!(!hosts.apply(&a8, 1, LinkState::Ended("again".into())), "an unknown host's end");
+        assert!(
+            !hosts.apply(&a8, 1, LinkState::Ended("again".into())),
+            "an unknown host's end"
+        );
         assert!(hosts.apply(&b9, 2, LinkState::Ended("refused".into())));
         assert_eq!(hosts.state(&b9), Some(&offline("refused")));
 
@@ -201,7 +236,11 @@ mod tests {
         assert_eq!(hosts.state(&b9), Some(&HostState::Connecting));
         hosts.apply(&a8, 4, LinkState::Connecting);
         hosts.apply(&a8, 3, LinkState::Ended("the old one".into()));
-        assert_eq!(hosts.state(&a8), Some(&HostState::Connecting), "a replaced connection's end");
+        assert_eq!(
+            hosts.state(&a8),
+            Some(&HostState::Connecting),
+            "a replaced connection's end"
+        );
     }
 
     /// 3.4: a batch of reports applies in order, every one of them, and
@@ -212,10 +251,20 @@ mod tests {
         let batch = vec![
             (a8.clone(), 1, LinkState::Connecting),
             (a8.clone(), 1, LinkState::Connected),
-            (b9.clone(), 2, LinkState::Offline("ssh: Connection refused".into())),
+            (
+                b9.clone(),
+                2,
+                LinkState::Offline("ssh: Connection refused".into()),
+            ),
         ];
         assert!(hosts.apply_all(batch));
-        assert_eq!(hosts.states(), [(a8.clone(), HostState::Connected), (b9.clone(), offline("ssh: Connection refused"))]);
+        assert_eq!(
+            hosts.states(),
+            [
+                (a8.clone(), HostState::Connected),
+                (b9.clone(), offline("ssh: Connection refused"))
+            ]
+        );
         // Nothing new: no change.
         assert!(!hosts.apply_all(vec![(a8.clone(), 1, LinkState::Connected)]));
         assert!(!hosts.apply_all(Vec::new()));
@@ -224,12 +273,30 @@ mod tests {
         let batch = vec![
             (a8.clone(), 1, LinkState::Connected),
             (b9.clone(), 2, LinkState::Connected),
-            (b9.clone(), 2, LinkState::Offline("connection lost: ssh exited with 255".into())),
+            (
+                b9.clone(),
+                2,
+                LinkState::Offline("connection lost: ssh exited with 255".into()),
+            ),
         ];
         assert!(hosts.apply_all(batch));
-        assert_eq!(hosts.state(&b9), Some(&offline("connection lost: ssh exited with 255")));
+        assert_eq!(
+            hosts.state(&b9),
+            Some(&offline("connection lost: ssh exited with 255"))
+        );
         // A change before reports that change nothing does too.
-        let batch = vec![(a8.clone(), 1, LinkState::Ended("the connection was no longer used".into())), (b9, 2, LinkState::Offline("connection lost: ssh exited with 255".into()))];
+        let batch = vec![
+            (
+                a8.clone(),
+                1,
+                LinkState::Ended("the connection was no longer used".into()),
+            ),
+            (
+                b9,
+                2,
+                LinkState::Offline("connection lost: ssh exited with 255".into()),
+            ),
+        ];
         assert!(hosts.apply_all(batch));
         assert_eq!(hosts.state(&a8), None);
     }
@@ -242,12 +309,20 @@ mod tests {
         let (mut hosts, a8, b9) = (Hosts::default(), ssh("A8"), ssh("B9"));
         assert!(hosts.want(&[a8.clone(), b9.clone(), Host::Local]));
         assert!(!hosts.want(&[a8.clone(), b9.clone()]));
-        assert_eq!(hosts.states().len(), 2, "this machine isn't a remote endpoint");
+        assert_eq!(
+            hosts.states().len(),
+            2,
+            "this machine isn't a remote endpoint"
+        );
         hosts.apply(&a8, 1, LinkState::Connected);
         hosts.apply(&b9, 2, LinkState::Ended("refused".into()));
         assert!(hosts.want(&[]));
         assert_eq!(hosts.states(), [(a8.clone(), HostState::Connected)]);
-        assert!(hosts.apply(&a8, 1, LinkState::Ended("the connection was no longer used".into())));
+        assert!(hosts.apply(
+            &a8,
+            1,
+            LinkState::Ended("the connection was no longer used".into())
+        ));
         assert!(hosts.states().is_empty());
         assert!(hosts.want(std::slice::from_ref(&a8)));
         assert_eq!(hosts.states(), [(a8, HostState::Connecting)]);
@@ -263,7 +338,10 @@ mod tests {
         hosts.apply(&a8, 1, LinkState::Connecting);
         let why = "connecting to A8: can't start a thread: out of memory";
         assert!(hosts.apply(&a8, 2, LinkState::Offline(why.into())));
-        assert!(!hosts.apply(&a8, 1, LinkState::Connected), "the earlier connection's late report");
+        assert!(
+            !hosts.apply(&a8, 1, LinkState::Connected),
+            "the earlier connection's late report"
+        );
         assert_eq!(hosts.state(&a8), Some(&offline(why)));
         assert!(hosts.apply(&a8, 3, LinkState::Connected));
         assert_eq!(hosts.state(&a8), Some(&HostState::Connected));

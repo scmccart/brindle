@@ -32,9 +32,11 @@ pub fn kind_of(event: &ChannelEvent) -> Kind {
             // A dropped progress report or context message leaves the
             // progress or the contexts stale, as a dropped status report
             // leaves the records: all three start over.
-            Found::Status(_) | Found::Progress(_) | Found::Context(_) | Found::PromptStart | Found::Reset => {
-                Kind::Side { status: true }
-            }
+            Found::Status(_)
+            | Found::Progress(_)
+            | Found::Context(_)
+            | Found::PromptStart
+            | Found::Reset => Kind::Side { status: true },
             // Never sent as itself: the reader tags it with its screen
             // ([`ChannelEvent::Pointer`]).
             Found::Pointer(_) => Kind::Ignored,
@@ -115,13 +117,34 @@ mod tests {
         let found = |found: Found| kind_of(&ChannelEvent::Osc(found));
 
         assert_eq!(alac(AlacEvent::Wakeup), Kind::Merged(Merge::Wakeup));
-        assert_eq!(alac(AlacEvent::Title("t".into())), Kind::Merged(Merge::Title));
+        assert_eq!(
+            alac(AlacEvent::Title("t".into())),
+            Kind::Merged(Merge::Title)
+        );
         assert_eq!(alac(AlacEvent::ResetTitle), Kind::Merged(Merge::Title));
-        assert_eq!(alac(AlacEvent::ClipboardStore(clipboard, "c".into())), Kind::Merged(Merge::Clipboard(clipboard)));
-        assert_eq!(alac(AlacEvent::ClipboardStore(selection, "s".into())), Kind::Merged(Merge::Clipboard(selection)));
-        assert_eq!(kind_of(&ChannelEvent::Foreground), Kind::Merged(Merge::Foreground));
-        for merge in [Merge::Wakeup, Merge::Title, Merge::Foreground, Merge::Clipboard(selection)] {
-            assert_eq!(kind_of(&ChannelEvent::Merged(merge)), Kind::Merged(merge), "a marker is its kind");
+        assert_eq!(
+            alac(AlacEvent::ClipboardStore(clipboard, "c".into())),
+            Kind::Merged(Merge::Clipboard(clipboard))
+        );
+        assert_eq!(
+            alac(AlacEvent::ClipboardStore(selection, "s".into())),
+            Kind::Merged(Merge::Clipboard(selection))
+        );
+        assert_eq!(
+            kind_of(&ChannelEvent::Foreground),
+            Kind::Merged(Merge::Foreground)
+        );
+        for merge in [
+            Merge::Wakeup,
+            Merge::Title,
+            Merge::Foreground,
+            Merge::Clipboard(selection),
+        ] {
+            assert_eq!(
+                kind_of(&ChannelEvent::Merged(merge)),
+                Kind::Merged(merge),
+                "a marker is its kind"
+            );
         }
 
         for life in [
@@ -147,10 +170,18 @@ mod tests {
         ] {
             assert_eq!(alac(side.clone()), SIDE, "{side:?}");
         }
-        let notice = Notice { source: Source::Osc9, title: "t".into(), body: "b".into() };
+        let notice = Notice {
+            source: Source::Osc9,
+            title: "t".into(),
+            body: "b".into(),
+        };
         assert_eq!(found(Found::Notice(notice)), SIDE);
         let chunk = brindle_term_core::kitty::parse(b"i=a:d=0;part").unwrap();
-        assert_eq!(found(Found::Kitty(chunk)), SIDE, "a dropped chunk resets nothing");
+        assert_eq!(
+            found(Found::Kitty(chunk)),
+            SIDE,
+            "a dropped chunk resets nothing"
+        );
         for status in [
             Found::Status(Message::Query),
             Found::Status(Message::Clear { id: None }),
@@ -162,8 +193,18 @@ mod tests {
             assert_eq!(found(status), STATUS);
         }
         let op = || crate::terminal::pointer::Op::Pop;
-        assert_eq!(kind_of(&ChannelEvent::Pointer(crate::terminal::pointer::Screen::Primary, op())), STATUS);
-        assert_eq!(found(Found::Pointer(op())), Kind::Ignored, "only the tagged op is queued");
+        assert_eq!(
+            kind_of(&ChannelEvent::Pointer(
+                crate::terminal::pointer::Screen::Primary,
+                op()
+            )),
+            STATUS
+        );
+        assert_eq!(
+            found(Found::Pointer(op())),
+            Kind::Ignored,
+            "only the tagged op is queued"
+        );
 
         assert_eq!(alac(AlacEvent::MouseCursorDirty), Kind::Ignored);
         assert_eq!(alac(AlacEvent::CursorBlinkingChange), Kind::Ignored);
@@ -178,9 +219,10 @@ mod tests {
             ChannelEvent::Failed => "Failed".into(),
             ChannelEvent::InputRefused => "InputRefused".into(),
             ChannelEvent::Exited(code) => format!("Exited({code:?})"),
-            ChannelEvent::Osc(_) | ChannelEvent::Pointer(..) | ChannelEvent::Merged(_) | ChannelEvent::Foreground => {
-                "other".into()
-            }
+            ChannelEvent::Osc(_)
+            | ChannelEvent::Pointer(..)
+            | ChannelEvent::Merged(_)
+            | ChannelEvent::Foreground => "other".into(),
         }
     }
 
@@ -188,16 +230,32 @@ mod tests {
     fn a_merged_event_queues_its_marker_once_and_its_slot_keeps_the_latest_value() {
         let mut gate = EventGate::default();
         let title = |title: &str| ChannelEvent::Alac(AlacEvent::Title(title.into()));
-        assert!(matches!(pass(&mut gate, title("one")), Some(ChannelEvent::Merged(Merge::Title))));
+        assert!(matches!(
+            pass(&mut gate, title("one")),
+            Some(ChannelEvent::Merged(Merge::Title))
+        ));
         assert!(pass(&mut gate, title("two")).is_none(), "its marker waits");
         assert!(pass(&mut gate, ChannelEvent::Alac(AlacEvent::Wakeup)).is_some());
         assert!(pass(&mut gate, ChannelEvent::Alac(AlacEvent::Wakeup)).is_none());
         assert!(pass(&mut gate, ChannelEvent::Alac(AlacEvent::MouseCursorDirty)).is_none());
-        assert!(matches!(pass(&mut gate, ChannelEvent::Lost), Some(ChannelEvent::Lost)));
+        assert!(matches!(
+            pass(&mut gate, ChannelEvent::Lost),
+            Some(ChannelEvent::Lost)
+        ));
 
-        assert_eq!(gate.took([Kind::Merged(Merge::Title), Kind::Merged(Merge::Wakeup), Kind::Life]), None);
+        assert_eq!(
+            gate.took([
+                Kind::Merged(Merge::Title),
+                Kind::Merged(Merge::Wakeup),
+                Kind::Life
+            ]),
+            None
+        );
         assert_eq!(gate.take_title(), Some(Some("two".into())));
-        assert!(matches!(pass(&mut gate, ChannelEvent::Alac(AlacEvent::ResetTitle)), Some(ChannelEvent::Merged(Merge::Title))));
+        assert!(matches!(
+            pass(&mut gate, ChannelEvent::Alac(AlacEvent::ResetTitle)),
+            Some(ChannelEvent::Merged(Merge::Title))
+        ));
         assert_eq!(gate.take_title(), Some(None));
     }
 }

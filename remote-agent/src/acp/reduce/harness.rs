@@ -574,7 +574,9 @@ impl Agent {
 
 pub(super) fn listed_ok(out: &Output) -> &Page {
     match &out.listed {
-        Some(ListAnswer { result: Ok(page), .. }) => page,
+        Some(ListAnswer {
+            result: Ok(page), ..
+        }) => page,
         other => panic!("no page: {other:?}"),
     }
 }

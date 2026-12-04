@@ -126,7 +126,9 @@ impl<'de> Deserialize<'de> for RecordedRemote {
         match crate::config::RemoteTarget::deserialize(value) {
             Ok(target) => Ok(Self::Target(target)),
             Err(error) => {
-                log::warn!("session restore: a zone's remote target doesn't parse ({error}); it restores as its profile says");
+                log::warn!(
+                    "session restore: a zone's remote target doesn't parse ({error}); it restores as its profile says"
+                );
                 Ok(Self::Unread)
             }
         }
@@ -135,7 +137,16 @@ impl<'de> Deserialize<'de> for RecordedRemote {
 
 impl ZoneNodeState {
     pub fn leaf(cwd: Option<PathBuf>, active: bool) -> Self {
-        Self { cwd, session: None, profile: None, remote: None, active, split: None, first: None, second: None }
+        Self {
+            cwd,
+            session: None,
+            profile: None,
+            remote: None,
+            active,
+            split: None,
+            first: None,
+            second: None,
+        }
     }
 
     pub fn split(axis: SplitAxis, first: ZoneNodeState, second: ZoneNodeState) -> Self {
@@ -155,7 +166,11 @@ impl ZoneNodeState {
     /// single-zone tree (which is recorded in the top-level `cwd` and
     /// `session` alone). `leaves` gives each zone's directory and session;
     /// a zone it leaves out isn't recorded, as in [`record_zones`].
-    pub fn from_tree(tree: &ZoneTree, active: ZoneId, leaves: &HashMap<ZoneId, ZoneRecord>) -> Option<Self> {
+    pub fn from_tree(
+        tree: &ZoneTree,
+        active: ZoneId,
+        leaves: &HashMap<ZoneId, ZoneRecord>,
+    ) -> Option<Self> {
         match tree {
             ZoneTree::Leaf(_) => None,
             ZoneTree::Split { .. } => Self::record_node(tree, active, leaves),
@@ -165,15 +180,36 @@ impl ZoneNodeState {
     /// `tree` as recorded, without the leaves `leaves` leaves out: a split's
     /// other side takes a left-out leaf's place. `None` when no leaf is
     /// recorded.
-    fn record_node(tree: &ZoneTree, active: ZoneId, leaves: &HashMap<ZoneId, ZoneRecord>) -> Option<Self> {
+    fn record_node(
+        tree: &ZoneTree,
+        active: ZoneId,
+        leaves: &HashMap<ZoneId, ZoneRecord>,
+    ) -> Option<Self> {
         match tree {
             ZoneTree::Leaf(id) => {
-                let ZoneRecord { cwd, session, profile, remote } = leaves.get(id)?.clone();
+                let ZoneRecord {
+                    cwd,
+                    session,
+                    profile,
+                    remote,
+                } = leaves.get(id)?.clone();
                 let remote = remote.map(RecordedRemote::Target);
-                Some(Self { session, profile: Some(profile), remote, ..Self::leaf(cwd, *id == active) })
+                Some(Self {
+                    session,
+                    profile: Some(profile),
+                    remote,
+                    ..Self::leaf(cwd, *id == active)
+                })
             }
-            ZoneTree::Split { axis, first, second } => {
-                match (Self::record_node(first, active, leaves), Self::record_node(second, active, leaves)) {
+            ZoneTree::Split {
+                axis,
+                first,
+                second,
+            } => {
+                match (
+                    Self::record_node(first, active, leaves),
+                    Self::record_node(second, active, leaves),
+                ) {
                     (Some(first), Some(second)) => Some(Self::split(*axis, first, second)),
                     (one, other) => one.or(other),
                 }
@@ -242,7 +278,11 @@ pub struct RecordedZones {
 /// recorded: a split's other side takes its place, the first zone left is
 /// active when the active one went, and a tab with no zone left isn't
 /// recorded (`None`).
-pub fn record_zones(tree: &ZoneTree, active: ZoneId, leaves: &HashMap<ZoneId, ZoneRecord>) -> Option<RecordedZones> {
+pub fn record_zones(
+    tree: &ZoneTree,
+    active: ZoneId,
+    leaves: &HashMap<ZoneId, ZoneRecord>,
+) -> Option<RecordedZones> {
     let mut node = ZoneNodeState::record_node(tree, active, leaves)?;
     let remote_of = |leaf: &ZoneNodeState| match &leaf.remote {
         Some(RecordedRemote::Target(target)) => Some(target.clone()),
@@ -251,14 +291,29 @@ pub fn record_zones(tree: &ZoneTree, active: ZoneId, leaves: &HashMap<ZoneId, Zo
     if node.split.is_none() {
         // A single zone is recorded in the tab's own fields.
         let (profile, remote) = (node.profile.clone().unwrap_or_default(), remote_of(&node));
-        return Some(RecordedZones { profile, remote, cwd: node.cwd, zones: None, session: node.session });
+        return Some(RecordedZones {
+            profile,
+            remote,
+            cwd: node.cwd,
+            zones: None,
+            session: node.session,
+        });
     }
     if !node.has_active() {
         node.activate_first();
     }
     let active = node.active_leaf()?;
-    let (profile, remote) = (active.profile.clone().unwrap_or_default(), remote_of(active));
-    Some(RecordedZones { profile, remote, cwd: node.active_cwd(), zones: Some(node), session: None })
+    let (profile, remote) = (
+        active.profile.clone().unwrap_or_default(),
+        remote_of(active),
+    );
+    Some(RecordedZones {
+        profile,
+        remote,
+        cwd: node.active_cwd(),
+        zones: Some(node),
+        session: None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -314,7 +369,10 @@ impl WindowState {
 
 impl State {
     pub fn new(windows: Vec<WindowState>) -> Self {
-        State { version: VERSION, windows }
+        State {
+            version: VERSION,
+            windows,
+        }
     }
 
     /// Parses a state file. Unknown versions and malformed data are errors,
@@ -325,13 +383,19 @@ impl State {
         struct Version {
             version: Option<u32>,
         }
-        let version: Version = toml::from_str(text).map_err(|e| format!("not a valid state file: {}", e.message()))?;
+        let version: Version =
+            toml::from_str(text).map_err(|e| format!("not a valid state file: {}", e.message()))?;
         match version.version {
             Some(VERSION) => {}
-            Some(other) => return Err(format!("unknown format version {other} (this Brindle reads {VERSION})")),
+            Some(other) => {
+                return Err(format!(
+                    "unknown format version {other} (this Brindle reads {VERSION})"
+                ));
+            }
             None => return Err("no format version".into()),
         }
-        let mut state: State = toml::from_str(text).map_err(|e| format!("not a valid state file: {}", e.message()))?;
+        let mut state: State =
+            toml::from_str(text).map_err(|e| format!("not a valid state file: {}", e.message()))?;
         for window in &mut state.windows {
             window.drop_skipped();
         }
@@ -377,11 +441,23 @@ impl StateEnv {
     /// On Windows the base is `%LOCALAPPDATA%` as the environment says, as
     /// for the terminal server's directory, else the known folder.
     pub fn read() -> Self {
-        let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+        let set = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
         let named = set("BRINDLE_STATE_DIR");
         if cfg!(windows) {
-            let platform = set("LOCALAPPDATA").filter(|dir| dir.is_absolute()).or_else(dirs::data_local_dir);
-            return StateEnv { named, platform, home: None, on_windows: true, elevated: false };
+            let platform = set("LOCALAPPDATA")
+                .filter(|dir| dir.is_absolute())
+                .or_else(dirs::data_local_dir);
+            return StateEnv {
+                named,
+                platform,
+                home: None,
+                on_windows: true,
+                elevated: false,
+            };
         }
         StateEnv {
             named,
@@ -408,9 +484,16 @@ pub fn state_dir(env: &StateEnv) -> Option<PathBuf> {
     if let Some(dir) = &env.named {
         return Some(dir.clone());
     }
-    let base = env.platform.clone().or_else(|| env.home.as_ref().map(|home| home.join(".local/state")))?;
+    let base = env
+        .platform
+        .clone()
+        .or_else(|| env.home.as_ref().map(|home| home.join(".local/state")))?;
     let dir = base.join("brindle");
-    Some(if is_elevated_default(env) { dir.join(ELEVATED_DIR) } else { dir })
+    Some(if is_elevated_default(env) {
+        dir.join(ELEVATED_DIR)
+    } else {
+        dir
+    })
 }
 
 /// Whether [`state_dir`] depends on the process's elevation: on Windows,
@@ -429,7 +512,8 @@ pub fn is_elevated_default(env: &StateEnv) -> bool {
 }
 
 /// The window's notice when there is no state directory.
-pub const NO_STATE_DIR: &str = "Brindle can't save its session: no state directory (set BRINDLE_STATE_DIR)";
+pub const NO_STATE_DIR: &str =
+    "Brindle can't save its session: no state directory (set BRINDLE_STATE_DIR)";
 
 /// The window's notice when Brindle can't tell whether it runs elevated,
 /// which decides its state directory on Windows, and `why`.
@@ -478,7 +562,11 @@ pub struct StateFile {
 
 impl StateFile {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, issued: AtomicU64::new(0), landed: Mutex::new(None) }
+        Self {
+            dir,
+            issued: AtomicU64::new(0),
+            landed: Mutex::new(None),
+        }
     }
 
     /// The next ticket, newer than every one issued before it.
@@ -556,7 +644,10 @@ fn private_file() -> std::fs::OpenOptions {
 /// A resolved zone node after applying working-directory fallbacks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RestoredZoneNode {
-    Leaf { zone: Box<ResolvedZone>, active: bool },
+    Leaf {
+        zone: Box<ResolvedZone>,
+        active: bool,
+    },
     Split {
         axis: SplitAxis,
         first: Box<RestoredZoneNode>,
@@ -591,7 +682,9 @@ impl RestoredZoneNode {
         let mut leaves = Vec::new();
         let mut active_id = None;
         let tree = Self::build_tree(self, &mut next_id, &mut leaves, &mut active_id);
-        let active = active_id.or_else(|| leaves.first().map(|(id, ..)| *id)).unwrap_or(ZoneId(1));
+        let active = active_id
+            .or_else(|| leaves.first().map(|(id, ..)| *id))
+            .unwrap_or(ZoneId(1));
         (tree, leaves, active)
     }
 
@@ -611,7 +704,11 @@ impl RestoredZoneNode {
                 leaves.push((id, *zone));
                 ZoneTree::Leaf(id)
             }
-            RestoredZoneNode::Split { axis, first, second } => ZoneTree::Split {
+            RestoredZoneNode::Split {
+                axis,
+                first,
+                second,
+            } => ZoneTree::Split {
                 axis,
                 first: Box::new(Self::build_tree(*first, next_id, leaves, active_id)),
                 second: Box::new(Self::build_tree(*second, next_id, leaves, active_id)),
@@ -670,7 +767,10 @@ fn resolve_cwd(
     cwd.filter(|d| is_absolute_path(&d.to_string_lossy(), style))
         .filter(|d| is_dir(d))
         .map(Path::to_path_buf)
-        .or_else(|| own.and_then(|p| p.working_directory(Some(home))).filter(|d| is_dir(d)))
+        .or_else(|| {
+            own.and_then(|p| p.working_directory(Some(home)))
+                .filter(|d| is_dir(d))
+        })
         .unwrap_or_else(|| home.to_path_buf())
 }
 
@@ -712,25 +812,51 @@ pub fn resolve_zone(leaf: &ZoneNodeState, tab: &TabDefaults<'_>, config: &Config
     } else {
         Some(tab.remote.cloned().map_or(Host::Local, Host::Remote))
     };
-    let has_session = if own { leaf.session.is_some() } else { tab.has_session };
+    let has_session = if own {
+        leaf.session.is_some()
+    } else {
+        tab.has_session
+    };
     let host = match recorded.clone() {
         Some(recorded) if has_session => recorded,
         Some(_) | None => Host::of(profile),
     };
     let same_endpoint = recorded.as_ref() == Some(&host);
-    let cwd = resolve_cwd(leaf.cwd.as_deref().filter(|_| same_endpoint), &host, profile, tab.home, tab.style, tab.is_dir);
-    ResolvedZone { profile: index, host, cwd, session: leaf.session.clone(), missing }
+    let cwd = resolve_cwd(
+        leaf.cwd.as_deref().filter(|_| same_endpoint),
+        &host,
+        profile,
+        tab.home,
+        tab.style,
+        tab.is_dir,
+    );
+    ResolvedZone {
+        profile: index,
+        host,
+        cwd,
+        session: leaf.session.clone(),
+        missing,
+    }
 }
 
-fn resolve_zone_node(node: &ZoneNodeState, tab: &TabDefaults<'_>, config: &Config) -> RestoredZoneNode {
-    if let (Some(axis), Some(first), Some(second)) = (node.split, node.first.as_deref(), node.second.as_deref()) {
+fn resolve_zone_node(
+    node: &ZoneNodeState,
+    tab: &TabDefaults<'_>,
+    config: &Config,
+) -> RestoredZoneNode {
+    if let (Some(axis), Some(first), Some(second)) =
+        (node.split, node.first.as_deref(), node.second.as_deref())
+    {
         RestoredZoneNode::Split {
             axis,
             first: Box::new(resolve_zone_node(first, tab, config)),
             second: Box::new(resolve_zone_node(second, tab, config)),
         }
     } else {
-        RestoredZoneNode::Leaf { zone: Box::new(resolve_zone(node, tab, config)), active: node.active }
+        RestoredZoneNode::Leaf {
+            zone: Box::new(resolve_zone(node, tab, config)),
+            active: node.active,
+        }
     }
 }
 
@@ -756,7 +882,14 @@ pub fn resolve_tab(
     is_dir: &dyn Fn(&Path) -> bool,
 ) -> Option<RestoredTab> {
     let (name, recorded_remote, cwd, title, zones, session) = match tab {
-        TabState::Local { profile, remote, cwd, title, zones, session } => (
+        TabState::Local {
+            profile,
+            remote,
+            cwd,
+            title,
+            zones,
+            session,
+        } => (
             profile,
             remote.as_ref(),
             cwd.as_deref(),
@@ -775,10 +908,28 @@ pub fn resolve_tab(
     let profile = &config.profiles[index];
     let recorded = recorded_remote.cloned().map_or(Host::Local, Host::Remote);
     let has_session = session.is_some() || zones.is_some_and(ZoneNodeState::has_session);
-    let host = if has_session { recorded.clone() } else { Host::of(profile) };
+    let host = if has_session {
+        recorded.clone()
+    } else {
+        Host::of(profile)
+    };
     let same_endpoint = host == recorded;
-    let cwd = resolve_cwd(cwd.filter(|_| same_endpoint), &host, profile, home, style, is_dir);
-    let defaults = TabDefaults { profile: name, remote: recorded_remote, has_session, home, style, is_dir };
+    let cwd = resolve_cwd(
+        cwd.filter(|_| same_endpoint),
+        &host,
+        profile,
+        home,
+        style,
+        is_dir,
+    );
+    let defaults = TabDefaults {
+        profile: name,
+        remote: recorded_remote,
+        has_session,
+        home,
+        style,
+        is_dir,
+    };
     // An earlier version's split, whose zones have no profile of their own,
     // restores only on the endpoint it recorded, as it did; a split whose
     // zones each recorded theirs restores each where it ran.
@@ -788,7 +939,15 @@ pub fn resolve_tab(
         .filter(|z| matches!(z, RestoredZoneNode::Split { .. }));
     // Only with a record, which keeps the tab on its endpoint.
     let session = session.cloned();
-    Some(RestoredTab::Local { profile: index, host, cwd, title, zones, session, missing_profile })
+    Some(RestoredTab::Local {
+        profile: index,
+        host,
+        cwd,
+        title,
+        zones,
+        session,
+        missing_profile,
+    })
 }
 
 /// The recorded windows as the one window Brindle has: every window's tabs
@@ -810,12 +969,22 @@ pub fn merge_windows(windows: Vec<WindowState>) -> Option<WindowState> {
 /// zones', whose sessions are their endpoints': a zone runs where its own
 /// record says, else (an earlier version's) where its tab's does. `None`
 /// when no tab is left.
-pub fn drop_lost_zones(mut window: WindowState, alive: impl Fn(&ServerSession) -> bool) -> Option<WindowState> {
+pub fn drop_lost_zones(
+    mut window: WindowState,
+    alive: impl Fn(&ServerSession) -> bool,
+) -> Option<WindowState> {
     let mut active = None;
     let mut tabs = Vec::new();
     for (ix, tab) in std::mem::take(&mut window.tabs).into_iter().enumerate() {
         let tab = match tab {
-            TabState::Local { profile, remote, cwd, title, zones: Some(zones), session } => {
+            TabState::Local {
+                profile,
+                remote,
+                cwd,
+                title,
+                zones: Some(zones),
+                session,
+            } => {
                 let tab_is_local = remote.is_none();
                 let lost = |leaf: &ZoneNodeState| {
                     let local = match leaf.profile {
@@ -830,21 +999,42 @@ pub fn drop_lost_zones(mut window: WindowState, alive: impl Fn(&ServerSession) -
                     // its own profile and endpoint when it recorded them.
                     Some(leaf) if leaf.split.is_none() => {
                         let (profile, remote) = match (leaf.profile, leaf.remote) {
-                            (Some(own), Some(RecordedRemote::Target(target))) => (own, Some(target)),
+                            (Some(own), Some(RecordedRemote::Target(target))) => {
+                                (own, Some(target))
+                            }
                             (Some(own), Some(RecordedRemote::Unread) | None) => (own, None),
                             (None, _) => (profile, remote),
                         };
-                        TabState::Local { profile, remote, cwd: leaf.cwd.or(cwd), title, zones: None, session: leaf.session }
+                        TabState::Local {
+                            profile,
+                            remote,
+                            cwd: leaf.cwd.or(cwd),
+                            title,
+                            zones: None,
+                            session: leaf.session,
+                        }
                     }
                     Some(mut zones) => {
                         if !zones.has_active() {
                             zones.activate_first();
                         }
-                        TabState::Local { profile, remote, cwd, title, zones: Some(zones), session }
+                        TabState::Local {
+                            profile,
+                            remote,
+                            cwd,
+                            title,
+                            zones: Some(zones),
+                            session,
+                        }
                     }
                 }
             }
-            TabState::Local { zones: None, remote: None, session: Some(ref session), .. } if !alive(session) => continue,
+            TabState::Local {
+                zones: None,
+                remote: None,
+                session: Some(ref session),
+                ..
+            } if !alive(session) => continue,
             tab @ (TabState::Local { .. } | TabState::Skipped) => tab,
         };
         if ix <= window.active {
@@ -861,17 +1051,30 @@ pub fn drop_lost_zones(mut window: WindowState, alive: impl Fn(&ServerSession) -
 }
 
 /// `node` without its lost leaves; `None` when none is left.
-fn prune_zones(node: ZoneNodeState, lost: &impl Fn(&ZoneNodeState) -> bool) -> Option<ZoneNodeState> {
+fn prune_zones(
+    node: ZoneNodeState,
+    lost: &impl Fn(&ZoneNodeState) -> bool,
+) -> Option<ZoneNodeState> {
     let is_split = node.first.is_some() && node.second.is_some();
     if !is_split && lost(&node) {
         return None;
     }
     match (node.first, node.second) {
-        (Some(first), Some(second)) => match (prune_zones(*first, lost), prune_zones(*second, lost)) {
-            (Some(first), Some(second)) => Some(ZoneNodeState { first: Some(Box::new(first)), second: Some(Box::new(second)), ..node }),
-            (one, other) => one.or(other),
-        },
-        _ => Some(ZoneNodeState { first: None, second: None, ..node }),
+        (Some(first), Some(second)) => {
+            match (prune_zones(*first, lost), prune_zones(*second, lost)) {
+                (Some(first), Some(second)) => Some(ZoneNodeState {
+                    first: Some(Box::new(first)),
+                    second: Some(Box::new(second)),
+                    ..node
+                }),
+                (one, other) => one.or(other),
+            }
+        }
+        _ => Some(ZoneNodeState {
+            first: None,
+            second: None,
+            ..node
+        }),
     }
 }
 
@@ -918,7 +1121,14 @@ pub fn collapse(tabs: &[SnapshotTab], active: usize) -> (Vec<TabState>, usize) {
     let mut active_entry = None;
     for (ix, tab) in tabs.iter().enumerate() {
         let entry = match tab {
-            SnapshotTab::Local { profile, remote, cwd, title, zones, session } => {
+            SnapshotTab::Local {
+                profile,
+                remote,
+                cwd,
+                title,
+                zones,
+                session,
+            } => {
                 entries.push(TabState::Local {
                     profile: profile.clone(),
                     remote: remote.clone(),
@@ -935,7 +1145,9 @@ pub fn collapse(tabs: &[SnapshotTab], active: usize) -> (Vec<TabState>, usize) {
             active_entry = entry;
         }
     }
-    let active = active_entry.unwrap_or(0).min(entries.len().saturating_sub(1));
+    let active = active_entry
+        .unwrap_or(0)
+        .min(entries.len().saturating_sub(1));
     (entries, active)
 }
 
@@ -1010,7 +1222,10 @@ impl SessionStore {
     /// A store holding `lock`, taken at launch; without it, this process
     /// neither restores nor records.
     pub fn new(lock: Option<Lock>) -> Self {
-        Self { lock, ..Self::default() }
+        Self {
+            lock,
+            ..Self::default()
+        }
     }
 
     /// Whether this process records and restores the session: it took the
@@ -1023,7 +1238,11 @@ impl SessionStore {
         self.touched = true;
         match self.entries.iter_mut().find(|e| e.window == window) {
             Some(entry) => entry.state = state,
-            None => self.entries.push(Entry { window, order, state }),
+            None => self.entries.push(Entry {
+                window,
+                order,
+                state,
+            }),
         }
     }
 
@@ -1047,7 +1266,11 @@ impl SessionStore {
     }
 
     pub fn state(&self) -> State {
-        let mut entries: Vec<&Entry> = self.entries.iter().filter(|e| !e.state.tabs.is_empty()).collect();
+        let mut entries: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| !e.state.tabs.is_empty())
+            .collect();
         entries.sort_by_key(|e| e.order);
         State::new(entries.into_iter().map(|e| e.state.clone()).collect())
     }
@@ -1080,11 +1303,38 @@ mod tests {
                 maximized: false,
                 active: 1,
                 tabs: vec![
-                    TabState::Local { profile: "Shell".into(), remote: None, cwd: Some("/tmp".into()), title: Some("server".into()), zones: None, session: None },
-                    TabState::Local { profile: "Shell".into(), remote: None, cwd: None, title: None, zones: None, session: None },
+                    TabState::Local {
+                        profile: "Shell".into(),
+                        remote: None,
+                        cwd: Some("/tmp".into()),
+                        title: Some("server".into()),
+                        zones: None,
+                        session: None,
+                    },
+                    TabState::Local {
+                        profile: "Shell".into(),
+                        remote: None,
+                        cwd: None,
+                        title: None,
+                        zones: None,
+                        session: None,
+                    },
                 ],
             },
-            WindowState { width: None, height: None, maximized: true, active: 0, tabs: vec![TabState::Local { profile: "x".into(), remote: None, cwd: None, title: None, zones: None, session: None }] },
+            WindowState {
+                width: None,
+                height: None,
+                maximized: true,
+                active: 0,
+                tabs: vec![TabState::Local {
+                    profile: "x".into(),
+                    remote: None,
+                    cwd: None,
+                    title: None,
+                    zones: None,
+                    session: None,
+                }],
+            },
         ])
     }
 
@@ -1103,9 +1353,20 @@ mod tests {
         };
         assert_eq!(state_dir(&env), Some(PathBuf::from("/tmp/s")));
         let env = StateEnv { named: None, ..env };
-        assert_eq!(state_dir(&env), Some(PathBuf::from("/state/brindle")), "the platform's directory next");
-        let env = StateEnv { platform: None, ..env };
-        assert_eq!(state_dir(&env), Some(PathBuf::from("/home/u/.local/state/brindle")), "then the home's");
+        assert_eq!(
+            state_dir(&env),
+            Some(PathBuf::from("/state/brindle")),
+            "the platform's directory next"
+        );
+        let env = StateEnv {
+            platform: None,
+            ..env
+        };
+        assert_eq!(
+            state_dir(&env),
+            Some(PathBuf::from("/home/u/.local/state/brindle")),
+            "then the home's"
+        );
     }
 
     /// Every combination of the three: the override, else `brindle` in the
@@ -1126,28 +1387,55 @@ mod tests {
             (None, None, None, None),
         ];
         for (named, platform, home, expected) in cases {
-            let env = StateEnv { named, platform, home, ..StateEnv::default() };
+            let env = StateEnv {
+                named,
+                platform,
+                home,
+                ..StateEnv::default()
+            };
             assert_eq!(state_dir(&env), expected.map(PathBuf::from), "{env:?}");
         }
     }
 
     /// Windows' environment: `%LOCALAPPDATA%` and no home.
     fn windows_env(elevated: bool) -> StateEnv {
-        StateEnv { named: None, platform: Some("/local".into()), home: None, on_windows: true, elevated }
+        StateEnv {
+            named: None,
+            platform: Some("/local".into()),
+            home: None,
+            on_windows: true,
+            elevated,
+        }
     }
 
     #[test]
     fn an_elevated_brindle_on_windows_keeps_its_state_apart() {
         let unelevated = windows_env(false);
-        assert_eq!(state_dir(&unelevated), Some(PathBuf::from("/local").join("brindle")));
+        assert_eq!(
+            state_dir(&unelevated),
+            Some(PathBuf::from("/local").join("brindle"))
+        );
         assert!(!is_elevated_default(&unelevated));
         let elevated = windows_env(true);
-        assert_eq!(state_dir(&elevated), Some(PathBuf::from("/local").join("brindle").join("state-elevated")));
-        assert!(is_elevated_default(&elevated), "the elevated default is made protected");
+        assert_eq!(
+            state_dir(&elevated),
+            Some(
+                PathBuf::from("/local")
+                    .join("brindle")
+                    .join("state-elevated")
+            )
+        );
+        assert!(
+            is_elevated_default(&elevated),
+            "the elevated default is made protected"
+        );
         assert!(depends_on_elevation(&elevated) && depends_on_elevation(&unelevated));
         // No `%LOCALAPPDATA%`: no state directory, elevated or not.
         for elevated in [false, true] {
-            let env = StateEnv { platform: None, ..windows_env(elevated) };
+            let env = StateEnv {
+                platform: None,
+                ..windows_env(elevated)
+            };
             assert_eq!(state_dir(&env), None, "{env:?}");
             assert!(!is_elevated_default(&env), "{env:?}");
         }
@@ -1156,9 +1444,15 @@ mod tests {
     #[test]
     fn brindle_state_dir_wins_over_the_elevated_default() {
         for elevated in [false, true] {
-            let env = StateEnv { named: Some("/s".into()), ..windows_env(elevated) };
+            let env = StateEnv {
+                named: Some("/s".into()),
+                ..windows_env(elevated)
+            };
             assert_eq!(state_dir(&env), Some(PathBuf::from("/s")), "{env:?}");
-            assert!(!is_elevated_default(&env), "a named directory is used as it is: {env:?}");
+            assert!(
+                !is_elevated_default(&env),
+                "a named directory is used as it is: {env:?}"
+            );
             assert!(!depends_on_elevation(&env), "{env:?}");
         }
     }
@@ -1166,8 +1460,16 @@ mod tests {
     #[test]
     fn linux_ignores_the_elevation() {
         for (platform, home, expected) in [
-            (Some("/state"), Some("/home/u"), Some(PathBuf::from("/state/brindle"))),
-            (None, Some("/home/u"), Some(PathBuf::from("/home/u/.local/state/brindle"))),
+            (
+                Some("/state"),
+                Some("/home/u"),
+                Some(PathBuf::from("/state/brindle")),
+            ),
+            (
+                None,
+                Some("/home/u"),
+                Some(PathBuf::from("/home/u/.local/state/brindle")),
+            ),
             (None, None, None),
         ] {
             let env = |elevated| StateEnv {
@@ -1207,14 +1509,33 @@ mod tests {
 
     #[test]
     fn rejects_bad_files() {
-        assert!(State::parse("version = 2\n[[windows]]\n").unwrap_err().contains("version 2"));
-        assert!(State::parse("this is not toml [").unwrap_err().contains("not a valid"));
-        assert!(State::parse("[[windows]]\nactive = 0\n").unwrap_err().contains("no format version"));
+        assert!(
+            State::parse("version = 2\n[[windows]]\n")
+                .unwrap_err()
+                .contains("version 2")
+        );
+        assert!(
+            State::parse("this is not toml [")
+                .unwrap_err()
+                .contains("not a valid")
+        );
+        assert!(
+            State::parse("[[windows]]\nactive = 0\n")
+                .unwrap_err()
+                .contains("no format version")
+        );
         // A local entry missing its profile is malformed.
-        assert!(State::parse("version = 1\n[[windows]]\n[[windows.tabs]]\nkind = \"local\"\n").is_err());
+        assert!(
+            State::parse("version = 1\n[[windows]]\n[[windows.tabs]]\nkind = \"local\"\n").is_err()
+        );
         assert!(State::parse("version = 1\n").unwrap().windows.is_empty());
         // Windows without tabs are dropped, then nothing is left.
-        assert!(State::parse("version = 1\n[[windows]]\nactive = 0\n").unwrap().windows.is_empty());
+        assert!(
+            State::parse("version = 1\n[[windows]]\nactive = 0\n")
+                .unwrap()
+                .windows
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1222,7 +1543,17 @@ mod tests {
         let text = "version = 1\nfuture = true\n[[windows]]\nactive = 7\n[[windows.tabs]]\nkind = \"local\"\nprofile = \"a\"\n";
         let state = State::parse(text).unwrap();
         assert_eq!(state.windows[0].active, 0);
-        assert_eq!(state.windows[0].tabs, vec![TabState::Local { profile: "a".into(), remote: None, cwd: None, title: None, zones: None, session: None }]);
+        assert_eq!(
+            state.windows[0].tabs,
+            vec![TabState::Local {
+                profile: "a".into(),
+                remote: None,
+                cwd: None,
+                title: None,
+                zones: None,
+                session: None
+            }]
+        );
     }
 
     #[test]
@@ -1231,23 +1562,32 @@ mod tests {
         let file = StateFile::new(dir.to_path_buf());
         assert_eq!(file.path(), state_path(&dir));
         assert_eq!(load(&dir), Ok(None));
-        file.write(&sample().to_text().expect("serializes"), file.ticket()).unwrap();
+        file.write(&sample().to_text().expect("serializes"), file.ticket())
+            .unwrap();
         assert_eq!(load(&dir), Ok(Some(sample())));
         assert!(!dir.join("session.toml.tmp").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(state_path(&dir)).unwrap().permissions().mode();
+            let mode = std::fs::metadata(state_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
         // An older write that lands late doesn't replace a newer one.
         let old = file.ticket();
         let new = file.ticket();
         file.write("version = 1\n", new).unwrap();
-        file.write(&sample().to_text().expect("serializes"), old).unwrap();
-        assert_eq!(std::fs::read_to_string(state_path(&dir)).unwrap(), "version = 1\n");
+        file.write(&sample().to_text().expect("serializes"), old)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(state_path(&dir)).unwrap(),
+            "version = 1\n"
+        );
         // A state with no windows is a normal launch, not an error.
-        file.write("version = 1\nwindows = []\n", file.ticket()).unwrap();
+        file.write("version = 1\nwindows = []\n", file.ticket())
+            .unwrap();
         assert_eq!(load(&dir), Ok(None));
         std::fs::write(state_path(&dir), "garbage").unwrap();
         assert!(load(&dir).unwrap_err().contains("ignoring session state"));
@@ -1258,12 +1598,17 @@ mod tests {
     #[test]
     fn a_newer_write_elsewhere_does_not_skip_this_directorys_write() {
         let (a, b) = (tmp_dir("ordered-a"), tmp_dir("ordered-b"));
-        let (file_a, file_b) = (StateFile::new(a.to_path_buf()), StateFile::new(b.to_path_buf()));
+        let (file_a, file_b) = (
+            StateFile::new(a.to_path_buf()),
+            StateFile::new(b.to_path_buf()),
+        );
         let first = file_a.ticket();
         // `b`'s landed ticket is a higher number than `first`.
         file_b.ticket();
         file_b.write("version = 1\n", file_b.ticket()).unwrap();
-        file_a.write(&sample().to_text().expect("serializes"), first).unwrap();
+        file_a
+            .write(&sample().to_text().expect("serializes"), first)
+            .unwrap();
         assert_eq!(load(&a), Ok(Some(sample())));
     }
 
@@ -1284,7 +1629,11 @@ mod tests {
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
             }
         };
-        assert!(retaken.is_ok(), "lock not retaken within 5 s: {:?}", retaken.err());
+        assert!(
+            retaken.is_ok(),
+            "lock not retaken within 5 s: {:?}",
+            retaken.err()
+        );
         drop(retaken);
     }
 
@@ -1299,7 +1648,8 @@ mod tests {
             cwd = "/"
             "#,
         )
-        .unwrap().config
+        .unwrap()
+        .config
     }
 
     /// A probe that answers yes for `dirs` alone: the directories that exist.
@@ -1313,7 +1663,14 @@ mod tests {
     }
 
     fn local_tab(profile: &str, cwd: Option<&str>) -> TabState {
-        TabState::Local { profile: profile.into(), remote: None, cwd: cwd.map(PathBuf::from), title: None, zones: None, session: None }
+        TabState::Local {
+            profile: profile.into(),
+            remote: None,
+            cwd: cwd.map(PathBuf::from),
+            title: None,
+            zones: None,
+            session: None,
+        }
     }
 
     #[test]
@@ -1336,21 +1693,56 @@ mod tests {
             })
         };
         // Recorded directory kept.
-        assert_eq!(resolve(&local_tab("Shell", Some(work))), restored(0, work, None));
+        assert_eq!(
+            resolve(&local_tab("Shell", Some(work))),
+            restored(0, work, None)
+        );
         // Deleted directory: home, or the profile's own directory.
         let gone = "/srv/gone";
-        assert_eq!(resolve(&local_tab("Shell", Some(gone))), restored(0, "/home/nobody", None));
-        assert_eq!(resolve(&local_tab("shell", None)), restored(0, "/home/nobody", None));
-        assert_eq!(resolve(&local_tab("Pinned", Some(gone))), restored(1, "/", None));
+        assert_eq!(
+            resolve(&local_tab("Shell", Some(gone))),
+            restored(0, "/home/nobody", None)
+        );
+        assert_eq!(
+            resolve(&local_tab("shell", None)),
+            restored(0, "/home/nobody", None)
+        );
+        assert_eq!(
+            resolve(&local_tab("Pinned", Some(gone))),
+            restored(1, "/", None)
+        );
         // The profile's own directory gone too: home.
-        assert_eq!(resolve_tab(&local_tab("Pinned", Some(gone)), &config, home, PathStyle::Posix, &none_exist), restored(1, "/home/nobody", None));
+        assert_eq!(
+            resolve_tab(
+                &local_tab("Pinned", Some(gone)),
+                &config,
+                home,
+                PathStyle::Posix,
+                &none_exist
+            ),
+            restored(1, "/home/nobody", None)
+        );
         // Recorded manual title is preserved for local tabs (and trimmed/ignored if empty).
         assert_eq!(
-            resolve(&TabState::Local { profile: "Shell".into(), remote: None, cwd: Some(work.into()), title: Some("server".into()), zones: None, session: None }),
+            resolve(&TabState::Local {
+                profile: "Shell".into(),
+                remote: None,
+                cwd: Some(work.into()),
+                title: Some("server".into()),
+                zones: None,
+                session: None
+            }),
             restored(0, work, Some("server"))
         );
         assert_eq!(
-            resolve(&TabState::Local { profile: "Shell".into(), remote: None, cwd: Some(work.into()), title: Some("  ".into()), zones: None, session: None }),
+            resolve(&TabState::Local {
+                profile: "Shell".into(),
+                remote: None,
+                cwd: Some(work.into()),
+                title: Some("  ".into()),
+                zones: None,
+                session: None
+            }),
             restored(0, work, None)
         );
         assert_eq!(resolve(&TabState::Skipped), None);
@@ -1360,15 +1752,38 @@ mod tests {
     fn a_missing_profile_is_named_on_the_restored_tab() {
         let config = config();
         let home = Path::new("/home/nobody");
-        let Some(RestoredTab::Local { profile, cwd, missing_profile, .. }) =
-            resolve_tab(&local_tab("Gone", Some("/srv/work")), &config, home, PathStyle::Posix, &only(&["/srv/work"]))
+        let Some(RestoredTab::Local {
+            profile,
+            cwd,
+            missing_profile,
+            ..
+        }) = resolve_tab(
+            &local_tab("Gone", Some("/srv/work")),
+            &config,
+            home,
+            PathStyle::Posix,
+            &only(&["/srv/work"]),
+        )
         else {
             panic!("not local")
         };
         // The default profile takes its place, in the recorded directory.
-        assert_eq!((profile, cwd, missing_profile), (0, PathBuf::from("/srv/work"), Some("Gone".to_string())));
+        assert_eq!(
+            (profile, cwd, missing_profile),
+            (0, PathBuf::from("/srv/work"), Some("Gone".to_string()))
+        );
         // A profile found under another case isn't missing.
-        let Some(RestoredTab::Local { profile, missing_profile, .. }) = resolve_tab(&local_tab("pinned", None), &config, home, PathStyle::Posix, &none_exist)
+        let Some(RestoredTab::Local {
+            profile,
+            missing_profile,
+            ..
+        }) = resolve_tab(
+            &local_tab("pinned", None),
+            &config,
+            home,
+            PathStyle::Posix,
+            &none_exist,
+        )
         else {
             panic!("not local")
         };
@@ -1377,7 +1792,14 @@ mod tests {
 
     #[test]
     fn old_tmux_entries_are_skipped() {
-        let local = |profile: &str| TabState::Local { profile: profile.into(), remote: None, cwd: None, title: None, zones: None, session: None };
+        let local = |profile: &str| TabState::Local {
+            profile: profile.into(),
+            remote: None,
+            cwd: None,
+            title: None,
+            zones: None,
+            session: None,
+        };
         // A tmux entry between two local tabs: the two local tabs restore,
         // in order, and the active tab follows its entry.
         let text = "version = 1\n[[windows]]\nactive = 2\n\
@@ -1407,7 +1829,10 @@ mod tests {
 
     #[test]
     fn a_tabs_server_session_round_trips_and_old_files_still_load() {
-        let session = ServerSession { id: 3, key: "9f2c".into() };
+        let session = ServerSession {
+            id: 3,
+            key: "9f2c".into(),
+        };
         let tab = TabState::Local {
             profile: "Shell".into(),
             remote: None,
@@ -1416,14 +1841,22 @@ mod tests {
             zones: None,
             session: Some(session.clone()),
         };
-        let state = State::new(vec![WindowState { width: None, height: None, maximized: false, active: 0, tabs: vec![tab] }]);
+        let state = State::new(vec![WindowState {
+            width: None,
+            height: None,
+            maximized: false,
+            active: 0,
+            tabs: vec![tab],
+        }]);
         let text = state.to_text().expect("serializes");
         assert!(text.contains("key = \"9f2c\""), "{text}");
         assert!(text.contains("version = 1"), "{text}");
         assert_eq!(State::parse(&text).unwrap(), state);
         // Written before sessions were recorded: no session, same version.
-        let old = "version = 1\n[[windows]]\n[[windows.tabs]]\nkind = \"local\"\nprofile = \"Shell\"\n";
-        let TabState::Local { session: none, .. } = &State::parse(old).unwrap().windows[0].tabs[0] else {
+        let old =
+            "version = 1\n[[windows]]\n[[windows.tabs]]\nkind = \"local\"\nprofile = \"Shell\"\n";
+        let TabState::Local { session: none, .. } = &State::parse(old).unwrap().windows[0].tabs[0]
+        else {
             panic!("not a local tab")
         };
         assert_eq!(none, &None);
@@ -1435,8 +1868,17 @@ mod tests {
         )
         .unwrap().config;
         let home = Path::new("/home/u");
-        let Some(RestoredTab::Local { session: kept, host, .. }) =
-            resolve_tab(&state.windows[0].tabs[0], &config, home, PathStyle::Posix, &none_exist)
+        let Some(RestoredTab::Local {
+            session: kept,
+            host,
+            ..
+        }) = resolve_tab(
+            &state.windows[0].tabs[0],
+            &config,
+            home,
+            PathStyle::Posix,
+            &none_exist,
+        )
         else {
             panic!("not local")
         };
@@ -1450,14 +1892,27 @@ mod tests {
             zones: None,
             session: Some(session.clone()),
         };
-        let Some(RestoredTab::Local { session: kept, host, .. }) = resolve_tab(&remote, &config, home, PathStyle::Posix, &none_exist) else {
+        let Some(RestoredTab::Local {
+            session: kept,
+            host,
+            ..
+        }) = resolve_tab(&remote, &config, home, PathStyle::Posix, &none_exist)
+        else {
             panic!("not local")
         };
         assert_eq!((kept, host), (Some(session), Host::Remote(target)));
     }
 
     fn ssh(host: &str) -> crate::config::RemoteTarget {
-        crate::config::RemoteTarget::Ssh { host: host.into(), user: None, port: None, identity_file: None, ssh_args: Vec::new(), connect_at_launch: false, attachments_dir: None }
+        crate::config::RemoteTarget::Ssh {
+            host: host.into(),
+            user: None,
+            port: None,
+            identity_file: None,
+            ssh_args: Vec::new(),
+            connect_at_launch: false,
+            attachments_dir: None,
+        }
     }
 
     /// 7.1: a remote zone that recorded a session is attached on the host
@@ -1468,9 +1923,21 @@ mod tests {
     #[test]
     fn a_recorded_remote_session_is_restored_on_its_recorded_host() {
         let home = Path::new("/local/home");
-        let s = |id: u32| Some(ServerSession { id, key: format!("k{id}") });
-        let leaf = |cwd: &str, session, active| ZoneNodeState { session, ..ZoneNodeState::leaf(Some(cwd.into()), active) };
-        let split = ZoneNodeState::split(SplitAxis::Vertical, leaf("/srv/a", s(3), true), leaf("/srv/b", None, false));
+        let s = |id: u32| {
+            Some(ServerSession {
+                id,
+                key: format!("k{id}"),
+            })
+        };
+        let leaf = |cwd: &str, session, active| ZoneNodeState {
+            session,
+            ..ZoneNodeState::leaf(Some(cwd.into()), active)
+        };
+        let split = ZoneNodeState::split(
+            SplitAxis::Vertical,
+            leaf("/srv/a", s(3), true),
+            leaf("/srv/b", None, false),
+        );
         let tab = |profile: &str, zones: Option<ZoneNodeState>, session| TabState::Local {
             profile: profile.into(),
             remote: Some(ssh("old-host")),
@@ -1487,32 +1954,88 @@ mod tests {
         let old = Host::Remote(ssh("old-host"));
 
         // A single zone: the profile now points to new-host.
-        let Some(RestoredTab::Local { profile, host, cwd, session, .. }) =
-            resolve_tab(&tab("Remote", None, s(7)), &moved, home, PathStyle::Posix, &none_exist)
+        let Some(RestoredTab::Local {
+            profile,
+            host,
+            cwd,
+            session,
+            ..
+        }) = resolve_tab(
+            &tab("Remote", None, s(7)),
+            &moved,
+            home,
+            PathStyle::Posix,
+            &none_exist,
+        )
         else {
             panic!("not local")
         };
-        assert_eq!((profile, host, cwd, session), (1, old.clone(), PathBuf::from("/srv/a"), s(7)));
+        assert_eq!(
+            (profile, host, cwd, session),
+            (1, old.clone(), PathBuf::from("/srv/a"), s(7))
+        );
 
         // A split, under a profile that is gone (the default is local).
-        let Some(RestoredTab::Local { profile, host, zones, .. }) =
-            resolve_tab(&tab("Gone", Some(split.clone()), None), &moved, home, PathStyle::Posix, &none_exist)
+        let Some(RestoredTab::Local {
+            profile,
+            host,
+            zones,
+            ..
+        }) = resolve_tab(
+            &tab("Gone", Some(split.clone()), None),
+            &moved,
+            home,
+            PathStyle::Posix,
+            &none_exist,
+        )
         else {
             panic!("not local")
         };
         assert_eq!((profile, host), (0, old));
         let (_, leaves, _) = zones.expect("the split is kept").into_tree();
-        let leaves: Vec<_> = leaves.into_iter().map(|(_, zone)| (zone.cwd, zone.session, zone.profile)).collect();
-        assert_eq!(leaves, [(PathBuf::from("/srv/a"), s(3), 0), (PathBuf::from("/srv/b"), None, 0)]);
+        let leaves: Vec<_> = leaves
+            .into_iter()
+            .map(|(_, zone)| (zone.cwd, zone.session, zone.profile))
+            .collect();
+        assert_eq!(
+            leaves,
+            [
+                (PathBuf::from("/srv/a"), s(3), 0),
+                (PathBuf::from("/srv/b"), None, 0)
+            ]
+        );
 
         // No record: the profile's endpoint, its directory, no zones.
-        let unrecorded = ZoneNodeState::split(SplitAxis::Vertical, leaf("/srv/a", None, true), leaf("/srv/b", None, false));
-        let Some(RestoredTab::Local { host, cwd, zones, session, .. }) =
-            resolve_tab(&tab("Remote", Some(unrecorded), None), &moved, home, PathStyle::Posix, &none_exist)
+        let unrecorded = ZoneNodeState::split(
+            SplitAxis::Vertical,
+            leaf("/srv/a", None, true),
+            leaf("/srv/b", None, false),
+        );
+        let Some(RestoredTab::Local {
+            host,
+            cwd,
+            zones,
+            session,
+            ..
+        }) = resolve_tab(
+            &tab("Remote", Some(unrecorded), None),
+            &moved,
+            home,
+            PathStyle::Posix,
+            &none_exist,
+        )
         else {
             panic!("not local")
         };
-        assert_eq!((host, cwd, zones, session), (Host::Remote(ssh("new-host")), PathBuf::from("/home/new"), None, None));
+        assert_eq!(
+            (host, cwd, zones, session),
+            (
+                Host::Remote(ssh("new-host")),
+                PathBuf::from("/home/new"),
+                None,
+                None
+            )
+        );
     }
 
     /// The profiles of a mixed tab's test config: a local shell, an agent
@@ -1537,19 +2060,50 @@ mod tests {
         let (z1, z2) = (ZoneId(1), ZoneId(2));
         let mut tree = ZoneTree::new(z1);
         tree.split(z1, SplitAxis::Horizontal, z2);
-        let s = |id: u32| Some(ServerSession { id, key: format!("k{id}") });
+        let s = |id: u32| {
+            Some(ServerSession {
+                id,
+                key: format!("k{id}"),
+            })
+        };
         let leaves: HashMap<ZoneId, ZoneRecord> = [
-            (z1, ZoneRecord { cwd: Some("/srv/a".into()), session: s(1), profile: "Shell".into(), remote: None }),
-            (z2, ZoneRecord { cwd: Some("/home/me".into()), session: s(2), profile: "Box".into(), remote: Some(ssh("box")) }),
+            (
+                z1,
+                ZoneRecord {
+                    cwd: Some("/srv/a".into()),
+                    session: s(1),
+                    profile: "Shell".into(),
+                    remote: None,
+                },
+            ),
+            (
+                z2,
+                ZoneRecord {
+                    cwd: Some("/home/me".into()),
+                    session: s(2),
+                    profile: "Box".into(),
+                    remote: Some(ssh("box")),
+                },
+            ),
         ]
         .into();
         let recorded = record_zones(&tree, z2, &leaves).unwrap();
-        assert_eq!((recorded.profile.as_str(), recorded.remote.clone()), ("Box", Some(ssh("box"))), "the active zone's");
+        assert_eq!(
+            (recorded.profile.as_str(), recorded.remote.clone()),
+            ("Box", Some(ssh("box"))),
+            "the active zone's"
+        );
         let zones = recorded.zones.clone().expect("a split");
         let first = zones.first.as_deref().unwrap();
         let second = zones.second.as_deref().unwrap();
-        assert_eq!((first.profile.as_deref(), &first.remote), (Some("Shell"), &None));
-        assert_eq!((second.profile.as_deref(), &second.remote), (Some("Box"), &Some(RecordedRemote::Target(ssh("box")))));
+        assert_eq!(
+            (first.profile.as_deref(), &first.remote),
+            (Some("Shell"), &None)
+        );
+        assert_eq!(
+            (second.profile.as_deref(), &second.remote),
+            (Some("Box"), &Some(RecordedRemote::Target(ssh("box"))))
+        );
 
         let tab = TabState::Local {
             profile: recorded.profile.clone(),
@@ -1559,20 +2113,39 @@ mod tests {
             zones: recorded.zones.clone(),
             session: None,
         };
-        let state = State::new(vec![WindowState { width: None, height: None, maximized: false, active: 0, tabs: vec![tab] }]);
+        let state = State::new(vec![WindowState {
+            width: None,
+            height: None,
+            maximized: false,
+            active: 0,
+            tabs: vec![tab],
+        }]);
         let text = state.to_text().unwrap();
         assert!(text.contains("version = 1"), "{text}");
         assert_eq!(State::parse(&text).unwrap(), state);
 
         let config = mixed_config();
-        let Some(RestoredTab::Local { zones, .. }) =
-            resolve_tab(&state.windows[0].tabs[0], &config, Path::new("/home/me"), PathStyle::Posix, &|_: &Path| true)
-        else {
+        let Some(RestoredTab::Local { zones, .. }) = resolve_tab(
+            &state.windows[0].tabs[0],
+            &config,
+            Path::new("/home/me"),
+            PathStyle::Posix,
+            &|_: &Path| true,
+        ) else {
             panic!("not local")
         };
         let (_, leaves, active) = zones.expect("both zones kept").into_tree();
-        let resolved: Vec<_> = leaves.into_iter().map(|(id, zone)| (id, zone.profile, zone.host, zone.session)).collect();
-        assert_eq!(resolved, [(z1, 0, Host::Local, s(1)), (z2, 2, Host::Remote(ssh("box")), s(2))]);
+        let resolved: Vec<_> = leaves
+            .into_iter()
+            .map(|(id, zone)| (id, zone.profile, zone.host, zone.session))
+            .collect();
+        assert_eq!(
+            resolved,
+            [
+                (z1, 0, Host::Local, s(1)),
+                (z2, 2, Host::Remote(ssh("box")), s(2))
+            ]
+        );
         assert_eq!(active, z2);
     }
 
@@ -1581,23 +2154,43 @@ mod tests {
     /// on.
     #[test]
     fn an_earlier_files_leaves_take_the_tabs_profile_and_host() {
-        let s = |id: u32| Some(ServerSession { id, key: format!("k{id}") });
-        let leaf = |cwd: &str, session, active| ZoneNodeState { session, ..ZoneNodeState::leaf(Some(cwd.into()), active) };
+        let s = |id: u32| {
+            Some(ServerSession {
+                id,
+                key: format!("k{id}"),
+            })
+        };
+        let leaf = |cwd: &str, session, active| ZoneNodeState {
+            session,
+            ..ZoneNodeState::leaf(Some(cwd.into()), active)
+        };
         let tab = TabState::Local {
             profile: "Box".into(),
             remote: Some(ssh("old-box")),
             cwd: Some("/srv/a".into()),
             title: None,
-            zones: Some(ZoneNodeState::split(SplitAxis::Vertical, leaf("/srv/a", s(3), true), leaf("/srv/b", None, false))),
+            zones: Some(ZoneNodeState::split(
+                SplitAxis::Vertical,
+                leaf("/srv/a", s(3), true),
+                leaf("/srv/b", None, false),
+            )),
             session: None,
         };
         let config = mixed_config();
-        let Some(RestoredTab::Local { zones, .. }) = resolve_tab(&tab, &config, Path::new("/h"), PathStyle::Posix, &none_exist)
-        else {
+        let Some(RestoredTab::Local { zones, .. }) = resolve_tab(
+            &tab,
+            &config,
+            Path::new("/h"),
+            PathStyle::Posix,
+            &none_exist,
+        ) else {
             panic!("not local")
         };
         let (_, leaves, _) = zones.expect("the split is kept").into_tree();
-        let resolved: Vec<_> = leaves.into_iter().map(|(_, zone)| (zone.profile, zone.host, zone.missing)).collect();
+        let resolved: Vec<_> = leaves
+            .into_iter()
+            .map(|(_, zone)| (zone.profile, zone.host, zone.missing))
+            .collect();
         let old = Host::Remote(ssh("old-box"));
         assert_eq!(resolved, [(2, old.clone(), None), (2, old, None)]);
     }
@@ -1608,8 +2201,24 @@ mod tests {
     #[test]
     fn a_leaf_whose_remote_does_not_parse_restores_as_its_profile_says() {
         let leaves: HashMap<ZoneId, ZoneRecord> = [
-            (ZoneId(1), ZoneRecord { cwd: Some("/a".into()), session: None, profile: "Shell".into(), remote: None }),
-            (ZoneId(2), ZoneRecord { cwd: Some("/b".into()), session: None, profile: "Box".into(), remote: Some(ssh("box")) }),
+            (
+                ZoneId(1),
+                ZoneRecord {
+                    cwd: Some("/a".into()),
+                    session: None,
+                    profile: "Shell".into(),
+                    remote: None,
+                },
+            ),
+            (
+                ZoneId(2),
+                ZoneRecord {
+                    cwd: Some("/b".into()),
+                    session: None,
+                    profile: "Box".into(),
+                    remote: Some(ssh("box")),
+                },
+            ),
         ]
         .into();
         let mut tree = ZoneTree::new(ZoneId(1));
@@ -1623,25 +2232,52 @@ mod tests {
             zones: recorded.zones,
             session: None,
         };
-        let state = State::new(vec![WindowState { width: None, height: None, maximized: false, active: 0, tabs: vec![tab] }]);
+        let state = State::new(vec![WindowState {
+            width: None,
+            height: None,
+            maximized: false,
+            active: 0,
+            tabs: vec![tab],
+        }]);
         let text = state.to_text().unwrap();
         assert!(text.contains("\"ssh\""), "{text}");
         let broken = text.replace("\"ssh\"", "\"telepathy\"");
         let parsed = State::parse(&broken).expect("the rest of the file is kept");
-        let TabState::Local { title, zones: Some(zones), .. } = &parsed.windows[0].tabs[0] else { panic!("{broken}") };
+        let TabState::Local {
+            title,
+            zones: Some(zones),
+            ..
+        } = &parsed.windows[0].tabs[0]
+        else {
+            panic!("{broken}")
+        };
         assert_eq!(title.as_deref(), Some("kept"));
-        assert_eq!(zones.second.as_deref().unwrap().remote, Some(RecordedRemote::Unread));
-        assert!(!parsed.to_text().unwrap().contains("telepathy"), "an unread target isn't written back");
+        assert_eq!(
+            zones.second.as_deref().unwrap().remote,
+            Some(RecordedRemote::Unread)
+        );
+        assert!(
+            !parsed.to_text().unwrap().contains("telepathy"),
+            "an unread target isn't written back"
+        );
 
         let config = mixed_config();
-        let Some(RestoredTab::Local { zones, .. }) =
-            resolve_tab(&parsed.windows[0].tabs[0], &config, Path::new("/h"), PathStyle::Posix, &none_exist)
-        else {
+        let Some(RestoredTab::Local { zones, .. }) = resolve_tab(
+            &parsed.windows[0].tabs[0],
+            &config,
+            Path::new("/h"),
+            PathStyle::Posix,
+            &none_exist,
+        ) else {
             panic!("not local")
         };
         let (_, leaves, _) = zones.unwrap().into_tree();
         let hosts: Vec<Host> = leaves.into_iter().map(|(_, zone)| zone.host).collect();
-        assert_eq!(hosts, [Host::Local, Host::Remote(ssh("box"))], "the profile's endpoint");
+        assert_eq!(
+            hosts,
+            [Host::Local, Host::Remote(ssh("box"))],
+            "the profile's endpoint"
+        );
     }
 
     /// `resolve_zone` (4.2): a zone whose profile is gone runs the default
@@ -1659,20 +2295,50 @@ mod tests {
             style: PathStyle::Posix,
             is_dir: &none_exist,
         };
-        let session = Some(ServerSession { id: 4, key: "k4".into() });
-        let on = |profile: &str, remote: Option<RecordedRemote>, session: Option<ServerSession>| ZoneNodeState {
-            profile: Some(profile.into()),
-            remote,
-            session,
-            ..ZoneNodeState::leaf(Some("/srv/x".into()), true)
+        let session = Some(ServerSession {
+            id: 4,
+            key: "k4".into(),
+        });
+        let on = |profile: &str, remote: Option<RecordedRemote>, session: Option<ServerSession>| {
+            ZoneNodeState {
+                profile: Some(profile.into()),
+                remote,
+                session,
+                ..ZoneNodeState::leaf(Some("/srv/x".into()), true)
+            }
         };
-        let gone = resolve_zone(&on("Gone", Some(RecordedRemote::Target(ssh("far"))), session.clone()), &defaults, &config);
-        assert_eq!((gone.profile, gone.host, gone.missing.as_deref()), (0, Host::Remote(ssh("far")), Some("Gone")));
-        assert_eq!(gone.cwd, PathBuf::from("/srv/x"), "its directory on its recorded endpoint, unprobed");
-        let unrecorded = resolve_zone(&on("Box", Some(RecordedRemote::Target(ssh("far"))), None), &defaults, &config);
-        assert_eq!((unrecorded.profile, unrecorded.host), (2, Host::Remote(ssh("box"))));
+        let gone = resolve_zone(
+            &on(
+                "Gone",
+                Some(RecordedRemote::Target(ssh("far"))),
+                session.clone(),
+            ),
+            &defaults,
+            &config,
+        );
+        assert_eq!(
+            (gone.profile, gone.host, gone.missing.as_deref()),
+            (0, Host::Remote(ssh("far")), Some("Gone"))
+        );
+        assert_eq!(
+            gone.cwd,
+            PathBuf::from("/srv/x"),
+            "its directory on its recorded endpoint, unprobed"
+        );
+        let unrecorded = resolve_zone(
+            &on("Box", Some(RecordedRemote::Target(ssh("far"))), None),
+            &defaults,
+            &config,
+        );
+        assert_eq!(
+            (unrecorded.profile, unrecorded.host),
+            (2, Host::Remote(ssh("box")))
+        );
         let agent = resolve_zone(&on("Fake", None, session.clone()), &defaults, &config);
-        assert_eq!((agent.profile, agent.host, agent.session, agent.missing), (1, Host::Local, session, None));
+        assert_eq!(
+            (agent.profile, agent.host, agent.session, agent.missing),
+            (1, Host::Local, session, None)
+        );
     }
 
     /// 7.1: a zone that only shows a message (its attach failed) isn't
@@ -1684,20 +2350,43 @@ mod tests {
         let mut tree = ZoneTree::new(z1);
         tree.split(z1, SplitAxis::Horizontal, z2);
         tree.split(z2, SplitAxis::Vertical, z3);
-        let session = |id: u32| Some(ServerSession { id, key: format!("k{id}") });
+        let session = |id: u32| {
+            Some(ServerSession {
+                id,
+                key: format!("k{id}"),
+            })
+        };
         let record = |n: u64, session| {
             let profile = "Shell".to_string();
-            (ZoneId(n), ZoneRecord { cwd: Some(PathBuf::from(format!("/d{n}"))), session, profile, remote: None })
+            (
+                ZoneId(n),
+                ZoneRecord {
+                    cwd: Some(PathBuf::from(format!("/d{n}"))),
+                    session,
+                    profile,
+                    remote: None,
+                },
+            )
         };
         // Zone 2, the active one, failed to attach: it has no entry.
-        let leaves: HashMap<ZoneId, ZoneRecord> = [record(1, session(1)), record(3, session(3))].into();
+        let leaves: HashMap<ZoneId, ZoneRecord> =
+            [record(1, session(1)), record(3, session(3))].into();
         let recorded = record_zones(&tree, z2, &leaves).unwrap();
         let shell = Some("Shell".to_string());
-        let first =
-            ZoneNodeState { session: session(1), profile: shell.clone(), ..ZoneNodeState::leaf(Some("/d1".into()), true) };
-        let third =
-            ZoneNodeState { session: session(3), profile: shell.clone(), ..ZoneNodeState::leaf(Some("/d3".into()), false) };
-        assert_eq!(recorded.zones, Some(ZoneNodeState::split(SplitAxis::Horizontal, first, third)));
+        let first = ZoneNodeState {
+            session: session(1),
+            profile: shell.clone(),
+            ..ZoneNodeState::leaf(Some("/d1".into()), true)
+        };
+        let third = ZoneNodeState {
+            session: session(3),
+            profile: shell.clone(),
+            ..ZoneNodeState::leaf(Some("/d3".into()), false)
+        };
+        assert_eq!(
+            recorded.zones,
+            Some(ZoneNodeState::split(SplitAxis::Horizontal, first, third))
+        );
         assert_eq!((recorded.cwd, recorded.session), (Some("/d1".into()), None));
 
         // One zone left: recorded as a single-zone tab, with its session.
@@ -1717,7 +2406,8 @@ mod tests {
         assert_eq!(record_zones(&ZoneTree::new(z2), z2, &leaves), None);
         assert_eq!(record_zones(&two, z1, &HashMap::new()), None);
         // Nothing left out: the same as `from_tree`.
-        let every: HashMap<ZoneId, ZoneRecord> = [record(1, None), record(2, None), record(3, None)].into();
+        let every: HashMap<ZoneId, ZoneRecord> =
+            [record(1, None), record(2, None), record(3, None)].into();
         let all = record_zones(&tree, z3, &every).unwrap();
         assert_eq!(all.zones, ZoneNodeState::from_tree(&tree, z3, &every));
         assert_eq!(all.cwd, Some("/d3".into()));
@@ -1738,20 +2428,44 @@ mod tests {
             let mut shared = AgentShared::new();
             let mut model = ChatModel::new("Fake", None);
             for state in states {
-                shared.apply(&[Event::Agent { state: state.clone() }.to_value()]).unwrap();
+                shared
+                    .apply(&[Event::Agent {
+                        state: state.clone(),
+                    }
+                    .to_value()])
+                    .unwrap();
                 let changes = shared.take_changes();
                 let taken = model.copy_changes(shared.transcript(), changes);
                 model.absorb(taken);
             }
             model
         };
-        let ready = AgentState::Ready { name: None, version: None };
+        let ready = AgentState::Ready {
+            name: None,
+            version: None,
+        };
         let ended = [
-            zone(&[ready.clone(), AgentState::Exited { code: Some(1), stderr: String::new() }]),
-            zone(&[ready.clone(), AgentState::Lost { message: "its holder ended".into() }]),
+            zone(&[
+                ready.clone(),
+                AgentState::Exited {
+                    code: Some(1),
+                    stderr: String::new(),
+                },
+            ]),
+            zone(&[
+                ready.clone(),
+                AgentState::Lost {
+                    message: "its holder ended".into(),
+                },
+            ]),
         ];
         let running = zone(&[ready]);
-        let session = |id: u32| Some(ServerSession { id, key: format!("k{id}") });
+        let session = |id: u32| {
+            Some(ServerSession {
+                id,
+                key: format!("k{id}"),
+            })
+        };
         // What the tab's zones give `record_zones`: an entry for each zone
         // that keeps its session.
         let leaves = |zones: &[(u64, &ChatModel)]| -> HashMap<ZoneId, ZoneRecord> {
@@ -1760,18 +2474,36 @@ mod tests {
                 .filter(|(_, model)| model.keeps_session())
                 .map(|(n, _)| {
                     let cwd = Some(PathBuf::from(format!("/d{n}")));
-                    (ZoneId(*n), ZoneRecord { cwd, session: session(*n as u32), profile: "Fake".into(), remote: None })
+                    (
+                        ZoneId(*n),
+                        ZoneRecord {
+                            cwd,
+                            session: session(*n as u32),
+                            profile: "Fake".into(),
+                            remote: None,
+                        },
+                    )
                 })
                 .collect()
         };
         let (z1, z2) = (ZoneId(1), ZoneId(2));
         for ended in &ended {
-            assert_eq!(record_zones(&ZoneTree::new(z1), z1, &leaves(&[(1, ended)])), None, "{:?}", ended.alert("", ""));
+            assert_eq!(
+                record_zones(&ZoneTree::new(z1), z1, &leaves(&[(1, ended)])),
+                None,
+                "{:?}",
+                ended.alert("", "")
+            );
             let mut two = ZoneTree::new(z1);
             two.split(z1, SplitAxis::Horizontal, z2);
             let recorded = record_zones(&two, z1, &leaves(&[(1, ended), (2, &running)])).unwrap();
-            let expected =
-                RecordedZones { profile: "Fake".into(), remote: None, cwd: Some("/d2".into()), zones: None, session: session(2) };
+            let expected = RecordedZones {
+                profile: "Fake".into(),
+                remote: None,
+                cwd: Some("/d2".into()),
+                zones: None,
+                session: session(2),
+            };
             assert_eq!(recorded, expected);
         }
     }
@@ -1791,7 +2523,13 @@ mod tests {
             session: None,
         };
         assert_eq!(
-            resolve_tab(&tab, &config, Path::new("/local/home"), PathStyle::Posix, &none_exist),
+            resolve_tab(
+                &tab,
+                &config,
+                Path::new("/local/home"),
+                PathStyle::Posix,
+                &none_exist
+            ),
             Some(RestoredTab::Local {
                 profile: 0,
                 host: Host::Remote(ssh("new-host")),
@@ -1806,32 +2544,99 @@ mod tests {
 
     #[test]
     fn merging_windows_keeps_every_tab_and_the_first_windows_layout() {
-        let tab = |p: &str| TabState::Local { profile: p.into(), remote: None, cwd: None, title: None, zones: None, session: None };
-        let window = |width, active, tabs| WindowState { width: Some(width), height: None, maximized: false, active, tabs };
+        let tab = |p: &str| TabState::Local {
+            profile: p.into(),
+            remote: None,
+            cwd: None,
+            title: None,
+            zones: None,
+            session: None,
+        };
+        let window = |width, active, tabs| WindowState {
+            width: Some(width),
+            height: None,
+            maximized: false,
+            active,
+            tabs,
+        };
         let merged = merge_windows(vec![
             window(10.0, 0, vec![]),
             window(20.0, 1, vec![tab("a"), tab("b")]),
             window(30.0, 0, vec![tab("c")]),
         ]);
-        assert_eq!(merged, Some(window(20.0, 1, vec![tab("a"), tab("b"), tab("c")])));
+        assert_eq!(
+            merged,
+            Some(window(20.0, 1, vec![tab("a"), tab("b"), tab("c")]))
+        );
         assert_eq!(merge_windows(vec![window(10.0, 0, vec![])]), None);
         assert_eq!(merge_windows(vec![]), None);
     }
 
     #[test]
     fn lost_zones_are_dropped() {
-        let s = |id: u32| Some(ServerSession { id, key: format!("k{id}") });
-        let leaf = |id: u32, active: bool| ZoneNodeState { session: s(id), ..ZoneNodeState::leaf(Some(format!("/d{id}").into()), active) };
-        let single = |id: u32| TabState::Local { profile: "p".into(), remote: None, cwd: None, title: None, zones: None, session: s(id) };
-        let split = |zones| TabState::Local { profile: "p".into(), remote: None, cwd: None, title: None, zones: Some(zones), session: None };
-        let unrecorded = TabState::Local { profile: "p".into(), remote: None, cwd: None, title: None, zones: None, session: None };
-        let window = |active, tabs| WindowState { width: None, height: None, maximized: false, active, tabs };
+        let s = |id: u32| {
+            Some(ServerSession {
+                id,
+                key: format!("k{id}"),
+            })
+        };
+        let leaf = |id: u32, active: bool| ZoneNodeState {
+            session: s(id),
+            ..ZoneNodeState::leaf(Some(format!("/d{id}").into()), active)
+        };
+        let single = |id: u32| TabState::Local {
+            profile: "p".into(),
+            remote: None,
+            cwd: None,
+            title: None,
+            zones: None,
+            session: s(id),
+        };
+        let split = |zones| TabState::Local {
+            profile: "p".into(),
+            remote: None,
+            cwd: None,
+            title: None,
+            zones: Some(zones),
+            session: None,
+        };
+        let unrecorded = TabState::Local {
+            profile: "p".into(),
+            remote: None,
+            cwd: None,
+            title: None,
+            zones: None,
+            session: None,
+        };
+        let window = |active, tabs| WindowState {
+            width: None,
+            height: None,
+            maximized: false,
+            active,
+            tabs,
+        };
         // Sessions 1, 4 and 6 are gone.
         let alive = |session: &ServerSession| ![1, 4, 6].contains(&session.id);
 
-        let three = ZoneNodeState::split(SplitAxis::Horizontal, leaf(2, false), ZoneNodeState::split(SplitAxis::Vertical, leaf(4, true), leaf(5, false)));
+        let three = ZoneNodeState::split(
+            SplitAxis::Horizontal,
+            leaf(2, false),
+            ZoneNodeState::split(SplitAxis::Vertical, leaf(4, true), leaf(5, false)),
+        );
         let pruned = drop_lost_zones(
-            window(2, vec![single(1), unrecorded.clone(), split(three), split(ZoneNodeState::split(SplitAxis::Vertical, leaf(6, true), leaf(7, false)))]),
+            window(
+                2,
+                vec![
+                    single(1),
+                    unrecorded.clone(),
+                    split(three),
+                    split(ZoneNodeState::split(
+                        SplitAxis::Vertical,
+                        leaf(6, true),
+                        leaf(7, false),
+                    )),
+                ],
+            ),
             alive,
         )
         .unwrap();
@@ -1841,32 +2646,106 @@ mod tests {
         // so the first left becomes active.
         let mut first = leaf(2, false);
         first.active = true;
-        assert_eq!(pruned.tabs[1], split(ZoneNodeState::split(SplitAxis::Horizontal, first, leaf(5, false))));
+        assert_eq!(
+            pruned.tabs[1],
+            split(ZoneNodeState::split(
+                SplitAxis::Horizontal,
+                first,
+                leaf(5, false)
+            ))
+        );
         // One zone left: a single-zone tab with that zone's directory.
         assert_eq!(
             pruned.tabs[2],
-            TabState::Local { profile: "p".into(), remote: None, cwd: Some("/d7".into()), title: None, zones: None, session: s(7) }
+            TabState::Local {
+                profile: "p".into(),
+                remote: None,
+                cwd: Some("/d7".into()),
+                title: None,
+                zones: None,
+                session: s(7)
+            }
         );
 
         // The active tab dropped: the one before it becomes active.
-        assert_eq!(drop_lost_zones(window(1, vec![single(2), single(1), single(3)]), alive).unwrap().active, 0);
+        assert_eq!(
+            drop_lost_zones(window(1, vec![single(2), single(1), single(3)]), alive)
+                .unwrap()
+                .active,
+            0
+        );
         // Nothing left.
-        assert_eq!(drop_lost_zones(window(0, vec![single(1), split(ZoneNodeState::split(SplitAxis::Vertical, leaf(4, true), leaf(6, false)))]), alive), None);
+        assert_eq!(
+            drop_lost_zones(
+                window(
+                    0,
+                    vec![
+                        single(1),
+                        split(ZoneNodeState::split(
+                            SplitAxis::Vertical,
+                            leaf(4, true),
+                            leaf(6, false)
+                        ))
+                    ]
+                ),
+                alive
+            ),
+            None
+        );
 
         // A remote tab's sessions are its endpoint's, which this machine's
         // listing doesn't have: its zones stay, recorded or not.
-        let remote = Some(crate::config::RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new(), connect_at_launch: false, attachments_dir: None });
+        let remote = Some(crate::config::RemoteTarget::Ssh {
+            host: "A8".into(),
+            user: None,
+            port: None,
+            identity_file: None,
+            ssh_args: Vec::new(),
+            connect_at_launch: false,
+            attachments_dir: None,
+        });
         let on_a8 = |tab: TabState| match tab {
-            TabState::Local { profile, cwd, title, zones, session, .. } => TabState::Local { profile, remote: remote.clone(), cwd, title, zones, session },
+            TabState::Local {
+                profile,
+                cwd,
+                title,
+                zones,
+                session,
+                ..
+            } => TabState::Local {
+                profile,
+                remote: remote.clone(),
+                cwd,
+                title,
+                zones,
+                session,
+            },
             other => other,
         };
-        let tabs = vec![on_a8(single(1)), on_a8(split(ZoneNodeState::split(SplitAxis::Vertical, leaf(4, true), leaf(7, false))))];
-        assert_eq!(drop_lost_zones(window(1, tabs.clone()), alive), Some(window(1, tabs)));
+        let tabs = vec![
+            on_a8(single(1)),
+            on_a8(split(ZoneNodeState::split(
+                SplitAxis::Vertical,
+                leaf(4, true),
+                leaf(7, false),
+            ))),
+        ];
+        assert_eq!(
+            drop_lost_zones(window(1, tabs.clone()), alive),
+            Some(window(1, tabs))
+        );
     }
 
     #[test]
     fn collapse_drops_skipped_tabs() {
-        let local = |p: &str| SnapshotTab::Local { profile: p.into(), remote: None, cwd: None, title: None, zones: None, session: None };
+        let local = |p: &str| SnapshotTab::Local {
+            profile: p.into(),
+            remote: None,
+            cwd: None,
+            title: None,
+            zones: None,
+            session: None,
+        };
         let tabs = [local("a"), SnapshotTab::Skip, local("b")];
         let (entries, active) = collapse(&tabs, 2);
         assert_eq!(entries.len(), 2);
@@ -1874,10 +2753,24 @@ mod tests {
         // An active message tab maps to the first entry.
         assert_eq!(collapse(&tabs, 1).1, 0);
         assert_eq!(collapse(&[], 0), (vec![], 0));
-        let titled = SnapshotTab::Local { profile: "a".into(), remote: None, cwd: None, title: Some("server".into()), zones: None, session: None };
+        let titled = SnapshotTab::Local {
+            profile: "a".into(),
+            remote: None,
+            cwd: None,
+            title: Some("server".into()),
+            zones: None,
+            session: None,
+        };
         assert_eq!(
             collapse(&[titled], 0).0,
-            vec![TabState::Local { profile: "a".into(), remote: None, cwd: None, title: Some("server".into()), zones: None, session: None }]
+            vec![TabState::Local {
+                profile: "a".into(),
+                remote: None,
+                cwd: None,
+                title: Some("server".into()),
+                zones: None,
+                session: None
+            }]
         );
     }
 
@@ -1887,7 +2780,16 @@ mod tests {
             height: None,
             maximized: false,
             active: 0,
-            tabs: (0..tabs).map(|i| TabState::Local { profile: format!("p{i}"), remote: None, cwd: None, title: None, zones: None, session: None }).collect(),
+            tabs: (0..tabs)
+                .map(|i| TabState::Local {
+                    profile: format!("p{i}"),
+                    remote: None,
+                    cwd: None,
+                    title: None,
+                    zones: None,
+                    session: None,
+                })
+                .collect(),
         }
     }
 
@@ -1914,16 +2816,27 @@ mod tests {
         assert_eq!(store.state().windows.len(), 1);
         store.forget(20);
         assert!(store.state().windows.is_empty());
-        assert!(matches!(store.pending_write(), PendingWrite::Write(_)), "an emptied store is written");
+        assert!(
+            matches!(store.pending_write(), PendingWrite::Write(_)),
+            "an emptied store is written"
+        );
     }
 
     #[test]
     fn forgetting_an_unrecorded_window_still_writes() {
         let dir = tmp_dir("forget");
-        let mut store = SessionStore { lock: Some(Lock::acquire(&dir).unwrap()), ..Default::default() };
+        let mut store = SessionStore {
+            lock: Some(Lock::acquire(&dir).unwrap()),
+            ..Default::default()
+        };
         store.forget(1);
-        let PendingWrite::Write(text) = store.pending_write() else { panic!("written") };
-        assert!(State::parse(&text).unwrap().windows.is_empty(), "nothing to restore: {text}");
+        let PendingWrite::Write(text) = store.pending_write() else {
+            panic!("written")
+        };
+        assert!(
+            State::parse(&text).unwrap().windows.is_empty(),
+            "nothing to restore: {text}"
+        );
     }
 
     fn failure(message: &str) -> toml::ser::Error {
@@ -1934,9 +2847,15 @@ mod tests {
     fn an_unserializable_state_is_reported_once_and_never_written() {
         let mut last = Some("kept".to_string());
         let mut reported = None;
-        assert_eq!(next_write(&mut last, &mut reported, Err(failure("bad"))), PendingWrite::Unserializable(failure("bad")));
+        assert_eq!(
+            next_write(&mut last, &mut reported, Err(failure("bad"))),
+            PendingWrite::Unserializable(failure("bad"))
+        );
         assert_eq!(last.as_deref(), Some("kept"));
-        assert_eq!(next_write(&mut last, &mut reported, Err(failure("bad"))), PendingWrite::StillUnserializable);
+        assert_eq!(
+            next_write(&mut last, &mut reported, Err(failure("bad"))),
+            PendingWrite::StillUnserializable
+        );
         assert_eq!(last.as_deref(), Some("kept"));
     }
 
@@ -1944,16 +2863,28 @@ mod tests {
     fn a_different_failure_is_reported_again() {
         let (mut last, mut reported) = (None, None);
         next_write(&mut last, &mut reported, Err(failure("a")));
-        assert_eq!(next_write(&mut last, &mut reported, Err(failure("b"))), PendingWrite::Unserializable(failure("b")));
+        assert_eq!(
+            next_write(&mut last, &mut reported, Err(failure("b"))),
+            PendingWrite::Unserializable(failure("b"))
+        );
     }
 
     #[test]
     fn the_text_last_written_survives_a_failure() {
         let (mut last, mut reported) = (None, None);
-        assert_eq!(next_write(&mut last, &mut reported, Ok("a".into())), PendingWrite::Write("a".into()));
+        assert_eq!(
+            next_write(&mut last, &mut reported, Ok("a".into())),
+            PendingWrite::Write("a".into())
+        );
         next_write(&mut last, &mut reported, Err(failure("bad")));
-        assert_eq!(next_write(&mut last, &mut reported, Ok("a".into())), PendingWrite::Nothing);
-        assert_eq!(next_write(&mut last, &mut reported, Ok("b".into())), PendingWrite::Write("b".into()));
+        assert_eq!(
+            next_write(&mut last, &mut reported, Ok("a".into())),
+            PendingWrite::Nothing
+        );
+        assert_eq!(
+            next_write(&mut last, &mut reported, Ok("b".into())),
+            PendingWrite::Write("b".into())
+        );
     }
 
     #[test]
@@ -1961,7 +2892,10 @@ mod tests {
         let (mut last, mut reported) = (None, None);
         next_write(&mut last, &mut reported, Err(failure("bad")));
         next_write(&mut last, &mut reported, Ok("a".into()));
-        assert_eq!(next_write(&mut last, &mut reported, Err(failure("bad"))), PendingWrite::Unserializable(failure("bad")));
+        assert_eq!(
+            next_write(&mut last, &mut reported, Err(failure("bad"))),
+            PendingWrite::Unserializable(failure("bad"))
+        );
     }
 
     /// A directory whose name isn't valid UTF-8, which serde refuses to
@@ -1982,7 +2916,10 @@ mod tests {
     #[test]
     fn a_directory_that_isnt_utf8_leaves_the_file_alone() {
         let dir = tmp_dir("non-utf8");
-        let mut store = SessionStore { lock: Some(Lock::acquire(&dir).unwrap()), ..Default::default() };
+        let mut store = SessionStore {
+            lock: Some(Lock::acquire(&dir).unwrap()),
+            ..Default::default()
+        };
         let with_cwd = |cwd: PathBuf| {
             let mut w = window(1);
             if let TabState::Local { cwd: slot, .. } = &mut w.tabs[0] {
@@ -1991,12 +2928,20 @@ mod tests {
             w
         };
         store.record(1, 1, with_cwd(unserializable_dir()));
-        assert!(matches!(store.pending_write(), PendingWrite::Unserializable(_)));
+        assert!(matches!(
+            store.pending_write(),
+            PendingWrite::Unserializable(_)
+        ));
         assert_eq!(store.pending_write(), PendingWrite::StillUnserializable);
         store.record(1, 1, with_cwd("/tmp".into()));
-        let PendingWrite::Write(text) = store.pending_write() else { panic!("written once it serializes") };
+        let PendingWrite::Write(text) = store.pending_write() else {
+            panic!("written once it serializes")
+        };
         let state = State::parse(&text).unwrap();
-        assert!(matches!(&state.windows[0].tabs[0], TabState::Local { cwd: Some(c), .. } if c == Path::new("/tmp")), "{text}");
+        assert!(
+            matches!(&state.windows[0].tabs[0], TabState::Local { cwd: Some(c), .. } if c == Path::new("/tmp")),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2006,24 +2951,52 @@ mod tests {
         let z3 = ZoneId(3);
 
         let record = |id, cwd: &str, session| {
-            (id, ZoneRecord { cwd: Some(cwd.into()), session, profile: "Shell".into(), remote: None })
+            (
+                id,
+                ZoneRecord {
+                    cwd: Some(cwd.into()),
+                    session,
+                    profile: "Shell".into(),
+                    remote: None,
+                },
+            )
         };
 
         // Single-zone tree produces None so session.toml is unchanged.
         let single = ZoneTree::new(z1);
-        assert_eq!(ZoneNodeState::from_tree(&single, z1, &[record(z1, "/srv", None)].into()), None);
+        assert_eq!(
+            ZoneNodeState::from_tree(&single, z1, &[record(z1, "/srv", None)].into()),
+            None
+        );
 
         // 2-zone and nested 3-zone trees round-trip through TOML.
         let mut two = ZoneTree::new(z1);
         two.split(z1, SplitAxis::Horizontal, z2);
-        let leaves = [record(z1, "/a", Some(ServerSession { id: 1, key: "k1".into() })), record(z2, "/b", None)];
+        let leaves = [
+            record(
+                z1,
+                "/a",
+                Some(ServerSession {
+                    id: 1,
+                    key: "k1".into(),
+                }),
+            ),
+            record(z2, "/b", None),
+        ];
         let two_state = ZoneNodeState::from_tree(&two, z2, &leaves.into()).unwrap();
 
         let mut three = two.clone();
         three.split(z2, SplitAxis::Vertical, z3);
         let leaves = [
             record(z1, "/a", None),
-            record(z2, "/b", Some(ServerSession { id: 7, key: "k7".into() })),
+            record(
+                z2,
+                "/b",
+                Some(ServerSession {
+                    id: 7,
+                    key: "k7".into(),
+                }),
+            ),
             record(z3, "/c", None),
         ];
         let three_state = ZoneNodeState::from_tree(&three, z3, &leaves.into()).unwrap();
@@ -2077,8 +3050,13 @@ mod tests {
             zones: Some(mixed),
             session: None,
         };
-        let Some(RestoredTab::Local { profile, cwd, title, zones, .. }) =
-            resolve_tab(&tab, &config, home, PathStyle::Posix, &only(&["/srv/work"]))
+        let Some(RestoredTab::Local {
+            profile,
+            cwd,
+            title,
+            zones,
+            ..
+        }) = resolve_tab(&tab, &config, home, PathStyle::Posix, &only(&["/srv/work"]))
         else {
             panic!("expected RestoredTab::Local");
         };
@@ -2088,8 +3066,10 @@ mod tests {
         let (restored_tree, leaves, active_id) = zones.unwrap().into_tree();
         assert_eq!(restored_tree, three);
         assert_eq!(active_id, z3);
-        let dirs: Vec<(ZoneId, PathBuf, Option<ServerSession>)> =
-            leaves.into_iter().map(|(id, zone)| (id, zone.cwd, zone.session)).collect();
+        let dirs: Vec<(ZoneId, PathBuf, Option<ServerSession>)> = leaves
+            .into_iter()
+            .map(|(id, zone)| (id, zone.cwd, zone.session))
+            .collect();
         assert_eq!(
             dirs,
             vec![
@@ -2116,16 +3096,29 @@ mod tests {
             probed.borrow_mut().push(dir.to_path_buf());
             true
         };
-        let restore = |tab: &TabState, home: &str, style: PathStyle| {
-            match resolve_tab(tab, &config, Path::new(home), style, &all_exist) {
-                Some(RestoredTab::Local { cwd, zones, .. }) => (cwd, zones),
-                None => panic!("not restored"),
-            }
+        let restore = |tab: &TabState, home: &str, style: PathStyle| match resolve_tab(
+            tab,
+            &config,
+            Path::new(home),
+            style,
+            &all_exist,
+        ) {
+            Some(RestoredTab::Local { cwd, zones, .. }) => (cwd, zones),
+            None => panic!("not restored"),
         };
-        let was_probed = |dir: &str| probed.borrow().iter().any(|probed| probed == Path::new(dir));
+        let was_probed = |dir: &str| {
+            probed
+                .borrow()
+                .iter()
+                .any(|probed| probed == Path::new(dir))
+        };
 
         let home = r"C:\Users\me";
-        let (kept, _) = restore(&local_tab("Shell", Some(r"C:\src")), home, PathStyle::Windows);
+        let (kept, _) = restore(
+            &local_tab("Shell", Some(r"C:\src")),
+            home,
+            PathStyle::Windows,
+        );
         assert_eq!(kept, PathBuf::from(r"C:\src"));
         assert!(was_probed(r"C:\src"));
         let refused = [
@@ -2167,7 +3160,11 @@ mod tests {
 
         // The same rule in the POSIX style: only a path from the root.
         probed.borrow_mut().clear();
-        let (kept, _) = restore(&local_tab("Shell", Some("/srv/work")), "/home/me", PathStyle::Posix);
+        let (kept, _) = restore(
+            &local_tab("Shell", Some("/srv/work")),
+            "/home/me",
+            PathStyle::Posix,
+        );
         assert_eq!(kept, PathBuf::from("/srv/work"));
         for dir in ["srv/work", r"C:\src", "~"] {
             let (cwd, _) = restore(&local_tab("Shell", Some(dir)), "/home/me", PathStyle::Posix);
@@ -2186,7 +3183,8 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         };
         let mut config = config();
         config.profiles[0].remote = Some(remote.clone());
@@ -2200,7 +3198,8 @@ mod tests {
         };
         let never = |dir: &Path| -> bool { panic!("{} was probed", dir.display()) };
         for style in [PathStyle::Posix, PathStyle::Windows] {
-            let Some(RestoredTab::Local { cwd, host, .. }) = resolve_tab(&tab, &config, Path::new("/home/me"), style, &never)
+            let Some(RestoredTab::Local { cwd, host, .. }) =
+                resolve_tab(&tab, &config, Path::new("/home/me"), style, &never)
             else {
                 panic!("not restored");
             };

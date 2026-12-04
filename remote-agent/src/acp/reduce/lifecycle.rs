@@ -587,7 +587,10 @@ impl Step<'_> {
         };
         let line = match choose(log, greeting.continuation) {
             Choice::Resume => {
-                let line = self.s.rpc.resume(&conversation.id, &conversation.cwd, &directories);
+                let line = self
+                    .s
+                    .rpc
+                    .resume(&conversation.id, &conversation.cwd, &directories);
                 self.s.phase = Phase::Resuming {
                     greeting,
                     conversation: conversation.id,
@@ -599,7 +602,10 @@ impl Step<'_> {
                 if replay == Replay::Shown {
                     self.notice(NoticeLevel::Info, REPLAY_SHOWN.to_owned());
                 }
-                let line = self.s.rpc.load(&conversation.id, &conversation.cwd, &directories);
+                let line = self
+                    .s
+                    .rpc
+                    .load(&conversation.id, &conversation.cwd, &directories);
                 self.s.phase = Phase::Loading {
                     greeting,
                     conversation: conversation.id,
@@ -642,7 +648,10 @@ impl Step<'_> {
     /// `AGENT_CHOOSE` (decision 1): in [`Phase::Choosing`] only, a
     /// conversation continues as a fresh log's does, by what the agent
     /// offers, or a new one starts.
-    pub(super) fn choose_conversation(&mut self, conversation: Option<String>) -> Result<(), Refused> {
+    pub(super) fn choose_conversation(
+        &mut self,
+        conversation: Option<String>,
+    ) -> Result<(), Refused> {
         let Phase::Choosing { greeting } = &self.s.phase else {
             return Err(Refused::NotChoosing);
         };
@@ -686,9 +695,10 @@ impl Step<'_> {
                 // Every later request sends the id back, and the
                 // conversation names it: one past `MAX_SESSION_ID` can't be
                 // cut, so the start fails (`agents-event-bounds` decision 3).
-                Ok(created) if created.session_id.is_empty()
-                    || created.session_id.len() > MAX_SESSION_ID
-                    || created.session_id.chars().any(char::is_control) =>
+                Ok(created)
+                    if created.session_id.is_empty()
+                        || created.session_id.len() > MAX_SESSION_ID
+                        || created.session_id.chars().any(char::is_control) =>
                 {
                     self.refuse(
                         "the agent's session id is longer than 1 KiB, or isn't one Brindle can send back"
@@ -841,13 +851,21 @@ impl Step<'_> {
             .conversation()
             .filter(|conversation| conversation.id == session)
             .map_or_else(Default::default, |conversation| {
-                (conversation.title.clone(), conversation.usage, conversation.details.clone())
+                (
+                    conversation.title.clone(),
+                    conversation.usage,
+                    conversation.details.clone(),
+                )
             });
         // The plans are the conversation's too (`agents-plans` decisions 11
         // and 12): a new conversation, or a continue into another than the
         // log's, has none yet. A continue into a fresh log keeps what its
         // load's replay brought.
-        let same = self.s.transcript.conversation().map(|conversation| conversation.id == session);
+        let same = self
+            .s
+            .transcript
+            .conversation()
+            .map(|conversation| conversation.id == session);
         let other_conversation = match opened {
             Opened::New => same != Some(true),
             Opened::Continued => same == Some(false),
@@ -869,7 +887,11 @@ impl Step<'_> {
         // The start's options are the ones that stand, whole; a mode is
         // compared with the one last in effect, once any kept values are
         // set back.
-        let compare = if restores { Compare::None } else { Compare::Kept };
+        let compare = if restores {
+            Compare::None
+        } else {
+            Compare::Kept
+        };
         self.offer_options(offered, compare);
         if let Some((level, text)) = notice {
             self.notice(level, text);
@@ -1289,7 +1311,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn the_start_choice_follows_decision_2s_table() {
         let muted = Choice::Load {
@@ -1348,14 +1369,23 @@ mod tests {
         assert!(matches!(agent.agent_state(), AgentState::Exited { .. }));
         let conversation = conversation_s1(Continuation::ResumeAndLoad);
         assert_eq!(agent.s.transcript().conversation(), Some(&conversation));
-        assert!(agent.s.transcript().replay().contains(&Event::Conversation { conversation }));
+        assert!(
+            agent
+                .s
+                .transcript()
+                .replay()
+                .contains(&Event::Conversation { conversation })
+        );
         assert!(agent.s.continuable());
     }
 
     #[test]
     fn only_an_ended_agent_with_a_conversation_it_offered_to_continue_is_continuable() {
         assert!(!Agent::new().s.continuable(), "no conversation yet");
-        assert!(!Agent::ready_offering(both()).s.continuable(), "still running");
+        assert!(
+            !Agent::ready_offering(both()).s.continuable(),
+            "still running"
+        );
         let mut neither = Agent::ready_offering(json!({}));
         neither.exit();
         assert!(!neither.s.continuable(), "neither offered");
@@ -1381,11 +1411,16 @@ mod tests {
         let out = agent.feed(&initialized(id, both()));
         assert_eq!(
             agent.sent_since(before).last(),
-            Some(&json!({"jsonrpc": "2.0", "id": id + 1, "method": "session/resume",
-                "params": {"sessionId": "s1", "cwd": "/home/u/src", "mcpServers": []}}))
+            Some(
+                &json!({"jsonrpc": "2.0", "id": id + 1, "method": "session/resume",
+                "params": {"sessionId": "s1", "cwd": "/home/u/src", "mcpServers": []}})
+            )
         );
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
-        assert!(matches!(agent.s.phase(), Phase::Resuming { log: Log::Kept, .. }));
+        assert!(matches!(
+            agent.s.phase(),
+            Phase::Resuming { log: Log::Kept, .. }
+        ));
         let out = agent.feed(&result(id + 1, json!({})));
         assert_eq!(shape(&out.events), ["conversation", "agent ready"]);
         assert_eq!(out.checkpoint, Some(Moment::Started));
@@ -1396,7 +1431,12 @@ mod tests {
                 version: Some("2.0".into())
             }
         );
-        assert_eq!(*agent.s.phase(), Phase::Ready { session: "s1".into() });
+        assert_eq!(
+            *agent.s.phase(),
+            Phase::Ready {
+                session: "s1".into()
+            }
+        );
         let methods: Vec<&str> = agent
             .sent_since(before)
             .iter()
@@ -1428,10 +1468,7 @@ mod tests {
     #[test]
     fn a_fresh_log_loads_and_shows_the_replay_after_its_notice() {
         let mut agent = Agent::in_dir("/ignored");
-        agent.s = AgentSession::continuing(
-            conversation_s1(Continuation::Load),
-            "0.3.0".into(),
-        );
+        agent.s = AgentSession::continuing(conversation_s1(Continuation::Load), "0.3.0".into());
         assert_eq!(agent.s.cwd(), "/home/u/src", "the conversation's directory");
         agent.step(Input::Spawned);
         let out = agent.feed(&initialized(1, both()));
@@ -1479,7 +1516,10 @@ mod tests {
         assert_eq!(agent.sent_since(before).len(), 1, "only initialize");
         agent.exit();
         assert!(matches!(agent.agent_state(), AgentState::Failed { .. }));
-        assert!(!agent.s.continuable(), "the session ends as after a mismatch");
+        assert!(
+            !agent.s.continuable(),
+            "the session ends as after a mismatch"
+        );
         assert_eq!(
             agent.step(Input::Restart).reply,
             Some(Err(Refused::CannotContinue))
@@ -1913,7 +1953,10 @@ mod tests {
             .collect();
         assert_eq!(methods, ["initialize", "session/resume"]);
         assert_eq!(agent.cmd(Command::Resend).reply, Some(Ok(())));
-        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "next");
+        assert_eq!(
+            agent.last("session/prompt")["params"]["prompt"][0]["text"],
+            "next"
+        );
         assert_eq!(*agent.slot(), Slot::Empty);
     }
 
@@ -1940,7 +1983,10 @@ mod tests {
         assert!(cancelled(&agent));
         assert!(agent.s.rpc().permissions().is_empty());
         assert!(
-            agent.sent_since(before).iter().all(|line| line.get("result").is_none()),
+            agent
+                .sent_since(before)
+                .iter()
+                .all(|line| line.get("result").is_none()),
             "no answer to the old request"
         );
         assert_eq!(
@@ -2050,12 +2096,12 @@ mod tests {
         assert_eq!(agent.prompt("x").reply, Some(Err(Refused::Lost)));
         // Nothing more ends it.
         assert!(agent.exit().events.is_empty());
-        assert!(agent
-            .step(Input::Lost {
-                message: "again"
-            })
-            .events
-            .is_empty());
+        assert!(
+            agent
+                .step(Input::Lost { message: "again" })
+                .events
+                .is_empty()
+        );
         let id = agent.restart();
         agent.feed(&initialized(id, load_only()));
         assert_eq!(agent.last("session/load")["params"]["sessionId"], "s1");
@@ -2075,7 +2121,10 @@ mod tests {
         agent.feed(&error(id, AUTH_REQUIRED, "expired"));
         let out = agent.step(Input::Restart);
         assert_eq!(out.reply, Some(Ok(())));
-        assert_eq!(shape(&out.events), ["answered", "added notice", "agent starting"]);
+        assert_eq!(
+            shape(&out.events),
+            ["answered", "added notice", "agent starting"]
+        );
         assert_eq!(
             out.events.first(),
             Some(&Event::Answered {
@@ -2083,7 +2132,10 @@ mod tests {
                 outcome: PermissionOutcome::Cancelled
             })
         );
-        assert!(out.stdin.is_empty(), "nothing goes to an agent being hung up");
+        assert!(
+            out.stdin.is_empty(),
+            "nothing goes to an agent being hung up"
+        );
         assert!(out.hang_up);
 
         // The new agent takes up the session, is sent nothing for the
@@ -2093,7 +2145,12 @@ mod tests {
         agent.feed(&initialized(id, resume_only()));
         let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
         agent.feed(&result(resume, json!({})));
-        assert_eq!(*agent.s.phase(), Phase::Ready { session: "s1".into() });
+        assert_eq!(
+            *agent.s.phase(),
+            Phase::Ready {
+                session: "s1".into()
+            }
+        );
         assert_eq!(
             agent
                 .cmd(Command::Answer {
@@ -2104,7 +2161,10 @@ mod tests {
             Some(Err(Refused::AlreadyAnswered { entry }))
         );
         assert!(
-            agent.sent_since(sent).iter().all(|line| line["id"] != json!("p7")),
+            agent
+                .sent_since(sent)
+                .iter()
+                .all(|line| line["id"] != json!("p7")),
             "{:?}",
             agent.sent_since(sent)
         );
@@ -2130,7 +2190,10 @@ mod tests {
         );
         assert!(agent.s.rpc.listing().is_none());
         let id = agent.restart();
-        agent.feed(&initialized(id, json!({"sessionCapabilities": {"resume": {}, "list": {}}})));
+        agent.feed(&initialized(
+            id,
+            json!({"sessionCapabilities": {"resume": {}, "list": {}}}),
+        ));
         let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
         agent.feed(&result(resume, json!({})));
         assert_eq!(agent.list(4, None).reply, Some(Ok(())));
@@ -2164,18 +2227,28 @@ mod tests {
             reason: "panicked at reduce.rs".into(),
         });
         assert!(!out.hang_up);
-        assert_eq!(shape(&out.events), ["answered", "turn failed", "agent failed"]);
         assert_eq!(
-            agent.s.transcript.entry(entry).and_then(|entry| match entry {
-                Entry::Permission { outcome, .. } => outcome.clone(),
-                _ => None,
-            }),
+            shape(&out.events),
+            ["answered", "turn failed", "agent failed"]
+        );
+        assert_eq!(
+            agent
+                .s
+                .transcript
+                .entry(entry)
+                .and_then(|entry| match entry {
+                    Entry::Permission { outcome, .. } => outcome.clone(),
+                    _ => None,
+                }),
             Some(PermissionOutcome::Cancelled)
         );
         let answers = agent.sent_since(sent);
         assert_eq!(answers.len(), 1, "{answers:?}");
         assert_eq!(answers[0]["id"], json!("p1"));
-        assert_eq!(answers[0]["result"]["outcome"]["outcome"], json!("cancelled"));
+        assert_eq!(
+            answers[0]["result"]["outcome"]["outcome"],
+            json!("cancelled")
+        );
     }
 
     /// A-3: a load the new agent refuses closes a permission it asked
@@ -2199,7 +2272,10 @@ mod tests {
                 ..
             })
         ));
-        assert!(agent.sent_since(sent).is_empty(), "nothing goes to a refused agent");
+        assert!(
+            agent.sent_since(sent).is_empty(),
+            "nothing goes to a refused agent"
+        );
         assert!(matches!(agent.agent_state(), AgentState::Failed { .. }));
     }
 
@@ -2211,7 +2287,10 @@ mod tests {
         agent.turn("one");
         agent.ask(json!("p2"), &ALLOW_REJECT);
         let out = agent.exit();
-        assert_eq!(shape(&out.events), ["answered", "turn failed", "agent exited"]);
+        assert_eq!(
+            shape(&out.events),
+            ["answered", "turn failed", "agent exited"]
+        );
         let out = agent.step(Input::Restart);
         assert_eq!(out.reply, Some(Ok(())));
         assert_eq!(shape(&out.events), ["added notice", "agent starting"]);
@@ -2239,7 +2318,9 @@ mod tests {
         assert!(!agent.s.has_ended(), "started again");
 
         let mut lost = Agent::ready();
-        lost.step(Input::Lost { message: "its holder ended" });
+        lost.step(Input::Lost {
+            message: "its holder ended",
+        });
         assert!(lost.s.has_ended());
         // A failed handling isn't an end: the agent runs on.
         let mut failed = Agent::ready();

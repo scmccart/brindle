@@ -9,8 +9,8 @@
 //! Open emits [`OpenLink`], and the workspace then opens the link.
 
 use gpui::{
-    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
 };
 
 use brindle_ui::{ActiveTheme as _, Button, ButtonVariant, Dialog, FocusStops};
@@ -21,7 +21,8 @@ use crate::settings::Settings;
 pub const TITLE: &str = "Open this link?";
 
 /// What the dialog says under its title.
-pub const DESCRIPTION: &str = "An agent wrote this link. Brindle opens only http and https links without asking.";
+pub const DESCRIPTION: &str =
+    "An agent wrote this link. Brindle opens only http and https links without asking.";
 
 /// The user chose Open.
 pub struct OpenLink;
@@ -80,7 +81,12 @@ impl FocusStops for LinkConfirm {
 
 impl LinkConfirm {
     pub fn new(uri: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
-        Self { uri: uri.into(), focus: cx.focus_handle(), cancel: cx.focus_handle(), open: cx.focus_handle() }
+        Self {
+            uri: uri.into(),
+            focus: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            open: cx.focus_handle(),
+        }
     }
 
     #[cfg(test)]
@@ -152,9 +158,18 @@ mod tests {
 
     #[test]
     fn the_dump_line_escapes_the_link_and_the_stops_have_words() {
-        assert_eq!(describe("mailto:dev@example.com"), "--- confirm link \"mailto:dev@example.com\"\n");
-        assert_eq!(describe("ssh://a\"b\nc"), "--- confirm link \"ssh://a\\\"b\\nc\"\n");
-        assert_eq!((LinkStop::Cancel.word(), LinkStop::Open.word()), ("cancel", "open"));
+        assert_eq!(
+            describe("mailto:dev@example.com"),
+            "--- confirm link \"mailto:dev@example.com\"\n"
+        );
+        assert_eq!(
+            describe("ssh://a\"b\nc"),
+            "--- confirm link \"ssh://a\\\"b\\nc\"\n"
+        );
+        assert_eq!(
+            (LinkStop::Cancel.word(), LinkStop::Open.word()),
+            ("cancel", "open")
+        );
     }
 
     /// A dialog open in a modal overlay slot of a test window, as the
@@ -181,25 +196,44 @@ mod tests {
 
     fn open() -> Opened {
         let mut app: TestAppContext = crate::agent::test_support::app();
-        let (host, cx) = app.add_window_view(|_, _| Host { slot: brindle_ui::Overlay::modal() });
+        let (host, cx) = app.add_window_view(|_, _| Host {
+            slot: brindle_ui::Overlay::modal(),
+        });
         let mut cx = cx.clone();
         let dialog = cx.update(|_, cx| cx.new(|cx| LinkConfirm::new("mailto:dev@example.com", cx)));
         let (opened, dismissed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let subscriptions = cx.update(|_, cx| {
             let (opened, dismissed) = (opened.clone(), dismissed.clone());
             vec![
-                cx.subscribe(&dialog, move |_, _: &OpenLink, _| opened.set(opened.get() + 1)),
-                cx.subscribe(&dialog, move |_, _: &DismissEvent, _| dismissed.set(dismissed.get() + 1)),
+                cx.subscribe(&dialog, move |_, _: &OpenLink, _| {
+                    opened.set(opened.get() + 1)
+                }),
+                cx.subscribe(&dialog, move |_, _: &DismissEvent, _| {
+                    dismissed.set(dismissed.get() + 1)
+                }),
             ]
         });
-        host.update_in(&mut cx, |host, window, cx| host.slot.open(dialog.clone(), |host| &mut host.slot, window, cx));
+        host.update_in(&mut cx, |host, window, cx| {
+            host.slot
+                .open(dialog.clone(), |host| &mut host.slot, window, cx)
+        });
         cx.run_until_parked();
-        Opened { host, dialog, cx, opened, dismissed, _subscriptions: subscriptions, _app: app }
+        Opened {
+            host,
+            dialog,
+            cx,
+            opened,
+            dismissed,
+            _subscriptions: subscriptions,
+            _app: app,
+        }
     }
 
     fn stop(opened: &mut Opened) -> Option<LinkStop> {
         let dialog = opened.dialog.clone();
-        opened.cx.update(|window, cx| dialog.read(cx).focused_stop(window))
+        opened
+            .cx
+            .update(|window, cx| dialog.read(cx).focused_stop(window))
     }
 
     /// Cancel has focus when the dialog opens, and it shows the whole
@@ -208,11 +242,24 @@ mod tests {
     fn cancel_is_focused_and_enter_opens_nothing() {
         let mut opened = open();
         assert_eq!(stop(&mut opened), Some(LinkStop::Cancel));
-        assert!(opened.cx.debug_bounds("link-confirm-uri").is_some(), "the link is shown");
-        assert_eq!(opened.dialog.read_with(&opened.cx, |dialog, _| dialog.uri().to_string()), "mailto:dev@example.com");
+        assert!(
+            opened.cx.debug_bounds("link-confirm-uri").is_some(),
+            "the link is shown"
+        );
+        assert_eq!(
+            opened
+                .dialog
+                .read_with(&opened.cx, |dialog, _| dialog.uri().to_string()),
+            "mailto:dev@example.com"
+        );
         opened.cx.simulate_keystrokes("enter");
         assert_eq!((opened.opened.get(), opened.dismissed.get()), (0, 1));
-        assert!(!opened.host.read_with(&opened.cx, |host, _| host.slot.is_open()), "the slot closed");
+        assert!(
+            !opened
+                .host
+                .read_with(&opened.cx, |host, _| host.slot.is_open()),
+            "the slot closed"
+        );
     }
 
     /// Tab moves to Open; enter there opens.
@@ -231,6 +278,11 @@ mod tests {
         let mut opened = open();
         opened.cx.simulate_keystrokes("escape");
         assert_eq!(opened.opened.get(), 0);
-        assert!(!opened.host.read_with(&opened.cx, |host, _| host.slot.is_open()), "escape closed it");
+        assert!(
+            !opened
+                .host
+                .read_with(&opened.cx, |host, _| host.slot.is_open()),
+            "escape closed it"
+        );
     }
 }

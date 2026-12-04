@@ -69,17 +69,25 @@ pub fn start(endpoint: &Endpoint, limit: Duration) -> Result<Start> {
         command.pre_exec(move || pass_fd_as(write_fd, 3));
     }
     let child = command.spawn().with_context(|| {
-        format!("terminal server didn't start: can't run {}", endpoint.helper.display())
+        format!(
+            "terminal server didn't start: can't run {}",
+            endpoint.helper.display()
+        )
     })?;
     drop(write);
     // `None` when the pipe didn't end within the limit.
     let signal = read_ready_pipe(&read, limit);
     // The starter exits once the core has detached (or failed first).
-    let output = child.wait_with_output().context("waiting for the terminal server to start")?;
+    let output = child
+        .wait_with_output()
+        .context("waiting for the terminal server to start")?;
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     Ok(match signal {
         Some(signal) if signal.is_ready() => Start::Ready,
-        Some(_) => Start::Exited { status: output.status.to_string(), stderr },
+        Some(_) => Start::Exited {
+            status: output.status.to_string(),
+            stderr,
+        },
         None => Start::TimedOut { stderr },
     })
 }
@@ -138,7 +146,11 @@ fn read_ready_pipe(pipe: &OwnedFd, limit: Duration) -> Option<ready::Signal> {
 /// Whether `fd` has data (or EOF) by `deadline`.
 fn wait_readable(fd: &OwnedFd, deadline: Instant) -> bool {
     loop {
-        let mut pollfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let mut pollfd = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         // Rounded up, so the wait doesn't end before the deadline.
         let left = deadline.saturating_duration_since(Instant::now());
         let wait = left.as_nanos().div_ceil(1_000_000) as libc::c_int;
@@ -220,7 +232,11 @@ mod tests {
             write(&core, bytes);
             drop(core);
             let signal = read_ready_pipe(&read, LIMIT).expect("the pipe ended");
-            assert_eq!((signal.is_ready(), signal.len()), (ready, bytes.len()), "{bytes:?}");
+            assert_eq!(
+                (signal.is_ready(), signal.len()),
+                (ready, bytes.len()),
+                "{bytes:?}"
+            );
         }
     }
 
@@ -278,15 +294,18 @@ mod tests {
         let (read, write) = pipe();
         let write_fd = write.as_raw_fd();
         let mut command = Command::new("/nonexistent/brindle-remote");
-        command.args(["serve", "--ready-fd", "3"]).stdin(Stdio::null());
+        command
+            .args(["serve", "--ready-fd", "3"])
+            .stdin(Stdio::null());
         unsafe {
             command.pre_exec(move || pass_fd_as(write_fd, 3));
             command.pre_exec(send_exec_error_down_fd_3);
         }
         // `Command` never hears of the failure, so a start goes on to read
         // the pipe, where the error's first byte once read as "ready".
-        let mut child =
-            command.spawn().expect("the exec error went to `Command`, not down the pipe");
+        let mut child = command
+            .spawn()
+            .expect("the exec error went to `Command`, not down the pipe");
         drop(write);
         let signal = read_ready_pipe(&read, LIMIT).expect("the pipe ended");
         assert_eq!((signal.is_ready(), signal.len()), (false, EXEC_ERROR.len()));
@@ -315,12 +334,19 @@ mod tests {
         // The bytes a failed exec leaves in the ready pipe when the pipe
         // took the place of `Command`'s own for the error.
         let started = start_script("exec-error", r"printf '\000\000\000\002NOEX' >&3; exit 1");
-        let Start::Exited { status, .. } = started else { panic!("{started:?}") };
+        let Start::Exited { status, .. } = started else {
+            panic!("{started:?}")
+        };
         assert_eq!(status, "exit status: 1");
 
         // A core that says why it can't start, and writes nothing.
-        let started = start_script("refused", "echo 'serve: the directory is refused' >&2; exit 1");
-        let Start::Exited { stderr, .. } = started else { panic!("{started:?}") };
+        let started = start_script(
+            "refused",
+            "echo 'serve: the directory is refused' >&2; exit 1",
+        );
+        let Start::Exited { stderr, .. } = started else {
+            panic!("{started:?}")
+        };
         assert!(stderr.contains("the directory is refused"), "{stderr}");
     }
 
@@ -353,7 +379,12 @@ mod tests {
         drop(write);
         let mut got = String::new();
         std::fs::File::from(read).read_to_string(&mut got).unwrap();
-        assert_eq!(got, "R", "on_target {on_target}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(
+            got,
+            "R",
+            "on_target {on_target}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

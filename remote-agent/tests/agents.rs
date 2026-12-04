@@ -19,15 +19,16 @@ use brindle_remote_protocol::SessionId;
 use brindle_remote_protocol::client::{self, AgentActivity, AgentInfo, ToClient};
 use brindle_remote_protocol::serde_json::{self, Value, json};
 use brindle_transcript::{
-    AgentState, Attachment, AttachmentId, DiffLine, Entry, EntryId, Exit, FileChange, FileOp, HoldReason, ITEM_LIMIT, LoginKind,
-    LoginMethod, OptionControl, Output, PermissionOutcome, Slot, StopReason, ToolItem, ToolKind,
-    ToolStatus, TurnState,
+    AgentState, Attachment, AttachmentId, DiffLine, Entry, EntryId, Exit, FileChange, FileOp,
+    HoldReason, ITEM_LIMIT, LoginKind, LoginMethod, OptionControl, Output, PermissionOutcome, Slot,
+    StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
 };
 
 use support::fake_agent::{
-    AgentScript, Gate, LISTS, LOAD_ONLY, NEITHER, RESUME_AND_LOAD, RESUME_ONLY, TERMINAL_LOGIN, TITLES,
-    TWO_LOGINS, ask, continuable, initialized, markdown_plan, methods, named_plan, offering_logins, plan,
-    plan_removed, prompts, recorded, responses, said, started, stop, title, update, usage, user_said,
+    AgentScript, Gate, LISTS, LOAD_ONLY, NEITHER, RESUME_AND_LOAD, RESUME_ONLY, TERMINAL_LOGIN,
+    TITLES, TWO_LOGINS, ask, continuable, initialized, markdown_plan, methods, named_plan,
+    offering_logins, plan, plan_removed, prompts, recorded, responses, said, started, stop, title,
+    update, usage, user_said,
 };
 use support::*;
 
@@ -108,7 +109,10 @@ impl Agent {
     /// Its exit status, once it has exited.
     fn status(&mut self) -> Option<i32> {
         let child = &mut self.child;
-        until("the fake agent exits", TIMEOUT, || child.try_wait().ok().flatten()).code()
+        until("the fake agent exits", TIMEOUT, || {
+            child.try_wait().ok().flatten()
+        })
+        .code()
     }
 }
 
@@ -148,7 +152,8 @@ fn fake_agent_plays_its_script_and_records_what_it_matched() {
         .step("exit 4");
     let mut agent = Agent::start(&script.write());
 
-    let initialize = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}"#;
+    let initialize =
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}"#;
     agent.send(initialize);
     assert_eq!(
         parsed(&agent.out()),
@@ -189,7 +194,9 @@ fn fake_agent_plays_its_script_and_records_what_it_matched() {
 fn fake_agent_idles_until_stdin_closes_once_its_script_runs_out() {
     let dir = TempDir::new("fake-agent-idle");
     let mut script = AgentScript::new(&dir.path, "idle");
-    script.step("expect initialize").step(r#"respond {"protocolVersion":1}"#);
+    script
+        .step("expect initialize")
+        .step(r#"respond {"protocolVersion":1}"#);
     let mut agent = Agent::start(&script.write());
 
     agent.send(r#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{}}"#);
@@ -201,7 +208,10 @@ fn fake_agent_idles_until_stdin_closes_once_its_script_runs_out() {
     agent.send(r#"{"jsonrpc":"2.0","id":8,"method":"session/new","params":{}}"#);
     agent.close_stdin();
     assert_eq!(agent.status(), Some(0));
-    assert_eq!(agent.stdout.recv_timeout(limit(TIMEOUT)), Err(mpsc::RecvTimeoutError::Disconnected));
+    assert_eq!(
+        agent.stdout.recv_timeout(limit(TIMEOUT)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
 }
 
 #[test]
@@ -214,7 +224,10 @@ fn fake_agent_fails_when_stdin_closes_before_the_expected_method() {
     agent.send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
     agent.close_stdin();
     assert_eq!(agent.status(), Some(3));
-    assert_eq!(agent.err(), "brindle-fake-acp-agent: stdin closed before session/prompt came");
+    assert_eq!(
+        agent.err(),
+        "brindle-fake-acp-agent: stdin closed before session/prompt came"
+    );
 }
 
 #[test]
@@ -228,7 +241,10 @@ fn fake_agent_refuses_a_bad_script_naming_its_line() {
     assert_eq!(agent.status(), Some(2));
     assert_eq!(
         agent.err(),
-        format!("brindle-fake-acp-agent: {}: line 2: \"sleep\" isn't a step", path.display())
+        format!(
+            "brindle-fake-acp-agent: {}: line 2: \"sleep\" isn't a step",
+            path.display()
+        )
     );
 }
 
@@ -250,7 +266,10 @@ fn fake_agent_plays_the_section_its_arguments_name() {
     let path = script.write();
 
     let mut login = Agent::start_with(&path, &["login", "--device"], &[("LOGIN_MODE", "device")]);
-    assert_eq!(parsed(&login.out()), json!({"jsonrpc": "2.0", "id": 3, "result": {"loggedIn": true}}));
+    assert_eq!(
+        parsed(&login.out()),
+        json!({"jsonrpc": "2.0", "id": 3, "result": {"loggedIn": true}})
+    );
     assert_eq!(
         parsed(&login.out()),
         json!({"jsonrpc": "2.0", "id": "a", "error": {"code": -32000, "message": "not yet"}})
@@ -276,7 +295,10 @@ fn fake_agent_plays_the_section_its_arguments_name() {
     assert_eq!(other.status(), Some(2));
     assert_eq!(
         other.err(),
-        format!("brindle-fake-acp-agent: {} has no args section for \"logout\"", path.display())
+        format!(
+            "brindle-fake-acp-agent: {} has no args section for \"logout\"",
+            path.display()
+        )
     );
 }
 
@@ -288,7 +310,10 @@ fn fake_agent_plays_the_section_its_arguments_name() {
 fn agent_script(dir: &TempDir, name: &str, answers: &[&str]) -> (PathBuf, PathBuf) {
     let (mut script, record) = started(&dir.path, name);
     for answer in answers {
-        script.step("expect session/prompt").step(said(answer)).step(stop("end_turn"));
+        script
+            .step("expect session/prompt")
+            .step(said(answer))
+            .step(stop("end_turn"));
     }
     (script.write(), record)
 }
@@ -316,8 +341,16 @@ fn ready(log: &Transcript) -> bool {
 /// answers, each its own entry).
 fn ended(turns: usize) -> impl FnMut(&Transcript) -> bool {
     move |log| {
-        matches!(log.turn(), TurnState::Ended { stop: StopReason::EndTurn })
-            && says(log).iter().filter(|line| line.starts_with("agent: ")).count() == turns
+        matches!(
+            log.turn(),
+            TurnState::Ended {
+                stop: StopReason::EndTurn
+            }
+        ) && says(log)
+            .iter()
+            .filter(|line| line.starts_with("agent: "))
+            .count()
+            == turns
     }
 }
 
@@ -327,7 +360,10 @@ fn says(log: &Transcript) -> Vec<String> {
         .filter_map(|(_, entry)| match entry {
             Entry::User { text, .. } => Some(format!("user: {text}")),
             Entry::Agent { text } => Some(format!("agent: {text}")),
-            Entry::Thought { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
+            Entry::Thought { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. } => None,
         })
         .collect()
 }
@@ -371,7 +407,10 @@ fn an_agent_session_runs_a_turn_through_the_core() {
     let log = client.transcript_until(id, "is ready", ready);
     assert_eq!(
         *log.agent(),
-        AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) }
+        AgentState::Ready {
+            name: Some("fake".into()),
+            version: Some("1.0".into())
+        }
     );
     client.prompt(id, "hi").unwrap();
     let log = client.transcript_until(id, "has the turn's end", ended(1));
@@ -383,9 +422,18 @@ fn an_agent_session_runs_a_turn_through_the_core() {
     assert_eq!((info.cols, info.rows, info.pid), (0, 0, pid));
     assert_eq!(
         info.agent,
-        Some(AgentInfo { activity: AgentActivity::Done, name: Some("fake".into()), title: None, updated_at: None })
+        Some(AgentInfo {
+            activity: AgentActivity::Done,
+            name: Some("fake".into()),
+            title: None,
+            updated_at: None
+        })
     );
-    assert!(info.command.contains("brindle-fake-acp-agent"), "{}", info.command);
+    assert!(
+        info.command.contains("brindle-fake-acp-agent"),
+        "{}",
+        info.command
+    );
     let cwd = info.cwd.expect("a listed directory");
     assert!(Path::new(&cwd).is_absolute(), "{cwd}");
     let sent = recorded(&record);
@@ -398,15 +446,32 @@ fn an_agent_session_runs_a_turn_through_the_core() {
     assert_eq!(sent[2]["params"]["prompt"][0]["text"], json!("hi"));
 
     // It has no size, and takes no terminal input.
-    client.send(client::ToCore::Resize(client::Resize { session: id, cols: 80, rows: 24, cell_w: 0, cell_h: 0 }));
+    client.send(client::ToCore::Resize(client::Resize {
+        session: id,
+        cols: 80,
+        rows: 24,
+        cell_w: 0,
+        cell_h: 0,
+    }));
     let refusal = unrequested_error(&mut client, id);
-    assert_eq!(refusal, format!("session {id} is an agent session, which takes no size"));
+    assert_eq!(
+        refusal,
+        format!("session {id} is an agent session, which takes no size")
+    );
     client.input(id, b"x");
     let refusal = unrequested_error(&mut client, id);
-    assert_eq!(refusal, format!("session {id} is an agent session, which takes no input"));
+    assert_eq!(
+        refusal,
+        format!("session {id} is an agent session, which takes no input")
+    );
     // A cancel with no turn running is taken, and answered with nothing.
     client.cancel(id);
-    assert_eq!(listed(&mut client, id).and_then(|info| info.agent).map(|agent| agent.activity), Some(AgentActivity::Done));
+    assert_eq!(
+        listed(&mut client, id)
+            .and_then(|info| info.agent)
+            .map(|agent| agent.activity),
+        Some(AgentActivity::Done)
+    );
 }
 
 /// What a wait that fails shows (`support::report`): its time against its
@@ -422,25 +487,52 @@ fn a_failed_wait_reports_the_session_the_agents_script_and_the_logs() {
     dir.track(pid);
     client.transcript_until(id, "is ready", ready);
 
-    let report = client.wait_failure("expected a message from the core, got TimedOut", began, Some(TIMEOUT));
-    assert!(report.starts_with("expected a message from the core, got TimedOut\nwaited "), "{report}");
-    assert!(report.contains(&format!(" of its {TIMEOUT:?} limit, from ")), "{report}");
-    let messages = report.split("--- last messages received\n").nth(1).expect(&report);
-    assert!(messages.contains(" Spawned(") && messages.contains(" Transcript("), "{report}");
+    let report = client.wait_failure(
+        "expected a message from the core, got TimedOut",
+        began,
+        Some(TIMEOUT),
+    );
     assert!(
-        report.contains(&format!("session {id}: agent Ready {{ name: Some(\"fake\"), version: Some(\"1.0\") }}")),
+        report.starts_with("expected a message from the core, got TimedOut\nwaited "),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!(" of its {TIMEOUT:?} limit, from ")),
+        "{report}"
+    );
+    let messages = report
+        .split("--- last messages received\n")
+        .nth(1)
+        .expect(&report);
+    assert!(
+        messages.contains(" Spawned(") && messages.contains(" Transcript("),
+        "{report}"
+    );
+    assert!(
+        report.contains(&format!(
+            "session {id}: agent Ready {{ name: Some(\"fake\"), version: Some(\"1.0\") }}"
+        )),
         "{report}"
     );
     assert!(report.contains("report.received.jsonl ("), "{report}");
-    assert!(report.contains(" bytes): initialize, session/new\n"), "{report}");
+    assert!(
+        report.contains(" bytes): initialize, session/new\n"),
+        "{report}"
+    );
     assert!(report.contains("--- core.log ("), "{report}");
-    assert!(report.contains(&format!("session {id}: pid {pid}")), "the core's log: {report}");
+    assert!(
+        report.contains(&format!("session {id}: pid {pid}")),
+        "the core's log: {report}"
+    );
 }
 
 #[test]
 fn an_agent_session_needs_a_command_and_its_commands_its_client() {
     let (_dir, mut client) = agent_core("agent-refusals", &[]);
-    let refusal = client.spawn_agent_reply(client::SpawnAgent { command: " ".into(), ..client_agent(Path::new("x")) });
+    let refusal = client.spawn_agent_reply(client::SpawnAgent {
+        command: " ".into(),
+        ..client_agent(Path::new("x"))
+    });
     match refusal {
         ToClient::Error(error) => assert_eq!(error.message, "an agent session needs a command"),
         other => panic!("expected ERROR, got {other:?}"),
@@ -450,7 +542,10 @@ fn an_agent_session_needs_a_command_and_its_commands_its_client() {
     // A terminal session takes no agent commands.
     let (terminal, _) = client.spawn(programs::sleeps());
     let refusal = client.prompt(terminal, "hi").unwrap_err();
-    assert_eq!(refusal.message, format!("session {terminal} isn't an agent session"));
+    assert_eq!(
+        refusal.message,
+        format!("session {terminal} isn't an agent session")
+    );
 }
 
 #[test]
@@ -472,10 +567,16 @@ fn an_attach_replays_the_agent_sessions_log_and_another_client_takes_it_over() {
 
     // Commands are its client's alone.
     let refusal = first.prompt(id, "mine").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id} isn't attached to this client"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id} isn't attached to this client")
+    );
     second.prompt(id, "second").unwrap();
     let log = second.transcript_until(id, "has the second turn's end", ended(2));
-    assert_eq!(says(&log), ["user: first", "agent: one", "user: second", "agent: two"]);
+    assert_eq!(
+        says(&log),
+        ["user: first", "agent: one", "user: second", "agent: two"]
+    );
 }
 
 #[test]
@@ -484,13 +585,20 @@ fn clients_below_protocol_4_never_see_agent_sessions() {
     let (script, _) = agent_script(&dir, "hidden", &[]);
     let token = "shared";
     let mut owner = TestClient::hello(&dir.path, token);
-    let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..client_agent(&script) };
+    let spawn = client::SpawnAgent {
+        policy: client::Policy::Detach,
+        ..client_agent(&script)
+    };
     let (agent, pid) = owner.spawn_agent(spawn);
     dir.track(pid);
     let live = owner.transcript_until(agent, "is ready", ready);
-    let (terminal, _) = owner.spawn(client::Spawn { policy: client::Policy::Detach, ..programs::sleeps() });
+    let (terminal, _) = owner.spawn(client::Spawn {
+        policy: client::Policy::Detach,
+        ..programs::sleeps()
+    });
     drop(owner);
-    assert!(eventually(TIMEOUT, || listed(&mut client, agent).is_some_and(|info| !info.attached)));
+    assert!(eventually(TIMEOUT, || listed(&mut client, agent)
+        .is_some_and(|info| !info.attached)));
 
     let three = |hello: &mut client::Hello| hello.max = 3;
     // The owner coming back on protocol 3 gets its terminal back, not its
@@ -501,7 +609,10 @@ fn clients_below_protocol_4_never_see_agent_sessions() {
     let sessions = old.list();
     let ids: Vec<SessionId> = sessions.iter().map(|info| info.session).collect();
     assert_eq!(ids, [terminal], "only the terminal session: {sessions:?}");
-    assert!(sessions.iter().all(|info| info.agent.is_none()), "{sessions:?}");
+    assert!(
+        sessions.iter().all(|info| info.agent.is_none()),
+        "{sessions:?}"
+    );
     let replays: Vec<_> = already_sent(&mut old)
         .into_iter()
         .filter(|message| matches!(message, ToClient::ReplayStart(_)))
@@ -516,7 +627,10 @@ fn clients_below_protocol_4_never_see_agent_sessions() {
         ToClient::Error(error) => assert_eq!(error.message, "SPAWN_AGENT needs client protocol 4"),
         other => panic!("expected ERROR, got {other:?}"),
     }
-    assert_eq!(old.prompt(agent, "hi").unwrap_err().message, "AGENT_PROMPT needs client protocol 4");
+    assert_eq!(
+        old.prompt(agent, "hi").unwrap_err().message,
+        "AGENT_PROMPT needs client protocol 4"
+    );
 
     // On protocol 4 it gets its agent session back, with its log.
     let mut new = TestClient::hello(&dir.path, token);
@@ -524,7 +638,10 @@ fn clients_below_protocol_4_never_see_agent_sessions() {
     assert_eq!(start.session, agent);
     assert_eq!(new.transcript(agent), live);
     let info = listed(&mut new, agent).expect("listed on protocol 4");
-    assert_eq!(info.agent.map(|agent| agent.activity), Some(AgentActivity::Idle));
+    assert_eq!(
+        info.agent.map(|agent| agent.activity),
+        Some(AgentActivity::Idle)
+    );
 }
 
 #[test]
@@ -532,7 +649,10 @@ fn a_new_core_adopts_an_agent_session_with_its_conversation() {
     let (mut dir, mut client) = agent_core("agent-adopt", &[]);
     let (script, record) = agent_script(&dir, "adopt", &["before", "after"]);
     let token = "token-agent-adopt";
-    let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..client_agent(&script) };
+    let spawn = client::SpawnAgent {
+        policy: client::Policy::Detach,
+        ..client_agent(&script)
+    };
     let (id, pid) = client.spawn_agent(spawn);
     dir.track(pid);
     client.transcript_until(id, "is ready", ready);
@@ -553,17 +673,29 @@ fn a_new_core_adopts_an_agent_session_with_its_conversation() {
     // The same conversation goes on: no second `initialize`.
     client.prompt(id, "two").unwrap();
     let log = client.transcript_until(id, "has the second turn's end", ended(2));
-    assert_eq!(says(&log), ["user: one", "agent: before", "user: two", "agent: after"]);
+    assert_eq!(
+        says(&log),
+        ["user: one", "agent: before", "user: two", "agent: after"]
+    );
     let methods: Vec<_> = recorded(&record)
         .iter()
         .filter_map(|value| value["method"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(methods, ["initialize", "session/new", "session/prompt", "session/prompt"]);
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "session/new",
+            "session/prompt",
+            "session/prompt"
+        ]
+    );
 }
 
 /// The conversation's title, when the log has one.
 fn title_of(log: &Transcript) -> Option<&str> {
-    log.conversation().and_then(|conversation| conversation.title.as_deref())
+    log.conversation()
+        .and_then(|conversation| conversation.title.as_deref())
 }
 
 /// OpenSpec change `agents-session-title`, task 2.6: the agent names its
@@ -586,7 +718,11 @@ fn a_conversations_title_survives_a_core_kill() {
     let before = client.transcript_until(id, "has the titled turn's end", |log| {
         title_of(log).is_some() && ended(1)(log)
     });
-    assert_eq!(title_of(&before), Some("Hello.txt file creation"), "made one line");
+    assert_eq!(
+        title_of(&before),
+        Some("Hello.txt file creation"),
+        "made one line"
+    );
     // A round trip: the turn's checkpoint is in the holder's connection.
     listed(&mut client, id);
 
@@ -600,7 +736,9 @@ fn a_conversations_title_survives_a_core_kill() {
 
 /// The context's usage, when the agent said it.
 fn usage_of(log: &Transcript) -> Option<(u64, u64)> {
-    log.conversation().and_then(|conversation| conversation.usage).map(|usage| (usage.used, usage.size))
+    log.conversation()
+        .and_then(|conversation| conversation.usage)
+        .map(|usage| (usage.used, usage.size))
 }
 
 /// OpenSpec change `agents-session-info`, task 3.3: the agent says its
@@ -650,7 +788,10 @@ fn a_rename_reaches_the_agent_and_its_answer_titles_the_conversation() {
     script.step(r#"respond {"title":"Build (1)"}"#);
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     let log = client.transcript_until(id, "is ready", ready);
-    assert!(log.conversation().is_some_and(|conversation| conversation.retitle));
+    assert!(
+        log.conversation()
+            .is_some_and(|conversation| conversation.retitle)
+    );
     assert_eq!(
         client.set_title(id, " \n ").unwrap_err().message,
         format!("session {id}: the title is blank")
@@ -662,7 +803,9 @@ fn a_rename_reaches_the_agent_and_its_answer_titles_the_conversation() {
         format!("session {id}: an earlier rename of the conversation hasn't been answered yet")
     );
     held.open();
-    client.transcript_until(id, "is named by the answer", |log| title_of(log) == Some("Build (1)"));
+    client.transcript_until(id, "is named by the answer", |log| {
+        title_of(log) == Some("Build (1)")
+    });
     let renames: Vec<Value> = recorded(&record)
         .into_iter()
         .filter(|value| value["method"] == "session/set_title")
@@ -670,17 +813,27 @@ fn a_rename_reaches_the_agent_and_its_answer_titles_the_conversation() {
         .collect();
     assert_eq!(renames, [json!({"sessionId": "s1", "title": "Build"})]);
     let info = listed(&mut client, id).expect("listed");
-    assert_eq!(info.agent.and_then(|agent| agent.title).as_deref(), Some("Build (1)"));
+    assert_eq!(
+        info.agent.and_then(|agent| agent.title).as_deref(),
+        Some("Build (1)")
+    );
 
     let (plain, plain_record) = started(&dir.path, "no-titles");
     let (plain_id, _) = spawned(&mut client, &mut dir, detached(&plain.write()));
     let log = client.transcript_until(plain_id, "is ready", ready);
-    assert!(log.conversation().is_some_and(|conversation| !conversation.retitle));
+    assert!(
+        log.conversation()
+            .is_some_and(|conversation| !conversation.retitle)
+    );
     assert_eq!(
         client.set_title(plain_id, "Build").unwrap_err().message,
         format!("session {plain_id}: the agent can't take a title")
     );
-    assert!(!methods(&plain_record).iter().any(|method| method == "session/set_title"));
+    assert!(
+        !methods(&plain_record)
+            .iter()
+            .any(|method| method == "session/set_title")
+    );
 }
 
 #[test]
@@ -697,17 +850,28 @@ fn a_panic_in_acp_handling_fails_only_its_session() {
     client.transcript_until(broken, "is ready", ready);
 
     let refusal = client.prompt(broken, &format!("say {marker}")).unwrap_err();
-    assert_eq!(refusal.message, format!("session {broken}: the terminal server's ACP handling failed"));
-    let failed = |log: &Transcript| {
-        matches!(log.agent(), AgentState::Failed { message } if message.contains(&format!("{SWITCH} matched")))
-    };
+    assert_eq!(
+        refusal.message,
+        format!("session {broken}: the terminal server's ACP handling failed")
+    );
+    let failed = |log: &Transcript| matches!(log.agent(), AgentState::Failed { message } if message.contains(&format!("{SWITCH} matched")));
     client.transcript_until(broken, "says its handling failed", failed);
     let info = listed(&mut client, broken).expect("still listed");
-    assert_eq!(info.agent.map(|agent| agent.activity), Some(AgentActivity::Error));
+    assert_eq!(
+        info.agent.map(|agent| agent.activity),
+        Some(AgentActivity::Error)
+    );
     // Its prompts are refused from then on, and its agent runs on.
     let refusal = client.prompt(broken, "again").unwrap_err();
-    assert!(refusal.message.contains("the agent can't take prompts"), "{}", refusal.message);
-    assert!(alive(broken_pid), "the agent runs until the session is closed");
+    assert!(
+        refusal.message.contains("the agent can't take prompts"),
+        "{}",
+        refusal.message
+    );
+    assert!(
+        alive(broken_pid),
+        "the agent runs until the session is closed"
+    );
 
     // The core runs on, and so do its other agent sessions.
     let (script, _) = agent_script(&dir, "fine", &["fine"]);
@@ -716,18 +880,31 @@ fn a_panic_in_acp_handling_fails_only_its_session() {
     client.transcript_until(fine, "is ready", ready);
     client.prompt(fine, "hi").unwrap();
     client.transcript_until(fine, "has the turn's end", ended(1));
-    assert!(dir.logs().contains("ACP handling panicked"), "{}", dir.logs());
+    assert!(
+        dir.logs().contains("ACP handling panicked"),
+        "{}",
+        dir.logs()
+    );
 
     // Closing it ends its agent.
-    client.send(client::ToCore::Close(client::SessionRef { session: broken }));
+    client.send(client::ToCore::Close(client::SessionRef {
+        session: broken,
+    }));
     exit_of(&mut client, broken);
-    assert!(gone(broken_pid), "the broken session's agent outlived its close");
+    assert!(
+        gone(broken_pid),
+        "the broken session's agent outlived its close"
+    );
 }
 
 // 7.4: a test per scenario of the `agent-sessions` spec.
 
 /// Starts an agent session and tracks its agent's pid.
-fn spawned(client: &mut TestClient, dir: &mut TempDir, spawn: client::SpawnAgent) -> (SessionId, u32) {
+fn spawned(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    spawn: client::SpawnAgent,
+) -> (SessionId, u32) {
     let (id, pid) = client.spawn_agent(spawn);
     dir.track(pid);
     (id, pid)
@@ -735,7 +912,10 @@ fn spawned(client: &mut TestClient, dir: &mut TempDir, spawn: client::SpawnAgent
 
 /// A `SPAWN_AGENT` of `script` whose session outlives its client.
 fn detached(script: &Path) -> client::SpawnAgent {
-    client::SpawnAgent { policy: client::Policy::Detach, ..client_agent(script) }
+    client::SpawnAgent {
+        policy: client::Policy::Detach,
+        ..client_agent(script)
+    }
 }
 
 fn turn_is(state: TurnState) -> impl FnMut(&Transcript) -> bool {
@@ -786,11 +966,19 @@ fn shape(event: &Event) -> String {
         Event::Window { from, earlier } => format!("window {from} {earlier}"),
         Event::Commands { commands } => format!(
             "commands {}",
-            commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>().join(" ")
+            commands
+                .iter()
+                .map(|command| command.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
         ),
         Event::Options { options } => format!(
             "options {}",
-            options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>().join(" ")
+            options
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
         ),
         Event::Plan { plan } => format!("plan {:?} {}", plan.id, plan_progress(plan)),
         Event::PlanRemoved { id } => format!("plan removed {id:?}"),
@@ -866,7 +1054,9 @@ fn exit_of(client: &mut TestClient, session: SessionId) -> client::Exit {
 }
 
 fn activity_of(client: &mut TestClient, id: SessionId) -> Option<AgentActivity> {
-    listed(client, id).and_then(|info| info.agent).map(|agent| agent.activity)
+    listed(client, id)
+        .and_then(|info| info.agent)
+        .map(|agent| agent.activity)
 }
 
 /// Waits until the agent has recorded as many prompts as `expected` has,
@@ -882,7 +1072,11 @@ fn prompted(record: &Path, expected: &[&str]) {
 
 /// Waits until a fake agent got to a [`AgentScript::reached`] mark.
 fn reaches(mark: &Path) {
-    assert!(eventually(TIMEOUT, || mark.exists()), "the agent never got to {}", mark.display());
+    assert!(
+        eventually(TIMEOUT, || mark.exists()),
+        "the agent never got to {}",
+        mark.display()
+    );
 }
 
 /// Waits until the agent has been sent `count` responses to its own
@@ -920,7 +1114,10 @@ fn the_agent_is_initialized_and_given_a_session_in_an_absolute_directory() {
     let capabilities = &init["clientCapabilities"];
     assert!(capabilities.is_object(), "{init}");
     for capability in ["fs", "terminal"] {
-        assert!(offers_nothing(&capabilities[capability]), "{capability} offered: {init}");
+        assert!(
+            offers_nothing(&capabilities[capability]),
+            "{capability} offered: {init}"
+        );
     }
     assert_eq!(init["clientInfo"]["name"], json!("brindle"));
     assert!(init["clientInfo"]["version"].is_string(), "{init}");
@@ -945,7 +1142,10 @@ fn a_home_relative_directory_is_given_and_listed_absolute() {
     client.transcript_until(id, "is ready", ready);
 
     let sent = recorded(&record);
-    let given = sent[1]["params"]["cwd"].as_str().expect("a directory").to_owned();
+    let given = sent[1]["params"]["cwd"]
+        .as_str()
+        .expect("a directory")
+        .to_owned();
     assert_eq!(Path::new(&given), home.join("src"));
     let info = listed(&mut client, id).expect("listed");
     assert_eq!(info.cwd.as_deref(), Some(given.as_str()));
@@ -955,7 +1155,10 @@ fn a_home_relative_directory_is_given_and_listed_absolute() {
 fn an_agent_that_cant_start_is_refused_naming_it_and_isnt_listed() {
     let (dir, mut client) = agent_core("agent-missing", &[]);
     let missing = dir.path.join("no-such-agent").display().to_string();
-    let spawn = client::SpawnAgent { command: missing, ..client_agent(Path::new("x")) };
+    let spawn = client::SpawnAgent {
+        command: missing,
+        ..client_agent(Path::new("x"))
+    };
     match client.spawn_agent_reply(spawn) {
         ToClient::Error(error) => {
             assert!(error.message.contains("no-such-agent"), "{}", error.message);
@@ -972,18 +1175,34 @@ fn a_failed_start_is_the_last_agent_state(tag: &str, answer: &str, message: &str
     let (mut dir, mut client) = agent_core(tag, &[]);
     let mut script = AgentScript::new(&dir.path, tag);
     let record = script.record();
-    script.step("expect initialize").step(answer).step("stderr fake: speaks version 2 only");
+    script
+        .step("expect initialize")
+        .step(answer)
+        .step("stderr fake: speaks version 2 only");
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
 
     let exit = exit_of(&mut client, id);
     assert_eq!(exit.lost, None);
     let events = client.events(id);
     let states = agent_states(&events);
-    assert_eq!(states.last(), Some(&AgentState::Failed { message: message.into() }), "{states:?}");
-    assert!(!states.iter().any(|state| matches!(state, AgentState::Exited { .. })), "{states:?}");
+    assert_eq!(
+        states.last(),
+        Some(&AgentState::Failed {
+            message: message.into()
+        }),
+        "{states:?}"
+    );
+    assert!(
+        !states
+            .iter()
+            .any(|state| matches!(state, AgentState::Exited { .. })),
+        "{states:?}"
+    );
     let log = client.transcript(id);
     assert!(
-        notices(&log).iter().any(|notice| notice.contains("fake: speaks version 2 only")),
+        notices(&log)
+            .iter()
+            .any(|notice| notice.contains("fake: speaks version 2 only")),
         "{:?}",
         notices(&log)
     );
@@ -1087,7 +1306,11 @@ fn a_tool_call_is_one_entry_updated_by_its_id() {
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "edit").unwrap();
     let log = client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
-    let tools: Vec<&Entry> = log.entries().map(|(_, entry)| entry).filter(|entry| matches!(entry, Entry::Tool { .. })).collect();
+    let tools: Vec<&Entry> = log
+        .entries()
+        .map(|(_, entry)| entry)
+        .filter(|entry| matches!(entry, Entry::Tool { .. }))
+        .collect();
     assert_eq!(
         tools,
         [&Entry::tool(
@@ -1119,7 +1342,9 @@ fn text_passes_unchanged_and_control_characters_are_replaced() {
         [
             &Entry::user("hi"),
             &Entry::Agent { text: kept.into() },
-            &Entry::Thought { text: "clear \u{FFFD}[2J screen".into() },
+            &Entry::Thought {
+                text: "clear \u{FFFD}[2J screen".into()
+            },
         ]
     );
 }
@@ -1132,19 +1357,33 @@ fn a_turn_reaches_the_client_in_order() {
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "hi").unwrap();
     client.transcript_until(id, "has the turn's end", ended(1));
-    assert_in_order(&client.events(id), &["user hi", "turn Working", "agent hello", "turn Ended { stop: EndTurn }"]);
+    assert_in_order(
+        &client.events(id),
+        &[
+            "user hi",
+            "turn Working",
+            "agent hello",
+            "turn Ended { stop: EndTurn }",
+        ],
+    );
 }
 
 #[test]
 fn a_prompt_answered_with_an_error_fails_its_turn_with_the_message() {
     let (mut dir, mut client) = agent_core("agent-prompt-error", &[]);
     let (mut script, _) = started(&dir.path, "prompt-error");
-    script.step("expect session/prompt").step(r#"respond-error -32603 "rate limited""#);
+    script
+        .step("expect session/prompt")
+        .step(r#"respond-error -32603 "rate limited""#);
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "hi").unwrap();
-    let log = client.transcript_until(id, "fails the turn", |log| matches!(log.turn(), TurnState::Failed { .. }));
-    let TurnState::Failed { message } = log.turn() else { unreachable!() };
+    let log = client.transcript_until(id, "fails the turn", |log| {
+        matches!(log.turn(), TurnState::Failed { .. })
+    });
+    let TurnState::Failed { message } = log.turn() else {
+        unreachable!()
+    };
     assert!(message.contains("rate limited"), "{message}");
     assert_eq!(activity_of(&mut client, id), Some(AgentActivity::Error));
 }
@@ -1152,7 +1391,12 @@ fn a_prompt_answered_with_an_error_fails_its_turn_with_the_message() {
 /// A script whose first turn waits at a gate before `ending` (its steps);
 /// then it answers each later prompt with `end_turn`. Gives the script,
 /// its record and the gate.
-fn gated_turn(dir: &TempDir, name: &str, ending: &[String], later: usize) -> (PathBuf, PathBuf, Gate) {
+fn gated_turn(
+    dir: &TempDir,
+    name: &str,
+    ending: &[String],
+    later: usize,
+) -> (PathBuf, PathBuf, Gate) {
     let (mut script, record) = started(&dir.path, name);
     script.step("expect session/prompt");
     let gate = script.gate();
@@ -1160,7 +1404,10 @@ fn gated_turn(dir: &TempDir, name: &str, ending: &[String], later: usize) -> (Pa
         script.step(step.clone());
     }
     for n in 0..later {
-        script.step("expect session/prompt").step(said(&format!("later {n}"))).step(stop("end_turn"));
+        script
+            .step("expect session/prompt")
+            .step(said(&format!("later {n}")))
+            .step(stop("end_turn"));
     }
     (script.write(), record, gate)
 }
@@ -1206,14 +1453,27 @@ fn a_third_prompt_is_refused_while_one_waits() {
     client.prompt(id, "one").unwrap();
     client.prompt(id, "two").unwrap();
     let refusal = client.prompt(id, "three").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: a prompt is already queued"));
-    assert_eq!(*client.transcript_until(id, "has the prompt waiting", slot_is(waiting("two"))).slot(), waiting("two"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: a prompt is already queued")
+    );
+    assert_eq!(
+        *client
+            .transcript_until(id, "has the prompt waiting", slot_is(waiting("two")))
+            .slot(),
+        waiting("two")
+    );
 
     gate.open();
     let log = client.transcript_until(id, "has the second turn's end", |log| {
-        *log.slot() == Slot::Empty && *log.turn() == end(StopReason::EndTurn) && says(log).len() == 3
+        *log.slot() == Slot::Empty
+            && *log.turn() == end(StopReason::EndTurn)
+            && says(log).len() == 3
     });
-    assert_eq!(says(&log), ["user one", "user two", "agent later 0"].map(|line| line.replacen(' ', ": ", 1)));
+    assert_eq!(
+        says(&log),
+        ["user one", "user two", "agent later 0"].map(|line| line.replacen(' ', ": ", 1))
+    );
     assert_eq!(prompts(&record), ["one", "two"]);
 }
 
@@ -1231,7 +1491,10 @@ fn a_prompt_before_the_agent_is_ready_is_refused() {
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
 
     let refusal = client.prompt(id, "too soon").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't ready"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent isn't ready")
+    );
     gate.open();
     let log = client.transcript_until(id, "is ready", ready);
     assert_eq!((log.entries().count(), log.slot()), (0, &Slot::Empty));
@@ -1260,7 +1523,13 @@ fn a_prompt_over_256_kib_is_refused_and_one_at_the_limit_is_sent() {
 /// `finish` (the client's part, after the gate) and the gated `ending`
 /// end that turn; the hold is told before the turn's end, and the agent
 /// never gets it: a third prompt, sent then, is the next it gets.
-fn held_when(tag: &str, ending: &[String], finish: impl FnOnce(&mut TestClient, SessionId, &Gate), reason: HoldReason, turn: &str) {
+fn held_when(
+    tag: &str,
+    ending: &[String],
+    finish: impl FnOnce(&mut TestClient, SessionId, &Gate),
+    reason: HoldReason,
+    turn: &str,
+) {
     let (mut dir, mut client) = agent_core(tag, &[]);
     let (script, record, gate) = gated_turn(&dir, tag, ending, 1);
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script));
@@ -1274,10 +1543,16 @@ fn held_when(tag: &str, ending: &[String], finish: impl FnOnce(&mut TestClient, 
         *log.slot() == hold && !matches!(log.turn(), TurnState::Working | TurnState::Cancelling)
     });
     assert_in_order(&client.events(id), &["queue held two", turn]);
-    assert!(says(&log).iter().all(|line| line != "user: two"), "{:?}", says(&log));
+    assert!(
+        says(&log).iter().all(|line| line != "user: two"),
+        "{:?}",
+        says(&log)
+    );
 
     client.prompt(id, "three").unwrap();
-    let log = client.transcript_until(id, "has the third prompt's turn", |log| says(log).contains(&"agent: later 0".to_owned()));
+    let log = client.transcript_until(id, "has the third prompt's turn", |log| {
+        says(log).contains(&"agent: later 0".to_owned())
+    });
     assert_eq!(*log.slot(), hold, "a new prompt leaves the held one held");
     let sent = prompts(&record);
     assert_eq!(sent, ["one", "three"]);
@@ -1286,14 +1561,28 @@ fn held_when(tag: &str, ending: &[String], finish: impl FnOnce(&mut TestClient, 
 #[test]
 fn a_failed_turn_holds_the_waiting_prompt() {
     let ending = [r#"respond-error -32603 "the model is down""#.to_owned()];
-    held_when("agent-hold-failed", &ending, |_, _, gate| gate.open(), HoldReason::Failed, "turn Failed");
+    held_when(
+        "agent-hold-failed",
+        &ending,
+        |_, _, gate| gate.open(),
+        HoldReason::Failed,
+        "turn Failed",
+    );
 }
 
 #[test]
 fn a_max_tokens_ending_holds_the_waiting_prompt_with_its_reason() {
     let ending = [stop("max_tokens")];
-    let reason = HoldReason::Stopped { stop: StopReason::MaxTokens };
-    held_when("agent-hold-max", &ending, |_, _, gate| gate.open(), reason, "turn Ended { stop: MaxTokens }");
+    let reason = HoldReason::Stopped {
+        stop: StopReason::MaxTokens,
+    };
+    held_when(
+        "agent-hold-max",
+        &ending,
+        |_, _, gate| gate.open(),
+        reason,
+        "turn Ended { stop: MaxTokens }",
+    );
 }
 
 #[test]
@@ -1304,7 +1593,13 @@ fn a_cancel_holds_the_waiting_prompt_before_the_turn_ends() {
         client.transcript_until(id, "is cancelling", turn_is(TurnState::Cancelling));
         gate.open();
     };
-    held_when("agent-hold-cancel", &ending, cancel, HoldReason::Cancelled, "turn Ended { stop: Cancelled }");
+    held_when(
+        "agent-hold-cancel",
+        &ending,
+        cancel,
+        HoldReason::Cancelled,
+        "turn Ended { stop: Cancelled }",
+    );
 }
 
 #[test]
@@ -1319,8 +1614,14 @@ fn an_agent_exit_holds_the_waiting_prompt_then_reports_the_exit() {
     gate.open();
 
     assert_eq!(exit_of(&mut client, id).code, Some(1));
-    assert_in_order(&client.events(id), &["queue held two AgentStopped", "state Exited"]);
-    assert_eq!(*client.transcript(id).slot(), held("two", HoldReason::AgentStopped));
+    assert_in_order(
+        &client.events(id),
+        &["queue held two AgentStopped", "state Exited"],
+    );
+    assert_eq!(
+        *client.transcript(id).slot(),
+        held("two", HoldReason::AgentStopped)
+    );
     assert_eq!(prompts(&record), ["one"]);
 }
 
@@ -1335,14 +1636,25 @@ fn a_prompt_held_while_detached_is_in_the_replay() {
     client.prompt(id, "two").unwrap();
     client.detach(id);
     gate.open();
-    assert!(eventually(TIMEOUT, || activity_of(&mut client, id) == Some(AgentActivity::Error)));
+    assert!(eventually(TIMEOUT, || activity_of(&mut client, id)
+        == Some(AgentActivity::Error)));
 
     let mut later = TestClient::hello(&dir.path, "later");
     later.attach_agent(id).unwrap();
-    assert_eq!(*later.transcript(id).slot(), held("two", HoldReason::Failed));
-    assert!(later.events(id).iter().any(|event| shape(event).starts_with("queue held two Failed")));
+    assert_eq!(
+        *later.transcript(id).slot(),
+        held("two", HoldReason::Failed)
+    );
+    assert!(
+        later
+            .events(id)
+            .iter()
+            .any(|event| shape(event).starts_with("queue held two Failed"))
+    );
     later.prompt(id, "three").unwrap();
-    later.transcript_until(id, "has the next turn's end", |log| says(log).contains(&"agent: later 0".to_owned()));
+    later.transcript_until(id, "has the next turn's end", |log| {
+        says(log).contains(&"agent: later 0".to_owned())
+    });
     assert_eq!(prompts(&record), ["one", "three"]);
 }
 
@@ -1356,7 +1668,9 @@ fn with_a_held_prompt(tag: &str, later: usize) -> (TempDir, TestClient, SessionI
     client.prompt(id, "one").unwrap();
     client.prompt(id, "two").unwrap();
     gate.open();
-    let reason = HoldReason::Stopped { stop: StopReason::MaxTokens };
+    let reason = HoldReason::Stopped {
+        stop: StopReason::MaxTokens,
+    };
     client.transcript_until(id, "holds the prompt", slot_is(held("two", reason)));
     (dir, client, id, record)
 }
@@ -1365,9 +1679,14 @@ fn with_a_held_prompt(tag: &str, later: usize) -> (TempDir, TestClient, SessionI
 fn a_held_prompt_sent_again_when_idle_is_a_new_turn() {
     let (_dir, mut client, id, record) = with_a_held_prompt("agent-resend-idle", 1);
     client.resend(id).unwrap();
-    let log = client.transcript_until(id, "has the resent prompt's turn", |log| says(log).contains(&"agent: later 0".to_owned()));
+    let log = client.transcript_until(id, "has the resent prompt's turn", |log| {
+        says(log).contains(&"agent: later 0".to_owned())
+    });
     assert_eq!(*log.slot(), Slot::Empty);
-    assert_in_order(&client.events(id), &["queue empty", "user two", "turn Working", "agent later 0"]);
+    assert_in_order(
+        &client.events(id),
+        &["queue empty", "user two", "turn Working", "agent later 0"],
+    );
     assert_eq!(prompts(&record), ["one", "two"]);
 }
 
@@ -1377,7 +1696,9 @@ fn a_held_prompt_sent_again_during_a_turn_waits_for_it() {
     let (mut script, record) = started(&dir.path, "resend-busy");
     script.step("expect session/prompt");
     let first = script.gate();
-    script.step(stop("max_tokens")).step("expect session/prompt");
+    script
+        .step(stop("max_tokens"))
+        .step("expect session/prompt");
     let second = script.gate();
     script
         .step(said("three done"))
@@ -1390,7 +1711,9 @@ fn a_held_prompt_sent_again_during_a_turn_waits_for_it() {
     client.prompt(id, "one").unwrap();
     client.prompt(id, "two").unwrap();
     first.open();
-    let reason = HoldReason::Stopped { stop: StopReason::MaxTokens };
+    let reason = HoldReason::Stopped {
+        stop: StopReason::MaxTokens,
+    };
     client.transcript_until(id, "holds the prompt", slot_is(held("two", reason.clone())));
 
     client.prompt(id, "three").unwrap();
@@ -1399,7 +1722,9 @@ fn a_held_prompt_sent_again_during_a_turn_waits_for_it() {
     client.transcript_until(id, "has it waiting again", slot_is(waiting("two")));
     prompted(&record, &["one", "three"]);
     second.open();
-    let log = client.transcript_until(id, "has its turn", |log| says(log).contains(&"agent: two done".to_owned()));
+    let log = client.transcript_until(id, "has its turn", |log| {
+        says(log).contains(&"agent: two done".to_owned())
+    });
     assert_eq!(*log.slot(), Slot::Empty);
     assert_eq!(prompts(&record), ["one", "three", "two"]);
 }
@@ -1418,7 +1743,10 @@ fn a_waiting_prompt_discarded_is_never_sent_and_an_empty_slot_refuses_both() {
     client.prompt(id, "one").unwrap();
     client.prompt(id, "two").unwrap();
     // A waiting prompt isn't held.
-    assert_eq!(client.resend(id).unwrap_err().message, format!("session {id}: no prompt is held"));
+    assert_eq!(
+        client.resend(id).unwrap_err().message,
+        format!("session {id}: no prompt is held")
+    );
     client.unqueue(id).unwrap();
     client.transcript_until(id, "has the slot empty", slot_is(Slot::Empty));
     assert_in_order(&client.events(id), &["queue waiting two", "queue empty"]);
@@ -1426,9 +1754,14 @@ fn a_waiting_prompt_discarded_is_never_sent_and_an_empty_slot_refuses_both() {
     client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
 
     client.prompt(id, "three").unwrap();
-    client.transcript_until(id, "has the next turn", |log| says(log).contains(&"agent: later 0".to_owned()));
+    client.transcript_until(id, "has the next turn", |log| {
+        says(log).contains(&"agent: later 0".to_owned())
+    });
     assert_eq!(prompts(&record), ["one", "three"]);
-    assert_eq!(client.unqueue(id).unwrap_err().message, format!("session {id}: nothing is queued"));
+    assert_eq!(
+        client.unqueue(id).unwrap_err().message,
+        format!("session {id}: nothing is queued")
+    );
 }
 
 /// A script whose first prompt asks permission `perm-1` and, once it is
@@ -1468,10 +1801,25 @@ fn a_cancel_answers_a_pending_permission_cancelled() {
     client.transcript_until(id, "waits on the permission", blocked);
     client.cancel(id);
 
-    let log = client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::Cancelled)));
-    assert_eq!(methods(&record), ["initialize", "session/new", "session/prompt", "session/cancel"]);
+    let log = client.transcript_until(
+        id,
+        "has the turn's end",
+        turn_is(end(StopReason::Cancelled)),
+    );
+    assert_eq!(
+        methods(&record),
+        [
+            "initialize",
+            "session/new",
+            "session/prompt",
+            "session/cancel"
+        ]
+    );
     let answers = responses(&record);
-    assert_eq!(outcome_sent(&answers[0], "perm-1"), json!({"outcome": "cancelled"}));
+    assert_eq!(
+        outcome_sent(&answers[0], "perm-1"),
+        json!({"outcome": "cancelled"})
+    );
     let asked = permissions(&log);
     let [(_, Entry::Permission { outcome, .. })] = asked.as_slice() else {
         panic!("{asked:?}");
@@ -1490,13 +1838,22 @@ fn a_permission_waits_for_a_client_and_is_answered_after_an_attach() {
     drop(client);
 
     let mut later = TestClient::hello(&dir.path, "later");
-    assert!(eventually(TIMEOUT, || listed(&mut later, id).is_some_and(|info| !info.attached)));
+    assert!(eventually(TIMEOUT, || listed(&mut later, id)
+        .is_some_and(|info| !info.attached)));
     assert_eq!(activity_of(&mut later, id), Some(AgentActivity::Blocked));
     later.attach_agent(id).unwrap();
     // Nobody answered it meanwhile.
     let log = later.transcript(id);
     let asked = permissions(&log);
-    let [(entry, Entry::Permission { options, outcome, .. })] = asked.as_slice() else {
+    let [
+        (
+            entry,
+            Entry::Permission {
+                options, outcome, ..
+            },
+        ),
+    ] = asked.as_slice()
+    else {
         panic!("{asked:?}");
     };
     assert_eq!(*outcome, None);
@@ -1506,9 +1863,15 @@ fn a_permission_waits_for_a_client_and_is_answered_after_an_attach() {
 
     later.answer(id, *entry, Some("reject-once")).unwrap();
     let answers = answered(&record, 1);
-    assert_eq!(outcome_sent(&answers[0], "perm-1"), json!({"outcome": "selected", "optionId": "reject-once"}));
+    assert_eq!(
+        outcome_sent(&answers[0], "perm-1"),
+        json!({"outcome": "selected", "optionId": "reject-once"})
+    );
     later.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
-    assert_in_order(&later.events(id), &["answered Selected", "turn Working", "agent done"]);
+    assert_in_order(
+        &later.events(id),
+        &["answered Selected", "turn Working", "agent done"],
+    );
 }
 
 #[test]
@@ -1522,18 +1885,32 @@ fn a_permission_answered_twice_is_refused_naming_it() {
     let entry = permissions(&log)[0].0;
 
     let unknown = client.answer(id, entry, Some("allow-always")).unwrap_err();
-    assert_eq!(unknown.message, format!("session {id}: permission request {entry} doesn't offer option \"allow-always\""));
+    assert_eq!(
+        unknown.message,
+        format!("session {id}: permission request {entry} doesn't offer option \"allow-always\"")
+    );
     client.answer(id, entry, Some("allow-once")).unwrap();
     let again = client.answer(id, entry, Some("reject-once")).unwrap_err();
-    assert_eq!(again.message, format!("session {id}: permission request {entry} was already answered"));
+    assert_eq!(
+        again.message,
+        format!("session {id}: permission request {entry} was already answered")
+    );
     let log = client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
     let asked = permissions(&log);
     let [(_, Entry::Permission { outcome, .. })] = asked.as_slice() else {
         panic!("{asked:?}");
     };
-    assert_eq!(*outcome, Some(PermissionOutcome::Selected { option: "allow-once".into() }));
+    assert_eq!(
+        *outcome,
+        Some(PermissionOutcome::Selected {
+            option: "allow-once".into()
+        })
+    );
     let answers = answered(&record, 1);
-    assert_eq!(outcome_sent(&answers[0], "perm-1"), json!({"outcome": "selected", "optionId": "allow-once"}));
+    assert_eq!(
+        outcome_sent(&answers[0], "perm-1"),
+        json!({"outcome": "selected", "optionId": "allow-once"})
+    );
 }
 
 #[test]
@@ -1551,7 +1928,9 @@ fn a_replay_then_live_events_give_nothing_twice() {
     let (id, _) = spawned(&mut first, &mut dir, client_agent(&script.write()));
     first.transcript_until(id, "is ready", ready);
     first.prompt(id, "one").unwrap();
-    first.transcript_until(id, "has the first chunk", |log| says(log).contains(&"agent: a".to_owned()));
+    first.transcript_until(id, "has the first chunk", |log| {
+        says(log).contains(&"agent: a".to_owned())
+    });
     first.prompt(id, "two").unwrap();
     first.detach(id);
 
@@ -1559,10 +1938,17 @@ fn a_replay_then_live_events_give_nothing_twice() {
     second.attach_agent(id).unwrap();
     let replayed = second.transcript(id);
     assert_eq!(says(&replayed), ["user: one", "agent: a"]);
-    assert_eq!(*replayed.slot(), waiting("two"), "the waiting prompt is in the replay");
+    assert_eq!(
+        *replayed.slot(),
+        waiting("two"),
+        "the waiting prompt is in the replay"
+    );
     gate.open();
     let log = second.transcript_until(id, "has both turns", ended(2));
-    assert_eq!(says(&log), ["user: one", "agent: ab", "user: two", "agent: c"]);
+    assert_eq!(
+        says(&log),
+        ["user: one", "agent: ab", "user: two", "agent: c"]
+    );
 }
 
 #[test]
@@ -1575,13 +1961,24 @@ fn attaching_again_replays_the_whole_log_from_the_start() {
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
-    let seen = client.transcript_until(id, "has part of the turn", |log| says(log).contains(&"agent: part one".to_owned()));
+    let seen = client.transcript_until(id, "has part of the turn", |log| {
+        says(log).contains(&"agent: part one".to_owned())
+    });
     client.detach(id);
 
     client.attach_agent(id).unwrap();
     assert_eq!(client.transcript(id), seen, "the replay is the whole log");
     let events = client.events(id);
-    assert!(matches!(events.first(), Some(Event::Added { id: EntryId::FIRST, .. })), "{events:?}");
+    assert!(
+        matches!(
+            events.first(),
+            Some(Event::Added {
+                id: EntryId::FIRST,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
     gate.open();
     let log = client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
     assert_eq!(says(&log), ["user: go", "agent: part one, part two"]);
@@ -1603,12 +2000,22 @@ fn agent_sessions_detached_with_a_layout_list_it_until_attached() {
     client.detach_with(left, Some(tab.clone()));
     client.detach_with(right, Some(tab.clone()));
     for id in [left, right] {
-        assert_eq!(listed(&mut client, id).and_then(|info| info.layout), Some(tab.clone()));
+        assert_eq!(
+            listed(&mut client, id).and_then(|info| info.layout),
+            Some(tab.clone())
+        );
     }
 
     client.attach_agent(left).unwrap();
-    assert_eq!(listed(&mut client, left).and_then(|info| info.layout), None, "dropped on attach");
-    assert_eq!(listed(&mut client, right).and_then(|info| info.layout), Some(tab));
+    assert_eq!(
+        listed(&mut client, left).and_then(|info| info.layout),
+        None,
+        "dropped on attach"
+    );
+    assert_eq!(
+        listed(&mut client, right).and_then(|info| info.layout),
+        Some(tab)
+    );
 }
 
 #[test]
@@ -1626,15 +2033,22 @@ fn an_agent_sessions_set_layout_outlives_its_killed_client_and_core() {
     let _ = gone_client.wait();
 
     let mut other = TestClient::hello(&dir.path, "other");
-    assert!(eventually(TIMEOUT, || listed(&mut other, id).is_some_and(|info| !info.attached)));
-    assert_eq!(listed(&mut other, id).and_then(|info| info.layout), Some(layout(&["agent"])));
+    assert!(eventually(TIMEOUT, || listed(&mut other, id)
+        .is_some_and(|info| !info.attached)));
+    assert_eq!(
+        listed(&mut other, id).and_then(|info| info.layout),
+        Some(layout(&["agent"]))
+    );
     kill(core);
     assert!(other.closes());
     start_core(&dir.path, &[]).unwrap();
     let mut after = TestClient::hello(&dir.path, "after");
     dir.track(after.core_pid());
     let info = listed(&mut after, id).expect("adopted");
-    assert_eq!((info.layout, info.cols, info.rows), (Some(layout(&["agent"])), 0, 0));
+    assert_eq!(
+        (info.layout, info.cols, info.rows),
+        (Some(layout(&["agent"])), 0, 0)
+    );
 }
 
 #[test]
@@ -1649,12 +2063,22 @@ fn an_agent_session_has_no_size_and_refuses_a_resize() {
     client.attach_agent(id).unwrap();
     assert_eq!(client.transcript(id), ready_log, "the attach replays it");
 
-    client.send(client::ToCore::Resize(client::Resize { session: id, cols: 80, rows: 24, cell_w: 0, cell_h: 0 }));
+    client.send(client::ToCore::Resize(client::Resize {
+        session: id,
+        cols: 80,
+        rows: 24,
+        cell_w: 0,
+        cell_h: 0,
+    }));
     let refusal = unrequested_error(&mut client, id);
     assert!(refusal.contains(&format!("session {id}")), "{refusal}");
     let info = listed(&mut client, id).expect("listed");
     assert_eq!((info.cols, info.rows), (0, 0));
-    assert_eq!(methods(&record), ["initialize", "session/new"], "the agent got nothing");
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/new"],
+        "the agent got nothing"
+    );
 }
 
 #[test]
@@ -1667,10 +2091,13 @@ fn a_turn_finished_while_detached_is_all_in_the_next_replay() {
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
-    client.transcript_until(id, "has started", |log| says(log).contains(&"agent: started".to_owned()));
+    client.transcript_until(id, "has started", |log| {
+        says(log).contains(&"agent: started".to_owned())
+    });
     client.detach(id);
     gate.open();
-    assert!(eventually(TIMEOUT, || activity_of(&mut client, id) == Some(AgentActivity::Done)));
+    assert!(eventually(TIMEOUT, || activity_of(&mut client, id)
+        == Some(AgentActivity::Done)));
 
     let mut later = TestClient::hello(&dir.path, "later");
     later.attach_agent(id).unwrap();
@@ -1704,13 +2131,21 @@ fn closing_ends_an_agent_that_ignores_the_end_of_its_input() {
     // On Linux it started a process of its own; the holder tests check a
     // Windows job's children.
     #[cfg(unix)]
-    let started_child = until("the agent's child", TIMEOUT, || children_named(pid, "sleep").pop());
+    let started_child = until("the agent's child", TIMEOUT, || {
+        children_named(pid, "sleep").pop()
+    });
 
     client.send(client::ToCore::Close(client::SessionRef { session: id }));
     exit_of(&mut client, id);
-    assert!(eventually(Duration::from_secs(10), || !alive(pid)), "the agent outlived its close");
+    assert!(
+        eventually(Duration::from_secs(10), || !alive(pid)),
+        "the agent outlived its close"
+    );
     #[cfg(unix)]
-    assert!(eventually(Duration::from_secs(10), || !alive(started_child)), "its child outlived the close");
+    assert!(
+        eventually(Duration::from_secs(10), || !alive(started_child)),
+        "its child outlived the close"
+    );
     assert!(listed(&mut client, id).is_none());
 }
 
@@ -1718,7 +2153,10 @@ fn closing_ends_an_agent_that_ignores_the_end_of_its_input() {
 fn an_agent_exit_is_reported_with_its_status_and_stderr() {
     let (mut dir, mut client) = agent_core("agent-crash", &[]);
     let (mut script, _) = started(&dir.path, "crash");
-    script.step("expect session/prompt").step("stderr fatal: no model").step("exit 1");
+    script
+        .step("expect session/prompt")
+        .step("stderr fatal: no model")
+        .step("exit 1");
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "hi").unwrap();
@@ -1726,7 +2164,10 @@ fn an_agent_exit_is_reported_with_its_status_and_stderr() {
     assert_eq!(exit_of(&mut client, id).code, Some(1));
     let states = agent_states(&client.events(id));
     match states.last() {
-        Some(AgentState::Exited { code: Some(1), stderr }) => {
+        Some(AgentState::Exited {
+            code: Some(1),
+            stderr,
+        }) => {
             assert!(stderr.trim_end().ends_with("fatal: no model"), "{stderr:?}");
         }
         other => panic!("the last agent state is {other:?}"),
@@ -1739,7 +2180,12 @@ fn an_agent_exit_is_reported_with_its_status_and_stderr() {
 /// [`TWO_LOGINS`] as the transcript carries them.
 fn two_logins() -> Vec<LoginMethod> {
     vec![
-        LoginMethod { id: "oauth-personal".into(), name: "Log in with Google".into(), description: None, kind: LoginKind::Agent },
+        LoginMethod {
+            id: "oauth-personal".into(),
+            name: "Log in with Google".into(),
+            description: None,
+            kind: LoginKind::Agent,
+        },
         LoginMethod {
             id: "api-key".into(),
             name: "API Key".into(),
@@ -1751,11 +2197,17 @@ fn two_logins() -> Vec<LoginMethod> {
 
 /// The agent needs a login with `message`, offering [`TWO_LOGINS`].
 fn needs_login(message: &str) -> AgentState {
-    AgentState::LoginRequired { message: message.into(), methods: two_logins() }
+    AgentState::LoginRequired {
+        message: message.into(),
+        methods: two_logins(),
+    }
 }
 
 fn logging_in(method: &str, name: &str) -> AgentState {
-    AgentState::LoggingIn { method: method.into(), name: name.into() }
+    AgentState::LoggingIn {
+        method: method.into(),
+        name: name.into(),
+    }
 }
 
 /// The agent states from the first that needs a login on.
@@ -1779,12 +2231,19 @@ fn sent(record: &Path, method: &str, idx: usize) -> Value {
 /// with `-32000` "log in first"; the test adds the rest.
 fn login_at_start(dir: &TempDir, name: &str) -> (AgentScript, PathBuf) {
     let (mut script, record) = offering_logins(&dir.path, name, NEITHER, TWO_LOGINS);
-    script.step("expect session/new").step(r#"respond-error -32000 "log in first""#);
+    script
+        .step("expect session/new")
+        .step(r#"respond-error -32000 "log in first""#);
     (script, record)
 }
 
 /// Starts `script` and waits until its agent needs a login with `message`.
-fn needing_login(client: &mut TestClient, dir: &mut TempDir, script: &Path, message: &str) -> (SessionId, u32) {
+fn needing_login(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    script: &Path,
+    message: &str,
+) -> (SessionId, u32) {
     let (id, pid) = spawned(client, dir, client_agent(script));
     let wanted = needs_login(message);
     client.transcript_until(id, "needs a login", |log| *log.agent() == wanted);
@@ -1798,7 +2257,10 @@ fn login_required_by_session_new_refuses_prompts() {
     let (id, pid) = needing_login(&mut client, &mut dir, &script.write(), "log in first");
 
     let refusal = client.prompt(id, "hi").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent needs a login"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent needs a login")
+    );
     assert_eq!(activity_of(&mut client, id), Some(AgentActivity::Error));
     assert!(alive(pid), "the session stays running");
 }
@@ -1807,7 +2269,10 @@ fn login_required_by_session_new_refuses_prompts() {
 fn login_demanded_by_a_prompt_holds_the_waiting_one() {
     let (mut dir, mut client) = agent_core("agent-login-prompt", &[]);
     let (mut script, record) = offering_logins(&dir.path, "login-prompt", NEITHER, TWO_LOGINS);
-    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/prompt");
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt");
     let gate = script.gate();
     script.step(r#"respond-error -32000 "session expired""#);
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
@@ -1818,11 +2283,25 @@ fn login_demanded_by_a_prompt_holds_the_waiting_one() {
 
     let wanted = needs_login("session expired");
     let log = client.transcript_until(id, "needs a login", |log| *log.agent() == wanted);
-    assert!(matches!(log.turn(), TurnState::Failed { .. }), "{:?}", log.turn());
+    assert!(
+        matches!(log.turn(), TurnState::Failed { .. }),
+        "{:?}",
+        log.turn()
+    );
     assert_eq!(*log.slot(), held("two", HoldReason::LoginRequired));
-    assert_in_order(&client.events(id), &["queue held two LoginRequired", "turn Failed", "state LoginRequired"]);
+    assert_in_order(
+        &client.events(id),
+        &[
+            "queue held two LoginRequired",
+            "turn Failed",
+            "state LoginRequired",
+        ],
+    );
     let refusal = client.resend(id).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent needs a login"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent needs a login")
+    );
     assert_eq!(activity_of(&mut client, id), Some(AgentActivity::Error));
     client.unqueue(id).unwrap();
     assert_eq!(prompts(&record), ["one"]);
@@ -1848,9 +2327,15 @@ fn a_login_at_the_start_sends_authenticate_then_session_new_and_takes_prompts() 
     client.transcript_until(id, "is logging in", |log| *log.agent() == wanted);
     assert_eq!(activity_of(&mut client, id), Some(AgentActivity::Working));
     let refusal = client.prompt(id, "too soon").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent is logging in"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent is logging in")
+    );
     let refusal = client.login(id, "api-key").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: a login is already running"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: a login is already running")
+    );
     gate.open();
 
     client.transcript_until(id, "is ready", ready);
@@ -1860,13 +2345,30 @@ fn a_login_at_the_start_sends_authenticate_then_session_new_and_takes_prompts() 
             needs_login("log in first"),
             logging_in("oauth-personal", "Log in with Google"),
             AgentState::Starting,
-            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
+            AgentState::Ready {
+                name: Some("fake".into()),
+                version: Some("1.0".into())
+            },
         ]
     );
-    assert_in_order(&client.events(id), &["state LoggingIn", "state Starting", "conversation s1", "state Ready"]);
-    assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
+    assert_in_order(
+        &client.events(id),
+        &[
+            "state LoggingIn",
+            "state Starting",
+            "conversation s1",
+            "state Ready",
+        ],
+    );
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/new", "authenticate", "session/new"]
+    );
     let authenticate = sent(&record, "authenticate", 0);
-    assert_eq!((authenticate["id"].clone(), authenticate["params"].clone()), (json!(3), json!({"methodId": "oauth-personal"})));
+    assert_eq!(
+        (authenticate["id"].clone(), authenticate["params"].clone()),
+        (json!(3), json!({"methodId": "oauth-personal"}))
+    );
     assert_eq!(sent(&record, "session/new", 1)["id"], json!(4));
 
     client.prompt(id, "hi").unwrap();
@@ -1902,10 +2404,15 @@ fn a_failed_login_offers_the_methods_again() {
             needs_login("browser login timed out"),
             logging_in("oauth-personal", "Log in with Google"),
             AgentState::Starting,
-            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
+            AgentState::Ready {
+                name: Some("fake".into()),
+                version: Some("1.0".into())
+            },
         ]
     );
-    let chosen: Vec<Value> = (0..2).map(|n| sent(&record, "authenticate", n)["params"]["methodId"].clone()).collect();
+    let chosen: Vec<Value> = (0..2)
+        .map(|n| sent(&record, "authenticate", n)["params"]["methodId"].clone())
+        .collect();
     assert_eq!(chosen, [json!("api-key"), json!("oauth-personal")]);
 }
 
@@ -1939,10 +2446,24 @@ fn a_cancelled_login_sends_cancel_request_and_ignores_the_late_answer() {
     // The agent was told which request was cancelled, and its late `{}`
     // started nothing.
     answered(&record, 1);
-    assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "$/cancel_request"]);
+    assert_eq!(
+        methods(&record),
+        [
+            "initialize",
+            "session/new",
+            "authenticate",
+            "$/cancel_request"
+        ]
+    );
     let authenticate = sent(&record, "authenticate", 0)["id"].clone();
-    assert_eq!(sent(&record, "$/cancel_request", 0)["params"], json!({"requestId": authenticate}));
-    assert!(sent(&record, "$/cancel_request", 0).get("id").is_none(), "a notification");
+    assert_eq!(
+        sent(&record, "$/cancel_request", 0)["params"],
+        json!({"requestId": authenticate})
+    );
+    assert!(
+        sent(&record, "$/cancel_request", 0).get("id").is_none(),
+        "a notification"
+    );
     assert_eq!(*client.transcript(id).agent(), needs_login("log in first"));
 
     // Choosing again is taken.
@@ -1956,12 +2477,22 @@ fn a_cancelled_login_sends_cancel_request_and_ignores_the_late_answer() {
             needs_login("log in first"),
             logging_in("api-key", "API Key"),
             AgentState::Starting,
-            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
+            AgentState::Ready {
+                name: Some("fake".into()),
+                version: Some("1.0".into())
+            },
         ]
     );
     assert_eq!(
         methods(&record),
-        ["initialize", "session/new", "authenticate", "$/cancel_request", "authenticate", "session/new"]
+        [
+            "initialize",
+            "session/new",
+            "authenticate",
+            "$/cancel_request",
+            "authenticate",
+            "session/new"
+        ]
     );
 }
 
@@ -1969,7 +2500,10 @@ fn a_cancelled_login_sends_cancel_request_and_ignores_the_late_answer() {
 fn a_login_after_a_prompts_demand_carries_on_and_the_held_prompt_goes_by_a_resend() {
     let (mut dir, mut client) = agent_core("agent-login-resend", &[]);
     let (mut script, record) = offering_logins(&dir.path, "login-resend", NEITHER, TWO_LOGINS);
-    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#).step("expect session/prompt");
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#)
+        .step("expect session/prompt");
     let gate = script.gate();
     script
         .step(r#"respond-error -32000 "session expired""#)
@@ -1988,42 +2522,89 @@ fn a_login_after_a_prompts_demand_carries_on_and_the_held_prompt_goes_by_a_resen
 
     client.login(id, "oauth-personal").unwrap();
     let log = client.transcript_until(id, "is ready again", ready);
-    assert_in_order(&client.events(id), &["state LoginRequired", "state LoggingIn", "state Starting", "state Ready"]);
+    assert_in_order(
+        &client.events(id),
+        &[
+            "state LoginRequired",
+            "state LoggingIn",
+            "state Starting",
+            "state Ready",
+        ],
+    );
     // Neither prompt went again on its own, and no new session was made.
     assert_eq!(*log.slot(), held("two", HoldReason::LoginRequired));
-    assert!(matches!(log.turn(), TurnState::Failed { .. }), "{:?}", log.turn());
-    assert_eq!(methods(&record), ["initialize", "session/new", "session/prompt", "authenticate"]);
+    assert!(
+        matches!(log.turn(), TurnState::Failed { .. }),
+        "{:?}",
+        log.turn()
+    );
+    assert_eq!(
+        methods(&record),
+        [
+            "initialize",
+            "session/new",
+            "session/prompt",
+            "authenticate"
+        ]
+    );
 
     client.resend(id).unwrap();
     let log = client.transcript_until(id, "has the resent prompt's turn", |log| {
-        says(log).contains(&"agent: sent again".to_owned()) && *log.turn() == end(StopReason::EndTurn)
+        says(log).contains(&"agent: sent again".to_owned())
+            && *log.turn() == end(StopReason::EndTurn)
     });
     assert_eq!(*log.slot(), Slot::Empty);
     prompted(&record, &["one", "two"]);
-    assert_eq!(sent(&record, "session/prompt", 1)["params"]["sessionId"], json!("s1"));
+    assert_eq!(
+        sent(&record, "session/prompt", 1)["params"]["sessionId"],
+        json!("s1")
+    );
 }
 
 #[test]
 fn a_login_for_an_unknown_method_or_while_ready_is_refused() {
     let (mut dir, mut client) = agent_core("agent-login-refused", &[]);
     let (mut script, record) = login_at_start(&dir, "login-refused");
-    script.step("expect authenticate").step("respond {}").step("expect session/new").step(r#"respond {"sessionId":"s1"}"#);
+    script
+        .step("expect authenticate")
+        .step("respond {}")
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#);
     let (id, _) = needing_login(&mut client, &mut dir, &script.write(), "log in first");
 
     let refusal = client.login(id, "no-such-method").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent offers no login method \"no-such-method\""));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent offers no login method \"no-such-method\"")
+    );
     assert_eq!(*client.transcript(id).agent(), needs_login("log in first"));
 
     // The one login that went out is the next one's.
     client.login(id, "api-key").unwrap();
     client.transcript_until(id, "is ready", ready);
-    assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
-    assert_eq!(sent(&record, "authenticate", 0)["params"]["methodId"], json!("api-key"));
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/new", "authenticate", "session/new"]
+    );
+    assert_eq!(
+        sent(&record, "authenticate", 0)["params"]["methodId"],
+        json!("api-key")
+    );
 
     let refusal = client.login(id, "api-key").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't waiting for a login"));
-    let terminal = client.list().into_iter().find(|info| info.session == id).expect("listed");
-    assert_eq!(terminal.agent.map(|agent| agent.activity), Some(AgentActivity::Idle));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent isn't waiting for a login")
+    );
+    let terminal = client
+        .list()
+        .into_iter()
+        .find(|info| info.session == id)
+        .expect("listed");
+    assert_eq!(
+        terminal.agent.map(|agent| agent.activity),
+        Some(AgentActivity::Idle)
+    );
 }
 
 #[test]
@@ -2059,10 +2640,22 @@ fn the_session_list_shows_each_agents_activity() {
         client.prompt(id, "go").unwrap();
     }
     client.transcript_until(blocked_id, "waits on the permission", blocked);
-    client.transcript_until(done, "has the turn's end", turn_is(end(StopReason::EndTurn)));
-    client.transcript_until(refused, "has the turn's end", turn_is(end(StopReason::Refusal)));
+    client.transcript_until(
+        done,
+        "has the turn's end",
+        turn_is(end(StopReason::EndTurn)),
+    );
+    client.transcript_until(
+        refused,
+        "has the turn's end",
+        turn_is(end(StopReason::Refusal)),
+    );
     client.cancel(cancelled);
-    client.transcript_until(cancelled, "has the turn's end", turn_is(end(StopReason::Cancelled)));
+    client.transcript_until(
+        cancelled,
+        "has the turn's end",
+        turn_is(end(StopReason::Cancelled)),
+    );
 
     for (id, activity) in [
         (starting, AgentActivity::Working),
@@ -2092,7 +2685,9 @@ fn a_line_that_isnt_json_is_a_notice_and_the_session_carries_on() {
     assert_eq!(says(&log), ["user: hi", "agent: still fine"]);
     let notices = notices(&log);
     assert!(
-        notices.iter().any(|notice| notice.contains("wasn't an ACP message")),
+        notices
+            .iter()
+            .any(|notice| notice.contains("wasn't an ACP message")),
         "{notices:?}"
     );
 }
@@ -2151,7 +2746,11 @@ fn every_event_of_a_session_decodes_as_protocol_4s() {
     client.prompt(id, "two").unwrap();
     client.transcript_until(id, "waits on the permission", blocked);
     client.cancel(id);
-    client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::Cancelled)));
+    client.transcript_until(
+        id,
+        "has the turn's end",
+        turn_is(end(StopReason::Cancelled)),
+    );
     client.resend(id).unwrap();
     assert_eq!(exit_of(&mut client, id).code, Some(3));
 
@@ -2161,7 +2760,16 @@ fn every_event_of_a_session_decodes_as_protocol_4s() {
     kinds.dedup();
     assert_eq!(
         kinds,
-        ["added", "agent", "answered", "appended", "conversation", "queue", "tool_changed", "turn"]
+        [
+            "added",
+            "agent",
+            "answered",
+            "appended",
+            "conversation",
+            "queue",
+            "tool_changed",
+            "turn"
+        ]
     );
 }
 
@@ -2189,13 +2797,35 @@ fn a_log_past_16_mib_drops_its_oldest_entries() {
     let live = client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
 
     assert!(live.dropped() > 0, "nothing was dropped");
-    assert!(live.encoded_len() <= 16 * 1024 * 1024, "{}", live.encoded_len());
-    let messages: Vec<String> = says(&live).into_iter().filter(|line| line.starts_with("agent: ")).collect();
-    assert!(messages.len() < MESSAGES, "{} messages kept", messages.len());
-    assert_eq!(messages.last(), Some(&format!("agent: {}", text(MESSAGES - 1))), "the latest is intact");
-    assert!(says(&live).iter().all(|line| line != "user: talk"), "the oldest entry went first");
+    assert!(
+        live.encoded_len() <= 16 * 1024 * 1024,
+        "{}",
+        live.encoded_len()
+    );
+    let messages: Vec<String> = says(&live)
+        .into_iter()
+        .filter(|line| line.starts_with("agent: "))
+        .collect();
+    assert!(
+        messages.len() < MESSAGES,
+        "{} messages kept",
+        messages.len()
+    );
+    assert_eq!(
+        messages.last(),
+        Some(&format!("agent: {}", text(MESSAGES - 1))),
+        "the latest is intact"
+    );
+    assert!(
+        says(&live).iter().all(|line| line != "user: talk"),
+        "the oldest entry went first"
+    );
     let dropped = live.dropped();
-    assert!(live.entries().next().is_some_and(|(first, _)| first.0 == dropped + 1));
+    assert!(
+        live.entries()
+            .next()
+            .is_some_and(|(first, _)| first.0 == dropped + 1)
+    );
 
     client.detach(id);
     let mut later = TestClient::hello(&dir.path, "later");
@@ -2210,7 +2840,10 @@ fn a_log_past_16_mib_drops_its_oldest_entries() {
     // entries as the live copy holds them, behind a window over the rest.
     let paged = later.transcript(id);
     let window = paged.window().expect("a 1 MiB entry passes a page");
-    let held: Vec<_> = paged.entries().map(|(id, entry)| (id, entry.clone())).collect();
+    let held: Vec<_> = paged
+        .entries()
+        .map(|(id, entry)| (id, entry.clone()))
+        .collect();
     let newest: Vec<_> = live
         .entries()
         .filter(|(id, _)| *id >= window.from)
@@ -2225,7 +2858,12 @@ fn a_log_past_16_mib_drops_its_oldest_entries() {
 
 /// Kills the client's core, and starts another that adopts the holders;
 /// gives a client of it with `token`.
-fn kill_and_restart_core(dir: &mut TempDir, client: &mut TestClient, token: &str, before_start: impl FnOnce()) -> TestClient {
+fn kill_and_restart_core(
+    dir: &mut TempDir,
+    client: &mut TestClient,
+    token: &str,
+    before_start: impl FnOnce(),
+) -> TestClient {
     kill(client.core_pid());
     assert!(client.closes());
     before_start();
@@ -2249,7 +2887,9 @@ fn a_turn_the_agent_finished_while_no_core_ran_is_replayed_whole() {
     client.prompt(id, "go").unwrap();
     // The agent got the prompt, so the holder has the checkpoint the core
     // queued before it.
-    client.transcript_until(id, "has the turn's start", |log| says(log).contains(&"agent: before".to_owned()));
+    client.transcript_until(id, "has the turn's start", |log| {
+        says(log).contains(&"agent: before".to_owned())
+    });
 
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {
         gate.open();
@@ -2267,27 +2907,44 @@ fn a_turn_the_agent_finished_while_no_core_ran_is_replayed_whole() {
 /// is answered with `end_turn`. The client's answer reaching the agent
 /// orders the core's checkpoint of a waiting prompt before a kill: the
 /// core queues a checkpoint before each answer's bytes.
-fn answered_then_gated(dir: &TempDir, name: &str, ending: &[String]) -> (PathBuf, PathBuf, Gate, PathBuf) {
+fn answered_then_gated(
+    dir: &TempDir,
+    name: &str,
+    ending: &[String],
+) -> (PathBuf, PathBuf, Gate, PathBuf) {
     let (mut script, record) = started(&dir.path, name);
-    script.step("expect session/prompt").step(ask("perm-1")).step(r#"expect-response "perm-1""#);
+    script
+        .step("expect session/prompt")
+        .step(ask("perm-1"))
+        .step(r#"expect-response "perm-1""#);
     let gate = script.gate();
     for step in ending {
         script.step(step.clone());
     }
     let finished = script.reached();
-    script.step("expect session/prompt").step(said("next turn")).step(stop("end_turn"));
+    script
+        .step("expect session/prompt")
+        .step(said("next turn"))
+        .step(stop("end_turn"));
     (script.write(), record, gate, finished)
 }
 
 /// Starts `script`'s session detached, sends `one`, queues `two` while the
 /// permission waits, and answers it; returns once the agent has the answer.
-fn queued_behind_a_permission(client: &mut TestClient, dir: &mut TempDir, script: &Path, record: &Path) -> (SessionId, u32) {
+fn queued_behind_a_permission(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    script: &Path,
+    record: &Path,
+) -> (SessionId, u32) {
     let (id, pid) = spawned(client, dir, detached(script));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "one").unwrap();
     let log = client.transcript_until(id, "waits on the permission", blocked);
     client.prompt(id, "two").unwrap();
-    client.answer(id, permissions(&log)[0].0, Some("allow-once")).unwrap();
+    client
+        .answer(id, permissions(&log)[0].0, Some("allow-once"))
+        .unwrap();
     answered(record, 1);
     assert_eq!(*client.transcript(id).slot(), waiting("two"));
     (id, pid)
@@ -2308,9 +2965,18 @@ fn a_waiting_prompt_survives_a_core_kill_and_is_sent_once_after_end_turn() {
     let (start, _) = client.reconnect_replay();
     assert_eq!((start.session, start.pid), (id, pid));
     let log = client.transcript_until(id, "has the second turn's end", |log| {
-        says(log).contains(&"agent: next turn".to_owned()) && *log.turn() == end(StopReason::EndTurn)
+        says(log).contains(&"agent: next turn".to_owned())
+            && *log.turn() == end(StopReason::EndTurn)
     });
-    assert_eq!(says(&log), ["user: one", "agent: first turn", "user: two", "agent: next turn"]);
+    assert_eq!(
+        says(&log),
+        [
+            "user: one",
+            "agent: first turn",
+            "user: two",
+            "agent: next turn"
+        ]
+    );
     assert_eq!(*log.slot(), Slot::Empty);
     assert_eq!(prompts(&record), ["one", "two"], "sent once");
 }
@@ -2327,7 +2993,10 @@ fn a_truncated_tail_fails_the_turn_and_holds_the_waiting_prompt() {
             format!("send {ping}")
         })
         .collect();
-    let ending: Vec<String> = [said("lost words"), stop("end_turn")].into_iter().chain(filler).collect();
+    let ending: Vec<String> = [said("lost words"), stop("end_turn")]
+        .into_iter()
+        .chain(filler)
+        .collect();
     let (script, record, gate, finished) = answered_then_gated(&dir, "truncated", &ending);
     let (id, pid) = queued_behind_a_permission(&mut client, &mut dir, &script, &record);
 
@@ -2347,20 +3016,40 @@ fn a_truncated_tail_fails_the_turn_and_holds_the_waiting_prompt() {
     dir.track(client.core_pid());
     let (start, _) = client.reconnect_replay();
     assert_eq!((start.session, start.pid), (id, pid));
-    let log = client.transcript_until(id, "has the prompt held", slot_is(held("two", HoldReason::OutputLost)));
+    let log = client.transcript_until(
+        id,
+        "has the prompt held",
+        slot_is(held("two", HoldReason::OutputLost)),
+    );
     assert_eq!(
         *log.turn(),
-        TurnState::Failed { message: "output was lost while the terminal server restarted".into() }
+        TurnState::Failed {
+            message: "output was lost while the terminal server restarted".into()
+        }
     );
-    assert!(says(&log).iter().all(|line| !line.contains("lost words")), "{:?}", says(&log));
+    assert!(
+        says(&log).iter().all(|line| !line.contains("lost words")),
+        "{:?}",
+        says(&log)
+    );
     let notices = notices(&log);
-    assert!(notices.iter().any(|notice| notice.contains("lost while the terminal server restarted")), "{notices:?}");
-    assert!(dir.logs().contains("its stdout was truncated"), "{}", dir.logs());
+    assert!(
+        notices
+            .iter()
+            .any(|notice| notice.contains("lost while the terminal server restarted")),
+        "{notices:?}"
+    );
+    assert!(
+        dir.logs().contains("its stdout was truncated"),
+        "{}",
+        dir.logs()
+    );
 
     // The agent runs on, and the next prompt works.
     client.prompt(id, "three").unwrap();
     let log = client.transcript_until(id, "has the next turn's end", |log| {
-        says(log).contains(&"agent: next turn".to_owned()) && *log.turn() == end(StopReason::EndTurn)
+        says(log).contains(&"agent: next turn".to_owned())
+            && *log.turn() == end(StopReason::EndTurn)
     });
     assert_eq!(*log.slot(), held("two", HoldReason::OutputLost));
     assert_eq!(prompts(&record), ["one", "three"]);
@@ -2376,18 +3065,30 @@ fn a_login_running_when_the_core_is_killed_is_carried_on_by_the_next_core() {
     let (mut script, record) = login_at_start(&dir, "killed-logging-in");
     script.step("expect authenticate");
     let gate = script.gate();
-    script.step("respond {}").step("expect session/new").step(r#"respond {"sessionId":"s1"}"#);
+    script
+        .step("respond {}")
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#);
     let (id, pid) = spawned(&mut client, &mut dir, detached(&script.write()));
-    client.transcript_until(id, "needs a login", |log| *log.agent() == needs_login("log in first"));
+    client.transcript_until(id, "needs a login", |log| {
+        *log.agent() == needs_login("log in first")
+    });
     client.login(id, "oauth-personal").unwrap();
     // The agent has the request, so the holder has the checkpoint the core
     // queued before it.
-    until("the agent gets authenticate", TIMEOUT, || methods(&record).contains(&"authenticate".to_owned()).then_some(()));
+    until("the agent gets authenticate", TIMEOUT, || {
+        methods(&record)
+            .contains(&"authenticate".to_owned())
+            .then_some(())
+    });
 
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
     let (start, _) = client.reconnect_replay();
     assert_eq!((start.session, start.pid), (id, pid));
-    assert_eq!(*client.transcript(id).agent(), logging_in("oauth-personal", "Log in with Google"));
+    assert_eq!(
+        *client.transcript(id).agent(),
+        logging_in("oauth-personal", "Log in with Google")
+    );
     gate.open();
     client.transcript_until(id, "is ready", ready);
     // The replay's state, then the login's answer carried on.
@@ -2396,11 +3097,21 @@ fn a_login_running_when_the_core_is_killed_is_carried_on_by_the_next_core() {
         [
             logging_in("oauth-personal", "Log in with Google"),
             AgentState::Starting,
-            AgentState::Ready { name: Some("fake".into()), version: Some("1.0".into()) },
+            AgentState::Ready {
+                name: Some("fake".into()),
+                version: Some("1.0".into())
+            },
         ]
     );
-    assert_eq!(methods(&record), ["initialize", "session/new", "authenticate", "session/new"]);
-    assert_eq!(sent(&record, "session/new", 1)["id"], json!(4), "the request ids go on");
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/new", "authenticate", "session/new"]
+    );
+    assert_eq!(
+        sent(&record, "session/new", 1)["id"],
+        json!(4),
+        "the request ids go on"
+    );
 }
 
 // OpenSpec change `agents-session-recovery`, task 3.4: an agent that ended
@@ -2417,9 +3128,17 @@ fn agent_exited(log: &Transcript) -> bool {
 /// A session whose agent offers `capabilities`, answered prompt `one` with
 /// `first`, and exits with status 1 once the gate opens. Gives the session
 /// and the gate.
-fn one_turn_then_exit(client: &mut TestClient, dir: &mut TempDir, name: &str, capabilities: &str) -> (SessionId, Gate) {
+fn one_turn_then_exit(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    name: &str,
+    capabilities: &str,
+) -> (SessionId, Gate) {
     let (mut script, _) = continuable(&dir.path, name, capabilities);
-    script.step("expect session/prompt").step(said("first")).step(stop("end_turn"));
+    script
+        .step("expect session/prompt")
+        .step(said("first"))
+        .step(stop("end_turn"));
     let gate = script.gate();
     script.step("exit 1");
     let (id, _) = spawned(client, dir, client_agent(&script.write()));
@@ -2432,10 +3151,18 @@ fn one_turn_then_exit(client: &mut TestClient, dir: &mut TempDir, name: &str, ca
 /// Waits until the session's log says its agent `is` what `done` checks,
 /// then asserts the session was kept: listed with activity `error` and no
 /// program, and no `EXIT` came.
-fn kept(client: &mut TestClient, id: SessionId, is: &str, done: impl FnMut(&Transcript) -> bool) -> Transcript {
+fn kept(
+    client: &mut TestClient,
+    id: SessionId,
+    is: &str,
+    done: impl FnMut(&Transcript) -> bool,
+) -> Transcript {
     let log = client.transcript_until(id, is, done);
     let info = listed(client, id).expect("the ended session is still listed");
-    assert_eq!(info.agent.map(|agent| agent.activity), Some(AgentActivity::Error));
+    assert_eq!(
+        info.agent.map(|agent| agent.activity),
+        Some(AgentActivity::Error)
+    );
     assert_eq!(info.pid, 0, "an ended session has no program");
     let exits: Vec<ToClient> = already_sent(client)
         .into_iter()
@@ -2446,11 +3173,20 @@ fn kept(client: &mut TestClient, id: SessionId, is: &str, done: impl FnMut(&Tran
 }
 
 /// A [`one_turn_then_exit`] session whose agent has exited and is kept.
-fn ended_and_kept(client: &mut TestClient, dir: &mut TempDir, name: &str, capabilities: &str) -> SessionId {
+fn ended_and_kept(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    name: &str,
+    capabilities: &str,
+) -> SessionId {
     let (id, gate) = one_turn_then_exit(client, dir, name, capabilities);
     gate.open();
     let log = kept(client, id, "has the agent's exit", agent_exited);
-    assert_eq!(log.conversation().map(|conversation| conversation.id.as_str()), Some("s1"));
+    assert_eq!(
+        log.conversation()
+            .map(|conversation| conversation.id.as_str()),
+        Some("s1")
+    );
     id
 }
 
@@ -2467,7 +3203,9 @@ fn ready_again(client: &mut TestClient, dir: &mut TempDir, id: SessionId) -> Tra
 fn an_exit_is_kept_for_its_conversation_and_continued_by_resume() {
     let (mut dir, mut client) = agent_core("agent-continue-resume", &[]);
     let id = ended_and_kept(&mut client, &mut dir, "resume", RESUME_AND_LOAD);
-    let cwd = listed(&mut client, id).and_then(|info| info.cwd).expect("its directory");
+    let cwd = listed(&mut client, id)
+        .and_then(|info| info.cwd)
+        .expect("its directory");
 
     let (mut again, record) = initialized(&dir.path, "resume-again", RESUME_ONLY);
     again
@@ -2478,32 +3216,45 @@ fn an_exit_is_kept_for_its_conversation_and_continued_by_resume() {
         .step(stop("end_turn"));
     client.restart(id, &again.write()).unwrap();
     let log = ready_again(&mut client, &mut dir, id);
-    assert_in_order(&client.events(id), &[
-        "state Exited",
-        &format!("notice {RESTARTED}"),
-        "state Starting",
-        "conversation s1",
-        "state Ready",
-    ]);
+    assert_in_order(
+        &client.events(id),
+        &[
+            "state Exited",
+            &format!("notice {RESTARTED}"),
+            "state Starting",
+            "conversation s1",
+            "state Ready",
+        ],
+    );
     // The new agent was sent `initialize`, then `session/resume` for the
     // conversation in its directory, with no MCP servers; never
     // `session/new`.
     let sent = recorded(&record);
     assert_eq!(methods(&record), ["initialize", "session/resume"]);
-    assert_eq!(sent[1]["params"], json!({"sessionId": "s1", "cwd": cwd, "mcpServers": []}));
+    assert_eq!(
+        sent[1]["params"],
+        json!({"sessionId": "s1", "cwd": cwd, "mcpServers": []})
+    );
     // Listed with the command it was continued with.
     let info = listed(&mut client, id).expect("listed");
-    assert!(info.command.contains("resume-again.script"), "{}", info.command);
+    assert!(
+        info.command.contains("resume-again.script"),
+        "{}",
+        info.command
+    );
     assert_eq!(info.cwd.as_deref(), Some(cwd.as_str()));
 
     // Entry ids follow the log's last.
     let next = log.next_id();
     client.prompt(id, "two").unwrap();
     let log = client.transcript_until(id, "has the second turn", ended(2));
-    assert_eq!(says(&log), ["user: one", "agent: first", "user: two", "agent: second"]);
-    let two = log
-        .entries()
-        .find_map(|(entry, kept)| matches!(kept, Entry::User { text, .. } if text == "two").then_some(entry));
+    assert_eq!(
+        says(&log),
+        ["user: one", "agent: first", "user: two", "agent: second"]
+    );
+    let two = log.entries().find_map(|(entry, kept)| {
+        matches!(kept, Entry::User { text, .. } if text == "two").then_some(entry)
+    });
     assert_eq!(two, Some(next));
     assert_eq!(prompts(&record), ["two"]);
 }
@@ -2567,11 +3318,21 @@ fn a_holder_killed_under_a_continuable_agent_leaves_it_to_continue() {
     let holder = parent(pid).expect("the agent's holder");
     kill(holder);
 
-    let log = kept(&mut client, id, "has lost the agent", |log| matches!(log.agent(), AgentState::Lost { .. }));
-    assert_eq!(*log.agent(), AgentState::Lost { message: "its holder ended".into() });
+    let log = kept(&mut client, id, "has lost the agent", |log| {
+        matches!(log.agent(), AgentState::Lost { .. })
+    });
+    assert_eq!(
+        *log.agent(),
+        AgentState::Lost {
+            message: "its holder ended".into()
+        }
+    );
 
     let (mut again, record) = initialized(&dir.path, "holder-again", LOAD_ONLY);
-    again.step("expect session/load").step(said("hello")).step("respond {}");
+    again
+        .step("expect session/load")
+        .step(said("hello"))
+        .step("respond {}");
     client.restart(id, &again.write()).unwrap();
     let log = ready_again(&mut client, &mut dir, id);
     assert_eq!(methods(&record), ["initialize", "session/load"]);
@@ -2585,10 +3346,17 @@ fn a_holder_killed_under_a_continuable_agent_leaves_it_to_continue() {
 fn a_continuing_spawn_folds_the_agents_replay_into_a_new_log() {
     let (mut dir, mut client) = agent_core("agent-continue-fresh", &[]);
     let (mut script, record) = initialized(&dir.path, "fresh", RESUME_AND_LOAD);
-    script.step("expect session/load").step(user_said("hi")).step(said("hello")).step("respond {}");
+    script
+        .step("expect session/load")
+        .step(user_said("hi"))
+        .step(said("hello"))
+        .step("respond {}");
     let cwd = dir.path.display().to_string();
     let spawn = client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: "s1".into(), cwd: cwd.clone() }),
+        conversation: Some(client::AgentConversation {
+            id: "s1".into(),
+            cwd: cwd.clone(),
+        }),
         ..client_agent(&script.write())
     };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
@@ -2600,9 +3368,15 @@ fn a_continuing_spawn_folds_the_agents_replay_into_a_new_log() {
     );
     assert_eq!(says(&log), ["user: hi", "agent: hello"]);
     let conversation = log.conversation().expect("the conversation");
-    assert_eq!((conversation.id.as_str(), conversation.cwd.as_str()), ("s1", cwd.as_str()));
+    assert_eq!(
+        (conversation.id.as_str(), conversation.cwd.as_str()),
+        ("s1", cwd.as_str())
+    );
     assert_eq!(methods(&record), ["initialize", "session/load"]);
-    assert_eq!(recorded(&record)[1]["params"], json!({"sessionId": "s1", "cwd": cwd, "mcpServers": []}));
+    assert_eq!(
+        recorded(&record)[1]["params"],
+        json!({"sessionId": "s1", "cwd": cwd, "mcpServers": []})
+    );
     assert_eq!(listed(&mut client, id).and_then(|info| info.cwd), Some(cwd));
 }
 
@@ -2610,7 +3384,13 @@ fn a_continuing_spawn_folds_the_agents_replay_into_a_new_log() {
 /// `initialize` (offering `capabilities`): its start fails with a message
 /// `failure` checks, and the session ends; the agent was sent the methods
 /// `sent`, and nothing else.
-fn continue_fails(tag: &str, capabilities: &str, steps: &[&str], sent: &[&str], failure: impl FnOnce(&str)) {
+fn continue_fails(
+    tag: &str,
+    capabilities: &str,
+    steps: &[&str],
+    sent: &[&str],
+    failure: impl FnOnce(&str),
+) {
     let (mut dir, mut client) = agent_core(tag, &[]);
     let id = ended_and_kept(&mut client, &mut dir, tag, RESUME_AND_LOAD);
     let (mut again, record) = initialized(&dir.path, &format!("{tag}-again"), capabilities);
@@ -2629,21 +3409,39 @@ fn continue_fails(tag: &str, capabilities: &str, steps: &[&str], sent: &[&str], 
 
 #[test]
 fn a_continue_offered_neither_fails_and_ends_the_session() {
-    continue_fails("agent-continue-neither", NEITHER, &[], &["initialize"], |message| {
-        assert_eq!(
-            message,
-            "the agent can't continue conversations: it offers neither session/load nor session/resume"
-        );
-    });
+    continue_fails(
+        "agent-continue-neither",
+        NEITHER,
+        &[],
+        &["initialize"],
+        |message| {
+            assert_eq!(
+                message,
+                "the agent can't continue conversations: it offers neither session/load nor session/resume"
+            );
+        },
+    );
 }
 
 #[test]
 fn a_resume_error_fails_the_agent_and_ends_the_session() {
-    let steps = ["expect session/resume", r#"respond-error -32603 "no such session""#];
+    let steps = [
+        "expect session/resume",
+        r#"respond-error -32603 "no such session""#,
+    ];
     let sent = ["initialize", "session/resume"];
-    continue_fails("agent-continue-unknown", RESUME_AND_LOAD, &steps, &sent, |message| {
-        assert_eq!(message, "the agent couldn't continue the conversation: no such session");
-    });
+    continue_fails(
+        "agent-continue-unknown",
+        RESUME_AND_LOAD,
+        &steps,
+        &sent,
+        |message| {
+            assert_eq!(
+                message,
+                "the agent couldn't continue the conversation: no such session"
+            );
+        },
+    );
 }
 
 #[test]
@@ -2660,7 +3458,12 @@ fn a_turn_in_flight_is_never_sent_again_and_a_held_prompt_is_once_ready() {
     prompted(&first, &["fix it"]);
     gate.open();
     let log = kept(&mut client, id, "has the agent's exit", agent_exited);
-    assert_eq!(*log.turn(), TurnState::Failed { message: "the agent exited".into() });
+    assert_eq!(
+        *log.turn(),
+        TurnState::Failed {
+            message: "the agent exited".into()
+        }
+    );
     assert_eq!(*log.slot(), held("next", HoldReason::AgentStopped));
 
     let (mut again, record) = initialized(&dir.path, "held-again", RESUME_AND_LOAD);
@@ -2674,11 +3477,16 @@ fn a_turn_in_flight_is_never_sent_again_and_a_held_prompt_is_once_ready() {
     client.restart(id, &again.write()).unwrap();
     // Not before the continued agent is ready.
     let refused = client.resend(id).unwrap_err();
-    assert_eq!(refused.message, format!("session {id}: the agent isn't ready"));
+    assert_eq!(
+        refused.message,
+        format!("session {id}: the agent isn't ready")
+    );
     resume.open();
     ready_again(&mut client, &mut dir, id);
     client.resend(id).unwrap();
-    let log = client.transcript_until(id, "has the resent prompt's turn", |log| says(log).contains(&"agent: done".to_owned()));
+    let log = client.transcript_until(id, "has the resent prompt's turn", |log| {
+        says(log).contains(&"agent: done".to_owned())
+    });
     assert_eq!(*log.slot(), Slot::Empty);
     prompted(&record, &["next"]);
     assert_eq!(prompts(&first), ["fix it"]);
@@ -2739,14 +3547,26 @@ fn a_restart_is_refused_while_the_agent_runs_and_from_a_client_without_it() {
     let unused = unused.write();
 
     let refused = client.restart(id, &unused).unwrap_err();
-    assert_eq!((refused.session, refused.message), (Some(id), format!("session {id}: the agent hasn't ended")));
+    assert_eq!(
+        (refused.session, refused.message),
+        (Some(id), format!("session {id}: the agent hasn't ended"))
+    );
     gate.open();
     kept(&mut client, id, "has the agent's exit", agent_exited);
     let mut other = TestClient::hello(&dir.path, "other");
     let refused = other.restart(id, &unused).unwrap_err();
-    assert_eq!((refused.session, refused.message), (Some(id), format!("session {id} isn't attached to this client")));
+    assert_eq!(
+        (refused.session, refused.message),
+        (
+            Some(id),
+            format!("session {id} isn't attached to this client")
+        )
+    );
     let refused = client.restart_with(id, "  ", &[]).unwrap_err();
-    assert_eq!(refused.message, format!("session {id}: AGENT_RESTART needs a command"));
+    assert_eq!(
+        refused.message,
+        format!("session {id}: AGENT_RESTART needs a command")
+    );
     // Nothing was started.
     assert!(!record.exists());
     assert!(listed(&mut client, id).is_some());
@@ -2756,10 +3576,15 @@ fn a_restart_is_refused_while_the_agent_runs_and_from_a_client_without_it() {
 fn an_unrunnable_restart_returns_the_session_to_ended_for_another_try() {
     let (mut dir, mut client) = agent_core("agent-continue-unrunnable", &[]);
     let id = ended_and_kept(&mut client, &mut dir, "unrunnable", RESUME_AND_LOAD);
-    client.restart_with(id, "brindle-no-such-agent", &[]).unwrap();
-    let log = kept(&mut client, id, "has the failed start", |log| {
-        matches!(log.agent(), AgentState::Exited { code: None, stderr } if !stderr.is_empty())
-    });
+    client
+        .restart_with(id, "brindle-no-such-agent", &[])
+        .unwrap();
+    let log = kept(
+        &mut client,
+        id,
+        "has the failed start",
+        |log| matches!(log.agent(), AgentState::Exited { code: None, stderr } if !stderr.is_empty()),
+    );
     assert_eq!(notices(&log).last().map(String::as_str), Some(RESTARTED));
 
     let (mut again, record) = initialized(&dir.path, "unrunnable-again", RESUME_AND_LOAD);
@@ -2790,14 +3615,20 @@ fn exits_of(client: &mut TestClient, id: SessionId) -> Vec<ToClient> {
 #[test]
 fn initialize_advertises_terminal_logins_and_a_terminal_method_is_the_clients_to_run() {
     let (mut dir, mut client) = agent_core("agent-login-terminal", &[]);
-    let (mut script, record) = offering_logins(&dir.path, "login-terminal", NEITHER, TERMINAL_LOGIN);
-    script.step("expect session/new").step(r#"respond-error -32000 "log in first""#);
+    let (mut script, record) =
+        offering_logins(&dir.path, "login-terminal", NEITHER, TERMINAL_LOGIN);
+    script
+        .step("expect session/new")
+        .step(r#"respond-error -32000 "log in first""#);
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     let log = client.transcript_until(id, "needs a login", needs_any_login);
 
     // `auth.terminal` and boolean options (`agents-commands`), and no `fs`
     // or `terminal` capability.
-    assert_eq!(sent(&record, "initialize", 0)["params"]["clientCapabilities"], capabilities());
+    assert_eq!(
+        sent(&record, "initialize", 0)["params"]["clientCapabilities"],
+        capabilities()
+    );
     let terminal = LoginMethod {
         id: "cli-login".into(),
         name: "Log in from the terminal".into(),
@@ -2807,14 +3638,26 @@ fn initialize_advertises_terminal_logins_and_a_terminal_method_is_the_clients_to
             env: [("LOGIN_MODE".to_owned(), "device".to_owned())].into(),
         },
     };
-    let AgentState::LoginRequired { methods: offered, .. } = log.agent() else {
+    let AgentState::LoginRequired {
+        methods: offered, ..
+    } = log.agent()
+    else {
         panic!("{:?}", log.agent());
     };
-    assert_eq!(offered.iter().map(|method| method.id.as_str()).collect::<Vec<_>>(), ["oauth-personal", "cli-login"]);
+    assert_eq!(
+        offered
+            .iter()
+            .map(|method| method.id.as_str())
+            .collect::<Vec<_>>(),
+        ["oauth-personal", "cli-login"]
+    );
     assert_eq!(offered[1], terminal);
 
     let refusal = client.login(id, "cli-login").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: login method \"cli-login\" runs in a terminal, which Brindle opens"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: login method \"cli-login\" runs in a terminal, which Brindle opens")
+    );
     assert!(needs_any_login(&client.transcript(id)));
     assert_eq!(methods(&record), ["initialize", "session/new"]);
 }
@@ -2823,11 +3666,14 @@ fn initialize_advertises_terminal_logins_and_a_terminal_method_is_the_clients_to
 fn a_restart_while_a_login_is_needed_at_the_start_runs_a_new_agent_with_session_new() {
     let (mut dir, mut client) = agent_core("agent-login-restart-new", &[]);
     let (mut script, first) = offering_logins(&dir.path, "restart-new", NEITHER, TERMINAL_LOGIN);
-    script.step("expect session/new").step(r#"respond-error -32000 "log in first""#);
+    script
+        .step("expect session/new")
+        .step(r#"respond-error -32000 "log in first""#);
     let (id, old) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "needs a login", needs_any_login);
 
-    let (mut again, record) = offering_logins(&dir.path, "restart-new-again", NEITHER, TERMINAL_LOGIN);
+    let (mut again, record) =
+        offering_logins(&dir.path, "restart-new-again", NEITHER, TERMINAL_LOGIN);
     again
         .step("expect session/new")
         .step(r#"respond {"sessionId":"s1"}"#)
@@ -2838,26 +3684,41 @@ fn a_restart_while_a_login_is_needed_at_the_start_runs_a_new_agent_with_session_
     ready_again(&mut client, &mut dir, id);
     let info = listed(&mut client, id).expect("listed");
     assert_ne!(info.pid, old, "a new agent process");
-    assert!(info.command.contains("restart-new-again.script"), "{}", info.command);
+    assert!(
+        info.command.contains("restart-new-again.script"),
+        "{}",
+        info.command
+    );
     assert!(gone(old), "the old agent was hung up");
 
     // No exit in the log, and no `EXIT`: the session went on.
     let events = client.events(id);
-    assert_in_order(&events, &[
-        "state LoginRequired",
-        &format!("notice {RESTARTED_AFTER_LOGIN}"),
-        "state Starting",
-        "conversation s1",
-        "state Ready",
-    ]);
+    assert_in_order(
+        &events,
+        &[
+            "state LoginRequired",
+            &format!("notice {RESTARTED_AFTER_LOGIN}"),
+            "state Starting",
+            "conversation s1",
+            "state Ready",
+        ],
+    );
     let states = agent_states(&events);
-    assert!(!states.iter().any(|state| matches!(state, AgentState::Exited { .. })), "{states:?}");
+    assert!(
+        !states
+            .iter()
+            .any(|state| matches!(state, AgentState::Exited { .. })),
+        "{states:?}"
+    );
     assert!(exits_of(&mut client, id).is_empty());
     // The new agent was sent `initialize` with `auth.terminal`, then
     // `session/new`; the old one nothing more.
     assert_eq!(methods(&first), ["initialize", "session/new"]);
     assert_eq!(methods(&record), ["initialize", "session/new"]);
-    assert_eq!(sent(&record, "initialize", 0)["params"]["clientCapabilities"], capabilities());
+    assert_eq!(
+        sent(&record, "initialize", 0)["params"]["clientCapabilities"],
+        capabilities()
+    );
 
     client.prompt(id, "hi").unwrap();
     let log = client.transcript_until(id, "has the turn's end", ended(1));
@@ -2867,7 +3728,8 @@ fn a_restart_while_a_login_is_needed_at_the_start_runs_a_new_agent_with_session_
 #[test]
 fn a_restart_after_a_prompts_login_demand_takes_up_the_same_session_keeping_the_log() {
     let (mut dir, mut client) = agent_core("agent-login-restart-resume", &[]);
-    let (mut script, first) = offering_logins(&dir.path, "restart-resume", RESUME_AND_LOAD, TERMINAL_LOGIN);
+    let (mut script, first) =
+        offering_logins(&dir.path, "restart-resume", RESUME_AND_LOAD, TERMINAL_LOGIN);
     script
         .step("expect session/new")
         .step(r#"respond {"sessionId":"s1"}"#)
@@ -2902,19 +3764,27 @@ fn a_restart_after_a_prompts_login_demand_takes_up_the_same_session_keeping_the_
     // The same ACP session is taken up, and the log and the held prompt
     // are kept.
     assert_eq!(methods(&record), ["initialize", "session/resume"]);
-    assert_eq!(sent(&record, "session/resume", 0)["params"]["sessionId"], json!("s1"));
+    assert_eq!(
+        sent(&record, "session/resume", 0)["params"]["sessionId"],
+        json!("s1")
+    );
     assert_eq!(says(&log), says(&before));
     assert_eq!(*log.slot(), held("three", HoldReason::LoginRequired));
-    assert_in_order(&client.events(id), &[
-        "state LoginRequired",
-        &format!("notice {RESTARTED_AFTER_LOGIN}"),
-        "state Starting",
-        "conversation s1",
-        "state Ready",
-    ]);
+    assert_in_order(
+        &client.events(id),
+        &[
+            "state LoginRequired",
+            &format!("notice {RESTARTED_AFTER_LOGIN}"),
+            "state Starting",
+            "conversation s1",
+            "state Ready",
+        ],
+    );
 
     client.resend(id).unwrap();
-    client.transcript_until(id, "has the resent prompt's turn", |log| says(log).contains(&"agent: third".to_owned()));
+    client.transcript_until(id, "has the resent prompt's turn", |log| {
+        says(log).contains(&"agent: third".to_owned())
+    });
     prompted(&record, &["three"]);
     assert_eq!(prompts(&first), ["one", "two"]);
 }
@@ -2923,14 +3793,17 @@ fn a_restart_after_a_prompts_login_demand_takes_up_the_same_session_keeping_the_
 fn a_close_before_the_old_agent_exits_drops_the_restart() {
     let (mut dir, mut client) = agent_core("agent-login-restart-closed", &[]);
     let (mut script, _) = offering_logins(&dir.path, "restart-closed", NEITHER, TERMINAL_LOGIN);
-    script.step("expect session/new").step(r#"respond-error -32000 "log in first""#);
+    script
+        .step("expect session/new")
+        .step(r#"respond-error -32000 "log in first""#);
     // Past the demand it waits here, reading nothing: the hang-up doesn't
     // end it until the gate opens.
     let gate = script.gate();
     let (id, old) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "needs a login", needs_any_login);
 
-    let (again, record) = offering_logins(&dir.path, "restart-closed-again", NEITHER, TERMINAL_LOGIN);
+    let (again, record) =
+        offering_logins(&dir.path, "restart-closed-again", NEITHER, TERMINAL_LOGIN);
     client.restart(id, &again.write()).unwrap();
     client.send(client::ToCore::Close(client::SessionRef { session: id }));
     gate.open();
@@ -2938,7 +3811,10 @@ fn a_close_before_the_old_agent_exits_drops_the_restart() {
     assert!(gone(old));
     assert!(listed(&mut client, id).is_none());
     assert!(!record.exists(), "no new agent was started");
-    assert!(matches!(agent_states(&client.events(id)).last(), Some(AgentState::Exited { .. })));
+    assert!(matches!(
+        agent_states(&client.events(id)).last(),
+        Some(AgentState::Exited { .. })
+    ));
 }
 
 // OpenSpec change `agents-log-paging`, tasks 3.2–3.4: paged replays,
@@ -2956,12 +3832,20 @@ fn long_reply(script: &mut AgentScript, count: usize, size: usize) {
 
 /// Whether the log holds `count` of [`long_reply`]'s messages.
 fn said_all(count: usize) -> impl FnMut(&Transcript) -> bool {
-    move |log| says(log).iter().filter(|line| line.starts_with("agent: ")).count() >= count
+    move |log| {
+        says(log)
+            .iter()
+            .filter(|line| line.starts_with("agent: "))
+            .count()
+            >= count
+    }
 }
 
 /// The log's entries with their ids, to compare two copies.
 fn held_entries(log: &Transcript) -> Vec<(EntryId, Entry)> {
-    log.entries().map(|(id, entry)| (id, entry.clone())).collect()
+    log.entries()
+        .map(|(id, entry)| (id, entry.clone()))
+        .collect()
 }
 
 /// The ids run from 1 with no gap.
@@ -2989,7 +3873,9 @@ fn long_session_then(
     then: impl FnOnce(&mut AgentScript),
 ) -> (SessionId, Transcript) {
     let (mut script, _) = started(&dir.path, name);
-    script.step("expect session/prompt").step(title(Some("Long talk")));
+    script
+        .step("expect session/prompt")
+        .step(title(Some("Long talk")));
     long_reply(&mut script, MESSAGES, MESSAGE_BYTES);
     script.step(stop("end_turn"));
     then(&mut script);
@@ -3000,7 +3886,11 @@ fn long_session_then(
         said_all(MESSAGES)(log) && *log.turn() == end(StopReason::EndTurn)
     });
     assert!(live.window().is_none(), "the live client holds every entry");
-    assert!(live.encoded_len() > 4 * 1024 * 1024, "{}", live.encoded_len());
+    assert!(
+        live.encoded_len() > 4 * 1024 * 1024,
+        "{}",
+        live.encoded_len()
+    );
     (id, live)
 }
 
@@ -3015,17 +3905,38 @@ fn a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back() {
     let events = later.events(id);
     let page = later.transcript(id);
     let window = page.window().expect("a 4 MiB log is paged");
-    assert!(events.iter().any(|event| matches!(event, Event::Window { .. })));
-    assert!(page.encoded_len() <= brindle_transcript::PAGE_BYTES, "{}", page.encoded_len());
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Window { .. }))
+    );
+    assert!(
+        page.encoded_len() <= brindle_transcript::PAGE_BYTES,
+        "{}",
+        page.encoded_len()
+    );
     // The state events follow the entries (an empty slot has none).
     for wanted in ["conversation", "turn", "agent"] {
-        assert!(events.iter().any(|event| kind(event) == wanted), "no {wanted} in the page");
+        assert!(
+            events.iter().any(|event| kind(event) == wanted),
+            "no {wanted} in the page"
+        );
     }
-    assert_eq!(title_of(&page), Some("Long talk"), "the page carries the title");
+    assert_eq!(
+        title_of(&page),
+        Some("Long talk"),
+        "the page carries the title"
+    );
     assert_eq!(*page.turn(), end(StopReason::EndTurn));
-    let newest: Vec<_> = held_entries(&live).into_iter().filter(|(id, _)| *id >= window.from).collect();
+    let newest: Vec<_> = held_entries(&live)
+        .into_iter()
+        .filter(|(id, _)| *id >= window.from)
+        .collect();
     assert_eq!(held_entries(&page), newest);
-    assert_eq!(window.earlier as usize + page.entries().count(), live.entries().count());
+    assert_eq!(
+        window.earlier as usize + page.entries().count(),
+        live.entries().count()
+    );
 
     // Fetched back to the start, a page at a time, it is the live log.
     let whole = later.fetch_to_start(id);
@@ -3035,18 +3946,33 @@ fn a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back() {
 
     // Only the attached client may fetch, and only from an agent session.
     let refusal = client.fetch(id, 5, 1024).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id} isn't attached to this client"));
-    let (terminal, _) = later.spawn(client::Spawn { policy: client::Policy::Detach, ..programs::sleeps() });
+    assert_eq!(
+        refusal.message,
+        format!("session {id} isn't attached to this client")
+    );
+    let (terminal, _) = later.spawn(client::Spawn {
+        policy: client::Policy::Detach,
+        ..programs::sleeps()
+    });
     let refusal = later.fetch(terminal, 5, 1024).unwrap_err();
-    assert_eq!(refusal.message, format!("session {terminal} isn't an agent session"));
-    later.send(client::ToCore::Close(client::SessionRef { session: terminal }));
+    assert_eq!(
+        refusal.message,
+        format!("session {terminal} isn't an agent session")
+    );
+    later.send(client::ToCore::Close(client::SessionRef {
+        session: terminal,
+    }));
 
     // A smaller page when asked for one.
     later.detach(id);
     let mut small = TestClient::hello(&dir.path, "small");
     small.attach_agent_paged(id, Some(16_384)).unwrap();
     let small_page = small.transcript(id);
-    assert!(small_page.encoded_len() <= 16_384, "{}", small_page.encoded_len());
+    assert!(
+        small_page.encoded_len() <= 16_384,
+        "{}",
+        small_page.encoded_len()
+    );
     assert!(small_page.entries().count() < page.entries().count());
 }
 
@@ -3054,7 +3980,10 @@ fn a_long_session_attaches_with_its_newest_page_and_fetches_the_rest_back() {
 fn a_short_sessions_replay_is_its_whole_log() {
     let (mut dir, mut client) = agent_core("agent-page-short", &[]);
     let (mut script, _) = started(&dir.path, "short");
-    script.step("expect session/prompt").step(said("hello")).step(stop("end_turn"));
+    script
+        .step("expect session/prompt")
+        .step(said("hello"))
+        .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "hi").unwrap();
@@ -3062,7 +3991,12 @@ fn a_short_sessions_replay_is_its_whole_log() {
     client.detach(id);
     let mut later = TestClient::hello(&dir.path, "later");
     later.attach_agent(id).unwrap();
-    assert!(later.events(id).iter().all(|event| !matches!(event, Event::Window { .. })));
+    assert!(
+        later
+            .events(id)
+            .iter()
+            .all(|event| !matches!(event, Event::Window { .. }))
+    );
     assert_eq!(later.transcript(id), live);
     // A fetch before its first entry is answered with nothing more.
     assert_eq!(later.fetch(id, 1, 1024).unwrap(), (Vec::new(), false));
@@ -3081,7 +4015,9 @@ fn a_pending_permission_behind_2_mib_is_in_the_page_and_answerable() {
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
-    client.transcript_until(id, "has the reply, still blocked", |log| said_all(32)(log) && blocked(log));
+    client.transcript_until(id, "has the reply, still blocked", |log| {
+        said_all(32)(log) && blocked(log)
+    });
     client.detach(id);
 
     let mut later = TestClient::hello(&dir.path, "later");
@@ -3094,8 +4030,15 @@ fn a_pending_permission_behind_2_mib_is_in_the_page_and_answerable() {
     // The request named a tool call the log didn't have, which was added
     // right before it (`agents-tool-content` decision 7): the page starts
     // at that tool entry.
-    assert!(matches!(page.entry(EntryId(entry - 1)), Some(Entry::Tool { .. })));
-    assert_eq!(window.from, EntryId(entry - 1), "the page starts at its tool entry");
+    assert!(matches!(
+        page.entry(EntryId(entry - 1)),
+        Some(Entry::Tool { .. })
+    ));
+    assert_eq!(
+        window.from,
+        EntryId(entry - 1),
+        "the page starts at its tool entry"
+    );
     later.answer(id, entry, Some("allow-once")).unwrap();
     let log = later.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
     assert_eq!(says(&log).last().map(String::as_str), Some("agent: done"));
@@ -3105,12 +4048,16 @@ fn a_pending_permission_behind_2_mib_is_in_the_page_and_answerable() {
 fn a_tool_call_finished_outside_the_page_is_fetched_as_it_stands_now() {
     let (mut dir, mut client) = agent_core("agent-page-tool", &[]);
     let (mut script, _) = started(&dir.path, "page-tool");
-    script.step("expect session/prompt").step(update(json!({"sessionUpdate": "tool_call",
+    script
+        .step("expect session/prompt")
+        .step(update(json!({"sessionUpdate": "tool_call",
         "toolCallId": "c1", "title": "Run", "kind": "execute", "status": "in_progress"})));
     long_reply(&mut script, 32, MESSAGE_BYTES);
     let gate = script.gate();
     script
-        .step(update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"})))
+        .step(update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}),
+        ))
         .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
@@ -3126,7 +4073,11 @@ fn a_tool_call_finished_outside_the_page_is_fetched_as_it_stands_now() {
             _ => None,
         })
     };
-    assert_eq!(tool_in(&later.transcript(id)), None, "the tool call is before the page");
+    assert_eq!(
+        tool_in(&later.transcript(id)),
+        None,
+        "the tool call is before the page"
+    );
     gate.open();
     later.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
     let whole = later.fetch_to_start(id);
@@ -3140,7 +4091,9 @@ fn an_ended_agents_session_is_fetched_from_before_and_after_it_is_continued() {
     let id = ended_and_kept(&mut client, &mut dir, "page-ended", RESUME_AND_LOAD);
     let (events, more) = client.fetch(id, 2, 1024).unwrap();
     assert!(!more);
-    assert!(matches!(events.as_slice(), [Event::Added { entry: Entry::User { text, .. }, .. }] if text == "one"));
+    assert!(
+        matches!(events.as_slice(), [Event::Added { entry: Entry::User { text, .. }, .. }] if text == "one")
+    );
 
     let (mut again, _) = initialized(&dir.path, "page-ended-again", RESUME_ONLY);
     again.step("expect session/resume").step("respond {}");
@@ -3176,7 +4129,11 @@ fn appended_checkpoints_survive_a_core_kill_and_fetch_back_to_the_same_log() {
     assert_eq!(start.session, id);
     assert!(client.transcript(id).window().is_some());
     let whole = client.fetch_to_start(id);
-    assert_eq!(held_entries(&whole), held_entries(&live), "the same entries with the same ids");
+    assert_eq!(
+        held_entries(&whole),
+        held_entries(&live),
+        "the same entries with the same ids"
+    );
     assert_eq!(title_of(&whole), Some("Long talk"));
 }
 
@@ -3200,14 +4157,20 @@ fn a_continued_sessions_first_checkpoint_is_whole_and_keeps_its_earlier_entries(
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
     client.reconnect_replay();
     let log = client.transcript_until(id, "is ready", ready);
-    assert_eq!(says(&log), ["user: one", "agent: first", "user: two", "agent: second"]);
+    assert_eq!(
+        says(&log),
+        ["user: one", "agent: first", "user: two", "agent: second"]
+    );
 }
 
 #[test]
 fn a_fetch_read_with_its_attach_is_refused_until_the_replay_ends() {
     let (mut dir, mut client) = agent_core("agent-page-pending", &[]);
     let (mut script, _) = started(&dir.path, "page-pending");
-    script.step("expect session/prompt").step(said("hello")).step(stop("end_turn"));
+    script
+        .step("expect session/prompt")
+        .step(said("hello"))
+        .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "hi").unwrap();
@@ -3221,9 +4184,16 @@ fn a_fetch_read_with_its_attach_is_refused_until_the_replay_ends() {
     let (answer, _) = later.attach_agent_and_fetch(id, 1, 1024);
     let refusal = answer.expect_err("a fetch before the replay ends");
     assert_eq!(refusal.session, Some(id));
-    assert_eq!(refusal.message, format!("session {id}'s replay hasn't ended"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}'s replay hasn't ended")
+    );
     assert_eq!(later.transcript(id), live);
-    assert_eq!(later.fetch(id, 1, 1024).unwrap(), (Vec::new(), false), "answered once it has");
+    assert_eq!(
+        later.fetch(id, 1, 1024).unwrap(),
+        (Vec::new(), false),
+        "answered once it has"
+    );
 }
 
 /// How many bytes of `AGENT_FETCH`es
@@ -3243,7 +4213,10 @@ const UNREAD_FETCHES_CAP: usize = 4 * 1024 * 1024;
 fn a_client_that_asks_without_reading_has_its_requests_left_unread_until_it_reads() {
     let (mut dir, mut client) = agent_core("agent-unread", &[]);
     let (mut script, _) = started(&dir.path, "unread");
-    script.step("expect session/prompt").step(said("hello")).step(stop("end_turn"));
+    script
+        .step("expect session/prompt")
+        .step(said("hello"))
+        .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "hi").unwrap();
@@ -3255,7 +4228,12 @@ fn a_client_that_asks_without_reading_has_its_requests_left_unread_until_it_read
     // Their ids are past the support client's own.
     const FIRST: brindle_remote_protocol::RequestId = 1 << 40;
     let fetch = |req| {
-        let message = client::ToCore::AgentFetch(client::AgentFetch { req, session: id, before: u64::MAX, max_bytes: 1024 });
+        let message = client::ToCore::AgentFetch(client::AgentFetch {
+            req,
+            session: id,
+            before: u64::MAX,
+            max_bytes: 1024,
+        });
         let mut bytes = Vec::new();
         message.encode().unwrap().write_to(&mut bytes).unwrap();
         bytes
@@ -3278,7 +4256,10 @@ fn a_client_that_asks_without_reading_has_its_requests_left_unread_until_it_read
             // The socket is full. The poll that finds the other client's
             // `LIST` comes after that, so a core still reading this client
             // reads from it in the same turn, before it answers the `LIST`.
-            assert!(!other.list().is_empty(), "the other client's LIST lists the session");
+            assert!(
+                !other.list().is_empty(),
+                "the other client's LIST lists the session"
+            );
             took = client.write_without_waiting(&pending);
             if took == 0 {
                 break true;
@@ -3292,7 +4273,10 @@ fn a_client_that_asks_without_reading_has_its_requests_left_unread_until_it_read
         "the core took {written} bytes of fetches ({asked} of them) from a client that read none of its answers"
     );
     // Stalled, the client is left alone; another is answered.
-    assert!(!other.list().is_empty(), "the other client's LIST lists the session");
+    assert!(
+        !other.list().is_empty(),
+        "the other client's LIST lists the session"
+    );
 
     // Read, the client is answered every fetch, in the order sent, and its
     // writes are taken again.
@@ -3314,7 +4298,11 @@ fn a_client_that_asks_without_reading_has_its_requests_left_unread_until_it_read
         }
     }
     let expected: Vec<_> = (0..asked).map(|n| FIRST + n).collect();
-    assert!(answered == expected, "{} fetches answered out of the order sent", answered.len());
+    assert!(
+        answered == expected,
+        "{} fetches answered out of the order sent",
+        answered.len()
+    );
     assert!(pending.is_empty(), "every fetch was written");
 }
 
@@ -3331,7 +4319,11 @@ fn stored_blob(dir: &TempDir, client: &mut TestClient, id: SessionId) -> Vec<u8>
     assert!(client.closes());
     let mut core = TestCore::connect_to(dir);
     let adopted = core.hello(77);
-    adopted.checkpoints.get(&id).expect("the session's checkpoint").clone()
+    adopted
+        .checkpoints
+        .get(&id)
+        .expect("the session's checkpoint")
+        .clone()
 }
 
 /// Each record of a format 2 checkpoint: its kind, its state and the
@@ -3412,7 +4404,10 @@ fn checkpoints_are_appended_to_the_holders_base_and_adopted_as_one_blob() {
     let mut client = TestClient::hello(&dir.path, token);
     dir.track(client.core_pid());
     client.reconnect_replay();
-    assert!(client.transcript(id).window().is_some(), "a 1 MiB log is paged");
+    assert!(
+        client.transcript(id).window().is_some(),
+        "a 1 MiB log is paged"
+    );
     gate.open();
     client.transcript_until(id, "has the third turn", |log| {
         says(log).contains(&"agent: third".to_owned()) && *log.turn() == end(StopReason::EndTurn)
@@ -3422,38 +4417,52 @@ fn checkpoints_are_appended_to_the_holders_base_and_adopted_as_one_blob() {
     let said = says(&whole);
     assert_eq!(said.len(), 1 + 16 + 4, "{said:?}");
     assert_eq!(said[0], "user: one");
-    assert!(said[1..17].iter().all(|line| line.starts_with("agent: 0")), "{said:?}");
-    assert_eq!(said[17..], ["user: two", "agent: short", "user: three", "agent: third"]);
+    assert!(
+        said[1..17].iter().all(|line| line.starts_with("agent: 0")),
+        "{said:?}"
+    );
+    assert_eq!(
+        said[17..],
+        ["user: two", "agent: short", "user: three", "agent: third"]
+    );
 }
 
 // --- Tool content (OpenSpec change `agents-tool-content`, task 4.1) -------
 
 /// A `tool_call` for `call` editing `/w/notes.txt` from apple to banana.
 fn edit_call(call: &str) -> String {
-    update(json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit notes.txt",
+    update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit notes.txt",
         "kind": "edit", "status": "in_progress",
         "content": [{"type": "diff", "path": "/w/notes.txt",
-            "oldText": "first\nan apple a day\nlast\n", "newText": "first\nan banana a day\nlast\n"}]}))
+            "oldText": "first\nan apple a day\nlast\n", "newText": "first\nan banana a day\nlast\n"}]}),
+    )
 }
 
 /// A `tool_call` for `call` running a command in terminal `t1`, as Codex
 /// sends one: a `[terminal]` item and `_meta.terminal_info`.
 fn run_call(call: &str) -> String {
-    update(json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Run", "kind": "execute",
+    update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Run", "kind": "execute",
         "status": "in_progress", "content": [{"type": "terminal", "terminalId": "t1"}],
-        "_meta": {"terminal_info": {"terminal_id": "t1", "cwd": "/w"}}}))
+        "_meta": {"terminal_info": {"terminal_id": "t1", "cwd": "/w"}}}),
+    )
 }
 
 /// A piece of terminal `t1`'s output, in Codex's `_meta`.
 fn output_piece(call: &str, data: &str) -> String {
-    update(json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
-        "_meta": {"terminal_output_delta": {"terminal_id": "t1", "data": data}}}))
+    update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+        "_meta": {"terminal_output_delta": {"terminal_id": "t1", "data": data}}}),
+    )
 }
 
 /// Terminal `t1`'s exit with `code`, and its call completed.
 fn output_exit(call: &str, code: i32) -> String {
-    update(json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed",
-        "_meta": {"terminal_exit": {"terminal_id": "t1", "exit_code": code, "signal": null}}}))
+    update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed",
+        "_meta": {"terminal_exit": {"terminal_id": "t1", "exit_code": code, "signal": null}}}),
+    )
 }
 
 /// The content of the log's first tool entry.
@@ -3495,12 +4504,20 @@ fn diff_lines(content: &[ToolItem]) -> Vec<String> {
 fn a_diff_reaches_an_attached_client_as_tool_items_and_a_detached_ones_replay() {
     let (mut dir, mut client) = agent_core("agent-tool-diff", &[]);
     let (mut script, _) = started(&dir.path, "tool-diff");
-    script.step("expect session/prompt").step(edit_call("c1")).step(stop("end_turn"));
+    script
+        .step("expect session/prompt")
+        .step(edit_call("c1"))
+        .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "edit").unwrap();
     let live = client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
-    assert!(client.events(id).iter().any(|event| matches!(event, Event::ToolItems { .. })));
+    assert!(
+        client
+            .events(id)
+            .iter()
+            .any(|event| matches!(event, Event::ToolItems { .. }))
+    );
     let content = tool_content(&live);
     assert!(
         matches!(&content[..], [ToolItem::Diff(FileChange { op: FileOp::Modify, path, .. })] if path == "/w/notes.txt"),
@@ -3533,7 +4550,11 @@ fn output_streamed_in_meta_pieces_arrives_piece_by_piece_and_ends_with_its_exit(
     let first = client.transcript_until(id, "has the first piece", |log| {
         output_of(log).is_some_and(|(text, _)| text == "one\n")
     });
-    assert_eq!(output_of(&first), Some(("one\n".into(), None)), "the escape is held back");
+    assert_eq!(
+        output_of(&first),
+        Some(("one\n".into(), None)),
+        "the escape is held back"
+    );
     gate.open();
     let log = client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
     assert_eq!(
@@ -3583,7 +4604,9 @@ fn output_of_200_kib_leaves_the_clients_fold_and_the_servers_log_equal() {
 fn a_paged_attach_waiting_on_a_permission_holds_its_tool_call_from_pages_back() {
     let (mut dir, mut client) = agent_core("agent-tool-page-permission", &[]);
     let (mut script, _) = started(&dir.path, "tool-page-permission");
-    script.step("expect session/prompt").step(edit_call("call_1"));
+    script
+        .step("expect session/prompt")
+        .step(edit_call("call_1"));
     long_reply(&mut script, 32, MESSAGE_BYTES);
     script
         .step(ask("perm-1"))
@@ -3592,7 +4615,9 @@ fn a_paged_attach_waiting_on_a_permission_holds_its_tool_call_from_pages_back() 
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
-    client.transcript_until(id, "has the reply, blocked", |log| said_all(32)(log) && blocked(log));
+    client.transcript_until(id, "has the reply, blocked", |log| {
+        said_all(32)(log) && blocked(log)
+    });
     client.detach(id);
 
     let mut later = TestClient::hello(&dir.path, "later");
@@ -3629,11 +4654,18 @@ fn a_fetch_returns_a_tool_entry_with_output_appended_after_the_page_was_sent() {
 
     let mut later = TestClient::hello(&dir.path, "later");
     later.attach_agent(id).unwrap();
-    assert_eq!(output_of(&later.transcript(id)), None, "the tool call is before the page");
+    assert_eq!(
+        output_of(&later.transcript(id)),
+        None,
+        "the tool call is before the page"
+    );
     gate.open();
     later.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
     let whole = later.fetch_to_start(id);
-    assert_eq!(output_of(&whole), Some(("before\nafter\n".into(), Some(Exit::Code { code: 0 }))));
+    assert_eq!(
+        output_of(&whole),
+        Some(("before\nafter\n".into(), Some(Exit::Code { code: 0 })))
+    );
     assert_contiguous_from_1(&whole);
 }
 
@@ -3644,7 +4676,9 @@ fn output_streamed_across_a_core_kill_ends_as_an_uninterrupted_runs() {
     let token = "token-agent-tool-kill";
     let (mut dir, mut client) = agent_core("agent-tool-kill", &[]);
     let (mut script, _) = started(&dir.path, "tool-kill");
-    script.step("expect session/prompt").step(run_call("call_1"));
+    script
+        .step("expect session/prompt")
+        .step(run_call("call_1"));
     let mut expected = String::new();
     for n in 0..40 {
         script.step(output_piece("call_1", &format!("line {n}\n")));
@@ -3690,7 +4724,10 @@ fn output_streamed_across_a_core_kill_ends_as_an_uninterrupted_runs() {
     let (start, _) = client.reconnect_replay();
     assert_eq!((start.session, start.pid), (id, pid));
     let log = client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
-    assert_eq!(output_of(&log), Some((expected, Some(Exit::Code { code: 0 }))));
+    assert_eq!(
+        output_of(&log),
+        Some((expected, Some(Exit::Code { code: 0 })))
+    );
 }
 
 // --- choosing and listing (OpenSpec change `agents-session-list`, 3.1) ---
@@ -3718,7 +4755,11 @@ fn list_answer(sessions: Value, next: Option<&str>) -> String {
 }
 
 fn conversation_ids(listed: &client::AgentConversations) -> Vec<&str> {
-    listed.conversations.iter().map(|conversation| conversation.id.as_str()).collect()
+    listed
+        .conversations
+        .iter()
+        .map(|conversation| conversation.id.as_str())
+        .collect()
 }
 
 #[test]
@@ -3748,20 +4789,35 @@ fn a_chooser_lists_pages_and_continues_a_conversation_in_the_same_agent() {
     let first = client.list_conversations(id, None).unwrap();
     assert_eq!(conversation_ids(&first), ["c1"]);
     assert_eq!(first.conversations[0].title.as_deref(), Some("First"));
-    assert_eq!(first.conversations[0].updated.as_deref(), Some("2026-11-26T18:05:00Z"));
+    assert_eq!(
+        first.conversations[0].updated.as_deref(),
+        Some("2026-11-26T18:05:00Z")
+    );
     assert_eq!(first.next.as_deref(), Some("p2"));
-    let second = client.list_conversations(id, first.next.as_deref()).unwrap();
+    let second = client
+        .list_conversations(id, first.next.as_deref())
+        .unwrap();
     assert_eq!(conversation_ids(&second), ["c2"]);
     assert_eq!(second.next, None);
 
     client.choose(id, Some("c1")).unwrap();
     let log = client.transcript_until(id, "is ready", ready);
-    assert_eq!(log.conversation().map(|conversation| conversation.id.as_str()), Some("c1"));
+    assert_eq!(
+        log.conversation()
+            .map(|conversation| conversation.id.as_str()),
+        Some("c1")
+    );
     let sent = recorded(&record);
-    assert_eq!(methods(&record), ["initialize", "session/list", "session/list", "session/load"]);
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/list", "session/list", "session/load"]
+    );
     assert_eq!(sent[1]["params"], json!({"cwd": cwd}));
     assert_eq!(sent[2]["params"], json!({"cwd": cwd, "cursor": "p2"}));
-    assert_eq!(sent[3]["params"], json!({"sessionId": "c1", "cwd": cwd, "mcpServers": []}));
+    assert_eq!(
+        sent[3]["params"],
+        json!({"sessionId": "c1", "cwd": cwd, "mcpServers": []})
+    );
     // One agent, listed as the session's, all along.
     assert_eq!(listed(&mut client, id).map(|info| info.pid), Some(pid));
 }
@@ -3782,9 +4838,15 @@ fn a_choice_of_none_starts_a_new_conversation_and_a_ready_agent_lists_too() {
     client.transcript_until(id, "is ready", ready);
     let listed = client.list_conversations(id, None).unwrap();
     assert_eq!(conversation_ids(&listed), ["s1"]);
-    assert_eq!(methods(&record), ["initialize", "session/new", "session/list"]);
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/new", "session/list"]
+    );
     let refusal = client.choose(id, Some("s1")).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't choosing"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent isn't choosing")
+    );
 }
 
 #[test]
@@ -3796,7 +4858,10 @@ fn a_list_is_refused_with_its_reason() {
     let (id, _) = spawned(&mut client, &mut dir, chooser(&script.write(), &cwd));
     client.transcript_until(id, "is choosing", choosing);
     let refusal = client.list_conversations(id, None).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent can't list conversations"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent can't list conversations")
+    );
 
     // A second list while one is out, then the agent's own error.
     let (mut script, _) = initialized(&dir.path, "busy", LISTS);
@@ -3806,9 +4871,16 @@ fn a_list_is_refused_with_its_reason() {
     let (busy, _) = spawned(&mut client, &mut dir, chooser(&script.write(), &cwd));
     client.transcript_until(busy, "is choosing", choosing);
     let req = 9_000;
-    client.send(client::ToCore::AgentList(client::AgentList { req, session: busy, cursor: None }));
+    client.send(client::ToCore::AgentList(client::AgentList {
+        req,
+        session: busy,
+        cursor: None,
+    }));
     let refusal = client.list_conversations(busy, None).unwrap_err();
-    assert_eq!(refusal.message, format!("session {busy}: a list of conversations is already being answered"));
+    assert_eq!(
+        refusal.message,
+        format!("session {busy}: a list of conversations is already being answered")
+    );
     gate.open();
     match client.reply(req) {
         ToClient::Error(error) => assert_eq!(
@@ -3818,7 +4890,11 @@ fn a_list_is_refused_with_its_reason() {
         other => panic!("expected the list's ERROR, got {other:?}"),
     }
     // A choosing agent is still choosing.
-    assert!(choosing(&client.transcript_until(busy, "is choosing", choosing)));
+    assert!(choosing(&client.transcript_until(
+        busy,
+        "is choosing",
+        choosing
+    )));
 }
 
 #[test]
@@ -3830,7 +4906,10 @@ fn a_chooser_closed_without_a_choice_leaves_no_session() {
     client.transcript_until(id, "is choosing", choosing);
     client.send(client::ToCore::Close(client::SessionRef { session: id }));
     exit_of(&mut client, id);
-    assert!(eventually(Duration::from_secs(10), || !alive(pid)), "the agent outlived its close");
+    assert!(
+        eventually(Duration::from_secs(10), || !alive(pid)),
+        "the agent outlived its close"
+    );
     assert!(listed(&mut client, id).is_none());
     assert_eq!(methods(&record), ["initialize"]);
 }
@@ -3847,31 +4926,62 @@ fn a_choosing_session_keeps_choosing_across_a_core_restart_and_then_chooses() {
     script.step("expect session/list");
     let gate = script.gate();
     script
-        .step(list_answer(json!([{"sessionId": "late", "cwd": cwd}]), None))
+        .step(list_answer(
+            json!([{"sessionId": "late", "cwd": cwd}]),
+            None,
+        ))
         .step("expect session/list")
         .step(list_answer(json!([{"sessionId": "c1", "cwd": cwd}]), None))
         .step("expect session/load")
         .step("respond {}");
-    let spawn = client::SpawnAgent { policy: client::Policy::Detach, ..chooser(&script.write(), &cwd) };
+    let spawn = client::SpawnAgent {
+        policy: client::Policy::Detach,
+        ..chooser(&script.write(), &cwd)
+    };
     let (id, pid) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is choosing", choosing);
-    client.send(client::ToCore::AgentList(client::AgentList { req: 9_000, session: id, cursor: None }));
+    client.send(client::ToCore::AgentList(client::AgentList {
+        req: 9_000,
+        session: id,
+        cursor: None,
+    }));
     // The agent has the list, so the holder has the checkpoint before it.
-    until("the agent gets session/list", TIMEOUT, || methods(&record).contains(&"session/list".to_owned()).then_some(()));
+    until("the agent gets session/list", TIMEOUT, || {
+        methods(&record)
+            .contains(&"session/list".to_owned())
+            .then_some(())
+    });
 
     let mut client = kill_and_restart_core(&mut dir, &mut client, &format!("token-{tag}"), || {});
     let (start, _) = client.reconnect_replay();
     assert_eq!((start.session, start.pid), (id, pid));
-    assert_eq!(*client.transcript(id).agent(), AgentState::Choosing { message: None });
+    assert_eq!(
+        *client.transcript(id).agent(),
+        AgentState::Choosing { message: None }
+    );
     gate.open();
     let listed = client.list_conversations(id, None).unwrap();
-    assert_eq!(conversation_ids(&listed), ["c1"], "the late answer answered nothing");
+    assert_eq!(
+        conversation_ids(&listed),
+        ["c1"],
+        "the late answer answered nothing"
+    );
     let sent = recorded(&record);
-    assert_ne!(sent[1]["id"], sent[2]["id"], "the restored session took a new id");
+    assert_ne!(
+        sent[1]["id"], sent[2]["id"],
+        "the restored session took a new id"
+    );
     client.choose(id, Some("c1")).unwrap();
     let log = client.transcript_until(id, "is ready", ready);
-    assert_eq!(log.conversation().map(|conversation| conversation.id.as_str()), Some("c1"));
-    assert_eq!(methods(&record), ["initialize", "session/list", "session/list", "session/load"]);
+    assert_eq!(
+        log.conversation()
+            .map(|conversation| conversation.id.as_str()),
+        Some("c1")
+    );
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/list", "session/list", "session/load"]
+    );
 }
 
 #[test]
@@ -3889,16 +4999,24 @@ fn a_login_a_list_needs_returns_the_agent_to_choosing() {
     let (id, _) = spawned(&mut client, &mut dir, chooser(&script.write(), &cwd));
     client.transcript_until(id, "is choosing", choosing);
     let refusal = client.list_conversations(id, None).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent needs a login"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent needs a login")
+    );
     let log = client.transcript_until(id, "needs a login", |log| {
         matches!(log.agent(), AgentState::LoginRequired { .. })
     });
-    assert!(matches!(log.agent(), AgentState::LoginRequired { message, .. } if message == "log in first"));
+    assert!(
+        matches!(log.agent(), AgentState::LoginRequired { message, .. } if message == "log in first")
+    );
     client.login(id, "oauth-personal").unwrap();
     client.transcript_until(id, "is choosing again", choosing);
     let listed = client.list_conversations(id, None).unwrap();
     assert!(listed.conversations.is_empty());
-    assert_eq!(methods(&record), ["initialize", "session/list", "authenticate", "session/list"]);
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/list", "authenticate", "session/list"]
+    );
 }
 
 // OpenSpec change `agents-commands`: commands and session options.
@@ -3949,15 +5067,20 @@ fn with_options(dir: &Path, name: &str, capabilities: &str) -> (AgentScript, Pat
 }
 
 fn choice(value: &str) -> client::OptionValue {
-    client::OptionValue::Choice { value: value.into() }
+    client::OptionValue::Choice {
+        value: value.into(),
+    }
 }
 
 /// The current value of option `id`, as text.
 fn current(log: &Transcript, id: &str) -> Option<String> {
-    log.options().iter().find(|option| option.id == id).map(|option| match &option.kind {
-        OptionControl::Select { current, .. } => current.clone(),
-        OptionControl::Toggle { on } => on.to_string(),
-    })
+    log.options()
+        .iter()
+        .find(|option| option.id == id)
+        .map(|option| match &option.kind {
+            OptionControl::Select { current, .. } => current.clone(),
+            OptionControl::Toggle { on } => on.to_string(),
+        })
 }
 
 fn offers(log: &Transcript) -> bool {
@@ -3975,7 +5098,10 @@ fn a_set_reaches_the_agent_and_its_answer_every_client_that_attaches() {
     script.step("expect session/set_config_option");
     let held = script.gate();
     script
-        .step(format!("respond {}", json!({"configOptions": config_options("sonnet")})))
+        .step(format!(
+            "respond {}",
+            json!({"configOptions": config_options("sonnet")})
+        ))
         .step("expect session/set_mode")
         .step("respond {}")
         .step("expect session/set_config_option")
@@ -3996,12 +5122,27 @@ fn a_set_reaches_the_agent_and_its_answer_every_client_that_attaches() {
 
     // Each refusal names the session and why, and sends nothing.
     let refusals = [
-        ("speed", choice("x"), format!("session {id}: the agent offers no option \"speed\"")),
-        ("model", choice("gpt-5"), format!("session {id}: option \"model\" offers no choice \"gpt-5\"")),
-        ("fast", choice("on"), format!("session {id}: option \"fast\" offers no choice \"on\"")),
+        (
+            "speed",
+            choice("x"),
+            format!("session {id}: the agent offers no option \"speed\""),
+        ),
+        (
+            "model",
+            choice("gpt-5"),
+            format!("session {id}: option \"model\" offers no choice \"gpt-5\""),
+        ),
+        (
+            "fast",
+            choice("on"),
+            format!("session {id}: option \"fast\" offers no choice \"on\""),
+        ),
     ];
     for (option, value, text) in refusals {
-        assert_eq!(client.set_option(id, option, value).unwrap_err().message, text);
+        assert_eq!(
+            client.set_option(id, option, value).unwrap_err().message,
+            text
+        );
     }
     // The current value is OK with nothing sent.
     client.set_option(id, "model", choice("opus")).unwrap();
@@ -4009,9 +5150,14 @@ fn a_set_reaches_the_agent_and_its_answer_every_client_that_attaches() {
     // A set goes out with its key; another waits for its answer.
     client.set_option(id, "model", choice("sonnet")).unwrap();
     let busy = client.set_option(id, "mode", choice("plan")).unwrap_err();
-    assert_eq!(busy.message, format!("session {id}: an earlier change of an option hasn't been answered yet"));
+    assert_eq!(
+        busy.message,
+        format!("session {id}: an earlier change of an option hasn't been answered yet")
+    );
     held.open();
-    client.transcript_until(id, "has the model set", |log| current(log, "model").as_deref() == Some("sonnet"));
+    client.transcript_until(id, "has the model set", |log| {
+        current(log, "model").as_deref() == Some("sonnet")
+    });
     client.set_option(id, "mode", choice("plan")).unwrap();
     let log = client.transcript_until(id, "says the mode changed", noticed("Mode: Plan"));
     assert_eq!(current(&log, "mode").as_deref(), Some("plan"));
@@ -4026,7 +5172,9 @@ fn a_set_reaches_the_agent_and_its_answer_every_client_that_attaches() {
 
     // During a turn, too.
     client.prompt(id, "hi").unwrap();
-    client.transcript_until(id, "is working", |log| says(log).contains(&"agent: working".to_owned()));
+    client.transcript_until(id, "is working", |log| {
+        says(log).contains(&"agent: working".to_owned())
+    });
     mid_turn.open();
     client.set_option(id, "mode", choice("default")).unwrap();
     let live = client.transcript_until(id, "has the turn's end and the mode", |log| {
@@ -4035,16 +5183,37 @@ fn a_set_reaches_the_agent_and_its_answer_every_client_that_attaches() {
     let sent = recorded(&record);
     let sets: Vec<(String, Value)> = sent
         .iter()
-        .filter(|line| line["method"].as_str().is_some_and(|method| method.starts_with("session/set_")))
-        .map(|line| (line["method"].as_str().unwrap_or_default().to_owned(), line["params"].clone()))
+        .filter(|line| {
+            line["method"]
+                .as_str()
+                .is_some_and(|method| method.starts_with("session/set_"))
+        })
+        .map(|line| {
+            (
+                line["method"].as_str().unwrap_or_default().to_owned(),
+                line["params"].clone(),
+            )
+        })
         .collect();
     assert_eq!(
         sets,
         [
-            ("session/set_config_option".to_owned(), json!({"sessionId": "s1", "configId": "model", "value": "sonnet"})),
-            ("session/set_mode".to_owned(), json!({"sessionId": "s1", "modeId": "plan"})),
-            ("session/set_config_option".to_owned(), json!({"sessionId": "s1", "configId": "model", "value": "opus"})),
-            ("session/set_mode".to_owned(), json!({"sessionId": "s1", "modeId": "default"})),
+            (
+                "session/set_config_option".to_owned(),
+                json!({"sessionId": "s1", "configId": "model", "value": "sonnet"})
+            ),
+            (
+                "session/set_mode".to_owned(),
+                json!({"sessionId": "s1", "modeId": "plan"})
+            ),
+            (
+                "session/set_config_option".to_owned(),
+                json!({"sessionId": "s1", "configId": "model", "value": "opus"})
+            ),
+            (
+                "session/set_mode".to_owned(),
+                json!({"sessionId": "s1", "modeId": "default"})
+            ),
         ]
     );
 
@@ -4068,13 +5237,19 @@ fn a_set_needs_protocol_4_and_an_attached_ready_agent() {
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     // Before the start's answer the agent isn't ready.
     let refusal = client.set_option(id, "mode", choice("plan")).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't ready"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent isn't ready")
+    );
     answer.open();
     client.transcript_until(id, "is ready", |log| ready(log) && log.options().len() == 3);
     // Only the attached client sets, and a terminal session has none.
     let mut other = TestClient::hello(&dir.path, "other");
     let refusal = other.set_option(id, "mode", choice("plan")).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id} isn't attached to this client"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id} isn't attached to this client")
+    );
     // Below protocol 4 the message is refused by name.
     let mut old = TestClient::hello_with(&dir.path, "old", |hello| hello.max = 3);
     let refusal = old.set_option(id, "mode", choice("plan")).unwrap_err();
@@ -4088,7 +5263,10 @@ fn both_lists_survive_a_core_kill_and_a_set_in_flight_is_dropped() {
     let (mut script, record) = with_options(&dir.path, "options-kill", RESUME_AND_LOAD);
     script.step("expect session/set_mode");
     let late = script.gate();
-    script.step("respond {}").step("expect session/set_mode").step("respond {}");
+    script
+        .step("respond {}")
+        .step("expect session/set_mode")
+        .step("respond {}");
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     let before = client.transcript_until(id, "offers its options and commands", offers);
     client.set_option(id, "mode", choice("plan")).unwrap();
@@ -4098,19 +5276,39 @@ fn both_lists_survive_a_core_kill_and_a_set_in_flight_is_dropped() {
     let log = client.transcript(id);
     assert_eq!(log.options(), before.options());
     assert_eq!(log.commands(), before.commands());
-    assert_eq!(current(&log, "mode").as_deref(), Some("default"), "the old value until the agent says");
+    assert_eq!(
+        current(&log, "mode").as_deref(),
+        Some("default"),
+        "the old value until the agent says"
+    );
     // The late answer answers nothing the new core sent; a new set goes.
     late.open();
     client.set_option(id, "mode", choice("plan")).unwrap();
     let log = client.transcript_until(id, "says the mode changed", noticed("Mode: Plan"));
     assert_eq!(current(&log, "mode").as_deref(), Some("plan"));
-    assert_eq!(methods(&record), ["initialize", "session/new", "session/set_mode", "session/set_mode"]);
+    assert_eq!(
+        methods(&record),
+        [
+            "initialize",
+            "session/new",
+            "session/set_mode",
+            "session/set_mode"
+        ]
+    );
 }
 
 /// An agent with the options, one turn, then an exit once the gate opens.
-fn options_then_exit(client: &mut TestClient, dir: &mut TempDir, name: &str, capabilities: &str) -> SessionId {
+fn options_then_exit(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    name: &str,
+    capabilities: &str,
+) -> SessionId {
     let (mut script, _) = with_options(&dir.path, name, capabilities);
-    script.step("expect session/prompt").step(said("first")).step(stop("end_turn"));
+    script
+        .step("expect session/prompt")
+        .step(said("first"))
+        .step(stop("end_turn"));
     let gate = script.gate();
     script.step("exit 1");
     let (id, _) = spawned(client, dir, detached(&script.write()));
@@ -4134,12 +5332,20 @@ fn an_exit_empties_both_lists_and_a_resume_in_another_mode_gets_it_set_back() {
     let shapes: Vec<String> = client.events(id).iter().map(shape).collect();
     let at = |wanted: &str| shapes.iter().rposition(|shape| shape == wanted);
     let (commands, options) = (at("commands "), at("options "));
-    let exited = shapes.iter().rposition(|shape| shape.starts_with("state Exited"));
-    assert!(commands.is_some() && options.is_some() && exited.is_some(), "{shapes:#?}");
+    let exited = shapes
+        .iter()
+        .rposition(|shape| shape.starts_with("state Exited"));
+    assert!(
+        commands.is_some() && options.is_some() && exited.is_some(),
+        "{shapes:#?}"
+    );
     assert!(commands < options && options < exited, "{shapes:#?}");
     let mut later = client;
     let refusal = later.set_option(id, "mode", choice("plan")).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't ready"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent isn't ready")
+    );
 
     let (mut again, record) = initialized(&dir.path, "options-resume-again", RESUME_ONLY);
     again
@@ -4157,21 +5363,40 @@ fn an_exit_empties_both_lists_and_a_resume_in_another_mode_gets_it_set_back() {
     };
     assert_eq!(log.options().len(), 3);
     assert_eq!(current(&log, "mode").as_deref(), Some("default"));
-    assert!(notices(&log).iter().all(|text| !text.starts_with("Mode")), "{:?}", notices(&log));
-    assert!(notices(&log).contains(&SET_BACK_MODE_DEFAULT.to_owned()), "{:?}", notices(&log));
-    assert_eq!(methods(&record), ["initialize", "session/resume", "session/set_mode"]);
+    assert!(
+        notices(&log).iter().all(|text| !text.starts_with("Mode")),
+        "{:?}",
+        notices(&log)
+    );
+    assert!(
+        notices(&log).contains(&SET_BACK_MODE_DEFAULT.to_owned()),
+        "{:?}",
+        notices(&log)
+    );
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/resume", "session/set_mode"]
+    );
 }
 
 // OpenSpec change `agents-option-restore`: a continue sets back the
 // conversation's values the agent didn't keep.
 
-const SET_BACK_MODE_DEFAULT: &str = "the agent didn't keep the conversation's Mode; it was set back to Default";
-const SET_BACK_MODEL: &str = "the agent didn't keep the conversation's Model; it was set back to Sonnet";
-const SET_BACK_MODE: &str = "the agent didn't keep the conversation's Mode; it was set back to Plan";
+const SET_BACK_MODE_DEFAULT: &str =
+    "the agent didn't keep the conversation's Mode; it was set back to Default";
+const SET_BACK_MODEL: &str =
+    "the agent didn't keep the conversation's Model; it was set back to Sonnet";
+const SET_BACK_MODE: &str =
+    "the agent didn't keep the conversation's Mode; it was set back to Plan";
 
 /// An agent with the options whose client sets the model to Sonnet and
 /// the mode to Plan, one turn, then an exit once the gate opens.
-fn sonnet_plan_then_exit(client: &mut TestClient, dir: &mut TempDir, name: &str, capabilities: &str) -> SessionId {
+fn sonnet_plan_then_exit(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    name: &str,
+    capabilities: &str,
+) -> SessionId {
     let (id, gate) = sonnet_plan(client, dir, name, capabilities);
     gate.open();
     client.transcript_until(id, "has the agent's exit", agent_exited);
@@ -4179,11 +5404,19 @@ fn sonnet_plan_then_exit(client: &mut TestClient, dir: &mut TempDir, name: &str,
 }
 
 /// [`sonnet_plan_then_exit`] up to the exit, which the gate given opens.
-fn sonnet_plan(client: &mut TestClient, dir: &mut TempDir, name: &str, capabilities: &str) -> (SessionId, Gate) {
+fn sonnet_plan(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    name: &str,
+    capabilities: &str,
+) -> (SessionId, Gate) {
     let (mut script, _) = with_options(&dir.path, name, capabilities);
     script
         .step("expect session/set_config_option")
-        .step(format!("respond {}", json!({"configOptions": config_options("sonnet")})))
+        .step(format!(
+            "respond {}",
+            json!({"configOptions": config_options("sonnet")})
+        ))
         .step("expect session/set_mode")
         .step("respond {}")
         .step("expect session/prompt")
@@ -4194,7 +5427,9 @@ fn sonnet_plan(client: &mut TestClient, dir: &mut TempDir, name: &str, capabilit
     let (id, _) = spawned(client, dir, detached(&script.write()));
     client.transcript_until(id, "offers its options and commands", offers);
     client.set_option(id, "model", choice("sonnet")).unwrap();
-    client.transcript_until(id, "has the model set", |log| current(log, "model").as_deref() == Some("sonnet"));
+    client.transcript_until(id, "has the model set", |log| {
+        current(log, "model").as_deref() == Some("sonnet")
+    });
     client.set_option(id, "mode", choice("plan")).unwrap();
     client.transcript_until(id, "says the mode changed", noticed("Mode: Plan"));
     client.prompt(id, "one").unwrap();
@@ -4207,9 +5442,10 @@ fn sets_sent(record: &Path) -> Vec<(String, Value)> {
     recorded(record)
         .iter()
         .filter_map(|line| match line["method"].as_str()? {
-            "session/set_config_option" => {
-                Some((line["params"]["configId"].as_str()?.to_owned(), line["params"]["value"].clone()))
-            }
+            "session/set_config_option" => Some((
+                line["params"]["configId"].as_str()?.to_owned(),
+                line["params"]["value"].clone(),
+            )),
             "session/set_mode" => Some(("mode".to_owned(), line["params"]["modeId"].clone())),
             _ => None,
         })
@@ -4227,24 +5463,53 @@ fn a_resume_that_forgets_the_model_and_mode_gets_both_set_back_before_it_is_read
         .step("expect session/set_config_option");
     let held = again.gate();
     again
-        .step(format!("respond {}", json!({"configOptions": config_options("sonnet")})))
+        .step(format!(
+            "respond {}",
+            json!({"configOptions": config_options("sonnet")})
+        ))
         .step("expect session/set_mode")
         .step("respond {}");
     client.restart(id, &again.write()).unwrap();
     // The model's set is out: the agent isn't ready, and a prompt waits.
-    client.transcript_until(id, "has the resume's options", |log| current(log, "model").as_deref() == Some("opus"));
+    client.transcript_until(id, "has the resume's options", |log| {
+        current(log, "model").as_deref() == Some("opus")
+    });
     let refusal = client.prompt(id, "two").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't ready"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent isn't ready")
+    );
     assert!(!ready(&client.transcript(id)));
     held.open();
     let log = ready_again(&mut client, &mut dir, id);
     assert_eq!(current(&log, "model").as_deref(), Some("sonnet"));
     assert_eq!(current(&log, "mode").as_deref(), Some("plan"));
-    assert_eq!(sets_sent(&record), [("model".to_owned(), json!("sonnet")), ("mode".to_owned(), json!("plan"))]);
+    assert_eq!(
+        sets_sent(&record),
+        [
+            ("model".to_owned(), json!("sonnet")),
+            ("mode".to_owned(), json!("plan"))
+        ]
+    );
     let said = notices(&log);
-    assert_eq!(said.iter().filter(|text| text.starts_with("Mode")).count(), 1, "the user's alone: {said:?}");
-    assert!(said.contains(&SET_BACK_MODEL.to_owned()) && said.contains(&SET_BACK_MODE.to_owned()), "{said:?}");
-    assert_eq!(methods(&record), ["initialize", "session/resume", "session/set_config_option", "session/set_mode"]);
+    assert_eq!(
+        said.iter().filter(|text| text.starts_with("Mode")).count(),
+        1,
+        "the user's alone: {said:?}"
+    );
+    assert!(
+        said.contains(&SET_BACK_MODEL.to_owned()) && said.contains(&SET_BACK_MODE.to_owned()),
+        "{said:?}"
+    );
+    assert_eq!(
+        methods(&record),
+        [
+            "initialize",
+            "session/resume",
+            "session/set_config_option",
+            "session/set_mode"
+        ]
+    );
 }
 
 #[test]
@@ -4256,11 +5521,16 @@ fn a_load_that_keeps_the_mode_and_forgets_the_model_gets_only_the_model_set() {
     again
         .step("expect session/load")
         .step(user_said("one"))
-        .step(update(json!({"sessionUpdate": "current_mode_update", "currentModeId": ""})))
+        .step(update(
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": ""}),
+        ))
         .step(said("first"))
         .step(options_answer("plan", false))
         .step("expect session/set_config_option")
-        .step(format!("respond {}", json!({"configOptions": config_options("sonnet")})));
+        .step(format!(
+            "respond {}",
+            json!({"configOptions": config_options("sonnet")})
+        ));
     client.restart(id, &again.write()).unwrap();
     let log = ready_again(&mut client, &mut dir, id);
     assert_eq!(current(&log, "model").as_deref(), Some("sonnet"));
@@ -4268,8 +5538,15 @@ fn a_load_that_keeps_the_mode_and_forgets_the_model_gets_only_the_model_set() {
     assert_eq!(sets_sent(&record), [("model".to_owned(), json!("sonnet"))]);
     let said = notices(&log);
     assert!(said.contains(&SET_BACK_MODEL.to_owned()), "{said:?}");
-    assert!(!said.iter().any(|text| text.contains("no longer offers")), "{said:?}");
-    assert_eq!(said.iter().filter(|text| text.starts_with("Mode")).count(), 1, "{said:?}");
+    assert!(
+        !said.iter().any(|text| text.contains("no longer offers")),
+        "{said:?}"
+    );
+    assert_eq!(
+        said.iter().filter(|text| text.starts_with("Mode")).count(),
+        1,
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -4278,13 +5555,21 @@ fn a_load_that_keeps_both_gets_no_set() {
     let id = sonnet_plan_then_exit(&mut client, &mut dir, "restore-kept", LOAD_ONLY);
     let (mut again, record) = initialized(&dir.path, "restore-kept-again", LOAD_ONLY);
     let answer = json!({"modes": modes_in("plan"), "configOptions": config_options("sonnet")});
-    again.step("expect session/load").step(user_said("one")).step(said("first")).step(format!("respond {answer}"));
+    again
+        .step("expect session/load")
+        .step(user_said("one"))
+        .step(said("first"))
+        .step(format!("respond {answer}"));
     client.restart(id, &again.write()).unwrap();
     let log = ready_again(&mut client, &mut dir, id);
     assert_eq!(current(&log, "model").as_deref(), Some("sonnet"));
     assert_eq!(current(&log, "mode").as_deref(), Some("plan"));
     assert_eq!(methods(&record), ["initialize", "session/load"]);
-    assert!(!notices(&log).iter().any(|text| text.contains("set back")), "{:?}", notices(&log));
+    assert!(
+        !notices(&log).iter().any(|text| text.contains("set back")),
+        "{:?}",
+        notices(&log)
+    );
 }
 
 #[test]
@@ -4304,7 +5589,10 @@ fn values_kept_across_a_core_kill_are_set_back_after_the_agent_exits() {
         .step("expect session/resume")
         .step(format!("respond {answer}"))
         .step("expect session/set_config_option")
-        .step(format!("respond {}", json!({"configOptions": config_options("sonnet")})));
+        .step(format!(
+            "respond {}",
+            json!({"configOptions": config_options("sonnet")})
+        ));
     client.restart(id, &again.write()).unwrap();
     let log = ready_again(&mut client, &mut dir, id);
     assert_eq!(current(&log, "model").as_deref(), Some("sonnet"));
@@ -4320,14 +5608,20 @@ fn a_load_in_the_same_mode_fills_the_lists_from_its_answer_with_no_mode_notice()
     again
         .step("expect session/load")
         .step(user_said("one"))
-        .step(update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})))
+        .step(update(
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+        ))
         .step(said("first"))
         .step(options_answer("default", false));
     client.restart(id, &again.write()).unwrap();
     let log = ready_again(&mut client, &mut dir, id);
     assert_eq!(log.options().len(), 3);
     assert_eq!(current(&log, "mode").as_deref(), Some("default"));
-    assert!(notices(&log).iter().all(|text| !text.starts_with("Mode")), "{:?}", notices(&log));
+    assert!(
+        notices(&log).iter().all(|text| !text.starts_with("Mode")),
+        "{:?}",
+        notices(&log)
+    );
     assert_eq!(
         notices(&log).last().map(String::as_str),
         Some("conversation continued; the agent's replay of 2 updates wasn't shown")
@@ -4384,10 +5678,11 @@ fn a_late_panic_in_acp_handling_replays_the_log_and_survives_a_core_kill() {
 
     let text = format!("say {marker}");
     let refusal = client.prompt(id, &text).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the terminal server's ACP handling failed"));
-    let failed = |log: &Transcript| {
-        matches!(log.agent(), AgentState::Failed { message } if message.contains(&format!("{SWITCH} matched")))
-    };
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the terminal server's ACP handling failed")
+    );
+    let failed = |log: &Transcript| matches!(log.agent(), AgentState::Failed { message } if message.contains(&format!("{SWITCH} matched")));
     let before = client.transcript_until(id, "says its handling failed", failed);
     // The prompt's entry, applied before the panic, reached the client.
     assert_eq!(says(&before), [format!("user: {text}")]);
@@ -4405,7 +5700,10 @@ fn a_late_panic_in_acp_handling_replays_the_log_and_survives_a_core_kill() {
     let log = kept(&mut client, id, "has the agent's exit", agent_exited);
     assert_eq!(says(&log), [format!("user: {text}")]);
     match log.agent() {
-        AgentState::Exited { code: Some(1), stderr } => assert!(stderr.contains("fatal: late"), "{stderr:?}"),
+        AgentState::Exited {
+            code: Some(1),
+            stderr,
+        } => assert!(stderr.contains("fatal: late"), "{stderr:?}"),
         other => panic!("the agent is {other:?}"),
     }
 }
@@ -4422,12 +5720,12 @@ fn a_permission_waiting_at_a_handling_fault_is_answered_cancelled() {
     let marker = "acp-fault-permission-marker";
     let (mut dir, mut client) = agent_core("agent-fault-perm", &[(SWITCH, marker)]);
     let (mut script, record) = started(&dir.path, "fault-permission");
-    script
-        .step("expect session/prompt")
-        .step(ask("perm-1"));
+    script.step("expect session/prompt").step(ask("perm-1"));
     // The marker comes in a read of its own: the request is stepped first.
     let gate = script.gate();
-    script.step(said(marker)).step(r#"expect-response "perm-1""#);
+    script
+        .step(said(marker))
+        .step(r#"expect-response "perm-1""#);
     let answered_then = script.reached();
     let (id, pid) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
@@ -4435,21 +5733,29 @@ fn a_permission_waiting_at_a_handling_fault_is_answered_cancelled() {
     client.transcript_until(id, "waits on the permission", blocked);
     gate.open();
 
-    let failed = |log: &Transcript| {
-        matches!(log.agent(), AgentState::Failed { message } if message.contains(&format!("{SWITCH} matched")))
-    };
+    let failed = |log: &Transcript| matches!(log.agent(), AgentState::Failed { message } if message.contains(&format!("{SWITCH} matched")));
     let log = client.transcript_until(id, "says its handling failed", failed);
     let asked = permissions(&log);
     let [(entry, Entry::Permission { outcome, .. })] = asked.as_slice() else {
         panic!("{asked:?}");
     };
     assert_eq!(*outcome, Some(PermissionOutcome::Cancelled));
-    assert!(eventually(TIMEOUT, || answered_then.exists()), "the agent was never answered");
+    assert!(
+        eventually(TIMEOUT, || answered_then.exists()),
+        "the agent was never answered"
+    );
     let answers = answered(&record, 1);
-    assert_eq!(outcome_sent(&answers[0], "perm-1"), json!({"outcome": "cancelled"}));
+    assert_eq!(
+        outcome_sent(&answers[0], "perm-1"),
+        json!({"outcome": "cancelled"})
+    );
     // A failed session takes no command, a late choice included.
     let late = client.answer(id, *entry, Some("allow-once")).unwrap_err();
-    assert!(late.message.contains("ACP handling failed"), "{}", late.message);
+    assert!(
+        late.message.contains("ACP handling failed"),
+        "{}",
+        late.message
+    );
     assert_eq!(answered(&record, 1).len(), 1, "one answer, the cancel");
     assert!(alive(pid), "the agent runs on");
 }
@@ -4460,7 +5766,9 @@ fn replayed_before_exit(client: &mut TestClient, id: SessionId) -> (bool, client
     let mut replayed = false;
     loop {
         match client.recv() {
-            ToClient::ReplayStart(start) if start.session == id && start.req.is_none() => replayed = true,
+            ToClient::ReplayStart(start) if start.session == id && start.req.is_none() => {
+                replayed = true
+            }
             ToClient::Exit(exit) if exit.session == id => return (replayed, exit),
             _ => {}
         }
@@ -4474,7 +5782,11 @@ fn finishes_after_the_gate(dir: &TempDir, name: &str) -> (PathBuf, Gate) {
     let (mut script, _) = started(&dir.path, name);
     script.step("expect session/prompt");
     let gate = script.gate();
-    script.step(said("finished")).step(stop("end_turn")).step("stderr fatal: gone").step("exit 1");
+    script
+        .step(said("finished"))
+        .step(stop("end_turn"))
+        .step("stderr fatal: gone")
+        .step("exit 1");
     (script.write(), gate)
 }
 
@@ -4488,7 +5800,10 @@ fn replays_the_exit(client: &mut TestClient, id: SessionId) {
     assert_eq!(says(&log), ["user: go", "agent: finished"]);
     assert_eq!(*log.turn(), end(StopReason::EndTurn));
     match log.agent() {
-        AgentState::Exited { code: Some(1), stderr } => assert!(stderr.contains("fatal: gone"), "{stderr:?}"),
+        AgentState::Exited {
+            code: Some(1),
+            stderr,
+        } => assert!(stderr.contains("fatal: gone"), "{stderr:?}"),
         other => panic!("the agent is {other:?}"),
     }
 }
@@ -4564,19 +5879,33 @@ fn a_refused_request_is_answered_once_across_a_core_kill() {
     let gate = script.gate();
     // A second request after the kill: its answer comes after any second
     // answer to the first, which `record-all` keeps.
-    script.step(format!("send {}", read(8))).step("expect-response 8");
+    script
+        .step(format!("send {}", read(8)))
+        .step("expect-response 8");
     let finished = script.reached();
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "read it").unwrap();
-    let answers_to = |n: u64| responses(&all).into_iter().filter(|answer| answer["id"] == json!(n)).count();
-    assert!(eventually(TIMEOUT, || answers_to(7) == 1), "{:?}", responses(&all));
+    let answers_to = |n: u64| {
+        responses(&all)
+            .into_iter()
+            .filter(|answer| answer["id"] == json!(n))
+            .count()
+    };
+    assert!(
+        eventually(TIMEOUT, || answers_to(7) == 1),
+        "{:?}",
+        responses(&all)
+    );
 
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
     let (start, _) = client.reconnect_replay();
     assert_eq!(start.session, id);
     gate.open();
-    assert!(eventually(TIMEOUT, || finished.exists()), "the agent never got its second answer");
+    assert!(
+        eventually(TIMEOUT, || finished.exists()),
+        "the agent never got its second answer"
+    );
     let answers = responses(&all);
     assert_eq!((answers_to(7), answers_to(8)), (1, 1), "{answers:?}");
     for answer in &answers {
@@ -4590,9 +5919,10 @@ fn a_refused_request_is_answered_once_across_a_core_kill() {
 /// Whether the core has seen a holder go (`holder … left (…)` or
 /// `… closed its connection with no sessions (…)`).
 fn a_holder_went(dir: &TempDir) -> bool {
-    core_messages(dir)
-        .iter()
-        .any(|message| message.starts_with("holder ") && (message.contains(" left (") || message.contains("closed its connection")))
+    core_messages(dir).iter().any(|message| {
+        message.starts_with("holder ")
+            && (message.contains(" left (") || message.contains("closed its connection"))
+    })
 }
 
 /// C-1: a `detach` client continues an ended agent and leaves before a
@@ -4605,7 +5935,10 @@ fn a_detached_continue_whose_client_drops_before_placement_runs_and_is_attached_
     let tag = "agent-continue-detached";
     let (mut dir, mut client) = agent_core(tag, &[]);
     let (mut script, _) = continuable(&dir.path, "detached", RESUME_AND_LOAD);
-    script.step("expect session/prompt").step(said("first")).step(stop("end_turn"));
+    script
+        .step("expect session/prompt")
+        .step(said("first"))
+        .step(stop("end_turn"));
     let gate = script.gate();
     script.step("exit 1");
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
@@ -4615,7 +5948,11 @@ fn a_detached_continue_whose_client_drops_before_placement_runs_and_is_attached_
     gate.open();
     kept(&mut client, id, "has the agent's exit", agent_exited);
     // No holder is left for the restart to go to at once.
-    assert!(eventually(TIMEOUT, || a_holder_went(&dir)), "{}", core_messages(&dir).join("\n"));
+    assert!(
+        eventually(TIMEOUT, || a_holder_went(&dir)),
+        "{}",
+        core_messages(&dir).join("\n")
+    );
 
     let (mut again, record) = initialized(&dir.path, "detached-again", RESUME_ONLY);
     again.step("expect session/resume").step("respond {}");
@@ -4624,7 +5961,11 @@ fn a_detached_continue_whose_client_drops_before_placement_runs_and_is_attached_
     left(&dir, 1);
 
     let continued = || methods(&record) == ["initialize", "session/resume"];
-    assert!(eventually(TIMEOUT, continued), "the continue never ran: {:?}", methods(&record));
+    assert!(
+        eventually(TIMEOUT, continued),
+        "the continue never ran: {:?}",
+        methods(&record)
+    );
     let mut client = TestClient::hello(&dir.path, &format!("token-{tag}"));
     let (start, _) = client.reconnect_replay();
     assert_eq!(start.session, id);
@@ -4640,7 +5981,12 @@ fn a_detached_continue_whose_client_drops_before_placement_runs_and_is_attached_
 fn a_permission_waiting_at_a_login_restart_is_cancelled_and_refused_afterwards() {
     // A short tag: the holders' socket paths are under the directory.
     let (mut dir, mut client) = agent_core("agent-login-perm", &[]);
-    let (mut script, first) = offering_logins(&dir.path, "restart-permission", RESUME_AND_LOAD, TERMINAL_LOGIN);
+    let (mut script, first) = offering_logins(
+        &dir.path,
+        "restart-permission",
+        RESUME_AND_LOAD,
+        TERMINAL_LOGIN,
+    );
     script
         .step("expect session/new")
         .step(r#"respond {"sessionId":"s1"}"#)
@@ -4667,16 +6013,22 @@ fn a_permission_waiting_at_a_login_restart_is_cancelled_and_refused_afterwards()
         panic!("{asked:?}");
     };
     assert_eq!(*outcome, Some(PermissionOutcome::Cancelled));
-    assert_in_order(&client.events(id), &[
-        "state LoginRequired",
-        "answered Cancelled",
-        &format!("notice {RESTARTED_AFTER_LOGIN}"),
-        "state Starting",
-        "state Ready",
-    ]);
+    assert_in_order(
+        &client.events(id),
+        &[
+            "state LoginRequired",
+            "answered Cancelled",
+            &format!("notice {RESTARTED_AFTER_LOGIN}"),
+            "state Starting",
+            "state Ready",
+        ],
+    );
 
     let late = client.answer(id, entry, Some("allow-once")).unwrap_err();
-    assert_eq!(late.message, format!("session {id}: permission request {entry} was already answered"));
+    assert_eq!(
+        late.message,
+        format!("session {id}: permission request {entry} was already answered")
+    );
     assert!(responses(&first).is_empty(), "{:?}", responses(&first));
     assert!(responses(&record).is_empty(), "{:?}", responses(&record));
 }
@@ -4698,10 +6050,20 @@ fn a_list_out_at_a_login_restart_is_refused_and_the_next_goes_to_the_new_agent()
     let (id, old) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
     // A list shows the conversations in the session's own directory.
-    let cwd = listed(&mut client, id).and_then(|info| info.cwd).expect("its directory");
+    let cwd = listed(&mut client, id)
+        .and_then(|info| info.cwd)
+        .expect("its directory");
     let req = 9_000;
-    client.send(client::ToCore::AgentList(client::AgentList { req, session: id, cursor: None }));
-    until("the agent gets session/list", TIMEOUT, || methods(&first).contains(&"session/list".to_owned()).then_some(()));
+    client.send(client::ToCore::AgentList(client::AgentList {
+        req,
+        session: id,
+        cursor: None,
+    }));
+    until("the agent gets session/list", TIMEOUT, || {
+        methods(&first)
+            .contains(&"session/list".to_owned())
+            .then_some(())
+    });
     client.prompt(id, "one").unwrap();
     client.transcript_until(id, "needs a login", needs_any_login);
 
@@ -4713,15 +6075,29 @@ fn a_list_out_at_a_login_restart_is_refused_and_the_next_goes_to_the_new_agent()
         .step(list_answer(json!([{"sessionId": "s1", "cwd": cwd}]), None));
     client.restart(id, &again.write()).unwrap();
     match client.reply(req) {
-        ToClient::Error(error) => assert_eq!(error.message, format!("session {id}: {RESTARTED_AFTER_LOGIN}")),
+        ToClient::Error(error) => assert_eq!(
+            error.message,
+            format!("session {id}: {RESTARTED_AFTER_LOGIN}")
+        ),
         other => panic!("expected the list's ERROR, got {other:?}"),
     }
     ready_again(&mut client, &mut dir, id);
     assert!(gone(old), "the old agent was hung up");
     let listed = client.list_conversations(id, None).unwrap();
     assert_eq!(conversation_ids(&listed), ["s1"]);
-    assert_eq!(methods(&record), ["initialize", "session/resume", "session/list"]);
-    assert_eq!(methods(&first), ["initialize", "session/new", "session/list", "session/prompt"]);
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/resume", "session/list"]
+    );
+    assert_eq!(
+        methods(&first),
+        [
+            "initialize",
+            "session/new",
+            "session/list",
+            "session/prompt"
+        ]
+    );
 }
 
 // OpenSpec change `agents-checkpoint-deltas`, task 6.1: checkpoints in the
@@ -4746,7 +6122,9 @@ fn held_line_checkpoints(dir: &TempDir, id: SessionId) -> usize {
 
 /// A `tool_call` for `call`, pending.
 fn tool_call(call: &str, title: &str) -> String {
-    update(json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": title, "kind": "edit", "status": "pending"}))
+    update(
+        json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": title, "kind": "edit", "status": "pending"}),
+    )
 }
 
 /// The log's tool entries: each one's call id and status.
@@ -4776,8 +6154,10 @@ fn a_core_killed_while_a_long_line_arrives_applies_the_line_once() {
     let second = script.reached();
     let reply = script.gate();
     script
-        .step(update(json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "Run",
-            "kind": "execute", "status": "in_progress"})))
+        .step(update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "Run",
+            "kind": "execute", "status": "in_progress"}),
+        ))
         .step(ask("perm-1"))
         .step(format!("send-part {head}"));
     // 1.25 MiB of the 2 MiB line, then the rest once the core is killed.
@@ -4790,7 +6170,10 @@ fn a_core_killed_while_a_long_line_arrives_applies_the_line_once() {
     for piece in &pieces[20..] {
         script.step(format!("send-part {piece}"));
     }
-    script.step(format!("send-raw {tail}")).step(said("after")).step(stop("end_turn"));
+    script
+        .step(format!("send-raw {tail}"))
+        .step(said("after"))
+        .step(stop("end_turn"));
     let finished = script.reached();
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
@@ -4822,11 +6205,24 @@ fn a_core_killed_while_a_long_line_arrives_applies_the_line_once() {
     let records = checkpoint_parts(&blob);
     let kinds: Vec<char> = records.iter().map(|(kind, _, _)| *kind).collect();
     assert_eq!(kinds[0], 'B', "{kinds:?}");
-    let pieced = records.iter().filter(|(kind, _, partial)| *kind == 'S' && !partial.is_empty()).count();
-    assert!(pieced >= 2, "{pieced} segments hold part of the line: {kinds:?}");
-    let held: Vec<u8> = records.into_iter().flat_map(|(_, _, partial)| partial).collect();
+    let pieced = records
+        .iter()
+        .filter(|(kind, _, partial)| *kind == 'S' && !partial.is_empty())
+        .count();
+    assert!(
+        pieced >= 2,
+        "{pieced} segments hold part of the line: {kinds:?}"
+    );
+    let held: Vec<u8> = records
+        .into_iter()
+        .flat_map(|(_, _, partial)| partial)
+        .collect();
     let whole_line = format!("{head}{}{tail}", pieces.concat());
-    assert!(held.len() > 1024 * 1024, "the records hold {} bytes of the line", held.len());
+    assert!(
+        held.len() > 1024 * 1024,
+        "the records hold {} bytes of the line",
+        held.len()
+    );
     assert!(
         whole_line.as_bytes().starts_with(&held),
         "the records' {} bytes aren't the line's first bytes",
@@ -4843,14 +6239,22 @@ fn a_core_killed_while_a_long_line_arrives_applies_the_line_once() {
     dir.track(client.core_pid());
     client.reconnect_replay();
     let log = client.transcript_until(id, "has the turn's end", |log| {
-        says(log).last().map(String::as_str) == Some("agent: after") && *log.turn() == end(StopReason::EndTurn)
+        says(log).last().map(String::as_str) == Some("agent: after")
+            && *log.turn() == end(StopReason::EndTurn)
     });
-    assert_eq!(tool_calls(&log), [("call_1".to_owned(), ToolStatus::Completed)]);
+    assert_eq!(
+        tool_calls(&log),
+        [("call_1".to_owned(), ToolStatus::Completed)]
+    );
     let text = match tool_content(&log).as_slice() {
         [ToolItem::Text { text, .. }] => text.clone(),
         other => panic!("{} items, not the line's text", other.len()),
     };
-    assert!(text.starts_with(&pieces[0][..64]), "{}", &text[..text.len().min(64)]);
+    assert!(
+        text.starts_with(&pieces[0][..64]),
+        "{}",
+        &text[..text.len().min(64)]
+    );
     assert_eq!(notices(&log), Vec::<String>::new());
     assert!(!dir.logs().contains("truncated"), "{}", dir.logs());
 }
@@ -4860,7 +6264,10 @@ fn tool_calls_after_a_restart_keep_their_entries_across_a_core_kill() {
     let token = "token-agent-tools-restarted";
     let (mut dir, mut client) = agent_core("agent-tools-restarted", &[]);
     let (mut first, _) = continuable(&dir.path, "tools-restarted", RESUME_AND_LOAD);
-    first.step("expect session/prompt").step(tool_call("call_1", "Before")).step(stop("end_turn"));
+    first
+        .step("expect session/prompt")
+        .step(tool_call("call_1", "Before"))
+        .step(stop("end_turn"));
     let exit = first.gate();
     first.step("exit 1");
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&first.write()));
@@ -4919,7 +6326,10 @@ fn a_restarts_first_checkpoint_is_whole_after_a_partial_line() {
     let (mut dir, mut client) = agent_core("agent-restart-partial", &[]);
     let left = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"left by the first agent"#;
     let (mut first, _) = continuable(&dir.path, "restart-partial", RESUME_AND_LOAD);
-    first.step("expect session/prompt").step(said("first")).step(stop("end_turn"));
+    first
+        .step("expect session/prompt")
+        .step(said("first"))
+        .step(stop("end_turn"));
     let exit = first.gate();
     first.step(format!("send-part {left}")).step("exit 1");
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&first.write()));
@@ -4951,7 +6361,10 @@ fn a_restarts_first_checkpoint_is_whole_after_a_partial_line() {
     let blob = stored_blob(&dir, &mut client, id);
     let records = checkpoint_parts(&blob);
     assert_eq!(records[0].0, 'B');
-    assert!(String::from_utf8_lossy(&records[0].1).contains(RESTARTED), "the base is from before the restart");
+    assert!(
+        String::from_utf8_lossy(&records[0].1).contains(RESTARTED),
+        "the base is from before the restart"
+    );
     assert!(records.iter().all(|(_, _, partial)| partial.is_empty()));
     assert!(!String::from_utf8_lossy(&blob).contains("left by the first agent"));
 
@@ -4962,7 +6375,16 @@ fn a_restarts_first_checkpoint_is_whole_after_a_partial_line() {
     let log = client.transcript_until(id, "has the third prompt", |log| {
         says(log).last().map(String::as_str) == Some("user: three")
     });
-    assert_eq!(says(&log), ["user: one", "agent: first", "user: two", "agent: second", "user: three"]);
+    assert_eq!(
+        says(&log),
+        [
+            "user: one",
+            "agent: first",
+            "user: two",
+            "agent: second",
+            "user: three"
+        ]
+    );
 }
 
 // OpenSpec change `agents-prompt-context`, tasks 3.1–3.3: a prompt's
@@ -4973,11 +6395,21 @@ const EMBEDS: &str = r#"{"promptCapabilities":{"embeddedContext":true}}"#;
 
 /// A fake agent offering `capabilities` that takes session `s1` and
 /// answers one prompt per entry of `answers`, as [`agent_script`]'s.
-fn attaching_agent(dir: &TempDir, name: &str, capabilities: &str, answers: &[&str]) -> (PathBuf, PathBuf) {
+fn attaching_agent(
+    dir: &TempDir,
+    name: &str,
+    capabilities: &str,
+    answers: &[&str],
+) -> (PathBuf, PathBuf) {
     let (mut script, record) = initialized(&dir.path, name, capabilities);
-    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#);
     for answer in answers {
-        script.step("expect session/prompt").step(said(answer)).step(stop("end_turn"));
+        script
+            .step("expect session/prompt")
+            .step(said(answer))
+            .step(stop("end_turn"));
     }
     (script.write(), record)
 }
@@ -4987,7 +6419,12 @@ fn prompt_parts(record: &Path) -> Vec<Vec<Value>> {
     recorded(record)
         .into_iter()
         .filter(|value| value["method"] == "session/prompt")
-        .map(|value| value["params"]["prompt"].as_array().cloned().unwrap_or_default())
+        .map(|value| {
+            value["params"]["prompt"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
         .collect()
 }
 
@@ -4999,7 +6436,13 @@ fn attachments_root(dir: &TempDir) -> PathBuf {
 /// The store directories in `root`, sorted.
 fn stores_in(root: &Path) -> Vec<PathBuf> {
     let mut stores: Vec<PathBuf> = std::fs::read_dir(root)
-        .map(|entries| entries.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.is_dir()).collect())
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect()
+        })
         .unwrap_or_default();
     stores.sort();
     stores
@@ -5041,19 +6484,30 @@ fn text(upload: u64) -> client::PromptAttachment {
 }
 
 fn link(path: &str) -> client::PromptAttachment {
-    client::PromptAttachment::Link { path: path.into(), name: path.into() }
+    client::PromptAttachment::Link {
+        path: path.into(),
+        name: path.into(),
+    }
 }
 
 fn kept_text(id: u64, name: &str, text: &str) -> Attachment {
-    Attachment::Text { id: AttachmentId(id), name: name.into(), bytes: text.len() as u64 }
+    Attachment::Text {
+        id: AttachmentId(id),
+        name: name.into(),
+        bytes: text.len() as u64,
+    }
 }
 
 /// A part's URI ends in the store's file for `id`.
 fn names_kept(part: &Value, store: &Path, id: u64) -> bool {
-    let name = store.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    part["uri"].as_str().or(part["resource"]["uri"].as_str()).is_some_and(|uri| {
-        uri.starts_with("file:///") && uri.ends_with(&format!("/{name}/{id}"))
-    })
+    let name = store
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    part["uri"]
+        .as_str()
+        .or(part["resource"]["uri"].as_str())
+        .is_some_and(|uri| uri.starts_with("file:///") && uri.ends_with(&format!("/{name}/{id}")))
 }
 
 #[test]
@@ -5067,14 +6521,19 @@ fn an_attached_text_is_embedded_when_small_and_linked_to_its_kept_file_when_larg
     let large = format!("{}\n", "x".repeat(64 * 1024));
     client.attach_text(id, 1, "main.rs", small).unwrap();
     client.attach_text(id, 2, "cargo test", &large).unwrap();
-    client.prompt_with(id, "look", vec![text(1), text(2), link("notes.md")]).unwrap();
+    client
+        .prompt_with(id, "look", vec![text(1), text(2), link("notes.md")])
+        .unwrap();
     let log = client.transcript_until(id, "has the turn's end", ended(1));
     assert_eq!(
         user_attachments(&log, 0),
         [
             kept_text(1, "main.rs", small),
             kept_text(2, "cargo test", &large),
-            Attachment::Link { path: "notes.md".into(), name: "notes.md".into() },
+            Attachment::Link {
+                path: "notes.md".into(),
+                name: "notes.md".into()
+            },
         ]
     );
 
@@ -5093,7 +6552,13 @@ fn an_attached_text_is_embedded_when_small_and_linked_to_its_kept_file_when_larg
     assert!(names_kept(&parts[2], &store, 2), "{}", parts[2]);
     // A link's relative path is the agent's directory's.
     assert_eq!(parts[3]["type"], "resource_link");
-    assert!(parts[3]["uri"].as_str().is_some_and(|uri| uri.starts_with("file:///") && uri.ends_with("/notes.md")), "{}", parts[3]);
+    assert!(
+        parts[3]["uri"]
+            .as_str()
+            .is_some_and(|uri| uri.starts_with("file:///") && uri.ends_with("/notes.md")),
+        "{}",
+        parts[3]
+    );
 
     // Each reads back, from its attacher and after another attach.
     assert_eq!(client.read_attachment(id, 1).unwrap(), small);
@@ -5152,7 +6617,9 @@ fn each_attachment_refusal_says_why_and_a_refused_prompt_leaves_no_file() {
     // Refused at its begin, before any byte is sent (`agents-prompt-images`).
     assert_eq!(
         refusal(client.upload_begin(id, 2, client::UploadKind::Text, "big", 5 * 1024 * 1024 + 1)),
-        format!("session {id}: the attached text is 5242881 bytes, over the limit of 5242880 (5 MiB)")
+        format!(
+            "session {id}: the attached text is 5242881 bytes, over the limit of 5242880 (5 MiB)"
+        )
     );
     assert_eq!(
         client.read_attachment(id, 3).unwrap_err().message,
@@ -5161,7 +6628,10 @@ fn each_attachment_refusal_says_why_and_a_refused_prompt_leaves_no_file() {
     assert_eq!(files_in(&store), ["1"], "nothing refused was kept");
 
     // A refused prompt's uploads go, files and all, whatever refused it.
-    assert_eq!(refusal(client.prompt_with(id, "hi", vec![text(1)])), format!("session {id}: the agent isn't ready"));
+    assert_eq!(
+        refusal(client.prompt_with(id, "hi", vec![text(1)])),
+        format!("session {id}: the agent isn't ready")
+    );
     assert_eq!(files_in(&store), Vec::<String>::new());
     assert_eq!(
         refusal(client.prompt_with(id, "hi", vec![text(1)])),
@@ -5188,7 +6658,12 @@ fn each_attachment_refusal_says_why_and_a_refused_prompt_leaves_no_file() {
 /// Waits until `store` holds exactly `files`.
 fn holds(store: &Path, files: &[&str]) {
     let held = eventually(TIMEOUT, || files_in(store) == files);
-    assert!(held, "{} holds {:?}, not {files:?}", store.display(), files_in(store));
+    assert!(
+        held,
+        "{} holds {:?}, not {files:?}",
+        store.display(),
+        files_in(store)
+    );
 }
 
 /// Removes a kept text behind the core's back (read-only on Windows).
@@ -5206,7 +6681,9 @@ fn remove_behind(file: &Path) {
 /// The marker's keep time in `store`, in seconds since the epoch.
 fn marker_of(store: &Path) -> u64 {
     let text = std::fs::read_to_string(store.join("expires")).expect("a marker");
-    text.trim().parse().unwrap_or_else(|_| panic!("a marker of {text:?}"))
+    text.trim()
+        .parse()
+        .unwrap_or_else(|_| panic!("a marker of {text:?}"))
 }
 
 fn unix_now() -> u64 {
@@ -5225,8 +6702,13 @@ fn a_discarded_prompt_leaves_no_kept_text() {
     client.prompt(id, "one").unwrap();
     client.attach_text(id, 1, "notes", "queued\n").unwrap();
     client.prompt_with(id, "two", vec![text(1)]).unwrap();
-    let log = client.transcript_until(id, "has the prompt waiting", |log| *log.slot() != Slot::Empty);
-    assert_eq!(log.slot().attachments(), [kept_text(1, "notes", "queued\n")]);
+    let log = client.transcript_until(id, "has the prompt waiting", |log| {
+        *log.slot() != Slot::Empty
+    });
+    assert_eq!(
+        log.slot().attachments(),
+        [kept_text(1, "notes", "queued\n")]
+    );
     let store = the_store(&dir);
     assert_eq!(files_in(&store), ["1"]);
     client.unqueue(id).unwrap();
@@ -5253,7 +6735,10 @@ fn a_trimmed_entry_leaves_no_kept_text() {
     client.attach_text(id, 1, "notes", "trimmed\n").unwrap();
     client.prompt_with(id, "talk", vec![text(1)]).unwrap();
     let log = client.transcript_until(id, "has the turn's end", turn_is(end(StopReason::EndTurn)));
-    assert!(says(&log).iter().all(|line| line != "user: talk"), "the user entry was trimmed");
+    assert!(
+        says(&log).iter().all(|line| line != "user: talk"),
+        "the user entry was trimmed"
+    );
     holds(&the_store(&dir), &[]);
 }
 
@@ -5291,15 +6776,25 @@ fn a_text_gone_from_its_store_is_left_out_with_a_notice() {
     remove_behind(&the_store(&dir).join("1"));
     client.prompt_with(id, "look", vec![text(1)]).unwrap();
     let log = client.transcript_until(id, "has the turn's end", ended(1));
-    assert_eq!(user_attachments(&log, 0), [kept_text(1, "build log", "lost\n")]);
+    assert_eq!(
+        user_attachments(&log, 0),
+        [kept_text(1, "build log", "lost\n")]
+    );
     let notices = notices(&log);
     assert!(
-        notices.iter().any(|notice| notice == "the attached text \"build log\" is no longer kept, so the prompt went without it"),
+        notices.iter().any(|notice| notice
+            == "the attached text \"build log\" is no longer kept, so the prompt went without it"),
         "{notices:?}"
     );
-    assert_eq!(prompt_parts(&record)[0], [json!({"type": "text", "text": "look"})]);
+    assert_eq!(
+        prompt_parts(&record)[0],
+        [json!({"type": "text", "text": "look"})]
+    );
     let refusal = client.read_attachment(id, 1).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: attachment 1 is no longer kept"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: attachment 1 is no longer kept")
+    );
 }
 
 /// Task 3.2: a closed session's store stays with its marker for its keep
@@ -5309,7 +6804,10 @@ fn a_closed_sessions_store_keeps_its_marker_and_with_0_days_goes() {
     let (mut dir, mut client) = agent_core("attach-close", &[]);
     let (script, _) = agent_script(&dir, "close", &["kept", "gone"]);
     let (kept_id, _) = spawned(&mut client, &mut dir, client_agent(&script));
-    let zero = client::SpawnAgent { attachments_keep_days: Some(0), ..client_agent(&script) };
+    let zero = client::SpawnAgent {
+        attachments_keep_days: Some(0),
+        ..client_agent(&script)
+    };
     let (gone_id, _) = spawned(&mut client, &mut dir, zero);
     for id in [kept_id, gone_id] {
         client.transcript_until(id, "is ready", ready);
@@ -5338,7 +6836,10 @@ fn a_closed_sessions_store_keeps_its_marker_and_with_0_days_goes() {
         (before + 14 * 86_400..=unix_now() + 14 * 86_400).contains(&until),
         "kept until {until}, closed at {before}"
     );
-    assert!(eventually(TIMEOUT, || !gone_store.exists()), "the 0-day store outlived its session");
+    assert!(
+        eventually(TIMEOUT, || !gone_store.exists()),
+        "the 0-day store outlived its session"
+    );
 }
 
 /// Task 3.2: a core's start sweeps its attachments directory: a store
@@ -5360,7 +6861,10 @@ fn a_core_start_removes_a_store_whose_time_has_passed() {
     start_core(&dir.path, &[]).unwrap();
     let client = TestClient::hello(&dir.path, "token-attach-sweep");
     dir.track(client.core_pid());
-    assert!(eventually(TIMEOUT, || !past.exists()), "the passed store is still there");
+    assert!(
+        eventually(TIMEOUT, || !past.exists()),
+        "the passed store is still there"
+    );
     assert_eq!(files_in(&future), ["1", "expires"]);
     assert!(other.exists());
 }
@@ -5372,7 +6876,10 @@ fn a_session_with_its_own_attachments_directory_keeps_its_text_there() {
     let (mut dir, mut client) = agent_core("attach-own-dir", &[]);
     let (script, _) = agent_script(&dir, "own-dir", &[]);
     let own = dir.path.join("own");
-    let spawn = client::SpawnAgent { attachments_dir: Some(own.display().to_string()), ..client_agent(&script) };
+    let spawn = client::SpawnAgent {
+        attachments_dir: Some(own.display().to_string()),
+        ..client_agent(&script)
+    };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is ready", ready);
     client.attach_text(id, 1, "a", "here\n").unwrap();
@@ -5399,15 +6906,22 @@ fn a_waiting_prompt_keeps_its_attachment_across_a_core_restart() {
     let gate = script.gate();
     script.step(said("first turn")).step(stop("end_turn"));
     let finished = script.reached();
-    script.step("expect session/prompt").step(said("next turn")).step(stop("end_turn"));
+    script
+        .step("expect session/prompt")
+        .step(said("next turn"))
+        .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "one").unwrap();
     let log = client.transcript_until(id, "waits on the permission", blocked);
-    client.attach_text(id, 1, "notes", "across the kill\n").unwrap();
+    client
+        .attach_text(id, 1, "notes", "across the kill\n")
+        .unwrap();
     client.prompt_with(id, "two", vec![text(1)]).unwrap();
     // The answer's bytes follow the waiting prompt's checkpoint.
-    client.answer(id, permissions(&log)[0].0, Some("allow-once")).unwrap();
+    client
+        .answer(id, permissions(&log)[0].0, Some("allow-once"))
+        .unwrap();
     answered(&record, 1);
 
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {
@@ -5416,11 +6930,18 @@ fn a_waiting_prompt_keeps_its_attachment_across_a_core_restart() {
     });
     client.reconnect_replay();
     let log = client.transcript_until(id, "has the second turn's end", |log| {
-        says(log).contains(&"agent: next turn".to_owned()) && *log.turn() == end(StopReason::EndTurn)
+        says(log).contains(&"agent: next turn".to_owned())
+            && *log.turn() == end(StopReason::EndTurn)
     });
-    assert_eq!(user_attachments(&log, 1), [kept_text(1, "notes", "across the kill\n")]);
+    assert_eq!(
+        user_attachments(&log, 1),
+        [kept_text(1, "notes", "across the kill\n")]
+    );
     let parts = &prompt_parts(&record)[1];
-    assert_eq!(parts[1]["resource"]["text"], "across the kill\n", "{parts:?}");
+    assert_eq!(
+        parts[1]["resource"]["text"], "across the kill\n",
+        "{parts:?}"
+    );
     assert_eq!(files_in(&the_store(&dir)), ["1"]);
     assert_eq!(client.read_attachment(id, 1).unwrap(), "across the kill\n");
 }
@@ -5436,7 +6957,10 @@ fn an_agents_exit_keeps_its_texts_and_a_continue_sends_the_held_one() {
     script.step("expect session/prompt");
     let gate = script.gate();
     script.step("exit 1");
-    let spawn = client::SpawnAgent { attachments_keep_days: Some(0), ..client_agent(&script.write()) };
+    let spawn = client::SpawnAgent {
+        attachments_keep_days: Some(0),
+        ..client_agent(&script.write())
+    };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is ready", ready);
     client.attach_text(id, 1, "a", "sent\n").unwrap();
@@ -5446,11 +6970,14 @@ fn an_agents_exit_keeps_its_texts_and_a_continue_sends_the_held_one() {
     prompted(&first, &["fix it"]);
     gate.open();
     let log = kept(&mut client, id, "has the agent's exit", agent_exited);
-    assert_eq!(*log.slot(), Slot::Held {
-        text: "next".into(),
-        reason: HoldReason::AgentStopped,
-        attachments: vec![kept_text(2, "b", "held\n")],
-    });
+    assert_eq!(
+        *log.slot(),
+        Slot::Held {
+            text: "next".into(),
+            reason: HoldReason::AgentStopped,
+            attachments: vec![kept_text(2, "b", "held\n")],
+        }
+    );
     let store = the_store(&dir);
     assert_eq!(files_in(&store), ["1", "2"], "an exit removes nothing");
     assert_eq!(client.read_attachment(id, 1).unwrap(), "sent\n");
@@ -5466,14 +6993,19 @@ fn an_agents_exit_keeps_its_texts_and_a_continue_sends_the_held_one() {
     client.restart(id, &again.write()).unwrap();
     ready_again(&mut client, &mut dir, id);
     client.resend(id).unwrap();
-    client.transcript_until(id, "has the resent prompt's turn", |log| says(log).contains(&"agent: done".to_owned()));
+    client.transcript_until(id, "has the resent prompt's turn", |log| {
+        says(log).contains(&"agent: done".to_owned())
+    });
     let parts = &prompt_parts(&record)[0];
     assert_eq!(parts[0]["text"], "next");
     assert_eq!(parts[1]["resource"]["text"], "held\n", "{parts:?}");
 
     client.send(client::ToCore::Close(client::SessionRef { session: id }));
     exit_of(&mut client, id);
-    assert!(eventually(TIMEOUT, || !store.exists()), "the 0-day store outlived its session");
+    assert!(
+        eventually(TIMEOUT, || !store.exists()),
+        "the 0-day store outlived its session"
+    );
 }
 
 /// Task 3.2a: a prompt refused because the agent needs a login leaves no
@@ -5486,10 +7018,16 @@ fn a_prompt_refused_for_a_login_leaves_no_upload() {
     client.attach_text(id, 1, "a", "for later\n").unwrap();
     let store = the_store(&dir);
     let refusal = client.prompt_with(id, "hi", vec![text(1)]).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent needs a login"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent needs a login")
+    );
     assert_eq!(files_in(&store), Vec::<String>::new());
     let refusal = client.prompt_with(id, "hi", vec![text(1)]).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: this connection holds no upload 1"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: this connection holds no upload 1")
+    );
 }
 
 /// Task 3.2a: a text on an entry an attach left out of its page, and a
@@ -5510,8 +7048,15 @@ fn a_kept_text_on_a_fetched_entry_can_be_read() {
     let mut later = TestClient::hello(&dir.path, "later");
     later.attach_agent_paged(id, Some(64)).unwrap();
     let page = later.transcript(id);
-    assert!(page.window().is_some(), "the first entries are left out of a 64-byte page");
-    assert!(says(&page).iter().all(|line| line != "user: one"), "{:?}", says(&page));
+    assert!(
+        page.window().is_some(),
+        "the first entries are left out of a 64-byte page"
+    );
+    assert!(
+        says(&page).iter().all(|line| line != "user: one"),
+        "{:?}",
+        says(&page)
+    );
     let whole = later.fetch_to_start(id);
     assert_eq!(user_attachments(&whole, 0), [kept_text(1, "a", "early\n")]);
     assert_eq!(later.read_attachment(id, 1).unwrap(), "early\n");
@@ -5529,7 +7074,10 @@ fn a_kept_text_is_the_users_alone_and_read_only() {
     let store = the_store(&dir);
     let file = store.join("1");
     assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
-    assert!(std::fs::OpenOptions::new().write(true).open(&file).is_err(), "a kept text opens for writing");
+    assert!(
+        std::fs::OpenOptions::new().write(true).open(&file).is_err(),
+        "a kept text opens for writing"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -5541,7 +7089,11 @@ fn a_kept_text_is_the_users_alone_and_read_only() {
     #[cfg(windows)]
     {
         use brindle_remote_protocol::win::{Dacl, SYSTEM_SID, own_sid};
-        let private = |path: &Path| Dacl::of_path(path).unwrap().allows_only(&[&own_sid().unwrap(), SYSTEM_SID]);
+        let private = |path: &Path| {
+            Dacl::of_path(path)
+                .unwrap()
+                .allows_only(&[&own_sid().unwrap(), SYSTEM_SID])
+        };
         assert!(private(&attachments_root(&dir)));
         assert!(private(&store));
         // A file takes its DACL from its directory by inheritance, and an
@@ -5569,12 +7121,22 @@ mod images {
 
     /// A fake agent offering `capabilities`, its prompts summed up, that
     /// answers `answers` prompts; gives the script, the summaries' file.
-    fn summing_agent(dir: &TempDir, name: &str, capabilities: &str, answers: &[&str]) -> (PathBuf, PathBuf) {
+    fn summing_agent(
+        dir: &TempDir,
+        name: &str,
+        capabilities: &str,
+        answers: &[&str],
+    ) -> (PathBuf, PathBuf) {
         let (mut script, _) = initialized(&dir.path, name, capabilities);
         let summaries = script.record_prompts();
-        script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#);
+        script
+            .step("expect session/new")
+            .step(r#"respond {"sessionId":"s1"}"#);
         for answer in answers {
-            script.step("expect session/prompt").step(said(answer)).step(stop("end_turn"));
+            script
+                .step("expect session/prompt")
+                .step(said(answer))
+                .step(stop("end_turn"));
         }
         (script.write(), summaries)
     }
@@ -5602,10 +7164,17 @@ mod images {
         let (id, _) = spawned(&mut client, &mut dir, client_agent(&script));
         client.transcript_until(id, "is ready", ready);
         let image = png_bytes(5 * MIB, 1);
-        client.upload(id, 1, client::UploadKind::Png, "shot.png", &image).unwrap();
-        client.prompt_with(id, "what is this?", vec![upload(1)]).unwrap();
+        client
+            .upload(id, 1, client::UploadKind::Png, "shot.png", &image)
+            .unwrap();
+        client
+            .prompt_with(id, "what is this?", vec![upload(1)])
+            .unwrap();
         let log = client.transcript_until(id, "has the turn's end", ended(1));
-        assert_eq!(user_attachments(&log, 0), [kept_image(1, "shot.png", image.len())]);
+        assert_eq!(
+            user_attachments(&log, 0),
+            [kept_image(1, "shot.png", image.len())]
+        );
         let parts = &prompt_summaries(&summaries)[0];
         assert_eq!(parts[0], json!({"type": "text", "bytes": 13}));
         assert_eq!(
@@ -5613,12 +7182,24 @@ mod images {
             json!({"type": "image", "mimeType": "image/png", "bytes": image.len(), "hash": hash(&image)})
         );
         let store = the_store(&dir);
-        assert_eq!(std::fs::read(store.join("1")).unwrap(), image, "kept as sent");
-        assert!(std::fs::metadata(store.join("1")).unwrap().permissions().readonly());
+        assert_eq!(
+            std::fs::read(store.join("1")).unwrap(),
+            image,
+            "kept as sent"
+        );
+        assert!(
+            std::fs::metadata(store.join("1"))
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
         let read = client.read_bytes(id, 1).unwrap();
         assert_eq!((read.len(), hash(&read)), (image.len(), hash(&image)));
         // A read from past the end is empty, with the whole length.
-        assert_eq!(client.read_piece(id, 1, image.len() as u64).unwrap(), (Vec::new(), image.len() as u64));
+        assert_eq!(
+            client.read_piece(id, 1, image.len() as u64).unwrap(),
+            (Vec::new(), image.len() as u64)
+        );
     }
 
     /// Task 3.1: an agent that doesn't take images gets a link to the kept
@@ -5630,7 +7211,9 @@ mod images {
         let (id, _) = spawned(&mut client, &mut dir, client_agent(&script));
         client.transcript_until(id, "is ready", ready);
         let image = png_bytes(300 * 1024, 2);
-        client.upload(id, 1, client::UploadKind::Png, "shot.png", &image).unwrap();
+        client
+            .upload(id, 1, client::UploadKind::Png, "shot.png", &image)
+            .unwrap();
         client.prompt_with(id, "look", vec![upload(1)]).unwrap();
         client.transcript_until(id, "has the turn's end", ended(1));
         let store = the_store(&dir);
@@ -5648,22 +7231,39 @@ mod images {
         let (mut dir, mut client) = agent_core("image-8mib", &[]);
         let (mut script, _) = initialized(&dir.path, "image-8mib", SEES);
         let summaries = script.record_prompts();
-        script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#);
+        script
+            .step("expect session/new")
+            .step(r#"respond {"sessionId":"s1"}"#);
         // It reads nothing more until the prompt has gone to its holder.
         let gate = script.gate();
-        script.step("expect session/prompt").step(said("two pictures")).step(stop("end_turn"));
+        script
+            .step("expect session/prompt")
+            .step(said("two pictures"))
+            .step(stop("end_turn"));
         let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
         client.transcript_until(id, "is ready", ready);
         let (one, two) = (png_bytes(4 * MIB, 3), png_bytes(4 * MIB, 4));
-        client.upload(id, 1, client::UploadKind::Png, "one.png", &one).unwrap();
-        client.upload(id, 2, client::UploadKind::Png, "two.png", &two).unwrap();
-        client.prompt_with(id, "compare", vec![upload(1), upload(2)]).unwrap();
+        client
+            .upload(id, 1, client::UploadKind::Png, "one.png", &one)
+            .unwrap();
+        client
+            .upload(id, 2, client::UploadKind::Png, "two.png", &two)
+            .unwrap();
+        client
+            .prompt_with(id, "compare", vec![upload(1), upload(2)])
+            .unwrap();
         gate.open();
         client.transcript_until(id, "has the turn's end", ended(1));
         let parts = &prompt_summaries(&summaries)[0];
         assert_eq!(parts.len(), 3, "{parts:?}");
-        assert_eq!((parts[1]["bytes"].clone(), parts[1]["hash"].clone()), (json!(one.len()), json!(hash(&one))));
-        assert_eq!((parts[2]["bytes"].clone(), parts[2]["hash"].clone()), (json!(two.len()), json!(hash(&two))));
+        assert_eq!(
+            (parts[1]["bytes"].clone(), parts[1]["hash"].clone()),
+            (json!(one.len()), json!(hash(&one)))
+        );
+        assert_eq!(
+            (parts[2]["bytes"].clone(), parts[2]["hash"].clone()),
+            (json!(two.len()), json!(hash(&two)))
+        );
     }
 
     /// Task 3.1 (design decision 3): a 3 MiB text, controls and all, is
@@ -5681,7 +7281,11 @@ mod images {
         client.prompt_with(id, "why?", vec![upload(1)]).unwrap();
         client.transcript_until(id, "has the turn's end", ended(1));
         let store = the_store(&dir);
-        assert_eq!(std::fs::read(store.join("1")).unwrap(), text.as_bytes(), "kept as sent, not cleaned");
+        assert_eq!(
+            std::fs::read(store.join("1")).unwrap(),
+            text.as_bytes(),
+            "kept as sent, not cleaned"
+        );
         let parts = &prompt_summaries(&summaries)[0];
         assert_eq!(parts[1]["type"], "resource_link", "{parts:?}");
         assert!(names_kept(&parts[1], &store, 1), "{}", parts[1]);
@@ -5707,7 +7311,9 @@ mod images {
         let store = the_store(&dir);
         assert_eq!(files_in(&store), Vec::<String>::new());
 
-        client.upload_begin(id, 2, client::UploadKind::Png, "b.png", 64).unwrap();
+        client
+            .upload_begin(id, 2, client::UploadKind::Png, "b.png", 64)
+            .unwrap();
         client.upload_pieces(id, 2, &png_bytes(20, 5));
         assert_eq!(
             refusal(client.upload_end(id, 2)),
@@ -5715,14 +7321,22 @@ mod images {
         );
         assert_eq!(files_in(&store), Vec::<String>::new());
 
-        client.upload_begin(id, 3, client::UploadKind::Png, "c.png", 8).unwrap();
+        client
+            .upload_begin(id, 3, client::UploadKind::Png, "c.png", 8)
+            .unwrap();
         assert_eq!(
             refusal(client.upload_begin(id, 4, client::UploadKind::Png, "d.png", 8)),
-            format!("session {id}: upload 3 is still being sent on this connection; one upload goes at a time")
+            format!(
+                "session {id}: upload 3 is still being sent on this connection; one upload goes at a time"
+            )
         );
         client.upload_pieces(id, 3, &png_bytes(8, 6));
         client.upload_end(id, 3).unwrap();
-        assert_eq!(files_in(&store), ["3"], "ids stay taken: 1 and 2 were refused");
+        assert_eq!(
+            files_in(&store),
+            ["3"],
+            "ids stay taken: 1 and 2 were refused"
+        );
 
         let text = b"not \xff utf-8";
         assert_eq!(
@@ -5733,7 +7347,9 @@ mod images {
 
         // A connection that goes mid-upload abandons it, and its untaken
         // upload goes with it.
-        client.upload_begin(id, 6, client::UploadKind::Png, "f.png", 4 * MIB).unwrap();
+        client
+            .upload_begin(id, 6, client::UploadKind::Png, "f.png", 4 * MIB)
+            .unwrap();
         client.upload_pieces(id, 6, &png_bytes(MIB, 7));
         holds(&store, &["3", "5"]);
         drop(client);
@@ -5757,15 +7373,22 @@ mod images {
         let gate = script.gate();
         script.step(said("first turn")).step(stop("end_turn"));
         let finished = script.reached();
-        script.step("expect session/prompt").step(said("next turn")).step(stop("end_turn"));
+        script
+            .step("expect session/prompt")
+            .step(said("next turn"))
+            .step(stop("end_turn"));
         let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
         client.transcript_until(id, "is ready", ready);
         client.prompt(id, "one").unwrap();
         let log = client.transcript_until(id, "waits on the permission", blocked);
         let image = png_bytes(MIB + 7, 8);
-        client.upload(id, 1, client::UploadKind::Png, "shot.png", &image).unwrap();
+        client
+            .upload(id, 1, client::UploadKind::Png, "shot.png", &image)
+            .unwrap();
         client.prompt_with(id, "two", vec![upload(1)]).unwrap();
-        client.answer(id, permissions(&log)[0].0, Some("allow-once")).unwrap();
+        client
+            .answer(id, permissions(&log)[0].0, Some("allow-once"))
+            .unwrap();
         answered(&record, 1);
 
         let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {
@@ -5774,9 +7397,13 @@ mod images {
         });
         client.reconnect_replay();
         let log = client.transcript_until(id, "has the second turn's end", |log| {
-            says(log).contains(&"agent: next turn".to_owned()) && *log.turn() == end(StopReason::EndTurn)
+            says(log).contains(&"agent: next turn".to_owned())
+                && *log.turn() == end(StopReason::EndTurn)
         });
-        assert_eq!(user_attachments(&log, 1), [kept_image(1, "shot.png", image.len())]);
+        assert_eq!(
+            user_attachments(&log, 1),
+            [kept_image(1, "shot.png", image.len())]
+        );
         let parts = &prompt_summaries(&summaries)[1];
         assert_eq!(parts[1]["hash"], json!(hash(&image)), "{parts:?}");
         assert_eq!(files_in(&the_store(&dir)), ["1"]);
@@ -5791,7 +7418,9 @@ mod images {
         let (script, _) = agent_script(&dir, "image-in-flight", &[]);
         let (id, _) = spawned(&mut client, &mut dir, detached(&script));
         client.transcript_until(id, "is ready", ready);
-        client.upload_begin(id, 1, client::UploadKind::Png, "shot.png", 2 * MIB).unwrap();
+        client
+            .upload_begin(id, 1, client::UploadKind::Png, "shot.png", 2 * MIB)
+            .unwrap();
         client.upload_pieces(id, 1, &png_bytes(MIB, 9));
         let store = the_store(&dir);
         holds(&store, &["1"]);
@@ -5807,15 +7436,27 @@ mod images {
 // OpenSpec change `agents-option-defaults`: a profile's starting values.
 
 fn starting(option: &str, text: &str) -> client::StartingOption {
-    client::StartingOption { option: option.into(), value: client::StartingValue::Text { text: text.into() } }
+    client::StartingOption {
+        option: option.into(),
+        value: client::StartingValue::Text { text: text.into() },
+    }
 }
 
 /// The `session/set_*` requests the agent was sent, with their params.
 fn sets(record: &Path) -> Vec<(String, Value)> {
     recorded(record)
         .iter()
-        .filter(|line| line["method"].as_str().is_some_and(|method| method.starts_with("session/set_")))
-        .map(|line| (line["method"].as_str().unwrap_or_default().to_owned(), line["params"].clone()))
+        .filter(|line| {
+            line["method"]
+                .as_str()
+                .is_some_and(|method| method.starts_with("session/set_"))
+        })
+        .map(|line| {
+            (
+                line["method"].as_str().unwrap_or_default().to_owned(),
+                line["params"].clone(),
+            )
+        })
         .collect()
 }
 
@@ -5828,7 +7469,10 @@ fn starting_values_are_set_in_order_before_the_agent_is_ready_and_then_the_promp
     // The model first, then the mode: request 4; the one the agent
     // doesn't offer is a notice, then the toggle it refuses.
     script
-        .step(format!("respond {}", json!({"configOptions": config_options("sonnet")})))
+        .step(format!(
+            "respond {}",
+            json!({"configOptions": config_options("sonnet")})
+        ))
         .step("expect session/set_mode")
         .step("respond {}")
         .step("expect session/set_config_option")
@@ -5841,17 +7485,25 @@ fn starting_values_are_set_in_order_before_the_agent_is_ready_and_then_the_promp
             starting("mode", "Plan"),
             starting("speed", "fast"),
             starting("model", "Sonnet"),
-            client::StartingOption { option: "Fast".into(), value: client::StartingValue::Flag { on: true } },
+            client::StartingOption {
+                option: "Fast".into(),
+                value: client::StartingValue::Flag { on: true },
+            },
         ],
         ..client_agent(&script.write())
     };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
     until("the agent gets the model's set", TIMEOUT, || {
-        methods(&record).contains(&"session/set_config_option".to_owned()).then_some(())
+        methods(&record)
+            .contains(&"session/set_config_option".to_owned())
+            .then_some(())
     });
     // Not ready while a value is set: a prompt is refused, not queued.
     let refusal = client.prompt(id, "hi").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: the agent isn't ready"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: the agent isn't ready")
+    );
     let log = client.transcript(id);
     assert_eq!(*log.agent(), AgentState::Starting);
     assert_eq!(log.options().len(), 3);
@@ -5874,12 +7526,24 @@ fn starting_values_are_set_in_order_before_the_agent_is_ready_and_then_the_promp
     assert_eq!(
         sets(&record),
         [
-            ("session/set_config_option".to_owned(), json!({"sessionId": "s1", "configId": "model", "value": "sonnet"})),
-            ("session/set_mode".to_owned(), json!({"sessionId": "s1", "modeId": "plan"})),
-            ("session/set_config_option".to_owned(), json!({"sessionId": "s1", "configId": "fast", "type": "boolean", "value": true})),
+            (
+                "session/set_config_option".to_owned(),
+                json!({"sessionId": "s1", "configId": "model", "value": "sonnet"})
+            ),
+            (
+                "session/set_mode".to_owned(),
+                json!({"sessionId": "s1", "modeId": "plan"})
+            ),
+            (
+                "session/set_config_option".to_owned(),
+                json!({"sessionId": "s1", "configId": "fast", "type": "boolean", "value": true})
+            ),
         ]
     );
-    assert_eq!(methods(&record).last().map(String::as_str), Some("session/prompt"));
+    assert_eq!(
+        methods(&record).last().map(String::as_str),
+        Some("session/prompt")
+    );
 }
 
 #[test]
@@ -5887,10 +7551,15 @@ fn a_continuing_spawn_sends_no_set_and_a_continue_sets_the_kept_value_back() {
     let (mut dir, mut client) = agent_core("agent-starting-continue", &[]);
     // A spawn continuing a conversation.
     let (mut script, record) = initialized(&dir.path, "starting-continuing", RESUME_ONLY);
-    script.step("expect session/resume").step(options_answer("default", false));
+    script
+        .step("expect session/resume")
+        .step(options_answer("default", false));
     let cwd = dir.path.display().to_string();
     let spawn = client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: "s1".into(), cwd }),
+        conversation: Some(client::AgentConversation {
+            id: "s1".into(),
+            cwd,
+        }),
         options: vec![starting("mode", "plan")],
         ..client_agent(&script.write())
     };
@@ -5907,9 +7576,14 @@ fn a_continuing_spawn_sends_no_set_and_a_continue_sets_the_kept_value_back() {
     script.step("expect session/set_mode").step("respond {}");
     let gate = script.gate();
     script.step("exit 1");
-    let spawn = client::SpawnAgent { options: vec![starting("mode", "plan")], ..detached(&script.write()) };
+    let spawn = client::SpawnAgent {
+        options: vec![starting("mode", "plan")],
+        ..detached(&script.write())
+    };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
-    client.transcript_until(id, "is ready in plan", |log| ready(log) && current(log, "mode").as_deref() == Some("plan"));
+    client.transcript_until(id, "is ready in plan", |log| {
+        ready(log) && current(log, "mode").as_deref() == Some("plan")
+    });
     gate.open();
     client.transcript_until(id, "has the agent's exit", agent_exited);
     let (mut again, record) = initialized(&dir.path, "starting-set-again", RESUME_ONLY);
@@ -5921,17 +7595,30 @@ fn a_continuing_spawn_sends_no_set_and_a_continue_sets_the_kept_value_back() {
     client.restart(id, &again.write()).unwrap();
     let log = ready_again(&mut client, &mut dir, id);
     assert_eq!(current(&log, "mode").as_deref(), Some("plan"));
-    assert_eq!(methods(&record), ["initialize", "session/resume", "session/set_mode"]);
-    assert_eq!(notices(&log).last().map(String::as_str), Some(SET_BACK_MODE));
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/resume", "session/set_mode"]
+    );
+    assert_eq!(
+        notices(&log).last().map(String::as_str),
+        Some(SET_BACK_MODE)
+    );
 }
 
 #[test]
 fn a_spawn_past_the_starting_values_bounds_is_refused_and_nothing_starts() {
     let (_dir, mut client) = agent_core("agent-starting-bounds", &[]);
-    let options = (0..=client::MAX_STARTING_OPTIONS).map(|n| starting(&format!("o{n}"), "x")).collect();
-    let refusal = client.spawn_agent_reply(client::SpawnAgent { options, ..client_agent(Path::new("x")) });
+    let options = (0..=client::MAX_STARTING_OPTIONS)
+        .map(|n| starting(&format!("o{n}"), "x"))
+        .collect();
+    let refusal = client.spawn_agent_reply(client::SpawnAgent {
+        options,
+        ..client_agent(Path::new("x"))
+    });
     match refusal {
-        ToClient::Error(error) => assert_eq!(error.message, "a session takes at most 32 starting values"),
+        ToClient::Error(error) => {
+            assert_eq!(error.message, "a session takes at most 32 starting values")
+        }
         other => panic!("expected ERROR, got {other:?}"),
     }
     let refusal = client.spawn_agent_reply(client::SpawnAgent {
@@ -5940,7 +7627,10 @@ fn a_spawn_past_the_starting_values_bounds_is_refused_and_nothing_starts() {
     });
     match refusal {
         ToClient::Error(error) => {
-            assert_eq!(error.message, "a starting value's option or text holds a control character");
+            assert_eq!(
+                error.message,
+                "a starting value's option or text holds a control character"
+            );
         }
         other => panic!("expected ERROR, got {other:?}"),
     }
@@ -5955,7 +7645,10 @@ fn a_set_out_at_a_core_kill_is_answered_to_the_new_core_and_the_rest_are_set() {
     script.step("expect session/set_config_option");
     let late = script.gate();
     script
-        .step(format!("respond {}", json!({"configOptions": config_options("sonnet")})))
+        .step(format!(
+            "respond {}",
+            json!({"configOptions": config_options("sonnet")})
+        ))
         .step("expect session/set_mode")
         .step("respond {}");
     let spawn = client::SpawnAgent {
@@ -5964,21 +7657,32 @@ fn a_set_out_at_a_core_kill_is_answered_to_the_new_core_and_the_rest_are_set() {
     };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
     until("the agent gets the model's set", TIMEOUT, || {
-        methods(&record).contains(&"session/set_config_option".to_owned()).then_some(())
+        methods(&record)
+            .contains(&"session/set_config_option".to_owned())
+            .then_some(())
     });
 
     let mut client = kill_and_restart_core(&mut dir, &mut client, token, || {});
     client.reconnect_replay();
     let log = client.transcript(id);
     assert_eq!(*log.agent(), AgentState::Starting);
-    assert_eq!(current(&log, "model").as_deref(), Some("opus"), "the old value until the agent says");
+    assert_eq!(
+        current(&log, "model").as_deref(),
+        Some("opus"),
+        "the old value until the agent says"
+    );
     late.open();
     let log = client.transcript_until(id, "is ready", ready);
     assert_eq!(current(&log, "model").as_deref(), Some("sonnet"));
     assert_eq!(current(&log, "mode").as_deref(), Some("plan"));
     assert_eq!(
         methods(&record),
-        ["initialize", "session/new", "session/set_config_option", "session/set_mode"]
+        [
+            "initialize",
+            "session/new",
+            "session/set_config_option",
+            "session/set_mode"
+        ]
     );
 }
 
@@ -5988,7 +7692,10 @@ fn a_set_out_at_a_core_kill_is_answered_to_the_new_core_and_the_rest_are_set() {
 fn terminal_request(id: &str, method: &str, params: Value) -> String {
     let mut params = params;
     params["sessionId"] = json!("s1");
-    format!("send {}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+    format!(
+        "send {}",
+        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+    )
 }
 
 /// The response the agent recorded to its request `id`.
@@ -6021,33 +7728,73 @@ fn an_agent_runs_a_command_on_its_host_and_reads_it_back() {
                 "env": [{"name": "GREETING", "value": "hi"}], "cwd": work.display().to_string()}),
         ))
         .step(r#"expect-response "t1""#)
-        .step(update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "greet",
+        .step(update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "greet",
             "kind": "execute", "status": "in_progress",
-            "content": [{"type": "terminal", "terminalId": "brindle-1"}]})))
-        .step(terminal_request("t2", "terminal/wait_for_exit", json!({"terminalId": "brindle-1"})))
+            "content": [{"type": "terminal", "terminalId": "brindle-1"}]}),
+        ))
+        .step(terminal_request(
+            "t2",
+            "terminal/wait_for_exit",
+            json!({"terminalId": "brindle-1"}),
+        ))
         .step(r#"expect-response "t2""#)
-        .step(terminal_request("t3", "terminal/output", json!({"terminalId": "brindle-1"})))
+        .step(terminal_request(
+            "t3",
+            "terminal/output",
+            json!({"terminalId": "brindle-1"}),
+        ))
         .step(r#"expect-response "t3""#)
-        .step(terminal_request("t4", "terminal/release", json!({"terminalId": "brindle-1"})))
+        .step(terminal_request(
+            "t4",
+            "terminal/release",
+            json!({"terminalId": "brindle-1"}),
+        ))
         .step(r#"expect-response "t4""#)
-        .step(terminal_request("t5", "terminal/output", json!({"terminalId": "brindle-1"})))
+        .step(terminal_request(
+            "t5",
+            "terminal/output",
+            json!({"terminalId": "brindle-1"}),
+        ))
         .step(r#"expect-response "t5""#)
         .step(stop("end_turn"));
-    let spawn = client::SpawnAgent { terminals: true, ..client_agent(&script.write()) };
+    let spawn = client::SpawnAgent {
+        terminals: true,
+        ..client_agent(&script.write())
+    };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is ready", ready);
     let offered = recorded(&record);
-    assert_eq!(offered[0]["params"]["clientCapabilities"]["terminal"], json!(true));
+    assert_eq!(
+        offered[0]["params"]["clientCapabilities"]["terminal"],
+        json!(true)
+    );
     client.prompt(id, "greet").unwrap();
     let log = client.transcript_until(id, "has the turn's end", ended(0));
 
-    assert_eq!(response_to(&record, "t1")["result"], json!({"terminalId": "brindle-1"}));
-    assert_eq!(response_to(&record, "t2")["result"], json!({"exitCode": 3, "signal": null}));
+    assert_eq!(
+        response_to(&record, "t1")["result"],
+        json!({"terminalId": "brindle-1"})
+    );
+    assert_eq!(
+        response_to(&record, "t2")["result"],
+        json!({"exitCode": 3, "signal": null})
+    );
     let read = response_to(&record, "t3")["result"].clone();
     assert_eq!(read["output"], json!(format!("hi\n{}\n", work.display())));
-    assert_eq!((read["truncated"].clone(), read["exitStatus"]["exitCode"].clone()), (json!(false), json!(3)));
+    assert_eq!(
+        (
+            read["truncated"].clone(),
+            read["exitStatus"]["exitCode"].clone()
+        ),
+        (json!(false), json!(3))
+    );
     assert_eq!(response_to(&record, "t4")["result"], json!({}));
-    assert_eq!(response_to(&record, "t5")["error"]["code"], json!(-32602), "released");
+    assert_eq!(
+        response_to(&record, "t5")["error"]["code"],
+        json!(-32602),
+        "released"
+    );
 
     // Its tool call shows the command, its directory, its output and exit.
     let output = log
@@ -6060,8 +7807,17 @@ fn an_agent_runs_a_command_on_its_host_and_reads_it_back() {
             _ => None,
         })
         .expect("the tool call's output");
-    assert!(output.command.as_deref().is_some_and(|command| command.starts_with("sh -c ")), "{output:?}");
-    assert_eq!(output.cwd.as_deref(), Some(work.display().to_string().as_str()));
+    assert!(
+        output
+            .command
+            .as_deref()
+            .is_some_and(|command| command.starts_with("sh -c ")),
+        "{output:?}"
+    );
+    assert_eq!(
+        output.cwd.as_deref(),
+        Some(work.display().to_string().as_str())
+    );
     assert_eq!(&*output.text, format!("hi\n{}\n", work.display()));
     assert_eq!(output.exit, Some(Exit::Code { code: 3 }));
     // Only the agent's session is listed.
@@ -6077,12 +7833,19 @@ fn an_agent_not_offered_terminals_is_refused_them() {
     let (mut script, record) = started(&dir.path, "no-terminal");
     script
         .step("expect session/prompt")
-        .step(terminal_request("t1", "terminal/create", json!({"command": "true"})))
+        .step(terminal_request(
+            "t1",
+            "terminal/create",
+            json!({"command": "true"}),
+        ))
         .step(r#"expect-response "t1""#)
         .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, client_agent(&script.write()));
     client.transcript_until(id, "is ready", ready);
-    assert_eq!(recorded(&record)[0]["params"]["clientCapabilities"].get("terminal"), None);
+    assert_eq!(
+        recorded(&record)[0]["params"]["clientCapabilities"].get("terminal"),
+        None
+    );
     client.prompt(id, "go").unwrap();
     client.transcript_until(id, "has the turn's end", ended(0));
     assert_eq!(response_to(&record, "t1")["error"]["code"], json!(-32601));
@@ -6098,7 +7861,9 @@ fn written_pid(file: &Path) -> u32 {
 
 #[cfg(target_os = "linux")]
 fn gone(pid: u32) -> bool {
-    eventually(limit(Duration::from_secs(10)), || !Path::new(&format!("/proc/{pid}")).exists())
+    eventually(limit(Duration::from_secs(10)), || {
+        !Path::new(&format!("/proc/{pid}")).exists()
+    })
 }
 
 /// Task 3.2, decision 5: the agent's exit ends its running command.
@@ -6118,13 +7883,18 @@ fn an_agents_exit_ends_its_command() {
         .step(r#"expect-response "t1""#)
         .step(format!("wait-file {}", pid_file.display()))
         .step("exit 0");
-    let spawn = client::SpawnAgent { terminals: true, ..client_agent(&script.write()) };
+    let spawn = client::SpawnAgent {
+        terminals: true,
+        ..client_agent(&script.write())
+    };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
     let pid = written_pid(&pid_file);
     dir.track(pid);
-    client.transcript_until(id, "has exited", |log| matches!(log.agent(), AgentState::Exited { .. }));
+    client.transcript_until(id, "has exited", |log| {
+        matches!(log.agent(), AgentState::Exited { .. })
+    });
     assert!(gone(pid), "the command {pid} outlived its agent");
 }
 
@@ -6145,23 +7915,46 @@ fn an_agent_kills_a_command_and_holds_at_most_eight() {
     script
         .step(r#"expect-response "k1""#)
         .step(format!("wait-file {}", pid_file.display()))
-        .step(terminal_request("k2", "terminal/kill", json!({"terminalId": "brindle-1"})))
+        .step(terminal_request(
+            "k2",
+            "terminal/kill",
+            json!({"terminalId": "brindle-1"}),
+        ))
         .step(r#"expect-response "k2""#)
-        .step(terminal_request("k3", "terminal/wait_for_exit", json!({"terminalId": "brindle-1"})))
+        .step(terminal_request(
+            "k3",
+            "terminal/wait_for_exit",
+            json!({"terminalId": "brindle-1"}),
+        ))
         .step(r#"expect-response "k3""#);
     for n in 2..=9 {
         let id = format!("c{n}");
         script
-            .step(terminal_request(&id, "terminal/create", json!({"command": "true"})))
+            .step(terminal_request(
+                &id,
+                "terminal/create",
+                json!({"command": "true"}),
+            ))
             .step(format!(r#"expect-response "{id}""#));
     }
     script
-        .step(terminal_request("r1", "terminal/release", json!({"terminalId": "brindle-1"})))
+        .step(terminal_request(
+            "r1",
+            "terminal/release",
+            json!({"terminalId": "brindle-1"}),
+        ))
         .step(r#"expect-response "r1""#)
-        .step(terminal_request("c10", "terminal/create", json!({"command": "true"})))
+        .step(terminal_request(
+            "c10",
+            "terminal/create",
+            json!({"command": "true"}),
+        ))
         .step(r#"expect-response "c10""#)
         .step(stop("end_turn"));
-    let spawn = client::SpawnAgent { terminals: true, ..client_agent(&script.write()) };
+    let spawn = client::SpawnAgent {
+        terminals: true,
+        ..client_agent(&script.write())
+    };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
@@ -6170,15 +7963,28 @@ fn an_agent_kills_a_command_and_holds_at_most_eight() {
     client.transcript_until(id, "has the turn's end", ended(0));
 
     assert_eq!(response_to(&record, "k2")["result"], json!({}));
-    assert_eq!(response_to(&record, "k3")["result"], json!({"exitCode": null, "signal": null}), "killed");
+    assert_eq!(
+        response_to(&record, "k3")["result"],
+        json!({"exitCode": null, "signal": null}),
+        "killed"
+    );
     assert!(gone(pid), "the killed command {pid} still runs");
     for n in 2..=8 {
-        assert_eq!(response_to(&record, &format!("c{n}"))["result"], json!({"terminalId": format!("brindle-{n}")}));
+        assert_eq!(
+            response_to(&record, &format!("c{n}"))["result"],
+            json!({"terminalId": format!("brindle-{n}")})
+        );
     }
     let refused = response_to(&record, "c9")["error"].clone();
-    assert_eq!(refused["message"], json!("an agent holds at most 8 terminals; release one first"));
+    assert_eq!(
+        refused["message"],
+        json!("an agent holds at most 8 terminals; release one first")
+    );
     assert_eq!(response_to(&record, "r1")["result"], json!({}));
-    assert_eq!(response_to(&record, "c10")["result"], json!({"terminalId": "brindle-9"}));
+    assert_eq!(
+        response_to(&record, "c10")["result"],
+        json!({"terminalId": "brindle-9"})
+    );
 }
 
 /// Task 3.2, decision 5: a new core hangs up the command the last one ran
@@ -6205,13 +8011,18 @@ fn a_core_restart_ends_an_agents_command_and_answers_its_wait() {
         .step(terminal_request("t3", "terminal/output", json!({"terminalId": "brindle-1"})))
         .step(r#"expect-response "t3""#)
         .step(stop("end_turn"));
-    let spawn = client::SpawnAgent { terminals: true, ..detached(&script.write()) };
+    let spawn = client::SpawnAgent {
+        terminals: true,
+        ..detached(&script.write())
+    };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "go").unwrap();
     let pid = written_pid(&pid_file);
     dir.track(pid);
-    client.transcript_until(id, "has read the wait", |log| says(log).contains(&"agent: waiting".to_owned()));
+    client.transcript_until(id, "has read the wait", |log| {
+        says(log).contains(&"agent: waiting".to_owned())
+    });
     // A round trip: the wait's checkpoint is in the holder's connection.
     listed(&mut client, id);
 
@@ -6224,10 +8035,14 @@ fn a_core_restart_ends_an_agents_command_and_answers_its_wait() {
     let log = client.transcript_until(id, "has the turn's end", ended(1));
     assert!(gone(pid), "the command {pid} outlived the core that ran it");
     let error = response_to(&record, "t2")["error"].clone();
-    assert_eq!(error["message"], json!("the terminal server restarted and ended the command"));
+    assert_eq!(
+        error["message"],
+        json!("the terminal server restarted and ended the command")
+    );
     assert_eq!(response_to(&record, "t3")["error"]["code"], json!(-32602));
     assert!(
-        log.entries().any(|(_, entry)| matches!(entry, Entry::Notice { text, .. }
+        log.entries()
+            .any(|(_, entry)| matches!(entry, Entry::Notice { text, .. }
             if text == "the terminal server restarted and ended a command it ran for the agent")),
         "{:?}",
         says(&log)
@@ -6263,7 +8078,10 @@ fn search_tree(dir: &TempDir) -> PathBuf {
 #[test]
 fn a_client_searches_its_agent_sessions_directory_through_the_core() {
     let (mut dir, mut client) = agent_core("agent-find-files", &[]);
-    assert!(client.welcome.as_ref().unwrap().find_files, "protocol 4 offers file searches");
+    assert!(
+        client.welcome.as_ref().unwrap().find_files,
+        "protocol 4 offers file searches"
+    );
     let work = search_tree(&dir);
     let (script, _record) = agent_script(&dir, "find", &[]);
     let spawn = client::SpawnAgent {
@@ -6280,20 +8098,42 @@ fn a_client_searches_its_agent_sessions_directory_through_the_core() {
     assert_eq!(found.paths, ["src/main.rs", "docs/main.md"]);
     assert!(!found.partial);
     let found = client.find_files(id, "ma").unwrap();
-    assert_eq!(found.paths, ["src/main.rs", "docs/main.md", "src/agent/mail.rs"]);
+    assert_eq!(
+        found.paths,
+        ["src/main.rs", "docs/main.md", "src/agent/mail.rs"]
+    );
     // `\` reads as `/`, and a leading dot shows hidden entries.
-    assert_eq!(client.find_files(id, "src\\ma").unwrap().paths, ["src/main.rs", "src/agent/mail.rs"]);
-    assert_eq!(client.find_files(id, ".").unwrap().paths.len(), 6, "every file but the skipped ones");
-    assert_eq!(client.find_files(id, ".con").unwrap().paths, [".config/main.toml"]);
+    assert_eq!(
+        client.find_files(id, "src\\ma").unwrap().paths,
+        ["src/main.rs", "src/agent/mail.rs"]
+    );
+    assert_eq!(
+        client.find_files(id, ".").unwrap().paths.len(),
+        6,
+        "every file but the skipped ones"
+    );
+    assert_eq!(
+        client.find_files(id, ".con").unwrap().paths,
+        [".config/main.toml"]
+    );
     assert!(client.find_files(id, "zzz").unwrap().paths.is_empty());
 
     // Refused: a query past its bound, a session that isn't there, one that
     // isn't attached to this client, and a terminal session.
     let refusal = client.find_files(id, &"a".repeat(257)).unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: a file search takes a query of at most 256 bytes, not 257"));
-    assert_eq!(client.find_files(999, "ma").unwrap_err().message, "no session 999");
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: a file search takes a query of at most 256 bytes, not 257")
+    );
+    assert_eq!(
+        client.find_files(999, "ma").unwrap_err().message,
+        "no session 999"
+    );
     let mut other = TestClient::hello(&dir.path, "token-other");
-    assert_eq!(other.find_files(id, "ma").unwrap_err().message, format!("session {id} isn't attached to this client"));
+    assert_eq!(
+        other.find_files(id, "ma").unwrap_err().message,
+        format!("session {id} isn't attached to this client")
+    );
     #[cfg(unix)]
     let shell = client_shell("read x");
     #[cfg(windows)]
@@ -6308,7 +8148,10 @@ fn a_client_searches_its_agent_sessions_directory_through_the_core() {
     // A protocol 3 client is offered none, and refused one.
     let mut old = TestClient::hello_with(&dir.path, "old", |hello| hello.max = 3);
     assert!(!old.welcome.as_ref().unwrap().find_files);
-    assert_eq!(old.find_files(id, "ma").unwrap_err().message, "AGENT_FIND_FILES needs client protocol 4");
+    assert_eq!(
+        old.find_files(id, "ma").unwrap_err().message,
+        "AGENT_FIND_FILES needs client protocol 4"
+    );
 
     // A directory gone under the session: the search says so, and the
     // session runs on. (Windows keeps the agent's working directory.)
@@ -6317,7 +8160,10 @@ fn a_client_searches_its_agent_sessions_directory_through_the_core() {
         std::fs::remove_dir_all(&work).unwrap();
         let refusal = client.find_files(id, "ma").unwrap_err().message;
         assert!(
-            refusal.starts_with(&format!("session {id}: can't read the session's directory {}: ", work.display())),
+            refusal.starts_with(&format!(
+                "session {id}: can't read the session's directory {}: ",
+                work.display()
+            )),
             "{refusal}"
         );
         assert!(listed(&mut client, id).is_some());
@@ -6337,7 +8183,11 @@ fn a_file_search_never_leaves_the_sessions_directory() {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(dir.path.join("elsewhere"), work.join("away")).unwrap();
-        std::os::unix::fs::symlink(dir.path.join("outside-main.rs"), work.join("linked-main.rs")).unwrap();
+        std::os::unix::fs::symlink(
+            dir.path.join("outside-main.rs"),
+            work.join("linked-main.rs"),
+        )
+        .unwrap();
     }
     let (script, _record) = agent_script(&dir, "find", &[]);
     let spawn = client::SpawnAgent {
@@ -6347,12 +8197,29 @@ fn a_file_search_never_leaves_the_sessions_directory() {
     let (id, pid) = client.spawn_agent(spawn);
     dir.track(pid);
     let found = client.find_files(id, "main").unwrap().paths;
-    assert!(found.iter().all(|path| !path.contains("..") && !path.starts_with('/')), "{found:?}");
-    assert!(!found.iter().any(|path| path.starts_with("away/")), "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|path| !path.contains("..") && !path.starts_with('/')),
+        "{found:?}"
+    );
+    assert!(
+        !found.iter().any(|path| path.starts_with("away/")),
+        "{found:?}"
+    );
     #[cfg(unix)]
-    assert!(found.iter().any(|path| path == "linked-main.rs"), "{found:?}");
+    assert!(
+        found.iter().any(|path| path == "linked-main.rs"),
+        "{found:?}"
+    );
     // A query naming a way out is only matched against what is inside.
-    assert!(client.find_files(id, "../elsewhere").unwrap().paths.is_empty());
+    assert!(
+        client
+            .find_files(id, "../elsewhere")
+            .unwrap()
+            .paths
+            .is_empty()
+    );
 }
 
 /// `process R8`'s exception is bounded: a core runs at most four searches
@@ -6382,14 +8249,22 @@ fn a_fifth_file_search_at_once_is_refused_until_one_ends() {
 
     // The core takes each request in turn, so the four are running when
     // the fifth arrives, and none can end before the gate opens.
-    let held: Vec<_> = (0..4).map(|_| client.start_find_files(id, "main")).collect();
+    let held: Vec<_> = (0..4)
+        .map(|_| client.start_find_files(id, "main"))
+        .collect();
     let refusal = client.find_files(id, "main").unwrap_err();
-    assert_eq!(refusal.message, format!("session {id}: too many file searches are running"));
+    assert_eq!(
+        refusal.message,
+        format!("session {id}: too many file searches are running")
+    );
     assert!(listed(&mut client, id).is_some());
 
     std::fs::write(&gate, "open").unwrap();
     for req in held {
-        assert_eq!(client.files_reply(id, req).unwrap().paths, ["src/main.rs", "docs/main.md"]);
+        assert_eq!(
+            client.files_reply(id, req).unwrap().paths,
+            ["src/main.rs", "docs/main.md"]
+        );
     }
     // Their places are free again.
     assert_eq!(client.find_files(id, "ma").unwrap().paths.len(), 3);
@@ -6400,7 +8275,10 @@ fn a_fifth_file_search_at_once_is_refused_until_one_ends() {
 
 /// The log's plans as `id done/total` (or `id markdown`), in order.
 fn plans_of(log: &Transcript) -> Vec<String> {
-    log.plans().iter().map(|plan| format!("{} {}", plan.id, plan_progress(plan))).collect()
+    log.plans()
+        .iter()
+        .map(|plan| format!("{} {}", plan.id, plan_progress(plan)))
+        .collect()
 }
 
 fn plans_are(wanted: &'static [&'static str]) -> impl FnMut(&Transcript) -> bool {
@@ -6416,11 +8294,20 @@ fn a_plan_reaches_the_client_each_update_replacing_it_and_a_later_attach_gets_it
     let (mut script, _) = started(&dir.path, "plans");
     script
         .step("expect session/prompt")
-        .step(plan(&[("Read the test", "in_progress"), ("Fix it", "pending")]))
+        .step(plan(&[
+            ("Read the test", "in_progress"),
+            ("Fix it", "pending"),
+        ]))
         .step(named_plan("design", &[("Sketch", "pending")]))
-        .step(plan(&[("Read the test", "completed"), ("Fix it", "in_progress")]))
+        .step(plan(&[
+            ("Read the test", "completed"),
+            ("Fix it", "in_progress"),
+        ]))
         .step(plan_removed("design"))
-        .step(plan(&[("Read the test", "completed"), ("Fix it", "completed")]))
+        .step(plan(&[
+            ("Read the test", "completed"),
+            ("Fix it", "completed"),
+        ]))
         .step(said("done"))
         .step(stop("end_turn"))
         .step("expect session/prompt")
@@ -6431,13 +8318,16 @@ fn a_plan_reaches_the_client_each_update_replacing_it_and_a_later_attach_gets_it
     client.prompt(id, "go").unwrap();
     let log = client.transcript_until(id, "has the turn's end", ended(1));
     assert_eq!(plans_of(&log), [" 2/2"]);
-    assert_in_order(&client.events(id), &[
-        r#"plan "" 0/2"#,
-        r#"plan "design" 0/1"#,
-        r#"plan "" 1/2"#,
-        r#"plan removed "design""#,
-        r#"plan "" 2/2"#,
-    ]);
+    assert_in_order(
+        &client.events(id),
+        &[
+            r#"plan "" 0/2"#,
+            r#"plan "design" 0/1"#,
+            r#"plan "" 1/2"#,
+            r#"plan removed "design""#,
+            r#"plan "" 2/2"#,
+        ],
+    );
     // Finished, it stays through the next prompt and its turn.
     client.prompt(id, "two").unwrap();
     let live = client.transcript_until(id, "has the second turn's end", ended(2));
@@ -6447,7 +8337,14 @@ fn a_plan_reaches_the_client_each_update_replacing_it_and_a_later_attach_gets_it
     let mut later = TestClient::hello(&dir.path, "later");
     later.attach_agent(id).unwrap();
     assert_eq!(later.transcript(id), live);
-    assert_eq!(later.events(id).iter().filter(|event| kind(event) == "plan").count(), 1);
+    assert_eq!(
+        later
+            .events(id)
+            .iter()
+            .filter(|event| kind(event) == "plan")
+            .count(),
+        1
+    );
 }
 
 /// Task 3.1: a dismissal reaches the attached client and a later one's
@@ -6480,14 +8377,26 @@ fn a_dismissed_plan_stays_away_until_the_agent_changes_it() {
     assert_eq!(plans_of(&log), ["steps 0/1", "design markdown"]);
 
     client.dismiss_plan(id, Some("steps")).unwrap();
-    client.transcript_until(id, "has put the checklist away", plans_are(&["design markdown"]));
-    assert!(client.events(id).iter().any(|event| shape(event) == r#"plan removed "steps""#));
+    client.transcript_until(
+        id,
+        "has put the checklist away",
+        plans_are(&["design markdown"]),
+    );
+    assert!(
+        client
+            .events(id)
+            .iter()
+            .any(|event| shape(event) == r#"plan removed "steps""#)
+    );
     assert_eq!(
         client.dismiss_plan(id, Some("steps")).unwrap_err().message,
         format!("session {id}: the session has no plan \"steps\"")
     );
     // The agent isn't told.
-    assert_eq!(methods(&record), ["initialize", "session/new", "session/prompt"]);
+    assert_eq!(
+        methods(&record),
+        ["initialize", "session/new", "session/prompt"]
+    );
     client.detach(id);
 
     let mut later = TestClient::hello(&dir.path, "later");
@@ -6516,7 +8425,11 @@ fn a_dismissed_plan_stays_away_until_the_agent_changes_it() {
 /// `steps` in its first turn, `steps` then dismissed, and that sends
 /// `steps` unchanged in its second turn. Gives the session, its agent's
 /// pid and the log.
-fn with_a_dismissed_plan(client: &mut TestClient, dir: &mut TempDir, name: &str) -> (SessionId, u32, Transcript) {
+fn with_a_dismissed_plan(
+    client: &mut TestClient,
+    dir: &mut TempDir,
+    name: &str,
+) -> (SessionId, u32, Transcript) {
     let (mut script, _) = started(&dir.path, name);
     script
         .step("expect session/prompt")
@@ -6552,7 +8465,11 @@ fn plans_and_a_dismissal_survive_a_core_kill() {
     assert_eq!(client.transcript(id), before);
     client.prompt(id, "two").unwrap();
     let log = client.transcript_until(id, "has the second turn's end", ended(1));
-    assert_eq!(plans_of(&log), [" 0/1"], "the dismissed checklist stays away");
+    assert_eq!(
+        plans_of(&log),
+        [" 0/1"],
+        "the dismissed checklist stays away"
+    );
 }
 
 /// Task 3.3: the plans stay through the agent's exit, a stopped agent's
@@ -6592,7 +8509,11 @@ fn plans_stay_through_an_exit_and_a_continue_by_resume() {
     assert_eq!(plans_of(&log), [" 1/1"]);
     client.prompt(id, "two").unwrap();
     let log = client.transcript_until(id, "has the second turn", ended(2));
-    assert_eq!(plans_of(&log), [" 1/1"], "the dismissed text sent unchanged stays away");
+    assert_eq!(
+        plans_of(&log),
+        [" 1/1"],
+        "the dismissed text sent unchanged stays away"
+    );
 }
 
 /// Task 3.3: a muted `session/load` replay leaves one copy of each plan,
@@ -6652,15 +8573,20 @@ fn a_load_into_a_fresh_log_rebuilds_the_plans() {
         .step("respond {}");
     let cwd = dir.path.display().to_string();
     let spawn = client::SpawnAgent {
-        conversation: Some(client::AgentConversation { id: "s1".into(), cwd }),
+        conversation: Some(client::AgentConversation {
+            id: "s1".into(),
+            cwd,
+        }),
         ..client_agent(&script.write())
     };
     let (id, _) = spawned(&mut client, &mut dir, spawn);
     let log = client.transcript_until(id, "is ready", ready);
     assert_eq!(plans_of(&log), [" 1/2", "design markdown"]);
     let design = log.plan("design").expect("the text");
-    assert!(matches!(&design.body, brindle_transcript::PlanBody::Markdown { text, path: Some(path), cut: false }
-        if text == "# Migration" && path == "/p/PLAN.md"));
+    assert!(
+        matches!(&design.body, brindle_transcript::PlanBody::Markdown { text, path: Some(path), cut: false }
+        if text == "# Migration" && path == "/p/PLAN.md")
+    );
 }
 
 /// Task 3.3: a client attaching to a conversation longer than a page gets
@@ -6669,9 +8595,13 @@ fn a_load_into_a_fresh_log_rebuilds_the_plans() {
 fn an_attach_to_a_long_conversation_gets_the_plans_whole() {
     let (mut dir, mut client) = agent_core("agent-plans-page", &[]);
     let (mut script, _) = started(&dir.path, "plans-page");
-    script.step("expect session/prompt").step(plan(&[("Fix it", "in_progress")]));
+    script
+        .step("expect session/prompt")
+        .step(plan(&[("Fix it", "in_progress")]));
     long_reply(&mut script, MESSAGES, MESSAGE_BYTES);
-    script.step(markdown_plan("design", "# Migration", "/p/PLAN.md")).step(stop("end_turn"));
+    script
+        .step(markdown_plan("design", "# Migration", "/p/PLAN.md"))
+        .step(stop("end_turn"));
     let (id, _) = spawned(&mut client, &mut dir, detached(&script.write()));
     client.transcript_until(id, "is ready", ready);
     client.prompt(id, "talk").unwrap();

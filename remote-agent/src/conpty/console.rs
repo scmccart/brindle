@@ -275,9 +275,7 @@ fn wait_until_on_console(program: BorrowedHandle<'_>, limit: Duration) {
     let deadline = Instant::now() + limit;
     let process = HANDLE(program.as_raw_handle());
     // SAFETY: the handle is open for the call.
-    while unsafe { WaitForSingleObject(process, 0) } != WAIT_OBJECT_0
-        && Instant::now() < deadline
-    {
+    while unsafe { WaitForSingleObject(process, 0) } != WAIT_OBJECT_0 && Instant::now() < deadline {
         if on_console(program) {
             return;
         }
@@ -422,7 +420,11 @@ mod tests {
         let env: Vec<(String, String)> = std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
             .filter(|(name, _)| !set(name))
-            .chain(extra.iter().map(|(name, value)| (name.to_string(), value.to_string())))
+            .chain(
+                extra
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string())),
+            )
             .collect();
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
         let process = console
@@ -430,7 +432,8 @@ mod tests {
                 &cmd_exe(),
                 &launch_line("cmd.exe", &args),
                 Some(&std::env::temp_dir()),
-                env.iter().map(|(name, value)| (name.as_str(), value.as_str())),
+                env.iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
             )
             .unwrap();
         assert_ne!(process.pid(), 0);
@@ -483,7 +486,11 @@ mod tests {
             &["/D", "/C", "echo brindle-%TEST_VAR%& cd & exit 3"],
             &[("TEST_VAR", "ok")],
         );
-        assert!(ran.output.contains("brindle-ok"), "output: {:?}", ran.output);
+        assert!(
+            ran.output.contains("brindle-ok"),
+            "output: {:?}",
+            ran.output
+        );
         let temp = std::env::temp_dir().display().to_string().to_lowercase();
         let temp = temp.trim_end_matches('\\');
         assert!(

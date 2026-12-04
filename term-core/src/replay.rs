@@ -120,12 +120,22 @@ pub fn render<T: EventListener>(
     let colors = term.colors();
     for i in 0..256 {
         if let Some(rgb) = colors[i] {
-            out.raw(&format!("\x1b]4;{i};rgb:{:02x}/{:02x}/{:02x}\x1b\\", rgb.r, rgb.g, rgb.b));
+            out.raw(&format!(
+                "\x1b]4;{i};rgb:{:02x}/{:02x}/{:02x}\x1b\\",
+                rgb.r, rgb.g, rgb.b
+            ));
         }
     }
-    for (named, code) in [(NamedColor::Foreground, 10), (NamedColor::Background, 11), (NamedColor::Cursor, 12)] {
+    for (named, code) in [
+        (NamedColor::Foreground, 10),
+        (NamedColor::Background, 11),
+        (NamedColor::Cursor, 12),
+    ] {
         if let Some(rgb) = colors[named] {
-            out.raw(&format!("\x1b]{code};rgb:{:02x}/{:02x}/{:02x}\x1b\\", rgb.r, rgb.g, rgb.b));
+            out.raw(&format!(
+                "\x1b]{code};rgb:{:02x}/{:02x}/{:02x}\x1b\\",
+                rgb.r, rgb.g, rgb.b
+            ));
         }
     }
 
@@ -155,7 +165,11 @@ pub fn render<T: EventListener>(
 
     let saved = &grid.saved_cursor;
     if *saved != Cursor::default() {
-        out.raw(&format!("\x1b[{};{}H", saved.point.line.0 + 1, saved.point.column.0 + 1));
+        out.raw(&format!(
+            "\x1b[{};{}H",
+            saved.point.line.0 + 1,
+            saved.point.column.0 + 1
+        ));
         out.pen(&Pen::of(&saved.template));
         out.charsets(&saved.charsets);
         out.raw("\x1b7");
@@ -171,18 +185,30 @@ pub fn render<T: EventListener>(
         }
     }
     if hidden.scroll_region != (0..lines) {
-        out.raw(&format!("\x1b[{};{}r", hidden.scroll_region.start + 1, hidden.scroll_region.end));
+        out.raw(&format!(
+            "\x1b[{};{}r",
+            hidden.scroll_region.start + 1,
+            hidden.scroll_region.end
+        ));
     }
     let mode = *term.mode();
     let origin = mode.contains(TermMode::ORIGIN);
     if origin {
         out.raw("\x1b[?6h");
     }
-    let row_base = if origin { hidden.scroll_region.start } else { 0 };
+    let row_base = if origin {
+        hidden.scroll_region.start
+    } else {
+        0
+    };
     place_cursor(&mut out, grid, &grid.cursor, row_base);
     out.charsets(&grid.cursor.charsets);
     let charsets = &grid.cursor.charsets;
-    let wanted = if hidden.line_drawing { StandardCharset::SpecialCharacterAndLineDrawing } else { StandardCharset::Ascii };
+    let wanted = if hidden.line_drawing {
+        StandardCharset::SpecialCharacterAndLineDrawing
+    } else {
+        StandardCharset::Ascii
+    };
     if charsets[CharsetIndex::G0] != wanted && charsets[CharsetIndex::G1] == wanted {
         out.raw("\x0e");
     }
@@ -250,7 +276,10 @@ pub fn render<T: EventListener>(
         out.raw(&format!("\x1b]2;{title}\x1b\\"));
     }
     if let Some(dir) = marks.reported_dir() {
-        out.raw(&format!("\x1b]7;file://{}\x1b\\", dir_uri(&dir.to_string_lossy())));
+        out.raw(&format!(
+            "\x1b]7;file://{}\x1b\\",
+            dir_uri(&dir.to_string_lossy())
+        ));
     }
     for (id, record) in records.iter_by_update() {
         out.raw(&format!("\x1b]7501;{}\x1b\\", record.encode(id)));
@@ -283,7 +312,11 @@ impl Hidden {
         let scroll_region = scroll_region(term);
         let tabs = tab_stops(term);
         let line_drawing = line_drawing(term);
-        Hidden { scroll_region, tabs, line_drawing }
+        Hidden {
+            scroll_region,
+            tabs,
+            line_drawing,
+        }
     }
 }
 
@@ -291,7 +324,9 @@ impl Hidden {
 /// selection and the vi cursor.
 fn probe<T, R>(term: &mut Term<T>, f: impl FnOnce(&mut Term<T>) -> R) -> R {
     let lines = term.screen_lines();
-    let rows: Vec<_> = (0..lines).map(|l| term.grid()[Line(l as i32)].clone()).collect();
+    let rows: Vec<_> = (0..lines)
+        .map(|l| term.grid()[Line(l as i32)].clone())
+        .collect();
     let cursor = term.grid().cursor.clone();
     let selection = term.selection.clone();
     let vi = term.vi_mode_cursor;
@@ -332,7 +367,9 @@ fn scroll_region<T: EventListener>(term: &mut Term<T>) -> Range<usize> {
         }
         set_cursor(t, start, 0);
         t.insert_blank_lines(1);
-        (start + 1..lines).find(|&k| t.grid()[Line(k as i32)][Column(0)].c == marker(k)).unwrap_or(lines)
+        (start + 1..lines)
+            .find(|&k| t.grid()[Line(k as i32)][Column(0)].c == marker(k))
+            .unwrap_or(lines)
     });
     start..end
 }
@@ -356,8 +393,16 @@ fn tab_stops<T: EventListener>(term: &mut Term<T>) -> Vec<usize> {
 
 fn line_drawing<T: EventListener>(term: &mut Term<T>) -> bool {
     let charsets = &term.grid().cursor.charsets;
-    let indexes = [CharsetIndex::G0, CharsetIndex::G1, CharsetIndex::G2, CharsetIndex::G3];
-    if indexes.iter().all(|&i| charsets[i] == StandardCharset::Ascii) {
+    let indexes = [
+        CharsetIndex::G0,
+        CharsetIndex::G1,
+        CharsetIndex::G2,
+        CharsetIndex::G3,
+    ];
+    if indexes
+        .iter()
+        .all(|&i| charsets[i] == StandardCharset::Ascii)
+    {
         return false;
     }
     probe(term, |t| {
@@ -496,7 +541,8 @@ impl Out {
     }
 
     fn pen(&mut self, pen: &Pen) {
-        if (pen.fg, pen.bg, pen.flags, pen.underline) != (self.pen.fg, self.pen.bg, self.pen.flags, self.pen.underline)
+        if (pen.fg, pen.bg, pen.flags, pen.underline)
+            != (self.pen.fg, self.pen.bg, self.pen.flags, self.pen.underline)
         {
             let sgr = pen.sgr();
             self.raw(&sgr);
@@ -517,7 +563,10 @@ impl Out {
     /// feed that may scroll: new rows take the template's background.
     fn plain_background(&mut self) {
         if self.pen.bg != Color::Named(NamedColor::Background) {
-            let pen = Pen { bg: Color::Named(NamedColor::Background), ..self.pen.clone() };
+            let pen = Pen {
+                bg: Color::Named(NamedColor::Background),
+                ..self.pen.clone()
+            };
             self.pen(&pen);
         }
     }
@@ -574,17 +623,24 @@ impl Out {
             self.buf.push(c as u8);
         } else {
             let mut utf8 = [0; 4];
-            self.buf.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+            self.buf
+                .extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
         }
     }
 
     /// Writes a cell's text (its character and zero-width ones).
     fn text(&mut self, cell: &Cell) {
-        let c = if cell.c == '\t' || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) { ' ' } else { cell.c };
+        let c = if cell.c == '\t' || cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
+            ' '
+        } else {
+            cell.c
+        };
         let mut utf8 = [0; 4];
-        self.buf.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+        self.buf
+            .extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
         for &z in cell.zerowidth().unwrap_or_default() {
-            self.buf.extend_from_slice(z.encode_utf8(&mut utf8).as_bytes());
+            self.buf
+                .extend_from_slice(z.encode_utf8(&mut utf8).as_bytes());
         }
     }
 }
@@ -601,7 +657,11 @@ fn mark_positions(marks: &Marks) -> BTreeMap<i64, Vec<Placed<'_>>> {
     let mut map: BTreeMap<i64, Vec<Placed<'_>>> = BTreeMap::new();
     for c in marks.commands() {
         let line = c.line.as_deref();
-        let (prompt_line, input_line) = if c.input.is_some() { (None, line) } else { (line, None) };
+        let (prompt_line, input_line) = if c.input.is_some() {
+            (None, line)
+        } else {
+            (line, None)
+        };
         let points = [
             (Some(c.prompt), Mark::PromptStart, prompt_line),
             (c.input, Mark::CommandStart, input_line),
@@ -610,7 +670,9 @@ fn mark_positions(marks: &Marks) -> BTreeMap<i64, Vec<Placed<'_>>> {
         ];
         for (pos, mark, line) in points {
             if let Some(pos) = pos {
-                map.entry(marks.line(pos)).or_default().push((pos.col, mark, line));
+                map.entry(marks.line(pos))
+                    .or_default()
+                    .push((pos.col, mark, line));
             }
         }
     }
@@ -639,7 +701,10 @@ fn write_grid(out: &mut Out, grid: &Grid<Cell>, marks: &BTreeMap<i64, Vec<Placed
     for line in top..=bottom {
         let row = &grid[Line(line)];
         let wrapped = line != bottom && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
-        let mut extent = (0..cols).rev().find(|&c| !is_blank(&row[Column(c)])).map_or(0, |c| c + 1);
+        let mut extent = (0..cols)
+            .rev()
+            .find(|&c| !is_blank(&row[Column(c)]))
+            .map_or(0, |c| c + 1);
         if wrapped {
             extent = cols;
         }
@@ -661,7 +726,9 @@ fn write_grid(out: &mut Out, grid: &Grid<Cell>, marks: &BTreeMap<i64, Vec<Placed
             // that, the cursor is still on the row above.
             let deferred = col == 0 && prev_wrapped;
             if !deferred {
-                while let Some(&(mark_col, mark, reported)) = row_marks.get(next_mark).filter(|m| m.0 <= col) {
+                while let Some(&(mark_col, mark, reported)) =
+                    row_marks.get(next_mark).filter(|m| m.0 <= col)
+                {
                     if at.min(cols - 1) != mark_col {
                         out.raw(&format!("\x1b[{}G", mark_col + 1));
                         at = mark_col;
@@ -674,16 +741,29 @@ fn write_grid(out: &mut Out, grid: &Grid<Cell>, marks: &BTreeMap<i64, Vec<Placed
             // The common case, a cell in the current pen right where the
             // receiver's cursor is: its text alone, as the general path
             // below would write it.
-            if at == col && !deferred && !cell.flags.intersects(SPECIAL) && cell.c != '\t' && out.pen_fits(cell) {
+            if at == col
+                && !deferred
+                && !cell.flags.intersects(SPECIAL)
+                && cell.c != '\t'
+                && out.pen_fits(cell)
+            {
                 out.char(cell.c);
-                at = col + if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+                at = col
+                    + if cell.flags.contains(Flags::WIDE_CHAR) {
+                        2
+                    } else {
+                        1
+                    };
                 continue;
             }
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
             if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) && wrapped {
-                if grid[Line(line + 1)][Column(0)].flags.contains(Flags::WIDE_CHAR) {
+                if grid[Line(line + 1)][Column(0)]
+                    .flags
+                    .contains(Flags::WIDE_CHAR)
+                {
                     // Writing that wide char makes the spacer.
                     continue;
                 }
@@ -714,7 +794,12 @@ fn write_grid(out: &mut Out, grid: &Grid<Cell>, marks: &BTreeMap<i64, Vec<Placed
                 at = col + 1;
             } else {
                 out.text(cell);
-                at = col + if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+                at = col
+                    + if cell.flags.contains(Flags::WIDE_CHAR) {
+                        2
+                    } else {
+                        1
+                    };
             }
         }
         if colored_wrap && extent < cols {

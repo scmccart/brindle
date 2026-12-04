@@ -99,7 +99,9 @@ fn settable(value: &str) -> bool {
 /// at most [`MAX_OPTIONS`] with unique, settable ids, each with at most
 /// [`MAX_CHOICES`] settable choices, their texts cleaned and cut, within
 /// one event.
-fn bounded_options(offered: Vec<OfferedOption>) -> (Vec<SessionOption>, BTreeMap<String, OptionKey>) {
+fn bounded_options(
+    offered: Vec<OfferedOption>,
+) -> (Vec<SessionOption>, BTreeMap<String, OptionKey>) {
     let mut options: Vec<SessionOption> = Vec::new();
     let mut keys = BTreeMap::new();
     let mut len = LIST_EVENT_ROOM;
@@ -205,9 +207,10 @@ fn shown_value(option: &SessionOption, value: &OptionValue) -> String {
         (OptionControl::Select { choices, .. }, OptionValue::Choice { value }) => {
             choice_name(choices, value).to_owned()
         }
-        (OptionControl::Toggle { .. } | OptionControl::Select { .. }, OptionValue::Toggle { on }) => {
-            if *on { "on" } else { "off" }.to_owned()
-        }
+        (
+            OptionControl::Toggle { .. } | OptionControl::Select { .. },
+            OptionValue::Toggle { on },
+        ) => if *on { "on" } else { "off" }.to_owned(),
         (OptionControl::Toggle { .. }, OptionValue::Choice { value }) => value.clone(),
     }
 }
@@ -346,7 +349,9 @@ impl Step<'_> {
                 continue;
             };
             let earlier = match compare {
-                Compare::Held => before.get(&option.id).or_else(|| self.s.modes.get(&option.id)),
+                Compare::Held => before
+                    .get(&option.id)
+                    .or_else(|| self.s.modes.get(&option.id)),
                 Compare::Kept | Compare::None => self.s.modes.get(&option.id),
             };
             if earlier.is_some_and(|earlier| earlier != current) {
@@ -400,7 +405,13 @@ impl Step<'_> {
             return Err(Refused::NotReady);
         };
         let session = session.clone();
-        let Some(option) = self.s.transcript.options().iter().find(|option| option.id == id) else {
+        let Some(option) = self
+            .s
+            .transcript
+            .options()
+            .iter()
+            .find(|option| option.id == id)
+        else {
             return Err(Refused::NoSuchSessionOption { id });
         };
         let Some(key) = self.s.keys.get(&id) else {
@@ -441,7 +452,12 @@ impl Step<'_> {
     /// The answer to a set of option `id` to `value`: the agent's list, or
     /// for an empty answer by design the value set; the agent's error, or
     /// an answer Brindle can't read, is a notice and changes nothing.
-    pub(super) fn option_set(&mut self, id: &str, value: &OptionValue, result: Result<Value, &RpcError>) {
+    pub(super) fn option_set(
+        &mut self,
+        id: &str,
+        value: &OptionValue,
+        result: Result<Value, &RpcError>,
+    ) {
         // The options went with the agent that was asked.
         let Some(key) = self.s.keys.get(id).cloned() else {
             return;
@@ -449,7 +465,11 @@ impl Step<'_> {
         let why = match result {
             Ok(result) => match self.s.rpc.dialect().set_option_result(&key, &result) {
                 Ok(Some(offered)) => {
-                    let merged = self.s.rpc.dialect().merge_options(&self.held_options(), offered);
+                    let merged = self
+                        .s
+                        .rpc
+                        .dialect()
+                        .merge_options(&self.held_options(), offered);
                     return self.offer_options(merged, self.comparing());
                 }
                 Ok(None) => return self.set_value(id, value),
@@ -463,7 +483,13 @@ impl Step<'_> {
     /// The notice for a set of option `id` to `value` that didn't take,
     /// because of `why`.
     pub(super) fn not_changed(&mut self, id: &str, value: &OptionValue, why: &str) {
-        let (name, shown) = match self.s.transcript.options().iter().find(|option| option.id == id) {
+        let (name, shown) = match self
+            .s
+            .transcript
+            .options()
+            .iter()
+            .find(|option| option.id == id)
+        {
             Some(option) => (option.name.clone(), shown_value(option, value)),
             None => (id.to_owned(), value_text(value).to_owned()),
         };
@@ -478,7 +504,6 @@ impl Step<'_> {
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
     use brindle_transcript::Continuation;
-
 
     use super::super::harness::*;
     use super::super::*;
@@ -581,14 +606,23 @@ mod tests {
         agent.step(Input::Spawned);
         agent.feed(&initialized(1, both()));
         let out = agent.feed(&result(2, offering("s1", "default")));
-        assert_eq!(shape(&out.events), ["conversation", "options 3", "agent ready"]);
+        assert_eq!(
+            shape(&out.events),
+            ["conversation", "options 3", "agent ready"]
+        );
         // The config options first, then the one made from the modes.
         assert_eq!(option_ids(&agent), ["model", "fast", "mode"]);
         // The mode's key is the dialect's own, which the reducer never names.
         assert!(!matches!(agent.s.keys["mode"], OptionKey::Config { .. }));
-        assert_eq!(agent.s.keys["model"], OptionKey::Config { id: "model".into() });
+        assert_eq!(
+            agent.s.keys["model"],
+            OptionKey::Config { id: "model".into() }
+        );
         assert!(agent.notices().is_empty());
-        assert_eq!(agent.s.modes, BTreeMap::from([("mode".into(), "default".into())]));
+        assert_eq!(
+            agent.s.modes,
+            BTreeMap::from([("mode".into(), "default".into())])
+        );
     }
 
     #[test]
@@ -601,7 +635,10 @@ mod tests {
         assert_eq!(shape(&out.events), ["commands 2"]);
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         assert_eq!(agent.s.transcript.commands().len(), 2);
-        assert_eq!(agent.feed(&commands_update(&["compact", "review"])).events, []);
+        assert_eq!(
+            agent.feed(&commands_update(&["compact", "review"])).events,
+            []
+        );
         let out = agent.feed(&commands_update(&["compact"]));
         assert_eq!(shape(&out.events), ["commands 1"]);
         assert!(agent.notices().is_empty());
@@ -623,20 +660,31 @@ mod tests {
         assert_eq!(commands[0].name, "c0");
         assert_eq!(
             agent.notices(),
-            [format!("the agent offered {} commands; {MAX_COMMANDS} are kept", refs.len())]
+            [format!(
+                "the agent offered {} commands; {MAX_COMMANDS} are kept",
+                refs.len()
+            )]
         );
         // An unreadable entry counts, a hint is cut and cleaned, and a
         // description is cut.
         let mut agent = Agent::ready();
-        agent.feed(&update(json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+        agent.feed(&update(
+            json!({"sessionUpdate": "available_commands_update", "availableCommands": [
             {"name": "plan", "description": "d".repeat(MAX_OPTION_DESCRIPTION + 9),
              "input": {"hint": format!("\u{7}{}", "h".repeat(MAX_OPTION_NAME))}},
-            {"description": "no name"}]})));
+            {"description": "no name"}]}),
+        ));
         let command = &agent.s.transcript.commands()[0];
         assert_eq!(command.description.len(), MAX_OPTION_DESCRIPTION);
         let hint = command.hint.as_deref().unwrap_or_default();
-        assert!(hint.starts_with('\u{FFFD}') && hint.len() <= MAX_OPTION_NAME, "{hint}");
-        assert_eq!(agent.notices(), ["the agent offered 2 commands; 1 are kept"]);
+        assert!(
+            hint.starts_with('\u{FFFD}') && hint.len() <= MAX_OPTION_NAME,
+            "{hint}"
+        );
+        assert_eq!(
+            agent.notices(),
+            ["the agent offered 2 commands; 1 are kept"]
+        );
     }
 
     #[test]
@@ -651,7 +699,11 @@ mod tests {
         );
         let choices: Vec<Value> = (0..MAX_CHOICES + 3)
             .map(|n| {
-                let name = if n == 0 { "n".repeat(MAX_OPTION_NAME * 2) } else { format!("C{n}") };
+                let name = if n == 0 {
+                    "n".repeat(MAX_OPTION_NAME * 2)
+                } else {
+                    format!("C{n}")
+                };
                 json!({"value": format!("v{n}"), "name": name})
             })
             .collect();
@@ -660,11 +712,16 @@ mod tests {
             json!({"id": "many", "name": "Many", "type": "select", "currentValue": "v0",
                    "description": "d".repeat(MAX_OPTION_DESCRIPTION * 2), "options": choices}),
         );
-        agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": options})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "config_option_update", "configOptions": options}),
+        ));
         let held = agent.s.transcript.options();
         assert_eq!(held.len(), MAX_OPTIONS);
         assert_eq!(held[0].id, "many");
-        assert_eq!(held[0].description.as_deref().map(str::len), Some(MAX_OPTION_DESCRIPTION));
+        assert_eq!(
+            held[0].description.as_deref().map(str::len),
+            Some(MAX_OPTION_DESCRIPTION)
+        );
         let OptionControl::Select { choices, .. } = &held[0].kind else {
             panic!("{:?}", held[0].kind);
         };
@@ -673,7 +730,10 @@ mod tests {
         assert_eq!(agent.s.keys.len(), MAX_OPTIONS);
         assert_eq!(
             agent.notices(),
-            [format!("the agent offered {} options; {MAX_OPTIONS} are kept", MAX_OPTIONS + 4)]
+            [format!(
+                "the agent offered {} options; {MAX_OPTIONS} are kept",
+                MAX_OPTIONS + 4
+            )]
         );
         // A list too big for one event keeps what fits.
         let mut agent = Agent::ready();
@@ -686,7 +746,9 @@ mod tests {
             })
             .chain([json!({"id": "small", "name": "S", "type": "boolean", "currentValue": true})])
             .collect();
-        agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": huge})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "config_option_update", "configOptions": huge}),
+        ));
         assert_eq!(option_ids(&agent), ["small"]);
         let encoded = serde_json::to_vec(&Event::Options {
             options: agent.s.transcript.options().to_vec(),
@@ -699,14 +761,29 @@ mod tests {
     fn a_set_is_refused_with_its_reason_before_anything_is_sent() {
         let mut agent = Agent::new();
         agent.step(Input::Spawned);
-        assert_eq!(agent.set("mode", choice("plan")).reply, Some(Err(Refused::NotReady)));
+        assert_eq!(
+            agent.set("mode", choice("plan")).reply,
+            Some(Err(Refused::NotReady))
+        );
         let mut agent = Agent::with_options("default");
         let sent = agent.sent.len();
         let refusals = [
             ("speed", choice("x"), "the agent offers no option \"speed\""),
-            ("model", choice("gpt-5"), "option \"model\" offers no choice \"gpt-5\""),
-            ("fast", choice("on"), "option \"fast\" offers no choice \"on\""),
-            ("mode", OptionValue::Toggle { on: true }, "option \"mode\" offers no choice \"true\""),
+            (
+                "model",
+                choice("gpt-5"),
+                "option \"model\" offers no choice \"gpt-5\"",
+            ),
+            (
+                "fast",
+                choice("on"),
+                "option \"fast\" offers no choice \"on\"",
+            ),
+            (
+                "mode",
+                OptionValue::Toggle { on: true },
+                "option \"mode\" offers no choice \"true\"",
+            ),
         ];
         for (option, value, text) in refusals {
             let out = agent.set(option, value);
@@ -720,7 +797,10 @@ mod tests {
         let out = agent.set("model", choice("opus"));
         assert_eq!(out.reply, Some(Ok(())));
         assert!(out.stdin.is_empty());
-        assert_eq!(agent.set("fast", OptionValue::Toggle { on: false }).reply, Some(Ok(())));
+        assert_eq!(
+            agent.set("fast", OptionValue::Toggle { on: false }).reply,
+            Some(Ok(()))
+        );
         assert_eq!(agent.sent.len(), sent);
         // One set out at a time.
         assert_eq!(agent.set("model", choice("sonnet")).reply, Some(Ok(())));
@@ -746,7 +826,10 @@ mod tests {
         // Nothing changes until the agent answers.
         assert_eq!(current_value(&agent, "model"), "opus");
         let id = line["id"].as_u64().expect("an id");
-        let out = agent.feed(&result(id, json!({"configOptions": config_options("sonnet", false)})));
+        let out = agent.feed(&result(
+            id,
+            json!({"configOptions": config_options("sonnet", false)}),
+        ));
         assert_eq!(shape(&out.events), ["options 3"]);
         assert_eq!(current_value(&agent, "model"), selected("sonnet"));
         assert_eq!(option_ids(&agent), ["model", "fast", "mode"]);
@@ -771,12 +854,19 @@ mod tests {
         assert_eq!(agent.notices(), ["Mode: Plan"]);
         assert_eq!(agent.s.modes["mode"], "plan");
         // And so does the agent's own change of mode.
-        let out = agent.feed(&update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"})));
+        let out = agent.feed(&update(
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+        ));
         assert_eq!(shape(&out.events), ["options 3", "added notice"]);
         assert_eq!(agent.notices(), ["Mode: Plan", "Mode: Default"]);
         // A mode none of the choices names shows as itself.
-        agent.feed(&update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"})));
-        assert_eq!(agent.notices().last().map(String::as_str), Some("Mode: yolo"));
+        agent.feed(&update(
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}),
+        ));
+        assert_eq!(
+            agent.notices().last().map(String::as_str),
+            Some("Mode: yolo")
+        );
     }
 
     #[test]
@@ -788,8 +878,13 @@ mod tests {
             {"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
              "options": [{"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]}]})));
         assert_eq!(option_ids(&agent), ["mode"]);
-        assert_eq!(agent.s.keys["mode"], OptionKey::Config { id: "mode".into() });
-        let out = agent.feed(&update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})));
+        assert_eq!(
+            agent.s.keys["mode"],
+            OptionKey::Config { id: "mode".into() }
+        );
+        let out = agent.feed(&update(
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+        ));
         assert_eq!(out.events, []);
         // Its own update says the mode changed.
         let out = agent.feed(&update(json!({"sessionUpdate": "config_option_update", "configOptions": [
@@ -803,15 +898,25 @@ mod tests {
     fn the_agents_refusal_of_a_set_is_a_notice_and_the_options_stay() {
         let mut agent = Agent::with_options("default");
         agent.set("model", choice("sonnet"));
-        let id = agent.last("session/set_config_option")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_config_option")["id"]
+            .as_u64()
+            .expect("an id");
         let before = agent.s.transcript.options().to_vec();
         let out = agent.feed(&error(id, -32602, "model unavailable"));
         assert_eq!(shape(&out.events), ["added notice"]);
         assert_eq!(agent.s.transcript.options(), before.as_slice());
-        assert_eq!(agent.notices(), ["the agent didn't change Model to Sonnet: model unavailable"]);
+        assert_eq!(
+            agent.notices(),
+            ["the agent didn't change Model to Sonnet: model unavailable"]
+        );
         // The next set goes out.
-        assert_eq!(agent.set("fast", OptionValue::Toggle { on: true }).reply, Some(Ok(())));
-        let id = agent.last("session/set_config_option")["id"].as_u64().expect("an id");
+        assert_eq!(
+            agent.set("fast", OptionValue::Toggle { on: true }).reply,
+            Some(Ok(()))
+        );
+        let id = agent.last("session/set_config_option")["id"]
+            .as_u64()
+            .expect("an id");
         agent.feed(&result(id, json!({"nope": 1})));
         assert_eq!(
             agent.notices().last().map(String::as_str),
@@ -848,13 +953,20 @@ mod tests {
             assert!(agent.s.keys.is_empty() && !agent.s.rpc.setting());
             // The mode last in effect is kept.
             assert_eq!(agent.s.modes["mode"], "default");
-            assert_eq!(agent.set("model", choice("sonnet")).reply, Some(Err(Refused::NotReady)));
+            assert_eq!(
+                agent.set("model", choice("sonnet")).reply,
+                Some(Err(Refused::NotReady))
+            );
         }
         // A list held by nothing sends no event.
         let mut agent = Agent::ready();
         let before = agent.events.len();
         agent.exit();
-        assert!(!shape(&agent.events[before..]).iter().any(|kind| kind.starts_with("options")));
+        assert!(
+            !shape(&agent.events[before..])
+                .iter()
+                .any(|kind| kind.starts_with("options"))
+        );
     }
 
     #[test]
@@ -875,7 +987,10 @@ mod tests {
         agent.feed(&error(id, AUTH_REQUIRED, "expired"));
         assert!(matches!(agent.s.phase(), Phase::LoginRequired(_)));
         assert_eq!(agent.s.transcript.options().len(), 3);
-        assert_eq!(agent.set("mode", choice("plan")).reply, Some(Err(Refused::NotReady)));
+        assert_eq!(
+            agent.set("mode", choice("plan")).reply,
+            Some(Err(Refused::NotReady))
+        );
         // Its restart for a terminal login hangs the agent up: they go.
         let out = agent.step(Input::Restart);
         assert!(out.hang_up);
@@ -896,10 +1011,16 @@ mod tests {
             let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
             let before = agent.events.len();
             let mut answer = offering("s1", mode);
-            answer.as_object_mut().map(|answer| answer.remove("sessionId"));
+            answer
+                .as_object_mut()
+                .map(|answer| answer.remove("sessionId"));
             agent.feed(&result(resume, answer));
             let kinds = shape(&agent.events[before..]);
-            assert_eq!(kinds[..2], ["conversation".to_owned(), "options 3".to_owned()], "{kinds:?}");
+            assert_eq!(
+                kinds[..2],
+                ["conversation".to_owned(), "options 3".to_owned()],
+                "{kinds:?}"
+            );
             assert_eq!(option_ids(&agent), ["model", "fast", "mode"]);
             if set_back {
                 let set = agent.last("session/set_mode").clone();
@@ -910,8 +1031,14 @@ mod tests {
                 ));
             }
             assert_eq!(current_value(&agent, "mode"), "default", "{mode}");
-            assert!(matches!(agent.agent_state(), AgentState::Ready { .. }), "{mode}");
-            assert!(agent.notices().iter().all(|text| !text.starts_with("Mode")), "{mode}");
+            assert!(
+                matches!(agent.agent_state(), AgentState::Ready { .. }),
+                "{mode}"
+            );
+            assert!(
+                agent.notices().iter().all(|text| !text.starts_with("Mode")),
+                "{mode}"
+            );
         }
     }
 
@@ -927,7 +1054,9 @@ mod tests {
         for line in [
             chunk("user_message_chunk", "first"),
             commands_update(&["compact"]),
-            update(json!({"sessionUpdate": "config_option_update", "configOptions": config_options("sonnet", true)})),
+            update(
+                json!({"sessionUpdate": "config_option_update", "configOptions": config_options("sonnet", true)}),
+            ),
             update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})),
             update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"})),
             said("Done."),
@@ -938,19 +1067,25 @@ mod tests {
         // The replay's config options, with no mode option yet to change.
         assert_eq!(option_ids(&agent), ["model", "fast"]);
         let mut answer = offering("s1", "plan");
-        answer.as_object_mut().map(|answer| answer.remove("sessionId"));
+        answer
+            .as_object_mut()
+            .map(|answer| answer.remove("sessionId"));
         agent.feed(&result(id + 1, answer));
         assert_eq!(current_value(&agent, "model"), "opus");
         assert_eq!(current_value(&agent, "mode"), "plan");
         // The conversation's mode is set back (`agents-option-restore`).
-        assert_eq!(agent.last("session/set_mode")["params"]["modeId"], json!("default"));
+        assert_eq!(
+            agent.last("session/set_mode")["params"]["modeId"],
+            json!("default")
+        );
         agent.feed(&result(id + 2, json!({})));
         assert_eq!(
             agent.notices(),
             [
                 "the agent was started again to continue the conversation".to_owned(),
                 "conversation continued; the agent's replay of 2 updates wasn't shown".to_owned(),
-                "the agent didn't keep the conversation's Mode; it was set back to Default".to_owned(),
+                "the agent didn't keep the conversation's Mode; it was set back to Default"
+                    .to_owned(),
             ]
         );
         assert_eq!(current_value(&agent, "mode"), "default");
@@ -970,7 +1105,9 @@ mod tests {
     fn a_set_out_at_an_exit_is_forgotten_and_its_late_answer_changes_nothing() {
         let mut agent = Agent::with_options("default");
         agent.set("mode", choice("plan"));
-        let id = agent.last("session/set_mode")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_mode")["id"]
+            .as_u64()
+            .expect("an id");
         agent.exit();
         assert_eq!(agent.feed(&result(id, json!({}))), Output::default());
         assert!(agent.s.transcript.options().is_empty());

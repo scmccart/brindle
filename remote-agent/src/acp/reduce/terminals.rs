@@ -27,14 +27,12 @@ use std::collections::BTreeMap;
 
 use brindle_remote_protocol::serde_json::{self, Value};
 use brindle_transcript::{
-    Event, Exit, ITEM_LIMIT, NoticeLevel, Output as ToolOutputItem, ToolItem, chunks,
-    clean,
+    Event, Exit, ITEM_LIMIT, NoticeLevel, Output as ToolOutputItem, ToolItem, chunks, clean,
 };
 
 use crate::acp::envelope::Id;
 use crate::acp::forms::{
-    CommandExit, CreateTerminal, Refusal, Request, TerminalMethod, TerminalRefusal,
-    TerminalRequest,
+    CommandExit, CreateTerminal, Refusal, Request, TerminalMethod, TerminalRefusal, TerminalRequest,
 };
 use crate::acp::limits::{
     MAX_TERMINAL_ENV, MAX_TERMINAL_REQUESTS, MAX_TERMINALS, TERMINAL_OUTPUT_LIMIT,
@@ -52,7 +50,8 @@ pub const COMMAND_ROWS: u16 = 50;
 /// The variables a command gets unless the agent's environment or the
 /// request sets them: a terminal with no capabilities and no pager, since
 /// nobody types into it.
-const COMMAND_DEFAULTS: [(&str, &str); 3] = [("TERM", "dumb"), ("PAGER", "cat"), ("GIT_PAGER", "cat")];
+const COMMAND_DEFAULTS: [(&str, &str); 3] =
+    [("TERM", "dumb"), ("PAGER", "cat"), ("GIT_PAGER", "cat")];
 
 /// What a terminal request's answer says when the session's commands
 /// ended with the agent's handling (`fail`): the agent runs on, so its
@@ -65,7 +64,9 @@ const HANDLING_FAILED: &str = "the terminal server's ACP handling failed";
 pub enum Offer {
     #[default]
     Off,
-    On { env: BTreeMap<String, String> },
+    On {
+        env: BTreeMap<String, String>,
+    },
 }
 
 /// A session's terminals: the offer, the next id and the live terminals by
@@ -136,7 +137,11 @@ impl Terminal {
     /// Every request of the agent's waiting on this terminal: its create,
     /// then its waits.
     pub(in crate::acp) fn waiting(&self) -> Vec<Id> {
-        self.create().into_iter().cloned().chain(self.waits.iter().cloned()).collect()
+        self.create()
+            .into_iter()
+            .cloned()
+            .chain(self.waits.iter().cloned())
+            .collect()
     }
 
     fn exit(&self) -> Option<CommandExit> {
@@ -151,7 +156,9 @@ impl Terminal {
 #[derive(Debug, Clone)]
 pub enum TerminalState {
     /// Asked of the core; its create waits for the start.
-    Starting { create: Id },
+    Starting {
+        create: Id,
+    },
     Running,
     Exited(CommandExit),
 }
@@ -163,10 +170,16 @@ pub enum CommandEvent<'a> {
     /// The holder started it.
     Started,
     /// It couldn't start: the holder's reason, or the core's.
-    Failed { message: &'a str },
-    Output { bytes: &'a [u8] },
+    Failed {
+        message: &'a str,
+    },
+    Output {
+        bytes: &'a [u8],
+    },
     /// It exited: its code, or none (a signal).
-    Exited { code: Option<i32> },
+    Exited {
+        code: Option<i32>,
+    },
     /// Its holder ended under it.
     Lost,
 }
@@ -346,7 +359,12 @@ impl Step<'_> {
         }
     }
 
-    fn create_terminal(&mut self, id: Id, create: CreateTerminal, agent_env: BTreeMap<String, String>) {
+    fn create_terminal(
+        &mut self,
+        id: Id,
+        create: CreateTerminal,
+        agent_env: BTreeMap<String, String>,
+    ) {
         let CreateTerminal {
             command,
             args,
@@ -370,11 +388,16 @@ impl Step<'_> {
         let asked = command.len()
             + cwd.len()
             + args.iter().map(String::len).sum::<usize>()
-            + env.iter().map(|(name, value)| name.len() + value.len()).sum::<usize>();
+            + env
+                .iter()
+                .map(|(name, value)| name.len() + value.len())
+                .sum::<usize>();
         if asked > MAX_TERMINAL_ENV {
             return self.refuse_terminal(
                 &id,
-                TerminalRefusal::BadParams("the command, its arguments and its environment are over 256 KiB"),
+                TerminalRefusal::BadParams(
+                    "the command, its arguments and its environment are over 256 KiB",
+                ),
             );
         }
         if self.s.terminals.live.len() >= MAX_TERMINALS {
@@ -392,10 +415,11 @@ impl Step<'_> {
             .collect();
         whole.extend(agent_env);
         whole.extend(env);
-        let limit = limit
-            .map_or(TERMINAL_OUTPUT_LIMIT, |limit| {
-                usize::try_from(limit).unwrap_or(usize::MAX).min(TERMINAL_OUTPUT_LIMIT)
-            });
+        let limit = limit.map_or(TERMINAL_OUTPUT_LIMIT, |limit| {
+            usize::try_from(limit)
+                .unwrap_or(usize::MAX)
+                .min(TERMINAL_OUTPUT_LIMIT)
+        });
         terminals.live.insert(
             terminal.clone(),
             Terminal {
@@ -437,7 +461,11 @@ impl Step<'_> {
             return self.refuse_terminal(&id, TerminalRefusal::Unknown);
         };
         if let Some(exit) = held.exit() {
-            let line = self.s.rpc.dialect().encode(Request::TerminalExit { id: &id, exit });
+            let line = self
+                .s
+                .rpc
+                .dialect()
+                .encode(Request::TerminalExit { id: &id, exit });
             return self.answer_terminal(line);
         }
         if waiting >= MAX_TERMINAL_REQUESTS {
@@ -540,7 +568,11 @@ impl Step<'_> {
         held.state = TerminalState::Exited(exit);
         let waits = std::mem::take(&mut held.waits);
         for wait in &waits {
-            let line = self.s.rpc.dialect().encode(Request::TerminalExit { id: wait, exit });
+            let line = self
+                .s
+                .rpc
+                .dialect()
+                .encode(Request::TerminalExit { id: wait, exit });
             self.out.stdin.extend(line);
         }
         if !waits.is_empty() {
@@ -566,7 +598,11 @@ impl Step<'_> {
                 id,
                 item,
                 text: (*piece).to_owned(),
-                exit: if at == last { exit.clone().flatten() } else { None },
+                exit: if at == last {
+                    exit.clone().flatten()
+                } else {
+                    None
+                },
             });
         }
         if let Some(exit) = exit {
@@ -736,7 +772,11 @@ mod tests {
     }
 
     fn on(agent: &mut Agent, id: u64, method: &str, terminal: &str) -> Output {
-        agent.feed(&request(id, method, json!({"sessionId": "s1", "terminalId": terminal})))
+        agent.feed(&request(
+            id,
+            method,
+            json!({"sessionId": "s1", "terminalId": terminal}),
+        ))
     }
 
     fn event(agent: &mut Agent, terminal: &str, event: CommandEvent<'_>) -> Output {
@@ -755,7 +795,10 @@ mod tests {
     }
 
     fn answered(agent: &Agent, id: u64) -> bool {
-        agent.sent.iter().any(|line| line["id"] == id && line.get("method").is_none())
+        agent
+            .sent
+            .iter()
+            .any(|line| line["id"] == id && line.get("method").is_none())
     }
 
     /// A created terminal whose command started: its id.
@@ -772,7 +815,10 @@ mod tests {
     #[test]
     fn a_session_not_offered_terminals_answers_method_not_found() {
         let mut agent = Agent::ready();
-        assert_eq!(agent.last("initialize")["params"]["clientCapabilities"].get("terminal"), None);
+        assert_eq!(
+            agent.last("initialize")["params"]["clientCapabilities"].get("terminal"),
+            None
+        );
         let out = create(&mut agent, 7, json!({"command": "ls"}));
         assert!(out.terminals.is_empty());
         assert_eq!(answer(&agent, 7)["error"]["code"], -32601);
@@ -808,10 +854,18 @@ mod tests {
         assert_eq!(out.checkpoint, Some(Moment::Answered));
         assert!(!answered(&agent, 7));
         event(&mut agent, "brindle-1", CommandEvent::Started);
-        assert_eq!(answer(&agent, 7)["result"], json!({"terminalId": "brindle-1"}));
+        assert_eq!(
+            answer(&agent, 7)["result"],
+            json!({"terminalId": "brindle-1"})
+        );
         // Ids go on; a directory is taken as asked.
         let out = create(&mut agent, 8, json!({"command": "ls", "cwd": "/tmp"}));
-        let [TerminalOp::Start { terminal, cwd, env, .. }] = out.terminals.as_slice() else {
+        let [
+            TerminalOp::Start {
+                terminal, cwd, env, ..
+            },
+        ] = out.terminals.as_slice()
+        else {
             panic!("{:?}", out.terminals);
         };
         assert_eq!((terminal.as_str(), cwd.as_str()), ("brindle-2", "/tmp"));
@@ -825,7 +879,10 @@ mod tests {
         let message = "can't run nope: No such file or directory";
         event(&mut agent, "brindle-1", CommandEvent::Failed { message });
         let error = &answer(&agent, 7)["error"];
-        assert_eq!((error["code"].clone(), error["message"].clone()), (json!(-32603), json!(message)));
+        assert_eq!(
+            (error["code"].clone(), error["message"].clone()),
+            (json!(-32603), json!(message))
+        );
         on(&mut agent, 8, "terminal/output", "brindle-1");
         assert_eq!(answer(&agent, 8)["error"]["code"], -32602);
     }
@@ -837,7 +894,10 @@ mod tests {
             (7, json!({"command": ""})),
             (8, json!({"command": "ls", "cwd": "src"})),
             (9, json!({"command": 3})),
-            (10, json!({"command": "ls", "args": ["x".repeat(MAX_TERMINAL_ENV)]})),
+            (
+                10,
+                json!({"command": "ls", "args": ["x".repeat(MAX_TERMINAL_ENV)]}),
+            ),
         ] {
             let out = create(&mut agent, id, params);
             assert!(out.terminals.is_empty(), "{id}");
@@ -850,7 +910,10 @@ mod tests {
         assert!(out.terminals.is_empty());
         let error = &answer(&agent, 99)["error"];
         assert_eq!(error["code"], -32603);
-        assert_eq!(error["message"], "an agent holds at most 8 terminals; release one first");
+        assert_eq!(
+            error["message"],
+            "an agent holds at most 8 terminals; release one first"
+        );
     }
 
     #[test]
@@ -866,9 +929,16 @@ mod tests {
             answer(&agent, 99)["error"]["message"],
             "at most 16 terminal requests may wait at once"
         );
-        event(&mut agent, &terminal, CommandEvent::Exited { code: Some(2) });
+        event(
+            &mut agent,
+            &terminal,
+            CommandEvent::Exited { code: Some(2) },
+        );
         for id in 0..MAX_TERMINAL_REQUESTS as u64 {
-            assert_eq!(answer(&agent, 100 + id)["result"], json!({"exitCode": 2, "signal": null}));
+            assert_eq!(
+                answer(&agent, 100 + id)["result"],
+                json!({"exitCode": 2, "signal": null})
+            );
         }
     }
 
@@ -876,13 +946,35 @@ mod tests {
     #[test]
     fn output_reads_back_as_plain_text_within_the_limit() {
         let mut agent = offered();
-        let terminal = started(&mut agent, 7, json!({"command": "make", "outputByteLimit": 12}));
-        event(&mut agent, &terminal, CommandEvent::Output { bytes: b"\x1b[1mok\x1b[0m 1\r\n" });
+        let terminal = started(
+            &mut agent,
+            7,
+            json!({"command": "make", "outputByteLimit": 12}),
+        );
+        event(
+            &mut agent,
+            &terminal,
+            CommandEvent::Output {
+                bytes: b"\x1b[1mok\x1b[0m 1\r\n",
+            },
+        );
         on(&mut agent, 8, "terminal/output", &terminal);
-        assert_eq!(answer(&agent, 8)["result"], json!({"output": "ok 1\n", "truncated": false}));
-        event(&mut agent, &terminal, CommandEvent::Output { bytes: b"ok 2\r\nok 3\r\n" });
+        assert_eq!(
+            answer(&agent, 8)["result"],
+            json!({"output": "ok 1\n", "truncated": false})
+        );
+        event(
+            &mut agent,
+            &terminal,
+            CommandEvent::Output {
+                bytes: b"ok 2\r\nok 3\r\n",
+            },
+        );
         on(&mut agent, 9, "terminal/output", &terminal);
-        assert_eq!(answer(&agent, 9)["result"], json!({"output": "1\nok 2\nok 3\n", "truncated": true}));
+        assert_eq!(
+            answer(&agent, 9)["result"],
+            json!({"output": "1\nok 2\nok 3\n", "truncated": true})
+        );
         event(&mut agent, &terminal, CommandEvent::Exited { code: None });
         on(&mut agent, 10, "terminal/output", &terminal);
         assert_eq!(
@@ -890,22 +982,39 @@ mod tests {
             json!({"exitCode": null, "signal": null})
         );
         // A limit past the server's is the server's.
-        let terminal = started(&mut agent, 11, json!({"command": "ls", "outputByteLimit": u64::MAX}));
-        assert_eq!(agent.s.terminals.live[&terminal].text.limit, TERMINAL_OUTPUT_LIMIT);
+        let terminal = started(
+            &mut agent,
+            11,
+            json!({"command": "ls", "outputByteLimit": u64::MAX}),
+        );
+        assert_eq!(
+            agent.s.terminals.live[&terminal].text.limit,
+            TERMINAL_OUTPUT_LIMIT
+        );
     }
 
     #[test]
     fn a_wait_after_the_exit_is_answered_at_once() {
         let mut agent = offered();
         let terminal = started(&mut agent, 7, json!({"command": "true"}));
-        event(&mut agent, &terminal, CommandEvent::Exited { code: Some(0) });
+        event(
+            &mut agent,
+            &terminal,
+            CommandEvent::Exited { code: Some(0) },
+        );
         on(&mut agent, 8, "terminal/wait_for_exit", &terminal);
-        assert_eq!(answer(&agent, 8)["result"], json!({"exitCode": 0, "signal": null}));
+        assert_eq!(
+            answer(&agent, 8)["result"],
+            json!({"exitCode": 0, "signal": null})
+        );
         // A lost holder is an exit with nothing known.
         let terminal = started(&mut agent, 9, json!({"command": "sleep"}));
         on(&mut agent, 10, "terminal/wait_for_exit", &terminal);
         event(&mut agent, &terminal, CommandEvent::Lost);
-        assert_eq!(answer(&agent, 10)["result"], json!({"exitCode": null, "signal": null}));
+        assert_eq!(
+            answer(&agent, 10)["result"],
+            json!({"exitCode": null, "signal": null})
+        );
     }
 
     #[test]
@@ -914,7 +1023,12 @@ mod tests {
         let terminal = started(&mut agent, 7, json!({"command": "sleep"}));
         on(&mut agent, 8, "terminal/wait_for_exit", &terminal);
         let out = on(&mut agent, 9, "terminal/kill", &terminal);
-        assert_eq!(out.terminals, vec![TerminalOp::End { terminal: terminal.clone() }]);
+        assert_eq!(
+            out.terminals,
+            vec![TerminalOp::End {
+                terminal: terminal.clone()
+            }]
+        );
         assert_eq!(answer(&agent, 9)["result"], json!({}));
         // Killed, it still reads back and waits for its exit.
         on(&mut agent, 10, "terminal/output", &terminal);
@@ -931,11 +1045,23 @@ mod tests {
         let terminal = started(&mut agent, 13, json!({"command": "sleep"}));
         on(&mut agent, 14, "terminal/wait_for_exit", &terminal);
         let out = on(&mut agent, 15, "terminal/release", &terminal);
-        assert_eq!(out.terminals, vec![TerminalOp::End { terminal: terminal.clone() }]);
-        assert_eq!(answer(&agent, 14)["error"]["message"], "the terminal was released");
+        assert_eq!(
+            out.terminals,
+            vec![TerminalOp::End {
+                terminal: terminal.clone()
+            }]
+        );
+        assert_eq!(
+            answer(&agent, 14)["error"]["message"],
+            "the terminal was released"
+        );
         // Its exit, still to come, changes nothing.
         let before = agent.sent.len();
-        event(&mut agent, &terminal, CommandEvent::Exited { code: Some(1) });
+        event(
+            &mut agent,
+            &terminal,
+            CommandEvent::Exited { code: Some(1) },
+        );
         assert_eq!(agent.sent.len(), before);
     }
 
@@ -950,7 +1076,12 @@ mod tests {
         on(&mut agent, 9, "terminal/wait_for_exit", &running);
         let before = agent.sent.len();
         let out = agent.exit();
-        assert_eq!(out.terminals, vec![TerminalOp::End { terminal: running.clone() }]);
+        assert_eq!(
+            out.terminals,
+            vec![TerminalOp::End {
+                terminal: running.clone()
+            }]
+        );
         assert_eq!(agent.sent.len(), before);
         assert!(agent.s.terminals.live.is_empty());
         // A restarted agent is offered them again, and ids go on.
@@ -967,7 +1098,9 @@ mod tests {
         let mut agent = offered();
         let terminal = started(&mut agent, 7, json!({"command": "sleep"}));
         on(&mut agent, 8, "terminal/wait_for_exit", &terminal);
-        let out = agent.step(Input::Fault { reason: "boom".into() });
+        let out = agent.step(Input::Fault {
+            reason: "boom".into(),
+        });
         assert_eq!(out.terminals, vec![TerminalOp::End { terminal }]);
         assert_eq!(answer(&agent, 8)["error"]["message"], HANDLING_FAILED);
     }
@@ -978,8 +1111,18 @@ mod tests {
     fn a_tool_call_naming_a_terminal_shows_its_output() {
         let mut agent = offered();
         agent.turn("run the tests");
-        let terminal = started(&mut agent, 7, json!({"command": "cargo", "args": ["test"], "cwd": "/w"}));
-        event(&mut agent, &terminal, CommandEvent::Output { bytes: b"running 3 tests\r\n" });
+        let terminal = started(
+            &mut agent,
+            7,
+            json!({"command": "cargo", "args": ["test"], "cwd": "/w"}),
+        );
+        event(
+            &mut agent,
+            &terminal,
+            CommandEvent::Output {
+                bytes: b"running 3 tests\r\n",
+            },
+        );
         agent.feed(&update(json!({
             "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "cargo test",
             "kind": "execute", "status": "in_progress",
@@ -993,9 +1136,19 @@ mod tests {
         assert_eq!(shown.command.as_deref(), Some("cargo test"));
         assert_eq!(shown.cwd.as_deref(), Some("/w"));
         assert_eq!(&*shown.text, "running 3 tests\n");
-        event(&mut agent, &terminal, CommandEvent::Output { bytes: b"test ok\r\n" });
+        event(
+            &mut agent,
+            &terminal,
+            CommandEvent::Output {
+                bytes: b"test ok\r\n",
+            },
+        );
         assert_eq!(&*output(&agent).text, "running 3 tests\ntest ok\n");
-        event(&mut agent, &terminal, CommandEvent::Exited { code: Some(101) });
+        event(
+            &mut agent,
+            &terminal,
+            CommandEvent::Exited { code: Some(101) },
+        );
         let done = output(&agent);
         assert_eq!(done.exit, Some(Exit::Code { code: 101 }));
         assert!(!agent.s.process.book.outputs.contains_key(&terminal));
@@ -1062,7 +1215,10 @@ mod tests {
         assert_eq!(back5.text(), "rld!");
         assert_eq!(back.text(), "örld!");
         assert!(back.truncated());
-        assert_eq!(back.dropped as usize + back.text().len(), "hello wörld!".len());
+        assert_eq!(
+            back.dropped as usize + back.text().len(),
+            "hello wörld!".len()
+        );
         // A long output stays within its limit and is compacted.
         let mut long = Readback::new(100);
         for _ in 0..10_000 {

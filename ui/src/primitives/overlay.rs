@@ -45,9 +45,10 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Context, DismissEvent, ElementId, Entity, EventEmitter, Focusable, Hsla,
-    InteractiveElement, IntoElement, ManagedView, ParentElement, Point, Styled, Subscription,
-    WeakFocusHandle, Window, anchored, deferred, div, ease_in_out, hsla,
+    Animation, AnimationExt, AnyElement, App, Context, DismissEvent, ElementId, Entity,
+    EventEmitter, Focusable, Hsla, InteractiveElement, IntoElement, ManagedView, ParentElement,
+    Point, Styled, Subscription, WeakFocusHandle, Window, anchored, deferred, div, ease_in_out,
+    hsla,
 };
 
 use crate::actions::Dismiss;
@@ -137,7 +138,13 @@ struct Open<V> {
 impl<V: ManagedView + FocusStops> Overlay<V> {
     /// A slot for a view of `kind`.
     pub fn new(kind: OverlayKind) -> Self {
-        Self { kind, outside_press_dismisses: true, opens: 0, tokens: None, open: None }
+        Self {
+            kind,
+            outside_press_dismisses: true,
+            opens: 0,
+            tokens: None,
+            open: None,
+        }
     }
 
     /// Draws the view in `tokens` (`None`: the window's set). The set is
@@ -194,7 +201,9 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
     /// within its own bounds. One that blocks it outside too (a select's
     /// menu) is `Overlay::new(OverlayKind::NonModal { blocks_outside: true })`.
     pub fn non_modal() -> Self {
-        Self::new(OverlayKind::NonModal { blocks_outside: false })
+        Self::new(OverlayKind::NonModal {
+            blocks_outside: false,
+        })
     }
 
     pub fn kind(&self) -> OverlayKind {
@@ -238,15 +247,24 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
             initial_focus(v.initial_focus(cx), &v.stops(cx), own)
         };
         window.focus(&target);
-        let subscription = cx.subscribe_in(&view, window, move |owner, view, _: &DismissEvent, window, cx| {
-            let overlay = slot(owner);
-            if overlay.view() == Some(view) {
-                overlay.close(window, cx);
-                cx.notify();
-            }
-        });
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |owner, view, _: &DismissEvent, window, cx| {
+                let overlay = slot(owner);
+                if overlay.view() == Some(view) {
+                    overlay.close(window, cx);
+                    cx.notify();
+                }
+            },
+        );
         self.opens += 1;
-        self.open = Some(Open { view, layer, restore, _subscription: subscription });
+        self.open = Some(Open {
+            view,
+            layer,
+            restore,
+            _subscription: subscription,
+        });
         cx.notify();
     }
 
@@ -313,12 +331,16 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
                     }
                     let own = view.focus_handle(cx);
                     let focused = window.focused(cx);
-                    let inside = focused.as_ref().is_some_and(|focused| own.contains(focused, window));
+                    let inside = focused
+                        .as_ref()
+                        .is_some_and(|focused| own.contains(focused, window));
                     let target = match (dismiss_target(inside), focused) {
                         (DismissTarget::Focused, Some(focused)) => focused,
                         (DismissTarget::Focused, None) | (DismissTarget::Own, _) => own,
                     };
-                    window.defer(cx, move |window, cx| target.dispatch_action(&Dismiss, window, cx));
+                    window.defer(cx, move |window, cx| {
+                        target.dispatch_action(&Dismiss, window, cx)
+                    });
                 }
             })
             // Tab stays inside the view.
@@ -344,12 +366,18 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
                             .items_center()
                             .justify_center()
                             .child(panel)
-                            .with_animation(enter_id, enter, |backdrop, delta| backdrop.opacity(delta)),
+                            .with_animation(enter_id, enter, |backdrop, delta| {
+                                backdrop.opacity(delta)
+                            }),
                     )
                     .into_any_element()
             }
             OverlayKind::NonModal { blocks_outside } => {
-                let placed = place(panel.with_animation(enter_id, enter, |panel, delta| panel.opacity(delta)).into_any_element());
+                let placed = place(
+                    panel
+                        .with_animation(enter_id, enter, |panel, delta| panel.opacity(delta))
+                        .into_any_element(),
+                );
                 if blocks_outside {
                     // The cover first, so the panel paints (and hit-tests) above
                     // it. A press on it, with any button, is pointer input; its
@@ -358,12 +386,20 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
                     // flow.
                     let size = window.viewport_size();
                     let cover = anchored().position(Point::default()).child(
-                        div().w(size.width).h(size.height).occlude().on_any_mouse_down(|_, window, cx| {
-                            set_modality(window, Modality::Pointer, cx);
-                            window.prevent_default();
-                        }),
+                        div()
+                            .w(size.width)
+                            .h(size.height)
+                            .occlude()
+                            .on_any_mouse_down(|_, window, cx| {
+                                set_modality(window, Modality::Pointer, cx);
+                                window.prevent_default();
+                            }),
                     );
-                    div().absolute().child(cover).child(placed).into_any_element()
+                    div()
+                        .absolute()
+                        .child(cover)
+                        .child(placed)
+                        .into_any_element()
                 } else {
                     placed
                 }
@@ -386,7 +422,11 @@ impl<V: ManagedView + FocusStops> Overlay<V> {
 /// `None` when it renders inline ([`wrap_in_deferred`]): a layer not in the
 /// stack is never lifted, so it has no depth to be drawn at.
 pub fn deferred_priority(stack: &LayerStack, id: LayerId) -> Option<usize> {
-    if wrap_in_deferred(stack, id) { stack.depth(id) } else { None }
+    if wrap_in_deferred(stack, id) {
+        stack.depth(id)
+    } else {
+        None
+    }
 }
 
 /// Which handle an outside press's dismiss request goes to.
@@ -402,7 +442,11 @@ pub enum DismissTarget {
 /// Where an outside press sends the dismiss request: to the focused handle
 /// when focus is inside the view (`focused_inside`), else to the view's own.
 pub fn dismiss_target(focused_inside: bool) -> DismissTarget {
-    if focused_inside { DismissTarget::Focused } else { DismissTarget::Own }
+    if focused_inside {
+        DismissTarget::Focused
+    } else {
+        DismissTarget::Own
+    }
 }
 
 /// Whether the layer `id` of `stack` renders through `deferred`, which lifts
@@ -420,7 +464,9 @@ pub fn dismiss_target(focused_inside: bool) -> DismissTarget {
 ///
 /// A layer not in the stack renders inline, which is legal anywhere.
 pub fn wrap_in_deferred(stack: &LayerStack, id: LayerId) -> bool {
-    stack.get(id).is_some_and(|layer| !layer.modal && !stack.non_modal_below(id))
+    stack
+        .get(id)
+        .is_some_and(|layer| !layer.modal && !stack.non_modal_below(id))
 }
 
 /// Whether a press outside a layer's view requests its dismissal: only the
@@ -448,7 +494,10 @@ pub fn initial_focus<H: Clone>(initial: Option<H>, stops: &[H], own: H) -> H {
 /// Where focus goes when an overlay closes: what had it when the overlay
 /// opened (`recorded`), if `upgrade` still finds it. `None` leaves focus
 /// alone, for the owner to set.
-pub fn restore_focus<W, H>(recorded: Option<&W>, upgrade: impl FnOnce(&W) -> Option<H>) -> Option<H> {
+pub fn restore_focus<W, H>(
+    recorded: Option<&W>,
+    upgrade: impl FnOnce(&W) -> Option<H>,
+) -> Option<H> {
     upgrade(recorded?)
 }
 
@@ -479,7 +528,9 @@ mod tests {
     }
     impl gpui::Render for Panel {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().track_focus(&self.focus).child(Probe::new(self.name, &self.readings))
+            div()
+                .track_focus(&self.focus)
+                .child(Probe::new(self.name, &self.readings))
         }
     }
 
@@ -510,14 +561,25 @@ mod tests {
         });
         let panel = |name, readings: &Readings, cx: &mut gpui::VisualTestContext| {
             let readings = readings.clone();
-            cx.new(|cx| Panel { name, readings, focus: cx.focus_handle() })
+            cx.new(|cx| Panel {
+                name,
+                readings,
+                focus: cx.focus_handle(),
+            })
         };
         let view = panel("first", &readings, cx);
-        cx.update(|window, cx| owner.update(cx, |o, cx| o.first.open(view, |o: &mut Owner| &mut o.first, window, cx)));
+        cx.update(|window, cx| {
+            owner.update(cx, |o, cx| {
+                o.first.open(view, |o: &mut Owner| &mut o.first, window, cx)
+            })
+        });
         if second.is_some() {
             let view = panel("second", &readings, cx);
             cx.update(|window, cx| {
-                owner.update(cx, |o, cx| o.second.open(view, |o: &mut Owner| &mut o.second, window, cx))
+                owner.update(cx, |o, cx| {
+                    o.second
+                        .open(view, |o: &mut Owner| &mut o.second, window, cx)
+                })
             });
         }
         cx.run_until_parked();
@@ -526,7 +588,10 @@ mod tests {
             let first = owner.read(cx).first.layer().expect("open");
             assert!(wrap_in_deferred(stack, first), "the first slot is lifted");
             if let Some(second) = owner.read(cx).second.layer() {
-                assert!(!wrap_in_deferred(stack, second), "the second slot renders inline");
+                assert!(
+                    !wrap_in_deferred(stack, second),
+                    "the second slot renders inline"
+                );
             }
         });
         readings
@@ -534,23 +599,42 @@ mod tests {
 
     fn last_frame(readings: &Readings, name: &str) -> Vec<(Phase, Hsla)> {
         let all = read(readings, name);
-        let start = all.iter().rposition(|(phase, _)| *phase == Phase::Layout).expect("drawn");
+        let start = all
+            .iter()
+            .rposition(|(phase, _)| *phase == Phase::Layout)
+            .expect("drawn");
         all[start..].to_vec()
     }
 
     fn every_phase(bg: Hsla) -> Vec<(Phase, Hsla)> {
-        vec![(Phase::Layout, bg), (Phase::Prepaint, bg), (Phase::Paint, bg)]
+        vec![
+            (Phase::Layout, bg),
+            (Phase::Prepaint, bg),
+            (Phase::Paint, bg),
+        ]
     }
 
     /// The spec's "Menu with a token set": a lifted overlay and an inline
     /// one, each given a set, draw their views in it in every phase.
     #[test]
     fn an_overlay_given_a_set_draws_its_view_in_it_lifted_and_inline() {
-        let lifted = Tokens { background: gpui::red(), ..Tokens::neutral_dark() };
-        let inline = Tokens { background: gpui::blue(), ..Tokens::neutral_dark() };
+        let lifted = Tokens {
+            background: gpui::red(),
+            ..Tokens::neutral_dark()
+        };
+        let inline = Tokens {
+            background: gpui::blue(),
+            ..Tokens::neutral_dark()
+        };
         let readings = draw(Some(lifted), Some(Some(inline)));
-        assert_eq!(last_frame(&readings, "first"), every_phase(lifted.background));
-        assert_eq!(last_frame(&readings, "second"), every_phase(inline.background));
+        assert_eq!(
+            last_frame(&readings, "first"),
+            every_phase(lifted.background)
+        );
+        assert_eq!(
+            last_frame(&readings, "second"),
+            every_phase(inline.background)
+        );
     }
 
     /// One opened without a set draws in the window's, lifted and inline.
@@ -558,8 +642,14 @@ mod tests {
     fn an_overlay_without_a_set_draws_in_the_windows() {
         let window = Tokens::neutral_light();
         let readings = draw(None, Some(None));
-        assert_eq!(last_frame(&readings, "first"), every_phase(window.background));
-        assert_eq!(last_frame(&readings, "second"), every_phase(window.background));
+        assert_eq!(
+            last_frame(&readings, "first"),
+            every_phase(window.background)
+        );
+        assert_eq!(
+            last_frame(&readings, "second"),
+            every_phase(window.background)
+        );
         let slot = Overlay::<Panel>::non_modal();
         assert_eq!(slot.token_set(), None);
         let mut slot = slot.tokens(Some(window));
@@ -602,15 +692,26 @@ mod tests {
         assert!(slot.outside_press_dismisses());
         slot.set_ignore_outside_press(true);
         assert!(!slot.outside_press_dismisses());
-        assert_eq!(slot.outside_press_dismisses(), Overlay::<Never>::modal().ignore_outside_press().outside_press_dismisses());
+        assert_eq!(
+            slot.outside_press_dismisses(),
+            Overlay::<Never>::modal()
+                .ignore_outside_press()
+                .outside_press_dismisses()
+        );
         slot.set_ignore_outside_press(false);
         assert!(slot.outside_press_dismisses());
-        assert!(outside_press_requests_dismissal(slot.outside_press_dismisses(), true));
+        assert!(outside_press_requests_dismissal(
+            slot.outside_press_dismisses(),
+            true
+        ));
     }
 
     #[test]
     fn initial_focus_prefers_the_designated_handle() {
-        assert_eq!(initial_focus(Some("initial"), &["first", "second"], "own"), "initial");
+        assert_eq!(
+            initial_focus(Some("initial"), &["first", "second"], "own"),
+            "initial"
+        );
         assert_eq!(initial_focus(None, &["first", "second"], "own"), "first");
         assert_eq!(initial_focus(None, &[], "own"), "own");
         // A designated handle wins even with no stops.
@@ -679,11 +780,27 @@ mod tests {
     fn a_modal_overlay_blocks_outside() {
         let cases = [
             (OverlayKind::Modal, true, true),
-            (OverlayKind::NonModal { blocks_outside: true }, false, true),
-            (OverlayKind::NonModal { blocks_outside: false }, false, false),
+            (
+                OverlayKind::NonModal {
+                    blocks_outside: true,
+                },
+                false,
+                true,
+            ),
+            (
+                OverlayKind::NonModal {
+                    blocks_outside: false,
+                },
+                false,
+                false,
+            ),
         ];
         for (kind, modal, blocks) in cases {
-            assert_eq!((kind.is_modal(), kind.blocks_outside()), (modal, blocks), "{kind:?}");
+            assert_eq!(
+                (kind.is_modal(), kind.blocks_outside()),
+                (modal, blocks),
+                "{kind:?}"
+            );
         }
     }
 

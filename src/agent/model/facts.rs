@@ -53,11 +53,30 @@ impl Facts {
             Entry::Tool { call, .. } => {
                 self.newest_tool.insert(call.clone(), id);
             }
-            Entry::Permission { call, outcome: None, options, .. } => {
-                let tool = call.as_ref().and_then(|call| self.newest_tool.get(call)).copied();
-                self.pending.insert(id, Pending { buttons: buttons(options).into_iter().map(|b| b.id).collect(), tool });
+            Entry::Permission {
+                call,
+                outcome: None,
+                options,
+                ..
+            } => {
+                let tool = call
+                    .as_ref()
+                    .and_then(|call| self.newest_tool.get(call))
+                    .copied();
+                self.pending.insert(
+                    id,
+                    Pending {
+                        buttons: buttons(options).into_iter().map(|b| b.id).collect(),
+                        tool,
+                    },
+                );
             }
-            Entry::Permission { outcome: Some(_), .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Notice { .. } => {}
+            Entry::Permission {
+                outcome: Some(_), ..
+            }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Notice { .. } => {}
         }
         self.status(id, entry);
     }
@@ -66,8 +85,13 @@ impl Facts {
     /// status or outcome may not.
     pub fn replaced(&mut self, id: EntryId, entry: &Entry) {
         match entry {
-            Entry::Permission { outcome: None, options, .. } => {
-                let buttons: Vec<SharedString> = buttons(options).into_iter().map(|b| b.id).collect();
+            Entry::Permission {
+                outcome: None,
+                options,
+                ..
+            } => {
+                let buttons: Vec<SharedString> =
+                    buttons(options).into_iter().map(|b| b.id).collect();
                 match self.pending.get_mut(&id) {
                     Some(pending) => pending.buttons = buttons,
                     // An answer taken back never happens; read as new.
@@ -76,19 +100,37 @@ impl Facts {
                     }
                 }
             }
-            Entry::Permission { outcome: Some(_), .. } => {
+            Entry::Permission {
+                outcome: Some(_), ..
+            } => {
                 self.pending.remove(&id);
             }
-            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Tool { .. } | Entry::Notice { .. } => {}
+            Entry::User { .. }
+            | Entry::Agent { .. }
+            | Entry::Thought { .. }
+            | Entry::Tool { .. }
+            | Entry::Notice { .. } => {}
         }
         self.status(id, entry);
     }
 
     fn added_pending(&mut self, id: EntryId, entry: &Entry) {
-        let Entry::Permission { call, options, .. } = entry else { return };
+        let Entry::Permission { call, options, .. } = entry else {
+            return;
+        };
         // The newest tool before it: one after it can't be shown.
-        let tool = call.as_ref().and_then(|call| self.newest_tool.get(call)).copied().filter(|tool| *tool < id);
-        self.pending.insert(id, Pending { buttons: buttons(options).into_iter().map(|b| b.id).collect(), tool });
+        let tool = call
+            .as_ref()
+            .and_then(|call| self.newest_tool.get(call))
+            .copied()
+            .filter(|tool| *tool < id);
+        self.pending.insert(
+            id,
+            Pending {
+                buttons: buttons(options).into_iter().map(|b| b.id).collect(),
+                tool,
+            },
+        );
     }
 
     fn status(&mut self, id: EntryId, entry: &Entry) {
@@ -133,13 +175,19 @@ impl Facts {
 
     /// Whether a pending permission shows tool entry `id`.
     pub fn shown_by_permission(&self, id: EntryId) -> bool {
-        self.pending.values().any(|pending| pending.tool == Some(id))
+        self.pending
+            .values()
+            .any(|pending| pending.tool == Some(id))
     }
 
     /// The pending permissions that show tool entry `id`, in id order:
     /// several can name one call.
     pub fn showing(&self, id: EntryId) -> Vec<EntryId> {
-        self.pending.iter().filter(|(_, pending)| pending.tool == Some(id)).map(|(permission, _)| *permission).collect()
+        self.pending
+            .iter()
+            .filter(|(_, pending)| pending.tool == Some(id))
+            .map(|(permission, _)| *permission)
+            .collect()
     }
 }
 

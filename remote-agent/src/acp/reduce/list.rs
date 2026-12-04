@@ -101,7 +101,9 @@ impl Step<'_> {
         let result = match result {
             Ok(value) => match self.s.rpc.dialect().list_result(&value) {
                 Ok(listing) => Ok(page(listing, &self.s.cwd)),
-                Err(_) => Err("the agent's answer to the list isn't one Brindle can read".to_owned()),
+                Err(_) => {
+                    Err("the agent's answer to the list isn't one Brindle can read".to_owned())
+                }
             },
             // A choosing agent waits for the login, then chooses again
             // (decision 1); a ready one keeps its conversation, and its
@@ -141,7 +143,10 @@ pub fn page(listing: Listing, cwd: &str) -> Page {
         if same_dir(&listed.cwd) != here {
             continue;
         }
-        if listed.id.is_empty() || listed.id.len() > MAX_LISTED_ID || listed.id.chars().any(char::is_control) {
+        if listed.id.is_empty()
+            || listed.id.len() > MAX_LISTED_ID
+            || listed.id.chars().any(char::is_control)
+        {
             page.unreadable += 1;
             continue;
         }
@@ -152,7 +157,9 @@ pub fn page(listing: Listing, cwd: &str) -> Page {
             id: listed.id,
             title: listed.title.as_deref().and_then(session_title),
             updated: listed.updated.filter(|time| {
-                !time.is_empty() && time.len() <= MAX_LISTED_TIME && !time.chars().any(char::is_control)
+                !time.is_empty()
+                    && time.len() <= MAX_LISTED_TIME
+                    && !time.chars().any(char::is_control)
             }),
         });
     }
@@ -163,7 +170,11 @@ pub fn page(listing: Listing, cwd: &str) -> Page {
 /// `/w/` is `/w` (the root stays `/`).
 fn same_dir(dir: &str) -> &str {
     let trimmed = dir.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() { &dir[..dir.len().min(1)] } else { trimmed }
+    if trimmed.is_empty() {
+        &dir[..dir.len().min(1)]
+    } else {
+        trimmed
+    }
 }
 
 #[cfg(test)]
@@ -180,7 +191,6 @@ mod tests {
     // --- choosing and listing (agents-session-list) ----------------------
 
     use crate::acp::forms::Listed;
-
 
     #[test]
     fn a_choosing_agent_waits_after_initialize_and_refuses_prompts() {
@@ -208,11 +218,20 @@ mod tests {
         assert_eq!(load["params"]["cwd"], "/home/u/src");
         let id = load["id"].as_u64().unwrap();
         agent.feed(&result(id, json!({})));
-        assert_eq!(*agent.s.phase(), Phase::Ready { session: "c7".into() });
-        assert_eq!(agent.s.transcript.conversation().map(|c| c.id.as_str()), Some("c7"));
+        assert_eq!(
+            *agent.s.phase(),
+            Phase::Ready {
+                session: "c7".into()
+            }
+        );
+        assert_eq!(
+            agent.s.transcript.conversation().map(|c| c.id.as_str()),
+            Some("c7")
+        );
         assert!(!agent.s.chose, "a continue done is no longer a choice");
         // Resume-only agents resume it, with the notice that nothing shows.
-        let mut resuming = Agent::choosing_offering(json!({"sessionCapabilities": {"resume": {}, "list": {}}}));
+        let mut resuming =
+            Agent::choosing_offering(json!({"sessionCapabilities": {"resume": {}, "list": {}}}));
         resuming.choose(Some("c8"));
         let resume = resuming.last("session/resume").clone();
         assert_eq!(resume["params"]["sessionId"], "c8");
@@ -226,7 +245,12 @@ mod tests {
         assert_eq!(agent.choose(None).reply, Some(Ok(())));
         let id = agent.last("session/new")["id"].as_u64().unwrap();
         agent.feed(&result(id, json!({"sessionId": "n1"})));
-        assert_eq!(*agent.s.phase(), Phase::Ready { session: "n1".into() });
+        assert_eq!(
+            *agent.s.phase(),
+            Phase::Ready {
+                session: "n1".into()
+            }
+        );
     }
 
     #[test]
@@ -239,7 +263,9 @@ mod tests {
         assert_eq!(
             *agent.agent_state(),
             AgentState::Choosing {
-                message: Some("the agent couldn't continue the conversation: no such session".into())
+                message: Some(
+                    "the agent couldn't continue the conversation: no such session".into()
+                )
             }
         );
         assert!(matches!(agent.s.phase(), Phase::Choosing { .. }));
@@ -281,7 +307,10 @@ mod tests {
         // Its id is kept before it goes, though the list isn't (flag 4).
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         let list = agent.last("session/list").clone();
-        assert_eq!(list["params"], json!({"cwd": "/home/u/src", "cursor": "p1"}));
+        assert_eq!(
+            list["params"],
+            json!({"cwd": "/home/u/src", "cursor": "p1"})
+        );
         let out = agent.feed(&result(
             list["id"].as_u64().unwrap(),
             json!({"sessions": [
@@ -357,7 +386,13 @@ mod tests {
         agent.list(10, None);
         let id = agent.last("session/list")["id"].as_u64().unwrap();
         let out = agent.feed(&result(id, json!({"sessions": "none"})));
-        assert!(matches!(out.listed, Some(ListAnswer { req: 10, result: Err(_) })));
+        assert!(matches!(
+            out.listed,
+            Some(ListAnswer {
+                req: 10,
+                result: Err(_)
+            })
+        ));
     }
 
     #[test]
@@ -388,7 +423,12 @@ mod tests {
         ready.list(3, None);
         let id = ready.last("session/list")["id"].as_u64().unwrap();
         ready.feed(&error(id, AUTH_REQUIRED, "log in first"));
-        assert_eq!(*ready.s.phase(), Phase::Ready { session: "s1".into() });
+        assert_eq!(
+            *ready.s.phase(),
+            Phase::Ready {
+                session: "s1".into()
+            }
+        );
     }
 
     #[test]
@@ -430,7 +470,10 @@ mod tests {
         let page = page(listing, "/w");
         assert_eq!(page.conversations.len(), MAX_LISTED);
         assert_eq!(page.conversations[0].id, "s0");
-        assert_eq!(page.conversations[MAX_LISTED - 1].id, format!("s{}", MAX_LISTED - 1));
+        assert_eq!(
+            page.conversations[MAX_LISTED - 1].id,
+            format!("s{}", MAX_LISTED - 1)
+        );
         assert_eq!(page.next.as_deref(), Some("more"));
         let long_cursor = Listing {
             next: Some("c".repeat(MAX_CURSOR + 1)),
@@ -446,7 +489,10 @@ mod tests {
             }],
             ..Listing::default()
         };
-        let title = super::page(long_title, "/").conversations[0].title.clone().unwrap();
+        let title = super::page(long_title, "/").conversations[0]
+            .title
+            .clone()
+            .unwrap();
         assert_eq!(title.chars().count(), MAX_SESSION_TITLE);
         assert!(title.ends_with('…'));
     }

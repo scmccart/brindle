@@ -19,7 +19,8 @@ fn script(ctx: &Ctx, name: &str, body: &str) -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
     }
     Ok(path)
 }
@@ -27,12 +28,20 @@ fn script(ctx: &Ctx, name: &str, body: &str) -> Result<PathBuf> {
 /// An opener that appends each link it is given to `opened.txt`.
 fn recorder(ctx: &Ctx) -> Result<(PathBuf, PathBuf)> {
     let log = ctx.dir.join("opened.txt");
-    let opener = script(ctx, "opener", &format!("printf '%s\\n' \"$1\" >> '{}'\n", log.display()))?;
+    let opener = script(
+        ctx,
+        "opener",
+        &format!("printf '%s\\n' \"$1\" >> '{}'\n", log.display()),
+    )?;
     Ok((opener, log))
 }
 
 fn opened(log: &Path) -> Vec<String> {
-    std::fs::read_to_string(log).unwrap_or_default().lines().map(str::to_string).collect()
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 const LONG_TAIL: usize = 140;
@@ -73,12 +82,26 @@ pub fn local_click(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
 
     let screen = &out.dump.screen;
-    ensure!(screen.first().map(String::as_str) == Some("see https://example.com/plain."), "screen {screen:?}");
+    ensure!(
+        screen.first().map(String::as_str) == Some("see https://example.com/plain."),
+        "screen {screen:?}"
+    );
     let (cols, _) = out.dump.size.ok_or("no size")?;
-    ensure!((cols as usize) < long_url().len(), "{cols} columns: the long URL doesn't wrap");
+    ensure!(
+        (cols as usize) < long_url().len(),
+        "{cols} columns: the long URL doesn't wrap"
+    );
 
-    let want = ["https://example.com/plain".to_string(), "https://example.com/osc8".to_string(), long_url()];
-    ensure!(opened(&log) == want, "opened {:?}, want {want:?}", opened(&log));
+    let want = [
+        "https://example.com/plain".to_string(),
+        "https://example.com/osc8".to_string(),
+        long_url(),
+    ];
+    ensure!(
+        opened(&log) == want,
+        "opened {:?}, want {want:?}",
+        opened(&log)
+    );
     ensure!(
         out.dump.link.as_deref() == Some("https://example.com/osc8"),
         "hovered link {:?}",
@@ -90,8 +113,17 @@ pub fn local_click(ctx: &Ctx) -> Result<Outcome> {
     let image = out.image.as_ref().ok_or("no capture")?;
     let cells = Cells::from_pane(out.dump.grid()?, 0, 0);
     let gap = cells.rect(2, 1, 2, 1);
-    image.expect("underline under the hovered link", gap, theme::FOREGROUND, ((gap.x1 - gap.x0) * 3 / 4) as usize)?;
-    image.expect_none("no underline under another link", cells.rect(1, 2, 2, 1), theme::FOREGROUND)?;
+    image.expect(
+        "underline under the hovered link",
+        gap,
+        theme::FOREGROUND,
+        ((gap.x1 - gap.x0) * 3 / 4) as usize,
+    )?;
+    image.expect_none(
+        "no underline under another link",
+        cells.rect(1, 2, 2, 1),
+        theme::FOREGROUND,
+    )?;
     Ok(Outcome::Pass)
 }
 
@@ -118,12 +150,29 @@ pub fn mouse_mode(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.5)
         .run()?;
 
-    ensure!(out.dump.mode.contains("MOUSE_REPORT_CLICK"), "mouse reporting is off: {}", out.dump.mode);
-    ensure!(opened(&log) == ["https://example.com/mouse"], "opened {:?}", opened(&log));
+    ensure!(
+        out.dump.mode.contains("MOUSE_REPORT_CLICK"),
+        "mouse reporting is off: {}",
+        out.dump.mode
+    );
+    ensure!(
+        opened(&log) == ["https://example.com/mouse"],
+        "opened {:?}",
+        opened(&log)
+    );
     let text = out.dump.screen.join("\n");
-    ensure!(text.contains("[<0;6;2M"), "the plain click wasn't reported: {text:?}");
-    ensure!(text.contains("[<16;6;3M"), "the ctrl-click off the link wasn't reported: {text:?}");
-    ensure!(!text.contains(";6;1M") && !text.contains(";6;1m"), "the link click was reported: {text:?}");
+    ensure!(
+        text.contains("[<0;6;2M"),
+        "the plain click wasn't reported: {text:?}"
+    );
+    ensure!(
+        text.contains("[<16;6;3M"),
+        "the ctrl-click off the link wasn't reported: {text:?}"
+    );
+    ensure!(
+        !text.contains(";6;1M") && !text.contains(";6;1m"),
+        "the link click was reported: {text:?}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -149,7 +198,8 @@ const NOTICE_SHOWN: f64 = 4.0;
 const OTHER_HOST: &str = "file://elsewhere.invalid/x.exe";
 
 /// What the config line says of [`OTHER_HOST`].
-const OTHER_HOST_SAYS: &str = "couldn't open file://elsewhere.invalid/x.exe: it names another host (elsewhere.invalid)";
+const OTHER_HOST_SAYS: &str =
+    "couldn't open file://elsewhere.invalid/x.exe: it names another host (elsewhere.invalid)";
 
 /// Writes `lines` (escapes and all) to `name` in the case directory, after a
 /// clear screen and a cursor home, and gives the command that prints the
@@ -158,10 +208,14 @@ const OTHER_HOST_SAYS: &str = "couldn't open file://elsewhere.invalid/x.exe: it 
 /// file's path, so `--send` rewrites none of the escapes.
 fn shows(ctx: &Ctx, name: &str, lines: &[&str]) -> Result<String> {
     let path = ctx.dir.join(name);
-    std::fs::write(&path, format!("\x1b[2J\x1b[H{}\r\n", lines.join("\r\n"))).map_err(|e| e.to_string())?;
+    std::fs::write(&path, format!("\x1b[2J\x1b[H{}\r\n", lines.join("\r\n")))
+        .map_err(|e| e.to_string())?;
     let path = path.display().to_string();
     Ok(if cfg!(windows) {
-        format!("[Console]::Out.Write([IO.File]::ReadAllText('{}'))\r", path.replace('\\', "/"))
+        format!(
+            "[Console]::Out.Write([IO.File]::ReadAllText('{}'))\r",
+            path.replace('\\', "/")
+        )
     } else {
         format!("cat '{path}'\r")
     })
@@ -169,13 +223,19 @@ fn shows(ctx: &Ctx, name: &str, lines: &[&str]) -> Result<String> {
 
 /// The config line, which a case expects to show.
 fn config_line(out: &crate::brindle::Output) -> Result<&str> {
-    out.dump.config.as_deref().ok_or_else(|| format!("no --- config line; screen {:?}", out.dump.screen))
+    out.dump
+        .config
+        .as_deref()
+        .ok_or_else(|| format!("no --- config line; screen {:?}", out.dump.screen))
 }
 
 /// The screen holds none of Brindle's notices: they are the config line's.
 fn screen_untouched(out: &crate::brindle::Output) -> Result {
     let text = out.dump.screen.join("\n");
-    ensure!(!squeezed(&text).contains(&squeezed("couldn't open")), "a notice was written into the terminal: {text:?}");
+    ensure!(
+        !squeezed(&text).contains(&squeezed("couldn't open")),
+        "a notice was written into the terminal: {text:?}"
+    );
     Ok(())
 }
 
@@ -203,15 +263,26 @@ pub fn refused(ctx: &Ctx) -> Result<Outcome> {
         .click("ctrl-2,1")
         .dump_after_last_step(NOTICE_SHOWN)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}; screen {:?}",
+        out.dump.wait_timeouts,
+        out.dump.screen
+    );
     let line = config_line(&out)?;
     for says in [
         "couldn't open ms-settings:privacy: its scheme (ms-settings) isn't one Brindle opens",
         OTHER_HOST_SAYS,
     ] {
-        ensure!(line.contains(says), "the config line doesn't say {says:?}: {line:?}");
+        ensure!(
+            line.contains(says),
+            "the config line doesn't say {says:?}: {line:?}"
+        );
     }
-    ensure!(!line.contains("no-such-opener"), "the opener was started: {line:?}");
+    ensure!(
+        !line.contains("no-such-opener"),
+        "the opener was started: {line:?}"
+    );
     screen_untouched(&out)?;
     Ok(Outcome::Pass)
 }
@@ -229,10 +300,21 @@ pub fn opener_fails(ctx: &Ctx) -> Result<Outcome> {
         .click("ctrl-10,0")
         .dump_after_last_step(NOTICE_SHOWN)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}; screen {:?}",
+        out.dump.wait_timeouts,
+        out.dump.screen
+    );
     let line = config_line(&out)?;
-    ensure!(line.contains("couldn't open https://example.com/fails"), "the config line doesn't name the link: {line:?}");
-    ensure!(line.contains("no-such-opener"), "the config line doesn't name the opener: {line:?}");
+    ensure!(
+        line.contains("couldn't open https://example.com/fails"),
+        "the config line doesn't name the link: {line:?}"
+    );
+    ensure!(
+        line.contains("no-such-opener"),
+        "the config line doesn't name the opener: {line:?}"
+    );
     screen_untouched(&out)?;
     Ok(Outcome::Pass)
 }
@@ -241,7 +323,11 @@ pub fn opener_fails(ctx: &Ctx) -> Result<Outcome> {
 /// it, as its last step.
 fn click_other_host<'a>(ctx: &'a Ctx, label: &'static str) -> Result<Run<'a>> {
     let print = shows(ctx, "other-host.txt", &[OTHER_HOST])?;
-    Ok(Run::new(ctx, label).prompt().send(&print).wait_for(OTHER_HOST).click("ctrl-2,0"))
+    Ok(Run::new(ctx, label)
+        .prompt()
+        .send(&print)
+        .wait_for(OTHER_HOST)
+        .click("ctrl-2,0"))
 }
 
 /// A notice goes by itself once [`NOTICE_LIFETIME`] has passed: the run
@@ -254,11 +340,23 @@ pub fn notice_expires(ctx: &Ctx) -> Result<Outcome> {
         // first prompt holds the click back by.
         .dump_after_last_step(NOTICE_LIFETIME + NOTICE_SHOWN)
         .run()?;
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
-    let log = std::fs::read_to_string(ctx.dir.join("run.log")).map_err(|e| format!("run.log: {e}"))?;
-    ensure!(log.contains(OTHER_HOST_SAYS), "the click wasn't refused (run.log doesn't say {OTHER_HOST_SAYS:?})");
     ensure!(
-        out.dump.config.as_deref().is_none_or(|line| !line.contains("couldn't open")),
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}; screen {:?}",
+        out.dump.wait_timeouts,
+        out.dump.screen
+    );
+    let log =
+        std::fs::read_to_string(ctx.dir.join("run.log")).map_err(|e| format!("run.log: {e}"))?;
+    ensure!(
+        log.contains(OTHER_HOST_SAYS),
+        "the click wasn't refused (run.log doesn't say {OTHER_HOST_SAYS:?})"
+    );
+    ensure!(
+        out.dump
+            .config
+            .as_deref()
+            .is_none_or(|line| !line.contains("couldn't open")),
         "the notice outlived {NOTICE_LIFETIME} s: {:?}",
         out.dump.config
     );
@@ -270,20 +368,40 @@ pub fn notice_expires(ctx: &Ctx) -> Result<Outcome> {
 /// unknown theme) on the config line. The same run without it keeps both.
 pub fn notice_dismissed(ctx: &Ctx) -> Result<Outcome> {
     const FINDING: &str = "unknown theme \"no-such-theme\"";
-    let kept = click_other_host(ctx, "kept")?.initial_theme("no-such-theme").dump_after_last_step(NOTICE_SHOWN).run()?;
-    ensure!(kept.dump.wait_timeouts.is_empty(), "kept: waits that gave up: {:?}", kept.dump.wait_timeouts);
+    let kept = click_other_host(ctx, "kept")?
+        .initial_theme("no-such-theme")
+        .dump_after_last_step(NOTICE_SHOWN)
+        .run()?;
+    ensure!(
+        kept.dump.wait_timeouts.is_empty(),
+        "kept: waits that gave up: {:?}",
+        kept.dump.wait_timeouts
+    );
     let line = config_line(&kept)?;
-    ensure!(line.contains(FINDING) && line.contains(OTHER_HOST_SAYS), "kept: the config line {line:?}");
+    ensure!(
+        line.contains(FINDING) && line.contains(OTHER_HOST_SAYS),
+        "kept: the config line {line:?}"
+    );
 
     let dismissed = click_other_host(ctx, "dismissed")?
         .initial_theme("no-such-theme")
         .action("dismiss_notices")
         .dump_after_last_step(NOTICE_SHOWN)
         .run()?;
-    ensure!(dismissed.dump.wait_timeouts.is_empty(), "dismissed: waits that gave up: {:?}", dismissed.dump.wait_timeouts);
+    ensure!(
+        dismissed.dump.wait_timeouts.is_empty(),
+        "dismissed: waits that gave up: {:?}",
+        dismissed.dump.wait_timeouts
+    );
     let line = config_line(&dismissed)?;
-    ensure!(line.contains(FINDING), "dismissing took the config finding: {line:?}");
-    ensure!(!line.contains("couldn't open"), "the notice is still shown: {line:?}");
+    ensure!(
+        line.contains(FINDING),
+        "dismissing took the config finding: {line:?}"
+    );
+    ensure!(
+        !line.contains("couldn't open"),
+        "the notice is still shown: {line:?}"
+    );
     screen_untouched(&dismissed)?;
     Ok(Outcome::Pass)
 }

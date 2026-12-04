@@ -12,14 +12,15 @@ use brindle_transcript::{
 use crate::acp::dialect::{Dialect, Unsupported};
 use crate::acp::envelope::Id;
 use crate::acp::forms::{OptionKey, PromptSupport};
-use crate::acp::lines::{Lines, Partial};
-use crate::acp::plain::{self, Mode};
 use crate::acp::limits::{
     MAX_TERMINAL_ENV, MAX_TERMINAL_ID_LEN, MAX_TERMINAL_REQUESTS, MAX_TERMINALS,
 };
+use crate::acp::lines::{Lines, Partial};
+use crate::acp::plain::{self, Mode};
 use crate::acp::reduce::{
-    AfterLogin, AgentSession, Applied, BadRun, Greeting, KeptValue, Log, Login, Offer, OpenOutput, Phase, Replay,
-    Run, Process, RunKind, Start, Store, Terminal, Terminals, ToolBook, env_len, tool_index,
+    AfterLogin, AgentSession, Applied, BadRun, Greeting, KeptValue, Log, Login, Offer, OpenOutput,
+    Phase, Process, Replay, Run, RunKind, Start, Store, Terminal, Terminals, ToolBook, env_len,
+    tool_index,
 };
 use crate::acp::rpc::{Purpose, Rpc};
 
@@ -162,9 +163,10 @@ pub(super) fn write_state(
     state.value("rpc", &rpc_value(&session.rpc))?;
     state.value(
         "run",
-        &session.process.run.map_or(Value::Null, |run| {
-            json!({ "kind": run_kind_name(run.kind), "entry": run.entry.0 })
-        }),
+        &session.process.run.map_or(
+            Value::Null,
+            |run| json!({ "kind": run_kind_name(run.kind), "entry": run.entry.0 }),
+        ),
     )?;
     // The tool calls are the log's from here on (decision 2).
     state.value("tool_epoch", &session.process.book.tool_epoch.0.into())?;
@@ -298,15 +300,22 @@ fn terminals_value(terminals: &Terminals) -> Option<Value> {
 /// `terminals`. A live terminal's output and state aren't kept: a restored
 /// one only waits for the adoption to answer its requests
 /// ([`Input::TerminalsLost`](crate::acp::reduce::Input::TerminalsLost)).
-fn restore_terminals(env: Option<&Value>, terminals: Option<&Value>) -> Result<Terminals, Unreadable> {
+fn restore_terminals(
+    env: Option<&Value>,
+    terminals: Option<&Value>,
+) -> Result<Terminals, Unreadable> {
     let bad = Unreadable::Field { name: "terminals" };
     let offer = match env {
         None => Offer::Off,
         Some(env) => {
-            let env: BTreeMap<String, String> = serde_json::from_value(env.clone())
-                .map_err(|_| Unreadable::Field { name: "terminal_env" })?;
+            let env: BTreeMap<String, String> =
+                serde_json::from_value(env.clone()).map_err(|_| Unreadable::Field {
+                    name: "terminal_env",
+                })?;
             if env_len(&env) > MAX_TERMINAL_ENV {
-                return Err(Unreadable::Field { name: "terminal_env" });
+                return Err(Unreadable::Field {
+                    name: "terminal_env",
+                });
             }
             Offer::On { env }
         }
@@ -317,15 +326,24 @@ fn restore_terminals(env: Option<&Value>, terminals: Option<&Value>) -> Result<T
             ..Terminals::default()
         });
     };
-    let next = terminals.get("next").and_then(Value::as_u64).ok_or(bad.clone())?;
-    let listed = terminals.get("live").and_then(Value::as_array).ok_or(bad.clone())?;
+    let next = terminals
+        .get("next")
+        .and_then(Value::as_u64)
+        .ok_or(bad.clone())?;
+    let listed = terminals
+        .get("live")
+        .and_then(Value::as_array)
+        .ok_or(bad.clone())?;
     if listed.len() > MAX_TERMINALS {
         return Err(bad);
     }
     let mut live = BTreeMap::new();
     let mut waiting = 0;
     for terminal in listed {
-        let id = terminal.get("id").and_then(Value::as_str).ok_or(bad.clone())?;
+        let id = terminal
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or(bad.clone())?;
         let create = match terminal.get("create") {
             None => None,
             Some(create) => Some(Id::parse(create).ok_or(bad.clone())?),
@@ -539,13 +557,11 @@ pub(super) fn state_object(state: &[u8]) -> Result<Map<String, Value>, Unreadabl
     })?;
     match state {
         Value::Object(object) => Ok(object),
-        Value::Null
-        | Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_) => Err(Unreadable::NotJson {
-            error: "not an object".into(),
-        }),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Err(Unreadable::NotJson {
+                error: "not an object".into(),
+            })
+        }
     }
 }
 
@@ -649,7 +665,9 @@ impl Folded {
     ) -> Result<(), Unreadable> {
         // Only a base keeps the agent's environment.
         if state.contains_key("terminal_env") {
-            return Err(Unreadable::Field { name: "terminal_env" });
+            return Err(Unreadable::Field {
+                name: "terminal_env",
+            });
         }
         self.fold(state, partial, false)
     }
@@ -754,8 +772,9 @@ pub(super) fn restore(
     let lines = restore_lines(object(field(state, "lines")?, "lines")?, &folded.partial)?;
     let methods: Vec<LoginMethod> = match folded.methods {
         None => Vec::new(),
-        Some(methods) => serde_json::from_value(methods)
-            .map_err(|_| Unreadable::Field { name: "methods" })?,
+        Some(methods) => {
+            serde_json::from_value(methods).map_err(|_| Unreadable::Field { name: "methods" })?
+        }
     };
     let dismissed: BTreeMap<String, Plan> = match folded.dismissed {
         None => BTreeMap::new(),
@@ -832,7 +851,10 @@ pub(super) fn restore(
     // An applying phase awaits its set (`agents-option-defaults` decision
     // 12), or it would never be ready.
     if matches!(phase, Phase::Applying { .. })
-        && !rpc.outgoing().values().any(|purpose| *purpose == Purpose::Starting)
+        && !rpc
+            .outgoing()
+            .values()
+            .any(|purpose| *purpose == Purpose::Starting)
     {
         return Err(Unreadable::Field { name: "phase" });
     }
@@ -1161,7 +1183,9 @@ fn restore_login(phase: &Map<String, Value>) -> Result<Login, Unreadable> {
 fn restore_greeting(phase: &Map<String, Value>) -> Result<Greeting, Unreadable> {
     let retitle = match phase.get("retitle") {
         None => false,
-        Some(value) => value.as_bool().ok_or(Unreadable::Field { name: "retitle" })?,
+        Some(value) => value
+            .as_bool()
+            .ok_or(Unreadable::Field { name: "retitle" })?,
     };
     Ok(Greeting {
         name: optional_text(phase, "name")?,
@@ -1435,9 +1459,16 @@ mod tests {
     fn an_older_shaped_state_reads_as_a_new_conversation_offering_nothing() {
         let agent = Agent::new();
         let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
-        assert_eq!(state["phase"], json!({"phase": "spawning"}), "encoded as before");
+        assert_eq!(
+            state["phase"],
+            json!({"phase": "spawning"}),
+            "encoded as before"
+        );
         for (phase, expected) in [
-            (json!({"phase": "spawning"}), Phase::Spawning { start: Start::New }),
+            (
+                json!({"phase": "spawning"}),
+                Phase::Spawning { start: Start::New },
+            ),
             (
                 json!({"phase": "initializing"}),
                 Phase::Initializing { start: Start::New },
@@ -1487,8 +1518,14 @@ mod tests {
                 json!({"phase": "loading", "conversation": "s1", "replay": "loud"}),
                 "replay",
             ),
-            (json!({"phase": "loading", "replay": "shown"}), "conversation"),
-            (json!({"phase": "login_required", "name": "fake"}), "message"),
+            (
+                json!({"phase": "loading", "replay": "shown"}),
+                "conversation",
+            ),
+            (
+                json!({"phase": "login_required", "name": "fake"}),
+                "message",
+            ),
             (
                 json!({"phase": "login_required", "message": "m", "session": 3}),
                 "session",
@@ -1527,7 +1564,10 @@ mod tests {
         assert_eq!(agent.round_trip(), agent.s);
         let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
         assert_eq!(state["lists"], json!(true));
-        let listed = agent.step(Input::Command(Command::List { req: 9, cursor: None }));
+        let listed = agent.step(Input::Command(Command::List {
+            req: 9,
+            cursor: None,
+        }));
         assert_eq!(listed.reply, Some(Ok(())));
         let mut restored = Agent {
             s: agent.round_trip(),
@@ -1623,7 +1663,10 @@ mod tests {
         assert!(state.get("store").is_none() && state.get("prompts").is_none());
         state.as_object_mut().unwrap().remove("store");
         let decoded = decode(&rebuild(&state, &partial), plain.now).unwrap();
-        assert_eq!((decoded.store(), decoded.prompts, decoded.directories), (&Store::default(), PromptSupport::default(), false));
+        assert_eq!(
+            (decoded.store(), decoded.prompts, decoded.directories),
+            (&Store::default(), PromptSupport::default(), false)
+        );
     }
 
     #[test]
@@ -1770,12 +1813,27 @@ mod tests {
         ));
         let mut restored = agent.round_trip();
         assert_eq!(restored, agent.s);
-        let out = step(&mut restored, Input::Stdout(&result(5, json!({}))), agent.now);
-        assert_eq!(restored.phase, Phase::Ready { session: "s1".into() });
-        assert!(out.events.iter().any(|event| matches!(event,
+        let out = step(
+            &mut restored,
+            Input::Stdout(&result(5, json!({}))),
+            agent.now,
+        );
+        assert_eq!(
+            restored.phase,
+            Phase::Ready {
+                session: "s1".into()
+            }
+        );
+        assert!(
+            out.events.iter().any(|event| matches!(event,
             Event::Added { entry: Entry::Notice { text, .. }, .. }
-                if text == "conversation continued; the agent's replay of 2 updates wasn't shown")));
-        assert_eq!(restored.rpc.permissions().len(), 1, "the request still waits");
+                if text == "conversation continued; the agent's replay of 2 updates wasn't shown"))
+        );
+        assert_eq!(
+            restored.rpc.permissions().len(),
+            1,
+            "the request still waits"
+        );
     }
 
     #[test]
@@ -1814,13 +1872,18 @@ mod tests {
         let bytes = encode(&agent.s).expect("it fits").bytes;
         assert_eq!(
             logged_conversations(&bytes),
-            [json!({"id": "s1", "cwd": "/home/u/src", "continuation": "resume_and_load",
-                "title": "Hello.txt file creation"})]
+            [
+                json!({"id": "s1", "cwd": "/home/u/src", "continuation": "resume_and_load",
+                "title": "Hello.txt file creation"})
+            ]
         );
         let restored = agent.round_trip();
         assert_eq!(restored, agent.s);
         assert_eq!(
-            restored.transcript.conversation().and_then(|c| c.title.as_deref()),
+            restored
+                .transcript
+                .conversation()
+                .and_then(|c| c.title.as_deref()),
             Some("Hello.txt file creation")
         );
         // A restored session goes on from the title it kept: the same one
@@ -1947,7 +2010,10 @@ mod tests {
         let agent = Agent::busy();
         let restored = agent.round_trip();
         assert!(agent.s.process.lines.covers() > 0);
-        assert_eq!(restored.process.lines.covers(), agent.s.process.lines.covers());
+        assert_eq!(
+            restored.process.lines.covers(),
+            agent.s.process.lines.covers()
+        );
     }
 
     #[test]
@@ -1968,7 +2034,11 @@ mod tests {
             let mut agent = Agent::ready();
             agent.s.process.lines = Lines::restore(partial, 9_000_100);
             let bytes = encode(&agent.s).expect("it fits").bytes;
-            assert_eq!(bytes[bytes.len() - 4..], [0, 0, 0, 0], "no line bytes follow");
+            assert_eq!(
+                bytes[bytes.len() - 4..],
+                [0, 0, 0, 0],
+                "no line bytes follow"
+            );
             assert!(state_of(&bytes).1.is_empty());
             assert_eq!(decode(&bytes, agent.now).expect("it reads"), agent.s);
         }
@@ -2224,7 +2294,10 @@ mod tests {
         let restored = agent.round_trip();
         assert_eq!(restored, agent.s);
         assert_eq!(restored.keys.len(), 2);
-        assert_eq!(restored.modes.get("mode").map(String::as_str), Some("default"));
+        assert_eq!(
+            restored.modes.get("mode").map(String::as_str),
+            Some("default")
+        );
         // A restored session sets its options by their keys.
         let mut again = Agent {
             s: restored,
@@ -2243,8 +2316,10 @@ mod tests {
         stored.saw(agent.feed(&update(
             json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
         )));
-        stored.saw(agent.feed(&update(json!({"sessionUpdate": "available_commands_update",
-            "availableCommands": []}))));
+        stored.saw(agent.feed(&update(
+            json!({"sessionUpdate": "available_commands_update",
+            "availableCommands": []}),
+        )));
         stored.append(&agent.s);
         let decoded = stored.decode(agent.now);
         assert_eq!(decoded, agent.s);
@@ -2262,7 +2337,10 @@ mod tests {
         assert_eq!(adopted.restored, Ok(()));
         assert!(!adopted.session.rpc.setting());
         assert_eq!(adopted.session.rpc.next_id(), agent.s.rpc.next_id());
-        assert_eq!(adopted.session.transcript.options(), agent.s.transcript.options());
+        assert_eq!(
+            adopted.session.transcript.options(),
+            agent.s.transcript.options()
+        );
     }
 
     // --- usage, the title capability and renames (agents-session-info) --
@@ -2279,10 +2357,15 @@ mod tests {
             "agentInfo": {"name": "fake", "version": "1.0"}}),
         ));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
-        agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": 29754, "size": 400000})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "usage_update", "used": 29754, "size": 400000}),
+        ));
         let conversation = agent.s.transcript.conversation().expect("a conversation");
         assert!(conversation.retitle);
-        assert_eq!(conversation.usage.map(|u| (u.used, u.size)), Some((29754, 400000)));
+        assert_eq!(
+            conversation.usage.map(|u| (u.used, u.size)),
+            Some((29754, 400000))
+        );
         agent
     }
 
@@ -2299,18 +2382,31 @@ mod tests {
         assert_eq!(stored.decode(agent.now), agent.s);
         // Everything else the agent said of the session (decision 14), in
         // both: the time, the cost and the untyped keys, `_meta` included.
-        stored.saw(agent.feed(&update(json!({"sessionUpdate": "session_info_update",
+        stored.saw(
+            agent.feed(&update(json!({"sessionUpdate": "session_info_update",
             "updatedAt": "2026-11-28T19:05:19.463Z", "pinned": true,
-            "_meta": {"codex": {"threadStatus": {"type": "idle"}}}}))));
+            "_meta": {"codex": {"threadStatus": {"type": "idle"}}}}))),
+        );
         stored.saw(agent.feed(&update(json!({"sessionUpdate": "usage_update",
             "used": 31000, "size": 400000, "cost": {"amount": 0.25, "currency": "USD"},
             "_meta": {"_claude/model": "claude-sonnet-5-5"}}))));
         stored.append(&agent.s);
         assert_eq!(stored.decode(agent.now), agent.s);
         assert_eq!(agent.round_trip(), agent.s);
-        let details = &agent.s.transcript.conversation().expect("a conversation").details;
-        assert_eq!(details.updated_at.as_deref(), Some("2026-11-28T19:05:19.463Z"));
-        assert_eq!(details.cost.as_ref().map(|c| c.currency.as_str()), Some("USD"));
+        let details = &agent
+            .s
+            .transcript
+            .conversation()
+            .expect("a conversation")
+            .details;
+        assert_eq!(
+            details.updated_at.as_deref(),
+            Some("2026-11-28T19:05:19.463Z")
+        );
+        assert_eq!(
+            details.cost.as_ref().map(|c| c.currency.as_str()),
+            Some("USD")
+        );
         assert_eq!(details.info.len(), 2);
         assert_eq!(details.usage.len(), 1);
         // A rename out at an encode isn't kept; its id is, so its late
@@ -2319,7 +2415,10 @@ mod tests {
             title: "Build".into(),
         }));
         assert_eq!(out.reply, Some(Ok(())));
-        assert_eq!(out.checkpoint, Some(crate::acp::reduce::Moment::BeforeRequest));
+        assert_eq!(
+            out.checkpoint,
+            Some(crate::acp::reduce::Moment::BeforeRequest)
+        );
         assert!(agent.s.rpc.renaming());
         let id = sent(&out.stdin)[0]["id"].as_u64().expect("an id");
         let bytes = encode(&agent.s).expect("it fits").bytes;
@@ -2331,8 +2430,14 @@ mod tests {
         };
         assert!(!again.s.rpc.renaming());
         assert_eq!(again.s.rpc.next_id(), agent.s.rpc.next_id());
-        assert_eq!(again.s.transcript.conversation(), agent.s.transcript.conversation());
-        assert_eq!(again.feed(&result(id, json!({"title": "Build"}))).events, []);
+        assert_eq!(
+            again.s.transcript.conversation(),
+            agent.s.transcript.conversation()
+        );
+        assert_eq!(
+            again.feed(&result(id, json!({"title": "Build"}))).events,
+            []
+        );
         // The restored conversation still takes a rename.
         let out = again.step(Input::Command(Command::SetTitle {
             title: "Build".into(),
@@ -2371,7 +2476,10 @@ mod tests {
     #[test]
     fn a_checkpoint_from_before_titles_reads_with_no_title_capability() {
         // This build writes the same bytes for a greeting with no title.
-        assert_eq!(hex(&encode(&creating().s).expect("it fits").bytes), PINNED_CREATING);
+        assert_eq!(
+            hex(&encode(&creating().s).expect("it fits").bytes),
+            PINNED_CREATING
+        );
         let before = unhex(PINNED_CREATING);
         let session = decode(&before, Instant::now()).expect("it reads");
         let Phase::Creating { greeting } = &session.phase else {
@@ -2418,7 +2526,10 @@ mod tests {
         let bytes = encode(&agent.s).expect("it fits").bytes;
         let (state, partial) = state_of(&bytes);
         assert!(state.get("option_keys").is_none() && state.get("modes").is_none());
-        for restored in [decode(&bytes, agent.now), decode(&rebuild(&state, &partial), agent.now)] {
+        for restored in [
+            decode(&bytes, agent.now),
+            decode(&rebuild(&state, &partial), agent.now),
+        ] {
             let restored = restored.expect("it reads");
             assert!(restored.transcript.commands().is_empty());
             assert!(restored.transcript.options().is_empty());
@@ -2481,9 +2592,20 @@ mod tests {
         let (state, _) = state_of(&bytes);
         assert_eq!(state["phase"]["phase"], "applying");
         assert_eq!(state["phase"]["option"], "model");
-        assert_eq!(state["phase"]["value"], json!({"kind": "choice", "value": "sonnet"}));
-        assert_eq!(state["starting"], json!([{"option": "mode", "value": {"kind": "text", "text": "plan"}}]));
-        assert!(state["rpc"]["outgoing"].to_string().contains("\"starting\""), "{state}");
+        assert_eq!(
+            state["phase"]["value"],
+            json!({"kind": "choice", "value": "sonnet"})
+        );
+        assert_eq!(
+            state["starting"],
+            json!([{"option": "mode", "value": {"kind": "text", "text": "plan"}}])
+        );
+        assert!(
+            state["rpc"]["outgoing"]
+                .to_string()
+                .contains("\"starting\""),
+            "{state}"
+        );
         let restored = agent.round_trip();
         assert_eq!(restored, agent.s);
         // Once ready, nothing is left to write.
@@ -2512,7 +2634,10 @@ mod tests {
         assert_eq!(sent(&out.stdin)[0]["method"], "session/set_mode");
         again.feed(&result(4, json!({})));
         assert!(matches!(again.s.phase, Phase::Ready { .. }));
-        assert!(matches!(again.s.transcript.agent(), AgentState::Ready { .. }));
+        assert!(matches!(
+            again.s.transcript.agent(),
+            AgentState::Ready { .. }
+        ));
         // After a truncated tail the set's answer is lost: said, and the
         // mode set.
         let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
@@ -2570,18 +2695,35 @@ mod tests {
         let mut answer = options_answer("default", "opus");
         answer["sessionId"] = json!("s1");
         agent.feed(&result(2, answer));
-        agent.feed(&update(json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": "plan"}),
+        ));
         agent.feed(&update(json!({"sessionUpdate": "config_option_update",
             "configOptions": options_answer("plan", "sonnet")["configOptions"].clone()})));
-        agent.step(Input::Exited { code: Some(1), stderr: b"" });
+        agent.step(Input::Exited {
+            code: Some(1),
+            stderr: b"",
+        });
         assert_eq!(agent.step(Input::Restart).reply, Some(Ok(())));
         agent.step(Input::Spawned);
-        agent.feed(&result(3, json!({"protocolVersion": 1,
-            "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}}})));
+        agent.feed(&result(
+            3,
+            json!({"protocolVersion": 1,
+            "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"resume": {}}}}),
+        ));
         let out = agent.feed(&result(4, options_answer("default", "opus")));
         let set = &sent(&out.stdin)[0];
-        assert_eq!((set["id"].clone(), set["params"]["value"].clone()), (json!(5), json!("sonnet")));
-        assert!(matches!(agent.s.phase, Phase::Applying { applied: Applied::Restoring, .. }));
+        assert_eq!(
+            (set["id"].clone(), set["params"]["value"].clone()),
+            (json!(5), json!("sonnet"))
+        );
+        assert!(matches!(
+            agent.s.phase,
+            Phase::Applying {
+                applied: Applied::Restoring,
+                ..
+            }
+        ));
         agent
     }
 
@@ -2609,7 +2751,10 @@ mod tests {
         assert!(state.get("kept").is_some() && state.get("restoring").is_none());
         // Once ready, only the kept values are left to write.
         let mut agent = agent;
-        agent.feed(&result(5, json!({"configOptions": options_answer("plan", "sonnet")["configOptions"].clone()})));
+        agent.feed(&result(
+            5,
+            json!({"configOptions": options_answer("plan", "sonnet")["configOptions"].clone()}),
+        ));
         agent.feed(&result(6, json!({})));
         assert!(matches!(agent.s.phase, Phase::Ready { .. }));
         let (state, _) = state_of(&encode(&agent.s).expect("it fits").bytes);
@@ -2628,11 +2773,20 @@ mod tests {
             s: adopted.session,
             now: agent.now,
         };
-        let out = again.feed(&result(5, json!({"configOptions": options_answer("plan", "sonnet")["configOptions"].clone()})));
+        let out = again.feed(&result(
+            5,
+            json!({"configOptions": options_answer("plan", "sonnet")["configOptions"].clone()}),
+        ));
         let set = &sent(&out.stdin)[0];
-        assert_eq!((set["method"].clone(), set["params"]["modeId"].clone()), (json!("session/set_mode"), json!("plan")));
+        assert_eq!(
+            (set["method"].clone(), set["params"]["modeId"].clone()),
+            (json!("session/set_mode"), json!("plan"))
+        );
         again.feed(&result(6, json!({})));
-        assert!(matches!(again.s.transcript.agent(), AgentState::Ready { .. }));
+        assert!(matches!(
+            again.s.transcript.agent(),
+            AgentState::Ready { .. }
+        ));
         // After a truncated tail the set's answer is lost: said, and the
         // mode set back.
         let adopted = adopt(&bytes, true, "/home/u/src", "0.3.0", agent.now);
@@ -2650,7 +2804,11 @@ mod tests {
         let agent = restoring();
         let (good, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         let refused = |state: &Value, name: &'static str| {
-            assert_eq!(decode(&rebuild(state, &partial), agent.now), Err(Unreadable::Field { name }), "{name}");
+            assert_eq!(
+                decode(&rebuild(state, &partial), agent.now),
+                Err(Unreadable::Field { name }),
+                "{name}"
+            );
         };
         let mut state = good.clone();
         state["kept"] = json!([{"id": "model"}]);
@@ -2666,7 +2824,9 @@ mod tests {
         refused(&state, "restoring");
         // Values to set back outside a restore's applying phase.
         let mut state = good;
-        state["phase"].as_object_mut().map(|phase| phase.remove("restoring"));
+        state["phase"]
+            .as_object_mut()
+            .map(|phase| phase.remove("restoring"));
         refused(&state, "restoring");
     }
 }

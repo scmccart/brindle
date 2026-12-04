@@ -108,7 +108,11 @@ mod tests {
     }
 
     fn usage_of(agent: &Agent) -> Option<ContextUsage> {
-        agent.s.transcript().conversation().and_then(|conversation| conversation.usage)
+        agent
+            .s
+            .transcript()
+            .conversation()
+            .and_then(|conversation| conversation.usage)
     }
 
     fn usage(used: u64, size: u64) -> Option<ContextUsage> {
@@ -127,7 +131,10 @@ mod tests {
         assert_eq!(usage_of(&agent), usage(29754, 400000));
         // Claude's repeats, the same numbers with another `_meta` or cost,
         // send nothing.
-        assert_eq!(agent.feed(&usage_update("s1", 29754, 400000)), Output::default());
+        assert_eq!(
+            agent.feed(&usage_update("s1", 29754, 400000)),
+            Output::default()
+        );
         let out = agent.feed(&usage_update("s1", 29754, 1000000));
         assert_eq!(shape(&out.events), ["conversation"]);
         // The rest of the conversation stays.
@@ -142,8 +149,15 @@ mod tests {
         agent.feed(&said("Hel"));
         agent.feed(&usage_update("s1", 10, 100));
         agent.feed(&said("lo"));
-        assert_eq!(agent.last_entry().1, Entry::Agent { text: "Hello".into() });
-        agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": -1, "size": 100})));
+        assert_eq!(
+            agent.last_entry().1,
+            Entry::Agent {
+                text: "Hello".into()
+            }
+        );
+        agent.feed(&update(
+            json!({"sessionUpdate": "usage_update", "used": -1, "size": 100}),
+        ));
         agent.end(id, "end_turn");
         // The malformed one is skipped as any malformed update is; the
         // usage stays.
@@ -171,7 +185,11 @@ mod tests {
         agent.feed(&said("Done."));
         agent.end(id, "end_turn");
         agent.exit();
-        assert_eq!(usage_of(&agent), usage(100, 1000), "a stopped agent keeps it");
+        assert_eq!(
+            usage_of(&agent),
+            usage(100, 1000),
+            "a stopped agent keeps it"
+        );
         let id = agent.restart();
         agent.feed(&initialized(id, load_only()));
         assert!(agent.feed(&said("Done.")).events.is_empty());
@@ -227,14 +245,23 @@ mod tests {
         agent.feed(&usage_update("s1", 100, 1000));
         agent.feed(&update(json!({"sessionUpdate": "session_info_update",
             "updatedAt": "2026-11-28T19:05:19.463Z", "_meta": {"codex": {}}})));
-        let details = agent.s.transcript().conversation().expect("one").details.clone();
+        let details = agent
+            .s
+            .transcript()
+            .conversation()
+            .expect("one")
+            .details
+            .clone();
         assert!(details.cost.is_some() && details.updated_at.is_some() && !details.info.is_empty());
         agent.exit();
         let id = agent.restart();
         agent.feed(&initialized(id, both()));
         let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
         agent.feed(&result(resume, json!({})));
-        assert_eq!(agent.s.transcript().conversation().expect("one").details, details);
+        assert_eq!(
+            agent.s.transcript().conversation().expect("one").details,
+            details
+        );
 
         let mut fresh = Agent::new();
         let old = Event::Conversation {
@@ -251,7 +278,11 @@ mod tests {
         fresh.feed(&result(2, json!({"sessionId": "s2"})));
         let conversation = fresh.s.transcript().conversation().cloned().expect("one");
         assert_eq!(conversation.id, "s2");
-        assert!(conversation.details.is_empty(), "{:?}", conversation.details);
+        assert!(
+            conversation.details.is_empty(),
+            "{:?}",
+            conversation.details
+        );
     }
 
     /// A cost of `null` clears it, and so does an `updatedAt` of `null`;
@@ -260,19 +291,39 @@ mod tests {
     fn null_clears_a_cost_or_a_time_and_absence_keeps_it() {
         let mut agent = Agent::ready();
         agent.feed(&usage_update("s1", 1, 2));
-        agent.feed(&update(json!({"sessionUpdate": "session_info_update", "updatedAt": "t1"})));
-        let details = |agent: &Agent| agent.s.transcript().conversation().expect("one").details.clone();
-        agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": 3, "size": 4})));
-        agent.feed(&update(json!({"sessionUpdate": "session_info_update", "title": "T"})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "session_info_update", "updatedAt": "t1"}),
+        ));
+        let details = |agent: &Agent| {
+            agent
+                .s
+                .transcript()
+                .conversation()
+                .expect("one")
+                .details
+                .clone()
+        };
+        agent.feed(&update(
+            json!({"sessionUpdate": "usage_update", "used": 3, "size": 4}),
+        ));
+        agent.feed(&update(
+            json!({"sessionUpdate": "session_info_update", "title": "T"}),
+        ));
         assert!(details(&agent).cost.is_some());
         assert_eq!(details(&agent).updated_at.as_deref(), Some("t1"));
-        agent.feed(&update(json!({"sessionUpdate": "usage_update", "used": 3, "size": 4, "cost": null})));
-        agent.feed(&update(json!({"sessionUpdate": "session_info_update", "updatedAt": null})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "usage_update", "used": 3, "size": 4, "cost": null}),
+        ));
+        agent.feed(&update(
+            json!({"sessionUpdate": "session_info_update", "updatedAt": null}),
+        ));
         assert_eq!(details(&agent).cost, None);
         assert_eq!(details(&agent).updated_at, None);
         // A time too long for the typed field is kept as sent.
         let long = "9".repeat(65);
-        agent.feed(&update(json!({"sessionUpdate": "session_info_update", "updatedAt": long})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "session_info_update", "updatedAt": long}),
+        ));
         assert_eq!(details(&agent).updated_at, None);
         assert_eq!(details(&agent).info["updatedAt"], json!(long));
     }
@@ -295,9 +346,21 @@ mod tests {
     #[test]
     fn the_greeting_says_whether_the_conversation_takes_a_title() {
         let offered = Agent::ready_offering(titles());
-        assert!(offered.s.transcript().conversation().is_some_and(|c| c.retitle));
+        assert!(
+            offered
+                .s
+                .transcript()
+                .conversation()
+                .is_some_and(|c| c.retitle)
+        );
         let plain = Agent::ready_offering(both());
-        assert!(plain.s.transcript().conversation().is_some_and(|c| !c.retitle));
+        assert!(
+            plain
+                .s
+                .transcript()
+                .conversation()
+                .is_some_and(|c| !c.retitle)
+        );
         // A restart's greeting replaces it.
         let mut agent = Agent::ready_offering(titles());
         agent.exit();
@@ -305,7 +368,13 @@ mod tests {
         agent.feed(&initialized(id, both()));
         let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
         agent.feed(&result(resume, json!({})));
-        assert!(agent.s.transcript().conversation().is_some_and(|c| !c.retitle));
+        assert!(
+            agent
+                .s
+                .transcript()
+                .conversation()
+                .is_some_and(|c| !c.retitle)
+        );
     }
 
     #[test]
@@ -314,9 +383,15 @@ mod tests {
         let out = rename(&mut agent, "  Build\nthe   thing ");
         assert_eq!(out.reply, Some(Ok(())));
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
-        assert!(out.events.is_empty(), "nothing changes until the agent answers");
+        assert!(
+            out.events.is_empty(),
+            "nothing changes until the agent answers"
+        );
         let sent = agent.last("session/set_title").clone();
-        assert_eq!(sent["params"], json!({"sessionId": "s1", "title": "Build the thing"}));
+        assert_eq!(
+            sent["params"],
+            json!({"sessionId": "s1", "title": "Build the thing"})
+        );
         let id = sent["id"].as_u64().expect("an id");
         // The answer's title is the one the agent stored.
         let out = agent.feed(&result(id, json!({"title": "Build the thing (1)"})));
@@ -324,16 +399,23 @@ mod tests {
         assert_eq!(title_of(&agent), Some("Build the thing (1)"));
         // The conversation's own title is OK with nothing sent.
         let before = agent.sent.len();
-        assert_eq!(rename(&mut agent, "Build the thing (1)").reply, Some(Ok(())));
+        assert_eq!(
+            rename(&mut agent, "Build the thing (1)").reply,
+            Some(Ok(()))
+        );
         assert_eq!(agent.sent.len(), before);
         // An answer with no title takes the one sent.
         rename(&mut agent, "Release");
-        let id = agent.last("session/set_title")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_title")["id"]
+            .as_u64()
+            .expect("an id");
         let out = agent.feed(&result(id, json!({})));
         assert_eq!(shape(&out.events), ["conversation"]);
         assert_eq!(title_of(&agent), Some("Release"));
         rename(&mut agent, "Deploy");
-        let id = agent.last("session/set_title")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_title")["id"]
+            .as_u64()
+            .expect("an id");
         agent.feed(&result(id, json!(null)));
         assert_eq!(title_of(&agent), Some("Deploy"));
         assert!(agent.notices().is_empty());
@@ -343,21 +425,40 @@ mod tests {
     fn a_rename_is_refused_before_anything_is_sent() {
         let mut agent = Agent::new();
         agent.step(Input::Spawned);
-        assert_eq!(rename(&mut agent, "Build").reply, Some(Err(Refused::NotReady)));
+        assert_eq!(
+            rename(&mut agent, "Build").reply,
+            Some(Err(Refused::NotReady))
+        );
         let mut plain = Agent::ready_offering(both());
         let refused = rename(&mut plain, "Build").reply;
         assert_eq!(refused, Some(Err(Refused::TitleNotOffered)));
-        assert_eq!(Refused::TitleNotOffered.to_string(), "the agent can't take a title");
+        assert_eq!(
+            Refused::TitleNotOffered.to_string(),
+            "the agent can't take a title"
+        );
         let mut agent = Agent::ready_offering(titles());
-        assert_eq!(rename(&mut agent, " \t\n ").reply, Some(Err(Refused::NoTitle)));
+        assert_eq!(
+            rename(&mut agent, " \t\n ").reply,
+            Some(Err(Refused::NoTitle))
+        );
         assert_eq!(Refused::NoTitle.to_string(), "the title is blank");
         assert_eq!(rename(&mut agent, "One").reply, Some(Ok(())));
-        assert_eq!(rename(&mut agent, "Two").reply, Some(Err(Refused::TitleBusy)));
+        assert_eq!(
+            rename(&mut agent, "Two").reply,
+            Some(Err(Refused::TitleBusy))
+        );
         assert_eq!(
             Refused::TitleBusy.to_string(),
             "an earlier rename of the conversation hasn't been answered yet"
         );
-        assert_eq!(agent.sent_methods().iter().filter(|m| **m == "session/set_title").count(), 1);
+        assert_eq!(
+            agent
+                .sent_methods()
+                .iter()
+                .filter(|m| **m == "session/set_title")
+                .count(),
+            1
+        );
         // A set of an option isn't held up by a rename, nor the reverse.
         assert!(!agent.s.rpc.setting());
     }
@@ -367,7 +468,9 @@ mod tests {
         let mut agent = Agent::ready_offering(titles());
         agent.feed(&titled(json!("Agent's")));
         rename(&mut agent, "Release");
-        let id = agent.last("session/set_title")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_title")["id"]
+            .as_u64()
+            .expect("an id");
         let out = agent.feed(&error(id, -32603, "title too long"));
         assert_eq!(shape(&out.events), ["added notice"]);
         assert_eq!(
@@ -375,11 +478,15 @@ mod tests {
             Some("the agent didn't rename the conversation to Release: title too long")
         );
         rename(&mut agent, "Again");
-        let id = agent.last("session/set_title")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_title")["id"]
+            .as_u64()
+            .expect("an id");
         agent.feed(&result(id, json!("ok")));
         assert_eq!(
             agent.notices().last().map(String::as_str),
-            Some("the agent didn't rename the conversation to Again: its answer isn't one Brindle can read")
+            Some(
+                "the agent didn't rename the conversation to Again: its answer isn't one Brindle can read"
+            )
         );
         assert_eq!(title_of(&agent), Some("Agent's"));
         // After an answer, another rename may go.
@@ -390,11 +497,16 @@ mod tests {
     fn a_rename_in_flight_is_forgotten_when_the_agent_stops() {
         let mut agent = Agent::ready_offering(titles());
         rename(&mut agent, "Build");
-        let id = agent.last("session/set_title")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_title")["id"]
+            .as_u64()
+            .expect("an id");
         agent.exit();
         assert!(!agent.s.rpc.renaming());
         // A late answer from the old process names nothing.
-        assert_eq!(agent.feed(&result(id, json!({"title": "Build"}))), Output::default());
+        assert_eq!(
+            agent.feed(&result(id, json!({"title": "Build"}))),
+            Output::default()
+        );
         assert_eq!(title_of(&agent), None);
     }
 
@@ -402,7 +514,9 @@ mod tests {
     fn the_agents_later_title_replaces_a_rename() {
         let mut agent = Agent::ready_offering(titles());
         rename(&mut agent, "Build");
-        let id = agent.last("session/set_title")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_title")["id"]
+            .as_u64()
+            .expect("an id");
         agent.feed(&result(id, json!({"title": "Build"})));
         agent.feed(&titled(json!("Agent's own")));
         assert_eq!(title_of(&agent), Some("Agent's own"));

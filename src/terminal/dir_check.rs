@@ -42,7 +42,11 @@ pub struct DirCheck {
 
 impl Default for DirCheck {
     fn default() -> Self {
-        Self { reported: None, checked: Checked::Missing, checking: None }
+        Self {
+            reported: None,
+            checked: Checked::Missing,
+            checking: None,
+        }
     }
 }
 
@@ -73,7 +77,11 @@ impl DirCheck {
         self.checking = None;
         match self.reported.clone() {
             Some(reported) if reported == dir => {
-                self.checked = if is_dir { Checked::Exists(reported) } else { Checked::Missing };
+                self.checked = if is_dir {
+                    Checked::Exists(reported)
+                } else {
+                    Checked::Missing
+                };
                 None
             }
             // Another directory is reported now: the answer is about one
@@ -124,7 +132,11 @@ mod tests {
         let src = path(r"C:\src");
         assert_eq!(check.report(Some(&src)), Some(src.clone()));
         assert_eq!(check.checked, Checked::Pending);
-        assert_eq!(check.existing(), None, "nothing is given while the check runs");
+        assert_eq!(
+            check.existing(),
+            None,
+            "nothing is given while the check runs"
+        );
         assert_eq!(check.finished(&src, true), None);
         assert_eq!(check.checked, Checked::Exists(src.clone()));
         assert_eq!(check.existing(), Some(src.as_path()));
@@ -202,7 +214,11 @@ mod tests {
         assert_eq!(check.report(Some(&one)), Some(one.clone()));
         assert_eq!(check.finished(&one, true), None);
         assert_eq!(check.report(Some(&two)), Some(two.clone()));
-        assert_eq!(check.existing(), None, "the old directory isn't given for the new report");
+        assert_eq!(
+            check.existing(),
+            None,
+            "the old directory isn't given for the new report"
+        );
         assert_eq!(check.finished(&two, false), None);
         assert_eq!(check.checked, Checked::Missing);
     }

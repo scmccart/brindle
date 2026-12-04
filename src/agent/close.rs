@@ -6,8 +6,8 @@
 //!
 //! Pure: the shell gathers each zone's kind, name and shown status.
 
-use brindle_term_core::status::State;
 use crate::zone_tree::ZoneId;
+use brindle_term_core::status::State;
 
 /// What makes an agent busy for closing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +54,11 @@ pub enum Closing {
     /// An agent zone, with its title (the agent's name, else its
     /// profile's) and whether it is busy (its model's `close_busy`:
     /// [`AgentBusy::of`] its status, none while it logs in).
-    Agent { zone: ZoneId, name: String, busy: Option<AgentBusy> },
+    Agent {
+        zone: ZoneId,
+        name: String,
+        busy: Option<AgentBusy>,
+    },
 }
 
 /// A busy agent the dialog names.
@@ -80,12 +84,18 @@ pub fn close_plan(zones: &[Closing]) -> ClosePlan {
         .iter()
         .filter_map(|zone| match zone {
             Closing::Terminal(_) => None,
-            Closing::Agent { zone, name, busy } => {
-                busy.map(|busy| BusyAgent { zone: *zone, name: name.clone(), busy })
-            }
+            Closing::Agent { zone, name, busy } => busy.map(|busy| BusyAgent {
+                zone: *zone,
+                name: name.clone(),
+                busy,
+            }),
         })
         .collect();
-    if busy.is_empty() { ClosePlan::Now } else { ClosePlan::Ask(busy) }
+    if busy.is_empty() {
+        ClosePlan::Now
+    } else {
+        ClosePlan::Ask(busy)
+    }
 }
 
 /// The close confirmation's words.
@@ -102,14 +112,20 @@ pub fn close_text(busy: &[BusyAgent]) -> CloseText {
         1 => "Close a working agent?".to_string(),
         n => format!("Close {n} working agents?"),
     };
-    let mut lines: Vec<String> = busy.iter().map(|agent| format!("{} {}", agent.name, agent.busy.doing())).collect();
+    let mut lines: Vec<String> = busy
+        .iter()
+        .map(|agent| format!("{} {}", agent.name, agent.busy.doing()))
+        .collect();
     lines.push("Closing ends it; the conversation can't be got back.".to_string());
     CloseText { title, lines }
 }
 
 /// The dump's `busy=` value: `ID:working|ID:blocked`, comma-separated.
 pub fn describe_busy(busy: &[BusyAgent]) -> String {
-    busy.iter().map(|agent| format!("{}:{}", agent.zone.0, agent.busy.word())).collect::<Vec<_>>().join(",")
+    busy.iter()
+        .map(|agent| format!("{}:{}", agent.zone.0, agent.busy.word()))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 #[cfg(test)]
@@ -117,7 +133,11 @@ mod tests {
     use super::*;
 
     fn agent(zone: u64, status: Option<State>) -> Closing {
-        Closing::Agent { zone: ZoneId(zone), name: format!("Agent {zone}"), busy: AgentBusy::of(status) }
+        Closing::Agent {
+            zone: ZoneId(zone),
+            name: format!("Agent {zone}"),
+            busy: AgentBusy::of(status),
+        }
     }
 
     #[test]
@@ -140,10 +160,17 @@ mod tests {
         assert_eq!(close_plan(&[]), ClosePlan::Now);
         assert_eq!(close_plan(&[Closing::Terminal(ZoneId(1))]), ClosePlan::Now);
         assert_eq!(
-            close_plan(&[Closing::Terminal(ZoneId(1)), agent(2, Some(State::Done)), agent(3, None)]),
+            close_plan(&[
+                Closing::Terminal(ZoneId(1)),
+                agent(2, Some(State::Done)),
+                agent(3, None)
+            ]),
             ClosePlan::Now
         );
-        assert_eq!(close_plan(&[agent(1, Some(State::Error)), agent(2, Some(State::Idle))]), ClosePlan::Now);
+        assert_eq!(
+            close_plan(&[agent(1, Some(State::Error)), agent(2, Some(State::Idle))]),
+            ClosePlan::Now
+        );
     }
 
     /// A tab mixing busy, idle and terminal zones asks, naming only the
@@ -157,34 +184,68 @@ mod tests {
             agent(4, Some(State::Done)),
             agent(5, Some(State::Working)),
         ];
-        let ClosePlan::Ask(busy) = close_plan(&zones) else { panic!("asks") };
+        let ClosePlan::Ask(busy) = close_plan(&zones) else {
+            panic!("asks")
+        };
         assert_eq!(
             busy,
             [
-                BusyAgent { zone: ZoneId(3), name: "Agent 3".into(), busy: AgentBusy::Blocked },
-                BusyAgent { zone: ZoneId(5), name: "Agent 5".into(), busy: AgentBusy::Working },
+                BusyAgent {
+                    zone: ZoneId(3),
+                    name: "Agent 3".into(),
+                    busy: AgentBusy::Blocked
+                },
+                BusyAgent {
+                    zone: ZoneId(5),
+                    name: "Agent 5".into(),
+                    busy: AgentBusy::Working
+                },
             ]
         );
         assert_eq!(describe_busy(&busy), "3:blocked,5:working");
-        assert_eq!(close_plan(&[agent(7, Some(State::Working))]), close_plan(&[agent(7, Some(State::Working))]));
+        assert_eq!(
+            close_plan(&[agent(7, Some(State::Working))]),
+            close_plan(&[agent(7, Some(State::Working))])
+        );
     }
 
     #[test]
     fn the_dialog_names_each_busy_agent() {
-        let one = [BusyAgent { zone: ZoneId(1), name: "Fake Agent".into(), busy: AgentBusy::Working }];
+        let one = [BusyAgent {
+            zone: ZoneId(1),
+            name: "Fake Agent".into(),
+            busy: AgentBusy::Working,
+        }];
         assert_eq!(
             close_text(&one),
             CloseText {
                 title: "Close a working agent?".into(),
-                lines: vec!["Fake Agent is working".into(), "Closing ends it; the conversation can't be got back.".into()],
+                lines: vec![
+                    "Fake Agent is working".into(),
+                    "Closing ends it; the conversation can't be got back.".into()
+                ],
             }
         );
         let two = [
-            BusyAgent { zone: ZoneId(1), name: "Fake Agent".into(), busy: AgentBusy::Working },
-            BusyAgent { zone: ZoneId(2), name: "Other".into(), busy: AgentBusy::Blocked },
+            BusyAgent {
+                zone: ZoneId(1),
+                name: "Fake Agent".into(),
+                busy: AgentBusy::Working,
+            },
+            BusyAgent {
+                zone: ZoneId(2),
+                name: "Other".into(),
+                busy: AgentBusy::Blocked,
+            },
         ];
         let text = close_text(&two);
         assert_eq!(text.title, "Close 2 working agents?");
-        assert_eq!(text.lines[..2], ["Fake Agent is working".to_string(), "Other is waiting for permission".to_string()]);
+        assert_eq!(
+            text.lines[..2],
+            [
+                "Fake Agent is working".to_string(),
+                "Other is waiting for permission".to_string()
+            ]
+        );
     }
 }

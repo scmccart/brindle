@@ -235,8 +235,8 @@ mod tests {
 
         // Past the limit: whole lines go from the start.
         let line = format!("{}\n", "x".repeat(99));
-        let mut transcript = fold(&[added(1, tool("c1")), items(1, 0, vec![output_item(None)])])
-            .unwrap();
+        let mut transcript =
+            fold(&[added(1, tool("c1")), items(1, 0, vec![output_item(None)])]).unwrap();
         let lines = ITEM_LIMIT / 100 + 10;
         transcript
             .apply(&output(1, 0, &line.repeat(lines), None))
@@ -245,14 +245,17 @@ mod tests {
             panic!()
         };
         assert_eq!(kept.text, line.repeat(ITEM_LIMIT / 100));
-        assert_eq!(kept.omitted, (line.len() * (lines - ITEM_LIMIT / 100)) as u64);
+        assert_eq!(
+            kept.omitted,
+            (line.len() * (lines - ITEM_LIMIT / 100)) as u64
+        );
         assert!(!kept.partial);
         assert_eq!(transcript.encoded_len(), measured(&transcript));
 
         // A single line past the limit keeps its last bytes, at a
         // character boundary.
-        let mut transcript = fold(&[added(1, tool("c1")), items(1, 0, vec![output_item(None)])])
-            .unwrap();
+        let mut transcript =
+            fold(&[added(1, tool("c1")), items(1, 0, vec![output_item(None)])]).unwrap();
         let long = format!("a{}", "é".repeat(ITEM_LIMIT));
         transcript.apply(&output(1, 0, &long, None)).unwrap();
         let ToolItem::Output(kept) = &content_of(&transcript, 1)[0] else {
@@ -337,7 +340,10 @@ mod tests {
             text: "kept\n".into(),
             ..output.clone()
         };
-        assert_eq!(serde_json::to_vec(&output).unwrap(), serde_json::to_vec(&fresh).unwrap());
+        assert_eq!(
+            serde_json::to_vec(&output).unwrap(),
+            serde_json::to_vec(&fresh).unwrap()
+        );
     }
 
     /// Folding `ToolOutput(a)` then `ToolOutput(b)` equals folding

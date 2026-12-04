@@ -173,13 +173,18 @@ pub fn parse(body: &[u8]) -> Option<Message> {
     let mut title = None;
     let mut msg = None;
     for pair in body.split(|&b| b == b':') {
-        let Some(eq) = pair.iter().position(|&b| b == b'=') else { continue };
+        let Some(eq) = pair.iter().position(|&b| b == b'=') else {
+            continue;
+        };
         let key = pair[..eq].trim_ascii();
         let value = pair[eq + 1..].trim_ascii();
         if key.len() > MAX_KEY {
             return None;
         }
-        if key.is_empty() || !key.iter().all(u8::is_ascii_lowercase) || !value.iter().all(|&b| is_value_byte(b)) {
+        if key.is_empty()
+            || !key.iter().all(u8::is_ascii_lowercase)
+            || !value.iter().all(|&b| is_value_byte(b))
+        {
             continue;
         }
         // The last of a repeated key wins; unknown keys are ignored.
@@ -230,8 +235,18 @@ pub fn parse(body: &[u8]) -> Option<Message> {
         .filter(|_| state.is_activity())
         .and_then(|p| std::str::from_utf8(p).ok()?.parse::<u8>().ok())
         .filter(|&p| p <= 100);
-    let record = Record { state, kind, progress, app, title, msg };
-    Some(Message::Report { id: id.unwrap_or_default(), record })
+    let record = Record {
+        state,
+        kind,
+        progress,
+        app,
+        title,
+        msg,
+    };
+    Some(Message::Report {
+        id: id.unwrap_or_default(),
+        record,
+    })
 }
 
 fn is_value_byte(b: u8) -> bool {
@@ -251,7 +266,9 @@ fn parse_id(id: &[u8]) -> Option<String> {
     let mut depth = 0;
     for segment in segments {
         depth += 1;
-        let valid = !segment.is_empty() && segment.len() <= MAX_SEGMENT && segment.iter().all(|&b| is_name_byte(b));
+        let valid = !segment.is_empty()
+            && segment.len() <= MAX_SEGMENT
+            && segment.iter().all(|&b| is_name_byte(b));
         if !valid || depth > MAX_DEPTH {
             return None;
         }
@@ -339,25 +356,45 @@ impl Records {
             Message::Clear { id: None } => {
                 let changed = !self.map.is_empty();
                 self.map.clear();
-                Update { changed, ..Default::default() }
+                Update {
+                    changed,
+                    ..Default::default()
+                }
             }
             Message::Clear { id: Some(id) } => {
                 let prefix = format!("{id}/");
                 let before = self.map.len();
-                self.map.retain(|key, _| key != id && !key.starts_with(&prefix));
-                Update { changed: self.map.len() != before, ..Default::default() }
+                self.map
+                    .retain(|key, _| key != id && !key.starts_with(&prefix));
+                Update {
+                    changed: self.map.len() != before,
+                    ..Default::default()
+                }
             }
             Message::Report { id, record } => {
                 let notice = self.notice_for(id, record);
                 self.stamp += 1;
                 if !self.map.contains_key(id) && self.map.len() >= MAX_RECORDS {
-                    let oldest = self.map.iter().min_by_key(|(_, e)| e.updated).map(|(k, _)| k.clone());
+                    let oldest = self
+                        .map
+                        .iter()
+                        .min_by_key(|(_, e)| e.updated)
+                        .map(|(k, _)| k.clone());
                     if let Some(oldest) = oldest {
                         self.map.remove(&oldest);
                     }
                 }
-                self.map.insert(id.clone(), Entry { record: record.clone(), updated: self.stamp });
-                Update { changed: true, notice }
+                self.map.insert(
+                    id.clone(),
+                    Entry {
+                        record: record.clone(),
+                        updated: self.stamp,
+                    },
+                );
+                Update {
+                    changed: true,
+                    notice,
+                }
             }
         }
     }
@@ -369,14 +406,18 @@ impl Records {
             return None;
         }
         if let Some(old) = self.get(id)
-            && (old.state, old.kind, &old.title, &old.msg) == (record.state, record.kind, &record.title, &record.msg)
+            && (old.state, old.kind, &old.title, &old.msg)
+                == (record.state, record.kind, &record.title, &record.msg)
         {
             return None;
         }
         // A child without `app` takes its nearest ancestor's; the root has
         // none to take, and its old record is about to be replaced.
-        let inherited =
-            if id.is_empty() { None } else { self.effective_app(id.rsplit_once('/').map_or("", |(parent, _)| parent)) };
+        let inherited = if id.is_empty() {
+            None
+        } else {
+            self.effective_app(id.rsplit_once('/').map_or("", |(parent, _)| parent))
+        };
         let app = record.app.as_deref().or(inherited);
         let title = record.title.as_deref().or(app).unwrap_or("").to_string();
         let body = record.msg.clone().unwrap_or_else(|| {
@@ -390,7 +431,11 @@ impl Records {
             }
             .to_string()
         });
-        Some(Notice { source: Source::Osc7501, title, body })
+        Some(Notice {
+            source: Source::Osc7501,
+            title,
+            body,
+        })
     }
 
     /// The `app` of the record, or of its nearest ancestor that has one.
@@ -434,7 +479,11 @@ impl Records {
 
     /// The most pressing state across the records; `idle` counts as none.
     pub fn summary(&self) -> Option<State> {
-        self.map.values().map(|e| e.record.state).filter(|&s| s != State::Idle).max()
+        self.map
+            .values()
+            .map(|e| e.record.state)
+            .filter(|&s| s != State::Idle)
+            .max()
     }
 
     /// One `--- status …` line per record, for `--dump-screen-after`.
@@ -475,7 +524,14 @@ mod tests {
     }
 
     fn record(state: State) -> Record {
-        Record { state, kind: None, progress: None, app: None, title: None, msg: None }
+        Record {
+            state,
+            kind: None,
+            progress: None,
+            app: None,
+            title: None,
+            msg: None,
+        }
     }
 
     fn encode(text: &str) -> String {
@@ -485,12 +541,17 @@ mod tests {
     #[test]
     fn the_specifications_example() {
         let msg = "QXBwbHkgMyB0byBhZGQsIDEgdG8gY2hhbmdlLCAwIHRvIGRlc3Ryb3k/";
-        let (id, r) = report(&format!("state=blocked:kind=permission:app=terraform:msg={msg}"));
+        let (id, r) = report(&format!(
+            "state=blocked:kind=permission:app=terraform:msg={msg}"
+        ));
         assert_eq!(id, "");
         assert_eq!(r.state, State::Blocked);
         assert_eq!(r.kind, Some(Kind::Permission));
         assert_eq!(r.app.as_deref(), Some("terraform"));
-        assert_eq!(r.msg.as_deref(), Some("Apply 3 to add, 1 to change, 0 to destroy?"));
+        assert_eq!(
+            r.msg.as_deref(),
+            Some("Apply 3 to add, 1 to change, 0 to destroy?")
+        );
         assert_eq!(r.title, None);
         assert_eq!(r.progress, None);
     }
@@ -539,10 +600,22 @@ mod tests {
         assert_eq!(parse(b"app=x"), None);
         assert_eq!(parse(b""), None);
         assert_eq!(parse(b"state=clear"), Some(Message::Clear { id: None }));
-        assert_eq!(parse(b"state=clear:id=build/test"), Some(Message::Clear { id: Some("build/test".into()) }));
+        assert_eq!(
+            parse(b"state=clear:id=build/test"),
+            Some(Message::Clear {
+                id: Some("build/test".into())
+            })
+        );
         // A malformed id pair is skipped, as any malformed pair is.
-        assert_eq!(parse(b"state=clear:id=bad id"), Some(Message::Clear { id: None }));
-        assert_eq!(parse(b"state=clear:id=a/"), None, "an id that parses as a pair must be valid");
+        assert_eq!(
+            parse(b"state=clear:id=bad id"),
+            Some(Message::Clear { id: None })
+        );
+        assert_eq!(
+            parse(b"state=clear:id=a/"),
+            None,
+            "an id that parses as a pair must be valid"
+        );
     }
 
     #[test]
@@ -557,17 +630,40 @@ mod tests {
         assert_eq!(r.progress, None);
         let (_, r) = report("state=blocked:kind=shrug:progress=x");
         assert_eq!((r.kind, r.progress), (None, None));
-        for (kind, want) in [("permission", Kind::Permission), ("question", Kind::Question), ("auth", Kind::Auth)] {
-            assert_eq!(report(&format!("state=blocked:kind={kind}")).1.kind, Some(want));
+        for (kind, want) in [
+            ("permission", Kind::Permission),
+            ("question", Kind::Question),
+            ("auth", Kind::Auth),
+        ] {
+            assert_eq!(
+                report(&format!("state=blocked:kind={kind}")).1.kind,
+                Some(want)
+            );
         }
     }
 
     #[test]
     fn ids() {
         assert_eq!(report("state=idle:id=us-east").0, "us-east");
-        assert_eq!(report("state=idle:id=build/test.1/x_y+z").0, "build/test.1/x_y+z");
-        for bad in ["", "/", "a/", "/a", "a//b", "a,b", &"x".repeat(33), &["a"; 9].join("/")] {
-            assert_eq!(parse(format!("state=idle:id={bad}").as_bytes()), None, "id {bad:?}");
+        assert_eq!(
+            report("state=idle:id=build/test.1/x_y+z").0,
+            "build/test.1/x_y+z"
+        );
+        for bad in [
+            "",
+            "/",
+            "a/",
+            "/a",
+            "a//b",
+            "a,b",
+            &"x".repeat(33),
+            &["a"; 9].join("/"),
+        ] {
+            assert_eq!(
+                parse(format!("state=idle:id={bad}").as_bytes()),
+                None,
+                "id {bad:?}"
+            );
         }
         // A value outside the pair character set makes the pair malformed,
         // which skips it rather than the report.
@@ -575,24 +671,43 @@ mod tests {
         assert_eq!(report("state=idle:id=a:b").0, "a");
         let deep = ["a"; 8].join("/");
         assert_eq!(report(&format!("state=idle:id={deep}")).0, deep);
-        let long = format!("{}/{}/{}/{}", "x".repeat(32), "x".repeat(32), "x".repeat(32), "x".repeat(32));
+        let long = format!(
+            "{}/{}/{}/{}",
+            "x".repeat(32),
+            "x".repeat(32),
+            "x".repeat(32),
+            "x".repeat(32)
+        );
         assert_eq!(long.len(), 131);
         assert_eq!(parse(format!("state=idle:id={long}").as_bytes()), None);
     }
 
     #[test]
     fn app_grammar() {
-        assert_eq!(report("state=idle:app=claude-code").1.app.as_deref(), Some("claude-code"));
+        assert_eq!(
+            report("state=idle:app=claude-code").1.app.as_deref(),
+            Some("claude-code")
+        );
         let long = "a".repeat(32);
-        assert_eq!(report(&format!("state=idle:app={long}")).1.app.as_deref(), Some(long.as_str()));
-        assert_eq!(parse(format!("state=idle:app={}", "a".repeat(33)).as_bytes()), None);
+        assert_eq!(
+            report(&format!("state=idle:app={long}")).1.app.as_deref(),
+            Some(long.as_str())
+        );
+        assert_eq!(
+            parse(format!("state=idle:app={}", "a".repeat(33)).as_bytes()),
+            None
+        );
         assert_eq!(parse(b"state=idle:app=a/b"), None);
         assert_eq!(parse(b"state=idle:app="), None);
     }
 
     #[test]
     fn text_values() {
-        let (_, r) = report(&format!("state=done:msg={}:title={}", encode("Upgraded 12 packages"), encode("US East")));
+        let (_, r) = report(&format!(
+            "state=done:msg={}:title={}",
+            encode("Upgraded 12 packages"),
+            encode("US East")
+        ));
         assert_eq!(r.msg.as_deref(), Some("Upgraded 12 packages"));
         assert_eq!(r.title.as_deref(), Some("US East"));
         // Padding is optional.
@@ -600,31 +715,80 @@ mod tests {
         assert_eq!(report("state=done:msg=SGk=").1.msg.as_deref(), Some("Hi"));
         // Not base64, not UTF-8, a control character: the whole report goes.
         assert_eq!(parse(b"state=done:msg=SGk=x"), None);
-        assert_eq!(parse(format!("state=done:msg={}", BASE64.encode([0xff, 0xfe])).as_bytes()), None);
-        assert_eq!(parse(format!("state=done:msg={}", encode("a\x1bb")).as_bytes()), None);
-        assert_eq!(parse(format!("state=done:msg={}", encode("a\u{85}b")).as_bytes()), None);
-        assert_eq!(parse(format!("state=done:title={}", encode("\x7f")).as_bytes()), None);
+        assert_eq!(
+            parse(format!("state=done:msg={}", BASE64.encode([0xff, 0xfe])).as_bytes()),
+            None
+        );
+        assert_eq!(
+            parse(format!("state=done:msg={}", encode("a\x1bb")).as_bytes()),
+            None
+        );
+        assert_eq!(
+            parse(format!("state=done:msg={}", encode("a\u{85}b")).as_bytes()),
+            None
+        );
+        assert_eq!(
+            parse(format!("state=done:title={}", encode("\x7f")).as_bytes()),
+            None
+        );
         // Direction overrides are dropped.
         let overrides = encode("a\u{202e}b\u{2066}c");
-        assert_eq!(report(&format!("state=done:msg={overrides}")).1.msg.as_deref(), Some("abc"));
-        assert_eq!(report(&format!("state=done:msg={}", encode("\u{202e}"))).1.msg, None);
+        assert_eq!(
+            report(&format!("state=done:msg={overrides}"))
+                .1
+                .msg
+                .as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            report(&format!("state=done:msg={}", encode("\u{202e}")))
+                .1
+                .msg,
+            None
+        );
         // Non-ASCII text.
-        assert_eq!(report(&format!("state=done:msg={}", encode("café ❤"))).1.msg.as_deref(), Some("café ❤"));
+        assert_eq!(
+            report(&format!("state=done:msg={}", encode("café ❤")))
+                .1
+                .msg
+                .as_deref(),
+            Some("café ❤")
+        );
     }
 
     #[test]
     fn limits() {
         let msg = encode(&"m".repeat(2048));
         assert_eq!(msg.len(), 2732);
-        assert_eq!(report(&format!("state=done:msg={msg}")).1.msg.as_deref().map(str::len), Some(2048));
+        assert_eq!(
+            report(&format!("state=done:msg={msg}"))
+                .1
+                .msg
+                .as_deref()
+                .map(str::len),
+            Some(2048)
+        );
         let msg = encode(&"m".repeat(2049));
         assert_eq!(parse(format!("state=done:msg={msg}").as_bytes()), None);
         // Encoded size is checked before decoding.
-        assert_eq!(parse(format!("state=done:msg={}", "A".repeat(2736)).as_bytes()), None);
+        assert_eq!(
+            parse(format!("state=done:msg={}", "A".repeat(2736)).as_bytes()),
+            None
+        );
         let title = encode(&"t".repeat(192));
         assert_eq!(title.len(), 256);
-        assert_eq!(report(&format!("state=done:title={title}")).1.title.as_deref().map(str::len), Some(192));
-        assert_eq!(parse(format!("state=done:title={}", encode(&"t".repeat(193))).as_bytes()), None);
+        assert_eq!(
+            report(&format!("state=done:title={title}"))
+                .1
+                .title
+                .as_deref()
+                .map(str::len),
+            Some(192)
+        );
+        assert_eq!(
+            parse(format!("state=done:title={}", encode(&"t".repeat(193))).as_bytes()),
+            None
+        );
         // Key length.
         assert_eq!(report("state=done:abcdefghijklmnop=1").1.state, State::Done);
         assert_eq!(parse(b"state=done:abcdefghijklmnopq=1"), None);
@@ -656,12 +820,23 @@ mod tests {
     fn clearing() {
         let mut records = Records::default();
         for id in ["", "build", "build/test", "buildx", "deploy"] {
-            let id = if id.is_empty() { String::new() } else { format!(":id={id}") };
+            let id = if id.is_empty() {
+                String::new()
+            } else {
+                format!(":id={id}")
+            };
             apply(&mut records, &format!("state=working{id}"));
         }
         let update = apply(&mut records, "state=clear:id=build");
         assert!(update.changed && update.notice.is_none());
-        assert_eq!(states(&records), [("", State::Working), ("buildx", State::Working), ("deploy", State::Working)]);
+        assert_eq!(
+            states(&records),
+            [
+                ("", State::Working),
+                ("buildx", State::Working),
+                ("deploy", State::Working)
+            ]
+        );
         assert!(!apply(&mut records, "state=clear:id=nothing").changed);
         assert!(apply(&mut records, "state=clear").changed);
         assert_eq!(states(&records), []);
@@ -671,12 +846,21 @@ mod tests {
     #[test]
     fn lifetimes() {
         let mut records = Records::default();
-        for (id, state) in [("i", "idle"), ("w", "working"), ("d", "done"), ("b", "blocked"), ("e", "error")] {
+        for (id, state) in [
+            ("i", "idle"),
+            ("w", "working"),
+            ("d", "done"),
+            ("b", "blocked"),
+            ("e", "error"),
+        ] {
             apply(&mut records, &format!("state={state}:id={id}"));
         }
         assert_eq!(records.summary(), Some(State::Blocked));
         assert!(records.end_activity());
-        assert_eq!(states(&records), [("d", State::Done), ("e", State::Error), ("i", State::Idle)]);
+        assert_eq!(
+            states(&records),
+            [("d", State::Done), ("e", State::Error), ("i", State::Idle)]
+        );
         assert_eq!(records.summary(), Some(State::Error));
         assert!(!records.end_activity());
         assert!(records.seen());
@@ -711,7 +895,11 @@ mod tests {
         apply(&mut records, "state=working:id=us:app=other");
         apply(&mut records, "state=working:id=us/east");
         assert_eq!(records.effective_app("eu/west"), Some("deploy"));
-        assert_eq!(records.effective_app("eu"), Some("deploy"), "a missing parent is skipped");
+        assert_eq!(
+            records.effective_app("eu"),
+            Some("deploy"),
+            "a missing parent is skipped"
+        );
         assert_eq!(records.effective_app("us/east"), Some("other"));
         assert_eq!(Records::default().effective_app("x/y"), None);
     }
@@ -720,31 +908,68 @@ mod tests {
     fn notices() {
         let mut records = Records::default();
         let msg = encode("Run cargo test?");
-        assert_eq!(apply(&mut records, "state=working:app=claude-code").notice, None);
-        let update = apply(&mut records, &format!("state=blocked:kind=permission:app=claude-code:msg={msg}"));
+        assert_eq!(
+            apply(&mut records, "state=working:app=claude-code").notice,
+            None
+        );
+        let update = apply(
+            &mut records,
+            &format!("state=blocked:kind=permission:app=claude-code:msg={msg}"),
+        );
         assert_eq!(
             update.notice,
-            Some(Notice { source: Source::Osc7501, title: "claude-code".into(), body: "Run cargo test?".into() })
+            Some(Notice {
+                source: Source::Osc7501,
+                title: "claude-code".into(),
+                body: "Run cargo test?".into()
+            })
         );
         // The same report again is quiet; a different message isn't.
-        let again = apply(&mut records, &format!("state=blocked:kind=permission:app=claude-code:msg={msg}"));
+        let again = apply(
+            &mut records,
+            &format!("state=blocked:kind=permission:app=claude-code:msg={msg}"),
+        );
         assert_eq!(again.notice, None);
         let text = |update: Update| update.notice.map(|n| (n.title, n.body));
-        let update = apply(&mut records, "state=blocked:kind=permission:app=claude-code");
-        assert_eq!(text(update), Some(("claude-code".into(), "Waiting for permission".into())));
+        let update = apply(
+            &mut records,
+            "state=blocked:kind=permission:app=claude-code",
+        );
+        assert_eq!(
+            text(update),
+            Some(("claude-code".into(), "Waiting for permission".into()))
+        );
         let update = apply(&mut records, "state=blocked:kind=question");
-        assert_eq!(text(update), Some((String::new(), "Waiting for an answer".into())));
+        assert_eq!(
+            text(update),
+            Some((String::new(), "Waiting for an answer".into()))
+        );
         let body = |update: Update| update.notice.map(|n| n.body);
-        assert_eq!(body(apply(&mut records, "state=blocked:kind=auth")), Some("Waiting for a login".into()));
-        assert_eq!(body(apply(&mut records, "state=blocked")), Some("Waiting for you".into()));
-        assert_eq!(body(apply(&mut records, "state=error")), Some("Failed".into()));
-        assert_eq!(text(apply(&mut records, "state=done:app=brew")), Some(("brew".into(), "Done".into())));
+        assert_eq!(
+            body(apply(&mut records, "state=blocked:kind=auth")),
+            Some("Waiting for a login".into())
+        );
+        assert_eq!(
+            body(apply(&mut records, "state=blocked")),
+            Some("Waiting for you".into())
+        );
+        assert_eq!(
+            body(apply(&mut records, "state=error")),
+            Some("Failed".into())
+        );
+        assert_eq!(
+            text(apply(&mut records, "state=done:app=brew")),
+            Some(("brew".into(), "Done".into()))
+        );
         assert_eq!(apply(&mut records, "state=idle").notice, None);
         assert_eq!(apply(&mut records, "state=clear").notice, None);
         // The title key wins over the app, and a child inherits the app.
         apply(&mut records, "state=working:app=deploy");
         let title = encode("EU West");
-        let update = apply(&mut records, &format!("state=done:id=eu-west:title={title}"));
+        let update = apply(
+            &mut records,
+            &format!("state=done:id=eu-west:title={title}"),
+        );
         assert_eq!(update.notice.map(|n| n.title), Some("EU West".into()));
         let update = apply(&mut records, "state=error:id=us-east");
         assert_eq!(update.notice.map(|n| n.title), Some("deploy".into()));
@@ -755,7 +980,10 @@ mod tests {
         let mut records = Records::default();
         apply(&mut records, "state=done:app=brew:msg=SGk=");
         let title = encode("EU \"West\"");
-        apply(&mut records, &format!("state=blocked:id=eu-west:kind=permission:progress=40:title={title}"));
+        apply(
+            &mut records,
+            &format!("state=blocked:id=eu-west:kind=permission:progress=40:title={title}"),
+        );
         assert_eq!(
             records.describe(),
             "--- status state=done app=\"brew\" msg=\"Hi\"\n\

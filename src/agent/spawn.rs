@@ -41,7 +41,10 @@ pub enum OpenedBy {
 pub fn continuing(request: AgentSpawnRequest, conversation: &Conversation) -> AgentSpawnRequest {
     AgentSpawnRequest {
         cwd: Some(conversation.cwd.clone()),
-        conversation: Some(AgentConversation { id: conversation.id.clone(), cwd: conversation.cwd.clone() }),
+        conversation: Some(AgentConversation {
+            id: conversation.id.clone(),
+            cwd: conversation.cwd.clone(),
+        }),
         options: Vec::new(),
         ..request
     }
@@ -51,7 +54,9 @@ pub fn continuing(request: AgentSpawnRequest, conversation: &Conversation) -> Ag
 /// the zone's session was started with), while it is still an agent
 /// profile. `None` when it is gone or is a terminal profile now.
 pub fn continuing_profile<'a>(name: &str, config: &'a Config) -> Option<&'a Profile> {
-    config.profile(name).filter(|profile| profile.kind() == ProfileKind::Agent)
+    config
+        .profile(name)
+        .filter(|profile| profile.kind() == ProfileKind::Agent)
 }
 
 /// Where an agent of `profile` starts on `host`: `asked` (`-d`) wins, then
@@ -61,9 +66,18 @@ pub fn continuing_profile<'a>(name: &str, config: &'a Config) -> Option<&'a Prof
 /// endpoint the launching command's directory and this machine's home mean
 /// nothing, so with neither `-d` nor a `cwd` the server starts the agent in
 /// the home directory there.
-pub fn directory(profile: &Profile, host: &Host, asked: Option<PathBuf>, opened: &OpenedBy, home: Option<&Path>) -> Option<PathBuf> {
-    let profile_dir =
-        profile.cwd.as_deref().filter(|dir| !dir.is_empty()).and_then(|_| profile.working_directory(home));
+pub fn directory(
+    profile: &Profile,
+    host: &Host,
+    asked: Option<PathBuf>,
+    opened: &OpenedBy,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    let profile_dir = profile
+        .cwd
+        .as_deref()
+        .filter(|dir| !dir.is_empty())
+        .and_then(|_| profile.working_directory(home));
     let fallback = || match (host.is_local(), opened) {
         (true, OpenedBy::AgentCommand(Some(dir))) => Some(dir.clone()),
         (true, OpenedBy::AgentCommand(None) | OpenedBy::Window) => home.map(Path::to_path_buf),
@@ -89,10 +103,23 @@ fn environment(
     }
     let terminal_only = |name: &OsString| {
         let name = name.to_string_lossy();
-        TERMINAL_ONLY.iter().any(|own| if ignore_case { own.eq_ignore_ascii_case(&name) } else { **own == *name })
+        TERMINAL_ONLY.iter().any(|own| {
+            if ignore_case {
+                own.eq_ignore_ascii_case(&name)
+            } else {
+                **own == *name
+            }
+        })
     };
-    let inherited: Vec<(OsString, OsString)> = vars.into_iter().filter(|(name, _)| !terminal_only(name)).collect();
-    let set: HashMap<String, String> = profile.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let inherited: Vec<(OsString, OsString)> = vars
+        .into_iter()
+        .filter(|(name, _)| !terminal_only(name))
+        .collect();
+    let set: HashMap<String, String> = profile
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     crate::session_env::merged_env(inherited, set, ignore_case)
 }
 
@@ -111,7 +138,8 @@ pub fn agent_spawn_request(
     AgentSpawnRequest {
         command: profile.command.clone().unwrap_or_default(),
         args: profile.args.clone(),
-        cwd: directory(profile, host, asked, opened, home).map(|dir| dir.to_string_lossy().into_owned()),
+        cwd: directory(profile, host, asked, opened, home)
+            .map(|dir| dir.to_string_lossy().into_owned()),
         env: environment(profile, host, vars, ignore_case),
         profile: profile.name.clone(),
         conversation: None,
@@ -128,7 +156,10 @@ fn starting_options(profile: &Profile) -> Vec<StartingOption> {
     profile
         .options
         .iter()
-        .map(|(option, value)| StartingOption { option: option.clone(), value: value.starting_value() })
+        .map(|(option, value)| StartingOption {
+            option: option.clone(),
+            value: value.starting_value(),
+        })
         .collect()
 }
 
@@ -138,7 +169,9 @@ mod tests {
     use crate::config::{Config, RemoteTarget};
 
     fn agent(extra: &str) -> Profile {
-        let text = format!("[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake-acp\"\nargs = [\"--acp\"]\n{extra}");
+        let text = format!(
+            "[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake-acp\"\nargs = [\"--acp\"]\n{extra}"
+        );
         Config::parse(&text).unwrap().config.profiles.remove(0)
     }
 
@@ -149,14 +182,34 @@ mod tests {
     }
 
     fn vars(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
-        pairs.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+            .collect()
     }
 
     const HOME: &str = "/home/u";
 
-    fn request(profile: &Profile, host: &Host, asked: Option<&str>, opened: &OpenedBy) -> AgentSpawnRequest {
-        let own = vars(&[("PATH", "/usr/bin"), ("TERM", "xterm-256color"), ("LANG", "C.UTF-8")]);
-        agent_spawn_request(profile, host, asked.map(PathBuf::from), opened, own, Some(Path::new(HOME)), false)
+    fn request(
+        profile: &Profile,
+        host: &Host,
+        asked: Option<&str>,
+        opened: &OpenedBy,
+    ) -> AgentSpawnRequest {
+        let own = vars(&[
+            ("PATH", "/usr/bin"),
+            ("TERM", "xterm-256color"),
+            ("LANG", "C.UTF-8"),
+        ]);
+        agent_spawn_request(
+            profile,
+            host,
+            asked.map(PathBuf::from),
+            opened,
+            own,
+            Some(Path::new(HOME)),
+            false,
+        )
     }
 
     #[test]
@@ -168,7 +221,10 @@ mod tests {
     #[test]
     fn the_request_runs_the_profiles_command_and_arguments() {
         let request = request(&agent(""), &Host::Local, None, &OpenedBy::Window);
-        assert_eq!((request.command.as_str(), request.args.as_slice()), ("fake-acp", &["--acp".to_string()][..]));
+        assert_eq!(
+            (request.command.as_str(), request.args.as_slice()),
+            ("fake-acp", &["--acp".to_string()][..])
+        );
         assert_eq!(request.profile, "Fake");
     }
 
@@ -176,9 +232,21 @@ mod tests {
     fn each_terminal_variable_is_removed() {
         for name in TERMINAL_ONLY {
             let own = vars(&[(name, "x"), ("PATH", "/usr/bin")]);
-            let request = agent_spawn_request(&agent(""), &Host::Local, None, &OpenedBy::Window, own, None, false);
+            let request = agent_spawn_request(
+                &agent(""),
+                &Host::Local,
+                None,
+                &OpenedBy::Window,
+                own,
+                None,
+                false,
+            );
             assert_eq!(request.env.get(name), None, "{name}");
-            assert_eq!(request.env.get("PATH").map(String::as_str), Some("/usr/bin"), "{name}");
+            assert_eq!(
+                request.env.get("PATH").map(String::as_str),
+                Some("/usr/bin"),
+                "{name}"
+            );
         }
     }
 
@@ -194,9 +262,24 @@ mod tests {
             ("XDG_ACTIVATION_TOKEN", "tok"),
         ]);
         let profile = agent("env = { MODEL = \"small\", EXTRA = \"1\" }\n");
-        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own, None, false);
-        let env: Vec<(&str, &str)> = request.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        assert_eq!(env, [("EXTRA", "1"), ("MODEL", "small"), ("PATH", "/usr/bin")]);
+        let request = agent_spawn_request(
+            &profile,
+            &Host::Local,
+            None,
+            &OpenedBy::Window,
+            own,
+            None,
+            false,
+        );
+        let env: Vec<(&str, &str)> = request
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            env,
+            [("EXTRA", "1"), ("MODEL", "small"), ("PATH", "/usr/bin")]
+        );
     }
 
     /// A variable the profile sets itself is the user's choice, kept even
@@ -205,7 +288,15 @@ mod tests {
     fn a_terminal_variable_the_profile_sets_is_kept() {
         let own = vars(&[("TERM", "xterm-256color")]);
         let profile = agent("env = { TERM = \"dumb\" }\n");
-        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own, None, false);
+        let request = agent_spawn_request(
+            &profile,
+            &Host::Local,
+            None,
+            &OpenedBy::Window,
+            own,
+            None,
+            false,
+        );
         assert_eq!(request.env.get("TERM").map(String::as_str), Some("dumb"));
     }
 
@@ -214,20 +305,53 @@ mod tests {
     /// the profile's spelling.
     #[test]
     fn the_windows_merge_ignores_case() {
-        let own = vars(&[("Path", r"C:\Windows"), ("Term", "x"), ("colorterm", "y"), ("TEMP", r"C:\t")]);
+        let own = vars(&[
+            ("Path", r"C:\Windows"),
+            ("Term", "x"),
+            ("colorterm", "y"),
+            ("TEMP", r"C:\t"),
+        ]);
         let profile = agent("env = { path = 'C:\\tools' }\n");
-        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own.clone(), None, true);
-        let env: Vec<(&str, &str)> = request.env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let request = agent_spawn_request(
+            &profile,
+            &Host::Local,
+            None,
+            &OpenedBy::Window,
+            own.clone(),
+            None,
+            true,
+        );
+        let env: Vec<(&str, &str)> = request
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         assert_eq!(env, [("TEMP", r"C:\t"), ("path", r"C:\tools")]);
-        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, own, None, false);
-        assert!(request.env.contains_key("Term"), "case counts elsewhere: {:?}", request.env);
+        let request = agent_spawn_request(
+            &profile,
+            &Host::Local,
+            None,
+            &OpenedBy::Window,
+            own,
+            None,
+            false,
+        );
+        assert!(
+            request.env.contains_key("Term"),
+            "case counts elsewhere: {:?}",
+            request.env
+        );
     }
 
     #[test]
     fn a_remote_agent_gets_the_profiles_environment_only() {
-        let profile = agent("env = { MODEL = \"small\" }\nremote = { type = \"ssh\", host = \"A8\" }\n");
+        let profile =
+            agent("env = { MODEL = \"small\" }\nremote = { type = \"ssh\", host = \"A8\" }\n");
         let request = request(&profile, &ssh(), None, &OpenedBy::Window);
-        assert_eq!(request.env, BTreeMap::from([("MODEL".to_string(), "small".to_string())]));
+        assert_eq!(
+            request.env,
+            BTreeMap::from([("MODEL".to_string(), "small".to_string())])
+        );
     }
 
     /// `-d`, then the profile's `cwd`, then for `brindle agent` the
@@ -237,15 +361,51 @@ mod tests {
         let here = OpenedBy::AgentCommand(Some(PathBuf::from("/home/u/src/brindle")));
         let with_cwd = agent("cwd = \"/srv\"\n");
         let plain = agent("");
-        let dir = |profile: &Profile, asked: Option<&str>, opened: &OpenedBy| request(profile, &Host::Local, asked, opened).cwd;
-        assert_eq!(dir(&with_cwd, Some("/tmp"), &here).as_deref(), Some("/tmp"), "-d wins");
-        assert_eq!(dir(&with_cwd, None, &here).as_deref(), Some("/srv"), "then the profile's cwd");
-        assert_eq!(dir(&plain, None, &here).as_deref(), Some("/home/u/src/brindle"), "then where brindle agent ran");
-        assert_eq!(dir(&plain, None, &OpenedBy::Window).as_deref(), Some(HOME), "else home");
-        assert_eq!(dir(&plain, None, &OpenedBy::AgentCommand(None)).as_deref(), Some(HOME));
-        assert_eq!(dir(&with_cwd, None, &OpenedBy::Window).as_deref(), Some("/srv"));
-        assert_eq!(dir(&agent("cwd = \"\"\n"), None, &OpenedBy::Window).as_deref(), Some(HOME), "an empty cwd is none");
-        let nowhere = agent_spawn_request(&plain, &Host::Local, None, &OpenedBy::Window, Vec::new(), None, false);
+        let dir = |profile: &Profile, asked: Option<&str>, opened: &OpenedBy| {
+            request(profile, &Host::Local, asked, opened).cwd
+        };
+        assert_eq!(
+            dir(&with_cwd, Some("/tmp"), &here).as_deref(),
+            Some("/tmp"),
+            "-d wins"
+        );
+        assert_eq!(
+            dir(&with_cwd, None, &here).as_deref(),
+            Some("/srv"),
+            "then the profile's cwd"
+        );
+        assert_eq!(
+            dir(&plain, None, &here).as_deref(),
+            Some("/home/u/src/brindle"),
+            "then where brindle agent ran"
+        );
+        assert_eq!(
+            dir(&plain, None, &OpenedBy::Window).as_deref(),
+            Some(HOME),
+            "else home"
+        );
+        assert_eq!(
+            dir(&plain, None, &OpenedBy::AgentCommand(None)).as_deref(),
+            Some(HOME)
+        );
+        assert_eq!(
+            dir(&with_cwd, None, &OpenedBy::Window).as_deref(),
+            Some("/srv")
+        );
+        assert_eq!(
+            dir(&agent("cwd = \"\"\n"), None, &OpenedBy::Window).as_deref(),
+            Some(HOME),
+            "an empty cwd is none"
+        );
+        let nowhere = agent_spawn_request(
+            &plain,
+            &Host::Local,
+            None,
+            &OpenedBy::Window,
+            Vec::new(),
+            None,
+            false,
+        );
         assert_eq!(nowhere.cwd, None, "no home: the server's own");
     }
 
@@ -254,11 +414,24 @@ mod tests {
         let local = agent("cwd = \"~/src\"\n");
         // Joined onto this machine's home, so with its separator (`\` on Windows).
         let joined = Path::new(HOME).join("src").to_string_lossy().into_owned();
-        assert_eq!(request(&local, &Host::Local, None, &OpenedBy::Window).cwd, Some(joined));
+        assert_eq!(
+            request(&local, &Host::Local, None, &OpenedBy::Window).cwd,
+            Some(joined)
+        );
         let tilde = agent("cwd = \"~\"\n");
-        assert_eq!(request(&tilde, &Host::Local, None, &OpenedBy::Window).cwd.as_deref(), Some(HOME));
+        assert_eq!(
+            request(&tilde, &Host::Local, None, &OpenedBy::Window)
+                .cwd
+                .as_deref(),
+            Some(HOME)
+        );
         let remote = agent("cwd = \"~/src\"\nremote = { type = \"ssh\", host = \"A8\" }\n");
-        assert_eq!(request(&remote, &ssh(), None, &OpenedBy::Window).cwd.as_deref(), Some("~/src"));
+        assert_eq!(
+            request(&remote, &ssh(), None, &OpenedBy::Window)
+                .cwd
+                .as_deref(),
+            Some("~/src")
+        );
     }
 
     /// The launching command's directory and this machine's home mean
@@ -269,7 +442,11 @@ mod tests {
         let here = OpenedBy::AgentCommand(Some(PathBuf::from("/home/u/src")));
         assert_eq!(request(&remote, &ssh(), None, &here).cwd, None);
         assert_eq!(request(&remote, &ssh(), None, &OpenedBy::Window).cwd, None);
-        assert_eq!(request(&remote, &ssh(), Some("/srv"), &here).cwd.as_deref(), Some("/srv"), "-d is sent as given");
+        assert_eq!(
+            request(&remote, &ssh(), Some("/srv"), &here).cwd.as_deref(),
+            Some("/srv"),
+            "-d is sent as given"
+        );
     }
 
     fn conversation() -> Conversation {
@@ -289,22 +466,51 @@ mod tests {
     /// the profile's over Brindle's, here and on a remote endpoint.
     #[test]
     fn a_restart_takes_a_new_zones_command_arguments_and_environment() {
-        let own = vars(&[("PATH", "/usr/bin"), ("TERM", "xterm-256color"), ("MODEL", "big")]);
+        let own = vars(&[
+            ("PATH", "/usr/bin"),
+            ("TERM", "xterm-256color"),
+            ("MODEL", "big"),
+        ]);
         let profile = agent("env = { MODEL = \"small\" }\ncwd = \"/srv\"\n");
         for host in [Host::Local, ssh()] {
-            let start = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, own.clone(), None, false);
+            let start = agent_spawn_request(
+                &profile,
+                &host,
+                None,
+                &OpenedBy::Window,
+                own.clone(),
+                None,
+                false,
+            );
             let restart = start.clone().restart();
             assert_eq!(
                 restart,
-                AgentRestartRequest { command: start.command, args: start.args, env: start.env.clone(), terminals: true }
+                AgentRestartRequest {
+                    command: start.command,
+                    args: start.args,
+                    env: start.env.clone(),
+                    terminals: true
+                }
             );
             assert_eq!(restart.env.get("TERM"), None, "{host:?}");
-            assert_eq!(restart.env.get("MODEL").map(String::as_str), Some("small"), "{host:?}");
+            assert_eq!(
+                restart.env.get("MODEL").map(String::as_str),
+                Some("small"),
+                "{host:?}"
+            );
         }
         // `agents-client-terminals` decision 1: the profile's `terminals`,
         // the same for the restart.
         let off = agent("terminals = false\n");
-        let start = agent_spawn_request(&off, &Host::Local, None, &OpenedBy::Window, own.clone(), None, false);
+        let start = agent_spawn_request(
+            &off,
+            &Host::Local,
+            None,
+            &OpenedBy::Window,
+            own.clone(),
+            None,
+            false,
+        );
         assert!(!start.terminals);
         assert!(!start.restart().terminals);
     }
@@ -315,11 +521,23 @@ mod tests {
     fn a_continuing_start_names_the_conversation_and_runs_in_its_directory() {
         let profile = agent("cwd = \"/srv\"\n");
         let start = request(&profile, &Host::Local, None, &OpenedBy::Window);
-        assert_eq!(start.conversation, None, "a new zone's start continues nothing");
+        assert_eq!(
+            start.conversation, None,
+            "a new zone's start continues nothing"
+        );
         let continuing = continuing(start.clone(), &conversation());
         assert_eq!(continuing.cwd.as_deref(), Some("/home/u/src"));
-        assert_eq!(continuing.conversation, Some(AgentConversation { id: "sess-1".into(), cwd: "/home/u/src".into() }));
-        assert_eq!((continuing.command, continuing.args, continuing.env), (start.command, start.args, start.env));
+        assert_eq!(
+            continuing.conversation,
+            Some(AgentConversation {
+                id: "sess-1".into(),
+                cwd: "/home/u/src".into()
+            })
+        );
+        assert_eq!(
+            (continuing.command, continuing.args, continuing.env),
+            (start.command, start.args, start.env)
+        );
     }
 
     /// A choosing start keeps the directory and asks to choose; a listed
@@ -329,14 +547,29 @@ mod tests {
     fn a_choosing_start_and_a_listed_conversations_continue() {
         let profile = agent("cwd = \"/srv\"\n");
         let start = request(&profile, &Host::Local, None, &OpenedBy::Window);
-        assert_eq!(start.start, None, "a new zone's start starts a conversation");
+        assert_eq!(
+            start.start, None,
+            "a new zone's start starts a conversation"
+        );
         let choosing = start.clone().choosing();
-        assert_eq!(choosing.start, Some(brindle_remote_protocol::client::SpawnStart::Choose));
-        assert_eq!((choosing.cwd.as_deref(), choosing.conversation.as_ref()), (Some("/srv"), None));
+        assert_eq!(
+            choosing.start,
+            Some(brindle_remote_protocol::client::SpawnStart::Choose)
+        );
+        assert_eq!(
+            (choosing.cwd.as_deref(), choosing.conversation.as_ref()),
+            (Some("/srv"), None)
+        );
         let listed = choosing.continuing_listed("s7", "/home/u/api");
         assert_eq!(listed.start, None, "a continue never also chooses");
         assert_eq!(listed.cwd.as_deref(), Some("/home/u/api"));
-        assert_eq!(listed.conversation, Some(AgentConversation { id: "s7".into(), cwd: "/home/u/api".into() }));
+        assert_eq!(
+            listed.conversation,
+            Some(AgentConversation {
+                id: "s7".into(),
+                cwd: "/home/u/api".into()
+            })
+        );
     }
 
     /// agents-option-defaults 4.2: a new start carries the profile's
@@ -347,7 +580,10 @@ mod tests {
         use brindle_remote_protocol::client::StartingValue;
         let profile = agent("options = { mode = \"plan\", fast = true, model = \"Sonnet\" }\n");
         let start = request(&profile, &Host::Local, None, &OpenedBy::Window);
-        let value = |option: &str, value: StartingValue| StartingOption { option: option.into(), value };
+        let value = |option: &str, value: StartingValue| StartingOption {
+            option: option.into(),
+            value,
+        };
         let text = |text: &str| StartingValue::Text { text: text.into() };
         let expected = vec![
             value("fast", StartingValue::Flag { on: true }),
@@ -356,9 +592,24 @@ mod tests {
         ];
         assert_eq!(start.options, expected);
         assert_eq!(start.clone().choosing().options, expected);
-        assert!(continuing(start.clone(), &conversation()).options.is_empty());
-        assert!(start.clone().choosing().continuing_listed("s7", "/home/u/api").options.is_empty());
-        assert!(request(&agent(""), &Host::Local, None, &OpenedBy::Window).options.is_empty());
+        assert!(
+            continuing(start.clone(), &conversation())
+                .options
+                .is_empty()
+        );
+        assert!(
+            start
+                .clone()
+                .choosing()
+                .continuing_listed("s7", "/home/u/api")
+                .options
+                .is_empty()
+        );
+        assert!(
+            request(&agent(""), &Host::Local, None, &OpenedBy::Window)
+                .options
+                .is_empty()
+        );
     }
 
     /// The profile a continue runs is found by the session's profile name,
@@ -370,9 +621,18 @@ mod tests {
         )
         .unwrap()
         .config;
-        assert_eq!(continuing_profile("Fake", &config).map(|p| p.name.as_str()), Some("Fake"));
-        assert_eq!(continuing_profile("fake", &config).map(|p| p.name.as_str()), Some("Fake"));
+        assert_eq!(
+            continuing_profile("Fake", &config).map(|p| p.name.as_str()),
+            Some("Fake")
+        );
+        assert_eq!(
+            continuing_profile("fake", &config).map(|p| p.name.as_str()),
+            Some("Fake")
+        );
         assert!(continuing_profile("Gone", &config).is_none(), "deleted");
-        assert!(continuing_profile("Shell", &config).is_none(), "a terminal profile now");
+        assert!(
+            continuing_profile("Shell", &config).is_none(),
+            "a terminal profile now"
+        );
     }
 }

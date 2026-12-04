@@ -9,7 +9,8 @@ use crate::brindle::{Run, state_dir};
 use crate::{Ctx, Outcome, Result, ensure};
 
 fn state_text(ctx: &Ctx) -> Result<String> {
-    std::fs::read_to_string(state_dir(ctx).join("session.toml")).map_err(|e| format!("reading the state: {e}"))
+    std::fs::read_to_string(state_dir(ctx).join("session.toml"))
+        .map_err(|e| format!("reading the state: {e}"))
 }
 
 fn write_state(ctx: &Ctx, text: &str) -> Result {
@@ -25,7 +26,10 @@ fn dir(ctx: &Ctx, name: &str) -> Result<PathBuf> {
 }
 
 fn local(profile: &str, cwd: &Path) -> String {
-    format!("[[windows.tabs]]\nkind = \"local\"\nprofile = \"{profile}\"\ncwd = \"{}\"\n", cwd.display())
+    format!(
+        "[[windows.tabs]]\nkind = \"local\"\nprofile = \"{profile}\"\ncwd = \"{}\"\n",
+        cwd.display()
+    )
 }
 
 /// A local tab with a manual title.
@@ -39,11 +43,16 @@ fn tmux(session: &str) -> String {
 }
 
 fn state(active: usize, tabs: &[String]) -> String {
-    format!("version = 1\n\n[[windows]]\nwidth = 1000.0\nheight = 660.0\nactive = {active}\n\n{}", tabs.join("\n"))
+    format!(
+        "version = 1\n\n[[windows]]\nwidth = 1000.0\nheight = 660.0\nactive = {active}\n\n{}",
+        tabs.join("\n")
+    )
 }
 
 fn titles(tabs: &[(String, bool)]) -> Vec<String> {
-    tabs.iter().map(|(t, active)| if *active { format!("{t}*") } else { t.clone() }).collect()
+    tabs.iter()
+        .map(|(t, active)| if *active { format!("{t}*") } else { t.clone() })
+        .collect()
 }
 
 /// Two local tabs in different directories, the first active: quitting
@@ -75,16 +84,38 @@ pub fn local_tabs(ctx: &Ctx) -> Result<Outcome> {
         "width = 1000.0".to_string(),
         "height = 660.0".to_string(),
     ] {
-        ensure!(recorded.contains(&want), "the state lacks {want:?}:\n{recorded}");
+        ensure!(
+            recorded.contains(&want),
+            "the state lacks {want:?}:\n{recorded}"
+        );
     }
-    ensure!(recorded.find(&a.display().to_string()) < recorded.find(&b.display().to_string()), "tab order:\n{recorded}");
+    ensure!(
+        recorded.find(&a.display().to_string()) < recorded.find(&b.display().to_string()),
+        "tab order:\n{recorded}"
+    );
 
-    let out = Run::new(ctx, "restore").restore().default_profile("Shell").send("pwd\r").dump_at(4.0).run()?;
-    ensure!(titles(&out.dump.tabs) == ["server*", "bash"], "restored tabs {:?}", out.dump.tabs);
-    ensure!(printed_pwd(&out.dump.screen, &a), "pwd in the active tab: {:?}", out.dump.screen);
+    let out = Run::new(ctx, "restore")
+        .restore()
+        .default_profile("Shell")
+        .send("pwd\r")
+        .dump_at(4.0)
+        .run()?;
+    ensure!(
+        titles(&out.dump.tabs) == ["server*", "bash"],
+        "restored tabs {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        printed_pwd(&out.dump.screen, &a),
+        "pwd in the active tab: {:?}",
+        out.dump.screen
+    );
     // The size comes back as it was: the window doesn't grow per restore.
     let again = state_text(ctx)?;
-    ensure!(again.contains("width = 1000.0") && again.contains("height = 660.0"), "size after restore:\n{again}");
+    ensure!(
+        again.contains("width = 1000.0") && again.contains("height = 660.0"),
+        "size after restore:\n{again}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -94,7 +125,10 @@ pub fn local_tabs(ctx: &Ctx) -> Result<Outcome> {
 pub fn fallbacks(ctx: &Ctx) -> Result<Outcome> {
     let home = dir(ctx, "home")?;
     let gone = ctx.dir.join("deleted");
-    write_state(ctx, &state(0, &[local("Removed", &gone), local("Shell", &ctx.dir)]))?;
+    write_state(
+        ctx,
+        &state(0, &[local("Removed", &gone), local("Shell", &ctx.dir)]),
+    )?;
     let out = Run::new(ctx, "fallback")
         .restore()
         .default_profile("Shell")
@@ -102,8 +136,16 @@ pub fn fallbacks(ctx: &Ctx) -> Result<Outcome> {
         .send("pwd\r")
         .dump_at(4.0)
         .run()?;
-    ensure!(titles(&out.dump.tabs) == ["bash*", "bash"], "restored tabs {:?}", out.dump.tabs);
-    ensure!(printed_pwd(&out.dump.screen, &home), "pwd: {:?}", out.dump.screen);
+    ensure!(
+        titles(&out.dump.tabs) == ["bash*", "bash"],
+        "restored tabs {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        printed_pwd(&out.dump.screen, &home),
+        "pwd: {:?}",
+        out.dump.screen
+    );
     // The restored tab of the removed profile (the active one) says so.
     let text = out.dump.screen.join("\n");
     ensure!(
@@ -112,19 +154,51 @@ pub fn fallbacks(ctx: &Ctx) -> Result<Outcome> {
     );
 
     for (label, text, log) in [
-        ("corrupt", "this is [not a state file", "not a valid state file"),
-        ("version", "version = 99\n[[windows]]\n", "unknown format version 99"),
+        (
+            "corrupt",
+            "this is [not a state file",
+            "not a valid state file",
+        ),
+        (
+            "version",
+            "version = 99\n[[windows]]\n",
+            "unknown format version 99",
+        ),
     ] {
         write_state(ctx, text)?;
-        let out = Run::new(ctx, label).restore().default_profile("Shell").dump_at(3.0).run()?;
-        ensure!(out.dump.tabs.len() == 1, "{label}: tabs {:?}", out.dump.tabs);
-        let log_text = std::fs::read_to_string(ctx.dir.join(format!("{label}.log"))).unwrap_or_default();
-        ensure!(log_text.contains(log), "{label}: the log doesn't say {log:?}");
+        let out = Run::new(ctx, label)
+            .restore()
+            .default_profile("Shell")
+            .dump_at(3.0)
+            .run()?;
+        ensure!(
+            out.dump.tabs.len() == 1,
+            "{label}: tabs {:?}",
+            out.dump.tabs
+        );
+        let log_text =
+            std::fs::read_to_string(ctx.dir.join(format!("{label}.log"))).unwrap_or_default();
+        ensure!(
+            log_text.contains(log),
+            "{label}: the log doesn't say {log:?}"
+        );
     }
 
-    write_state(ctx, &state(0, &[local("Shell", &ctx.dir), local("Shell", &ctx.dir)]))?;
-    let out = Run::new(ctx, "no-restore").restore().default_profile("Shell").arg("--no-restore").dump_at(3.0).run()?;
-    ensure!(out.dump.tabs.len() == 1, "--no-restore: tabs {:?}", out.dump.tabs);
+    write_state(
+        ctx,
+        &state(0, &[local("Shell", &ctx.dir), local("Shell", &ctx.dir)]),
+    )?;
+    let out = Run::new(ctx, "no-restore")
+        .restore()
+        .default_profile("Shell")
+        .arg("--no-restore")
+        .dump_at(3.0)
+        .run()?;
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "--no-restore: tabs {:?}",
+        out.dump.tabs
+    );
     Ok(Outcome::Pass)
 }
 
@@ -133,10 +207,15 @@ pub fn fallbacks(ctx: &Ctx) -> Result<Outcome> {
 fn state_files(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|e| format!("reading {}: {e}", dir.display()))? {
-        let path = entry.map_err(|e| format!("reading {}: {e}", dir.display()))?.path();
+        let path = entry
+            .map_err(|e| format!("reading {}: {e}", dir.display()))?
+            .path();
         if path.is_dir() {
             found.extend(state_files(&path)?);
-        } else if path.file_name().is_some_and(|name| name == "session.toml" || name == "session.lock") {
+        } else if path
+            .file_name()
+            .is_some_and(|name| name == "session.toml" || name == "session.lock")
+        {
             found.push(path);
         }
     }
@@ -147,14 +226,26 @@ fn state_files(dir: &Path) -> Result<Vec<PathBuf>> {
 /// `HOME`), a plain launch opens a default tab, its window says the session
 /// can't be saved, and nothing is written where it started.
 pub fn no_state_dir(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "no-state").restore().default_profile("Shell").no_state_dir().dump_at(4.0).run()?;
+    let out = Run::new(ctx, "no-state")
+        .restore()
+        .default_profile("Shell")
+        .no_state_dir()
+        .dump_at(4.0)
+        .run()?;
     ensure!(out.dump.tabs.len() == 1, "tabs {:?}", out.dump.tabs);
     let line = out.dump.config.as_deref().unwrap_or_default();
-    ensure!(line.contains("can't save its session"), "config line {:?}", out.dump.config);
+    ensure!(
+        line.contains("can't save its session"),
+        "config line {:?}",
+        out.dump.config
+    );
     // The dump came after several of the once-a-second records, and the
     // quit records once more.
     let written = state_files(&ctx.dir)?;
-    ensure!(written.is_empty(), "state written without a state directory: {written:?}");
+    ensure!(
+        written.is_empty(),
+        "state written without a state directory: {written:?}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -171,12 +262,26 @@ pub fn forget_on_exit(ctx: &Ctx) -> Result<Outcome> {
     until_window_closes(ctx, "exit").send("exit\r").run()?;
     let text = state_text(ctx)?;
     ctx.save("after-exit.toml", &text);
-    ensure!(!text.contains("[[windows"), "a window is still recorded:\n{text}");
+    ensure!(
+        !text.contains("[[windows"),
+        "a window is still recorded:\n{text}"
+    );
 
-    let out = Run::new(ctx, "next").restore().default_profile("Shell").dump_at(3.0).run()?;
-    ensure!(out.dump.tabs.len() == 1, "next launch: tabs {:?}", out.dump.tabs);
+    let out = Run::new(ctx, "next")
+        .restore()
+        .default_profile("Shell")
+        .dump_at(3.0)
+        .run()?;
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "next launch: tabs {:?}",
+        out.dump.tabs
+    );
     let log = std::fs::read_to_string(ctx.dir.join("next.log")).unwrap_or_default();
-    ensure!(!log.contains("ignoring session state"), "an empty state is reported as bad:\n{log}");
+    ensure!(
+        !log.contains("ignoring session state"),
+        "an empty state is reported as bad:\n{log}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -187,15 +292,38 @@ pub fn close_window(ctx: &Ctx) -> Result<Outcome> {
     // cd at ~1.5 s, recorded by the 2 s poll, window closed at ~2.5 s.
     let cd = format!("cd '{}'\r", kept.display());
     // The next run, `reopen`, attaches the session this quit left detached.
-    until_window_closes(ctx, "close").keep_detached().send(&cd).action("close_window").run()?;
+    until_window_closes(ctx, "close")
+        .keep_detached()
+        .send(&cd)
+        .action("close_window")
+        .run()?;
     let text = state_text(ctx)?;
     ctx.save("after-close.toml", &text);
-    ensure!(text.matches("kind = \"local\"").count() == 1, "recorded tabs:\n{text}");
-    ensure!(text.contains(&format!("cwd = \"{}\"", kept.display())), "recorded directory:\n{text}");
+    ensure!(
+        text.matches("kind = \"local\"").count() == 1,
+        "recorded tabs:\n{text}"
+    );
+    ensure!(
+        text.contains(&format!("cwd = \"{}\"", kept.display())),
+        "recorded directory:\n{text}"
+    );
 
-    let out = Run::new(ctx, "reopen").restore().default_profile("Shell").send("pwd\r").dump_at(4.0).run()?;
-    ensure!(out.dump.tabs.len() == 1, "reopened tabs {:?}", out.dump.tabs);
-    ensure!(printed_pwd(&out.dump.screen, &kept), "pwd: {:?}", out.dump.screen);
+    let out = Run::new(ctx, "reopen")
+        .restore()
+        .default_profile("Shell")
+        .send("pwd\r")
+        .dump_at(4.0)
+        .run()?;
+    ensure!(
+        out.dump.tabs.len() == 1,
+        "reopened tabs {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        printed_pwd(&out.dump.screen, &kept),
+        "pwd: {:?}",
+        out.dump.screen
+    );
     Ok(Outcome::Pass)
 }
 
@@ -203,16 +331,36 @@ pub fn close_window(ctx: &Ctx) -> Result<Outcome> {
 pub fn second_instance(ctx: &Ctx) -> Result<Outcome> {
     let recorded = state(1, &[local("Shell", &ctx.dir), local("Shell", &ctx.dir)]);
     write_state(ctx, &recorded)?;
-    let first = Run::new(ctx, "first").restore().default_profile("Shell").dump_at(7.0);
-    let second = Run::new(ctx, "second").restore().default_profile("Shell").dump_at(3.0);
+    let first = Run::new(ctx, "first")
+        .restore()
+        .default_profile("Shell")
+        .dump_at(7.0);
+    let second = Run::new(ctx, "second")
+        .restore()
+        .default_profile("Shell")
+        .dump_at(3.0);
     let (first, second) = two_processes(ctx, first, second)?;
-    ensure!(titles(&first.dump.tabs) == ["bash", "bash*"], "first: {:?}", first.dump.tabs);
-    ensure!(second.dump.tabs.len() == 1, "second: {:?}", second.dump.tabs);
+    ensure!(
+        titles(&first.dump.tabs) == ["bash", "bash*"],
+        "first: {:?}",
+        first.dump.tabs
+    );
+    ensure!(
+        second.dump.tabs.len() == 1,
+        "second: {:?}",
+        second.dump.tabs
+    );
     let log = std::fs::read_to_string(ctx.dir.join("second.log")).unwrap_or_default();
-    ensure!(log.contains("another Brindle owns the session"), "the second run doesn't say why it didn't restore");
+    ensure!(
+        log.contains("another Brindle owns the session"),
+        "the second run doesn't say why it didn't restore"
+    );
     // The first process's two tabs are what's recorded.
     let text = state_text(ctx)?;
-    ensure!(text.matches("kind = \"local\"").count() == 2, "recorded:\n{text}");
+    ensure!(
+        text.matches("kind = \"local\"").count() == 2,
+        "recorded:\n{text}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -220,7 +368,9 @@ pub fn second_instance(ctx: &Ctx) -> Result<Outcome> {
 /// comes back as one window: every window's tabs in order, with the first
 /// window's active tab.
 pub fn merge_windows(ctx: &Ctx) -> Result<Outcome> {
-    let window = |active: usize| format!("[[windows]]\nwidth = 1000.0\nheight = 660.0\nactive = {active}\n\n");
+    let window = |active: usize| {
+        format!("[[windows]]\nwidth = 1000.0\nheight = 660.0\nactive = {active}\n\n")
+    };
     let text = format!(
         "version = 1\n\n{}{}{}\n{}{}",
         window(1),
@@ -231,10 +381,17 @@ pub fn merge_windows(ctx: &Ctx) -> Result<Outcome> {
     );
     write_state(ctx, &text)?;
     let out = Run::new(ctx, "run").restore().dump_at(4.0).run()?;
-    ensure!(titles(&out.dump.tabs) == ["one", "two*", "three"], "restored tabs {:?}", out.dump.tabs);
+    ensure!(
+        titles(&out.dump.tabs) == ["one", "two*", "three"],
+        "restored tabs {:?}",
+        out.dump.tabs
+    );
     let recorded = state_text(ctx)?;
     ctx.save("recorded.toml", &recorded);
-    ensure!(recorded.matches("[[windows]]").count() == 1, "the saved state has more than one window:\n{recorded}");
+    ensure!(
+        recorded.matches("[[windows]]").count() == 1,
+        "the saved state has more than one window:\n{recorded}"
+    );
     Ok(Outcome::Pass)
 }
 
@@ -251,15 +408,42 @@ pub fn tmux_legacy_config(ctx: &Ctx) -> Result<Outcome> {
         run.top("tmux_session_end = \"ask\"").config(PROFILES)
     }
 
-    write_state(ctx, &state(0, &[titled("one", &ctx.dir), tmux("work"), titled("two", &ctx.dir)]))?;
-    let out = legacy(Run::new(ctx, "restore")).restore().dump_at(4.0).run()?;
-    ensure!(titles(&out.dump.tabs) == ["one*", "two"], "restored tabs {:?}", out.dump.tabs);
+    write_state(
+        ctx,
+        &state(
+            0,
+            &[
+                titled("one", &ctx.dir),
+                tmux("work"),
+                titled("two", &ctx.dir),
+            ],
+        ),
+    )?;
+    let out = legacy(Run::new(ctx, "restore"))
+        .restore()
+        .dump_at(4.0)
+        .run()?;
+    ensure!(
+        titles(&out.dump.tabs) == ["one*", "two"],
+        "restored tabs {:?}",
+        out.dump.tabs
+    );
     let log = std::fs::read_to_string(ctx.dir.join("restore.log")).unwrap_or_default();
-    ensure!(!log.contains("invalid config"), "the config didn't load:\n{log}");
-    ensure!(!log.contains("ignoring session state"), "the state file was rejected:\n{log}");
+    ensure!(
+        !log.contains("invalid config"),
+        "the config didn't load:\n{log}"
+    );
+    ensure!(
+        !log.contains("ignoring session state"),
+        "the state file was rejected:\n{log}"
+    );
     // The removed keys are findings on the window's config line, not log
     // warnings.
-    let line = out.dump.config.as_deref().ok_or("no --- config line in the dump")?;
+    let line = out
+        .dump
+        .config
+        .as_deref()
+        .ok_or("no --- config line in the dump")?;
     for want in [
         "tmux_session_end is ignored",
         "profile \"tmux\": tmux is ignored",
@@ -267,12 +451,21 @@ pub fn tmux_legacy_config(ctx: &Ctx) -> Result<Outcome> {
         "profile \"tmux (classic)\": tmux is ignored",
         "profile \"tmux (classic)\": tmux_session is ignored",
     ] {
-        ensure!(line.contains(want), "the config line doesn't name {want:?}: {line:?}");
+        ensure!(
+            line.contains(want),
+            "the config line doesn't name {want:?}: {line:?}"
+        );
     }
     let recorded = state_text(ctx)?;
     ctx.save("recorded.toml", &recorded);
-    ensure!(recorded.matches("kind = \"local\"").count() == 2, "recorded tabs:\n{recorded}");
-    ensure!(!recorded.contains("kind = \"tmux\""), "a tmux entry was saved again:\n{recorded}");
+    ensure!(
+        recorded.matches("kind = \"local\"").count() == 2,
+        "recorded tabs:\n{recorded}"
+    );
+    ensure!(
+        !recorded.contains("kind = \"tmux\""),
+        "a tmux entry was saved again:\n{recorded}"
+    );
 
     // The classic profile has no command left: its tab runs the default
     // shell, with no tmux around it.
@@ -286,12 +479,18 @@ pub fn tmux_legacy_config(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(5.0)
         .run()?;
     ensure!(out.dump.tabs.len() == 1, "tabs {:?}", out.dump.tabs);
-    ensure!(out.dump.screen.iter().any(|l| l == "tmux=[] ok"), "screen {:?}", out.dump.screen);
+    ensure!(
+        out.dump.screen.iter().any(|l| l == "tmux=[] ok"),
+        "screen {:?}",
+        out.dump.screen
+    );
     Ok(Outcome::Pass)
 }
 
 /// Whether `pwd` printed `dir`, which may wrap over several rows in a long
 /// checkout path.
 fn printed_pwd(screen: &[String], dir: &std::path::Path) -> bool {
-    screen.concat().contains(&format!("$ pwd{}bash-", dir.display()))
+    screen
+        .concat()
+        .contains(&format!("$ pwd{}bash-", dir.display()))
 }

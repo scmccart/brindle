@@ -134,7 +134,10 @@ impl Keep {
     /// measuring it before anything is copied; else counts it left out.
     /// Whether it was kept.
     fn push(&mut self, hunk: Option<usize>, text: &str, make: fn(String) -> DiffLine) -> bool {
-        let Some(hunk) = hunk.and_then(|at| self.hunks.get_mut(at)).filter(|_| !self.full) else {
+        let Some(hunk) = hunk
+            .and_then(|at| self.hunks.get_mut(at))
+            .filter(|_| !self.full)
+        else {
             self.leave_out(1);
             return false;
         };
@@ -143,7 +146,10 @@ impl Keep {
         } else {
             LINE_FRAMING
         };
-        let len = self.len.saturating_add(cleaned_len(text)).saturating_add(framing);
+        let len = self
+            .len
+            .saturating_add(cleaned_len(text))
+            .saturating_add(framing);
         if len > ITEM_LIMIT {
             self.full = true;
             self.leave_out(1);
@@ -416,7 +422,10 @@ mod tests {
         let new = "n\n".repeat(MAX_DIFF_LINES);
         let diffed = hunks(&old, &new);
         assert_eq!(diffed.hunks.len(), 1);
-        assert_eq!(diffed.hunks[0].lines[0], DiffLine::Removed("o\u{fffd}".into()));
+        assert_eq!(
+            diffed.hunks[0].lines[0],
+            DiffLine::Removed("o\u{fffd}".into())
+        );
         let lines = diffed.hunks[0].lines.len();
         assert_eq!(lines + diffed.omitted as usize, 2 * MAX_DIFF_LINES);
         let change = FileChange {
@@ -435,7 +444,10 @@ mod tests {
         let diffed = hunks("a\n", "a\u{7}\n");
         assert_eq!(
             diffed.hunks[0].lines,
-            [DiffLine::Removed("a".into()), DiffLine::Added("a\u{fffd}".into())]
+            [
+                DiffLine::Removed("a".into()),
+                DiffLine::Added("a\u{fffd}".into())
+            ]
         );
     }
 

@@ -348,8 +348,7 @@ mod tests {
         let error = Frame::read_from(&mut encoded.as_slice()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 
-        let error =
-            Frame::new(ANY, vec![0; MAX_FRAME_PAYLOAD_SIZE.saturating_add(1)]).unwrap_err();
+        let error = Frame::new(ANY, vec![0; MAX_FRAME_PAYLOAD_SIZE.saturating_add(1)]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 
         let oversized_frame = Frame {

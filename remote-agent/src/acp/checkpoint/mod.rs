@@ -205,7 +205,11 @@ fn line_mark(session: &AgentSession) -> Option<LineMark> {
     match session.process.lines.partial() {
         Partial::Collecting(bytes) => Some(LineMark {
             epoch: session.process.book.tool_epoch,
-            start: session.process.lines.covers().saturating_sub(bytes.len() as u64),
+            start: session
+                .process
+                .lines
+                .covers()
+                .saturating_sub(bytes.len() as u64),
             len: bytes.len() as u64,
         }),
         Partial::TooLong { .. } | Partial::Resyncing { .. } => None,
@@ -394,8 +398,8 @@ mod tests {
     use brindle_transcript::{Entry, Slot, TEXT_CHUNK};
 
     use crate::acp::dialect::Dialect;
-    use crate::acp::lines::{Lines, Partial};
     use crate::acp::limits;
+    use crate::acp::lines::{Lines, Partial};
     use crate::acp::reduce::{self, Command, Input, Output, Phase, Refused, Replay, step};
     use crate::acp::rpc::BadParts;
 
@@ -434,7 +438,10 @@ mod tests {
         let agent = Agent::busy();
         let len = encode(&agent.s).expect("it fits").bytes.len() as u64;
         let mut out = Vec::new();
-        assert_eq!(encode_into(&agent.s, &mut out, len - 1), Err(TooLarge { len }));
+        assert_eq!(
+            encode_into(&agent.s, &mut out, len - 1),
+            Err(TooLarge { len })
+        );
         assert!((out.len() as u64) < len, "{} bytes held", out.len());
     }
 
@@ -477,13 +484,15 @@ mod tests {
     fn a_format_2_checkpoint_written_with_one_item_an_event_still_decodes() {
         let mut agent = Agent::ready();
         agent.prompt("go");
-        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+        agent.feed(&update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
             "title": "Read", "kind": "read", "status": "completed",
             "content": [
                 {"type": "content", "content": {"type": "text", "text": "one"}},
                 {"type": "content", "content": {"type": "text", "text": "two"}},
                 {"type": "content", "content": {"type": "text", "text": "three"}},
-            ]})));
+            ]}),
+        ));
         let bytes = encode(&agent.s).expect("it fits").bytes;
         let (mut state, partial) = state_of(&bytes);
         let log = state["log"].as_array().expect("a log").clone();
@@ -491,7 +500,11 @@ mod tests {
         let mut grouped = 0;
         for event in log {
             match event["event"].as_str() {
-                Some("tool_items") if event["items"].as_array().is_some_and(|items| items.len() > 1) => {
+                Some("tool_items")
+                    if event["items"]
+                        .as_array()
+                        .is_some_and(|items| items.len() > 1) =>
+                {
                     grouped += 1;
                     let from = event["from"].as_u64().expect("from");
                     for (at, item) in event["items"].as_array().expect("items").iter().enumerate() {
@@ -506,7 +519,10 @@ mod tests {
         }
         assert_eq!(grouped, 1, "the replay groups the three items");
         state["log"] = Value::Array(split);
-        assert_eq!(decode(&rebuild(&state, &partial), agent.now).expect("it reads"), agent.s);
+        assert_eq!(
+            decode(&rebuild(&state, &partial), agent.now).expect("it reads"),
+            agent.s
+        );
     }
 
     // --- checkpoints that don't read ------------------------------------
@@ -518,7 +534,13 @@ mod tests {
         let agent = Agent::ready();
         let (mut state, partial) = state_of(&encode(&agent.s).expect("it fits").bytes);
         state["phase"] = json!({"phase": "logging_out", "method": "m"});
-        let adopted = adopt(&rebuild(&state, &partial), false, "/home/u/src", "0.3.0", agent.now);
+        let adopted = adopt(
+            &rebuild(&state, &partial),
+            false,
+            "/home/u/src",
+            "0.3.0",
+            agent.now,
+        );
         assert_eq!(adopted.restored, Err(Unreadable::Field { name: "phase" }));
         assert_not_restored(&adopted);
     }
@@ -566,11 +588,7 @@ mod tests {
         );
         let mut session = adopted.session;
         let now = Instant::now();
-        let out = step(
-            &mut session,
-            Input::Command(Command::prompt("hi")),
-            now,
-        );
+        let out = step(&mut session, Input::Command(Command::prompt("hi")), now);
         assert_eq!(
             out.reply,
             Some(Err(Refused::Failed {
@@ -727,7 +745,9 @@ mod tests {
         assert_eq!(stored.seq, 3);
         let decoded = stored.decode(agent.now);
         assert_eq!(decoded, agent.s);
-        assert!(matches!(decoded.process.lines.partial(), Partial::Collecting(bytes) if bytes.is_empty()));
+        assert!(
+            matches!(decoded.process.lines.partial(), Partial::Collecting(bytes) if bytes.is_empty())
+        );
         assert_eq!(decoded.methods.len(), 2);
     }
 
@@ -790,11 +810,17 @@ mod tests {
         let mut stored = Stored::whole(&agent.s);
         stored.saw(agent.feed(&auth_error(2, "Authentication required")));
         stored.append(&agent.s);
-        assert!(matches!(stored.decode(agent.now).phase, Phase::LoginRequired(_)));
+        assert!(matches!(
+            stored.decode(agent.now).phase,
+            Phase::LoginRequired(_)
+        ));
         assert_eq!(stored.decode(agent.now), agent.s);
         stored.saw(login_cmd(&mut agent, "oauth-personal"));
         stored.append(&agent.s);
-        assert!(matches!(stored.decode(agent.now).phase, Phase::LoggingIn { .. }));
+        assert!(matches!(
+            stored.decode(agent.now).phase,
+            Phase::LoggingIn { .. }
+        ));
         assert_eq!(stored.decode(agent.now), agent.s);
     }
 
@@ -834,13 +860,18 @@ mod tests {
     fn a_segment_written_after_a_retitle_round_trips_with_the_title() {
         let mut agent = Agent::ready();
         let mut stored = Stored::whole(&agent.s);
-        stored.saw(agent.feed(&update(json!({"sessionUpdate": "session_info_update",
-            "title": "Hello.txt file creation"}))));
+        stored.saw(
+            agent.feed(&update(json!({"sessionUpdate": "session_info_update",
+            "title": "Hello.txt file creation"}))),
+        );
         stored.append(&agent.s);
         let decoded = stored.decode(agent.now);
         assert_eq!(decoded, agent.s);
         assert_eq!(
-            decoded.transcript.conversation().and_then(|c| c.title.as_deref()),
+            decoded
+                .transcript
+                .conversation()
+                .and_then(|c| c.title.as_deref()),
             Some("Hello.txt file creation")
         );
     }
@@ -861,7 +892,11 @@ mod tests {
         ];
         assert_eq!(
             merged(events.to_vec()),
-            [appended(a, "one two"), appended(b, "x"), appended(a, "three")]
+            [
+                appended(a, "one two"),
+                appended(b, "x"),
+                appended(a, "three")
+            ]
         );
         let half = "y".repeat(TEXT_CHUNK / 2 + 1);
         assert_eq!(
@@ -881,7 +916,9 @@ mod tests {
         stored.append(&agent.s);
         let mut rest = &stored.bytes[PREFIX_LEN..];
         next_record(&mut rest).expect("a base");
-        let segment = next_record(&mut rest).expect("a record").expect("a segment");
+        let segment = next_record(&mut rest)
+            .expect("a record")
+            .expect("a segment");
         let state: Value = serde_json::from_slice(segment.state).expect("JSON");
         let written = state["events"].as_array().expect("events").len();
         assert!(written < unsaved / 10, "{written} of {unsaved}");
@@ -926,10 +963,7 @@ mod tests {
                     found: 2,
                 },
             ),
-            (
-                joined(&[&base, &segment(1)[..7]]),
-                Unreadable::Truncated,
-            ),
+            (joined(&[&base, &segment(1)[..7]]), Unreadable::Truncated),
             (base[..base.len() - 1].to_vec(), Unreadable::Truncated),
         ];
         for (bytes, why) in cases {
@@ -1137,7 +1171,11 @@ mod tests {
         let good = records(&stored.bytes);
         for at in 0..good.len() {
             let mut bad = good.clone();
-            bad[at].1.as_object_mut().expect("an object").remove("tool_epoch");
+            bad[at]
+                .1
+                .as_object_mut()
+                .expect("an object")
+                .remove("tool_epoch");
             assert_eq!(
                 decode(&chain(&bad), agent.now),
                 Err(Unreadable::Field { name: "tool_epoch" }),
@@ -1176,8 +1214,14 @@ mod tests {
         let [(early, early_state), (late, late_state)] = &sizes[..] else {
             panic!("two segments");
         };
-        assert_eq!(early_state, late_state, "the same but for the events and covers");
-        assert!(late <= &(early + 8), "{early} bytes then {late}, past the events");
+        assert_eq!(
+            early_state, late_state,
+            "the same but for the events and covers"
+        );
+        assert!(
+            late <= &(early + 8),
+            "{early} bytes then {late}, past the events"
+        );
         assert_eq!(stored.decode(agent.now), agent.s);
     }
 
@@ -1186,18 +1230,26 @@ mod tests {
         let mut agent = Agent::ready();
         let mut stored = Stored::whole(&agent.s);
         agent.prompt("go");
-        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
-            "title": "Read", "kind": "read", "status": "pending"})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+            "title": "Read", "kind": "read", "status": "pending"}),
+        ));
         agent.step(Input::Exited {
             code: Some(1),
             stderr: b"",
         });
         restarted(&mut agent, &mut stored);
-        assert!(matches!(agent.s.phase, Phase::Ready { .. }), "{:?}", agent.s.phase);
+        assert!(
+            matches!(agent.s.phase, Phase::Ready { .. }),
+            "{:?}",
+            agent.s.phase
+        );
         let epoch = agent.s.process.book.tool_epoch;
         assert!(epoch > EntryId::FIRST);
-        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
-            "title": "Read again", "kind": "read", "status": "pending"})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+            "title": "Read again", "kind": "read", "status": "pending"}),
+        ));
         let second = agent.s.process.book.tools["c1"];
         let bytes = encode(&agent.s).expect("it fits").bytes;
         let (state, _) = state_of(&bytes);
@@ -1262,24 +1314,33 @@ mod tests {
         let mut agent = Agent::ready();
         let mut stored = Stored::whole(&agent.s);
         let (lines, bytes) = append_lines(&mut agent, &mut stored, b"{\"jsonrpc\"");
-        assert_eq!((lines.get("from"), &bytes[..]), (None, &b"{\"jsonrpc\""[..]));
+        assert_eq!(
+            (lines.get("from"), &bytes[..]),
+            (None, &b"{\"jsonrpc\""[..])
+        );
         let (lines, bytes) = append_lines(&mut agent, &mut stored, b":\"2.0\"");
         assert_eq!((&lines["from"], &bytes[..]), (&json!(10), &b":\"2.0\""[..]));
         // The line ends and another starts: written whole.
-        let (lines, bytes) =
-            append_lines(&mut agent, &mut stored, b",\"method\":\"x\"}\n{\"a");
+        let (lines, bytes) = append_lines(&mut agent, &mut stored, b",\"method\":\"x\"}\n{\"a");
         assert_eq!((lines.get("from"), &bytes[..]), (None, &b"{\"a"[..]));
         // Cut, then resyncing: no bytes, and the next line is whole.
         let covers = agent.s.process.lines.covers();
-        agent.s.process.lines = Lines::restore(Partial::TooLong { len: 9 << 20 }, covers + (9 << 20));
+        agent.s.process.lines =
+            Lines::restore(Partial::TooLong { len: 9 << 20 }, covers + (9 << 20));
         let (lines, bytes) = append_lines(&mut agent, &mut stored, b"");
-        assert_eq!((&lines["partial"], lines.get("from"), bytes.len()), (&json!("too_long"), None, 0));
+        assert_eq!(
+            (&lines["partial"], lines.get("from"), bytes.len()),
+            (&json!("too_long"), None, 0)
+        );
         let covers = agent.s.process.lines.covers();
         agent.s.process.lines = Lines::restore(Partial::Resyncing { len: 3 }, covers);
         let (lines, bytes) = append_lines(&mut agent, &mut stored, b"");
         assert_eq!((&lines["partial"], bytes.len()), (&json!("resyncing"), 0));
         let (lines, bytes) = append_lines(&mut agent, &mut stored, b"zz\n{\"q");
-        assert_eq!((&lines["partial"], lines.get("from"), &bytes[..]), (&json!("collecting"), None, &b"{\"q"[..]));
+        assert_eq!(
+            (&lines["partial"], lines.get("from"), &bytes[..]),
+            (&json!("collecting"), None, &b"{\"q"[..])
+        );
         let (lines, bytes) = append_lines(&mut agent, &mut stored, b"\"");
         assert_eq!((&lines["from"], &bytes[..]), (&json!(3), &b"\""[..]));
     }
@@ -1288,20 +1349,28 @@ mod tests {
     // field written when they change.
 
     fn plan_line(id: &str, status: &str) -> Vec<u8> {
-        update(json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": id,
-            "entries": [{"content": "Fix it", "status": status, "priority": "high"}]}}))
+        update(
+            json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": id,
+            "entries": [{"content": "Fix it", "status": status, "priority": "high"}]}}),
+        )
     }
 
     /// Gives a ready session an unnamed checklist, a Markdown plan and a
     /// named checklist it dismissed, each step's events noted in `stored`.
     fn add_plans(agent: &mut Agent, stored: &mut Stored) {
-        stored.saw(agent.feed(&update(json!({"sessionUpdate": "plan", "entries": [
+        stored.saw(
+            agent.feed(&update(json!({"sessionUpdate": "plan", "entries": [
             {"content": "Read the test", "status": "completed", "priority": "medium"},
-            {"content": "Fix it", "status": "in_progress", "priority": "medium"}]}))));
-        stored.saw(agent.feed(&update(json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown",
-            "planId": "design", "content": "# Migration", "path": "/p/PLAN.md"}}))));
+            {"content": "Fix it", "status": "in_progress", "priority": "medium"}]}))),
+        );
+        stored.saw(agent.feed(&update(
+            json!({"sessionUpdate": "plan_update", "plan": {"type": "markdown",
+            "planId": "design", "content": "# Migration", "path": "/p/PLAN.md"}}),
+        )));
         stored.saw(agent.feed(&plan_line("steps", "pending")));
-        let out = stored.saw(agent.step(Input::Command(Command::DismissPlan { plan: Some("steps".into()) })));
+        let out = stored.saw(agent.step(Input::Command(Command::DismissPlan {
+            plan: Some("steps".into()),
+        })));
         assert_eq!(out.reply, Some(Ok(())));
     }
 
@@ -1330,12 +1399,20 @@ mod tests {
         let mut stored = Stored::whole(&agent.s);
         let (base, _) = record_at(&stored.bytes[PREFIX_LEN..]);
         assert_eq!(base.get("dismissed"), None, "none to write");
-        let dismissed_of = |stored: &Stored, before: usize| record_at(&stored.bytes[before..]).0.get("dismissed").cloned();
+        let dismissed_of = |stored: &Stored, before: usize| {
+            record_at(&stored.bytes[before..])
+                .0
+                .get("dismissed")
+                .cloned()
+        };
         stored.saw(agent.feed(&plan_line("steps", "pending")));
         stored.saw(agent.step(Input::Command(Command::DismissPlan { plan: None })));
         let before = stored.bytes.len();
         stored.append(&agent.s);
-        assert_eq!(dismissed_of(&stored, before).and_then(|d| d.as_array().map(Vec::len)), Some(1));
+        assert_eq!(
+            dismissed_of(&stored, before).and_then(|d| d.as_array().map(Vec::len)),
+            Some(1)
+        );
         let before = stored.bytes.len();
         stored.saw(agent.prompt("go"));
         stored.append(&agent.s);
@@ -1369,11 +1446,16 @@ mod tests {
     fn methods_are_written_only_when_they_change_and_an_emptied_list_reads_empty() {
         let mut agent = Agent::ready();
         let mut stored = Stored::whole(&agent.s);
-        let methods_of = |stored: &Stored, before: usize| record_at(&stored.bytes[before..]).0.get("methods").cloned();
+        let methods_of = |stored: &Stored, before: usize| {
+            record_at(&stored.bytes[before..]).0.get("methods").cloned()
+        };
         agent.s.methods = creating().s.methods;
         let before = stored.bytes.len();
         stored.append(&agent.s);
-        assert_eq!(methods_of(&stored, before).and_then(|m| m.as_array().map(Vec::len)), Some(2));
+        assert_eq!(
+            methods_of(&stored, before).and_then(|m| m.as_array().map(Vec::len)),
+            Some(2)
+        );
         let before = stored.bytes.len();
         stored.saw(agent.prompt("go"));
         stored.append(&agent.s);
@@ -1394,8 +1476,10 @@ mod tests {
 
     /// A tool call `call` showing the terminal `terminal`.
     fn command(call: &str, terminal: &str) -> Vec<u8> {
-        update(json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Run",
-            "kind": "execute", "content": [{"type": "terminal", "terminalId": terminal}]}))
+        update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Run",
+            "kind": "execute", "content": [{"type": "terminal", "terminalId": terminal}]}),
+        )
     }
 
     #[test]
@@ -1418,18 +1502,25 @@ mod tests {
             patch.and_then(|patch| Some(patch.as_object()?.keys().cloned().collect::<Vec<_>>()))
         };
         // The two commands opened an output each.
-        assert_eq!(keys(patch(&mut agent, b"")), Some(vec!["t1".to_owned(), "t2".to_owned()]));
-        let delta = |terminal: &str, data: &str| {
-            json!({"terminal_output_delta": {"terminal_id": terminal, "data": data}})
-        };
+        assert_eq!(
+            keys(patch(&mut agent, b"")),
+            Some(vec!["t1".to_owned(), "t2".to_owned()])
+        );
+        let delta = |terminal: &str, data: &str| json!({"terminal_output_delta": {"terminal_id": terminal, "data": data}});
         // A line held in a filter changes its output alone.
         let changed = patch(&mut agent, &terminal("c1", delta("t1", "x")));
         assert_eq!(keys(changed), Some(vec!["t1".to_owned()]));
         let changed = patch(&mut agent, &terminal("c2", delta("t2", "y")));
         assert_eq!(keys(changed), Some(vec!["t2".to_owned()]));
         assert_eq!(patch(&mut agent, b""), None, "nothing changed");
-        let closed = patch(&mut agent, &terminal("c1", json!({"terminal_exit":
-            {"terminal_id": "t1", "exit_code": 0}})));
+        let closed = patch(
+            &mut agent,
+            &terminal(
+                "c1",
+                json!({"terminal_exit":
+            {"terminal_id": "t1", "exit_code": 0}}),
+            ),
+        );
         assert_eq!(closed, Some(json!({"t1": null})));
         assert_eq!(agent.s.process.book.outputs.len(), 1);
         assert_eq!(patch(&mut agent, b""), None);
@@ -1441,16 +1532,26 @@ mod tests {
         let mut stored = Stored::whole(&agent.s);
         stored.saw(agent.prompt("run"));
         stored.saw(agent.feed(&command("c1", "t1")));
-        stored.saw(agent.feed(&terminal("c1", json!({"terminal_output_delta":
-            {"terminal_id": "t1", "data": "x"}}))));
+        stored.saw(agent.feed(&terminal(
+            "c1",
+            json!({"terminal_output_delta":
+            {"terminal_id": "t1", "data": "x"}}),
+        )));
         stored.append(&agent.s);
-        stored.saw(agent.feed(&terminal("c1", json!({"terminal_exit":
-            {"terminal_id": "t1", "exit_code": 0}}))));
+        stored.saw(agent.feed(&terminal(
+            "c1",
+            json!({"terminal_exit":
+            {"terminal_id": "t1", "exit_code": 0}}),
+        )));
         stored.append(&agent.s);
         let good = records(&stored.bytes);
         assert_eq!(good[2].1["outputs"], json!({"t1": null}));
         assert_eq!(decode(&chain(&good), agent.now), Ok(agent.s.clone()));
-        for (at, patch) in [(1, json!({"t9": null})), (2, json!({"t9": null})), (2, json!({"t1": null, "t1x": null}))] {
+        for (at, patch) in [
+            (1, json!({"t9": null})),
+            (2, json!({"t9": null})),
+            (2, json!({"t1": null, "t1x": null})),
+        ] {
             let mut bad = good.clone();
             bad[at].1["outputs"] = patch;
             assert_eq!(
@@ -1496,7 +1597,10 @@ mod tests {
         }
         let mut malformed = good;
         malformed[2].1["lines"]["from"] = json!("3");
-        assert_eq!(decode(&chain(&malformed), agent.now), Err(Unreadable::Field { name: "lines" }));
+        assert_eq!(
+            decode(&chain(&malformed), agent.now),
+            Err(Unreadable::Field { name: "lines" })
+        );
     }
 
     /// The log's pending permission requests are the ones `Rpc` awaits
@@ -1509,7 +1613,11 @@ mod tests {
             "the log's pending permission requests aren't the ones awaited"
         );
         let closed = match session.phase {
-            Phase::Restarting { .. } | Phase::Refused | Phase::Broken | Phase::Exited | Phase::Lost => true,
+            Phase::Restarting { .. }
+            | Phase::Refused
+            | Phase::Broken
+            | Phase::Exited
+            | Phase::Lost => true,
             Phase::Spawning { .. }
             | Phase::Initializing { .. }
             | Phase::Creating { .. }
@@ -1665,8 +1773,10 @@ mod tests {
                         })),
                         None => agent.step(Input::Tick),
                     },
-                    17 => agent.feed(&line(json!({"jsonrpc": "2.0", "method": "$/cancel_request",
-                        "params": {"requestId": format!("p{}", rng.below(100))}}))),
+                    17 => agent.feed(&line(
+                        json!({"jsonrpc": "2.0", "method": "$/cancel_request",
+                        "params": {"requestId": format!("p{}", rng.below(100))}}),
+                    )),
                     18 => {
                         req += 1;
                         let out = agent.step(Input::Command(Command::List { req, cursor: None }));
@@ -1741,16 +1851,22 @@ mod tests {
             let mut stored = Stored::whole(&agent.s);
             stored.saw(agent.prompt("run"));
             stored.saw(agent.feed(&command("c1", "t1")));
-            stored.saw(agent.feed(&terminal("c1", json!({"terminal_output_delta":
-                {"terminal_id": "t1", "data": "x\n"}}))));
+            stored.saw(agent.feed(&terminal(
+                "c1",
+                json!({"terminal_output_delta":
+                {"terminal_id": "t1", "data": "x\n"}}),
+            )));
             let long = chunk(&"z".repeat(300));
             stored.saw(agent.feed(&long[..100]));
             stored.append(&agent.s);
             stored.saw(agent.feed(&long[100..200]));
             stored.append(&agent.s);
             stored.saw(agent.feed(&long[200..]));
-            stored.saw(agent.feed(&terminal("c1", json!({"terminal_exit":
-                {"terminal_id": "t1", "exit_code": 0}}))));
+            stored.saw(agent.feed(&terminal(
+                "c1",
+                json!({"terminal_exit":
+                {"terminal_id": "t1", "exit_code": 0}}),
+            )));
             stored.append(&agent.s);
             assert_eq!(stored.decode(agent.now), agent.s);
             stored.bytes

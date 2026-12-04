@@ -135,7 +135,6 @@ mod tests {
     use super::super::*;
     use super::*;
 
-
     #[test]
     fn a_session_title_is_one_line_bounded_and_none_when_blank() {
         assert_eq!(
@@ -183,7 +182,10 @@ mod tests {
         assert_eq!(out.checkpoint, None, "no new checkpoint moment");
         // The same title again sends nothing, and so does a cleaned one
         // that comes out the same.
-        assert_eq!(agent.feed(&titled(json!("Hello.txt file creation"))), Output::default());
+        assert_eq!(
+            agent.feed(&titled(json!("Hello.txt file creation"))),
+            Output::default()
+        );
         assert_eq!(
             agent.feed(&titled(json!(" Hello.txt\nfile  creation "))),
             Output::default()
@@ -209,7 +211,11 @@ mod tests {
         assert_eq!(title_of(&agent), None, "a blank title clears");
         // Everything else about the conversation stays.
         assert_eq!(
-            agent.s.transcript().conversation().map(|c| (c.id.as_str(), c.cwd.as_str())),
+            agent
+                .s
+                .transcript()
+                .conversation()
+                .map(|c| (c.id.as_str(), c.cwd.as_str())),
             Some(("s1", "/home/u/src"))
         );
     }
@@ -263,7 +269,12 @@ mod tests {
         agent.feed(&said("Hel"));
         agent.feed(&titled(json!("Greeting")));
         agent.feed(&said("lo"));
-        assert_eq!(agent.last_entry().1, Entry::Agent { text: "Hello".into() });
+        assert_eq!(
+            agent.last_entry().1,
+            Entry::Agent {
+                text: "Hello".into()
+            }
+        );
         agent.end(id, "end_turn");
         assert_eq!(title_of(&agent), Some("Greeting"));
     }

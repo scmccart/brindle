@@ -158,7 +158,10 @@ mod tests {
         let home = Path::new("/home/remote");
         assert_eq!(expand_home("~", Some(home)), home.to_path_buf());
         assert_eq!(expand_home("~/src tree", Some(home)), home.join("src tree"));
-        assert_eq!(expand_home("/srv/app", Some(home)), PathBuf::from("/srv/app"));
+        assert_eq!(
+            expand_home("/srv/app", Some(home)),
+            PathBuf::from("/srv/app")
+        );
         // Only a whole first component.
         assert_eq!(expand_home("~user/x", Some(home)), PathBuf::from("~user/x"));
         // With no home, the path stays as written.
@@ -170,7 +173,10 @@ mod tests {
     fn a_missing_start_directory_falls_back_to_home_then_to_none() {
         let (wanted, home) = (Path::new("/srv/app"), Path::new("/home/me"));
         let all = |_: &Path| true;
-        assert_eq!(start_dir(wanted, Some(home), all), Some(wanted.to_path_buf()));
+        assert_eq!(
+            start_dir(wanted, Some(home), all),
+            Some(wanted.to_path_buf())
+        );
         let only_home = |path: &Path| path == home;
         assert_eq!(
             start_dir(wanted, Some(home), only_home),

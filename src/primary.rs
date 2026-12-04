@@ -70,6 +70,10 @@ mod tests {
         buffer.write(ClipboardItem::new_string("one".into()));
         buffer.write(ClipboardItem::new_string("two".into()));
         assert_eq!(text(&buffer).as_deref(), Some("two"));
-        assert_eq!(text(&buffer).as_deref(), Some("two"), "reading doesn't consume it");
+        assert_eq!(
+            text(&buffer).as_deref(),
+            Some("two"),
+            "reading doesn't consume it"
+        );
     }
 }

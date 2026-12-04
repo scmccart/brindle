@@ -5,13 +5,13 @@
 use crate::FirstPrompt;
 use crate::agent::transcript::{AgentState, Entry, EntryId, Slot, Window};
 
-use super::{ChatModel, LINK_DOWN, NotSent, ReplyError, RequestId};
 use super::attach::{Draft, SendStep, same_attachments};
 use super::choosing::{LaunchChoice, ListDone, ListFor};
 use super::paging::Paging;
 use super::phase::AgentPhase;
 use super::prompt::{FirstState, UNSENT};
 use super::queue::{queue_row, without_session};
+use super::{ChatModel, LINK_DOWN, NotSent, ReplyError, RequestId};
 
 /// Why a list couldn't go while the zone's session is still being set up.
 pub const STARTING: &str = "the agent session is still starting";
@@ -22,12 +22,12 @@ pub const PLAN_NOT_DISMISSED: &str = "the plan wasn't dismissed";
 
 /// A prompt whose answer was lost with the link, missing from the
 /// reconnect's replay.
-pub const PROMPT_NOT_TAKEN: &str = "the connection to the terminal server dropped before the prompt arrived; nothing was sent";
+pub const PROMPT_NOT_TAKEN: &str =
+    "the connection to the terminal server dropped before the prompt arrived; nothing was sent";
 
 /// A prompt whose answer was lost with the link, when the replay can't tell
 /// whether it arrived.
-pub const PROMPT_MAYBE_TAKEN: &str =
-    "the connection to the terminal server dropped as the prompt was sent; it may have reached the agent";
+pub const PROMPT_MAYBE_TAKEN: &str = "the connection to the terminal server dropped as the prompt was sent; it may have reached the agent";
 
 /// A prompt as the zone sent it: its text, and the newest entry the zone
 /// held then, which the replay is searched after when its answer is lost
@@ -64,12 +64,18 @@ pub enum Taken {
 /// entry after the one the zone held when it was sent does; it can't tell
 /// when the replay's window starts past that entry's successor; else it
 /// didn't.
-pub fn taken(prompt: &PromptSent, entries: &[(EntryId, Entry)], window: Option<Window>, slot: &Slot) -> Taken {
+pub fn taken(
+    prompt: &PromptSent,
+    entries: &[(EntryId, Entry)],
+    window: Option<Window>,
+    slot: &Slot,
+) -> Taken {
     let kept = crate::agent::transcript::clean(&prompt.text);
     let queued = match slot {
-        Slot::Waiting { text, attachments } | Slot::Held { text, attachments, .. } => {
-            *text == kept && same_attachments(&prompt.attachments, attachments)
-        }
+        Slot::Waiting { text, attachments }
+        | Slot::Held {
+            text, attachments, ..
+        } => *text == kept && same_attachments(&prompt.attachments, attachments),
         Slot::Empty => false,
     };
     let logged = entries.iter().any(|(id, entry)| {
@@ -98,7 +104,9 @@ pub enum Sent {
     Answer(EntryId),
     /// `AGENT_RESTART`, sent while the agent was `was`: a refusal shows it
     /// again.
-    Restart { was: AgentState },
+    Restart {
+        was: AgentState,
+    },
     /// `AGENT_LOGIN`: a refusal is shown beside the login row.
     Login,
     /// `AGENT_FETCH` (OpenSpec change `agents-log-paging`): its page comes
@@ -111,7 +119,9 @@ pub enum Sent {
     Choose,
     /// `AGENT_SET_OPTION` (OpenSpec change `agents-commands`) for the
     /// option named `name`: a refusal goes to the window's notice line.
-    SetOption { name: String },
+    SetOption {
+        name: String,
+    },
     /// An upload of a send (OpenSpec change `agents-prompt-images`,
     /// decision 6): its begin, pieces and end answered as one; `OK` goes on
     /// to the send's next step, a refusal ends the send beside the prompt
@@ -120,7 +130,10 @@ pub enum Sent {
     /// `AGENT_READ_ATTACHMENT` for user entry `entry`'s attachment `index`:
     /// a piece of its bytes comes in place of the reply; a refusal says the
     /// row's attachment is no longer kept.
-    Read { entry: EntryId, index: usize },
+    Read {
+        entry: EntryId,
+        index: usize,
+    },
     /// `AGENT_SET_TITLE` (OpenSpec change `agents-session-info`): a
     /// refusal goes to the window's notice line; one that couldn't go
     /// shows nothing, since the tab already reads the new name.
@@ -160,10 +173,20 @@ impl ChatModel {
     /// Settles a prompt whose answer was lost with the link: as
     /// `decided`, else from the entries, window and slot the zone now
     /// holds ([`taken`]).
-    pub(super) fn settle_uncertain(&mut self, uncertain: Uncertain, decided: Option<Taken>) -> Replied {
+    pub(super) fn settle_uncertain(
+        &mut self,
+        uncertain: Uncertain,
+        decided: Option<Taken>,
+    ) -> Replied {
         let Uncertain { sent, first } = uncertain;
         let taken = decided.unwrap_or_else(|| taken(&sent, &self.entries, self.window, &self.slot));
-        let draft = |text: String| if first { Replied::SetDraft(text) } else { Replied::Nothing };
+        let draft = |text: String| {
+            if first {
+                Replied::SetDraft(text)
+            } else {
+                Replied::Nothing
+            }
+        };
         match taken {
             Taken::Yes => {
                 self.refusal = None;
@@ -188,7 +211,11 @@ impl ChatModel {
     /// A prompt is on its way, or its answer was lost with the link and the
     /// replay hasn't said whether it arrived.
     pub(super) fn in_flight(&self) -> bool {
-        self.uncertain.is_some() || self.pending.values().any(|sent| matches!(sent, Sent::Prompt(_) | Sent::FirstPrompt(_)))
+        self.uncertain.is_some()
+            || self
+                .pending
+                .values()
+                .any(|sent| matches!(sent, Sent::Prompt(_) | Sent::FirstPrompt(_)))
     }
 
     /// A request went out as `request`.
@@ -202,8 +229,16 @@ impl ChatModel {
     pub fn sent_prompt(&self, text: impl Into<String>, first: bool) -> Sent {
         // A launch's first prompt has none: `-p` takes no attachments.
         let attachments = if first { Vec::new() } else { self.drafts() };
-        let sent = PromptSent { text: text.into(), attachments, after: self.entries.last().map(|(id, _)| *id) };
-        if first { Sent::FirstPrompt(sent) } else { Sent::Prompt(sent) }
+        let sent = PromptSent {
+            text: text.into(),
+            attachments,
+            after: self.entries.last().map(|(id, _)| *id),
+        };
+        if first {
+            Sent::FirstPrompt(sent)
+        } else {
+            Sent::Prompt(sent)
+        }
     }
 
     /// The server answered `request`: a prompt accepted empties the input;
@@ -211,7 +246,9 @@ impl ChatModel {
     /// the draft. A prompt whose answer was lost with the link waits for
     /// the reconnect's replay ([`Absorbed::replied`]).
     pub fn replied(&mut self, request: RequestId, outcome: Result<(), ReplyError>) -> Replied {
-        let Some(sent) = self.pending.remove(&request) else { return Replied::Nothing };
+        let Some(sent) = self.pending.remove(&request) else {
+            return Replied::Nothing;
+        };
         if sent == Sent::Fetch {
             self.fetched(outcome);
             return Replied::Nothing;
@@ -234,7 +271,10 @@ impl ChatModel {
         match sent {
             Sent::Fetch => {
                 if let Some(count) = self.paging_count() {
-                    self.paging = Paging::Failed { count, why: text.into() };
+                    self.paging = Paging::Failed {
+                        count,
+                        why: text.into(),
+                    };
                 }
                 Replied::Nothing
             }
@@ -287,7 +327,9 @@ impl ChatModel {
                 // Never: it was one. Kept as the draft rather than lost.
                 Err(_) => Replied::SetDraft(text),
             },
-            Sent::List(ListFor::Palette) => Replied::Listed(ListDone::Palette(Err(STARTING.into()))),
+            Sent::List(ListFor::Palette) => {
+                Replied::Listed(ListDone::Palette(Err(STARTING.into())))
+            }
             Sent::List(ListFor::Latest) => {
                 self.choosing.launch = Some(LaunchChoice::Last);
                 Replied::Nothing
@@ -322,9 +364,10 @@ impl ChatModel {
     pub fn restart_not_sent(&mut self, why: NotSent) -> Replied {
         let was = match &self.phase {
             AgentPhase::Live(state) => state.clone(),
-            AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
-                AgentState::Starting
-            }
+            AgentPhase::Connecting
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. } => AgentState::Starting,
         };
         self.not_sent(Sent::Restart { was }, why)
     }
@@ -379,7 +422,12 @@ impl ChatModel {
                 Replied::Nothing
             }
             (
-                Sent::FirstPrompt(_) | Sent::Resend | Sent::Unqueue | Sent::Answer(_) | Sent::Restart { .. } | Sent::Login,
+                Sent::FirstPrompt(_)
+                | Sent::Resend
+                | Sent::Unqueue
+                | Sent::Answer(_)
+                | Sent::Restart { .. }
+                | Sent::Login,
                 Ok(()),
             ) => Replied::Nothing,
             // Answered through `fetched`, which knows the request.
@@ -393,9 +441,10 @@ impl ChatModel {
             }
             // The title comes as the agent's `Conversation`, never before.
             (Sent::SetTitle, Ok(())) => Replied::Nothing,
-            (Sent::SetTitle, Err(why)) => {
-                Replied::TitleRefused(format!("the conversation wasn't renamed: {}", without_session(&why)))
-            }
+            (Sent::SetTitle, Err(why)) => Replied::TitleRefused(format!(
+                "the conversation wasn't renamed: {}",
+                without_session(&why)
+            )),
             // The plan goes with the server's `PlanRemoved`, never before.
             (Sent::DismissPlan, Ok(())) => Replied::Nothing,
             (Sent::DismissPlan, Err(why)) => {
@@ -434,10 +483,10 @@ impl ChatModel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::prompt::Why;
     use crate::agent::shared::AgentShared;
     use crate::agent::tool::RowState;
     use crate::agent::transcript::{Event, PAGE_BYTES, StopReason};
-    use super::super::prompt::Why;
 
     use super::super::harness::*;
     use super::super::*;
@@ -453,11 +502,25 @@ mod tests {
         assert_eq!(zone.model.not_sent(prompt, NotSent::Gone), Replied::Nothing);
         assert_eq!(zone.model.refusal(), Some(UNSENT));
         let first = zone.model.sent_prompt("go", true);
-        assert_eq!(zone.model.not_sent(first, NotSent::Gone), Replied::SetDraft("go".into()));
-        assert_eq!(zone.model.not_sent(Sent::Resend, NotSent::Gone), Replied::Nothing);
-        zone.model.server_note("the terminal server: no turn is running");
-        assert_eq!(zone.model.refusal(), Some("the terminal server: no turn is running"));
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Ready, "nothing is in flight");
+        assert_eq!(
+            zone.model.not_sent(first, NotSent::Gone),
+            Replied::SetDraft("go".into())
+        );
+        assert_eq!(
+            zone.model.not_sent(Sent::Resend, NotSent::Gone),
+            Replied::Nothing
+        );
+        zone.model
+            .server_note("the terminal server: no turn is running");
+        assert_eq!(
+            zone.model.refusal(),
+            Some("the terminal server: no turn is running")
+        );
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Ready,
+            "nothing is in flight"
+        );
     }
 
     // --- OpenSpec change `agents-client-state-fixes` ---------------------
@@ -469,11 +532,25 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("hi")), added(2, agent("Hello!"))]);
         zone.model.sent(7, zone.model.sent_prompt("next", false));
-        let replied = zone.model.replied(7, Err(ReplyError::Unanswered("the terminal server went away (the relay ended)".into())));
-        assert_eq!((replied, zone.model.refusal()), (Replied::Nothing, None), "not refused yet");
+        let replied = zone.model.replied(
+            7,
+            Err(ReplyError::Unanswered(
+                "the terminal server went away (the relay ended)".into(),
+            )),
+        );
+        assert_eq!(
+            (replied, zone.model.refusal()),
+            (Replied::Nothing, None),
+            "not refused yet"
+        );
         zone.model.set_link(Link::Reconnecting);
         zone.model.set_link(Link::Up);
-        let absorbed = zone.replay(&[ready(), added(1, user("hi")), added(2, agent("Hello!")), added(3, user("next"))]);
+        let absorbed = zone.replay(&[
+            ready(),
+            added(1, user("hi")),
+            added(2, agent("Hello!")),
+            added(3, user("next")),
+        ]);
         assert_eq!(zone.model.refusal(), None);
         assert_eq!(absorbed.replied, Some(Replied::ClearDraft));
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready, "settled");
@@ -485,23 +562,54 @@ mod tests {
     #[test]
     fn a_new_conversation_forgets_the_old_rows_and_thoughts() {
         let mut zone = Zone::ready();
-        zone.feed(&[added(1, user("go")), turn(TurnState::Working), added(2, thought("hmm"))]);
-        assert!(zone.model.thought_open(EntryId(2)), "the streaming thought opens on its own");
+        zone.feed(&[
+            added(1, user("go")),
+            turn(TurnState::Working),
+            added(2, thought("hmm")),
+        ]);
+        assert!(
+            zone.model.thought_open(EntryId(2)),
+            "the streaming thought opens on its own"
+        );
         zone.model.toggle_thought(EntryId(2));
         assert!(!zone.model.thought_open(EntryId(2)), "closed by hand");
-        zone.feed(&[added(3, in_progress("c1", vec![diff_item("/p/a.rs")])), tool_completed(3)]);
-        zone.feed(&[turn(TurnState::Ended { stop: StopReason::EndTurn })]);
-        assert_eq!(row(&zone.model, 3).0, RowState::Closed, "finished: closed by policy");
+        zone.feed(&[
+            added(3, in_progress("c1", vec![diff_item("/p/a.rs")])),
+            tool_completed(3),
+        ]);
+        zone.feed(&[turn(TurnState::Ended {
+            stop: StopReason::EndTurn,
+        })]);
+        assert_eq!(
+            row(&zone.model, 3).0,
+            RowState::Closed,
+            "finished: closed by policy"
+        );
         zone.model.toggle_tool(EntryId(3));
         assert_eq!(row(&zone.model, 3).0, RowState::Open, "opened by hand");
 
         zone.model.respawning();
         zone.shared = AgentShared::new();
         zone.shared.start_over();
-        zone.feed(&[ready(), added(1, user("again")), turn(TurnState::Working), added(2, thought("thinking"))]);
-        assert!(zone.model.thought_open(EntryId(2)), "the new streaming thought is open");
-        zone.feed(&[added(3, in_progress("c9", vec![diff_item("/p/b.rs")])), tool_completed(3)]);
-        assert_eq!(row(&zone.model, 3).0, RowState::Closed, "the new call is closed by policy");
+        zone.feed(&[
+            ready(),
+            added(1, user("again")),
+            turn(TurnState::Working),
+            added(2, thought("thinking")),
+        ]);
+        assert!(
+            zone.model.thought_open(EntryId(2)),
+            "the new streaming thought is open"
+        );
+        zone.feed(&[
+            added(3, in_progress("c9", vec![diff_item("/p/b.rs")])),
+            tool_completed(3),
+        ]);
+        assert_eq!(
+            row(&zone.model, 3).0,
+            RowState::Closed,
+            "the new call is closed by policy"
+        );
         assert_drawn_afresh(&zone.model);
     }
 
@@ -513,8 +621,13 @@ mod tests {
         zone.model.fetching(5);
         assert!(matches!(zone.model.earlier(), Earlier::Loading { .. }));
         zone.model.respawning();
-        zone.model.not_started(StartFailure::NoServer("no helper".into()));
-        assert!(!matches!(zone.model.earlier(), Earlier::Loading { .. }), "{:?}", zone.model.earlier());
+        zone.model
+            .not_started(StartFailure::NoServer("no helper".into()));
+        assert!(
+            !matches!(zone.model.earlier(), Earlier::Loading { .. }),
+            "{:?}",
+            zone.model.earlier()
+        );
     }
 
     /// D-10: in one batch of changes, a replay of an idle ready agent, then
@@ -524,15 +637,34 @@ mod tests {
         let mut zone = Zone::ready();
         zone.model.set_link(Link::Reconnecting);
         zone.shared.replay_start();
-        let replayed = [ready(), added(1, user("go")), added(2, agent("done")), turn(TurnState::Ended { stop: StopReason::EndTurn })];
-        zone.shared.apply(&replayed.iter().map(Event::to_value).collect::<Vec<_>>()).unwrap();
+        let replayed = [
+            ready(),
+            added(1, user("go")),
+            added(2, agent("done")),
+            turn(TurnState::Ended {
+                stop: StopReason::EndTurn,
+            }),
+        ];
+        zone.shared
+            .apply(&replayed.iter().map(Event::to_value).collect::<Vec<_>>())
+            .unwrap();
         zone.shared.replay_end();
-        let live = [added(3, user("more")), turn(TurnState::Working), added(4, permission("Run ls")), turn(TurnState::Blocked)];
-        zone.shared.apply(&live.iter().map(Event::to_value).collect::<Vec<_>>()).unwrap();
+        let live = [
+            added(3, user("more")),
+            turn(TurnState::Working),
+            added(4, permission("Run ls")),
+            turn(TurnState::Blocked),
+        ];
+        zone.shared
+            .apply(&live.iter().map(Event::to_value).collect::<Vec<_>>())
+            .unwrap();
         zone.model.set_link(Link::Up);
         let absorbed = zone.absorb();
         assert_eq!(absorbed.status, Some(Some(State::Blocked)));
-        assert!(absorbed.notice.is_some(), "the live permission is announced");
+        assert!(
+            absorbed.notice.is_some(),
+            "the live permission is announced"
+        );
     }
 
     /// D-10: a first prompt, a replay showing the agent starting, then a
@@ -541,10 +673,15 @@ mod tests {
     fn a_live_ready_after_a_replay_sends_the_first_prompt() {
         let mut zone = Zone::new(Some("run the tests"));
         zone.shared.replay_start();
-        zone.shared.apply(&[agent_state(AgentState::Starting).to_value()]).unwrap();
+        zone.shared
+            .apply(&[agent_state(AgentState::Starting).to_value()])
+            .unwrap();
         zone.shared.replay_end();
         zone.shared.apply(&[ready().to_value()]).unwrap();
-        assert_eq!(zone.absorb().first, Some(First::Send("run the tests".into())));
+        assert_eq!(
+            zone.absorb().first,
+            Some(First::Send("run the tests".into()))
+        );
     }
 
     // Section 3: the session handle (decisions 1 and 2).
@@ -554,9 +691,16 @@ mod tests {
     #[test]
     fn a_first_prompt_waits_for_the_session_to_run() {
         let mut zone = Zone::starting(Some("run the tests"));
-        assert_eq!(zone.feed(&[ready()]).first, None, "the session isn't running yet");
+        assert_eq!(
+            zone.feed(&[ready()]).first,
+            None,
+            "the session isn't running yet"
+        );
         assert_eq!(zone.model.first_shown(), None);
-        assert_eq!(zone.model.session_running().first, Some(First::Send("run the tests".into())));
+        assert_eq!(
+            zone.model.session_running().first,
+            Some(First::Send("run the tests".into()))
+        );
         assert_eq!(zone.feed(&[ready()]).first, None, "once");
     }
 
@@ -564,15 +708,25 @@ mod tests {
     fn the_input_says_connecting_until_the_session_runs() {
         let mut zone = Zone::starting(None);
         zone.feed(&[ready()]);
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Connecting));
-        assert_eq!(zone.model.submit("hi", false), Submit::Nothing(Why::NotReady(DisabledWhy::Connecting)));
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Disabled(DisabledWhy::Connecting)
+        );
+        assert_eq!(
+            zone.model.submit("hi", false),
+            Submit::Nothing(Why::NotReady(DisabledWhy::Connecting))
+        );
         assert!(!zone.model.can_choose());
         zone.model.session_running();
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready);
         assert_eq!(zone.model.submit("hi", false), Submit::Send("hi".into()));
         zone.model.respawning();
         zone.feed(&[ready()]);
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Connecting), "a respawn starts again");
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Disabled(DisabledWhy::Connecting),
+            "a respawn starts again"
+        );
     }
 
     /// Decision 1's table, one row per cell.
@@ -581,49 +735,114 @@ mod tests {
         // Starting: nothing is refused.
         let mut zone = Zone::starting(Some("go"));
         let prompt = zone.model.sent_prompt("hi", false);
-        assert_eq!(zone.model.not_sent(prompt, NotSent::Starting), Replied::Nothing);
+        assert_eq!(
+            zone.model.not_sent(prompt, NotSent::Starting),
+            Replied::Nothing
+        );
         assert_eq!(zone.model.refusal(), None);
         zone.feed(&[ready()]);
         zone.model.session_running();
         let first = zone.model.sent_prompt("go", true);
-        assert_eq!(zone.model.not_sent(first, NotSent::Starting), Replied::Nothing, "it waits again");
-        assert_eq!(zone.model.refusal(), None);
-        assert_eq!(zone.feed(&[ready()]).first, Some(First::Send("go".into())), "and goes on the next change");
         assert_eq!(
-            zone.model.not_sent(Sent::List(ListFor::Palette), NotSent::Starting),
+            zone.model.not_sent(first, NotSent::Starting),
+            Replied::Nothing,
+            "it waits again"
+        );
+        assert_eq!(zone.model.refusal(), None);
+        assert_eq!(
+            zone.feed(&[ready()]).first,
+            Some(First::Send("go".into())),
+            "and goes on the next change"
+        );
+        assert_eq!(
+            zone.model
+                .not_sent(Sent::List(ListFor::Palette), NotSent::Starting),
             Replied::Listed(ListDone::Palette(Err(STARTING.into())))
         );
-        for sent in [Sent::Resend, Sent::Unqueue, Sent::Answer(EntryId(1)), Sent::Login, Sent::Choose, Sent::SetOption { name: "Model".into() }] {
-            assert_eq!(zone.model.not_sent(sent.clone(), NotSent::Starting), Replied::Nothing, "{sent:?}");
+        for sent in [
+            Sent::Resend,
+            Sent::Unqueue,
+            Sent::Answer(EntryId(1)),
+            Sent::Login,
+            Sent::Choose,
+            Sent::SetOption {
+                name: "Model".into(),
+            },
+        ] {
+            assert_eq!(
+                zone.model.not_sent(sent.clone(), NotSent::Starting),
+                Replied::Nothing,
+                "{sent:?}"
+            );
             assert_eq!(zone.model.refusal(), None, "{sent:?}");
         }
-        let mut last =
-            Zone { shared: AgentShared::new(), model: ChatModel::choosing("Fake", None, Some(LaunchChoice::Last), "~/src/app") };
+        let mut last = Zone {
+            shared: AgentShared::new(),
+            model: ChatModel::choosing("Fake", None, Some(LaunchChoice::Last), "~/src/app"),
+        };
         last.model.session_running();
-        assert_eq!(last.feed(&[choosing(None)]).choosing, Some(OnChoosing::ListLatest));
-        assert_eq!(last.model.not_sent(Sent::List(ListFor::Latest), NotSent::Starting), Replied::Nothing);
-        assert_eq!(last.feed(&[choosing(None)]).choosing, Some(OnChoosing::ListLatest), "asked again");
+        assert_eq!(
+            last.feed(&[choosing(None)]).choosing,
+            Some(OnChoosing::ListLatest)
+        );
+        assert_eq!(
+            last.model
+                .not_sent(Sent::List(ListFor::Latest), NotSent::Starting),
+            Replied::Nothing
+        );
+        assert_eq!(
+            last.feed(&[choosing(None)]).choosing,
+            Some(OnChoosing::ListLatest),
+            "asked again"
+        );
         let server = long_log(40);
         let mut paged_zone = paged(&server);
         let before = paged_zone.model.earlier();
-        assert_eq!(paged_zone.model.not_sent(Sent::Fetch, NotSent::Starting), Replied::Nothing);
-        assert_eq!(paged_zone.model.earlier(), before, "a fetch waits for the row");
+        assert_eq!(
+            paged_zone.model.not_sent(Sent::Fetch, NotSent::Starting),
+            Replied::Nothing
+        );
+        assert_eq!(
+            paged_zone.model.earlier(),
+            before,
+            "a fetch waits for the row"
+        );
 
         // Gone: refused with UNSENT, a first prompt becoming the draft.
         let mut gone = Zone::ready();
         let first = gone.model.sent_prompt("go", true);
-        assert_eq!(gone.model.not_sent(first, NotSent::Gone), Replied::SetDraft("go".into()));
+        assert_eq!(
+            gone.model.not_sent(first, NotSent::Gone),
+            Replied::SetDraft("go".into())
+        );
         assert_eq!(gone.model.refusal(), Some(UNSENT));
-        let Earlier::Available { count } = before else { panic!("{before:?}") };
+        let Earlier::Available { count } = before else {
+            panic!("{before:?}")
+        };
         paged_zone.model.not_sent(Sent::Fetch, NotSent::Gone);
-        assert_eq!(paged_zone.model.earlier(), Earlier::Failed { count, why: UNSENT.into() });
+        assert_eq!(
+            paged_zone.model.earlier(),
+            Earlier::Failed {
+                count,
+                why: UNSENT.into()
+            }
+        );
 
         // LinkDown: a fetch fails with it, and the rest are refused with it.
         let mut down = paged(&server);
         down.model.not_sent(Sent::Fetch, NotSent::LinkDown);
-        assert_eq!(down.model.earlier(), Earlier::Failed { count, why: LINK_DOWN.into() });
+        assert_eq!(
+            down.model.earlier(),
+            Earlier::Failed {
+                count,
+                why: LINK_DOWN.into()
+            }
+        );
         let prompt = down.model.sent_prompt("hi", false);
-        assert_eq!(down.model.not_sent(prompt, NotSent::LinkDown), Replied::Nothing);
+        assert_eq!(
+            down.model.not_sent(prompt, NotSent::LinkDown),
+            Replied::Nothing
+        );
         assert_eq!(down.model.refusal(), Some(LINK_DOWN));
     }
 
@@ -633,9 +852,22 @@ mod tests {
     /// which then comes back.
     fn lose_prompt(zone: &mut Zone, text: &str, first: bool) {
         zone.model.sent(7, zone.model.sent_prompt(text, first));
-        let replied = zone.model.replied(7, Err(ReplyError::Unanswered("the terminal server went away".into())));
-        assert_eq!((replied, zone.model.refusal()), (Replied::Nothing, None), "not refused yet");
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Submitted, "still in flight");
+        let replied = zone.model.replied(
+            7,
+            Err(ReplyError::Unanswered(
+                "the terminal server went away".into(),
+            )),
+        );
+        assert_eq!(
+            (replied, zone.model.refusal()),
+            (Replied::Nothing, None),
+            "not refused yet"
+        );
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Submitted,
+            "still in flight"
+        );
         zone.model.set_link(Link::Reconnecting);
         zone.model.set_link(Link::Up);
     }
@@ -645,8 +877,16 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("hi")), turn(TurnState::Working)]);
         lose_prompt(&mut zone, "next", false);
-        let absorbed = zone.replay(&[ready(), added(1, user("hi")), turn(TurnState::Working), queue(Slot::waiting("next"))]);
-        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::ClearDraft), None));
+        let absorbed = zone.replay(&[
+            ready(),
+            added(1, user("hi")),
+            turn(TurnState::Working),
+            queue(Slot::waiting("next")),
+        ]);
+        assert_eq!(
+            (absorbed.replied, zone.model.refusal()),
+            (Some(Replied::ClearDraft), None)
+        );
     }
 
     #[test]
@@ -655,7 +895,10 @@ mod tests {
         zone.feed(&[added(1, user("hi")), added(2, agent("Hello!"))]);
         lose_prompt(&mut zone, "next", false);
         let absorbed = zone.replay(&[ready(), added(1, user("hi")), added(2, agent("Hello!"))]);
-        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::Nothing), Some(PROMPT_NOT_TAKEN)));
+        assert_eq!(
+            (absorbed.replied, zone.model.refusal()),
+            (Some(Replied::Nothing), Some(PROMPT_NOT_TAKEN))
+        );
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready, "settled");
         assert_eq!(zone.feed(&[added(3, agent("more"))]).replied, None, "once");
     }
@@ -668,11 +911,24 @@ mod tests {
         let mut zone = paged(&server);
         lose_prompt(&mut zone, "next", false);
         for id in 42..=81 {
-            server.apply(&added(id, agent(&format!("**{id}** {}", "y".repeat(20 * 1024))))).unwrap();
+            server
+                .apply(&added(
+                    id,
+                    agent(&format!("**{id}** {}", "y".repeat(20 * 1024))),
+                ))
+                .unwrap();
         }
         let absorbed = zone.replay(&server.page(PAGE_BYTES));
-        assert!(zone.shared.transcript().window().is_some_and(|window| window.from.0 > 42));
-        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::Nothing), Some(PROMPT_MAYBE_TAKEN)));
+        assert!(
+            zone.shared
+                .transcript()
+                .window()
+                .is_some_and(|window| window.from.0 > 42)
+        );
+        assert_eq!(
+            (absorbed.replied, zone.model.refusal()),
+            (Some(Replied::Nothing), Some(PROMPT_MAYBE_TAKEN))
+        );
     }
 
     /// The reducer cleans a prompt's text before logging it; the search
@@ -681,8 +937,14 @@ mod tests {
     fn a_cleaned_prompt_is_found_in_the_replay() {
         let mut zone = Zone::ready();
         lose_prompt(&mut zone, "ring \u{7} me", false);
-        let absorbed = zone.replay(&[ready(), added(1, user(&crate::agent::transcript::clean("ring \u{7} me")))]);
-        assert_eq!((absorbed.replied, zone.model.refusal()), (Some(Replied::ClearDraft), None));
+        let absorbed = zone.replay(&[
+            ready(),
+            added(1, user(&crate::agent::transcript::clean("ring \u{7} me"))),
+        ]);
+        assert_eq!(
+            (absorbed.replied, zone.model.refusal()),
+            (Some(Replied::ClearDraft), None)
+        );
     }
 
     #[test]
@@ -691,31 +953,54 @@ mod tests {
         assert_eq!(taken.feed(&[ready()]).first, Some(First::Send("go".into())));
         lose_prompt(&mut taken, "go", true);
         let absorbed = taken.replay(&[ready(), added(1, user("go"))]);
-        assert_eq!((absorbed.replied, taken.model.refusal()), (Some(Replied::Nothing), None));
+        assert_eq!(
+            (absorbed.replied, taken.model.refusal()),
+            (Some(Replied::Nothing), None)
+        );
 
         let mut lost = Zone::new(Some("go"));
         lost.feed(&[ready()]);
         lose_prompt(&mut lost, "go", true);
         let absorbed = lost.replay(&[ready()]);
-        assert_eq!((absorbed.replied, lost.model.refusal()), (Some(Replied::SetDraft("go".into())), Some(PROMPT_NOT_TAKEN)));
+        assert_eq!(
+            (absorbed.replied, lost.model.refusal()),
+            (Some(Replied::SetDraft("go".into())), Some(PROMPT_NOT_TAKEN))
+        );
 
         // Nothing will replay: the zone can't tell, and the text is kept.
         let mut ended = Zone::new(Some("go"));
         ended.feed(&[ready()]);
         lose_prompt(&mut ended, "go", true);
         let absorbed = ended.model.lost("the holder went away");
-        assert_eq!((absorbed.replied, ended.model.refusal()), (Some(Replied::SetDraft("go".into())), Some(PROMPT_MAYBE_TAKEN)));
+        assert_eq!(
+            (absorbed.replied, ended.model.refusal()),
+            (
+                Some(Replied::SetDraft("go".into())),
+                Some(PROMPT_MAYBE_TAKEN)
+            )
+        );
     }
 
     #[test]
     fn a_failed_reply_is_still_a_refusal_at_once() {
         let mut zone = Zone::ready();
         zone.model.sent(7, zone.model.sent_prompt("next", false));
-        assert_eq!(zone.model.replied(7, Err(ReplyError::Failed("the agent isn't ready".into()))), Replied::Nothing);
+        assert_eq!(
+            zone.model
+                .replied(7, Err(ReplyError::Failed("the agent isn't ready".into()))),
+            Replied::Nothing
+        );
         assert_eq!(zone.model.refusal(), Some("the agent isn't ready"));
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Ready, "nothing waits");
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Ready,
+            "nothing waits"
+        );
         assert_eq!(zone.replay(&[ready()]).replied, None);
         zone.model.sent(8, zone.model.sent_prompt("go", true));
-        assert_eq!(zone.model.replied(8, Err(ReplyError::Failed("no".into()))), Replied::SetDraft("go".into()));
+        assert_eq!(
+            zone.model.replied(8, Err(ReplyError::Failed("no".into()))),
+            Replied::SetDraft("go".into())
+        );
     }
 }

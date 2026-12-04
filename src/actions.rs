@@ -191,32 +191,82 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("close_tab", Some("Close Tab"), || Box::new(CloseTab)),
     ("next_tab", Some("Next Tab"), || Box::new(NextTab)),
     ("prev_tab", Some("Previous Tab"), || Box::new(PrevTab)),
-    ("last_tab", Some("Go to Last Tab"), || Box::new(ActivateTab(TabTarget::Last))),
-    ("move_tab_left", Some("Move Tab Left"), || Box::new(MoveTabLeft)),
-    ("move_tab_right", Some("Move Tab Right"), || Box::new(MoveTabRight)),
+    ("last_tab", Some("Go to Last Tab"), || {
+        Box::new(ActivateTab(TabTarget::Last))
+    }),
+    ("move_tab_left", Some("Move Tab Left"), || {
+        Box::new(MoveTabLeft)
+    }),
+    ("move_tab_right", Some("Move Tab Right"), || {
+        Box::new(MoveTabRight)
+    }),
     ("rename_tab", Some("Rename Tab"), || Box::new(RenameTab)),
-    ("close_window", Some("Close Window"), || Box::new(CloseWindow)),
+    ("close_window", Some("Close Window"), || {
+        Box::new(CloseWindow)
+    }),
     ("copy", Some("Copy"), || Box::new(Copy)),
     ("paste", Some("Paste"), || Box::new(Paste)),
-    ("paste_primary", Some("Paste Primary Selection"), || Box::new(PastePrimary)),
+    ("paste_primary", Some("Paste Primary Selection"), || {
+        Box::new(PastePrimary)
+    }),
     ("select_all", Some("Select All"), || Box::new(SelectAll)),
-    ("copy_link", Some("Copy Link Under Mouse"), || Box::new(CopyLink)),
-    ("increase_font_size", Some("Increase Font Size"), || Box::new(IncreaseFontSize)),
-    ("decrease_font_size", Some("Decrease Font Size"), || Box::new(DecreaseFontSize)),
-    ("reset_font_size", Some("Reset Font Size"), || Box::new(ResetFontSize)),
-    ("scroll_line_up", Some("Scroll Line Up"), || Box::new(ScrollLineUp)),
-    ("scroll_line_down", Some("Scroll Line Down"), || Box::new(ScrollLineDown)),
-    ("scroll_page_up", Some("Scroll Page Up"), || Box::new(ScrollPageUp)),
-    ("scroll_page_down", Some("Scroll Page Down"), || Box::new(ScrollPageDown)),
-    ("scroll_to_top", Some("Scroll to Top"), || Box::new(ScrollToTop)),
-    ("scroll_to_bottom", Some("Scroll to Bottom"), || Box::new(ScrollToBottom)),
-    ("clear_scrollback", Some("Clear Scrollback"), || Box::new(ClearScrollback)),
-    ("jump_to_previous_prompt", Some("Jump to Previous Prompt"), || Box::new(JumpToPreviousPrompt)),
-    ("jump_to_next_prompt", Some("Jump to Next Prompt"), || Box::new(JumpToNextPrompt)),
-    ("select_last_output", Some("Select Last Command Output"), || Box::new(SelectLastOutput)),
-    ("copy_last_output", Some("Copy Last Command Output"), || Box::new(CopyLastOutput)),
-    ("copy_last_command", Some("Copy Last Command Line"), || Box::new(CopyLastCommand)),
-    ("send_last_output_to_agent", Some("Send Last Command Output to Agent"), || Box::new(SendLastOutputToAgent)),
+    ("copy_link", Some("Copy Link Under Mouse"), || {
+        Box::new(CopyLink)
+    }),
+    ("increase_font_size", Some("Increase Font Size"), || {
+        Box::new(IncreaseFontSize)
+    }),
+    ("decrease_font_size", Some("Decrease Font Size"), || {
+        Box::new(DecreaseFontSize)
+    }),
+    ("reset_font_size", Some("Reset Font Size"), || {
+        Box::new(ResetFontSize)
+    }),
+    ("scroll_line_up", Some("Scroll Line Up"), || {
+        Box::new(ScrollLineUp)
+    }),
+    ("scroll_line_down", Some("Scroll Line Down"), || {
+        Box::new(ScrollLineDown)
+    }),
+    ("scroll_page_up", Some("Scroll Page Up"), || {
+        Box::new(ScrollPageUp)
+    }),
+    ("scroll_page_down", Some("Scroll Page Down"), || {
+        Box::new(ScrollPageDown)
+    }),
+    ("scroll_to_top", Some("Scroll to Top"), || {
+        Box::new(ScrollToTop)
+    }),
+    ("scroll_to_bottom", Some("Scroll to Bottom"), || {
+        Box::new(ScrollToBottom)
+    }),
+    ("clear_scrollback", Some("Clear Scrollback"), || {
+        Box::new(ClearScrollback)
+    }),
+    (
+        "jump_to_previous_prompt",
+        Some("Jump to Previous Prompt"),
+        || Box::new(JumpToPreviousPrompt),
+    ),
+    ("jump_to_next_prompt", Some("Jump to Next Prompt"), || {
+        Box::new(JumpToNextPrompt)
+    }),
+    (
+        "select_last_output",
+        Some("Select Last Command Output"),
+        || Box::new(SelectLastOutput),
+    ),
+    ("copy_last_output", Some("Copy Last Command Output"), || {
+        Box::new(CopyLastOutput)
+    }),
+    ("copy_last_command", Some("Copy Last Command Line"), || {
+        Box::new(CopyLastCommand)
+    }),
+    (
+        "send_last_output_to_agent",
+        Some("Send Last Command Output to Agent"),
+        || Box::new(SendLastOutputToAgent),
+    ),
     ("find", Some("Find"), || Box::new(Find)),
     // The find bar's own actions act on an open bar, so they stay out of
     // the palette.
@@ -225,47 +275,135 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("find_close", None, || Box::new(FindClose)),
     ("find_toggle_case", None, || Box::new(FindToggleCase)),
     ("find_toggle_regex", None, || Box::new(FindToggleRegex)),
-    ("open_profile_picker", Some("New Tab from Profile"), || Box::new(OpenProfilePicker)),
-    ("open_command_palette", None, || Box::new(OpenCommandPalette)),
-    ("reload_config", Some("Reload Config"), || Box::new(ReloadConfig)),
+    ("open_profile_picker", Some("New Tab from Profile"), || {
+        Box::new(OpenProfilePicker)
+    }),
+    ("open_command_palette", None, || {
+        Box::new(OpenCommandPalette)
+    }),
+    ("reload_config", Some("Reload Config"), || {
+        Box::new(ReloadConfig)
+    }),
     ("open_config", Some("Open Config"), || Box::new(OpenConfig)),
-    ("open_settings", Some("Open Settings"), || Box::new(OpenSettings)),
-    ("dismiss_notices", Some("Dismiss Notices"), || Box::new(DismissNotices)),
-    ("split_terminal_right", Some("Split Terminal Right"), || Box::new(SplitTerminalRight)),
-    ("split_terminal_down", Some("Split Terminal Down"), || Box::new(SplitTerminalDown)),
-    ("split_agent_right", Some("Split Agent Right"), || Box::new(SplitAgentRight)),
-    ("split_agent_down", Some("Split Agent Down"), || Box::new(SplitAgentDown)),
-    ("split_right_with_profile", Some("Split Right With Profile…"), || Box::new(SplitRightWithProfile)),
-    ("split_down_with_profile", Some("Split Down With Profile…"), || Box::new(SplitDownWithProfile)),
+    ("open_settings", Some("Open Settings"), || {
+        Box::new(OpenSettings)
+    }),
+    ("dismiss_notices", Some("Dismiss Notices"), || {
+        Box::new(DismissNotices)
+    }),
+    ("split_terminal_right", Some("Split Terminal Right"), || {
+        Box::new(SplitTerminalRight)
+    }),
+    ("split_terminal_down", Some("Split Terminal Down"), || {
+        Box::new(SplitTerminalDown)
+    }),
+    ("split_agent_right", Some("Split Agent Right"), || {
+        Box::new(SplitAgentRight)
+    }),
+    ("split_agent_down", Some("Split Agent Down"), || {
+        Box::new(SplitAgentDown)
+    }),
+    (
+        "split_right_with_profile",
+        Some("Split Right With Profile…"),
+        || Box::new(SplitRightWithProfile),
+    ),
+    (
+        "split_down_with_profile",
+        Some("Split Down With Profile…"),
+        || Box::new(SplitDownWithProfile),
+    ),
     ("close_zone", Some("Close Zone"), || Box::new(CloseZone)),
-    ("focus_zone_left", Some("Focus Zone Left"), || Box::new(FocusZoneLeft)),
-    ("focus_zone_right", Some("Focus Zone Right"), || Box::new(FocusZoneRight)),
-    ("focus_zone_up", Some("Focus Zone Up"), || Box::new(FocusZoneUp)),
-    ("focus_zone_down", Some("Focus Zone Down"), || Box::new(FocusZoneDown)),
-    ("attach_session", Some("Attach Session…"), || Box::new(AttachSession)),
+    ("focus_zone_left", Some("Focus Zone Left"), || {
+        Box::new(FocusZoneLeft)
+    }),
+    ("focus_zone_right", Some("Focus Zone Right"), || {
+        Box::new(FocusZoneRight)
+    }),
+    ("focus_zone_up", Some("Focus Zone Up"), || {
+        Box::new(FocusZoneUp)
+    }),
+    ("focus_zone_down", Some("Focus Zone Down"), || {
+        Box::new(FocusZoneDown)
+    }),
+    ("attach_session", Some("Attach Session…"), || {
+        Box::new(AttachSession)
+    }),
     // The workspace's: any pane, while the config has an agent profile.
-    ("agent_continue_conversation", Some("Continue Agent Conversation…"), || Box::new(AgentContinueConversation)),
+    (
+        "agent_continue_conversation",
+        Some("Continue Agent Conversation…"),
+        || Box::new(AgentContinueConversation),
+    ),
     ("quit", Some("Quit"), || Box::new(Quit)),
     // An agent zone's: the palette lists them only while one has focus.
-    ("agent_submit", Some("Send Prompt"), || Box::new(AgentSubmit)),
-    ("agent_cancel", Some("Stop Agent Turn"), || Box::new(AgentCancel)),
-    ("agent_unqueue", Some("Remove Queued Prompt"), || Box::new(AgentUnqueue)),
-    ("agent_resend", Some("Send Held Prompt Again"), || Box::new(AgentResend)),
-    ("agent_continue", Some("Continue This Conversation"), || Box::new(AgentContinue)),
-    ("agent_conversations", Some("Agent Conversations…"), || Box::new(AgentConversations)),
-    ("agent_options", Some("Agent Options…"), || Box::new(AgentOptions)),
-    ("agent_next_mode", Some("Next Agent Mode"), || Box::new(AgentNextMode)),
-    ("agent_attach_file", Some("Attach File…"), || Box::new(AgentAttachFile)),
-    ("agent_clear_attachments", Some("Clear Attachments"), || Box::new(AgentClearAttachments)),
-    ("agent_paste_image", Some("Paste Image"), || Box::new(AgentPasteImage)),
-    ("copy_queued_prompt", Some("Copy Queued Prompt"), || Box::new(CopyQueuedPrompt)),
-    ("copy_last_agent_message", Some("Copy Last Agent Message"), || Box::new(CopyLastAgentMessage)),
-    ("copy_last_code_block", Some("Copy Last Code Block"), || Box::new(CopyLastCodeBlock)),
-    ("toggle_agent_thoughts", Some("Toggle Agent Thoughts"), || Box::new(ToggleAgentThoughts)),
-    ("toggle_agent_tool_details", Some("Toggle Tool Details"), || Box::new(ToggleAgentToolDetails)),
-    ("toggle_agent_plan", Some("Toggle Agent Plan"), || Box::new(ToggleAgentPlan)),
-    ("agent_dismiss_plan", Some("Dismiss Agent Plan"), || Box::new(AgentDismissPlan)),
-    ("agent_scroll_to_bottom", Some("Scroll Agent to Bottom"), || Box::new(AgentScrollToBottom)),
+    ("agent_submit", Some("Send Prompt"), || {
+        Box::new(AgentSubmit)
+    }),
+    ("agent_cancel", Some("Stop Agent Turn"), || {
+        Box::new(AgentCancel)
+    }),
+    ("agent_unqueue", Some("Remove Queued Prompt"), || {
+        Box::new(AgentUnqueue)
+    }),
+    ("agent_resend", Some("Send Held Prompt Again"), || {
+        Box::new(AgentResend)
+    }),
+    ("agent_continue", Some("Continue This Conversation"), || {
+        Box::new(AgentContinue)
+    }),
+    (
+        "agent_conversations",
+        Some("Agent Conversations…"),
+        || Box::new(AgentConversations),
+    ),
+    ("agent_options", Some("Agent Options…"), || {
+        Box::new(AgentOptions)
+    }),
+    ("agent_next_mode", Some("Next Agent Mode"), || {
+        Box::new(AgentNextMode)
+    }),
+    ("agent_attach_file", Some("Attach File…"), || {
+        Box::new(AgentAttachFile)
+    }),
+    ("agent_clear_attachments", Some("Clear Attachments"), || {
+        Box::new(AgentClearAttachments)
+    }),
+    ("agent_paste_image", Some("Paste Image"), || {
+        Box::new(AgentPasteImage)
+    }),
+    ("copy_queued_prompt", Some("Copy Queued Prompt"), || {
+        Box::new(CopyQueuedPrompt)
+    }),
+    (
+        "copy_last_agent_message",
+        Some("Copy Last Agent Message"),
+        || Box::new(CopyLastAgentMessage),
+    ),
+    ("copy_last_code_block", Some("Copy Last Code Block"), || {
+        Box::new(CopyLastCodeBlock)
+    }),
+    (
+        "toggle_agent_thoughts",
+        Some("Toggle Agent Thoughts"),
+        || Box::new(ToggleAgentThoughts),
+    ),
+    (
+        "toggle_agent_tool_details",
+        Some("Toggle Tool Details"),
+        || Box::new(ToggleAgentToolDetails),
+    ),
+    ("toggle_agent_plan", Some("Toggle Agent Plan"), || {
+        Box::new(ToggleAgentPlan)
+    }),
+    ("agent_dismiss_plan", Some("Dismiss Agent Plan"), || {
+        Box::new(AgentDismissPlan)
+    }),
+    (
+        "agent_scroll_to_bottom",
+        Some("Scroll Agent to Bottom"),
+        || Box::new(AgentScrollToBottom),
+    ),
     // The tab strip as a keyboard stop: unlabelled, for `--action` and user
     // bindings (its keys are the tab list's own).
     ("focus_tab_strip", None, || Box::new(FocusTabStrip)),
@@ -286,15 +424,27 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     // Escape and Tab in the dialog are the overlay's: a dismiss request
     // (the dialog answers it as cancel) and its focus scope's stops.
     ("settings_cancel", None, || Box::new(brindle_ui::Dismiss)),
-    ("settings_next_field", None, || Box::new(brindle_ui::FocusNext)),
-    ("settings_prev_field", None, || Box::new(brindle_ui::FocusPrev)),
+    ("settings_next_field", None, || {
+        Box::new(brindle_ui::FocusNext)
+    }),
+    ("settings_prev_field", None, || {
+        Box::new(brindle_ui::FocusPrev)
+    }),
     ("settings_new", None, || Box::new(SettingsNew)),
     ("settings_edit", None, || Box::new(SettingsEdit)),
     ("settings_delete", None, || Box::new(SettingsDelete)),
-    ("settings_section_next", None, || Box::new(SettingsSectionNext)),
-    ("settings_section_prev", None, || Box::new(SettingsSectionPrev)),
-    ("settings_section_first", None, || Box::new(SettingsSectionFirst)),
-    ("settings_section_last", None, || Box::new(SettingsSectionLast)),
+    ("settings_section_next", None, || {
+        Box::new(SettingsSectionNext)
+    }),
+    ("settings_section_prev", None, || {
+        Box::new(SettingsSectionPrev)
+    }),
+    ("settings_section_first", None, || {
+        Box::new(SettingsSectionFirst)
+    }),
+    ("settings_section_last", None, || {
+        Box::new(SettingsSectionLast)
+    }),
     ("settings_duplicate", None, || Box::new(SettingsDuplicate)),
     ("settings_move_up", None, || Box::new(SettingsMoveUp)),
     ("settings_move_down", None, || Box::new(SettingsMoveDown)),
@@ -314,31 +464,71 @@ const ACTIONS: &[(&str, Option<&str>, ActionBuilder)] = &[
     ("picker_confirm", None, || Box::new(brindle_ui::ListConfirm)),
     ("picker_cancel", None, || Box::new(brindle_ui::Dismiss)),
     ("picker_kill", None, || Box::new(PickerKill)),
-    ("text_input_left", None, || Box::new(brindle_ui::TextInputLeft)),
-    ("text_input_right", None, || Box::new(brindle_ui::TextInputRight)),
-    ("text_input_word_left", None, || Box::new(brindle_ui::TextInputWordLeft)),
-    ("text_input_word_right", None, || Box::new(brindle_ui::TextInputWordRight)),
-    ("text_input_home", None, || Box::new(brindle_ui::TextInputHome)),
-    ("text_input_end", None, || Box::new(brindle_ui::TextInputEnd)),
-    ("text_input_select_left", None, || Box::new(brindle_ui::TextInputSelectLeft)),
-    ("text_input_select_right", None, || Box::new(brindle_ui::TextInputSelectRight)),
-    ("text_input_select_word_left", None, || Box::new(brindle_ui::TextInputSelectWordLeft)),
-    ("text_input_select_word_right", None, || Box::new(brindle_ui::TextInputSelectWordRight)),
-    ("text_input_select_home", None, || Box::new(brindle_ui::TextInputSelectHome)),
-    ("text_input_select_all", None, || Box::new(brindle_ui::TextInputSelectAll)),
-    ("text_input_select_end", None, || Box::new(brindle_ui::TextInputSelectEnd)),
-    ("text_input_backspace", None, || Box::new(brindle_ui::TextInputBackspace)),
-    ("text_input_delete", None, || Box::new(brindle_ui::TextInputDelete)),
-    ("text_input_delete_word_back", None, || Box::new(brindle_ui::TextInputDeleteWordBack)),
-    ("text_input_copy", None, || Box::new(brindle_ui::TextInputCopy)),
-    ("text_input_cut", None, || Box::new(brindle_ui::TextInputCut)),
-    ("text_input_paste", None, || Box::new(brindle_ui::TextInputPaste)),
+    ("text_input_left", None, || {
+        Box::new(brindle_ui::TextInputLeft)
+    }),
+    ("text_input_right", None, || {
+        Box::new(brindle_ui::TextInputRight)
+    }),
+    ("text_input_word_left", None, || {
+        Box::new(brindle_ui::TextInputWordLeft)
+    }),
+    ("text_input_word_right", None, || {
+        Box::new(brindle_ui::TextInputWordRight)
+    }),
+    ("text_input_home", None, || {
+        Box::new(brindle_ui::TextInputHome)
+    }),
+    ("text_input_end", None, || {
+        Box::new(brindle_ui::TextInputEnd)
+    }),
+    ("text_input_select_left", None, || {
+        Box::new(brindle_ui::TextInputSelectLeft)
+    }),
+    ("text_input_select_right", None, || {
+        Box::new(brindle_ui::TextInputSelectRight)
+    }),
+    ("text_input_select_word_left", None, || {
+        Box::new(brindle_ui::TextInputSelectWordLeft)
+    }),
+    ("text_input_select_word_right", None, || {
+        Box::new(brindle_ui::TextInputSelectWordRight)
+    }),
+    ("text_input_select_home", None, || {
+        Box::new(brindle_ui::TextInputSelectHome)
+    }),
+    ("text_input_select_all", None, || {
+        Box::new(brindle_ui::TextInputSelectAll)
+    }),
+    ("text_input_select_end", None, || {
+        Box::new(brindle_ui::TextInputSelectEnd)
+    }),
+    ("text_input_backspace", None, || {
+        Box::new(brindle_ui::TextInputBackspace)
+    }),
+    ("text_input_delete", None, || {
+        Box::new(brindle_ui::TextInputDelete)
+    }),
+    ("text_input_delete_word_back", None, || {
+        Box::new(brindle_ui::TextInputDeleteWordBack)
+    }),
+    ("text_input_copy", None, || {
+        Box::new(brindle_ui::TextInputCopy)
+    }),
+    ("text_input_cut", None, || {
+        Box::new(brindle_ui::TextInputCut)
+    }),
+    ("text_input_paste", None, || {
+        Box::new(brindle_ui::TextInputPaste)
+    }),
     ("none", None, || Box::new(NoAction)),
 ];
 
 /// Actions taking a 1-based number, written as `<prefix><N>`.
 const NUMBERED_ACTIONS: &[(&str, NumberedBuilder)] = &[
-    ("activate_tab_", |n| Box::new(ActivateTab(TabTarget::Nth(n)))),
+    ("activate_tab_", |n| {
+        Box::new(ActivateTab(TabTarget::Nth(n)))
+    }),
     ("new_tab_with_profile_", |n| Box::new(NewTabWithProfile(n))),
 ];
 
@@ -352,7 +542,12 @@ pub fn action_by_name(name: &str) -> Option<Box<dyn Action>> {
         .iter()
         .find(|(n, _, _)| *n == name)
         .map(|(_, _, build)| build())
-        .or_else(|| ALIASES.iter().find(|(n, _)| *n == name).map(|(_, build)| build()))
+        .or_else(|| {
+            ALIASES
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, build)| build())
+        })
 }
 
 /// Earlier names that still bind, in `[keybindings]` and by `--action`, to
@@ -376,7 +571,10 @@ pub fn action_names() -> impl Iterator<Item = String> {
 /// labelled action (the hidden ones, such as the menus' openers, have no
 /// label). The workspace keeps those available from the focused tab.
 pub fn palette_commands() -> Vec<(&'static str, Box<dyn Action>)> {
-    ACTIONS.iter().filter_map(|(_, label, build)| Some(((*label)?, build()))).collect()
+    ACTIONS
+        .iter()
+        .filter_map(|(_, label, build)| Some(((*label)?, build())))
+        .collect()
 }
 
 /// What the active zone says about which commands make sense for it.
@@ -479,14 +677,18 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
         Some(crate::config::ProfileKind::Agent) => facts.agent_profiles,
         // The conversations commands list an agent profile's (OpenSpec
         // change `agents-session-list`).
-        None if action.partial_eq(&AgentContinueConversation) || action.partial_eq(&AgentConversations) => {
+        None if action.partial_eq(&AgentContinueConversation)
+            || action.partial_eq(&AgentConversations) =>
+        {
             facts.agent_profiles
         }
         // The session's options (OpenSpec change `agents-commands`).
         None if action.partial_eq(&AgentOptions) => facts.agent_options,
         None if action.partial_eq(&AgentNextMode) => facts.agent_modes,
         None if action.partial_eq(&AgentClearAttachments) => facts.agent_attachments,
-        None if action.partial_eq(&ToggleAgentPlan) || action.partial_eq(&AgentDismissPlan) => facts.agent_plans,
+        None if action.partial_eq(&ToggleAgentPlan) || action.partial_eq(&AgentDismissPlan) => {
+            facts.agent_plans
+        }
         None => true,
     };
     kind_listed
@@ -499,19 +701,28 @@ pub fn palette_lists(action: &dyn Action, facts: PaletteFacts) -> bool {
 /// An action's label as a menu item shows it: its command palette label.
 /// `None` for an action without a label.
 pub fn menu_label(action: &dyn Action) -> Option<&'static str> {
-    ACTIONS.iter().find(|(_, _, build)| build().partial_eq(action)).and_then(|(_, label, _)| *label)
+    ACTIONS
+        .iter()
+        .find(|(_, _, build)| build().partial_eq(action))
+        .and_then(|(_, label, _)| *label)
 }
 
 /// A row of a menu whose items run actions, such as a tab's or a zone
 /// header's menu.
 pub enum ActionRow {
-    Item { action: Box<dyn Action>, enabled: bool },
+    Item {
+        action: Box<dyn Action>,
+        enabled: bool,
+    },
     Separator,
 }
 
 impl ActionRow {
     pub fn item(action: impl Action, enabled: bool) -> Self {
-        Self::Item { action: Box::new(action), enabled }
+        Self::Item {
+            action: Box::new(action),
+            enabled,
+        }
     }
 
     /// The action an item runs; a separator runs none.
@@ -526,7 +737,10 @@ impl ActionRow {
 impl Clone for ActionRow {
     fn clone(&self) -> Self {
         match self {
-            Self::Item { action, enabled } => Self::Item { action: action.boxed_clone(), enabled: *enabled },
+            Self::Item { action, enabled } => Self::Item {
+                action: action.boxed_clone(),
+                enabled: *enabled,
+            },
             Self::Separator => Self::Separator,
         }
     }
@@ -546,12 +760,17 @@ impl ActionMenu {
     /// The menu of `rows`, item `i` showing `shortcuts[i]` (the keys the
     /// owner found bound to its action; a row past the slice shows none).
     pub fn new(rows: Vec<ActionRow>, shortcuts: &[Option<SharedString>]) -> Self {
-        let mut menu = Self { entries: Vec::with_capacity(rows.len()), actions: Vec::with_capacity(rows.len()) };
+        let mut menu = Self {
+            entries: Vec::with_capacity(rows.len()),
+            actions: Vec::with_capacity(rows.len()),
+        };
         for (ix, row) in rows.into_iter().enumerate() {
             match row {
                 ActionRow::Item { action, enabled } => {
                     let label = menu_label(&*action).unwrap_or_else(|| action.name());
-                    let mut item = brindle_ui::MenuItem::new(label).key(action.name()).disabled(!enabled);
+                    let mut item = brindle_ui::MenuItem::new(label)
+                        .key(action.name())
+                        .disabled(!enabled);
                     item.shortcut = shortcuts.get(ix).cloned().flatten();
                     menu.entries.push(item.into());
                     menu.actions.push(Some(action));
@@ -687,9 +906,17 @@ pub(crate) fn default_bindings() -> Vec<KeyBinding> {
     // The text inputs' keys, in the `TextInput` context.
     bindings.extend(brindle_ui::default_bindings());
     for n in 1..=9 {
-        let target = if n == 9 { TabTarget::Last } else { TabTarget::Nth(n - 1) };
+        let target = if n == 9 {
+            TabTarget::Last
+        } else {
+            TabTarget::Nth(n - 1)
+        };
         bindings.push(KeyBinding::new(&format!("alt-{n}"), ActivateTab(target), w));
-        bindings.push(KeyBinding::new(&format!("ctrl-alt-{n}"), NewTabWithProfile(n - 1), w));
+        bindings.push(KeyBinding::new(
+            &format!("ctrl-alt-{n}"),
+            NewTabWithProfile(n - 1),
+            w,
+        ));
     }
     bindings
 }
@@ -720,20 +947,37 @@ pub fn user_bindings(user: &[(String, String)]) -> (Vec<KeyBinding>, Vec<ConfigF
     let mut findings = Vec::new();
     for (keys, name) in user {
         let Some(action) = action_by_name(name) else {
-            findings.push(ConfigFinding::UnknownAction { keys: keys.clone(), action: name.clone() });
+            findings.push(ConfigFinding::UnknownAction {
+                keys: keys.clone(),
+                action: name.clone(),
+            });
             continue;
         };
         let context = gpui::KeyBindingContextPredicate::parse("Terminal").unwrap();
-        match KeyBinding::load(keys, action, Some(context.into()), false, None, &gpui::DummyKeyboardMapper) {
+        match KeyBinding::load(
+            keys,
+            action,
+            Some(context.into()),
+            false,
+            None,
+            &gpui::DummyKeyboardMapper,
+        ) {
             Ok(binding) => bindings.push(binding),
-            Err(err) => findings.push(ConfigFinding::InvalidKeys { keys: keys.clone(), error: err.to_string() }),
+            Err(err) => findings.push(ConfigFinding::InvalidKeys {
+                keys: keys.clone(),
+                error: err.to_string(),
+            }),
         }
     }
     (bindings, findings)
 }
 
 /// The keys that run `action` in the element `focus`, as the palettes show them.
-pub(crate) fn shortcut(action: &dyn Action, focus: &FocusHandle, window: &Window) -> Option<SharedString> {
+pub(crate) fn shortcut(
+    action: &dyn Action,
+    focus: &FocusHandle,
+    window: &Window,
+) -> Option<SharedString> {
     let binding = window.highest_precedence_binding_for_action_in(action, focus)?;
     Some(keys_text(&binding))
 }
@@ -741,7 +985,13 @@ pub(crate) fn shortcut(action: &dyn Action, focus: &FocusHandle, window: &Window
 /// A binding's keystrokes as the keymap prints them (`ctrl-alt-1`), with a
 /// space between strokes.
 pub(crate) fn keys_text(binding: &KeyBinding) -> SharedString {
-    binding.keystrokes().iter().map(|k| k.unparse()).collect::<Vec<_>>().join(" ").into()
+    binding
+        .keystrokes()
+        .iter()
+        .map(|k| k.unparse())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .into()
 }
 
 #[cfg(test)]
@@ -749,7 +999,9 @@ mod tests {
     use super::*;
 
     fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
-        list.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+        list.iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
     }
 
     /// A zone's facts in a config with profiles of both kinds.
@@ -780,17 +1032,41 @@ mod tests {
                 .map(|(l, _)| l)
                 .collect()
         };
-        let agent_zone = [TypeId::of::<ToggleAgentPlan>(), TypeId::of::<AgentDismissPlan>()];
+        let agent_zone = [
+            TypeId::of::<ToggleAgentPlan>(),
+            TypeId::of::<AgentDismissPlan>(),
+        ];
         let planned = both_kinds(PaletteZone::Agent);
-        assert_eq!(listed(planned, &agent_zone), ["Toggle Agent Plan", "Dismiss Agent Plan"]);
-        assert!(listed(PaletteFacts { agent_plans: false, ..planned }, &agent_zone).is_empty(), "no plan");
+        assert_eq!(
+            listed(planned, &agent_zone),
+            ["Toggle Agent Plan", "Dismiss Agent Plan"]
+        );
+        assert!(
+            listed(
+                PaletteFacts {
+                    agent_plans: false,
+                    ..planned
+                },
+                &agent_zone
+            )
+            .is_empty(),
+            "no plan"
+        );
         // A terminal zone has no agent view to answer them, and its facts
         // never say plans.
-        let terminal = PaletteFacts { zone: PaletteZone::Terminal, agent_plans: false, ..planned };
+        let terminal = PaletteFacts {
+            zone: PaletteZone::Terminal,
+            agent_plans: false,
+            ..planned
+        };
         assert!(listed(terminal, &agent_zone).is_empty());
         let bindings = default_bindings();
         for action in [&ToggleAgentPlan as &dyn Action, &AgentDismissPlan] {
-            assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
+            assert!(
+                bindings.iter().all(|b| !b.action().partial_eq(action)),
+                "{} has no default key",
+                action.name()
+            );
         }
     }
 
@@ -809,20 +1085,60 @@ mod tests {
                 .map(|(l, _)| l)
                 .collect()
         };
-        let agent_zone =
-            [TypeId::of::<AgentAttachFile>(), TypeId::of::<AgentClearAttachments>(), TypeId::of::<AgentPasteImage>()];
-        let agent = PaletteFacts { agent_attachments: false, ..both_kinds(PaletteZone::Agent) };
+        let agent_zone = [
+            TypeId::of::<AgentAttachFile>(),
+            TypeId::of::<AgentClearAttachments>(),
+            TypeId::of::<AgentPasteImage>(),
+        ];
+        let agent = PaletteFacts {
+            agent_attachments: false,
+            ..both_kinds(PaletteZone::Agent)
+        };
         assert_eq!(listed(agent, &agent_zone), ["Attach File…", "Paste Image"]);
-        let attached = PaletteFacts { agent_attachments: true, ..agent };
-        assert_eq!(listed(attached, &agent_zone), ["Attach File…", "Clear Attachments", "Paste Image"]);
+        let attached = PaletteFacts {
+            agent_attachments: true,
+            ..agent
+        };
+        assert_eq!(
+            listed(attached, &agent_zone),
+            ["Attach File…", "Clear Attachments", "Paste Image"]
+        );
         let terminal = [TypeId::of::<SendLastOutputToAgent>()];
-        let marked = PaletteFacts { prompt_marks: true, ..both_kinds(PaletteZone::Terminal) };
-        assert_eq!(listed(marked, &terminal), ["Send Last Command Output to Agent"]);
-        assert!(listed(PaletteFacts { prompt_marks: false, ..marked }, &terminal).is_empty(), "no prompt mark");
-        assert!(listed(both_kinds(PaletteZone::Agent), &terminal).is_empty(), "an agent zone's palette");
+        let marked = PaletteFacts {
+            prompt_marks: true,
+            ..both_kinds(PaletteZone::Terminal)
+        };
+        assert_eq!(
+            listed(marked, &terminal),
+            ["Send Last Command Output to Agent"]
+        );
+        assert!(
+            listed(
+                PaletteFacts {
+                    prompt_marks: false,
+                    ..marked
+                },
+                &terminal
+            )
+            .is_empty(),
+            "no prompt mark"
+        );
+        assert!(
+            listed(both_kinds(PaletteZone::Agent), &terminal).is_empty(),
+            "an agent zone's palette"
+        );
         let bindings = default_bindings();
-        for action in [&AgentAttachFile as &dyn Action, &AgentClearAttachments, &AgentPasteImage, &SendLastOutputToAgent] {
-            assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
+        for action in [
+            &AgentAttachFile as &dyn Action,
+            &AgentClearAttachments,
+            &AgentPasteImage,
+            &SendLastOutputToAgent,
+        ] {
+            assert!(
+                bindings.iter().all(|b| !b.action().partial_eq(action)),
+                "{} has no default key",
+                action.name()
+            );
         }
     }
 
@@ -841,18 +1157,49 @@ mod tests {
                 .collect()
         };
         let agent_zone = [TypeId::of::<AgentOptions>(), TypeId::of::<AgentNextMode>()];
-        let agent = PaletteFacts { agent_options: false, agent_modes: false, ..both_kinds(PaletteZone::Agent) };
+        let agent = PaletteFacts {
+            agent_options: false,
+            agent_modes: false,
+            ..both_kinds(PaletteZone::Agent)
+        };
         assert!(listed(agent, &agent_zone).is_empty(), "no options");
-        let options = PaletteFacts { agent_options: true, ..agent };
-        assert_eq!(listed(options, &agent_zone), ["Agent Options…"], "options without a mode to step");
-        let modes = PaletteFacts { agent_options: true, agent_modes: true, ..agent };
-        assert_eq!(listed(modes, &agent_zone), ["Agent Options…", "Next Agent Mode"]);
+        let options = PaletteFacts {
+            agent_options: true,
+            ..agent
+        };
+        assert_eq!(
+            listed(options, &agent_zone),
+            ["Agent Options…"],
+            "options without a mode to step"
+        );
+        let modes = PaletteFacts {
+            agent_options: true,
+            agent_modes: true,
+            ..agent
+        };
+        assert_eq!(
+            listed(modes, &agent_zone),
+            ["Agent Options…", "Next Agent Mode"]
+        );
         // A terminal zone has no agent view to answer them (nothing makes
         // them available there), and its facts never say options.
-        assert!(listed(PaletteFacts { zone: PaletteZone::Terminal, ..agent }, &agent_zone).is_empty());
+        assert!(
+            listed(
+                PaletteFacts {
+                    zone: PaletteZone::Terminal,
+                    ..agent
+                },
+                &agent_zone
+            )
+            .is_empty()
+        );
         let bindings = default_bindings();
         for action in [&AgentOptions as &dyn Action, &AgentNextMode] {
-            assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
+            assert!(
+                bindings.iter().all(|b| !b.action().partial_eq(action)),
+                "{} has no default key",
+                action.name()
+            );
         }
     }
 
@@ -861,28 +1208,53 @@ mod tests {
     #[test]
     fn a_kinds_split_commands_are_listed_only_with_a_profile_of_it() {
         let listed = |facts| -> Vec<&'static str> {
-            palette_commands().into_iter().filter(|(_, a)| palette_lists(&**a, facts)).map(|(l, _)| l).collect()
+            palette_commands()
+                .into_iter()
+                .filter(|(_, a)| palette_lists(&**a, facts))
+                .map(|(l, _)| l)
+                .collect()
         };
         let terminal = ["Split Terminal Right", "Split Terminal Down"];
         let agent = ["Split Agent Right", "Split Agent Down"];
         let asking = ["Split Right With Profile…", "Split Down With Profile…"];
         for zone in [PaletteZone::Terminal, PaletteZone::Agent] {
             let both = listed(both_kinds(zone));
-            let no_agent = listed(PaletteFacts { agent_profiles: false, ..both_kinds(zone) });
-            let no_terminal = listed(PaletteFacts { terminal_profiles: false, ..both_kinds(zone) });
+            let no_agent = listed(PaletteFacts {
+                agent_profiles: false,
+                ..both_kinds(zone)
+            });
+            let no_terminal = listed(PaletteFacts {
+                terminal_profiles: false,
+                ..both_kinds(zone)
+            });
             for label in terminal.iter().chain(&agent).chain(&asking) {
                 assert!(both.contains(label), "{label} with both kinds");
             }
             for label in agent {
-                assert!(!no_agent.contains(&label), "{label} without an agent profile");
-                assert!(no_terminal.contains(&label), "{label} without a terminal profile");
+                assert!(
+                    !no_agent.contains(&label),
+                    "{label} without an agent profile"
+                );
+                assert!(
+                    no_terminal.contains(&label),
+                    "{label} without a terminal profile"
+                );
             }
             for label in terminal {
-                assert!(no_agent.contains(&label), "{label} without an agent profile");
-                assert!(!no_terminal.contains(&label), "{label} without a terminal profile");
+                assert!(
+                    no_agent.contains(&label),
+                    "{label} without an agent profile"
+                );
+                assert!(
+                    !no_terminal.contains(&label),
+                    "{label} without a terminal profile"
+                );
             }
             for label in asking {
-                assert!(no_agent.contains(&label) && no_terminal.contains(&label), "{label} stays listed");
+                assert!(
+                    no_agent.contains(&label) && no_terminal.contains(&label),
+                    "{label} stays listed"
+                );
             }
         }
     }
@@ -891,12 +1263,21 @@ mod tests {
     /// `[keys]` and `--action`, but no list shows them.
     #[test]
     fn the_old_split_names_run_the_terminal_splits_unlisted() {
-        for (old, new) in [("split_zone_right", &SplitTerminalRight as &dyn Action), ("split_zone_down", &SplitTerminalDown)] {
-            assert!(action_by_name(old).is_some_and(|a| a.partial_eq(new)), "{old}");
+        for (old, new) in [
+            ("split_zone_right", &SplitTerminalRight as &dyn Action),
+            ("split_zone_down", &SplitTerminalDown),
+        ] {
+            assert!(
+                action_by_name(old).is_some_and(|a| a.partial_eq(new)),
+                "{old}"
+            );
             assert!(!action_names().any(|n| n == old), "{old} is listed");
             let (bindings, findings) = user_bindings(&pairs(&[("ctrl-shift-y", old)]));
             assert!(findings.is_empty(), "{findings:?}");
-            assert!(bindings[0].action().partial_eq(new), "{old} binds the terminal split");
+            assert!(
+                bindings[0].action().partial_eq(new),
+                "{old} binds the terminal split"
+            );
         }
         let names: Vec<String> = action_names().collect();
         for name in [
@@ -911,26 +1292,40 @@ mod tests {
             assert!(action_by_name(name).is_some(), "{name}");
         }
         assert_eq!(menu_label(&SplitAgentRight), Some("Split Agent Right"));
-        assert_eq!(menu_label(&SplitRightWithProfile), Some("Split Right With Profile…"));
+        assert_eq!(
+            menu_label(&SplitRightWithProfile),
+            Some("Split Right With Profile…")
+        );
     }
 
     /// The two that ask which profile have no default key.
     #[test]
     fn the_asking_splits_have_no_default_key() {
         for binding in default_bindings() {
-            assert!(!binding.action().partial_eq(&SplitRightWithProfile), "split_right_with_profile is bound");
-            assert!(!binding.action().partial_eq(&SplitDownWithProfile), "split_down_with_profile is bound");
+            assert!(
+                !binding.action().partial_eq(&SplitRightWithProfile),
+                "split_right_with_profile is bound"
+            );
+            assert!(
+                !binding.action().partial_eq(&SplitDownWithProfile),
+                "split_down_with_profile is bound"
+            );
         }
     }
 
     #[test]
     fn an_unknown_action_is_a_finding() {
-        let (bindings, findings) =
-            user_bindings(&pairs(&[("ctrl-shift-y", "split_zone_rihgt"), ("ctrl-shift-u", "split_zone_right")]));
+        let (bindings, findings) = user_bindings(&pairs(&[
+            ("ctrl-shift-y", "split_zone_rihgt"),
+            ("ctrl-shift-u", "split_zone_right"),
+        ]));
         assert_eq!(bindings.len(), 1);
         assert_eq!(
             findings,
-            [ConfigFinding::UnknownAction { keys: "ctrl-shift-y".into(), action: "split_zone_rihgt".into() }]
+            [ConfigFinding::UnknownAction {
+                keys: "ctrl-shift-y".into(),
+                action: "split_zone_rihgt".into()
+            }]
         );
     }
 
@@ -967,7 +1362,10 @@ mod tests {
         }
         assert!(action_names().all(|n| !n.starts_with("tmux_")));
         assert_eq!(
-            action_by_name("activate_tab_2").unwrap().as_any().downcast_ref::<ActivateTab>(),
+            action_by_name("activate_tab_2")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<ActivateTab>(),
             Some(&ActivateTab(TabTarget::Nth(1)))
         );
     }
@@ -981,30 +1379,56 @@ mod tests {
             let action = action_by_name(name).unwrap_or_else(|| panic!("{name} does not resolve"));
             assert!(action.partial_eq(&*build()), "{name}");
         }
-        assert!(palette_commands().iter().all(|(_, a)| !a.partial_eq(&OpenCommandPalette) && !a.partial_eq(&NoAction)));
+        assert!(
+            palette_commands()
+                .iter()
+                .all(|(_, a)| !a.partial_eq(&OpenCommandPalette) && !a.partial_eq(&NoAction))
+        );
     }
 
     /// The tab and zone menus' hidden openers resolve by name and stay out
     /// of the palette; the menus' items take their labels from the table.
     #[test]
     fn menu_openers_are_hidden_and_menu_labels_come_from_the_table() {
-        for (name, action) in [("open_tab_menu", &OpenTabMenu as &dyn Action), ("open_zone_menu", &OpenZoneMenu)] {
-            assert!(action_by_name(name).is_some_and(|a| a.partial_eq(action)), "{name}");
+        for (name, action) in [
+            ("open_tab_menu", &OpenTabMenu as &dyn Action),
+            ("open_zone_menu", &OpenZoneMenu),
+        ] {
+            assert!(
+                action_by_name(name).is_some_and(|a| a.partial_eq(action)),
+                "{name}"
+            );
             assert!(action_names().any(|n| n == name), "{name} isn't listed");
-            assert!(palette_commands().iter().all(|(_, a)| !a.partial_eq(action)), "{name} is in the palette");
+            assert!(
+                palette_commands()
+                    .iter()
+                    .all(|(_, a)| !a.partial_eq(action)),
+                "{name} is in the palette"
+            );
             assert_eq!(menu_label(action), None, "{name}");
         }
         assert_eq!(menu_label(&RenameTab), Some("Rename Tab"));
         assert_eq!(menu_label(&SplitTerminalDown), Some("Split Terminal Down"));
 
         let menu = ActionMenu::new(
-            vec![ActionRow::item(RenameTab, true), ActionRow::Separator, ActionRow::item(CloseTab, false)],
+            vec![
+                ActionRow::item(RenameTab, true),
+                ActionRow::Separator,
+                ActionRow::item(CloseTab, false),
+            ],
             &[Some("ctrl-shift-r".into()), None, None],
         );
         let labels: Vec<Option<&str>> = menu.entries.iter().map(|e| e.label()).collect();
         assert_eq!(labels, [Some("Rename Tab"), None, Some("Close Tab")]);
-        assert_eq!(menu.entries[0].item().and_then(|i| i.shortcut.clone()), Some("ctrl-shift-r".into()));
-        assert!(menu.entries[2].item().is_some_and(|i| i.disabled && i.shortcut.is_none()));
+        assert_eq!(
+            menu.entries[0].item().and_then(|i| i.shortcut.clone()),
+            Some("ctrl-shift-r".into())
+        );
+        assert!(
+            menu.entries[2]
+                .item()
+                .is_some_and(|i| i.disabled && i.shortcut.is_none())
+        );
         assert!(menu.action(0).is_some_and(|a| a.partial_eq(&RenameTab)));
         // A separator and a disabled item run nothing.
         assert!(menu.action(1).is_none() && menu.action(2).is_none() && menu.action(3).is_none());
@@ -1015,19 +1439,50 @@ mod tests {
     /// key runs nothing. Shortcuts are taken as given, by row.
     #[test]
     fn action_menu_items_are_keyed_by_action_name() {
-        let rows = vec![ActionRow::item(RenameTab, true), ActionRow::Separator, ActionRow::item(CloseTab, false)];
-        let shortcuts: Vec<Option<SharedString>> = rows.iter().map(|row| row.action().map(|a| a.name().into())).collect();
+        let rows = vec![
+            ActionRow::item(RenameTab, true),
+            ActionRow::Separator,
+            ActionRow::item(CloseTab, false),
+        ];
+        let shortcuts: Vec<Option<SharedString>> = rows
+            .iter()
+            .map(|row| row.action().map(|a| a.name().into()))
+            .collect();
         let menu = ActionMenu::new(rows, &shortcuts);
-        let keys: Vec<Option<&str>> = menu.entries.iter().map(|e| e.key().map(|k| k.as_str())).collect();
+        let keys: Vec<Option<&str>> = menu
+            .entries
+            .iter()
+            .map(|e| e.key().map(|k| k.as_str()))
+            .collect();
         assert_eq!(keys, [Some(RenameTab.name()), None, Some(CloseTab.name())]);
-        let shown: Vec<Option<SharedString>> = menu.entries.iter().map(|e| e.item().and_then(|i| i.shortcut.clone())).collect();
+        let shown: Vec<Option<SharedString>> = menu
+            .entries
+            .iter()
+            .map(|e| e.item().and_then(|i| i.shortcut.clone()))
+            .collect();
         assert_eq!(shown, shortcuts);
-        assert!(menu.chosen(&RenameTab.name().into()).is_some_and(|a| a.partial_eq(&RenameTab)));
+        assert!(
+            menu.chosen(&RenameTab.name().into())
+                .is_some_and(|a| a.partial_eq(&RenameTab))
+        );
         assert!(menu.chosen(&CloseTab.name().into()).is_none(), "disabled");
-        assert!(menu.chosen(&"Rename Tab".into()).is_none(), "a label isn't a key");
+        assert!(
+            menu.chosen(&"Rename Tab".into()).is_none(),
+            "a label isn't a key"
+        );
         // Fewer shortcuts than rows: the rest show none.
-        let menu = ActionMenu::new(vec![ActionRow::item(RenameTab, true), ActionRow::item(CloseTab, true)], &[]);
-        assert!(menu.entries.iter().all(|e| e.item().is_some_and(|i| i.shortcut.is_none())));
+        let menu = ActionMenu::new(
+            vec![
+                ActionRow::item(RenameTab, true),
+                ActionRow::item(CloseTab, true),
+            ],
+            &[],
+        );
+        assert!(
+            menu.entries
+                .iter()
+                .all(|e| e.item().is_some_and(|i| i.shortcut.is_none()))
+        );
     }
 
     /// alt-1 to alt-8 go to the nth tab, alt-9 and `last_tab` to the last;
@@ -1038,24 +1493,44 @@ mod tests {
         let target = |keys: &str| {
             bindings
                 .iter()
-                .filter(|b| b.keystrokes().iter().map(|k| k.unparse()).eq([keys.to_string()]))
+                .filter(|b| {
+                    b.keystrokes()
+                        .iter()
+                        .map(|k| k.unparse())
+                        .eq([keys.to_string()])
+                })
                 .find_map(|b| b.action().as_any().downcast_ref::<ActivateTab>().cloned())
         };
         for n in 1..=8 {
-            assert_eq!(target(&format!("alt-{n}")), Some(ActivateTab(TabTarget::Nth(n - 1))), "alt-{n}");
+            assert_eq!(
+                target(&format!("alt-{n}")),
+                Some(ActivateTab(TabTarget::Nth(n - 1))),
+                "alt-{n}"
+            );
         }
         assert_eq!(target("alt-9"), Some(ActivateTab(TabTarget::Last)));
-        let built = |name: &str| action_by_name(name).and_then(|a| a.as_any().downcast_ref::<ActivateTab>().cloned());
+        let built = |name: &str| {
+            action_by_name(name).and_then(|a| a.as_any().downcast_ref::<ActivateTab>().cloned())
+        };
         assert_eq!(built("last_tab"), Some(ActivateTab(TabTarget::Last)));
-        assert_eq!(built("activate_tab_1"), Some(ActivateTab(TabTarget::Nth(0))));
-        assert_eq!(built("activate_tab_12"), Some(ActivateTab(TabTarget::Nth(11))));
+        assert_eq!(
+            built("activate_tab_1"),
+            Some(ActivateTab(TabTarget::Nth(0)))
+        );
+        assert_eq!(
+            built("activate_tab_12"),
+            Some(ActivateTab(TabTarget::Nth(11)))
+        );
     }
 
     #[test]
     fn default_bindings_parse() {
         // KeyBinding::new panics on a keystroke it can't parse.
         let bindings = default_bindings();
-        let settings = bindings.iter().filter(|b| b.action().partial_eq(&OpenSettings)).count();
+        let settings = bindings
+            .iter()
+            .filter(|b| b.action().partial_eq(&OpenSettings))
+            .count();
         assert_eq!(settings, 2);
         let find: Vec<String> = bindings
             .iter()
@@ -1064,7 +1539,9 @@ mod tests {
             .collect();
         assert_eq!(find.len(), 6, "{find:?}");
         assert!(action_by_name("find").is_some_and(|a| a.partial_eq(&Find)));
-        assert!(action_by_name("find_toggle_regex").is_some_and(|a| a.partial_eq(&FindToggleRegex)));
+        assert!(
+            action_by_name("find_toggle_regex").is_some_and(|a| a.partial_eq(&FindToggleRegex))
+        );
     }
 
     #[test]
@@ -1072,16 +1549,27 @@ mod tests {
         // ctrl-shift-, on a US layout: xkb gives `<`, and GPUI drops shift
         // for symbols.
         let typed = gpui::Keystroke {
-            modifiers: gpui::Modifiers { control: true, ..Default::default() },
+            modifiers: gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
             key: "<".into(),
             key_char: Some("<".into()),
         };
         let matched = default_bindings()
             .iter()
             .filter(|b| b.action().partial_eq(&OpenSettings))
-            .map(|b| (format!("{:?}", b.keystrokes()), b.match_keystrokes(std::slice::from_ref(&typed))))
+            .map(|b| {
+                (
+                    format!("{:?}", b.keystrokes()),
+                    b.match_keystrokes(std::slice::from_ref(&typed)),
+                )
+            })
             .collect::<Vec<_>>();
-        assert!(matched.iter().any(|(_, m)| *m == Some(false)), "{matched:#?}");
+        assert!(
+            matched.iter().any(|(_, m)| *m == Some(false)),
+            "{matched:#?}"
+        );
     }
 
     /// Real ctrl-shift-up/down presses (as GPUI reports them on Linux)
@@ -1092,20 +1580,37 @@ mod tests {
         use gpui::{KeyContext, Keymap, Keystroke, Modifiers};
         let keymap = Keymap::new(default_bindings());
         let press = |key: &str| Keystroke {
-            modifiers: Modifiers { control: true, shift: true, ..Default::default() },
+            modifiers: Modifiers {
+                control: true,
+                shift: true,
+                ..Default::default()
+            },
             key: key.into(),
             key_char: None,
         };
-        let stacks = [vec!["Workspace", "Terminal"], vec!["Workspace", "ZoneTree", "Terminal"]];
+        let stacks = [
+            vec!["Workspace", "Terminal"],
+            vec!["Workspace", "ZoneTree", "Terminal"],
+        ];
         for stack in stacks {
-            let contexts: Vec<KeyContext> = stack.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
-            for (key, expected) in
-                [("up", &JumpToPreviousPrompt as &dyn Action), ("down", &JumpToNextPrompt as &dyn Action)]
-            {
+            let contexts: Vec<KeyContext> = stack
+                .iter()
+                .map(|c| KeyContext::parse(c).unwrap())
+                .collect();
+            for (key, expected) in [
+                ("up", &JumpToPreviousPrompt as &dyn Action),
+                ("down", &JumpToNextPrompt as &dyn Action),
+            ] {
                 let (bindings, pending) = keymap.bindings_for_input(&[press(key)], &contexts);
                 assert!(!pending, "{stack:?} {key}");
-                let first = bindings.first().unwrap_or_else(|| panic!("{stack:?}: ctrl-shift-{key} is unbound"));
-                assert!(first.action().partial_eq(expected), "{stack:?}: ctrl-shift-{key} -> {}", first.action().name());
+                let first = bindings
+                    .first()
+                    .unwrap_or_else(|| panic!("{stack:?}: ctrl-shift-{key} is unbound"));
+                assert!(
+                    first.action().partial_eq(expected),
+                    "{stack:?}: ctrl-shift-{key} -> {}",
+                    first.action().name()
+                );
             }
         }
     }
@@ -1115,26 +1620,50 @@ mod tests {
         use gpui::{KeyContext, Keymap, Keystroke, Modifiers};
         let keymap = Keymap::new(default_bindings());
         let ctrl_shift = |key: &str| Keystroke {
-            modifiers: Modifiers { control: true, shift: true, ..Default::default() },
+            modifiers: Modifiers {
+                control: true,
+                shift: true,
+                ..Default::default()
+            },
             key: key.into(),
             key_char: None,
         };
         let alt = |key: &str| Keystroke {
-            modifiers: Modifiers { alt: true, ..Default::default() },
+            modifiers: Modifiers {
+                alt: true,
+                ..Default::default()
+            },
             key: key.into(),
             key_char: None,
         };
         let ctrl_shift_alt = |key: &str| Keystroke {
-            modifiers: Modifiers { control: true, shift: true, alt: true, ..Default::default() },
+            modifiers: Modifiers {
+                control: true,
+                shift: true,
+                alt: true,
+                ..Default::default()
+            },
             key: key.into(),
             key_char: None,
         };
-        let parse = |stack: &[&str]| -> Vec<KeyContext> { stack.iter().map(|c| KeyContext::parse(c).unwrap()).collect() };
+        let parse = |stack: &[&str]| -> Vec<KeyContext> {
+            stack
+                .iter()
+                .map(|c| KeyContext::parse(c).unwrap())
+                .collect()
+        };
         // A terminal zone, and an agent zone's prompt input (its text area
         // focused), which binds none of the zone's keys itself
         // (`zones-mixed-tabs`: ctrl-shift-e isn't a text area's select-to-end).
         let terminal = parse(&["Workspace", "ZoneTree", "Terminal"]);
-        let prompt = parse(&["Workspace", "ZoneTree", "AgentZone", "Owner", "PromptInput", "TextArea"]);
+        let prompt = parse(&[
+            "Workspace",
+            "ZoneTree",
+            "AgentZone",
+            "Owner",
+            "PromptInput",
+            "TextArea",
+        ]);
         let keys = [
             (ctrl_shift("e"), &SplitTerminalRight as &dyn Action),
             (ctrl_shift("o"), &SplitTerminalDown as &dyn Action),
@@ -1146,11 +1675,19 @@ mod tests {
             (alt("up"), &FocusZoneUp as &dyn Action),
             (alt("down"), &FocusZoneDown as &dyn Action),
         ];
-        for (zone_ctx, (press, expected)) in [&terminal, &prompt].into_iter().flat_map(|c| keys.iter().map(move |k| (c, k))) {
-            let (bindings, pending) = keymap.bindings_for_input(std::slice::from_ref(press), zone_ctx);
+        for (zone_ctx, (press, expected)) in [&terminal, &prompt]
+            .into_iter()
+            .flat_map(|c| keys.iter().map(move |k| (c, k)))
+        {
+            let (bindings, pending) =
+                keymap.bindings_for_input(std::slice::from_ref(press), zone_ctx);
             assert!(!pending);
             let first = bindings[0].action();
-            assert!(first.partial_eq(*expected), "{press} in {zone_ctx:?}: {}", first.name());
+            assert!(
+                first.partial_eq(*expected),
+                "{press} in {zone_ctx:?}: {}",
+                first.name()
+            );
         }
     }
 
@@ -1161,9 +1698,16 @@ mod tests {
         use std::any::TypeId;
         let commands = palette_commands();
         let labelled: Vec<&str> = ACTIONS.iter().filter_map(|(_, label, _)| *label).collect();
-        assert_eq!(commands.iter().map(|(l, _)| *l).collect::<Vec<_>>(), labelled);
+        assert_eq!(
+            commands.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+            labelled
+        );
         assert!(commands.iter().any(|(l, _)| *l == "Split Terminal Right"));
-        assert!(commands.iter().all(|(l, _)| !l.starts_with("tmux") && !l.starts_with("Split Zone")));
+        assert!(
+            commands
+                .iter()
+                .all(|(l, _)| !l.starts_with("tmux") && !l.starts_with("Split Zone"))
+        );
 
         // As if focus were in a local terminal: workspace + terminal handlers,
         // a global listener, and ActivateTab (no_json) on the workspace.
@@ -1179,7 +1723,10 @@ mod tests {
             .filter(|(_, a)| available.contains(&a.as_any().type_id()))
             .map(|(l, _)| l)
             .collect();
-        assert_eq!(labels, ["Go to Last Tab", "Clear Scrollback", "Reload Config"]);
+        assert_eq!(
+            labels,
+            ["Go to Last Tab", "Clear Scrollback", "Reload Config"]
+        );
     }
 
     /// The commands on the last command's line and output need a shell that
@@ -1188,11 +1735,21 @@ mod tests {
     #[test]
     fn the_last_command_actions_are_listed_only_after_a_prompt_mark() {
         let (without, with) = (
-            PaletteFacts { prompt_marks: false, ..both_kinds(PaletteZone::Terminal) },
-            PaletteFacts { prompt_marks: true, ..both_kinds(PaletteZone::Terminal) },
+            PaletteFacts {
+                prompt_marks: false,
+                ..both_kinds(PaletteZone::Terminal)
+            },
+            PaletteFacts {
+                prompt_marks: true,
+                ..both_kinds(PaletteZone::Terminal)
+            },
         );
         let listed = |facts| -> Vec<&'static str> {
-            palette_commands().into_iter().filter(|(_, a)| palette_lists(&**a, facts)).map(|(l, _)| l).collect()
+            palette_commands()
+                .into_iter()
+                .filter(|(_, a)| palette_lists(&**a, facts))
+                .map(|(l, _)| l)
+                .collect()
         };
         let hidden = [
             "Copy Last Command Line",
@@ -1201,14 +1758,19 @@ mod tests {
             "Send Last Command Output to Agent",
         ];
         for label in hidden {
-            assert!(!listed(without).contains(&label), "{label} without a prompt mark");
+            assert!(
+                !listed(without).contains(&label),
+                "{label} without a prompt mark"
+            );
             assert!(listed(with).contains(&label), "{label} with one");
         }
         // Nothing else depends on it.
         let all = palette_commands().len();
         assert_eq!(listed(without).len(), all - hidden.len());
         assert_eq!(listed(with).len(), all);
-        let jumps = palette_commands().into_iter().filter(|(_, a)| a.partial_eq(&JumpToPreviousPrompt) || a.partial_eq(&JumpToNextPrompt));
+        let jumps = palette_commands().into_iter().filter(|(_, a)| {
+            a.partial_eq(&JumpToPreviousPrompt) || a.partial_eq(&JumpToNextPrompt)
+        });
         for (label, action) in jumps {
             assert!(palette_lists(&*action, without), "{label} stays listed");
         }
@@ -1220,8 +1782,11 @@ mod tests {
     #[test]
     fn an_agent_zone_lists_no_terminal_commands() {
         let agent = both_kinds(PaletteZone::Agent);
-        let listed: Vec<&str> =
-            palette_commands().into_iter().filter(|(_, a)| palette_lists(&**a, agent)).map(|(l, _)| l).collect();
+        let listed: Vec<&str> = palette_commands()
+            .into_iter()
+            .filter(|(_, a)| palette_lists(&**a, agent))
+            .map(|(l, _)| l)
+            .collect();
         for label in [
             "Stop Agent Turn",
             "Remove Queued Prompt",
@@ -1245,7 +1810,15 @@ mod tests {
         ] {
             assert!(listed.contains(&label), "{label} is listed");
         }
-        for label in ["Clear Scrollback", "Find", "Copy", "Paste", "Scroll to Bottom", "Scroll Page Up", "Jump to Next Prompt"] {
+        for label in [
+            "Clear Scrollback",
+            "Find",
+            "Copy",
+            "Paste",
+            "Scroll to Bottom",
+            "Scroll Page Up",
+            "Jump to Next Prompt",
+        ] {
             assert!(!listed.contains(&label), "{label} isn't listed");
         }
     }
@@ -1267,18 +1840,43 @@ mod tests {
                 .collect()
         };
         let workspace = [TypeId::of::<AgentContinueConversation>()];
-        let agent_zone =
-            [TypeId::of::<AgentContinueConversation>(), TypeId::of::<AgentConversations>(), TypeId::of::<AgentContinue>()];
-        assert_eq!(listed(both_kinds(PaletteZone::Terminal), &workspace), ["Continue Agent Conversation…"]);
+        let agent_zone = [
+            TypeId::of::<AgentContinueConversation>(),
+            TypeId::of::<AgentConversations>(),
+            TypeId::of::<AgentContinue>(),
+        ];
+        assert_eq!(
+            listed(both_kinds(PaletteZone::Terminal), &workspace),
+            ["Continue Agent Conversation…"]
+        );
         assert_eq!(
             listed(both_kinds(PaletteZone::Agent), &agent_zone),
-            ["Continue Agent Conversation…", "Continue This Conversation", "Agent Conversations…"]
+            [
+                "Continue Agent Conversation…",
+                "Continue This Conversation",
+                "Agent Conversations…"
+            ]
         );
-        let no_agent = PaletteFacts { agent_profiles: false, ..both_kinds(PaletteZone::Terminal) };
-        assert!(listed(no_agent, &agent_zone).iter().all(|l| !l.contains("Agent Conversation")), "neither");
+        let no_agent = PaletteFacts {
+            agent_profiles: false,
+            ..both_kinds(PaletteZone::Terminal)
+        };
+        assert!(
+            listed(no_agent, &agent_zone)
+                .iter()
+                .all(|l| !l.contains("Agent Conversation")),
+            "neither"
+        );
         let bindings = default_bindings();
-        for action in [&AgentConversations as &dyn Action, &AgentContinueConversation] {
-            assert!(bindings.iter().all(|b| !b.action().partial_eq(action)), "{} has no default key", action.name());
+        for action in [
+            &AgentConversations as &dyn Action,
+            &AgentContinueConversation,
+        ] {
+            assert!(
+                bindings.iter().all(|b| !b.action().partial_eq(action)),
+                "{} has no default key",
+                action.name()
+            );
         }
     }
 
@@ -1287,7 +1885,11 @@ mod tests {
     #[test]
     fn ctrl_shift_d_is_unbound() {
         let d = gpui::Keystroke::parse("ctrl-shift-d").unwrap();
-        assert!(default_bindings().iter().all(|b| b.match_keystrokes(std::slice::from_ref(&d)) != Some(false)));
+        assert!(
+            default_bindings()
+                .iter()
+                .all(|b| b.match_keystrokes(std::slice::from_ref(&d)) != Some(false))
+        );
     }
 
     /// On a select in the settings dialog the select's own keys win over
@@ -1297,12 +1899,19 @@ mod tests {
     fn settings_select_keys_are_the_selects() {
         use gpui::{KeyContext, Keymap, Keystroke};
         let keymap = Keymap::new(default_bindings());
-        let contexts: Vec<KeyContext> = ["Workspace", "UiLayer", "UiFocusScope", "SettingsDialog", "UiList"]
-            .iter()
-            .map(|c| KeyContext::parse(c).unwrap())
-            .collect();
+        let contexts: Vec<KeyContext> = [
+            "Workspace",
+            "UiLayer",
+            "UiFocusScope",
+            "SettingsDialog",
+            "UiList",
+        ]
+        .iter()
+        .map(|c| KeyContext::parse(c).unwrap())
+        .collect();
         let first = |key: &str| {
-            let (bindings, pending) = keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], &contexts);
+            let (bindings, pending) =
+                keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], &contexts);
             assert!(!pending, "{key}");
             bindings.first().map(|b| b.action().name())
         };
@@ -1330,7 +1939,8 @@ mod tests {
                 .collect()
         };
         let first = |key: &str, contexts: &[KeyContext]| {
-            let (bindings, _) = keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], contexts);
+            let (bindings, _) =
+                keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], contexts);
             bindings.first().map(|b| b.action().name())
         };
         let list = stack(&["SettingsList"]);
@@ -1348,14 +1958,35 @@ mod tests {
         // The section list switches sections; the dialog's shortcuts stay.
         let sections = stack(&["SettingsSections"]);
         assert_eq!(first("up", &sections), Some("brindle::SettingsSectionPrev"));
-        assert_eq!(first("down", &sections), Some("brindle::SettingsSectionNext"));
-        assert_eq!(first("home", &sections), Some("brindle::SettingsSectionFirst"));
-        assert_eq!(first("end", &sections), Some("brindle::SettingsSectionLast"));
+        assert_eq!(
+            first("down", &sections),
+            Some("brindle::SettingsSectionNext")
+        );
+        assert_eq!(
+            first("home", &sections),
+            Some("brindle::SettingsSectionFirst")
+        );
+        assert_eq!(
+            first("end", &sections),
+            Some("brindle::SettingsSectionLast")
+        );
         for contexts in [&sections, &list, &button] {
-            assert_eq!(first("ctrl-tab", contexts), Some("brindle::SettingsSectionNext"));
-            assert_eq!(first("ctrl-shift-tab", contexts), Some("brindle::SettingsSectionPrev"));
-            assert_eq!(first("ctrl-pagedown", contexts), Some("brindle::SettingsSectionNext"));
-            assert_eq!(first("ctrl-pageup", contexts), Some("brindle::SettingsSectionPrev"));
+            assert_eq!(
+                first("ctrl-tab", contexts),
+                Some("brindle::SettingsSectionNext")
+            );
+            assert_eq!(
+                first("ctrl-shift-tab", contexts),
+                Some("brindle::SettingsSectionPrev")
+            );
+            assert_eq!(
+                first("ctrl-pagedown", contexts),
+                Some("brindle::SettingsSectionNext")
+            );
+            assert_eq!(
+                first("ctrl-pageup", contexts),
+                Some("brindle::SettingsSectionPrev")
+            );
         }
     }
 
@@ -1377,11 +2008,17 @@ mod tests {
         let list = stack(&["UiCommand", "UiList", "TextInput"]);
         let prompt = stack(&["TextInput"]);
         let first = |key: &str, contexts: &[KeyContext]| -> Box<dyn Action> {
-            let (bindings, pending) = keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], contexts);
+            let (bindings, pending) =
+                keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], contexts);
             assert!(!pending, "{key}");
-            bindings.first().unwrap_or_else(|| panic!("{key} is unbound")).action().boxed_clone()
+            bindings
+                .first()
+                .unwrap_or_else(|| panic!("{key} is unbound"))
+                .action()
+                .boxed_clone()
         };
-        let alias = |name: &str| action_by_name(name).unwrap_or_else(|| panic!("{name} does not resolve"));
+        let alias =
+            |name: &str| action_by_name(name).unwrap_or_else(|| panic!("{name} does not resolve"));
         for (key, name) in [
             ("up", "picker_up"),
             ("down", "picker_down"),
@@ -1392,7 +2029,12 @@ mod tests {
             ("ctrl-shift-delete", "picker_kill"),
         ] {
             let action = first(key, &list);
-            assert!(action.partial_eq(&*alias(name)), "list: {key} -> {}, {name} -> {}", action.name(), alias(name).name());
+            assert!(
+                action.partial_eq(&*alias(name)),
+                "list: {key} -> {}, {name} -> {}",
+                action.name(),
+                alias(name).name()
+            );
         }
         assert!(alias("picker_up").partial_eq(&brindle_ui::ListUp));
         assert!(alias("picker_down").partial_eq(&brindle_ui::ListDown));
@@ -1423,12 +2065,18 @@ mod tests {
             .iter()
             .map(|c| KeyContext::parse(c).unwrap())
             .collect();
-        let (bindings, pending) = keymap.bindings_for_input(&[Keystroke::parse("enter").unwrap()], &contexts);
+        let (bindings, pending) =
+            keymap.bindings_for_input(&[Keystroke::parse("enter").unwrap()], &contexts);
         assert!(!pending);
         let names: Vec<_> = bindings.iter().map(|b| b.action().name()).collect();
         assert_eq!(names, ["brindle::SettingsConfirm"]);
         assert_eq!(
-            brindle_ui::key_activation("enter", Modifiers::default(), false, &brindle_ui::ACTIVATION_KEYS),
+            brindle_ui::key_activation(
+                "enter",
+                Modifiers::default(),
+                false,
+                &brindle_ui::ACTIVATION_KEYS
+            ),
             Some(gpui::KeyboardButton::Enter)
         );
     }

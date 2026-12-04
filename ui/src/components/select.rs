@@ -49,10 +49,11 @@
 use std::time::Instant;
 
 use gpui::{
-    App, AppContext, Bounds, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px, rems,
+    App, AppContext, Bounds, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    rems,
 };
 
 use crate::actions::{ListConfirm, ListDown, ListFirst, ListLast, ListUp};
@@ -60,12 +61,15 @@ use crate::components::popover::{TriggerAction, follows_trigger};
 use crate::components::{DISABLED_OPACITY, FocusRing, ItemKey, inert_press};
 use crate::icon::Icon;
 use crate::primitives::focus_scope::FocusStops;
-use crate::primitives::focus_visible::{Modality, focus_from_pointer, modality, set_modality, shows_ring};
+use crate::primitives::focus_visible::{
+    Modality, focus_from_pointer, modality, set_modality, shows_ring,
+};
 use crate::primitives::nav::{ListNav, Typeahead};
 use crate::primitives::overlay::{Overlay, OverlayKind};
 use crate::primitives::placement::{Align, Anchored, Side, anchor_trigger};
 use crate::style::{
-    MUTED_ICON_OPACITY, SELECT_MENU_MAX_HEIGHT, SELECT_MENU_MIN_WIDTH, SELECT_TICK_SIZE, focus_ring, select_style,
+    MUTED_ICON_OPACITY, SELECT_MENU_MAX_HEIGHT, SELECT_MENU_MIN_WIDTH, SELECT_TICK_SIZE,
+    focus_ring, select_style,
 };
 use crate::theme::ActiveTheme;
 
@@ -86,7 +90,11 @@ impl SelectOption {
     /// An option labelled, and keyed, `label`.
     pub fn new(label: impl Into<SharedString>) -> Self {
         let label = label.into();
-        Self { key: ItemKey::new(label.clone()), label, disabled: false }
+        Self {
+            key: ItemKey::new(label.clone()),
+            label,
+            disabled: false,
+        }
     }
 
     /// Keys the option by `key` instead of its label.
@@ -137,7 +145,10 @@ pub struct Selection {
 
 impl Selection {
     pub fn new(selected: Option<ItemKey>) -> Self {
-        Self { selected, typeahead: Typeahead::new() }
+        Self {
+            selected,
+            typeahead: Typeahead::new(),
+        }
     }
 
     pub fn selected(&self) -> Option<&ItemKey> {
@@ -177,11 +188,21 @@ impl Selection {
     /// enabled one of `options` from the selection on whose label starts
     /// with it (`Typeahead::find`). Returns the new selection when it
     /// changed.
-    pub fn type_char(&mut self, ch: char, now: Instant, options: &[SelectOption]) -> Option<ItemKey> {
+    pub fn type_char(
+        &mut self,
+        ch: char,
+        now: Instant,
+        options: &[SelectOption],
+    ) -> Option<ItemKey> {
         self.typeahead.push(ch, now);
         let labels: Vec<&str> = options.iter().map(|option| option.label.as_ref()).collect();
-        let current = self.selected.as_ref().and_then(|key| option_keyed(options, key));
-        let found = self.typeahead.find(&labels, current, |ix| !options[ix].disabled)?;
+        let current = self
+            .selected
+            .as_ref()
+            .and_then(|key| option_keyed(options, key));
+        let found = self
+            .typeahead
+            .find(&labels, current, |ix| !options[ix].disabled)?;
         self.pick(&options[found].key)
     }
 
@@ -199,7 +220,11 @@ impl Selection {
 
 /// Where an opening menu's highlight starts: on the selected option, else
 /// on the first enabled one, else nowhere.
-pub fn initial_highlight(selected: Option<usize>, count: usize, enabled: impl Fn(usize) -> bool) -> Option<usize> {
+pub fn initial_highlight(
+    selected: Option<usize>,
+    count: usize,
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
     selected.or_else(|| (0..count).find(|&ix| enabled(ix)))
 }
 
@@ -222,12 +247,21 @@ pub enum TypedKey {
 /// key `space` with no character, so the key is checked before the
 /// character. A key with ctrl, alt, the platform or the function modifier
 /// is never typed; shift is, for capitals.
-pub fn typed_key(key: &str, key_char: Option<&str>, modifiers: Modifiers, searching: bool) -> TypedKey {
+pub fn typed_key(
+    key: &str,
+    key_char: Option<&str>,
+    modifiers: Modifiers,
+    searching: bool,
+) -> TypedKey {
     if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
         return TypedKey::Ignore;
     }
     if key == "space" || key_char == Some(" ") {
-        return if searching { TypedKey::Char(' ') } else { TypedKey::Space };
+        return if searching {
+            TypedKey::Char(' ')
+        } else {
+            TypedKey::Space
+        };
     }
     let mut chars = key_char.unwrap_or_default().chars();
     match (chars.next(), chars.next()) {
@@ -377,14 +411,18 @@ impl Select {
         cx: &mut Context<Self>,
     ) -> Self {
         let options: Vec<SelectOption> = options.into_iter().map(Into::into).collect();
-        let selected = selected.and_then(|ix| options.get(ix)).map(|option| option.key.clone());
+        let selected = selected
+            .and_then(|ix| options.get(ix))
+            .map(|option| option.key.clone());
         Self {
             options,
             selection: Selection::new(selected),
             placeholder: SharedString::default(),
             disabled: false,
             focus: cx.focus_handle(),
-            menu: Overlay::new(OverlayKind::NonModal { blocks_outside: true }),
+            menu: Overlay::new(OverlayKind::NonModal {
+                blocks_outside: true,
+            }),
             trigger: None,
             _picks: None,
         }
@@ -411,7 +449,8 @@ impl Select {
     ) {
         self.close(window, cx);
         self.options = options.into_iter().map(Into::into).collect();
-        self.selection.retain(self.options.iter().map(|option| &option.key));
+        self.selection
+            .retain(self.options.iter().map(|option| &option.key));
         cx.notify();
     }
 
@@ -427,13 +466,19 @@ impl Select {
 
     /// The selected option's label, or `None` while the placeholder shows.
     pub fn selected_label(&self) -> Option<&SharedString> {
-        self.selected().and_then(|ix| self.options.get(ix)).map(|option| &option.label)
+        self.selected()
+            .and_then(|ix| self.options.get(ix))
+            .map(|option| &option.label)
     }
 
     /// Selects option `selected` of the options of now, from the owner (an
     /// index out of range clears the selection). No change is reported.
     pub fn set_selected(&mut self, selected: Option<usize>, cx: &mut Context<Self>) {
-        self.selection.set(selected.and_then(|ix| self.options.get(ix)).map(|option| option.key.clone()));
+        self.selection.set(
+            selected
+                .and_then(|ix| self.options.get(ix))
+                .map(|option| option.key.clone()),
+        );
         cx.notify();
     }
 
@@ -458,7 +503,9 @@ impl Select {
     /// The open menu's highlighted option, or `None` while the menu is
     /// closed (or highlights nothing).
     pub fn highlighted(&self, cx: &App) -> Option<usize> {
-        self.menu.view().and_then(|menu| menu.read(cx).nav.highlight)
+        self.menu
+            .view()
+            .and_then(|menu| menu.read(cx).nav.highlight)
     }
 
     /// Opens the menu with the highlight on the selection (else the first
@@ -471,7 +518,12 @@ impl Select {
     /// [`Select::open`], from a pointer press on the trigger at `press` when
     /// given: the menu then reads the release that ends that press as the
     /// end of a press-drag-release gesture ([`menu_release`]).
-    fn open_from(&mut self, press: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_from(
+        &mut self,
+        press: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.disabled || self.menu.is_open() {
             return;
         }
@@ -480,13 +532,16 @@ impl Select {
         let highlight = initial_highlight(selected, options.len(), |ix| !options[ix].disabled);
         let min_width = self.trigger.map_or(px(0.), |bounds| bounds.size.width);
         let menu = cx.new(|cx| SelectMenu::new(options, selected, highlight, min_width, press, cx));
-        self._picks = Some(cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
-            let MenuEvent::Picked(key) = event;
-            // Close first, so focus is back on the trigger when the owner
-            // hears of the change.
-            this.menu.close(window, cx);
-            this.choose(key, cx);
-        }));
+        self._picks =
+            Some(
+                cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
+                    let MenuEvent::Picked(key) = event;
+                    // Close first, so focus is back on the trigger when the owner
+                    // hears of the change.
+                    this.menu.close(window, cx);
+                    this.choose(key, cx);
+                }),
+            );
         self.selection.clear_typeahead();
         self.menu.open(menu, |select| &mut select.menu, window, cx);
     }
@@ -566,7 +621,12 @@ impl Select {
         let now = Instant::now();
         let keystroke = &event.keystroke;
         let searching = self.selection.is_searching(now);
-        match typed_key(&keystroke.key, keystroke.key_char.as_deref(), keystroke.modifiers, searching) {
+        match typed_key(
+            &keystroke.key,
+            keystroke.key_char.as_deref(),
+            keystroke.modifiers,
+            searching,
+        ) {
             TypedKey::Char(ch) => {
                 set_modality(window, Modality::Keyboard, cx);
                 if let Some(key) = self.selection.type_char(ch, now, &self.options) {
@@ -594,7 +654,11 @@ impl Render for Select {
         let focused = !disabled && self.focus.is_focused(window);
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         let label = self.selected_label().cloned();
-        let text_color = if label.is_some() { style.foreground } else { style.placeholder };
+        let text_color = if label.is_some() {
+            style.foreground
+        } else {
+            style.placeholder
+        };
         let text = label.unwrap_or_else(|| self.placeholder.clone());
 
         // SelectTrigger: flex items-center justify-between gap-2 rounded-md
@@ -619,7 +683,9 @@ impl Render for Select {
             .text_color(text_color)
             .when(ring_shown, |d| d.border_color(ring))
             .focus_ring(ring_shown, ring_color, window)
-            .when(disabled, |d| inert_press(d.opacity(DISABLED_OPACITY).cursor_not_allowed()))
+            .when(disabled, |d| {
+                inert_press(d.opacity(DISABLED_OPACITY).cursor_not_allowed())
+            })
             .when(!disabled, |d| {
                 d.cursor_pointer()
                     .key_context("UiList")
@@ -634,7 +700,12 @@ impl Render for Select {
                     .on_key_down(cx.listener(Self::key_down))
             })
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(div().flex_none().opacity(MUTED_ICON_OPACITY).child(Icon::ChevronDown.size(rems(1.))));
+            .child(
+                div()
+                    .flex_none()
+                    .opacity(MUTED_ICON_OPACITY)
+                    .child(Icon::ChevronDown.size(rems(1.))),
+            );
 
         // The trigger's bounds each frame, for placing the menu. Recorded
         // without a notify, since this runs while the frame is drawn; a
@@ -653,7 +724,13 @@ impl Render for Select {
 
         let at = self.trigger.unwrap_or_default();
         let menu = self.menu.render_with(
-            move |panel| Anchored::new(at).side(Side::Bottom).align(Align::Start).child(panel).into_any_element(),
+            move |panel| {
+                Anchored::new(at)
+                    .side(Side::Bottom)
+                    .align(Align::Start)
+                    .child(panel)
+                    .into_any_element()
+            },
             window,
             cx,
         );
@@ -801,13 +878,22 @@ impl SelectMenu {
         let now = Instant::now();
         let keystroke = &event.keystroke;
         let searching = self.typeahead.is_searching(now);
-        match typed_key(&keystroke.key, keystroke.key_char.as_deref(), keystroke.modifiers, searching) {
+        match typed_key(
+            &keystroke.key,
+            keystroke.key_char.as_deref(),
+            keystroke.modifiers,
+            searching,
+        ) {
             TypedKey::Char(ch) => {
                 set_modality(window, Modality::Keyboard, cx);
                 self.typeahead.push(ch, now);
                 let options = &self.options;
-                let labels: Vec<&str> = options.iter().map(|option| option.label.as_ref()).collect();
-                if let Some(ix) = self.typeahead.find(&labels, self.nav.highlight, |ix| !options[ix].disabled) {
+                let labels: Vec<&str> =
+                    options.iter().map(|option| option.label.as_ref()).collect();
+                if let Some(ix) = self
+                    .typeahead
+                    .find(&labels, self.nav.highlight, |ix| !options[ix].disabled)
+                {
                     self.nav.highlight = Some(ix);
                     self.scroll.scroll_to_item(ix);
                     cx.notify();
@@ -849,31 +935,50 @@ impl Render for SelectMenu {
                     .rounded(style.option_radius)
                     .text_size(rems(0.875))
                     .whitespace_nowrap()
-                    .when(highlight == Some(ix), |d| d.bg(style.highlight).text_color(style.highlight_foreground))
+                    .when(highlight == Some(ix), |d| {
+                        d.bg(style.highlight).text_color(style.highlight_foreground)
+                    })
                     .when(option.disabled, |d| d.opacity(DISABLED_OPACITY))
                     .when(!option.disabled, |d| {
-                        d.on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| this.hover(ix, cx)))
-                            // A press is pointer input, so the trigger the
-                            // pick gives focus back to shows no ring.
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                set_modality(window, Modality::Pointer, cx)
-                            })
-                            // A release picks, wherever the press came
-                            // (the trigger's included: one gesture).
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
-                                    this.release(ReleaseOver::Option(ix), event.position, cx)
-                                }),
-                            )
+                        d.on_mouse_move(
+                            cx.listener(move |this, _: &MouseMoveEvent, _, cx| this.hover(ix, cx)),
+                        )
+                        // A press is pointer input, so the trigger the
+                        // pick gives focus back to shows no ring.
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            set_modality(window, Modality::Pointer, cx)
+                        })
+                        // A release picks, wherever the press came
+                        // (the trigger's included: one gesture).
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                                this.release(ReleaseOver::Option(ix), event.position, cx)
+                            }),
+                        )
                     })
-                    .child(div().flex_1().min_w_0().truncate().child(option.label.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(option.label.clone()),
+                    )
                     .when(selected == Some(ix), |d| {
-                        d.child(div().absolute().right_2().flex().items_center().child(Icon::Check.size(SELECT_TICK_SIZE)))
+                        d.child(
+                            div()
+                                .absolute()
+                                .right_2()
+                                .flex()
+                                .items_center()
+                                .child(Icon::Check.size(SELECT_TICK_SIZE)),
+                        )
                     })
             })
             .collect();
-        let min_width = self.min_width.max(SELECT_MENU_MIN_WIDTH.to_pixels(window.rem_size()));
+        let min_width = self
+            .min_width
+            .max(SELECT_MENU_MIN_WIDTH.to_pixels(window.rem_size()));
 
         // SelectContent: min-w-[8rem] rounded-md border bg-popover
         // text-popover-foreground shadow-md, the viewport p-1. The options
@@ -888,7 +993,10 @@ impl Render for SelectMenu {
             .on_action(cx.listener(Self::confirm))
             .on_key_down(cx.listener(Self::key_down))
             // A press in the menu starts anew: the opening press is over.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.gesture = None))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, _| this.gesture = None),
+            )
             // A release outside the menu, the trigger included. The layer
             // blocks the pointer out there, so nothing beneath sees it.
             .on_mouse_up_out(
@@ -952,7 +1060,10 @@ mod tests {
     /// menu's typeahead moves the highlight, from the selection.
     #[test]
     fn typeahead_moves_the_selection_while_closed() {
-        let options: Vec<SelectOption> = ["bash", "fish", "foot"].into_iter().map(SelectOption::new).collect();
+        let options: Vec<SelectOption> = ["bash", "fish", "foot"]
+            .into_iter()
+            .map(SelectOption::new)
+            .collect();
         let t0 = Instant::now();
         let mut selection = Selection::new(Some(key("bash")));
         assert!(!selection.is_searching(t0));
@@ -960,23 +1071,41 @@ mod tests {
         assert_eq!(selection.type_char('f', t0, &options), Some(key("fish")));
         assert!(selection.is_searching(t0 + Duration::from_millis(500)));
         // `f` again, two seconds later: foot (a one-character query cycles).
-        assert_eq!(selection.type_char('f', t0 + Duration::from_secs(2), &options), Some(key("foot")));
+        assert_eq!(
+            selection.type_char('f', t0 + Duration::from_secs(2), &options),
+            Some(key("foot"))
+        );
         // `o` within the second: `fo`, still foot, so no change.
-        assert_eq!(selection.type_char('o', t0 + Duration::from_millis(2500), &options), None);
+        assert_eq!(
+            selection.type_char('o', t0 + Duration::from_millis(2500), &options),
+            None
+        );
         assert_eq!(selection.selected(), Some(&key("foot")));
         // Nothing starts with `z`: the selection stays and nothing is reported.
-        assert_eq!(selection.type_char('z', t0 + Duration::from_secs(5), &options), None);
+        assert_eq!(
+            selection.type_char('z', t0 + Duration::from_secs(5), &options),
+            None
+        );
         assert_eq!(selection.selected(), Some(&key("foot")));
         // Case-insensitive, and a disabled match is skipped.
-        assert_eq!(selection.type_char('B', t0 + Duration::from_secs(8), &options), Some(key("bash")));
+        assert_eq!(
+            selection.type_char('B', t0 + Duration::from_secs(8), &options),
+            Some(key("bash"))
+        );
         let mut fish_off = options.clone();
         fish_off[1].disabled = true;
-        assert_eq!(selection.type_char('f', t0 + Duration::from_secs(11), &fish_off), Some(key("foot")));
+        assert_eq!(
+            selection.type_char('f', t0 + Duration::from_secs(11), &fish_off),
+            Some(key("foot"))
+        );
         // Opening the menu forgets the query.
         selection.clear_typeahead();
         assert!(!selection.is_searching(t0 + Duration::from_secs(11)));
         // Typing names options by key, not label.
-        let keyed = [SelectOption::new("bash").key("1"), SelectOption::new("fish").key("2")];
+        let keyed = [
+            SelectOption::new("bash").key("1"),
+            SelectOption::new("fish").key("2"),
+        ];
         let mut by_id = Selection::new(Some(key("1")));
         assert_eq!(by_id.type_char('f', t0, &keyed), Some(key("2")));
     }
@@ -986,9 +1115,16 @@ mod tests {
     /// reads follows it.
     #[test]
     fn a_refresh_keeps_the_selection_by_key() {
-        let before = [SelectOption::new("bash"), SelectOption::new("fish"), SelectOption::new("foot")];
+        let before = [
+            SelectOption::new("bash"),
+            SelectOption::new("fish"),
+            SelectOption::new("foot"),
+        ];
         let mut selection = Selection::new(Some(before[1].key.clone()));
-        assert_eq!(option_keyed(&before, selection.selected().unwrap()), Some(1));
+        assert_eq!(
+            option_keyed(&before, selection.selected().unwrap()),
+            Some(1)
+        );
         // An option was inserted before fish.
         let after = [
             SelectOption::new("bash"),
@@ -1001,7 +1137,10 @@ mod tests {
         assert_eq!(option_keyed(&after, selection.selected().unwrap()), Some(2));
         // Keys of the owner's own: the label may change, the key holds.
         let mut profile = Selection::new(Some(key("p2")));
-        let renamed = [SelectOption::new("Shell").key("p1"), SelectOption::new("Work (ssh)").key("p2")];
+        let renamed = [
+            SelectOption::new("Shell").key("p1"),
+            SelectOption::new("Work (ssh)").key("p2"),
+        ];
         profile.retain(renamed.iter().map(|option| &option.key));
         assert_eq!(option_keyed(&renamed, profile.selected().unwrap()), Some(1));
         // Nothing selected stays nothing.
@@ -1015,7 +1154,11 @@ mod tests {
     #[test]
     fn a_refresh_without_the_key_clears_it() {
         let mut selection = Selection::new(Some(key("fish")));
-        let after = [SelectOption::new("bash"), SelectOption::new("foot"), SelectOption::new("zsh")];
+        let after = [
+            SelectOption::new("bash"),
+            SelectOption::new("foot"),
+            SelectOption::new("zsh"),
+        ];
         selection.retain(after.iter().map(|option| &option.key));
         assert_eq!(selection.selected(), None);
         // A shorter list that still has the key keeps it.
@@ -1044,9 +1187,18 @@ mod tests {
     #[test]
     fn typed_keys() {
         let none = Modifiers::default();
-        let shift = Modifiers { shift: true, ..Modifiers::default() };
-        let ctrl = Modifiers { control: true, ..Modifiers::default() };
-        let alt = Modifiers { alt: true, ..Modifiers::default() };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
         assert_eq!(typed_key("f", Some("f"), none, false), TypedKey::Char('f'));
         assert_eq!(typed_key("f", Some("F"), shift, false), TypedKey::Char('F'));
         assert_eq!(typed_key("é", Some("é"), none, true), TypedKey::Char('é'));
@@ -1054,14 +1206,20 @@ mod tests {
         assert_eq!(typed_key("space", None, none, false), TypedKey::Space);
         assert_eq!(typed_key("space", Some(" "), none, false), TypedKey::Space);
         assert_eq!(typed_key("space", None, none, true), TypedKey::Char(' '));
-        assert_eq!(typed_key("space", Some(" "), none, true), TypedKey::Char(' '));
+        assert_eq!(
+            typed_key("space", Some(" "), none, true),
+            TypedKey::Char(' ')
+        );
         // Modified keys are shortcuts, not characters.
         assert_eq!(typed_key("f", None, ctrl, false), TypedKey::Ignore);
         assert_eq!(typed_key("f", Some("f"), alt, false), TypedKey::Ignore);
         assert_eq!(typed_key("space", None, ctrl, false), TypedKey::Ignore);
         // Keys without a character, and control characters.
         assert_eq!(typed_key("down", None, none, false), TypedKey::Ignore);
-        assert_eq!(typed_key("enter", Some("\n"), none, false), TypedKey::Ignore);
+        assert_eq!(
+            typed_key("enter", Some("\n"), none, false),
+            TypedKey::Ignore
+        );
         assert_eq!(typed_key("tab", Some("\t"), none, true), TypedKey::Ignore);
         assert_eq!(typed_key("escape", None, none, true), TypedKey::Ignore);
         // A composed string is not one character.
@@ -1127,8 +1285,15 @@ mod tests {
         use crate::actions::default_bindings;
         use gpui::{Action, KeyContext, Keymap, Keystroke};
         let keymap = Keymap::new(default_bindings());
-        let contexts: Vec<KeyContext> = contexts.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
-        let press = Keystroke { modifiers: Modifiers::default(), key: key.into(), key_char: key_char.map(Into::into) };
+        let contexts: Vec<KeyContext> = contexts
+            .iter()
+            .map(|c| KeyContext::parse(c).unwrap())
+            .collect();
+        let press = Keystroke {
+            modifiers: Modifiers::default(),
+            key: key.into(),
+            key_char: key_char.map(Into::into),
+        };
         let (bindings, pending) = keymap.bindings_for_input(&[press], &contexts);
         assert!(!pending, "{key} starts a longer binding");
         if let Some(binding) = bindings.first() {
@@ -1172,7 +1337,11 @@ mod tests {
         ];
         for contexts in [&["UiList"][..], &["UiLayer", "UiFocusScope", "UiList"]] {
             for (key, key_char, expected) in table {
-                assert_eq!(on_closed_trigger(contexts, key, key_char), expected, "{key} ({key_char:?}) in {contexts:?}");
+                assert_eq!(
+                    on_closed_trigger(contexts, key, key_char),
+                    expected,
+                    "{key} ({key_char:?}) in {contexts:?}"
+                );
             }
         }
     }

@@ -21,18 +21,20 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, CursorStyle, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px, rems,
+    AnyElement, App, AppContext as _, ClickEvent, Context, CursorStyle, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, Keystroke,
+    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, px, rems,
 };
 
 use brindle_ui::{
-    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Combobox, Dialog, Dismiss, FocusRing as _, FocusStops, Icon,
-    Input, Select, TextInput, TextInputEvent, Tokens, TooltipFor as _,
+    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Combobox, Dialog, Dismiss, FocusRing as _,
+    FocusStops, Icon, Input, Select, TextInput, TextInputEvent, Tokens, TooltipFor as _,
 };
 
 use crate::actions::{
-    SettingsConfirm, SettingsDelete, SettingsDown, SettingsEdit, SettingsFirst, SettingsLast, SettingsNew, SettingsUp,
+    SettingsConfirm, SettingsDelete, SettingsDown, SettingsEdit, SettingsFirst, SettingsLast,
+    SettingsNew, SettingsUp,
 };
 use crate::config_edit::{self, Applied, ConfigEdit, FileText};
 use crate::theme::{Color, Theme};
@@ -59,7 +61,12 @@ pub enum Section {
     Clipboard,
 }
 
-const SECTIONS: [Section; 4] = [Section::Profiles, Section::Theme, Section::Fonts, Section::Clipboard];
+const SECTIONS: [Section; 4] = [
+    Section::Profiles,
+    Section::Theme,
+    Section::Fonts,
+    Section::Clipboard,
+];
 
 impl Section {
     fn label(self) -> &'static str {
@@ -146,7 +153,10 @@ pub enum Step {
 /// A section's answer to an operation, which [`Model`] takes as its step
 /// and its error line.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(clippy::large_enum_variant, reason = "a step on its way to the view, as `Step` is")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a step on its way to the view, as `Step` is"
+)]
 pub enum Reply {
     /// Nothing happened: the error line stays as it is.
     Quiet,
@@ -220,7 +230,11 @@ pub fn focus_target(placed_for: View, view: View, facts: FocusFacts) -> FocusMov
     if facts.on_sections && (section_changed || !moved) {
         return FocusMove::Stay;
     }
-    if moved || !facts.valid { FocusMove::Default } else { FocusMove::Stay }
+    if moved || !facts.valid {
+        FocusMove::Default
+    } else {
+        FocusMove::Stay
+    }
 }
 
 pub struct Model {
@@ -249,16 +263,33 @@ impl Model {
     ) -> Self {
         let themes = ThemesState::new(&config_path, text, active, fallback);
         let profiles = ProfilesState::new(&config_path, text, fallback_profiles, fallback_default);
-        let fonts = FontsState::new(text, (FontConfig::default(), UiFontConfig::default()), Vec::new());
+        let fonts = FontsState::new(
+            text,
+            (FontConfig::default(), UiFontConfig::default()),
+            Vec::new(),
+        );
         let clipboard = ClipboardState::new(text, ClipboardValues::default());
-        Self { config_path, section: Section::Profiles, themes, profiles, fonts, clipboard, error: None }
+        Self {
+            config_path,
+            section: Section::Profiles,
+            themes,
+            profiles,
+            fonts,
+            clipboard,
+            error: None,
+        }
     }
 
     /// The Fonts section's fonts, from `text`: `fallback`, the loaded
     /// config's, shown read-only when the file can't be parsed, and the
     /// `installed` families (GPUI's names), which decide what a family
     /// field shows and lists.
-    pub fn with_fonts(mut self, text: &FileText, fallback: (FontConfig, UiFontConfig), installed: Vec<String>) -> Self {
+    pub fn with_fonts(
+        mut self,
+        text: &FileText,
+        fallback: (FontConfig, UiFontConfig),
+        installed: Vec<String>,
+    ) -> Self {
         self.fonts = FontsState::new(text, fallback, installed);
         self
     }
@@ -352,7 +383,10 @@ impl Model {
             Section::Profiles => match self.profiles.list_mode() {
                 ListMode::List => {
                     let themes = self.themes.theme_names();
-                    self.profiles.start_edit(&themes).map(|()| Step::Nothing).into()
+                    self.profiles
+                        .start_edit(&themes)
+                        .map(|()| Step::Nothing)
+                        .into()
                 }
                 ListMode::Editor => self.profiles.save().into(),
                 ListMode::ConfirmDelete => self.profiles.delete_selected().into(),
@@ -402,7 +436,11 @@ impl Model {
             Section::Profiles => {
                 if self.profiles.list_mode() == ListMode::List {
                     let themes = self.themes.theme_names();
-                    let reply = self.profiles.start_new(&themes).map(|()| Step::Nothing).into();
+                    let reply = self
+                        .profiles
+                        .start_new(&themes)
+                        .map(|()| Step::Nothing)
+                        .into();
                     self.reply(reply);
                 }
             }
@@ -420,7 +458,11 @@ impl Model {
             Section::Profiles => {
                 if self.profiles.list_mode() == ListMode::List {
                     let themes = self.themes.theme_names();
-                    let reply = self.profiles.start_edit(&themes).map(|()| Step::Nothing).into();
+                    let reply = self
+                        .profiles
+                        .start_edit(&themes)
+                        .map(|()| Step::Nothing)
+                        .into();
                     self.reply(reply);
                 }
             }
@@ -435,7 +477,11 @@ impl Model {
     pub fn start_duplicate(&mut self) {
         if self.section == Section::Profiles && self.profiles.list_mode() == ListMode::List {
             let themes = self.themes.theme_names();
-            let reply = self.profiles.start_duplicate(&themes).map(|()| Step::Nothing).into();
+            let reply = self
+                .profiles
+                .start_duplicate(&themes)
+                .map(|()| Step::Nothing)
+                .into();
             self.reply(reply);
         }
     }
@@ -448,7 +494,11 @@ impl Model {
             Section::Fonts | Section::Clipboard => {}
             Section::Profiles => {
                 if self.profiles.list_mode() == ListMode::List {
-                    let reply = self.profiles.request_delete().map(|()| Step::Nothing).into();
+                    let reply = self
+                        .profiles
+                        .request_delete()
+                        .map(|()| Step::Nothing)
+                        .into();
                     self.reply(reply);
                 }
             }
@@ -563,14 +613,31 @@ impl Model {
 
     /// Home and end in the section list: the first or the `last` section.
     pub fn edge_section(&mut self, last: bool, text: &FileText) -> bool {
-        self.select_section(if last { SECTIONS[SECTIONS.len() - 1] } else { SECTIONS[0] }, text)
+        self.select_section(
+            if last {
+                SECTIONS[SECTIONS.len() - 1]
+            } else {
+                SECTIONS[0]
+            },
+            text,
+        )
     }
 
     /// Cycles through the sections (ctrl-tab).
     pub fn next_section(&mut self, forward: bool, text: &FileText) -> bool {
-        let ix = SECTIONS.iter().position(|s| *s == self.section).unwrap_or(0);
+        let ix = SECTIONS
+            .iter()
+            .position(|s| *s == self.section)
+            .unwrap_or(0);
         let n = SECTIONS.len();
-        self.select_section(SECTIONS[if forward { (ix + 1) % n } else { (ix + n - 1) % n }], text)
+        self.select_section(
+            SECTIONS[if forward {
+                (ix + 1) % n
+            } else {
+                (ix + n - 1) % n
+            }],
+            text,
+        )
     }
 
     /// Every theme a profile can choose: built-ins, then custom themes.
@@ -592,7 +659,12 @@ impl Model {
     /// now reads `text`: the section that asked rereads it, and the view
     /// learns what to tell the workspace. A failed write keeps the section
     /// as it was, with the error.
-    pub fn written(&mut self, edit: &ConfigEdit, result: Result<Applied, String>, text: &FileText) -> Outcome {
+    pub fn written(
+        &mut self,
+        edit: &ConfigEdit,
+        result: Result<Applied, String>,
+        text: &FileText,
+    ) -> Outcome {
         let applied = match result {
             Ok(applied) => applied,
             Err(e) => {
@@ -602,9 +674,9 @@ impl Model {
         };
         self.error = None;
         match edit {
-            ConfigEdit::SetGlobalTheme { .. } | ConfigEdit::SetFonts(_) | ConfigEdit::SetClipboard(_) => {
-                Outcome::Applied
-            }
+            ConfigEdit::SetGlobalTheme { .. }
+            | ConfigEdit::SetFonts(_)
+            | ConfigEdit::SetClipboard(_) => Outcome::Applied,
             ConfigEdit::SaveTheme { .. } | ConfigEdit::DeleteTheme { .. } => {
                 self.themes.written(edit, &self.config_path, text);
                 if self.section == Section::Theme {
@@ -612,8 +684,11 @@ impl Model {
                 }
                 Outcome::Written
             }
-            ConfigEdit::SaveProfile { .. } | ConfigEdit::DeleteProfile { .. } | ConfigEdit::MoveProfile { .. } => {
-                self.profiles.written(edit, applied, &self.config_path, text);
+            ConfigEdit::SaveProfile { .. }
+            | ConfigEdit::DeleteProfile { .. }
+            | ConfigEdit::MoveProfile { .. } => {
+                self.profiles
+                    .written(edit, applied, &self.config_path, text);
                 Outcome::Written
             }
         }
@@ -666,7 +741,11 @@ impl Model {
     /// focused control, which an editor or a form reports as its `field=`
     /// (`""` for none); `open` is an open family list's field, search and
     /// highlighted option, for the Fonts section's line.
-    pub fn describe_open(&self, field: Option<&str>, open: Option<(fonts::FontField, String, Option<String>)>) -> String {
+    pub fn describe_open(
+        &self,
+        field: Option<&str>,
+        open: Option<(fonts::FontField, String, Option<String>)>,
+    ) -> String {
         let field = field.unwrap_or("");
         match self.section {
             Section::Fonts => self.fonts.describe(&self.error, field, open),
@@ -783,11 +862,19 @@ fn footer_buttons(view: View) -> &'static [Btn] {
         View::Theme(ListMode::ConfirmDelete) | View::Profiles(ListMode::ConfirmDelete) => {
             &[Btn::Keep, Btn::ConfirmDelete]
         }
-        View::Theme(ListMode::Editor) | View::Profiles(ListMode::Editor) => &[Btn::Discard, Btn::Save],
-        View::Theme(ListMode::List) => &[Btn::New, Btn::Edit, Btn::Delete, Btn::Cancel, Btn::Apply],
-        View::Profiles(ListMode::List) => {
-            &[Btn::New, Btn::Duplicate, Btn::Edit, Btn::Delete, Btn::Up, Btn::Down, Btn::Close]
+        View::Theme(ListMode::Editor) | View::Profiles(ListMode::Editor) => {
+            &[Btn::Discard, Btn::Save]
         }
+        View::Theme(ListMode::List) => &[Btn::New, Btn::Edit, Btn::Delete, Btn::Cancel, Btn::Apply],
+        View::Profiles(ListMode::List) => &[
+            Btn::New,
+            Btn::Duplicate,
+            Btn::Edit,
+            Btn::Delete,
+            Btn::Up,
+            Btn::Down,
+            Btn::Close,
+        ],
     }
 }
 
@@ -862,7 +949,9 @@ impl FocusStops for SettingsDialog {
         let mut stops = vec![self.sections_handle.clone()];
         let view = self.model.view();
         match view {
-            View::Theme(ListMode::List) | View::Profiles(ListMode::List) => stops.push(self.list_handle.clone()),
+            View::Theme(ListMode::List) | View::Profiles(ListMode::List) => {
+                stops.push(self.list_handle.clone())
+            }
             View::Theme(ListMode::Editor) => {
                 for (field, input) in &self.fields {
                     stops.push(input.focus_handle(cx));
@@ -876,7 +965,12 @@ impl FocusStops for SettingsDialog {
             View::Clipboard => stops.extend(self.clipboard_field_stops()),
             View::Theme(ListMode::ConfirmDelete) | View::Profiles(ListMode::ConfirmDelete) => {}
         }
-        stops.extend(footer_buttons(view).iter().filter(|b| self.model.enabled(**b)).map(|b| self.button_handle(*b)));
+        stops.extend(
+            footer_buttons(view)
+                .iter()
+                .filter(|b| self.model.enabled(**b))
+                .map(|b| self.button_handle(*b)),
+        );
         stops.push(self.close_handle.clone());
         stops
     }
@@ -921,7 +1015,10 @@ impl SettingsDialog {
             font_choices: Vec::new(),
             _font_subscriptions: Vec::new(),
             font_previewed: None,
-            clipboard_handles: clipboard::CLIPBOARD_FIELDS.iter().map(|&f| (f, cx.focus_handle())).collect(),
+            clipboard_handles: clipboard::CLIPBOARD_FIELDS
+                .iter()
+                .map(|&f| (f, cx.focus_handle()))
+                .collect(),
             placed_for,
             scrolled_to: None,
         }
@@ -930,14 +1027,22 @@ impl SettingsDialog {
     /// The dialog's `--dump-screen-after` line, with the focused control
     /// as an editor's `field=`, and an open family list's search.
     pub fn describe(&self, window: &Window, cx: &App) -> String {
-        self.model.describe_open(self.focused_label(window, cx), self.open_font_list(cx))
+        self.model
+            .describe_open(self.focused_label(window, cx), self.open_font_list(cx))
     }
 
     /// The editor input that has keyboard focus, or a Fonts field's (an
     /// open family list's search included).
     pub fn focused_input(&self, window: &Window, cx: &App) -> Option<Entity<TextInput>> {
-        let mut inputs = self.fields.iter().map(|(_, i)| i).chain(self.profile_inputs.iter().map(|(_, i)| i));
-        inputs.find(|f| f.read(cx).is_focused(window)).cloned().or_else(|| self.focused_font_input(window, cx))
+        let mut inputs = self
+            .fields
+            .iter()
+            .map(|(_, i)| i)
+            .chain(self.profile_inputs.iter().map(|(_, i)| i));
+        inputs
+            .find(|f| f.read(cx).is_focused(window))
+            .cloned()
+            .or_else(|| self.focused_font_input(window, cx))
     }
 
     /// The name of the focused control: an editor field's label, a
@@ -949,10 +1054,18 @@ impl SettingsDialog {
         if self.list_handle.is_focused(window) {
             return Some("list");
         }
-        if let Some((field, _)) = self.fields.iter().find(|(_, f)| f.read(cx).is_focused(window)) {
+        if let Some((field, _)) = self
+            .fields
+            .iter()
+            .find(|(_, f)| f.read(cx).is_focused(window))
+        {
             return themes::field_label(*field);
         }
-        if let Some((field, _)) = self.profile_inputs.iter().find(|(_, i)| i.read(cx).is_focused(window)) {
+        if let Some((field, _)) = self
+            .profile_inputs
+            .iter()
+            .find(|(_, i)| i.read(cx).is_focused(window))
+        {
             return Some(field.label());
         }
         // A select whose menu is open still counts as the focused field.
@@ -985,24 +1098,36 @@ impl SettingsDialog {
     }
 
     fn button_handle(&self, b: Btn) -> FocusHandle {
-        self.buttons.iter().find(|(btn, _)| *btn == b).map(|(_, h)| h.clone()).expect("every button has a handle")
+        self.buttons
+            .iter()
+            .find(|(btn, _)| *btn == b)
+            .map(|(_, h)| h.clone())
+            .expect("every button has a handle")
     }
 
     /// Whether a button or the close `X` has focus.
     fn button_focused(&self, window: &Window) -> bool {
-        self.close_handle.is_focused(window) || self.buttons.iter().any(|(_, h)| h.is_focused(window))
+        self.close_handle.is_focused(window)
+            || self.buttons.iter().any(|(_, h)| h.is_focused(window))
     }
 
     /// The theme editor's input for `field`.
     fn theme_input(&self, field: FieldId) -> Option<&Entity<TextInput>> {
-        self.fields.iter().find(|(f, _)| *f == field).map(|(_, i)| i)
+        self.fields
+            .iter()
+            .find(|(f, _)| *f == field)
+            .map(|(_, i)| i)
     }
 
     /// The editor's field stops, in order; the first takes focus when the
     /// editor opens. Empty outside an editor.
     fn field_stops(&self, cx: &App) -> Vec<FocusHandle> {
         match self.model.view() {
-            View::Theme(ListMode::Editor) => self.fields.iter().map(|(_, f)| f.focus_handle(cx)).collect(),
+            View::Theme(ListMode::Editor) => self
+                .fields
+                .iter()
+                .map(|(_, f)| f.focus_handle(cx))
+                .collect(),
             View::Profiles(ListMode::Editor) => self.profile_field_stops(cx),
             View::Fonts => self.font_field_stops(cx),
             View::Clipboard => self.clipboard_field_stops(),
@@ -1017,16 +1142,21 @@ impl SettingsDialog {
     fn default_focus(&self, cx: &App) -> FocusHandle {
         match self.model.mode_kind() {
             ModeKind::List => self.list_handle.clone(),
-            ModeKind::Editor | ModeKind::ConfirmDelete | ModeKind::Form => {
-                self.field_stops(cx).into_iter().next().unwrap_or_else(|| self.focus_handle.clone())
-            }
+            ModeKind::Editor | ModeKind::ConfirmDelete | ModeKind::Form => self
+                .field_stops(cx)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| self.focus_handle.clone()),
         }
     }
 
     /// Whether a select's menu or a family list is open; it holds focus
     /// while it is.
     fn menu_open(&self, cx: &App) -> bool {
-        self.profile_selects.iter().any(|(_, s)| s.read(cx).is_open()) || self.font_list_open(cx)
+        self.profile_selects
+            .iter()
+            .any(|(_, s)| s.read(cx).is_open())
+            || self.font_list_open(cx)
     }
 
     /// Moves focus where [`focus_target`] says, once the model changed.
@@ -1037,7 +1167,9 @@ impl SettingsDialog {
         let facts = FocusFacts {
             menu_open: self.menu_open(cx),
             on_sections: self.sections_handle.is_focused(window),
-            valid: window.focused(cx).is_some_and(|f| f == self.focus_handle || stops.contains(&f)),
+            valid: window
+                .focused(cx)
+                .is_some_and(|f| f == self.focus_handle || stops.contains(&f)),
         };
         match focus_target(placed_for, view, facts) {
             FocusMove::Stay => {}
@@ -1075,7 +1207,9 @@ impl SettingsDialog {
     /// Shows the model's values in the selects: a refused write leaves the
     /// model as it was, and a reload or a newly opened editor sets them.
     fn sync_selects(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.model.profiles.editor() else { return };
+        let Some(editor) = self.model.profiles.editor() else {
+            return;
+        };
         for (field, select) in &self.profile_selects {
             let current = editor.choice_index(*field);
             if select.read(cx).selected() != current {
@@ -1086,12 +1220,21 @@ impl SettingsDialog {
 
     /// The select behind a profile choice field.
     fn choice_select(&self, field: profiles::Field) -> Option<Entity<Select>> {
-        self.profile_selects.iter().find(|(f, _)| *f == field).map(|(_, s)| s.clone())
+        self.profile_selects
+            .iter()
+            .find(|(f, _)| *f == field)
+            .map(|(_, s)| s.clone())
     }
 
     /// Option `ix` of a profile choice field was chosen: change the edited
     /// profile.
-    fn apply_choice(&mut self, field: profiles::Field, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_choice(
+        &mut self,
+        field: profiles::Field,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.edit_profile(window, cx, |e| e.choose(field, ix));
     }
 
@@ -1109,7 +1252,11 @@ impl SettingsDialog {
             return;
         }
         // The name sits above the scrolling color rows.
-        if let Some((FieldId::Color(ix), _)) = self.fields.iter().find(|(_, f)| f.read(cx).is_focused(window)) {
+        if let Some((FieldId::Color(ix), _)) = self
+            .fields
+            .iter()
+            .find(|(_, f)| f.read(cx).is_focused(window))
+        {
             self.editor_scroll.scroll_to_item(*ix);
         }
         self.scroll_to_focused_profile_field(window, cx);
@@ -1124,7 +1271,9 @@ impl SettingsDialog {
             cx.emit(SettingsEvent::Preview(preview));
         }
         let profile = self.model.profile_preview();
-        let shown = profile.as_ref().map(|(name, p)| (name.clone(), p.theme.clone(), p.font_size));
+        let shown = profile
+            .as_ref()
+            .map(|(name, p)| (name.clone(), p.theme.clone(), p.font_size));
         if shown != self.profile_previewed {
             self.profile_previewed = shown;
             cx.emit(SettingsEvent::ProfilePreview(profile));
@@ -1149,12 +1298,16 @@ impl SettingsDialog {
         if self.fields.is_empty() {
             for (field, text) in texts {
                 let input = cx.new(|cx| TextInput::new(&text, cx));
-                let changed = cx.subscribe_in(&input, window, move |this, input, _: &TextInputEvent, _, cx| {
-                    let text = input.read(cx).text().to_string();
-                    this.model.set_field(field, &text);
-                    this.preview(cx);
-                    cx.notify();
-                });
+                let changed = cx.subscribe_in(
+                    &input,
+                    window,
+                    move |this, input, _: &TextInputEvent, _, cx| {
+                        let text = input.read(cx).text().to_string();
+                        this.model.set_field(field, &text);
+                        this.preview(cx);
+                        cx.notify();
+                    },
+                );
                 self._field_subscriptions.push(changed);
                 self.fields.push((field, input));
             }
@@ -1318,12 +1471,18 @@ impl SettingsDialog {
     /// which would clip it.
     fn list_frame(&self, list: impl IntoElement, window: &Window, cx: &App) -> gpui::Div {
         let ring = brindle_ui::focus_ring(&cx.ui_theme());
-        let shown = brindle_ui::shows_ring(self.list_handle.is_focused(window), brindle_ui::modality(window, cx), false);
+        let shown = brindle_ui::shows_ring(
+            self.list_handle.is_focused(window),
+            brindle_ui::modality(window, cx),
+            false,
+        );
         let handle = self.list_handle.clone();
         div()
             .key_context("SettingsList")
             .track_focus(&self.list_handle)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| brindle_ui::focus_from_pointer(&handle, window, cx))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                brindle_ui::focus_from_pointer(&handle, window, cx)
+            })
             .relative()
             .flex()
             .flex_col()
@@ -1349,7 +1508,9 @@ impl SettingsDialog {
             .size(ButtonSize::Sm)
             .disabled(!self.model.enabled(b))
             .focus(&self.button_handle(b))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx)),
+            )
     }
 
     fn swatch(color: Option<Color>, size: f32, t: &Tokens) -> impl IntoElement {
@@ -1369,95 +1530,167 @@ impl SettingsDialog {
         let themes = &self.model.themes;
         let (selected_row, active_row) = (themes.selected_index(), self.model.active_row());
 
-        let rows = themes.entries().iter().enumerate().map(|(ix, entry)| {
-            let selected = selected_row == Some(ix);
-            let active = active_row == Some(ix);
-            let readable = entry.theme.is_ok();
-            let mut row = div()
-                .id(("theme", ix))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_1p5()
-                .rounded_md()
-                .when(selected, |d| d.bg(t.accent))
-                .when(readable, |d| {
-                    d.when(!selected, |d| d.hover(|d| d.bg(t.accent.opacity(0.5)))).on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                        this.model.select(ix);
-                        if e.click_count() >= 2 {
-                            let step = this.model.confirm();
-                            this.step(step, window, cx);
-                        } else {
-                            this.changed(window, cx);
-                        }
-                    }))
-                });
-            row = match &entry.theme {
-                Ok(theme) => row.child(
+        let rows = themes
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(ix, entry)| {
+                let selected = selected_row == Some(ix);
+                let active = active_row == Some(ix);
+                let readable = entry.theme.is_ok();
+                let mut row = div()
+                    .id(("theme", ix))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .when(selected, |d| d.bg(t.accent))
+                    .when(readable, |d| {
+                        d.when(!selected, |d| d.hover(|d| d.bg(t.accent.opacity(0.5))))
+                            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                                this.model.select(ix);
+                                if e.click_count() >= 2 {
+                                    let step = this.model.confirm();
+                                    this.step(step, window, cx);
+                                } else {
+                                    this.changed(window, cx);
+                                }
+                            }))
+                    });
+                row = match &entry.theme {
+                    Ok(theme) => row.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_0p5()
+                            .p_1()
+                            .rounded_sm()
+                            .bg(theme.background.hsla())
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_xs()
+                                    .text_color(theme.foreground.hsla())
+                                    .child("Aa"),
+                            )
+                            .children((1..7).map(|i| {
+                                div().size(px(8.0)).rounded_full().bg(theme.ansi[i].hsla())
+                            })),
+                    ),
+                    Err(_) => row.child(
+                        div()
+                            .w(px(84.0))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(t.destructive)
+                            .child("unreadable"),
+                    ),
+                };
+                row.child(
                     div()
                         .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_0p5()
-                        .p_1()
-                        .rounded_sm()
-                        .bg(theme.background.hsla())
-                        .child(div().px_1().text_xs().text_color(theme.foreground.hsla()).child("Aa"))
-                        .children((1..7).map(|i| div().size(px(8.0)).rounded_full().bg(theme.ansi[i].hsla()))),
-                ),
-                Err(_) => row.child(div().w(px(84.0)).flex_none().text_xs().text_color(t.destructive).child("unreadable")),
-            };
-            row.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_color(if readable { fg } else { muted }).child(SharedString::from(entry.name.clone())))
-                    .when_some(entry.theme.as_ref().err(), |d, err| {
-                        d.child(div().text_xs().text_color(muted).child(SharedString::from(err.clone())))
-                    }),
-            )
-            .when(entry.custom, |d| d.child(div().flex_none().text_xs().text_color(muted).child("custom")))
-            .when(!entry.custom, |d| {
-                d.child(
-                    div()
-                        .id(("theme-lock", ix))
-                        .flex_none()
-                        .child(Icon::Lock.size(rems(0.875)).color(muted))
-                        .tooltip_for("Built in: New makes an editable copy", None),
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_color(if readable { fg } else { muted })
+                                .child(SharedString::from(entry.name.clone())),
+                        )
+                        .when_some(entry.theme.as_ref().err(), |d, err| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(SharedString::from(err.clone())),
+                            )
+                        }),
                 )
+                .when(entry.custom, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("custom"),
+                    )
+                })
+                .when(!entry.custom, |d| {
+                    d.child(
+                        div()
+                            .id(("theme-lock", ix))
+                            .flex_none()
+                            .child(Icon::Lock.size(rems(0.875)).color(muted))
+                            .tooltip_for("Built in: New makes an editable copy", None),
+                    )
+                })
+                .when(active, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(t.primary)
+                            .child("● active"),
+                    )
+                })
             })
-            .when(active, |d| d.child(div().flex_none().text_xs().text_color(t.primary).child("● active")))
-        })
-        .collect::<Vec<_>>();
+            .collect::<Vec<_>>();
 
         let confirming = themes.list_mode() == ListMode::ConfirmDelete;
         let footer = if confirming {
-            let name = themes.selected_entry().map(|e| e.name.clone()).unwrap_or_default();
+            let name = themes
+                .selected_entry()
+                .map(|e| e.name.clone())
+                .unwrap_or_default();
             self.confirm_footer(format!("Delete {name:?}?"), cx)
         } else {
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(self.button(Btn::New, "New (n)", ButtonVariant::Outline, cx, |this, window, cx| {
-                    this.list_op(ListOp::New, window, cx)
-                }))
-                .child(self.button(Btn::Edit, "Edit (e)", ButtonVariant::Outline, cx, |this, window, cx| {
-                    this.list_op(ListOp::Edit, window, cx)
-                }))
-                .child(self.button(Btn::Delete, "Delete (d)", ButtonVariant::Destructive, cx, |this, window, cx| {
-                    this.list_op(ListOp::Delete, window, cx)
-                }))
+                .child(self.button(
+                    Btn::New,
+                    "New (n)",
+                    ButtonVariant::Outline,
+                    cx,
+                    |this, window, cx| this.list_op(ListOp::New, window, cx),
+                ))
+                .child(self.button(
+                    Btn::Edit,
+                    "Edit (e)",
+                    ButtonVariant::Outline,
+                    cx,
+                    |this, window, cx| this.list_op(ListOp::Edit, window, cx),
+                ))
+                .child(self.button(
+                    Btn::Delete,
+                    "Delete (d)",
+                    ButtonVariant::Destructive,
+                    cx,
+                    |this, window, cx| this.list_op(ListOp::Delete, window, cx),
+                ))
                 .child(div().flex_1())
-                .child(self.button(Btn::Cancel, "Cancel", ButtonVariant::Outline, cx, |_, _, cx| cx.emit(DismissEvent)))
-                .child(self.button(Btn::Apply, "Apply", ButtonVariant::Default, cx, |this, window, cx| {
-                    let step = this.model.confirm();
-                    this.step(step, window, cx);
-                }))
+                .child(self.button(
+                    Btn::Cancel,
+                    "Cancel",
+                    ButtonVariant::Outline,
+                    cx,
+                    |_, _, cx| cx.emit(DismissEvent),
+                ))
+                .child(self.button(
+                    Btn::Apply,
+                    "Apply",
+                    ButtonVariant::Default,
+                    cx,
+                    |this, window, cx| {
+                        let step = this.model.confirm();
+                        this.step(step, window, cx);
+                    },
+                ))
         };
 
         div()
@@ -1466,20 +1699,27 @@ impl SettingsDialog {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(div().text_xs().text_color(muted).child("Pick a theme to preview it; Apply makes it the default."))
-            .child(self.list_frame(
+            .child(
                 div()
-                    .id("theme-list")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.list_scroll)
-                    .children(rows),
-                window,
-                cx,
-            ))
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Pick a theme to preview it; Apply makes it the default."),
+            )
+            .child(
+                self.list_frame(
+                    div()
+                        .id("theme-list")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.list_scroll)
+                        .children(rows),
+                    window,
+                    cx,
+                ),
+            )
             .child(footer)
             .into_any_element()
     }
@@ -1491,23 +1731,41 @@ impl SettingsDialog {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().min_w_0().text_color(fg).child(SharedString::from(question)))
-            .child(self.button(Btn::Keep, "Keep", ButtonVariant::Outline, cx, |this, window, cx| {
-                let step = this.model.cancel();
-                this.step(step, window, cx);
-            }))
-            .child(self.button(Btn::ConfirmDelete, "Delete (enter)", ButtonVariant::Destructive, cx, |this, window, cx| {
-                let step = this.model.confirm();
-                this.step(step, window, cx);
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(fg)
+                    .child(SharedString::from(question)),
+            )
+            .child(self.button(
+                Btn::Keep,
+                "Keep",
+                ButtonVariant::Outline,
+                cx,
+                |this, window, cx| {
+                    let step = this.model.cancel();
+                    this.step(step, window, cx);
+                },
+            ))
+            .child(self.button(
+                Btn::ConfirmDelete,
+                "Delete (enter)",
+                ButtonVariant::Destructive,
+                cx,
+                |this, window, cx| {
+                    let step = this.model.confirm();
+                    this.step(step, window, cx);
+                },
+            ))
     }
 
     /// Theme editor field `field`'s input, framed, red when `invalid`.
     fn render_field(&self, field: FieldId, invalid: bool) -> impl IntoElement {
-        div()
-            .flex_1()
-            .min_w_0()
-            .children(self.theme_input(field).map(|input| Input::new(input).invalid(invalid)))
+        div().flex_1().min_w_0().children(
+            self.theme_input(field)
+                .map(|input| Input::new(input).invalid(invalid)),
+        )
     }
 
     fn render_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
@@ -1515,32 +1773,42 @@ impl SettingsDialog {
         let muted = t.muted_foreground;
         let name_error = self.model.themes.name_error(editor);
 
-        let label = |text: SharedString| div().w(px(150.0)).flex_none().text_color(muted).child(text);
-        let rows = SLOTS.iter().enumerate().map(|(ix, slot)| {
-            let invalid = editor.parse_color(ix).is_err();
-            let color = slot.get(&editor.current);
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .child(label(slot.label().into()))
-                .child(Self::swatch(color, 18.0, &t))
-                .child(self.render_field(FieldId::Color(ix), invalid))
-                .when(slot.optional(), |d| {
-                    d.child(self.button(Btn::Clear, "Clear", ButtonVariant::Outline, cx, |this, window, cx| {
-                        if let Some(field) = this.model.clear_selection_foreground()
-                            && let Some(input) = this.theme_input(field).cloned()
-                        {
-                            input.update(cx, |input, cx| input.set_text("", cx));
-                            // Clear is disabled now: focus its field.
-                            window.focus(&input.focus_handle(cx));
-                        }
-                        this.changed(window, cx);
-                    }))
-                })
-        })
-        .collect::<Vec<_>>();
+        let label =
+            |text: SharedString| div().w(px(150.0)).flex_none().text_color(muted).child(text);
+        let rows = SLOTS
+            .iter()
+            .enumerate()
+            .map(|(ix, slot)| {
+                let invalid = editor.parse_color(ix).is_err();
+                let color = slot.get(&editor.current);
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .child(label(slot.label().into()))
+                    .child(Self::swatch(color, 18.0, &t))
+                    .child(self.render_field(FieldId::Color(ix), invalid))
+                    .when(slot.optional(), |d| {
+                        d.child(self.button(
+                            Btn::Clear,
+                            "Clear",
+                            ButtonVariant::Outline,
+                            cx,
+                            |this, window, cx| {
+                                if let Some(field) = this.model.clear_selection_foreground()
+                                    && let Some(input) = this.theme_input(field).cloned()
+                                {
+                                    input.update(cx, |input, cx| input.set_text("", cx));
+                                    // Clear is disabled now: focus its field.
+                                    window.focus(&input.focus_handle(cx));
+                                }
+                                this.changed(window, cx);
+                            },
+                        ))
+                    })
+            })
+            .collect::<Vec<_>>();
 
         div()
             .flex()
@@ -1548,7 +1816,11 @@ impl SettingsDialog {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(div().text_color(t.foreground).child(SharedString::from(editor.title())))
+            .child(
+                div()
+                    .text_color(t.foreground)
+                    .child(SharedString::from(editor.title())),
+            )
             .child(
                 div()
                     .flex()
@@ -1557,7 +1829,14 @@ impl SettingsDialog {
                     .child(label("Name".into()))
                     .child(self.render_field(FieldId::Name, name_error.is_some())),
             )
-            .when_some(name_error, |d, e| d.child(div().text_xs().text_color(t.destructive).child(SharedString::from(e))))
+            .when_some(name_error, |d, e| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(t.destructive)
+                        .child(SharedString::from(e)),
+                )
+            })
             .child(
                 div()
                     .id("editor-fields")
@@ -1575,7 +1854,14 @@ impl SettingsDialog {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).child("tab moves between fields · #rrggbb or #rgb"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("tab moves between fields · #rrggbb or #rgb"),
+                    )
                     .child(self.editor_buttons(cx)),
             )
             .into_any_element()
@@ -1587,14 +1873,26 @@ impl SettingsDialog {
             .flex()
             .flex_none()
             .gap_2()
-            .child(self.button(Btn::Discard, "Discard", ButtonVariant::Outline, cx, |this, window, cx| {
-                let step = this.model.cancel();
-                this.step(step, window, cx);
-            }))
-            .child(self.button(Btn::Save, "Save", ButtonVariant::Default, cx, |this, window, cx| {
-                let step = this.model.confirm();
-                this.step(step, window, cx);
-            }))
+            .child(self.button(
+                Btn::Discard,
+                "Discard",
+                ButtonVariant::Outline,
+                cx,
+                |this, window, cx| {
+                    let step = this.model.cancel();
+                    this.step(step, window, cx);
+                },
+            ))
+            .child(self.button(
+                Btn::Save,
+                "Save",
+                ButtonVariant::Default,
+                cx,
+                |this, window, cx| {
+                    let step = this.model.confirm();
+                    this.step(step, window, cx);
+                },
+            ))
     }
 }
 
@@ -1617,8 +1915,11 @@ impl Render for SettingsDialog {
         // focused tab is the shown section, ringed while focus came from
         // the keyboard.
         let ring = brindle_ui::focus_ring(&t);
-        let ring_shown =
-            brindle_ui::shows_ring(self.sections_handle.is_focused(window), brindle_ui::modality(window, cx), false);
+        let ring_shown = brindle_ui::shows_ring(
+            self.sections_handle.is_focused(window),
+            brindle_ui::modality(window, cx),
+            false,
+        );
         let sections = SECTIONS.iter().map(|&section| {
             div()
                 .id(section.label())
@@ -1626,10 +1927,19 @@ impl Render for SettingsDialog {
                 .px_3()
                 .py_1p5()
                 .rounded_md()
-                .when(section == current, |d| d.bg(t.accent).text_color(t.accent_foreground))
-                .when(section != current, |d| d.text_color(t.foreground).hover(|d| d.bg(t.accent.opacity(0.5))))
+                .when(section == current, |d| {
+                    d.bg(t.accent).text_color(t.accent_foreground)
+                })
+                .when(section != current, |d| {
+                    d.text_color(t.foreground)
+                        .hover(|d| d.bg(t.accent.opacity(0.5)))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.switch_section(|model, text| model.select_section(section, text), window, cx);
+                    this.switch_section(
+                        |model, text| model.select_section(section, text),
+                        window,
+                        cx,
+                    );
                 }))
                 .focus_ring(ring_shown && section == current, ring, window)
                 .child(section.label())
@@ -1667,55 +1977,57 @@ impl Render for SettingsDialog {
                     .p_4()
                     .gap_3()
                     .close_focus(&self.close_handle)
-                    .on_close(cx.listener(|this, _: &ClickEvent, window, cx| this.request_close(window, cx)))
-                    .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .key_context("SettingsSections")
-                            .track_focus(&self.sections_handle)
-                            // A press on a section focuses the list, as a
-                            // press on a tab focuses it, without a ring.
-                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                brindle_ui::focus_from_pointer(&sections_handle, window, cx)
-                            })
-                            .flex()
-                            .flex_col()
-                            .flex_none()
-                            .w(px(140.0))
-                            .p_2()
-                            .gap_1()
-                            .border_r_1()
-                            .border_color(t.border)
-                            .children(sections),
-                    )
+                    .on_close(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.request_close(window, cx)
+                    }))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
                             .flex_1()
-                            .min_w_0()
-                            .p_3()
-                            .gap_2()
-                            .child(content)
-                            .when_some(self.model.error.clone(), |d, e| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_md()
-                                        .text_xs()
-                                        .bg(t.destructive.opacity(0.25))
-                                        .text_color(t.foreground)
-                                        .child(SharedString::from(e)),
-                                )
-                            }),
+                            .min_h_0()
+                            .child(
+                                div()
+                                    .key_context("SettingsSections")
+                                    .track_focus(&self.sections_handle)
+                                    // A press on a section focuses the list, as a
+                                    // press on a tab focuses it, without a ring.
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        brindle_ui::focus_from_pointer(&sections_handle, window, cx)
+                                    })
+                                    .flex()
+                                    .flex_col()
+                                    .flex_none()
+                                    .w(px(140.0))
+                                    .p_2()
+                                    .gap_1()
+                                    .border_r_1()
+                                    .border_color(t.border)
+                                    .children(sections),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .p_3()
+                                    .gap_2()
+                                    .child(content)
+                                    .when_some(self.model.error.clone(), |d, e| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .text_xs()
+                                                .bg(t.destructive.opacity(0.25))
+                                                .text_color(t.foreground)
+                                                .child(SharedString::from(e)),
+                                        )
+                                    }),
+                            ),
                     ),
-            ),
             )
     }
 }
@@ -1754,7 +2066,9 @@ background = "nope"
 
     impl File {
         fn new(text: &str) -> Self {
-            Self { text: Some(text.to_string()) }
+            Self {
+                text: Some(text.to_string()),
+            }
         }
 
         fn read(&self) -> FileText {
@@ -1767,7 +2081,14 @@ background = "nope"
 
         /// A model as the dialog opens: on the Profiles section.
         fn opened(&self, active: &str) -> Model {
-            Model::new(path(), &self.read(), active.into(), BTreeMap::new(), Vec::new(), None)
+            Model::new(
+                path(),
+                &self.read(),
+                active.into(),
+                BTreeMap::new(),
+                Vec::new(),
+                None,
+            )
         }
 
         /// A model on the Theme section, where the theme tests start.
@@ -1834,7 +2155,10 @@ background = "nope"
 
     /// A second profile after Shell, for the profile operations.
     fn two_profiles() -> String {
-        CONFIG.replace("name = \"Shell\"\n", "name = \"Shell\"\n\n[[profiles]]\nname = \"Work\"\n")
+        CONFIG.replace(
+            "name = \"Shell\"\n",
+            "name = \"Shell\"\n\n[[profiles]]\nname = \"Work\"\n",
+        )
     }
 
     fn selected_theme(model: &Model) -> &str {
@@ -1842,11 +2166,19 @@ background = "nope"
     }
 
     fn names(model: &Model) -> Vec<&str> {
-        model.themes.entries().iter().map(|e| e.name.as_str()).collect()
+        model
+            .themes
+            .entries()
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect()
     }
 
     fn editor(model: &Model) -> &Editor {
-        model.themes.editor().unwrap_or_else(|| panic!("not editing: {}", model.describe("")))
+        model
+            .themes
+            .editor()
+            .unwrap_or_else(|| panic!("not editing: {}", model.describe("")))
     }
 
     /// The section list's keys: down and up step and wrap (Radix's `loop`),
@@ -1878,7 +2210,10 @@ background = "nope"
         let mut model = f.model("mine");
         model.move_selection(true);
         assert_eq!(f.confirm(&mut model), Outcome::Applied);
-        assert_eq!(f.text(), CONFIG.replace("theme = \"mine\"", "theme = \"spare\""));
+        assert_eq!(
+            f.text(),
+            CONFIG.replace("theme = \"mine\"", "theme = \"spare\"")
+        );
     }
 
     /// The Theme section's error line shows the note once the section is
@@ -1890,7 +2225,10 @@ background = "nope"
         assert_eq!(model.error, None, "the Profiles section is shown first");
         f.section(&mut model, Section::Theme);
         let error = model.error.clone().unwrap();
-        assert!(error.starts_with("themes in ") && error.ends_with(" is not a table"), "{error}");
+        assert!(
+            error.starts_with("themes in ") && error.ends_with(" is not a table"),
+            "{error}"
+        );
         assert!(model.describe_open(None, None).contains("is not a table"));
         f.section(&mut model, Section::Profiles);
         assert_eq!(model.error, None);
@@ -1942,9 +2280,17 @@ background = "nope"
         // A refused write keeps the editor, with the error.
         model.start_edit();
         let step = model.confirm();
-        let Step::Write(edit) = step else { panic!("a save") };
-        assert_eq!(model.written(&edit, Err("writing: denied".into()), &f.read()), Outcome::Nothing);
-        assert_eq!((model.mode_kind(), model.error.as_deref()), (ModeKind::Editor, Some("writing: denied")));
+        let Step::Write(edit) = step else {
+            panic!("a save")
+        };
+        assert_eq!(
+            model.written(&edit, Err("writing: denied".into()), &f.read()),
+            Outcome::Nothing
+        );
+        assert_eq!(
+            (model.mode_kind(), model.error.as_deref()),
+            (ModeKind::Editor, Some("writing: denied"))
+        );
     }
 
     /// Escape (the overlay's dismiss request) per section and mode: it
@@ -1968,7 +2314,11 @@ background = "nope"
         model.select(7);
         f.key(&mut model, "d");
         assert_eq!(model.mode_kind(), ModeKind::ConfirmDelete);
-        assert_eq!(model.cancel(), Step::Nothing, "the theme delete question goes back to the list");
+        assert_eq!(
+            model.cancel(),
+            Step::Nothing,
+            "the theme delete question goes back to the list"
+        );
         assert_eq!(model.mode_kind(), ModeKind::List);
 
         f.section(&mut model, Section::Profiles);
@@ -1979,7 +2329,11 @@ background = "nope"
         assert_eq!(model.mode_kind(), ModeKind::List);
         f.key(&mut model, "d");
         assert_eq!(model.mode_kind(), ModeKind::ConfirmDelete);
-        assert_eq!(model.cancel(), Step::Nothing, "the profile delete question goes back to the list");
+        assert_eq!(
+            model.cancel(),
+            Step::Nothing,
+            "the profile delete question goes back to the list"
+        );
         assert_eq!(model.mode_kind(), ModeKind::List);
 
         f.section(&mut model, Section::Fonts);
@@ -2011,7 +2365,11 @@ background = "nope"
         assert_eq!(key(&model, "alt-e"), None);
         assert_eq!(key(&model, "e"), Some(ListOp::Edit));
         model.start_edit();
-        assert_eq!(key(&model, "n"), None, "typing belongs to the editor's inputs");
+        assert_eq!(
+            key(&model, "n"),
+            None,
+            "typing belongs to the editor's inputs"
+        );
         model.cancel();
         f.section(&mut model, Section::Fonts);
         assert_eq!(key(&model, "n"), None);
@@ -2036,10 +2394,19 @@ background = "nope"
             [Btn::New, Btn::Edit, Btn::Delete, Btn::Cancel, Btn::Apply]
         );
         for view in [View::Theme, View::Profiles] {
-            assert_eq!(footer_buttons(view(ListMode::Editor)), [Btn::Discard, Btn::Save]);
-            assert_eq!(footer_buttons(view(ListMode::ConfirmDelete)), [Btn::Keep, Btn::ConfirmDelete]);
+            assert_eq!(
+                footer_buttons(view(ListMode::Editor)),
+                [Btn::Discard, Btn::Save]
+            );
+            assert_eq!(
+                footer_buttons(view(ListMode::ConfirmDelete)),
+                [Btn::Keep, Btn::ConfirmDelete]
+            );
         }
-        assert_eq!(footer_buttons(View::Profiles(ListMode::List)).last(), Some(&Btn::Close));
+        assert_eq!(
+            footer_buttons(View::Profiles(ListMode::List)).last(),
+            Some(&Btn::Close)
+        );
         assert_eq!(footer_buttons(View::Fonts), [Btn::Cancel, Btn::Apply]);
         assert_eq!(footer_buttons(View::Clipboard), [Btn::Cancel, Btn::Apply]);
         // Ids are unique, so the shared handles never meet in one view.
@@ -2063,11 +2430,22 @@ background = "nope"
         assert!(model.enabled(Btn::Up) && !model.enabled(Btn::Down));
         model.start_edit();
         assert!(model.enabled(Btn::Save));
-        model.profiles.editor_mut().unwrap().set_text(profiles::Field::Name, "");
+        model
+            .profiles
+            .editor_mut()
+            .unwrap()
+            .set_text(profiles::Field::Name, "");
         assert!(!model.enabled(Btn::Save));
         model.cancel();
         let read_only = File::new("[oops\n").opened("mine");
-        for b in [Btn::New, Btn::Duplicate, Btn::Edit, Btn::Delete, Btn::Up, Btn::Down] {
+        for b in [
+            Btn::New,
+            Btn::Duplicate,
+            Btn::Edit,
+            Btn::Delete,
+            Btn::Up,
+            Btn::Down,
+        ] {
             assert!(!read_only.enabled(b), "{b:?}");
         }
         assert!(read_only.enabled(Btn::Close));
@@ -2101,7 +2479,11 @@ background = "nope"
         let model = f.model("mine");
         let active = model.active_row().unwrap();
         assert_eq!(model.themes.entries()[active].name, "mine");
-        assert_eq!(f.model("broken").active_row(), None, "an unreadable theme isn't marked");
+        assert_eq!(
+            f.model("broken").active_row(),
+            None,
+            "an unreadable theme isn't marked"
+        );
         assert_eq!(f.model("nope").active_row(), None);
     }
 
@@ -2110,22 +2492,62 @@ background = "nope"
     /// the section list while the sections change under it.
     #[test]
     fn focus_follows_the_view() {
-        let facts = |menu_open, on_sections, valid| FocusFacts { menu_open, on_sections, valid };
+        let facts = |menu_open, on_sections, valid| FocusFacts {
+            menu_open,
+            on_sections,
+            valid,
+        };
         let list = View::Theme(ListMode::List);
         let editor = View::Theme(ListMode::Editor);
         let profiles = View::Profiles(ListMode::List);
-        assert_eq!(focus_target(list, list, facts(false, false, true)), FocusMove::Stay);
-        assert_eq!(focus_target(list, list, facts(false, false, false)), FocusMove::Default, "off a stop that went");
-        assert_eq!(focus_target(list, editor, facts(false, false, true)), FocusMove::Default, "an editor opened");
-        assert_eq!(focus_target(list, list, facts(true, false, false)), FocusMove::Stay, "an open menu holds it");
-        assert_eq!(focus_target(list, editor, facts(true, false, true)), FocusMove::Default, "unless the view changed");
+        assert_eq!(
+            focus_target(list, list, facts(false, false, true)),
+            FocusMove::Stay
+        );
+        assert_eq!(
+            focus_target(list, list, facts(false, false, false)),
+            FocusMove::Default,
+            "off a stop that went"
+        );
+        assert_eq!(
+            focus_target(list, editor, facts(false, false, true)),
+            FocusMove::Default,
+            "an editor opened"
+        );
+        assert_eq!(
+            focus_target(list, list, facts(true, false, false)),
+            FocusMove::Stay,
+            "an open menu holds it"
+        );
+        assert_eq!(
+            focus_target(list, editor, facts(true, false, true)),
+            FocusMove::Default,
+            "unless the view changed"
+        );
         // On the section list.
-        assert_eq!(focus_target(list, profiles, facts(false, true, true)), FocusMove::Stay, "choosing a section");
-        assert_eq!(focus_target(list, list, facts(false, true, false)), FocusMove::Stay);
-        assert_eq!(focus_target(list, editor, facts(false, true, true)), FocusMove::Default, "a list key opened an editor");
+        assert_eq!(
+            focus_target(list, profiles, facts(false, true, true)),
+            FocusMove::Stay,
+            "choosing a section"
+        );
+        assert_eq!(
+            focus_target(list, list, facts(false, true, false)),
+            FocusMove::Stay
+        );
+        assert_eq!(
+            focus_target(list, editor, facts(false, true, true)),
+            FocusMove::Default,
+            "a list key opened an editor"
+        );
         assert_eq!(View::Fonts.kind(), ModeKind::Form);
-        assert_eq!((View::Clipboard.section(), View::Clipboard.kind()), (Section::Clipboard, ModeKind::Form));
-        assert_eq!((editor.section(), editor.kind()), (Section::Theme, ModeKind::Editor));
+        assert_eq!(
+            (View::Clipboard.section(), View::Clipboard.kind()),
+            (Section::Clipboard, ModeKind::Form)
+        );
+        assert_eq!(
+            (editor.section(), editor.kind()),
+            (Section::Theme, ModeKind::Editor)
+        );
     }
 
     #[test]
@@ -2139,7 +2561,13 @@ background = "nope"
         assert!(f.next(&mut model, false));
         assert_eq!(model.section(), Section::Profiles);
         assert_eq!(selected_theme(&model), "mine");
-        assert!(model.describe("").starts_with("--- settings section=Profiles mode=list selected=\"Shell\""), "{}", model.describe(""));
+        assert!(
+            model
+                .describe("")
+                .starts_with("--- settings section=Profiles mode=list selected=\"Shell\""),
+            "{}",
+            model.describe("")
+        );
         // Escape in the profile list closes the dialog.
         assert_eq!(model.cancel(), Step::Close);
         // A dirty profile editor holds the section; a clean one doesn't.
@@ -2149,7 +2577,11 @@ background = "nope"
         assert!(model.in_list());
         f.section(&mut model, Section::Profiles);
         f.key(&mut model, "e");
-        model.profiles.editor_mut().unwrap().set_text(profiles::Field::Cwd, "~/src");
+        model
+            .profiles
+            .editor_mut()
+            .unwrap()
+            .set_text(profiles::Field::Cwd, "~/src");
         assert!(!f.section(&mut model, Section::Theme));
         assert_eq!(model.section(), Section::Profiles);
         assert!(model.error.as_deref().unwrap().contains("Save or discard"));
@@ -2172,7 +2604,10 @@ background = "nope"
         model.select(1);
         f.section(&mut model, Section::Theme);
         // A profile added before Work, elsewhere.
-        f.text = Some(two_profiles().replace("name = \"Shell\"\n", "name = \"Shell\"\n\n[[profiles]]\nname = \"New\"\n"));
+        f.text = Some(two_profiles().replace(
+            "name = \"Shell\"\n",
+            "name = \"Shell\"\n\n[[profiles]]\nname = \"New\"\n",
+        ));
         f.section(&mut model, Section::Profiles);
         assert_eq!(model.profiles.selected_entry().unwrap().name, "Work");
         assert_eq!(model.profiles.selected_index(), Some(2));
@@ -2193,7 +2628,10 @@ background = "nope"
         let f = File::new(CONFIG);
         let mut model = f.opened("mine");
         assert_eq!(model.section(), Section::Profiles);
-        assert_eq!(SECTIONS.map(Section::label), ["Profiles", "Theme", "Fonts", "Clipboard"]);
+        assert_eq!(
+            SECTIONS.map(Section::label),
+            ["Profiles", "Theme", "Fonts", "Clipboard"]
+        );
         assert!(model.in_list());
         assert!(f.next(&mut model, true));
         assert_eq!(model.section(), Section::Theme);
@@ -2214,7 +2652,9 @@ background = "nope"
     }
 
     fn clipboard_model(f: &File) -> Model {
-        let mut model = f.opened("mine").with_clipboard(&f.read(), ClipboardValues::default());
+        let mut model = f
+            .opened("mine")
+            .with_clipboard(&f.read(), ClipboardValues::default());
         assert!(f.section(&mut model, Section::Clipboard));
         model
     }
@@ -2265,7 +2705,13 @@ background = "nope"
         model.toggle_clipboard(ClipboardField::RightClick);
         assert_eq!(f.confirm(&mut model), Outcome::Applied);
         assert_eq!(model.error, None);
-        assert_eq!(f.text(), CONFIG.replace("theme = \"mine\"\n", "theme = \"mine\"\nright_click = \"paste\"\n"));
+        assert_eq!(
+            f.text(),
+            CONFIG.replace(
+                "theme = \"mine\"\n",
+                "theme = \"mine\"\nright_click = \"paste\"\n"
+            )
+        );
         // The list keys do nothing in the form.
         let before = model.describe("");
         model.move_selection(true);
@@ -2281,8 +2727,13 @@ background = "nope"
         // clears.
         let mut model = clipboard_model(&f);
         model.toggle_clipboard(ClipboardField::CopyOnSelect);
-        let Step::Write(edit) = model.confirm() else { panic!("a write") };
-        assert_eq!(model.written(&edit, Err("writing: denied".into()), &f.read()), Outcome::Nothing);
+        let Step::Write(edit) = model.confirm() else {
+            panic!("a write")
+        };
+        assert_eq!(
+            model.written(&edit, Err("writing: denied".into()), &f.read()),
+            Outcome::Nothing
+        );
         assert_eq!(model.error.as_deref(), Some("writing: denied"));
         model.toggle_clipboard(ClipboardField::CopyOnSelect);
         assert_eq!(model.error, None);
@@ -2295,8 +2746,15 @@ background = "nope"
         let f = File::new("copy_on_select = 1\n");
         let mut model = clipboard_model(&f);
         let note = model.error.clone().unwrap();
-        assert!(note.starts_with("copy_on_select isn't true or false"), "{note}");
-        assert!(model.describe("").contains(&format!("error={:?}", Some(&note))));
+        assert!(
+            note.starts_with("copy_on_select isn't true or false"),
+            "{note}"
+        );
+        assert!(
+            model
+                .describe("")
+                .contains(&format!("error={:?}", Some(&note)))
+        );
         model.toggle_clipboard(ClipboardField::RightClick);
         assert_eq!(model.error.as_ref(), Some(&note));
         f.section(&mut model, Section::Profiles);
@@ -2308,11 +2766,18 @@ background = "nope"
     #[test]
     fn an_unparseable_file_makes_clipboard_read_only() {
         let mut f = File::new("[oops\n");
-        let mut model = f
-            .opened("mine")
-            .with_clipboard(&f.read(), ClipboardValues { copy_on_select: true, right_click: RightClick::Paste });
+        let mut model = f.opened("mine").with_clipboard(
+            &f.read(),
+            ClipboardValues {
+                copy_on_select: true,
+                right_click: RightClick::Paste,
+            },
+        );
         f.section(&mut model, Section::Clipboard);
-        assert!(model.clipboard.is_on(ClipboardField::CopyOnSelect) && model.clipboard.is_on(ClipboardField::RightClick));
+        assert!(
+            model.clipboard.is_on(ClipboardField::CopyOnSelect)
+                && model.clipboard.is_on(ClipboardField::RightClick)
+        );
         model.toggle_clipboard(ClipboardField::CopyOnSelect);
         assert!(model.clipboard.is_on(ClipboardField::CopyOnSelect));
         assert_eq!(f.confirm(&mut model), Outcome::Nothing);
@@ -2322,9 +2787,14 @@ background = "nope"
     }
 
     fn fonts_model(f: &File) -> Model {
-        let installed = ["Cascadia Mono", "Consolas", "Inter"].map(String::from).to_vec();
-        let mut model =
-            f.opened("mine").with_fonts(&f.read(), (FontConfig::default(), UiFontConfig::default()), installed);
+        let installed = ["Cascadia Mono", "Consolas", "Inter"]
+            .map(String::from)
+            .to_vec();
+        let mut model = f.opened("mine").with_fonts(
+            &f.read(),
+            (FontConfig::default(), UiFontConfig::default()),
+            installed,
+        );
         assert!(f.section(&mut model, Section::Fonts));
         model
     }
@@ -2337,8 +2807,20 @@ background = "nope"
         let mut model = fonts_model(&f);
         assert_eq!(model.font_preview(), None);
         model.fonts.set_text(fonts::FontField::Size, "18");
-        assert_eq!(model.font_preview(), Some(FontPreview { size: Some(18.0), ..Default::default() }));
-        assert!(model.describe("Size").starts_with("--- settings section=Fonts mode=form "), "{}", model.describe(""));
+        assert_eq!(
+            model.font_preview(),
+            Some(FontPreview {
+                size: Some(18.0),
+                ..Default::default()
+            })
+        );
+        assert!(
+            model
+                .describe("Size")
+                .starts_with("--- settings section=Fonts mode=form "),
+            "{}",
+            model.describe("")
+        );
         // Nothing holds the section.
         assert!(f.section(&mut model, Section::Theme));
         assert_eq!(model.font_preview(), None);
@@ -2360,7 +2842,10 @@ background = "nope"
         f.text = Some("[font]\nsize = 15\n[ui_font]\nfamily = [\"Inter\"]\n".into());
         f.section(&mut model, Section::Fonts);
         assert_eq!(model.fonts.size, "15");
-        assert_eq!(model.fonts.ui, crate::settings::FamilyChoice::Family("Inter".into()));
+        assert_eq!(
+            model.fonts.ui,
+            crate::settings::FamilyChoice::Family("Inter".into())
+        );
     }
 
     /// Apply writes and closes; Apply with nothing changed closes without
@@ -2397,10 +2882,16 @@ background = "nope"
         let mut model = f.opened("mine");
         model.start_duplicate();
         assert_eq!(model.mode_kind(), ModeKind::Editor);
-        assert_eq!(model.profiles.editor().unwrap().text(profiles::Field::Name), "Shell copy");
+        assert_eq!(
+            model.profiles.editor().unwrap().text(profiles::Field::Name),
+            "Shell copy"
+        );
         // Not from the editor, nor from another section.
         model.start_duplicate();
-        assert_eq!(model.profiles.editor().unwrap().text(profiles::Field::Name), "Shell copy");
+        assert_eq!(
+            model.profiles.editor().unwrap().text(profiles::Field::Name),
+            "Shell copy"
+        );
         model.cancel();
         f.section(&mut model, Section::Theme);
         model.start_duplicate();
@@ -2417,14 +2908,26 @@ background = "nope"
         assert_eq!(
             model.move_profile(false),
             Step::Write(ConfigEdit::MoveProfile {
-                at: config_edit::ProfileRef { index: 0, name: Some("Shell".into()) },
+                at: config_edit::ProfileRef {
+                    index: 0,
+                    name: Some("Shell".into())
+                },
                 up: false
             })
         );
         assert_eq!(f.move_profile(&mut model, false), Outcome::Written);
         assert_eq!(model.profiles.selected_entry().unwrap().name, "Shell");
-        let config = crate::config::Config::parse(&f.text().replace("background = \"nope\"", "")).unwrap().config;
-        assert_eq!(config.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Work", "Shell"]);
+        let config = crate::config::Config::parse(&f.text().replace("background = \"nope\"", ""))
+            .unwrap()
+            .config;
+        assert_eq!(
+            config
+                .profiles
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Work", "Shell"]
+        );
         // Only in the Profiles section.
         f.section(&mut model, Section::Theme);
         assert_eq!(model.move_profile(true), Step::Nothing);
@@ -2437,7 +2940,14 @@ background = "nope"
         let f = File::new(CONFIG);
         let model = f.opened("mine");
         let builtins: Vec<String> = BUILTIN_THEMES.iter().map(|t| t.to_string()).collect();
-        assert_eq!(model.theme_names(), [builtins.clone(), vec!["mine".to_string(), "spare".to_string()]].concat());
+        assert_eq!(
+            model.theme_names(),
+            [
+                builtins.clone(),
+                vec!["mine".to_string(), "spare".to_string()]
+            ]
+            .concat()
+        );
         // A custom theme named like a built-in is listed once.
         let f = File::new("[themes.tokyo-night]\nbackground = \"#000000\"\n");
         assert_eq!(f.opened("mine").theme_names(), builtins);
@@ -2449,9 +2959,16 @@ background = "nope"
         let mut model = f.opened("mine");
         assert!(model.take_renames().is_empty());
         f.key(&mut model, "e");
-        model.profiles.editor_mut().unwrap().set_text(profiles::Field::Name, "Main");
+        model
+            .profiles
+            .editor_mut()
+            .unwrap()
+            .set_text(profiles::Field::Name, "Main");
         assert_eq!(f.confirm(&mut model), Outcome::Written);
-        assert_eq!(model.take_renames(), [("Shell".to_string(), "Main".to_string())]);
+        assert_eq!(
+            model.take_renames(),
+            [("Shell".to_string(), "Main".to_string())]
+        );
         assert!(model.take_renames().is_empty());
     }
 
@@ -2463,7 +2980,11 @@ background = "nope"
         let mut model = f.opened("mine");
         assert!(model.profile_preview().is_none());
         f.key(&mut model, "e");
-        model.profiles.editor_mut().unwrap().set_text(profiles::Field::FontSize, "18");
+        model
+            .profiles
+            .editor_mut()
+            .unwrap()
+            .set_text(profiles::Field::FontSize, "18");
         let (name, profile) = model.profile_preview().unwrap();
         assert_eq!((name.as_str(), profile.font_size), ("Shell", Some(18.0)));
         model.cancel();
@@ -2485,16 +3006,32 @@ background = "nope"
         model.select(7);
         f.key(&mut model, "d");
         assert_eq!(f.confirm(&mut model), Outcome::Written, "a theme deleted");
-        assert_eq!(selected_theme(&model), "mine", "the one in its place, the last readable");
+        assert_eq!(
+            selected_theme(&model),
+            "mine",
+            "the one in its place, the last readable"
+        );
         model.select(0);
-        assert_eq!(f.confirm(&mut model), Outcome::Applied, "the global theme set");
+        assert_eq!(
+            f.confirm(&mut model),
+            Outcome::Applied,
+            "the global theme set"
+        );
         f.section(&mut model, Section::Fonts);
         model.fonts.set_text(fonts::FontField::Size, "20");
         assert_eq!(f.confirm(&mut model), Outcome::Applied, "the fonts set");
-        assert!(f.text().contains("theme = \"brindle-dark\"") && f.text().contains("size = 20"), "{}", f.text());
+        assert!(
+            f.text().contains("theme = \"brindle-dark\"") && f.text().contains("size = 20"),
+            "{}",
+            f.text()
+        );
         f.section(&mut model, Section::Clipboard);
         model.toggle_clipboard(ClipboardField::CopyOnSelect);
-        assert_eq!(f.confirm(&mut model), Outcome::Applied, "the clipboard settings set");
+        assert_eq!(
+            f.confirm(&mut model),
+            Outcome::Applied,
+            "the clipboard settings set"
+        );
         assert!(f.text().contains("copy_on_select = true"), "{}", f.text());
     }
 
@@ -2504,7 +3041,16 @@ background = "nope"
         let model = f.model("mine");
         assert_eq!(
             names(&model),
-            ["brindle-dark", "brindle-light", "tokyo-night", "gruvbox-dark", "solarized-dark", "broken", "mine", "spare"]
+            [
+                "brindle-dark",
+                "brindle-light",
+                "tokyo-night",
+                "gruvbox-dark",
+                "solarized-dark",
+                "broken",
+                "mine",
+                "spare"
+            ]
         );
         assert_eq!(selected_theme(&model), "mine");
         assert!(model.themes.entries()[5].theme.is_err());
@@ -2572,7 +3118,10 @@ background = "nope"
         assert_eq!(model.preview().unwrap().cursor, cursor);
         assert!(!model.themes.editor_can_save());
         let line = model.describe("Cursor");
-        assert!(line.contains("field=\"Cursor\" invalid=[\"Cursor\"]"), "{line}");
+        assert!(
+            line.contains("field=\"Cursor\" invalid=[\"Cursor\"]"),
+            "{line}"
+        );
         model.set_field(field, &format!("{}x", &text[..text.len() - 1]));
         assert_eq!(f.confirm(&mut model), Outcome::Nothing);
         assert!(model.error.is_some());
@@ -2603,23 +3152,35 @@ background = "nope"
         assert_eq!(f.confirm(&mut model), Outcome::Written);
         assert!(model.in_list());
         assert_eq!(selected_theme(&model), "spare-custom");
-        let config = crate::config::Config::parse(&f.text().replace("background = \"nope\"", "")).unwrap().config;
+        let config = crate::config::Config::parse(&f.text().replace("background = \"nope\"", ""))
+            .unwrap()
+            .config;
         assert_eq!(config.theme, "mine");
-        assert_eq!(config.themes["spare-custom"].background, Color::hex(0x111111));
+        assert_eq!(
+            config.themes["spare-custom"].background,
+            Color::hex(0x111111)
+        );
         assert_eq!(model.preview().unwrap().background, Color::hex(0x111111));
     }
 
     #[test]
     fn renaming_the_active_theme() {
-        let mut f = File::new(&CONFIG.replace("name = \"Shell\"", "name = \"Shell\"\ntheme = \"mine\""));
+        let mut f =
+            File::new(&CONFIG.replace("name = \"Shell\"", "name = \"Shell\"\ntheme = \"mine\""));
         let mut model = f.model("mine");
         model.start_edit();
         model.set_field(FieldId::Name, "ours");
         assert_eq!(f.confirm(&mut model), Outcome::Written);
         let text = f.text();
         assert!(text.contains("theme = \"ours\"\n\n[[profiles]]"), "{text}");
-        assert!(text.contains("name = \"Shell\"\ntheme = \"ours\""), "{text}");
-        assert!(text.contains("[themes.ours]") && !text.contains("mine"), "{text}");
+        assert!(
+            text.contains("name = \"Shell\"\ntheme = \"ours\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("[themes.ours]") && !text.contains("mine"),
+            "{text}"
+        );
         assert_eq!(model.themes.active(), "ours");
         assert_eq!(selected_theme(&model), "ours");
     }
@@ -2662,7 +3223,10 @@ background = "nope"
         assert_eq!(fields[0], (FieldId::Name, "mine".to_string()));
         assert_eq!(fields[2], (FieldId::Color(1), "#000000".to_string()));
         assert_eq!(
-            (themes::field_label(FieldId::Name), themes::field_label(FieldId::Color(0))),
+            (
+                themes::field_label(FieldId::Name),
+                themes::field_label(FieldId::Color(0))
+            ),
             (Some("name"), Some("Foreground"))
         );
         assert_eq!(themes::field_label(FieldId::Color(SLOTS.len())), None);
@@ -2675,10 +3239,17 @@ background = "nope"
         assert!(model.enabled(Btn::Clear));
         assert_eq!(model.clear_selection_foreground(), Some(FieldId::Color(5)));
         assert_eq!(FieldId::selection_foreground(), FieldId::Color(5));
-        assert_eq!(model.editor_fields().unwrap()[6], (FieldId::Color(5), String::new()));
+        assert_eq!(
+            model.editor_fields().unwrap()[6],
+            (FieldId::Color(5), String::new())
+        );
         assert!(!model.enabled(Btn::Clear));
         // The dump names the focused field, and nothing for none.
-        assert!(model.describe_open(Some("Cursor"), None).contains("field=\"Cursor\""));
+        assert!(
+            model
+                .describe_open(Some("Cursor"), None)
+                .contains("field=\"Cursor\"")
+        );
         assert!(model.describe_open(None, None).contains("field=\"\""));
     }
 
@@ -2688,7 +3259,10 @@ background = "nope"
         let mut model = f.model("tokyo-night");
         model.start_new();
         let tokyo = builtin_theme("tokyo-night").unwrap();
-        assert_eq!(editor(&model).current.search_focused_match_background, Some(tokyo.ansi[3]));
+        assert_eq!(
+            editor(&model).current.search_focused_match_background,
+            Some(tokyo.ansi[3])
+        );
         assert_eq!(f.confirm(&mut model), Outcome::Written);
         let text = f.text();
         let (match_bg, match_fg) = tokyo.search_match();
@@ -2698,7 +3272,10 @@ background = "nope"
             ("search_focused_match_background", tokyo.ansi[3]),
             ("search_focused_match_foreground", tokyo.background),
         ] {
-            assert!(text.contains(&format!("{key} = \"{color}\"")), "{key} missing in:\n{text}");
+            assert!(
+                text.contains(&format!("{key} = \"{color}\"")),
+                "{key} missing in:\n{text}"
+            );
         }
     }
 
@@ -2712,10 +3289,18 @@ background = "nope"
         assert_eq!(model.view(), View::Profiles(ListMode::List));
         assert_eq!(model.close(), Step::Close);
         f.key(&mut model, "e");
-        model.profiles.editor_mut().unwrap().set_text(profiles::Field::Name, "work");
+        model
+            .profiles
+            .editor_mut()
+            .unwrap()
+            .set_text(profiles::Field::Name, "work");
         assert_eq!(model.view(), View::Profiles(ListMode::Editor));
         assert_eq!(model.close(), Step::Close);
-        assert_eq!(model.cancel(), Step::Nothing, "escape only leaves the editor");
+        assert_eq!(
+            model.cancel(),
+            Step::Nothing,
+            "escape only leaves the editor"
+        );
         // The theme list, a theme editor with an unsaved color, and the
         // delete question.
         f.section(&mut model, Section::Theme);
@@ -2756,11 +3341,21 @@ background = "nope"
         // Built-ins can't be deleted.
         model.select(0);
         f.key(&mut model, "d");
-        assert!(model.error.as_deref().unwrap().contains("built in and can't be deleted"));
+        assert!(
+            model
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("built in and can't be deleted")
+        );
         // An unused one goes after confirming.
         model.select(7);
         f.key(&mut model, "delete");
-        assert!(model.describe("").contains("mode=confirm-delete theme=\"spare\""));
+        assert!(
+            model
+                .describe("")
+                .contains("mode=confirm-delete theme=\"spare\"")
+        );
         assert_eq!(model.cancel(), Step::Nothing);
         assert_eq!(f.text(), CONFIG);
         f.key(&mut model, "d");

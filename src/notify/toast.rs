@@ -24,7 +24,10 @@ use super::kitty::{Button, Caps};
 /// What toasts can do, for the OSC 99 query's reply: buttons always, no
 /// urgency or expiry.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const CAPS: Caps = Caps { hints: false, buttons: true };
+pub const CAPS: Caps = Caps {
+    hints: false,
+    buttons: true,
+};
 
 /// The text lines a toast shows a `body` in: one per line, at most two
 /// (`ToastGeneric` shows a title and two text lines), a third and later
@@ -36,7 +39,11 @@ pub fn body_lines(body: &str) -> Vec<String> {
     let mut lines = body.split('\n').map(|line| line.trim_end_matches('\r'));
     let first = lines.next().unwrap_or_default().to_string();
     let rest: Vec<&str> = lines.collect();
-    if rest.is_empty() { vec![first] } else { vec![first, rest.join(" ")] }
+    if rest.is_empty() {
+        vec![first]
+    } else {
+        vec![first, rest.join(" ")]
+    }
 }
 
 /// A `ToastGeneric` toast with `title` and `body` (a `<text>` per line,
@@ -46,9 +53,16 @@ pub fn body_lines(body: &str) -> Vec<String> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn xml(title: &str, body: &str, buttons: &[String], silent: bool) -> String {
     let escape = |text: &str| {
-        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
     };
-    let texts: String = body_lines(body).iter().map(|line| format!("<text>{}</text>", escape(line))).collect();
+    let texts: String = body_lines(body)
+        .iter()
+        .map(|line| format!("<text>{}</text>", escape(line)))
+        .collect();
     let mut xml = format!(
         "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text>{texts}</binding></visual>",
         escape(title)
@@ -94,8 +108,8 @@ mod worker {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::Foundation::TypedEventHandler;
     use windows::UI::Notifications::{
-        NotificationSetting, ToastActivatedEventArgs, ToastDismissalReason, ToastDismissedEventArgs,
-        ToastNotification, ToastNotificationManager, ToastNotifier,
+        NotificationSetting, ToastActivatedEventArgs, ToastDismissalReason,
+        ToastDismissedEventArgs, ToastNotification, ToastNotificationManager, ToastNotifier,
     };
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
     use windows::core::{HSTRING, IInspectable, Interface as _};
@@ -113,7 +127,9 @@ mod worker {
     /// Starts the worker. Commands go to the returned sender.
     pub fn spawn(replies: UnboundedSender<Reply>) -> mpsc::Sender<Command> {
         let (commands, received) = mpsc::channel();
-        let started = std::thread::Builder::new().name("toasts".into()).spawn(move || run(received, replies));
+        let started = std::thread::Builder::new()
+            .name("toasts".into())
+            .spawn(move || run(received, replies));
         if let Err(err) = started {
             log::warn!("could not start the notification thread: {err}");
         }
@@ -123,29 +139,41 @@ mod worker {
     fn run(commands: mpsc::Receiver<Command>, replies: UnboundedSender<Reply>) {
         // SAFETY: initializes COM for this thread, which lives as long as
         // the process.
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().ok();
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .ok();
         if let Err(err) = crate::win::register_app_id(super::super::icon_path().as_deref()) {
             log::warn!("registering Brindle for notifications: {err}");
         }
-        let notifier = match ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID)) {
-            Ok(notifier) => notifier,
-            Err(err) => {
-                log::warn!("notifications are unavailable: {err}");
-                return;
-            }
-        };
+        let notifier =
+            match ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID)) {
+                Ok(notifier) => notifier,
+                Err(err) => {
+                    log::warn!("notifications are unavailable: {err}");
+                    return;
+                }
+            };
         let mut next_id = 1;
         let mut shown: VecDeque<(u32, ToastNotification)> = VecDeque::new();
         let mut warned = false;
         for command in commands {
             match command {
-                Command::Notify { key, replaces, summary, body, hints, buttons } => {
+                Command::Notify {
+                    key,
+                    replaces,
+                    summary,
+                    body,
+                    hints,
+                    buttons,
+                } => {
                     // Only for the log: Windows drops a toast it won't show
                     // itself.
                     if matches!(notifier.Setting(), Ok(NotificationSetting::Enabled)) {
                         warned = false;
                     } else if !std::mem::replace(&mut warned, true) {
-                        log::warn!("notifications for Brindle are turned off in Windows; it will drop them");
+                        log::warn!(
+                            "notifications for Brindle are turned off in Windows; it will drop them"
+                        );
                     }
                     let id = if replaces != 0 {
                         replaces
@@ -195,26 +223,41 @@ mod worker {
     ) -> windows::core::Result<ToastNotification> {
         // Urgency and expiry have no toast counterpart.
         let content = XmlDocument::new()?;
-        content.LoadXml(&HSTRING::from(super::xml(summary, body, buttons, hints.silent)))?;
+        content.LoadXml(&HSTRING::from(super::xml(
+            summary,
+            body,
+            buttons,
+            hints.silent,
+        )))?;
         let toast = ToastNotification::CreateToastNotification(&content)?;
         toast.SetTag(&HSTRING::from(id.to_string()))?;
         toast.SetGroup(&HSTRING::from(GROUP))?;
         let clicks = replies.clone();
-        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, args| {
-            let arguments = args
-                .ok()
-                .ok()
-                .and_then(|args| args.cast::<ToastActivatedEventArgs>().ok())
-                .and_then(|args| args.Arguments().ok())
-                .map(|arguments| arguments.to_string())
-                .unwrap_or_default();
-            clicks.unbounded_send(Reply::Action { id, action: super::action_key(&arguments) }).ok();
-            // An activated toast leaves Action Center: it is closed.
-            clicks.unbounded_send(Reply::Closed { id }).ok();
-            Ok(())
-        }))?;
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+            move |_, args| {
+                let arguments = args
+                    .ok()
+                    .ok()
+                    .and_then(|args| args.cast::<ToastActivatedEventArgs>().ok())
+                    .and_then(|args| args.Arguments().ok())
+                    .map(|arguments| arguments.to_string())
+                    .unwrap_or_default();
+                clicks
+                    .unbounded_send(Reply::Action {
+                        id,
+                        action: super::action_key(&arguments),
+                    })
+                    .ok();
+                // An activated toast leaves Action Center: it is closed.
+                clicks.unbounded_send(Reply::Closed { id }).ok();
+                Ok(())
+            },
+        ))?;
         let closes = replies.clone();
-        toast.Dismissed(&TypedEventHandler::<ToastNotification, ToastDismissedEventArgs>::new(move |_, args| {
+        toast.Dismissed(&TypedEventHandler::<
+            ToastNotification,
+            ToastDismissedEventArgs,
+        >::new(move |_, args| {
             if args.ok()?.Reason()? == ToastDismissalReason::UserCanceled {
                 closes.unbounded_send(Reply::Closed { id }).ok();
             }
@@ -244,18 +287,30 @@ mod tests {
     #[test]
     fn a_body_line_is_a_text_line_at_most_two() {
         let binding = |texts: &str| {
-            format!("<toast><visual><binding template=\"ToastGeneric\"><text>Fake needs permission</text>{texts}</binding></visual></toast>")
+            format!(
+                "<toast><visual><binding template=\"ToastGeneric\"><text>Fake needs permission</text>{texts}</binding></visual></toast>"
+            )
         };
         assert_eq!(
             xml("Fake needs permission", "Command: cargo test", &[], false),
             binding("<text>Command: cargo test</text>")
         );
         assert_eq!(
-            xml("Fake needs permission", "Command: cargo test\nReject · Allow once", &[], false),
+            xml(
+                "Fake needs permission",
+                "Command: cargo test\nReject · Allow once",
+                &[],
+                false
+            ),
             binding("<text>Command: cargo test</text><text>Reject · Allow once</text>")
         );
         assert_eq!(
-            xml("Fake needs permission", "Command: cargo test\nReject · Allow once\nmore", &[], false),
+            xml(
+                "Fake needs permission",
+                "Command: cargo test\nReject · Allow once\nmore",
+                &[],
+                false
+            ),
             binding("<text>Command: cargo test</text><text>Reject · Allow once more</text>")
         );
         assert_eq!(body_lines("build done"), ["build done"]);

@@ -96,7 +96,10 @@ fn duration_text(duration: Duration) -> String {
 /// shell with no terminal starts with job-control warnings, and what made
 /// it exit comes after them (an rc's `exec tmux`: "open terminal failed").
 fn last_line(stderr: &str) -> Option<String> {
-    let line = stderr.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+    let line = stderr
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())?;
     Some(line.chars().take(MAX_REASON_LINE).collect())
 }
 
@@ -130,13 +133,26 @@ pub fn invocation(shell: &str, helper: &str) -> Result<Vec<String>, LoginEnvFail
         return Err(LoginEnvFailure::NoShell);
     }
     let name = shell.rsplit('/').next().unwrap_or(shell);
-    let owned = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+    let owned = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+    };
     let posix_script = format!("exec \"$0\" {ROLE}");
     match name {
         "bash" | "zsh" | "ksh" | "mksh" | "oksh" | "sh" | "dash" | "ash" => {
             Ok(owned(&[shell, "-l", "-i", "-c", &posix_script, helper]))
         }
-        "busybox" => Ok(owned(&[shell, "sh", "-l", "-i", "-c", &posix_script, helper])),
+        "busybox" => Ok(owned(&[
+            shell,
+            "sh",
+            "-l",
+            "-i",
+            "-c",
+            &posix_script,
+            helper,
+        ])),
         "fish" => {
             let script = format!("exec {} {ROLE}", fish_quoted(helper));
             Ok(owned(&[shell, "-l", "-i", "-c", &script]))
@@ -343,7 +359,15 @@ mod tests {
         }
         assert_eq!(
             invocation("/bin/busybox", HELPER).unwrap(),
-            ["/bin/busybox", "sh", "-l", "-i", "-c", "exec \"$0\" login-env", HELPER]
+            [
+                "/bin/busybox",
+                "sh",
+                "-l",
+                "-i",
+                "-c",
+                "exec \"$0\" login-env",
+                HELPER
+            ]
         );
     }
 
@@ -377,7 +401,15 @@ mod tests {
 
     #[test]
     fn other_shells_are_unsupported_and_none_is_no_shell() {
-        for shell in ["/bin/tcsh", "/bin/csh", "/usr/bin/nu", "xonsh", "elvish", "/usr/bin/pwsh", "/opt/weird"] {
+        for shell in [
+            "/bin/tcsh",
+            "/bin/csh",
+            "/usr/bin/nu",
+            "xonsh",
+            "elvish",
+            "/usr/bin/pwsh",
+            "/opt/weird",
+        ] {
             assert_eq!(
                 invocation(shell, HELPER),
                 Err(LoginEnvFailure::Unsupported {
@@ -459,7 +491,12 @@ mod tests {
 
     #[test]
     fn a_dump_round_trips_and_ends_with_an_empty_record() {
-        let env = vars(&[("HOME", "/root"), ("PATH", "/a:/b"), ("EMPTY", ""), ("EQ", "a=b")]);
+        let env = vars(&[
+            ("HOME", "/root"),
+            ("PATH", "/a:/b"),
+            ("EMPTY", ""),
+            ("EQ", "a=b"),
+        ]);
         let dump = encode_dump(env.iter().map(|(n, v)| (n.as_bytes(), v.as_bytes())));
         assert!(dump.ends_with(b"\0\0"));
         assert_eq!(parse_dump(&dump), DumpRead::Complete(env));
@@ -511,12 +548,21 @@ mod tests {
         assert_eq!(parse_dump(&ended), DumpRead::TooLarge);
         // Just under the bound is fine.
         let under = format!("A={}\0\0", "x".repeat(MAX_DUMP - 4));
-        assert!(matches!(parse_dump(under.as_bytes()), DumpRead::Complete(_)));
+        assert!(matches!(
+            parse_dump(under.as_bytes()),
+            DumpRead::Complete(_)
+        ));
         // Variables: one past the bound.
-        let many: Vec<(String, String)> = (0..=MAX_VARS).map(|i| (format!("V{i}"), "1".into())).collect();
+        let many: Vec<(String, String)> = (0..=MAX_VARS)
+            .map(|i| (format!("V{i}"), "1".into()))
+            .collect();
         let dump = encode_dump(many.iter().map(|(n, v)| (n.as_bytes(), v.as_bytes())));
         assert_eq!(parse_dump(&dump), DumpRead::TooLarge);
-        let dump = encode_dump(many[..MAX_VARS].iter().map(|(n, v)| (n.as_bytes(), v.as_bytes())));
+        let dump = encode_dump(
+            many[..MAX_VARS]
+                .iter()
+                .map(|(n, v)| (n.as_bytes(), v.as_bytes())),
+        );
         assert!(matches!(parse_dump(&dump), DumpRead::Complete(env) if env.len() == MAX_VARS));
     }
 
@@ -534,7 +580,10 @@ mod tests {
             })
         );
         let big = vec![b'x'; MAX_DUMP + 1];
-        assert_eq!(after_exit(&big, "status 0".into(), b""), Err(LoginEnvFailure::TooLarge));
+        assert_eq!(
+            after_exit(&big, "status 0".into(), b""),
+            Err(LoginEnvFailure::TooLarge)
+        );
     }
 
     #[test]
@@ -551,7 +600,11 @@ mod tests {
 
     #[test]
     fn the_shells_own_variables_come_from_the_relay() {
-        let own = vars(&[("_", "/usr/bin/brindle-remote"), ("PWD", "/home/u"), ("HOME", "/home/u")]);
+        let own = vars(&[
+            ("_", "/usr/bin/brindle-remote"),
+            ("PWD", "/home/u"),
+            ("HOME", "/home/u"),
+        ]);
         let dump = vars(&[
             ("_", "/bin/env"),
             ("SHLVL", "2"),
@@ -562,7 +615,12 @@ mod tests {
         ]);
         assert_eq!(
             captured(&own, dump),
-            vars(&[("_", "/usr/bin/brindle-remote"), ("PWD", "/home/u"), ("FOO", "1"), ("HOME", "/home/u")])
+            vars(&[
+                ("_", "/usr/bin/brindle-remote"),
+                ("PWD", "/home/u"),
+                ("FOO", "1"),
+                ("HOME", "/home/u")
+            ])
         );
     }
 
@@ -587,13 +645,26 @@ mod tests {
         // Empty: filled; set: kept.
         assert_eq!(
             with_basics(
-                vars(&[("HOME", ""), ("USER", "other"), ("LOGNAME", "other"), ("SHELL", "/bin/zsh")]),
+                vars(&[
+                    ("HOME", ""),
+                    ("USER", "other"),
+                    ("LOGNAME", "other"),
+                    ("SHELL", "/bin/zsh")
+                ]),
                 Some(&passwd)
             ),
-            vars(&[("HOME", "/home/dev"), ("USER", "other"), ("LOGNAME", "other"), ("SHELL", "/bin/zsh")])
+            vars(&[
+                ("HOME", "/home/dev"),
+                ("USER", "other"),
+                ("LOGNAME", "other"),
+                ("SHELL", "/bin/zsh")
+            ])
         );
         // No entry: nothing changes.
-        assert_eq!(with_basics(vars(&[("HOME", "")]), None), vars(&[("HOME", "")]));
+        assert_eq!(
+            with_basics(vars(&[("HOME", "")]), None),
+            vars(&[("HOME", "")])
+        );
         // An entry's empty field fills nothing.
         let shell_less = Passwd {
             shell: String::new(),

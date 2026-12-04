@@ -25,7 +25,13 @@ pub fn enabled(config: &NotificationConfig, source: Source) -> bool {
 /// tab, in a focused window) and whether it is its window's active tab
 /// (`active`). The occasion can only make a notification quieter than the
 /// user's `when`.
-pub fn wanted(config: &NotificationConfig, source: Source, occasion: Occasion, visible: bool, active: bool) -> bool {
+pub fn wanted(
+    config: &NotificationConfig,
+    source: Source,
+    occasion: Occasion,
+    visible: bool,
+    active: bool,
+) -> bool {
     let program_allows = match occasion {
         Occasion::Always => true,
         Occasion::Unfocused => !visible,
@@ -67,13 +73,24 @@ impl<'a> TabTitle<'a> {
 /// when the user named the tab something that is none of the title's
 /// ` — `-separated parts nor the tab's `profile` name (OpenSpec change
 /// `agents-zone-attention`, decision 6).
-pub fn layout(source: Source, title: &str, body: &str, tab: TabTitle<'_>, profile: &str) -> (String, String) {
+pub fn layout(
+    source: Source,
+    title: &str,
+    body: &str,
+    tab: TabTitle<'_>,
+    profile: &str,
+) -> (String, String) {
     let tab_title = tab.text().trim();
-    let tab_title = if tab_title.is_empty() { "Brindle" } else { tab_title };
+    let tab_title = if tab_title.is_empty() {
+        "Brindle"
+    } else {
+        tab_title
+    };
     let named = match source {
         Source::Agent => match tab {
             TabTitle::Manual(_) => {
-                tab_title != profile.trim() && title.split(" — ").all(|part| part.trim() != tab_title)
+                tab_title != profile.trim()
+                    && title.split(" — ").all(|part| part.trim() != tab_title)
             }
             TabTitle::Automatic(_) => false,
         },
@@ -88,7 +105,9 @@ pub fn layout(source: Source, title: &str, body: &str, tab: TabTitle<'_>, profil
     };
     let body = match source {
         Source::Bell => "Bell".to_string(),
-        Source::Osc9 | Source::Osc777 | Source::Osc99 | Source::Osc7501 | Source::Agent => body.to_string(),
+        Source::Osc9 | Source::Osc777 | Source::Osc99 | Source::Osc7501 | Source::Agent => {
+            body.to_string()
+        }
     };
     (truncate(&summary, MAX_TITLE_CHARS), body)
 }
@@ -100,12 +119,24 @@ pub struct Limit {
     pub interval: Duration,
 }
 
-pub const BELL_PER_TAB: Limit = Limit { capacity: 1, interval: Duration::from_secs(5) };
-pub const OSC_PER_TAB: Limit = Limit { capacity: 3, interval: Duration::from_secs(2) };
+pub const BELL_PER_TAB: Limit = Limit {
+    capacity: 1,
+    interval: Duration::from_secs(5),
+};
+pub const OSC_PER_TAB: Limit = Limit {
+    capacity: 3,
+    interval: Duration::from_secs(2),
+};
 /// An agent zone's notifications, apart from its tab's programs' (OpenSpec
 /// change `agents-zone-focus-and-scroll`, decision 7), with their numbers.
-pub const AGENT_PER_TAB: Limit = Limit { capacity: 3, interval: Duration::from_secs(2) };
-pub const GLOBAL: Limit = Limit { capacity: 10, interval: Duration::from_secs(2) };
+pub const AGENT_PER_TAB: Limit = Limit {
+    capacity: 3,
+    interval: Duration::from_secs(2),
+};
+pub const GLOBAL: Limit = Limit {
+    capacity: 10,
+    interval: Duration::from_secs(2),
+};
 
 #[derive(Clone, Copy, Debug)]
 struct Bucket {
@@ -115,7 +146,10 @@ struct Bucket {
 
 impl Bucket {
     fn full(limit: Limit, now: Instant) -> Self {
-        Self { tokens: f64::from(limit.capacity), at: now }
+        Self {
+            tokens: f64::from(limit.capacity),
+            at: now,
+        }
     }
 
     fn refill(&mut self, limit: Limit, now: Instant) {
@@ -175,13 +209,19 @@ impl Default for RateLimiter {
 
 impl RateLimiter {
     pub fn new() -> Self {
-        Self { tabs: HashMap::new(), global: None }
+        Self {
+            tabs: HashMap::new(),
+            global: None,
+        }
     }
 
     pub fn allow(&mut self, tab: u64, source: Source, now: Instant) -> bool {
         let class = LimitClass::of(source);
         let limit = class.limit();
-        let tab_bucket = self.tabs.entry((tab, class)).or_insert_with(|| Bucket::full(limit, now));
+        let tab_bucket = self
+            .tabs
+            .entry((tab, class))
+            .or_insert_with(|| Bucket::full(limit, now));
         tab_bucket.refill(limit, now);
         let global = self.global.get_or_insert_with(|| Bucket::full(GLOBAL, now));
         global.refill(GLOBAL, now);
@@ -212,7 +252,10 @@ impl RateLimiter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
     not(any(test, target_os = "linux")),
-    expect(dead_code, reason = "only Wayland activation (`activation.rs`, Linux) waits for an attachment")
+    expect(
+        dead_code,
+        reason = "only Wayland activation (`activation.rs`, Linux) waits for an attachment"
+    )
 )]
 pub enum AttachState {
     /// Not Wayland, or not prepared yet.
@@ -229,7 +272,10 @@ pub enum AttachState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
     not(any(test, target_os = "linux")),
-    expect(dead_code, reason = "only Wayland activation (`activation.rs`, Linux) waits for an attachment")
+    expect(
+        dead_code,
+        reason = "only Wayland activation (`activation.rs`, Linux) waits for an attachment"
+    )
 )]
 pub enum RaisePlan {
     /// Activate the window's surface with the token at once.
@@ -246,15 +292,17 @@ pub enum RaisePlan {
 /// while it is being made, else plainly.
 #[cfg_attr(
     not(any(test, target_os = "linux")),
-    expect(dead_code, reason = "only Wayland activation (`activation.rs`, Linux) waits for an attachment")
+    expect(
+        dead_code,
+        reason = "only Wayland activation (`activation.rs`, Linux) waits for an attachment"
+    )
 )]
 pub fn raise_plan(state: AttachState, has_token: bool) -> RaisePlan {
     match (state, has_token) {
         (AttachState::Ready, true) => RaisePlan::WithToken,
         (AttachState::Pending, true) => RaisePlan::AfterAttach,
-        (AttachState::Unused | AttachState::Failed, _) | (AttachState::Ready | AttachState::Pending, false) => {
-            RaisePlan::Plain
-        }
+        (AttachState::Unused | AttachState::Failed, _)
+        | (AttachState::Ready | AttachState::Pending, false) => RaisePlan::Plain,
     }
 }
 
@@ -276,12 +324,19 @@ mod tests {
             (Failed, true, RaisePlan::Plain),
         ];
         for (state, has_token, plan) in table {
-            assert_eq!(raise_plan(state, has_token), plan, "{state:?}, token: {has_token}");
+            assert_eq!(
+                raise_plan(state, has_token),
+                plan,
+                "{state:?}, token: {has_token}"
+            );
         }
     }
 
     fn config(when: NotifyWhen) -> NotificationConfig {
-        NotificationConfig { when, ..Default::default() }
+        NotificationConfig {
+            when,
+            ..Default::default()
+        }
     }
 
     /// `wanted` for a source that has no occasion of its own.
@@ -293,7 +348,14 @@ mod tests {
     fn focus_rule() {
         let unfocused = config(NotifyWhen::Unfocused);
         let always = config(NotifyWhen::Always);
-        for source in [Source::Bell, Source::Osc9, Source::Osc777, Source::Osc99, Source::Osc7501, Source::Agent] {
+        for source in [
+            Source::Bell,
+            Source::Osc9,
+            Source::Osc777,
+            Source::Osc99,
+            Source::Osc7501,
+            Source::Agent,
+        ] {
             assert!(!plain(&unfocused, source, true), "{source:?} visible");
             assert!(plain(&unfocused, source, false), "{source:?} hidden");
             assert!(plain(&always, source, true), "{source:?} always");
@@ -328,10 +390,16 @@ mod tests {
         assert!(!enabled(&c, Source::Agent));
         assert!(!plain(&c, Source::Agent, false));
         assert!(!plain(&c, Source::Agent, true));
-        assert!(plain(&c, Source::Osc7501, false), "osc7501 is a switch of its own");
+        assert!(
+            plain(&c, Source::Osc7501, false),
+            "osc7501 is a switch of its own"
+        );
         c.agent = true;
         c.osc7501 = false;
-        assert!(plain(&c, Source::Agent, false), "osc7501 doesn't silence agents");
+        assert!(
+            plain(&c, Source::Agent, false),
+            "osc7501 doesn't silence agents"
+        );
     }
 
     /// Each occasion under both `when` values, for a tab in each place: in
@@ -346,14 +414,28 @@ mod tests {
         let table = [
             (NotifyWhen::Always, Occasion::Always, [true, true, true]),
             (NotifyWhen::Always, Occasion::Unfocused, [false, true, true]),
-            (NotifyWhen::Always, Occasion::Invisible, [false, false, true]),
+            (
+                NotifyWhen::Always,
+                Occasion::Invisible,
+                [false, false, true],
+            ),
             (NotifyWhen::Unfocused, Occasion::Always, [false, true, true]),
-            (NotifyWhen::Unfocused, Occasion::Unfocused, [false, true, true]),
-            (NotifyWhen::Unfocused, Occasion::Invisible, [false, false, true]),
+            (
+                NotifyWhen::Unfocused,
+                Occasion::Unfocused,
+                [false, true, true],
+            ),
+            (
+                NotifyWhen::Unfocused,
+                Occasion::Invisible,
+                [false, false, true],
+            ),
         ];
         for (when, occasion, want) in table {
             let c = config(when);
-            for ((visible, active), want) in [front, unfocused_window, background].into_iter().zip(want) {
+            for ((visible, active), want) in
+                [front, unfocused_window, background].into_iter().zip(want)
+            {
                 assert_eq!(
                     wanted(&c, Source::Osc99, occasion, visible, active),
                     want,
@@ -367,17 +449,35 @@ mod tests {
     #[test]
     fn titles_name_the_tab() {
         for tab in [TabTitle::Automatic, TabTitle::Manual] {
-            assert_eq!(layout(Source::Osc9, "", "done", tab("make"), "Shell"), ("make".into(), "done".into()));
-            assert_eq!(layout(Source::Osc777, "Build", "ok", tab("bash"), "Shell"), ("Build — bash".into(), "ok".into()));
-            assert_eq!(layout(Source::Osc99, "Build", "ok", tab("Build"), "Build"), ("Build — Build".into(), "ok".into()));
-            assert_eq!(layout(Source::Bell, "", "", tab("vim"), "Shell"), ("vim".into(), "Bell".into()));
-            assert_eq!(layout(Source::Osc9, "", "x", tab(" "), "Shell"), ("Brindle".into(), "x".into()));
+            assert_eq!(
+                layout(Source::Osc9, "", "done", tab("make"), "Shell"),
+                ("make".into(), "done".into())
+            );
+            assert_eq!(
+                layout(Source::Osc777, "Build", "ok", tab("bash"), "Shell"),
+                ("Build — bash".into(), "ok".into())
+            );
+            assert_eq!(
+                layout(Source::Osc99, "Build", "ok", tab("Build"), "Build"),
+                ("Build — Build".into(), "ok".into())
+            );
+            assert_eq!(
+                layout(Source::Bell, "", "", tab("vim"), "Shell"),
+                ("vim".into(), "Bell".into())
+            );
+            assert_eq!(
+                layout(Source::Osc9, "", "x", tab(" "), "Shell"),
+                ("Brindle".into(), "x".into())
+            );
         }
     }
 
     #[test]
     fn a_tabs_title_is_manual_when_the_user_gave_one() {
-        assert_eq!(TabTitle::of(Some("Build"), "Build"), TabTitle::Manual("Build"));
+        assert_eq!(
+            TabTitle::of(Some("Build"), "Build"),
+            TabTitle::Manual("Build")
+        );
         assert_eq!(TabTitle::of(None, "Fake"), TabTitle::Automatic("Fake"));
     }
 
@@ -388,32 +488,77 @@ mod tests {
     #[test]
     fn agent_notices_add_only_a_tab_title_the_user_gave_that_says_more() {
         let body = "Command: cargo test\nReject · Allow once";
-        let permission = layout(Source::Agent, "Fake needs permission", body, TabTitle::Automatic("Fake"), "Fake");
+        let permission = layout(
+            Source::Agent,
+            "Fake needs permission",
+            body,
+            TabTitle::Automatic("Fake"),
+            "Fake",
+        );
         assert_eq!(permission, ("Fake needs permission".into(), body.into()));
         let title = "Fake — Hello.txt file creation";
-        let named = layout(Source::Agent, title, "Done", TabTitle::Automatic("Hello.txt file creation"), "Fake");
+        let named = layout(
+            Source::Agent,
+            title,
+            "Done",
+            TabTitle::Automatic("Hello.txt file creation"),
+            "Fake",
+        );
         assert_eq!(named, (title.into(), "Done".into()));
         assert_eq!(
-            layout(Source::Agent, "Fake", "Done", TabTitle::Manual("Build"), "Fake"),
+            layout(
+                Source::Agent,
+                "Fake",
+                "Done",
+                TabTitle::Manual("Build"),
+                "Fake"
+            ),
             ("Fake — Build".into(), "Done".into())
         );
         assert_eq!(
-            layout(Source::Agent, title, "Done", TabTitle::Manual("Hello.txt file creation"), "Fake"),
+            layout(
+                Source::Agent,
+                title,
+                "Done",
+                TabTitle::Manual("Hello.txt file creation"),
+                "Fake"
+            ),
             (title.into(), "Done".into()),
             "a manual title equal to the zone's isn't repeated"
         );
         assert_eq!(
-            layout(Source::Agent, "Fake needs permission", body, TabTitle::Manual("Fake"), "Fake"),
+            layout(
+                Source::Agent,
+                "Fake needs permission",
+                body,
+                TabTitle::Manual("Fake"),
+                "Fake"
+            ),
             ("Fake needs permission".into(), body.into()),
             "a manual title equal to the profile's name isn't repeated"
         );
         assert_eq!(
-            layout(Source::Agent, title, "Done", TabTitle::Manual("Build"), "Fake"),
+            layout(
+                Source::Agent,
+                title,
+                "Done",
+                TabTitle::Manual("Build"),
+                "Fake"
+            ),
             (format!("{title} — Build"), "Done".into())
         );
-        assert_eq!(layout(Source::Agent, "", "bad", TabTitle::Automatic(""), "Fake"), ("Brindle".into(), "bad".into()));
+        assert_eq!(
+            layout(Source::Agent, "", "bad", TabTitle::Automatic(""), "Fake"),
+            ("Brindle".into(), "bad".into())
+        );
         let long = "a".repeat(MAX_TITLE_CHARS * 2);
-        let (summary, _) = layout(Source::Agent, &long, "Done", TabTitle::Manual("tab"), "Fake");
+        let (summary, _) = layout(
+            Source::Agent,
+            &long,
+            "Done",
+            TabTitle::Manual("tab"),
+            "Fake",
+        );
         assert!(summary.chars().count() <= MAX_TITLE_CHARS, "{summary}");
     }
 
@@ -423,11 +568,22 @@ mod tests {
     fn three_program_notifications_leave_an_agents_bucket_alone() {
         let mut limiter = RateLimiter::new();
         let t0 = Instant::now();
-        let programs = (0..3).filter(|_| limiter.allow(1, Source::Osc9, t0)).count();
+        let programs = (0..3)
+            .filter(|_| limiter.allow(1, Source::Osc9, t0))
+            .count();
         assert_eq!(programs, 3);
-        assert!(limiter.allow(1, Source::Agent, t0), "the agent's needs permission isn't dropped");
-        assert!(!limiter.allow(1, Source::Osc9, t0), "the programs' bucket is empty");
-        assert!(limiter.allow(1, Source::Bell, t0), "the bell's bucket is apart too");
+        assert!(
+            limiter.allow(1, Source::Agent, t0),
+            "the agent's needs permission isn't dropped"
+        );
+        assert!(
+            !limiter.allow(1, Source::Osc9, t0),
+            "the programs' bucket is empty"
+        );
+        assert!(
+            limiter.allow(1, Source::Bell, t0),
+            "the bell's bucket is apart too"
+        );
     }
 
     /// An agent's bucket has the programs' numbers: three at once, then one
@@ -436,13 +592,18 @@ mod tests {
     fn an_agent_has_three_at_once_then_one_every_two_seconds() {
         let mut limiter = RateLimiter::new();
         let t0 = Instant::now();
-        let allowed = (0..5).filter(|_| limiter.allow(1, Source::Agent, t0)).count();
+        let allowed = (0..5)
+            .filter(|_| limiter.allow(1, Source::Agent, t0))
+            .count();
         assert_eq!(allowed, AGENT_PER_TAB.capacity as usize);
         assert_eq!(allowed, 3);
         assert!(!limiter.allow(1, Source::Agent, t0 + Duration::from_millis(1900)));
         assert!(limiter.allow(1, Source::Agent, t0 + Duration::from_secs(2)));
         assert!(!limiter.allow(1, Source::Agent, t0 + Duration::from_secs(2)));
-        assert!(limiter.allow(2, Source::Agent, t0), "another tab's agent has its own");
+        assert!(
+            limiter.allow(2, Source::Agent, t0),
+            "another tab's agent has its own"
+        );
     }
 
     /// The global cap charges every class: ten mixed notifications across
@@ -452,7 +613,9 @@ mod tests {
         let mut limiter = RateLimiter::new();
         let t0 = Instant::now();
         let sources = [Source::Bell, Source::Osc9, Source::Agent];
-        let allowed = (0..10u64).filter(|n| limiter.allow(*n / 3, sources[(*n % 3) as usize], t0)).count();
+        let allowed = (0..10u64)
+            .filter(|n| limiter.allow(*n / 3, sources[(*n % 3) as usize], t0))
+            .count();
         assert_eq!(allowed, 10);
         assert!(!limiter.allow(99, Source::Agent, t0), "over the global cap");
     }
@@ -471,7 +634,12 @@ mod tests {
         for (source, class) in table {
             // A new source fails to compile here until it is listed.
             match source {
-                Source::Bell | Source::Osc9 | Source::Osc777 | Source::Osc99 | Source::Osc7501 | Source::Agent => {}
+                Source::Bell
+                | Source::Osc9
+                | Source::Osc777
+                | Source::Osc99
+                | Source::Osc7501
+                | Source::Agent => {}
             }
             assert_eq!(LimitClass::of(source), class, "{source:?}");
         }
@@ -484,7 +652,9 @@ mod tests {
     fn bell_storm_gives_one_per_five_seconds() {
         let mut limiter = RateLimiter::new();
         let t0 = Instant::now();
-        let allowed = (0..100).filter(|i| limiter.allow(1, Source::Bell, t0 + Duration::from_millis(*i))).count();
+        let allowed = (0..100)
+            .filter(|i| limiter.allow(1, Source::Bell, t0 + Duration::from_millis(*i)))
+            .count();
         assert_eq!(allowed, 1);
         assert!(!limiter.allow(1, Source::Bell, t0 + Duration::from_millis(4900)));
         assert!(limiter.allow(1, Source::Bell, t0 + Duration::from_secs(5)));
@@ -496,7 +666,9 @@ mod tests {
     fn osc_burst_then_one_per_two_seconds() {
         let mut limiter = RateLimiter::new();
         let t0 = Instant::now();
-        let allowed = (0..50).filter(|_| limiter.allow(1, Source::Osc9, t0)).count();
+        let allowed = (0..50)
+            .filter(|_| limiter.allow(1, Source::Osc9, t0))
+            .count();
         assert_eq!(allowed, 3);
         assert!(!limiter.allow(1, Source::Osc777, t0 + Duration::from_millis(1900)));
         assert!(limiter.allow(1, Source::Osc777, t0 + Duration::from_secs(2)));
@@ -509,7 +681,9 @@ mod tests {
     fn global_cap_across_tabs() {
         let mut limiter = RateLimiter::new();
         let t0 = Instant::now();
-        let allowed = (0..20u64).filter(|tab| limiter.allow(*tab, Source::Osc9, t0)).count();
+        let allowed = (0..20u64)
+            .filter(|tab| limiter.allow(*tab, Source::Osc9, t0))
+            .count();
         assert_eq!(allowed, 10);
         // Two seconds later the global bucket has one token again; tab 15,
         // refused before, takes it and tab 16 is refused.
@@ -527,7 +701,9 @@ mod tests {
         for _ in 0..20 {
             assert!(!limiter.allow(1, Source::Bell, t0));
         }
-        let allowed = (2..20u64).filter(|tab| limiter.allow(*tab, Source::Osc9, t0)).count();
+        let allowed = (2..20u64)
+            .filter(|tab| limiter.allow(*tab, Source::Osc9, t0))
+            .count();
         assert_eq!(allowed, 9);
     }
 }

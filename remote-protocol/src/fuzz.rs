@@ -213,7 +213,11 @@ fn the_assembler_never_panics_on_random_sequences() {
         }
     }
     // The generator does reach the bound.
-    assert!(at_the_bound > 0, "never {} blobs open", holder::MAX_OPEN_BLOBS);
+    assert!(
+        at_the_bound > 0,
+        "never {} blobs open",
+        holder::MAX_OPEN_BLOBS
+    );
 }
 
 /// The fields added in protocol 2 (`HELLO`'s `linger_secs` and
@@ -253,10 +257,7 @@ fn the_protocol_2_fields_and_relay_frames_reject_bad_values_without_panicking() 
             relay::MSG_RELAY_HOST,
             format!(r#"{{"version":{value},"env":{value},"shell":{value},"core_pid":{value}}}"#),
         ));
-        cases.push((
-            relay::MSG_RELAY_HOST,
-            format!(r#"{{"login":{value}}}"#),
-        ));
+        cases.push((relay::MSG_RELAY_HOST, format!(r#"{{"login":{value}}}"#)));
         cases.push((
             relay::MSG_RELAY_HOST,
             format!(r#"{{"login":{{"captured":{value}}}}}"#),
@@ -283,7 +284,9 @@ fn the_protocol_2_fields_and_relay_frames_reject_bad_values_without_panicking() 
     // The largest accepted values are accepted.
     let frame = Frame {
         msg_type: client::MSG_HELLO,
-        payload: br#"{"min":1,"max":2,"client_token":"t","linger_secs":4294967295,"process_info":true}"#.to_vec(),
+        payload:
+            br#"{"min":1,"max":2,"client_token":"t","linger_secs":4294967295,"process_info":true}"#
+                .to_vec(),
     };
     assert!(client::ToCore::decode(&frame).is_ok());
 }
@@ -318,7 +321,11 @@ fn encoded_objects_and_their_packers_never_panic_on_random_bytes() {
         .into_iter()
         .flatten()
         {
-            assert!(frames.iter().all(|frame| frame.payload.len() <= crate::MAX_FRAME_PAYLOAD_SIZE));
+            assert!(
+                frames
+                    .iter()
+                    .all(|frame| frame.payload.len() <= crate::MAX_FRAME_PAYLOAD_SIZE)
+            );
         }
     }
 }
@@ -348,13 +355,22 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             client::MSG_AGENT_PROMPT,
             format!(r#"{{"req":1,"session":{value},"text":{value}}}"#),
         ));
-        cases.push((client::MSG_AGENT_CANCEL, format!(r#"{{"session":{value}}}"#)));
+        cases.push((
+            client::MSG_AGENT_CANCEL,
+            format!(r#"{{"session":{value}}}"#),
+        ));
         cases.push((
             client::MSG_AGENT_PERMISSION,
             format!(r#"{{"req":1,"session":1,"entry":{value},"option":{value}}}"#),
         ));
-        cases.push((client::MSG_AGENT_UNQUEUE, format!(r#"{{"req":{value},"session":1}}"#)));
-        cases.push((client::MSG_AGENT_RESEND, format!(r#"{{"req":1,"session":{value}}}"#)));
+        cases.push((
+            client::MSG_AGENT_UNQUEUE,
+            format!(r#"{{"req":{value},"session":1}}"#),
+        ));
+        cases.push((
+            client::MSG_AGENT_RESEND,
+            format!(r#"{{"req":1,"session":{value}}}"#),
+        ));
         cases.push((
             client::MSG_SPAWN_AGENT,
             format!(r#"{{"req":1,"command":"a","conversation":{value}}}"#),
@@ -369,7 +385,9 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         ));
         cases.push((
             client::MSG_SPAWN_AGENT,
-            format!(r#"{{"req":1,"command":"a","options":[{{"option":{value},"value":{value}}}]}}"#),
+            format!(
+                r#"{{"req":1,"command":"a","options":[{{"option":{value},"value":{value}}}]}}"#
+            ),
         ));
         cases.push((
             client::MSG_SPAWN_AGENT,
@@ -381,7 +399,9 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         ));
         cases.push((
             client::MSG_AGENT_RESTART,
-            format!(r#"{{"req":1,"session":1,"command":"a","args":[{value}],"env":{{"K":{value}}}}}"#),
+            format!(
+                r#"{{"req":1,"session":1,"command":"a","args":[{value}],"env":{{"K":{value}}}}}"#
+            ),
         ));
         cases.push((
             client::MSG_AGENT_LOGIN,
@@ -456,7 +476,9 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         ));
         cases.push((
             client::MSG_AGENT_CONVERSATIONS,
-            format!(r#"{{"req":{value},"session":{value},"conversations":{value},"next":{value}}}"#),
+            format!(
+                r#"{{"req":{value},"session":{value},"conversations":{value},"next":{value}}}"#
+            ),
         ));
         cases.push((
             client::MSG_AGENT_CONVERSATIONS,
@@ -559,14 +581,18 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
         let odd = random_json(&mut rng, 2);
         let at = rng.below(events.len() + 1);
         events.insert(at, odd.clone());
-        let payload = serde_json::to_vec(&serde_json::json!({"session": 1, "events": events}))
-            .unwrap();
+        let payload =
+            serde_json::to_vec(&serde_json::json!({"session": 1, "events": events})).unwrap();
         let frame = Frame {
             msg_type: client::MSG_TRANSCRIPT,
             payload,
         };
         let decoded = client::ToClient::decode(&frame);
-        assert_eq!(decoded.is_ok(), odd.is_object(), "{odd} at {at}: {decoded:?}");
+        assert_eq!(
+            decoded.is_ok(),
+            odd.is_object(),
+            "{odd} at {at}: {decoded:?}"
+        );
     }
 
     // A STDERR_TAIL is refused past its limit, at any session id.
@@ -584,7 +610,10 @@ fn the_agent_messages_reject_bad_values_without_panicking() {
             }
             Ok(other) => panic!("decoded {other:?}"),
             Err(error) => {
-                assert!(len > holder::MAX_STDERR_TAIL, "{len} bytes refused: {error}");
+                assert!(
+                    len > holder::MAX_STDERR_TAIL,
+                    "{len} bytes refused: {error}"
+                );
                 assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             }
         }
@@ -835,7 +864,10 @@ fn session_meta_reads_any_value_and_round_trips_what_it_returns() {
         let meta = match holder::SessionMeta::from_value(&value) {
             Ok(meta) => meta,
             Err(fault) => {
-                assert!(!fault.malformed.is_empty(), "a fault names nothing: {value}");
+                assert!(
+                    !fault.malformed.is_empty(),
+                    "a fault names nothing: {value}"
+                );
                 refused += 1;
                 fault.read
             }

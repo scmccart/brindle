@@ -21,7 +21,9 @@ pub fn parse_factor(value: Option<&str>) -> Result<f64, String> {
     };
     match text.trim().parse::<f64>() {
         Ok(factor) if factor.is_finite() && factor > 0.0 => Ok(factor),
-        _ => Err(format!("{SLOW_VAR} must be a positive number, not {text:?}")),
+        _ => Err(format!(
+            "{SLOW_VAR} must be a positive number, not {text:?}"
+        )),
     }
 }
 
@@ -31,7 +33,9 @@ fn factor() -> f64 {
     *FACTOR.get_or_init(|| {
         let value = std::env::var_os(SLOW_VAR);
         let text = value.as_ref().map(|value| {
-            value.to_str().unwrap_or_else(|| panic!("{SLOW_VAR} is not UTF-8: {value:?}"))
+            value
+                .to_str()
+                .unwrap_or_else(|| panic!("{SLOW_VAR} is not UTF-8: {value:?}"))
         });
         parse_factor(text).unwrap_or_else(|error| panic!("{error}"))
     })
@@ -105,7 +109,9 @@ impl Quiet {
             return false;
         };
         match self.since {
-            Some((seen, since)) if seen == value => now.saturating_duration_since(since) >= self.window,
+            Some((seen, since)) if seen == value => {
+                now.saturating_duration_since(since) >= self.window
+            }
             _ => {
                 self.since = Some((value, now));
                 false
@@ -169,8 +175,14 @@ mod tests {
 
     #[test]
     fn a_limit_is_scaled_by_the_factor() {
-        assert_eq!(scaled(Duration::from_secs(10), 1.0), Duration::from_secs(10));
-        assert_eq!(scaled(Duration::from_secs(10), 2.5), Duration::from_secs(25));
+        assert_eq!(
+            scaled(Duration::from_secs(10), 1.0),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            scaled(Duration::from_secs(10), 2.5),
+            Duration::from_secs(25)
+        );
         assert!(limit(Duration::from_secs(10)) >= Duration::from_secs(10) / 1000);
     }
 

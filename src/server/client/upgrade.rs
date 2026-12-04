@@ -25,12 +25,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
-use super::{Connected, Endpoint, Stream, connection::RECONNECT_LIMIT, hello_offering, start_core, sys, try_connect};
+use super::{
+    Connected, Endpoint, Stream, connection::RECONNECT_LIMIT, hello_offering, start_core, sys,
+    try_connect,
+};
 use crate::server::hide_window;
-use brindle_remote_protocol::build_id;
-use brindle_remote_protocol::upgrade::{Build, is_newer};
-use brindle_remote_protocol::client::{self, Request, ToClient, ToCore, Welcome};
 use brindle_remote_protocol::Frame;
+use brindle_remote_protocol::build_id;
+use brindle_remote_protocol::client::{self, Request, ToClient, ToCore, Welcome};
+use brindle_remote_protocol::upgrade::{Build, is_newer};
 
 /// How long a stepping-down core may take to checkpoint its sessions and
 /// answer (it waits up to 10 s per holder).
@@ -53,7 +56,9 @@ impl Offered {
     /// The connection to use.
     pub fn connected(self) -> Connected {
         match self {
-            Self::Upgraded(connected) | Self::Current(connected) | Self::Kept { connected, .. } => connected,
+            Self::Upgraded(connected) | Self::Current(connected) | Self::Kept { connected, .. } => {
+                connected
+            }
         }
     }
 }
@@ -73,7 +78,11 @@ enum Plan {
 /// or why its build couldn't be read): only for a newer helper, and only
 /// once `check` (the helper's own check against the running holders, run
 /// only then) has passed.
-fn plan(helper: &Result<Build, String>, core: &Build, check: impl FnOnce() -> Result<(), String>) -> Plan {
+fn plan(
+    helper: &Result<Build, String>,
+    core: &Build,
+    check: impl FnOnce() -> Result<(), String>,
+) -> Plan {
     let helper = match helper {
         Ok(helper) => helper,
         Err(error) => return Plan::Keep(format!("reading the helper's build: {error}")),
@@ -98,7 +107,10 @@ pub fn offer(endpoint: &Endpoint, token: &str, connected: Connected) -> Result<O
     let helper = helper_build(&endpoint.helper).map_err(|error| format!("{error:#}"));
     let core = core_build(&connected.welcome);
     log::debug!("terminal server upgrade check: helper {helper:?}, running core {core:?}");
-    let check = || check(&endpoint.helper, &connected.welcome.holder_protocols).map_err(|error| format!("{error:#}"));
+    let check = || {
+        check(&endpoint.helper, &connected.welcome.holder_protocols)
+            .map_err(|error| format!("{error:#}"))
+    };
     match plan(&helper, &core, check) {
         Plan::Current => return Ok(Offered::Current(connected)),
         Plan::Keep(why) => return Ok(Offered::Kept { connected, why }),
@@ -113,9 +125,20 @@ pub fn offer(endpoint: &Endpoint, token: &str, connected: Connected) -> Result<O
             helper.build
         );
     }
-    let Connected { mut stream, welcome, offer } = connected;
+    let Connected {
+        mut stream,
+        welcome,
+        offer,
+    } = connected;
     if let Err(error) = step_down(&mut stream) {
-        return Ok(Offered::Kept { connected: Connected { stream, welcome, offer }, why: format!("{error:#}") });
+        return Ok(Offered::Kept {
+            connected: Connected {
+                stream,
+                welcome,
+                offer,
+            },
+            why: format!("{error:#}"),
+        });
     }
     drop(stream);
     connect_new(endpoint, token, offer).map(Offered::Upgraded)
@@ -123,7 +146,9 @@ pub fn offer(endpoint: &Endpoint, token: &str, connected: Connected) -> Result<O
 
 fn helper_build(helper: &Path) -> Result<Build> {
     let bytes = std::fs::read(helper).with_context(|| format!("reading {}", helper.display()))?;
-    let mtime = std::fs::metadata(helper).and_then(|metadata| metadata.modified()).ok();
+    let mtime = std::fs::metadata(helper)
+        .and_then(|metadata| metadata.modified())
+        .ok();
     let output = run(hide_window(&mut Command::new(helper)).arg("--version"))?;
     if !output.status.success() {
         bail!("{} --version failed", helper.display());
@@ -140,15 +165,23 @@ fn core_build(welcome: &Welcome) -> Build {
     Build {
         version: welcome.core_version.clone(),
         build: welcome.core_build.clone(),
-        mtime: exe.and_then(std::fs::metadata).and_then(|metadata| metadata.modified()).ok(),
+        mtime: exe
+            .and_then(std::fs::metadata)
+            .and_then(|metadata| metadata.modified())
+            .ok(),
     }
 }
 
 /// `<helper> check --holder-protocols LIST`; it logs a refusal to
 /// `core.log` itself.
 fn check(helper: &Path, protocols: &[u32]) -> Result<()> {
-    let list = protocols.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    let output = run(hide_window(&mut Command::new(helper)).args(["check", "--holder-protocols", &list]))?;
+    let list = protocols
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let output =
+        run(hide_window(&mut Command::new(helper)).args(["check", "--holder-protocols", &list]))?;
     if output.status.success() {
         return Ok(());
     }
@@ -170,7 +203,10 @@ fn run(command: &mut Command) -> Result<std::process::Output> {
         Ok(output) => Ok(output?),
         Err(_) => {
             sys::kill(pid);
-            bail!("the terminal server helper didn't answer within {} s", HELPER_LIMIT.as_secs())
+            bail!(
+                "the terminal server helper didn't answer within {} s",
+                HELPER_LIMIT.as_secs()
+            )
         }
     }
 }
@@ -183,17 +219,29 @@ fn run(command: &mut Command) -> Result<std::process::Output> {
 fn step_down(stream: &mut Stream) -> Result<()> {
     let req = 1;
     stream.set_read_timeout(Some(STEP_DOWN_LIMIT))?;
-    ToCore::StepDown(Request { req }).encode()?.write_to(stream)?;
+    ToCore::StepDown(Request { req })
+        .encode()?
+        .write_to(stream)?;
     loop {
         match Frame::read_from_or_eof(stream) {
             Ok(Some(frame)) => match ToClient::decode(&frame)? {
                 ToClient::Ok(ok) if ok.req == req => break,
-                ToClient::Error(error) if error.req == Some(req) => bail!("STEP_DOWN refused: {}", error.message),
+                ToClient::Error(error) if error.req == Some(req) => {
+                    bail!("STEP_DOWN refused: {}", error.message)
+                }
                 _ => {}
             },
             Ok(None) => return Ok(()),
-            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                bail!("no answer to STEP_DOWN within {} s", STEP_DOWN_LIMIT.as_secs())
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                bail!(
+                    "no answer to STEP_DOWN within {} s",
+                    STEP_DOWN_LIMIT.as_secs()
+                )
             }
             Err(error) => return Err(error.into()),
         }
@@ -242,7 +290,11 @@ mod tests {
     use super::*;
 
     fn build(version: &str, build: &str) -> Build {
-        Build { version: version.into(), build: build.into(), mtime: None }
+        Build {
+            version: version.into(),
+            build: build.into(),
+            mtime: None,
+        }
     }
 
     /// A newer helper whose check fails keeps the running core, and says
@@ -255,17 +307,27 @@ mod tests {
             plan(&Ok(build("0.5.0", "bbb")), &core, refused),
             Plan::Keep("the helper 0.5.0 (bbb) refused the running holders: holder protocol 1 is not supported".into())
         );
-        assert_eq!(plan(&Ok(build("0.5.0", "bbb")), &core, || Ok(())), Plan::StepDown);
+        assert_eq!(
+            plan(&Ok(build("0.5.0", "bbb")), &core, || Ok(())),
+            Plan::StepDown
+        );
 
         let checked = Cell::new(false);
         let check = || {
             checked.set(true);
             Ok(())
         };
-        assert_eq!(plan(&Ok(build("0.3.0", "bbb")), &core, check), Plan::Current);
+        assert_eq!(
+            plan(&Ok(build("0.3.0", "bbb")), &core, check),
+            Plan::Current
+        );
         assert!(!checked.get(), "an older helper isn't checked");
         assert_eq!(
-            plan(&Err("reading brindle-remote: not found".into()), &core, refused),
+            plan(
+                &Err("reading brindle-remote: not found".into()),
+                &core,
+                refused
+            ),
             Plan::Keep("reading the helper's build: reading brindle-remote: not found".into())
         );
     }

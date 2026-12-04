@@ -15,7 +15,9 @@ pub enum ProfileFound {
     /// No agent profile has the session's profile name now: deleted,
     /// renamed away, made a terminal profile, or the zone was attached
     /// under a substitute (`session-restore`'s "Agent profile gone").
-    Gone { name: String },
+    Gone {
+        name: String,
+    },
 }
 
 /// What continuing the zone's conversation would do (OpenSpec change
@@ -26,7 +28,9 @@ pub enum Offer {
     Restart,
     /// A new session continuing `conversation` (`SPAWN_AGENT` with it): the
     /// server no longer has the zone's.
-    Respawn { conversation: Conversation },
+    Respawn {
+        conversation: Conversation,
+    },
     None(NoOffer),
 }
 
@@ -92,9 +96,18 @@ pub fn continue_offer(
     profile: &ProfileFound,
 ) -> Offer {
     let respawn = match (phase, life) {
-        (AgentPhase::Live(AgentState::Exited { .. } | AgentState::Lost { .. }), SessionLife::Open) => false,
-        (AgentPhase::Live(AgentState::Exited { .. } | AgentState::Lost { .. }), SessionLife::Ended)
-        | (AgentPhase::Lost { .. } | AgentPhase::NotStarted(_), SessionLife::Open | SessionLife::Ended) => true,
+        (
+            AgentPhase::Live(AgentState::Exited { .. } | AgentState::Lost { .. }),
+            SessionLife::Open,
+        ) => false,
+        (
+            AgentPhase::Live(AgentState::Exited { .. } | AgentState::Lost { .. }),
+            SessionLife::Ended,
+        )
+        | (
+            AgentPhase::Lost { .. } | AgentPhase::NotStarted(_),
+            SessionLife::Open | SessionLife::Ended,
+        ) => true,
         (
             AgentPhase::Connecting
             | AgentPhase::Broken { .. }
@@ -109,13 +122,17 @@ pub fn continue_offer(
             SessionLife::Open | SessionLife::Ended,
         ) => return Offer::None(NoOffer::NotEnded),
     };
-    let Some(conversation) = conversation else { return Offer::None(NoOffer::NoConversation) };
+    let Some(conversation) = conversation else {
+        return Offer::None(NoOffer::NoConversation);
+    };
     if !conversation.continuation.continuable() {
         return Offer::None(NoOffer::NotOffered);
     }
     match profile {
         ProfileFound::Gone { name } => Offer::None(NoOffer::ProfileGone { name: name.clone() }),
-        ProfileFound::Agent if respawn => Offer::Respawn { conversation: conversation.clone() },
+        ProfileFound::Agent if respawn => Offer::Respawn {
+            conversation: conversation.clone(),
+        },
         ProfileFound::Agent => Offer::Restart,
     }
 }
@@ -186,16 +203,23 @@ mod tests {
         broken.model.broken("bad event");
         assert!(!broken.model.keeps_session());
         let mut never = Zone::new(None);
-        never.model.not_started(StartFailure::NoServer("no helper".into()));
+        never
+            .model
+            .not_started(StartFailure::NoServer("no helper".into()));
         assert!(!never.model.keeps_session());
     }
 
     fn exited() -> AgentState {
-        AgentState::Exited { code: Some(1), stderr: "boom".into() }
+        AgentState::Exited {
+            code: Some(1),
+            stderr: "boom".into(),
+        }
     }
 
     fn holder_lost() -> AgentState {
-        AgentState::Lost { message: "its holder ended".into() }
+        AgentState::Lost {
+            message: "its holder ended".into(),
+        }
     }
 
     /// 4.1: the offer over every phase, the session's life, the
@@ -205,7 +229,9 @@ mod tests {
     #[test]
     fn the_offer_for_every_phase_life_conversation_and_profile() {
         use crate::agent::transcript::Continuation;
-        let gone = ProfileFound::Gone { name: "Fake".into() };
+        let gone = ProfileFound::Gone {
+            name: "Fake".into(),
+        };
         let conversations = [
             None,
             Some(conversation(Continuation::Neither)),
@@ -219,7 +245,9 @@ mod tests {
                     for profile in [ProfileFound::Agent, gone.clone()] {
                         let offer = continue_offer(&phase, life, conversation.as_ref(), &profile);
                         let ended = match &phase {
-                            AgentPhase::Live(AgentState::Exited { .. } | AgentState::Lost { .. })
+                            AgentPhase::Live(
+                                AgentState::Exited { .. } | AgentState::Lost { .. },
+                            )
                             | AgentPhase::Lost { .. }
                             | AgentPhase::NotStarted(_) => true,
                             AgentPhase::Connecting
@@ -233,18 +261,26 @@ mod tests {
                                 | AgentState::Choosing { .. },
                             ) => false,
                         };
-                        let kept = matches!(phase, AgentPhase::Live(_)) && life == SessionLife::Open;
+                        let kept =
+                            matches!(phase, AgentPhase::Live(_)) && life == SessionLife::Open;
                         let expected = match (ended, conversation, &profile) {
                             (false, _, _) => Offer::None(NoOffer::NotEnded),
                             (true, None, _) => Offer::None(NoOffer::NoConversation),
-                            (true, Some(c), _) if !c.continuation.continuable() => Offer::None(NoOffer::NotOffered),
+                            (true, Some(c), _) if !c.continuation.continuable() => {
+                                Offer::None(NoOffer::NotOffered)
+                            }
                             (true, Some(_), ProfileFound::Gone { name }) => {
                                 Offer::None(NoOffer::ProfileGone { name: name.clone() })
                             }
                             (true, Some(_), ProfileFound::Agent) if kept => Offer::Restart,
-                            (true, Some(c), ProfileFound::Agent) => Offer::Respawn { conversation: c.clone() },
+                            (true, Some(c), ProfileFound::Agent) => Offer::Respawn {
+                                conversation: c.clone(),
+                            },
                         };
-                        assert_eq!(offer, expected, "{phase:?} {life:?} {conversation:?} {profile:?}");
+                        assert_eq!(
+                            offer, expected,
+                            "{phase:?} {life:?} {conversation:?} {profile:?}"
+                        );
                     }
                 }
             }
@@ -252,22 +288,61 @@ mod tests {
         // The rows the design names, spelled out.
         let resume = conversation(Continuation::Resume);
         let exited = AgentPhase::Live(exited());
-        assert_eq!(continue_offer(&exited, SessionLife::Open, Some(&resume), &ProfileFound::Agent), Offer::Restart);
-        let lost = AgentPhase::Live(holder_lost());
-        assert_eq!(continue_offer(&lost, SessionLife::Open, Some(&resume), &ProfileFound::Agent), Offer::Restart);
-        let gone_session = AgentPhase::Lost { reason: "the terminal server no longer has it".into() };
         assert_eq!(
-            continue_offer(&gone_session, SessionLife::Open, Some(&resume), &ProfileFound::Agent),
-            Offer::Respawn { conversation: resume.clone() }
+            continue_offer(
+                &exited,
+                SessionLife::Open,
+                Some(&resume),
+                &ProfileFound::Agent
+            ),
+            Offer::Restart
+        );
+        let lost = AgentPhase::Live(holder_lost());
+        assert_eq!(
+            continue_offer(
+                &lost,
+                SessionLife::Open,
+                Some(&resume),
+                &ProfileFound::Agent
+            ),
+            Offer::Restart
+        );
+        let gone_session = AgentPhase::Lost {
+            reason: "the terminal server no longer has it".into(),
+        };
+        assert_eq!(
+            continue_offer(
+                &gone_session,
+                SessionLife::Open,
+                Some(&resume),
+                &ProfileFound::Agent
+            ),
+            Offer::Respawn {
+                conversation: resume.clone()
+            }
         );
         assert_eq!(
-            continue_offer(&exited, SessionLife::Ended, Some(&resume), &ProfileFound::Agent),
-            Offer::Respawn { conversation: resume.clone() },
+            continue_offer(
+                &exited,
+                SessionLife::Ended,
+                Some(&resume),
+                &ProfileFound::Agent
+            ),
+            Offer::Respawn {
+                conversation: resume.clone()
+            },
             "ended by a kill: the server no longer has it"
         );
-        let failed = AgentPhase::Live(AgentState::Failed { message: "the agent couldn't continue".into() });
+        let failed = AgentPhase::Live(AgentState::Failed {
+            message: "the agent couldn't continue".into(),
+        });
         assert_eq!(
-            continue_offer(&failed, SessionLife::Ended, Some(&resume), &ProfileFound::Agent),
+            continue_offer(
+                &failed,
+                SessionLife::Ended,
+                Some(&resume),
+                &ProfileFound::Agent
+            ),
             Offer::None(NoOffer::NotEnded),
             "a refused continue isn't offered again"
         );
@@ -276,23 +351,47 @@ mod tests {
     /// The reasons' words and the dump's.
     #[test]
     fn the_offers_words() {
-        assert_eq!(NoOffer::NotOffered.text(), "the agent can't continue conversations");
-        assert_eq!(NoOffer::NoConversation.text(), "the agent never started a conversation");
-        assert_eq!(NoOffer::ProfileGone { name: "Fake".into() }.text(), "the profile Fake is gone");
+        assert_eq!(
+            NoOffer::NotOffered.text(),
+            "the agent can't continue conversations"
+        );
+        assert_eq!(
+            NoOffer::NoConversation.text(),
+            "the agent never started a conversation"
+        );
+        assert_eq!(
+            NoOffer::ProfileGone {
+                name: "Fake".into()
+            }
+            .text(),
+            "the profile Fake is gone"
+        );
         assert_eq!(NoOffer::NotEnded.text(), "the agent hasn't ended");
         assert_eq!(Offer::Restart.word(), "restart");
-        let respawn = Offer::Respawn { conversation: conversation(crate::agent::transcript::Continuation::Load) };
+        let respawn = Offer::Respawn {
+            conversation: conversation(crate::agent::transcript::Continuation::Load),
+        };
         assert_eq!(respawn.word(), "respawn");
         let words: Vec<String> = [
             NoOffer::NotEnded,
             NoOffer::NoConversation,
             NoOffer::NotOffered,
-            NoOffer::ProfileGone { name: "Fake".into() },
+            NoOffer::ProfileGone {
+                name: "Fake".into(),
+            },
         ]
         .into_iter()
         .map(|why| Offer::None(why).word())
         .collect();
-        assert_eq!(words, ["none:not-ended", "none:no-conversation", "none:not-offered", "none:profile-gone"]);
+        assert_eq!(
+            words,
+            [
+                "none:not-ended",
+                "none:no-conversation",
+                "none:not-offered",
+                "none:profile-gone"
+            ]
+        );
     }
 
     /// An agent lost with its holder has its own reason, alert and state
@@ -301,26 +400,56 @@ mod tests {
     #[test]
     fn an_ended_agent_on_a_kept_session() {
         let mut zone = Zone::ready();
-        zone.feed(&[conversation_event(crate::agent::transcript::Continuation::Resume)]);
+        zone.feed(&[conversation_event(
+            crate::agent::transcript::Continuation::Resume,
+        )]);
         assert!(zone.model.keeps_session());
         zone.feed(&[agent_state(holder_lost())]);
         assert_eq!(zone.model.life(), SessionLife::Open);
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::HolderLost));
-        assert_eq!(DisabledWhy::HolderLost.text(), "the agent was lost with its holder");
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Disabled(DisabledWhy::HolderLost)
+        );
+        assert_eq!(
+            DisabledWhy::HolderLost.text(),
+            "the agent was lost with its holder"
+        );
         let alert = zone.model.alert("fake-acp", "this machine").unwrap();
-        assert_eq!(alert.text, "Fake Agent was lost with its terminal server's holder");
+        assert_eq!(
+            alert.text,
+            "Fake Agent was lost with its terminal server's holder"
+        );
         assert_eq!(alert.detail.as_deref(), Some("its holder ended"));
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
         assert!(wait.starts_with("--- agent state=holder-lost "), "{wait}");
         assert!(wait.contains(" session=open continue=restart\n"), "{wait}");
-        let gone = zone.model.offer(&ProfileFound::Gone { name: "Fake".into() });
-        assert!(zone.model.describe(1, true, &gone, &linux, DUMP_NOW).contains(" continue=none:profile-gone\n"));
-        assert!(!zone.model.keeps_session(), "not recorded while the agent is lost");
+        let gone = zone.model.offer(&ProfileFound::Gone {
+            name: "Fake".into(),
+        });
+        assert!(
+            zone.model
+                .describe(1, true, &gone, &linux, DUMP_NOW)
+                .contains(" continue=none:profile-gone\n")
+        );
+        assert!(
+            !zone.model.keeps_session(),
+            "not recorded while the agent is lost"
+        );
         assert_eq!(zone.model.offer(&ProfileFound::Agent), Offer::Restart);
         zone.feed(&[agent_state(exited())]);
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Exited));
-        assert!(!zone.model.keeps_session(), "not recorded while the agent has exited");
-        assert_eq!(zone.model.conversation().map(|c| c.id.as_str()), Some("sess-1"), "kept through the exit");
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Disabled(DisabledWhy::Exited)
+        );
+        assert!(
+            !zone.model.keeps_session(),
+            "not recorded while the agent has exited"
+        );
+        assert_eq!(
+            zone.model.conversation().map(|c| c.id.as_str()),
+            Some("sess-1"),
+            "kept through the exit"
+        );
     }
 
     /// 4.1: a held prompt's send-again is unavailable while the agent has
@@ -336,29 +465,60 @@ mod tests {
         ]);
         zone.feed(&[
             queue(held(HoldReason::AgentStopped)),
-            turn(TurnState::Failed { message: "the agent exited".into() }),
+            turn(TurnState::Failed {
+                message: "the agent exited".into(),
+            }),
             agent_state(exited()),
         ]);
         let unavailable = |model: &ChatModel| match model.queue() {
-            QueueRow::Held { resend: Resend::Unavailable(why), .. } => Some(why.to_string()),
-            QueueRow::Held { resend: Resend::Available, .. } | QueueRow::Waiting { .. } | QueueRow::None => None,
+            QueueRow::Held {
+                resend: Resend::Unavailable(why),
+                ..
+            } => Some(why.to_string()),
+            QueueRow::Held {
+                resend: Resend::Available,
+                ..
+            }
+            | QueueRow::Waiting { .. }
+            | QueueRow::None => None,
         };
-        assert_eq!(unavailable(&zone.model).as_deref(), Some("the agent has exited"));
+        assert_eq!(
+            unavailable(&zone.model).as_deref(),
+            Some("the agent has exited")
+        );
         assert!(!zone.model.resend());
 
         zone.model.restarting(9);
         assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::Starting));
-        assert_eq!(unavailable(&zone.model).as_deref(), Some("the agent is starting"));
+        assert_eq!(
+            unavailable(&zone.model).as_deref(),
+            Some("the agent is starting")
+        );
         assert_eq!(zone.model.replied(9, Ok(())), Replied::Nothing);
         let notice = Entry::Notice {
             level: NoticeLevel::Info,
             text: "the agent was started again to continue the conversation".into(),
         };
         zone.feed(&[added(1, notice), agent_state(AgentState::Starting)]);
-        assert_eq!(unavailable(&zone.model).as_deref(), Some("the agent is starting"));
-        assert!(!zone.model.resend(), "not before the continued agent is ready");
-        zone.feed(&[conversation_event(crate::agent::transcript::Continuation::Resume), ready()]);
-        assert!(matches!(zone.model.queue(), QueueRow::Held { resend: Resend::Available, .. }));
+        assert_eq!(
+            unavailable(&zone.model).as_deref(),
+            Some("the agent is starting")
+        );
+        assert!(
+            !zone.model.resend(),
+            "not before the continued agent is ready"
+        );
+        zone.feed(&[
+            conversation_event(crate::agent::transcript::Continuation::Resume),
+            ready(),
+        ]);
+        assert!(matches!(
+            zone.model.queue(),
+            QueueRow::Held {
+                resend: Resend::Available,
+                ..
+            }
+        ));
         assert!(zone.model.resend(), "once it is ready");
         assert_eq!(zone.model.life(), SessionLife::Open);
         assert!(zone.model.keeps_session());
@@ -371,20 +531,37 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[agent_state(exited())]);
         zone.model.restarting(4);
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Starting));
-        assert_eq!(zone.model.replied(4, Err("session 7: the agent hasn't ended".into())), Replied::Nothing);
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Disabled(DisabledWhy::Starting)
+        );
+        assert_eq!(
+            zone.model
+                .replied(4, Err("session 7: the agent hasn't ended".into())),
+            Replied::Nothing
+        );
         assert_eq!(zone.model.phase(), &AgentPhase::Live(exited()));
-        assert_eq!(zone.model.refusal(), Some("session 7: the agent hasn't ended"));
+        assert_eq!(
+            zone.model.refusal(),
+            Some("session 7: the agent hasn't ended")
+        );
 
         zone.model.restarting(5);
         assert_eq!(zone.model.refusal(), None, "a new try clears it");
         zone.feed(&[ready()]);
         zone.model.replied(5, Err("late".into()));
-        assert!(matches!(zone.model.phase(), AgentPhase::Live(AgentState::Ready { .. })));
+        assert!(matches!(
+            zone.model.phase(),
+            AgentPhase::Live(AgentState::Ready { .. })
+        ));
 
         let mut lost = Zone::ready();
         lost.model.lost("gone");
-        assert_eq!(lost.model.restarting(6), Absorbed::default(), "nothing to restart outside a live phase");
+        assert_eq!(
+            lost.model.restarting(6),
+            Absorbed::default(),
+            "nothing to restart outside a live phase"
+        );
     }
 
     /// A continue in a new session reconnects keeping the conversation
@@ -394,33 +571,65 @@ mod tests {
     fn a_respawn_keeps_the_old_conversation_until_the_new_session_replaces_it() {
         use crate::agent::transcript::Continuation;
         let mut zone = Zone::ready();
-        zone.feed(&[conversation_event(Continuation::Load), added(1, user("hi")), added(2, agent("Hello!"))]);
+        zone.feed(&[
+            conversation_event(Continuation::Load),
+            added(1, user("hi")),
+            added(2, agent("Hello!")),
+        ]);
         zone.feed(&[queue(held(HoldReason::AgentStopped)), agent_state(exited())]);
         zone.model.ended();
-        zone.model.lost("the terminal server no longer has the session");
-        let Offer::Respawn { conversation: kept } = zone.model.offer(&ProfileFound::Agent) else { panic!("respawn") };
+        zone.model
+            .lost("the terminal server no longer has the session");
+        let Offer::Respawn { conversation: kept } = zone.model.offer(&ProfileFound::Agent) else {
+            panic!("respawn")
+        };
         assert_eq!(kept.id, "sess-1");
 
         zone.model.respawning();
         assert_eq!(zone.model.phase(), &AgentPhase::Connecting);
-        assert_eq!((zone.model.life(), zone.model.link()), (SessionLife::Open, Link::Up));
-        assert_eq!(zone.model.queue(), &QueueRow::None, "the old session's slot went with it");
-        assert_eq!(texts(&zone.model), ["hi", "Hello!"], "shown until the new session's events");
+        assert_eq!(
+            (zone.model.life(), zone.model.link()),
+            (SessionLife::Open, Link::Up)
+        );
+        assert_eq!(
+            zone.model.queue(),
+            &QueueRow::None,
+            "the old session's slot went with it"
+        );
+        assert_eq!(
+            texts(&zone.model),
+            ["hi", "Hello!"],
+            "shown until the new session's events"
+        );
         zone.model.session_running();
 
         let mut fresh = AgentShared::new();
         fresh.start_over();
-        fresh.apply(&[agent_state(AgentState::Starting).to_value()]).unwrap();
+        fresh
+            .apply(&[agent_state(AgentState::Starting).to_value()])
+            .unwrap();
         let changes = fresh.take_changes();
         let taken = zone.model.copy_changes(fresh.transcript(), changes);
         zone.model.absorb(taken);
-        assert_eq!(zone.model.draw(Due::All), [Splice { range: 0..2, count: 0 }]);
+        assert_eq!(
+            zone.model.draw(Due::All),
+            [Splice {
+                range: 0..2,
+                count: 0
+            }]
+        );
         assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::Starting));
-        assert_eq!(zone.model.conversation().map(|c| c.id.as_str()), Some("sess-1"), "known until replaced");
+        assert_eq!(
+            zone.model.conversation().map(|c| c.id.as_str()),
+            Some("sess-1"),
+            "known until replaced"
+        );
 
         let replay = Entry::Notice {
             level: NoticeLevel::Info,
-            text: "this continues an earlier conversation; what follows is the agent's replay of it".into(),
+            text:
+                "this continues an earlier conversation; what follows is the agent's replay of it"
+                    .into(),
         };
         let values: Vec<_> = [
             added(1, replay),
@@ -440,7 +649,11 @@ mod tests {
         zone.model.absorb(taken);
         zone.model.draw(Due::All);
         assert_eq!(texts(&zone.model).len(), 3);
-        assert_eq!(zone.model.conversation().map(|c| c.continuation), Some(Continuation::Resume), "the new one's");
+        assert_eq!(
+            zone.model.conversation().map(|c| c.continuation),
+            Some(Continuation::Resume),
+            "the new one's"
+        );
         assert_eq!(zone.model.prompt_status(), PromptStatus::Ready);
     }
 }

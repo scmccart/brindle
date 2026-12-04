@@ -47,10 +47,11 @@
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, Bounds, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::actions::{ListConfirm, ListDown, ListFirst, ListLast, ListUp};
@@ -61,7 +62,9 @@ use crate::primitives::focus_scope::FocusStops;
 use crate::primitives::focus_visible::{Modality, set_modality};
 use crate::primitives::nav::{ListNav, Typeahead};
 use crate::primitives::overlay::{Overlay, OverlayKind};
-use crate::primitives::placement::{Align, Anchored, EDGE_MARGIN, SIDE_OFFSET, Side, available_height};
+use crate::primitives::placement::{
+    Align, Anchored, EDGE_MARGIN, SIDE_OFFSET, Side, available_height,
+};
 use crate::style::{MENU_MIN_WIDTH, MenuStyle, menu_style};
 use crate::theme::ActiveTheme;
 
@@ -88,7 +91,13 @@ impl MenuItem {
     /// An item labelled, and keyed, `label`.
     pub fn new(label: impl Into<SharedString>) -> Self {
         let label = label.into();
-        Self { key: ItemKey::new(label.clone()), label, description: None, shortcut: None, disabled: false }
+        Self {
+            key: ItemKey::new(label.clone()),
+            label,
+            description: None,
+            shortcut: None,
+            disabled: false,
+        }
     }
 
     /// Keys the item by `key` instead of its label.
@@ -157,7 +166,11 @@ pub fn entry_keyed(entries: &[MenuEntry], key: &ItemKey) -> Option<usize> {
 /// an enabled item. A separator, a disabled item or an index past the end
 /// gives `None`.
 pub fn chosen(entries: &[MenuEntry], ix: usize) -> Option<ItemKey> {
-    entries.get(ix).filter(|entry| entry.is_enabled()).and_then(MenuEntry::key).cloned()
+    entries
+        .get(ix)
+        .filter(|entry| entry.is_enabled())
+        .and_then(MenuEntry::key)
+        .cloned()
 }
 
 impl From<MenuItem> for MenuEntry {
@@ -207,7 +220,10 @@ impl MenuNav {
     /// highlighted, and the highlight doesn't wrap (Radix's `loop` is off
     /// by default).
     pub fn new(count: usize) -> Self {
-        Self { list: ListNav::new(count, false), typeahead: Typeahead::new() }
+        Self {
+            list: ListNav::new(count, false),
+            typeahead: Typeahead::new(),
+        }
     }
 
     pub fn highlighted(&self) -> Option<usize> {
@@ -248,7 +264,9 @@ impl MenuNav {
     pub fn type_char(&mut self, ch: char, now: Instant, entries: &[MenuEntry]) -> Option<usize> {
         self.typeahead.push(ch, now);
         let labels: Vec<Option<&str>> = entries.iter().map(MenuEntry::label).collect();
-        let found = self.typeahead.find_labelled(&labels, self.list.highlight, enabled(entries))?;
+        let found = self
+            .typeahead
+            .find_labelled(&labels, self.list.highlight, enabled(entries))?;
         self.list.highlight = Some(found);
         Some(found)
     }
@@ -371,13 +389,24 @@ impl MenuAnchor {
     /// the window's right edge it flips to the left of the point, and near
     /// the bottom it is shifted up into the window.
     pub fn at(point: Point<Pixels>) -> Self {
-        Self { trigger: Bounds { origin: point, size: Default::default() }, side: Side::Right, offset: px(0.) }
+        Self {
+            trigger: Bounds {
+                origin: point,
+                size: Default::default(),
+            },
+            side: Side::Right,
+            offset: px(0.),
+        }
     }
 
     /// A dropdown's: below `trigger`, start-aligned, shadcn's 4px away,
     /// flipping above when it doesn't fit.
     pub fn below(trigger: Bounds<Pixels>) -> Self {
-        Self { trigger, side: Side::Bottom, offset: SIDE_OFFSET }
+        Self {
+            trigger,
+            side: Side::Bottom,
+            offset: SIDE_OFFSET,
+        }
     }
 
     /// The tallest the menu may be in a window of `viewport`.
@@ -440,7 +469,14 @@ impl Menu {
         cx: &mut Context<Self>,
     ) -> Self {
         let nav = MenuNav::new(entries.len());
-        Self { entries, nav, focus: cx.focus_handle(), scroll: ScrollHandle::new(), anchor, press }
+        Self {
+            entries,
+            nav,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            anchor,
+            press,
+        }
     }
 
     pub fn entries(&self) -> &[MenuEntry] {
@@ -464,17 +500,24 @@ impl Menu {
     /// of view lies outside [`Menu::bounds`]).
     pub fn entry_bounds(&self, ix: usize) -> Option<Bounds<Pixels>> {
         let bounds = self.scroll.bounds_for_item(ix)?;
-        Some(Bounds { origin: bounds.origin + self.scroll.offset(), size: bounds.size })
+        Some(Bounds {
+            origin: bounds.origin + self.scroll.offset(),
+            size: bounds.size,
+        })
     }
 
     /// The entry under `at`, if any.
     fn entry_at(&self, at: Point<Pixels>) -> Option<usize> {
-        (0..self.entries.len()).find(|&ix| self.entry_bounds(ix).is_some_and(|bounds| bounds.contains(&at)))
+        (0..self.entries.len()).find(|&ix| {
+            self.entry_bounds(ix)
+                .is_some_and(|bounds| bounds.contains(&at))
+        })
     }
 
     /// The enabled item under `at`, if any.
     fn item_at(&self, at: Point<Pixels>) -> Option<usize> {
-        self.entry_at(at).filter(|&ix| self.entries[ix].is_enabled())
+        self.entry_at(at)
+            .filter(|&ix| self.entries[ix].is_enabled())
     }
 
     /// Chooses entry `ix` if it is an enabled item, naming it by its key.
@@ -537,7 +580,12 @@ impl Menu {
             return;
         }
         let searching = self.nav.is_searching(now);
-        match typed_key(&keystroke.key, keystroke.key_char.as_deref(), keystroke.modifiers, searching) {
+        match typed_key(
+            &keystroke.key,
+            keystroke.key_char.as_deref(),
+            keystroke.modifiers,
+            searching,
+        ) {
             TypedKey::Char(ch) => {
                 set_modality(window, Modality::Keyboard, cx);
                 if let Some(ix) = self.nav.type_char(ch, now, &self.entries) {
@@ -558,7 +606,13 @@ impl Menu {
     /// A release of `button` at `at`, in the menu (`inside`) or outside it:
     /// ends the opening gesture when it is that press's button, and chooses
     /// or not by [`menu_item_release`].
-    fn release(&mut self, button: MouseButton, at: Point<Pixels>, inside: bool, cx: &mut Context<Self>) {
+    fn release(
+        &mut self,
+        button: MouseButton,
+        at: Point<Pixels>,
+        inside: bool,
+        cx: &mut Context<Self>,
+    ) {
         let press = self.press;
         if press.is_some_and(|press| press.button == button) {
             self.press = None;
@@ -577,7 +631,9 @@ impl Menu {
     ) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
         let this = this.clone();
         move |event, _, cx| {
-            let _ = this.update(cx, |menu, cx| menu.release(button, event.position, inside, cx));
+            let _ = this.update(cx, |menu, cx| {
+                menu.release(button, event.position, inside, cx)
+            });
         }
     }
 }
@@ -598,7 +654,9 @@ fn item_row(item: &MenuItem, highlighted: bool, style: &MenuStyle) -> Div {
         .rounded(style.item_radius)
         .text_size(style.text_size)
         .whitespace_nowrap()
-        .when(highlighted, |d| d.bg(style.highlight).text_color(style.highlight_foreground))
+        .when(highlighted, |d| {
+            d.bg(style.highlight).text_color(style.highlight_foreground)
+        })
         .when(item.disabled, |d| d.opacity(DISABLED_OPACITY))
         .child(
             div()
@@ -609,12 +667,18 @@ fn item_row(item: &MenuItem, highlighted: bool, style: &MenuStyle) -> Div {
                 .child(div().truncate().child(item.label.clone()))
                 .when_some(item.description.clone(), |d, description| {
                     d.child(
-                        div().truncate().text_size(style.description_size).text_color(style.muted).child(description),
+                        div()
+                            .truncate()
+                            .text_size(style.description_size)
+                            .text_color(style.muted)
+                            .child(description),
                     )
                 }),
         )
         // `ml-auto`, with room before the keys.
-        .when_some(item.shortcut.clone(), |d, keys| d.child(Kbd::new(keys).ml_auto().pl_4()))
+        .when_some(item.shortcut.clone(), |d, keys| {
+            d.child(Kbd::new(keys).ml_auto().pl_4())
+        })
 }
 
 impl Render for Menu {
@@ -633,8 +697,15 @@ impl Render for Menu {
             .enumerate()
             .map(|(ix, entry)| match entry {
                 // `-mx-1 my-1 h-px bg-border`: the panel's width.
-                MenuEntry::Separator => div().flex_none().my_1().h(px(1.)).bg(style.separator).into_any_element(),
-                MenuEntry::Item(item) => item_row(item, highlight == Some(ix), &style).into_any_element(),
+                MenuEntry::Separator => div()
+                    .flex_none()
+                    .my_1()
+                    .h(px(1.))
+                    .bg(style.separator)
+                    .into_any_element(),
+                MenuEntry::Item(item) => {
+                    item_row(item, highlight == Some(ix), &style).into_any_element()
+                }
             })
             .collect();
 
@@ -684,12 +755,24 @@ impl Render for Menu {
                             this.set_highlight(None, cx);
                         }
                     }))
-                    .on_mouse_up(MouseButton::Left, Self::released(&this, MouseButton::Left, true))
-                    .on_mouse_up(MouseButton::Right, Self::released(&this, MouseButton::Right, true))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        Self::released(&this, MouseButton::Left, true),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        Self::released(&this, MouseButton::Right, true),
+                    )
                     // Releases outside: the layer blocks the pointer out
                     // there, so nothing beneath sees them.
-                    .on_mouse_up_out(MouseButton::Left, Self::released(&this, MouseButton::Left, false))
-                    .on_mouse_up_out(MouseButton::Right, Self::released(&this, MouseButton::Right, false))
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        Self::released(&this, MouseButton::Left, false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Right,
+                        Self::released(&this, MouseButton::Right, false),
+                    )
                     .children(rows),
             )
     }
@@ -701,7 +784,9 @@ impl Render for Menu {
 /// the menu (Radix's menus are modal by default, which disables outside
 /// pointer events, and the select's menu does the same here).
 pub fn menu_overlay() -> Overlay<Menu> {
-    Overlay::new(OverlayKind::NonModal { blocks_outside: true })
+    Overlay::new(OverlayKind::NonModal {
+        blocks_outside: true,
+    })
 }
 
 /// Subscribes an opener to `menu`'s choices: the opener's overlay (found
@@ -713,19 +798,27 @@ pub(crate) fn forward_selection<O: EventEmitter<MenuEvent> + 'static>(
     window: &mut Window,
     cx: &mut Context<O>,
 ) -> Subscription {
-    cx.subscribe_in(menu, window, move |opener, menu, event: &MenuEvent, window, cx| {
-        let slot = overlay(opener);
-        if slot.view() != Some(menu) {
-            return;
-        }
-        slot.close(window, cx);
-        cx.emit(event.clone());
-        cx.notify();
-    })
+    cx.subscribe_in(
+        menu,
+        window,
+        move |opener, menu, event: &MenuEvent, window, cx| {
+            let slot = overlay(opener);
+            if slot.view() != Some(menu) {
+                return;
+            }
+            slot.close(window, cx);
+            cx.emit(event.clone());
+            cx.notify();
+        },
+    )
 }
 
 /// The open menu of `overlay`, placed against its anchor, or `None`.
-pub fn render_menu(overlay: &Overlay<Menu>, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub fn render_menu(
+    overlay: &Overlay<Menu>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let anchor = overlay.view()?.read(cx).anchor;
     overlay.render_with(move |panel| anchor.place(panel), window, cx)
 }
@@ -750,10 +843,17 @@ mod tests {
     /// A profile menu, whose descriptions must not count for typeahead.
     fn profiles() -> Vec<MenuEntry> {
         vec![
-            MenuItem::new("bash").description("the default shell").into(),
+            MenuItem::new("bash")
+                .description("the default shell")
+                .into(),
             MenuItem::new("fish").description("a friendly shell").into(),
-            MenuItem::new("toolbox").description("toolbox container · dev").into(),
-            MenuItem::new("zsh").description("not installed").disabled(true).into(),
+            MenuItem::new("toolbox")
+                .description("toolbox container · dev")
+                .into(),
+            MenuItem::new("zsh")
+                .description("not installed")
+                .disabled(true)
+                .into(),
             MenuEntry::Separator,
             MenuItem::new("Settings…").into(),
         ]
@@ -795,7 +895,10 @@ mod tests {
 
     #[test]
     fn nothing_to_highlight() {
-        let entries = vec![MenuEntry::Separator, MenuItem::new("Off").disabled(true).into()];
+        let entries = vec![
+            MenuEntry::Separator,
+            MenuItem::new("Off").disabled(true).into(),
+        ];
         let mut nav = MenuNav::new(entries.len());
         assert_eq!(nav.down(&entries), None);
         assert_eq!(nav.up(&entries), None);
@@ -816,16 +919,31 @@ mod tests {
         assert_eq!(nav.type_char('t', t0, &entries), Some(2));
         assert_eq!(nav.highlighted(), Some(2));
         // Two seconds on, a new query: `s` passes zsh (disabled) for Settings….
-        assert_eq!(nav.type_char('s', t0 + Duration::from_secs(2), &entries), Some(5));
+        assert_eq!(
+            nav.type_char('s', t0 + Duration::from_secs(2), &entries),
+            Some(5)
+        );
         // `f`, then `i` within the second: fish.
-        assert_eq!(nav.type_char('f', t0 + Duration::from_secs(4), &entries), Some(1));
+        assert_eq!(
+            nav.type_char('f', t0 + Duration::from_secs(4), &entries),
+            Some(1)
+        );
         assert!(nav.is_searching(t0 + Duration::from_millis(4500)));
-        assert_eq!(nav.type_char('i', t0 + Duration::from_millis(4500), &entries), Some(1));
+        assert_eq!(
+            nav.type_char('i', t0 + Duration::from_millis(4500), &entries),
+            Some(1)
+        );
         // No label starts with the query: the highlight stays.
-        assert_eq!(nav.type_char('q', t0 + Duration::from_secs(8), &entries), None);
+        assert_eq!(
+            nav.type_char('q', t0 + Duration::from_secs(8), &entries),
+            None
+        );
         assert_eq!(nav.highlighted(), Some(1));
         // Case doesn't matter.
-        assert_eq!(nav.type_char('B', t0 + Duration::from_secs(10), &entries), Some(0));
+        assert_eq!(
+            nav.type_char('B', t0 + Duration::from_secs(10), &entries),
+            Some(0)
+        );
     }
 
     #[test]
@@ -845,28 +963,63 @@ mod tests {
         use MenuRelease::{Pick, Stay};
         use ReleaseOver::{Menu, Option, Outside};
         let at = |x: f32, y: f32| point(px(x), px(y));
-        let right = Some(MenuPress { button: MouseButton::Right, position: at(200., 40.) });
-        let left = Some(MenuPress { button: MouseButton::Left, position: at(200., 40.) });
+        let right = Some(MenuPress {
+            button: MouseButton::Right,
+            position: at(200., 40.),
+        });
+        let left = Some(MenuPress {
+            button: MouseButton::Left,
+            position: at(200., 40.),
+        });
         for press in [right, left] {
             let button = press.unwrap().button;
             // Released where it began, or within 10px, even over an item.
             for over in [Option(0), Menu, Outside] {
-                assert_eq!(menu_item_release(press, button, at(200., 40.), over), Stay, "{button:?} {over:?}");
-                assert_eq!(menu_item_release(press, button, at(208., 48.), over), Stay, "{button:?} {over:?}");
+                assert_eq!(
+                    menu_item_release(press, button, at(200., 40.), over),
+                    Stay,
+                    "{button:?} {over:?}"
+                );
+                assert_eq!(
+                    menu_item_release(press, button, at(208., 48.), over),
+                    Stay,
+                    "{button:?} {over:?}"
+                );
             }
             // Dragged onto an item: one gesture.
-            assert_eq!(menu_item_release(press, button, at(220., 100.), Option(2)), Pick(2));
+            assert_eq!(
+                menu_item_release(press, button, at(220., 100.), Option(2)),
+                Pick(2)
+            );
             // Dragged elsewhere: nothing, and the menu stays open.
             assert_eq!(menu_item_release(press, button, at(220., 100.), Menu), Stay);
-            assert_eq!(menu_item_release(press, button, at(400., 300.), Outside), Stay);
+            assert_eq!(
+                menu_item_release(press, button, at(400., 300.), Outside),
+                Stay
+            );
         }
         // A click once the gesture is over: primary chooses, secondary doesn't.
-        assert_eq!(menu_item_release(None, MouseButton::Left, at(210., 45.), Option(0)), Pick(0));
-        assert_eq!(menu_item_release(None, MouseButton::Left, at(210., 45.), Menu), Stay);
-        assert_eq!(menu_item_release(None, MouseButton::Right, at(210., 45.), Option(0)), Stay);
+        assert_eq!(
+            menu_item_release(None, MouseButton::Left, at(210., 45.), Option(0)),
+            Pick(0)
+        );
+        assert_eq!(
+            menu_item_release(None, MouseButton::Left, at(210., 45.), Menu),
+            Stay
+        );
+        assert_eq!(
+            menu_item_release(None, MouseButton::Right, at(210., 45.), Option(0)),
+            Stay
+        );
         // A primary release while a secondary gesture is pending is a click.
-        assert_eq!(menu_item_release(right, MouseButton::Left, at(201., 41.), Option(0)), Pick(0));
-        assert_eq!(menu_item_release(None, MouseButton::Middle, at(210., 45.), Option(0)), Stay);
+        assert_eq!(
+            menu_item_release(right, MouseButton::Left, at(201., 41.), Option(0)),
+            Pick(0)
+        );
+        assert_eq!(
+            menu_item_release(None, MouseButton::Middle, at(210., 45.), Option(0)),
+            Stay
+        );
     }
 
     #[test]
@@ -878,9 +1031,17 @@ mod tests {
         assert!(!MenuEntry::Separator.is_enabled());
         assert_eq!(MenuEntry::Separator.label(), None);
         assert_eq!(MenuEntry::Separator.item(), None);
-        let item = MenuItem::new("toolbox").description("toolbox container · dev").shortcut("ctrl-alt-3");
-        assert_eq!(item.description.as_ref().map(|s| s.as_ref()), Some("toolbox container · dev"));
-        assert_eq!(item.shortcut.as_ref().map(|s| s.as_ref()), Some("ctrl-alt-3"));
+        let item = MenuItem::new("toolbox")
+            .description("toolbox container · dev")
+            .shortcut("ctrl-alt-3");
+        assert_eq!(
+            item.description.as_ref().map(|s| s.as_ref()),
+            Some("toolbox container · dev")
+        );
+        assert_eq!(
+            item.shortcut.as_ref().map(|s| s.as_ref()),
+            Some("ctrl-alt-3")
+        );
         let entry: MenuEntry = item.disabled(true).into();
         assert!(!entry.is_enabled());
         let shared: MenuEntry = SharedString::from("fish").into();
@@ -891,14 +1052,24 @@ mod tests {
     /// next item that matches.
     #[test]
     fn typeahead_passes_over_a_separator() {
-        let entries: Vec<MenuEntry> =
-            vec!["Split Right".into(), MenuEntry::Separator, "Settings…".into(), MenuEntry::Separator];
+        let entries: Vec<MenuEntry> = vec![
+            "Split Right".into(),
+            MenuEntry::Separator,
+            "Settings…".into(),
+            MenuEntry::Separator,
+        ];
         let t0 = Instant::now();
         let mut nav = MenuNav::new(entries.len());
         assert_eq!(nav.type_char('s', t0, &entries), Some(0));
-        assert_eq!(nav.type_char('s', t0 + Duration::from_secs(2), &entries), Some(2));
+        assert_eq!(
+            nav.type_char('s', t0 + Duration::from_secs(2), &entries),
+            Some(2)
+        );
         // Round again, past the trailing separator.
-        assert_eq!(nav.type_char('s', t0 + Duration::from_secs(4), &entries), Some(0));
+        assert_eq!(
+            nav.type_char('s', t0 + Duration::from_secs(4), &entries),
+            Some(0)
+        );
         assert_eq!(MenuEntry::Separator.key(), None);
     }
 
@@ -915,8 +1086,10 @@ mod tests {
         assert_eq!(chosen(&entries, 3), None);
         assert_eq!(chosen(&entries, 5), None);
         // Two profiles of one name, keyed apart by their owner.
-        let profiles: Vec<MenuEntry> =
-            vec![MenuItem::new("Shell").key("p0").into(), MenuItem::new("Shell").key("p1").into()];
+        let profiles: Vec<MenuEntry> = vec![
+            MenuItem::new("Shell").key("p0").into(),
+            MenuItem::new("Shell").key("p1").into(),
+        ];
         assert_eq!(chosen(&profiles, 1), Some(key("p1")));
         assert_eq!(profiles[1].key(), Some(&key("p1")));
         assert_eq!(profiles[1].label(), Some("Shell"));
@@ -932,8 +1105,14 @@ mod tests {
     #[test]
     fn page_keys() {
         let none = Modifiers::default();
-        let shift = Modifiers { shift: true, ..Modifiers::default() };
-        let ctrl = Modifiers { control: true, ..Modifiers::default() };
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
         let cases = [
             ("pageup", none, Some(MenuJump::First)),
             ("pagedown", none, Some(MenuJump::Last)),
@@ -974,13 +1153,25 @@ mod tests {
     #[test]
     fn anchors() {
         let context = MenuAnchor::at(point(px(200.), px(40.)));
-        assert_eq!(context.trigger, Bounds { origin: point(px(200.), px(40.)), size: size(px(0.), px(0.)) });
+        assert_eq!(
+            context.trigger,
+            Bounds {
+                origin: point(px(200.), px(40.)),
+                size: size(px(0.), px(0.))
+            }
+        );
         assert_eq!((context.side, context.offset), (Side::Right, px(0.)));
         let viewport = size(px(1000.), px(700.));
         assert_eq!(context.max_height(viewport), px(684.));
-        let trigger = Bounds { origin: point(px(20.), px(100.)), size: size(px(80.), px(36.)) };
+        let trigger = Bounds {
+            origin: point(px(20.), px(100.)),
+            size: size(px(80.), px(36.)),
+        };
         let dropdown = MenuAnchor::below(trigger);
-        assert_eq!((dropdown.side, dropdown.offset), (Side::Bottom, SIDE_OFFSET));
+        assert_eq!(
+            (dropdown.side, dropdown.offset),
+            (Side::Bottom, SIDE_OFFSET)
+        );
         // Below: 700 - 8 - (136 + 4); above: 100 - 4 - 8.
         assert_eq!(dropdown.max_height(viewport), px(552.));
     }

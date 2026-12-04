@@ -5,9 +5,9 @@ use gpui::SharedString;
 
 use crate::agent::transcript::{EntryId, PAGE_BYTES, Window};
 
-use super::{ChatModel, ReplyError, RequestId, SessionHandle};
 use super::ledger::Sent;
 use super::phase::{AgentPhase, Link};
+use super::{ChatModel, ReplyError, RequestId, SessionHandle};
 
 /// The entries before the ones the zone holds, as stored (decision 7):
 /// whether a fetch is on its way is the request ledger's, and
@@ -52,9 +52,14 @@ impl ChatModel {
         let loading = self.pending.values().any(|sent| *sent == Sent::Fetch);
         match &self.paging {
             Paging::None => Earlier::None,
-            Paging::Available { count } | Paging::Failed { count, .. } if loading => Earlier::Loading { count: *count },
+            Paging::Available { count } | Paging::Failed { count, .. } if loading => {
+                Earlier::Loading { count: *count }
+            }
             Paging::Available { count } => Earlier::Available { count: *count },
-            Paging::Failed { count, why } => Earlier::Failed { count: *count, why: why.clone() },
+            Paging::Failed { count, why } => Earlier::Failed {
+                count: *count,
+                why: why.clone(),
+            },
         }
     }
 
@@ -93,7 +98,10 @@ impl ChatModel {
     fn fetch(&self) -> Option<Fetch> {
         let live = match &self.phase {
             AgentPhase::Live(_) => true,
-            AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => false,
+            AgentPhase::Connecting
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. } => false,
         };
         let up = match self.link {
             Link::Up => true,
@@ -104,7 +112,10 @@ impl ChatModel {
             SessionHandle::Starting => false,
         };
         let window = self.window.filter(|_| live && up && running)?;
-        Some(Fetch { before: window.from, max_bytes: PAGE_BYTES })
+        Some(Fetch {
+            before: window.from,
+            max_bytes: PAGE_BYTES,
+        })
     }
 
     /// The fetch [`Self::fetch_due`] or [`Self::retry`] asked for went out
@@ -118,10 +129,15 @@ impl ChatModel {
     /// a refusal shows on the row. A reply the zone no longer waits for (a
     /// replay started since) never gets here.
     pub(super) fn fetched(&mut self, outcome: Result<(), ReplyError>) {
-        let Some(count) = self.paging_count() else { return };
+        let Some(count) = self.paging_count() else {
+            return;
+        };
         self.paging = match outcome {
             Ok(()) => Paging::Available { count },
-            Err(why) => Paging::Failed { count, why: why.text().to_string().into() },
+            Err(why) => Paging::Failed {
+                count,
+                why: why.text().to_string().into(),
+            },
         };
     }
 
@@ -137,7 +153,9 @@ impl ChatModel {
         let was = std::mem::replace(&mut self.paging, Paging::None);
         self.paging = match was {
             Paging::Failed { why, .. } if !(reset || paged) => Paging::Failed { count, why },
-            Paging::None | Paging::Available { .. } | Paging::Failed { .. } => Paging::Available { count },
+            Paging::None | Paging::Available { .. } | Paging::Failed { .. } => {
+                Paging::Available { count }
+            }
         };
     }
 }
@@ -152,7 +170,10 @@ mod tests {
 
     fn conversation_line(model: &ChatModel) -> String {
         let dump = model.describe(1, false, &found(model), &linux, DUMP_NOW);
-        dump.lines().find(|line| line.starts_with("--- conversation")).unwrap().to_string()
+        dump.lines()
+            .find(|line| line.starts_with("--- conversation"))
+            .unwrap()
+            .to_string()
     }
 
     #[test]
@@ -162,16 +183,36 @@ mod tests {
         let window = zone.shared.transcript().window().expect("800 KiB is paged");
         let count = window.earlier;
         assert_eq!(zone.model.earlier(), Earlier::Available { count });
-        assert_eq!(zone.model.title(), "Long talk", "the page carries the title");
-        assert_eq!(zone.model.blocks().first().map(|block| block.entry), Some(window.from));
+        assert_eq!(
+            zone.model.title(),
+            "Long talk",
+            "the page carries the title"
+        );
+        assert_eq!(
+            zone.model.blocks().first().map(|block| block.entry),
+            Some(window.from)
+        );
 
         // Asked for only while the row is in view.
         assert_eq!(zone.model.fetch_due(false, false), None);
-        let fetch = zone.model.fetch_due(true, false).expect("a fetch while the row shows");
-        assert_eq!(fetch, Fetch { before: window.from, max_bytes: PAGE_BYTES });
+        let fetch = zone
+            .model
+            .fetch_due(true, false)
+            .expect("a fetch while the row shows");
+        assert_eq!(
+            fetch,
+            Fetch {
+                before: window.from,
+                max_bytes: PAGE_BYTES
+            }
+        );
         zone.model.fetching(7);
         assert_eq!(zone.model.earlier(), Earlier::Loading { count });
-        assert_eq!(zone.model.fetch_due(true, true), None, "nothing more while it loads");
+        assert_eq!(
+            zone.model.fetch_due(true, true),
+            None,
+            "nothing more while it loads"
+        );
         assert!(conversation_line(&zone.model).ends_with(" earlier=loading"));
 
         // The page goes in front: its entries' blocks are one splice at 0,
@@ -181,18 +222,55 @@ mod tests {
         let shown = zone.model.blocks().len();
         let absorbed = answer_fetch(&mut zone, &server, fetch, 7);
         let added = zone.model.blocks().len() - shown;
-        assert_eq!(absorbed.splices, [Splice { range: 0..0, count: added }]);
+        assert_eq!(
+            absorbed.splices,
+            [Splice {
+                range: 0..0,
+                count: added
+            }]
+        );
         assert!(added > 0);
-        assert_eq!((absorbed.notice, absorbed.status, absorbed.title_changed), (None, None, false));
-        assert!(zone.model.seen && zone.model.shown_status().is_none(), "the prepend unsaw the done");
-        let left = zone.shared.transcript().window().map_or(0, |window| window.earlier);
+        assert_eq!(
+            (absorbed.notice, absorbed.status, absorbed.title_changed),
+            (None, None, false)
+        );
+        assert!(
+            zone.model.seen && zone.model.shown_status().is_none(),
+            "the prepend unsaw the done"
+        );
+        let left = zone
+            .shared
+            .transcript()
+            .window()
+            .map_or(0, |window| window.earlier);
         assert!(left < count);
-        assert_eq!(zone.model.earlier(), if left == 0 { Earlier::None } else { Earlier::Available { count: left } });
+        assert_eq!(
+            zone.model.earlier(),
+            if left == 0 {
+                Earlier::None
+            } else {
+                Earlier::Available { count: left }
+            }
+        );
         let first = zone.model.blocks()[0].entry;
-        assert!(zone.model.rendered.contains_key(&first) || matches!(zone.shared.transcript().entry(first), Some(Entry::User { .. })));
+        assert!(
+            zone.model.rendered.contains_key(&first)
+                || matches!(
+                    zone.shared.transcript().entry(first),
+                    Some(Entry::User { .. })
+                )
+        );
         let ids: Vec<EntryId> = zone.model.entries.iter().map(|(id, _)| *id).collect();
-        let held: Vec<EntryId> = zone.shared.transcript().entries().map(|(id, _)| id).collect();
-        assert_eq!(ids, held, "the zone holds the transcript's entries, in order");
+        let held: Vec<EntryId> = zone
+            .shared
+            .transcript()
+            .entries()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            ids, held,
+            "the zone holds the transcript's entries, in order"
+        );
 
         // Fetched back to the start, the last page drops the window.
         let mut request = 8;
@@ -219,13 +297,23 @@ mod tests {
         let mut zone = paged(&server);
         let count = zone.shared.transcript().window().unwrap().earlier;
         let held = zone.model.entries.len();
-        assert_eq!(conversation_line(&zone.model), format!("--- conversation entries={held} at=away earlier={count}"));
+        assert_eq!(
+            conversation_line(&zone.model),
+            format!("--- conversation entries={held} at=away earlier={count}")
+        );
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains(&format!("--- conversation entries={held} earlier={count}\n")), "{wait}");
+        assert!(
+            wait.contains(&format!(
+                "--- conversation entries={held} earlier={count}\n"
+            )),
+            "{wait}"
+        );
         zone.model.fetching(3);
         zone.model.replied(3, Err("refused: \"no\"\nat all".into()));
         assert!(
-            conversation_line(&zone.model).ends_with(&format!(" earlier={count} fetch-error=\"refused: \\\"no\\\"\\nat all\"")),
+            conversation_line(&zone.model).ends_with(&format!(
+                " earlier={count} fetch-error=\"refused: \\\"no\\\"\\nat all\""
+            )),
             "{}",
             conversation_line(&zone.model)
         );
@@ -238,27 +326,52 @@ mod tests {
         let count = zone.shared.transcript().window().unwrap().earlier;
         assert_eq!(zone.model.retry(), None, "nothing to retry");
         zone.model.fetching(3);
-        zone.model.replied(3, Err("the connection to the terminal server is down".into()));
+        zone.model.replied(
+            3,
+            Err("the connection to the terminal server is down".into()),
+        );
         assert_eq!(
             zone.model.earlier(),
-            Earlier::Failed { count, why: "the connection to the terminal server is down".into() }
+            Earlier::Failed {
+                count,
+                why: "the connection to the terminal server is down".into()
+            }
         );
         assert_eq!(
             conversation_line(&zone.model),
-            format!("--- conversation entries={} at=away earlier={count} fetch-error=\"the connection to the terminal server is down\"", zone.model.entries.len())
+            format!(
+                "--- conversation entries={} at=away earlier={count} fetch-error=\"the connection to the terminal server is down\"",
+                zone.model.entries.len()
+            )
         );
-        assert_eq!(zone.model.fetch_due(true, true), None, "still in view: not again");
-        assert!(zone.model.fetch_due(true, false).is_some(), "back in view: again");
+        assert_eq!(
+            zone.model.fetch_due(true, true),
+            None,
+            "still in view: not again"
+        );
+        assert!(
+            zone.model.fetch_due(true, false).is_some(),
+            "back in view: again"
+        );
         assert!(zone.model.retry().is_some(), "a press: again");
         // Nothing while reconnecting, not even on a press.
         zone.model.set_link(Link::Reconnecting);
-        assert_eq!((zone.model.fetch_due(true, false), zone.model.retry()), (None, None));
+        assert_eq!(
+            (zone.model.fetch_due(true, false), zone.model.retry()),
+            (None, None)
+        );
         zone.model.set_link(Link::Up);
         // A fetch that then succeeds is available again.
         zone.model.fetching(4);
-        let fetch = Fetch { before: zone.shared.transcript().window().unwrap().from, max_bytes: PAGE_BYTES };
+        let fetch = Fetch {
+            before: zone.shared.transcript().window().unwrap().from,
+            max_bytes: PAGE_BYTES,
+        };
         answer_fetch(&mut zone, &server, fetch, 4);
-        assert!(matches!(zone.model.earlier(), Earlier::Available { .. } | Earlier::None));
+        assert!(matches!(
+            zone.model.earlier(),
+            Earlier::Available { .. } | Earlier::None
+        ));
     }
 
     #[test]
@@ -271,7 +384,11 @@ mod tests {
         zone.replay(&server.page(PAGE_BYTES));
         assert_eq!(zone.model.earlier(), Earlier::Available { count });
         assert_eq!(zone.model.replied(5, Err("late".into())), Replied::Nothing);
-        assert_eq!(zone.model.earlier(), Earlier::Available { count }, "the late reply changed nothing");
+        assert_eq!(
+            zone.model.earlier(),
+            Earlier::Available { count },
+            "the late reply changed nothing"
+        );
         assert_eq!(zone.model.refusal(), None);
         // A short log has no window, and nothing to fetch.
         let mut short = Zone::ready();
@@ -287,7 +404,15 @@ mod tests {
             ready(),
             added(1, user("go")),
             turn(TurnState::Working),
-            added(2, Entry::tool("c1".into(), "cargo build".into(), ToolKind::Execute, ToolStatus::InProgress)),
+            added(
+                2,
+                Entry::tool(
+                    "c1".into(),
+                    "cargo build".into(),
+                    ToolKind::Execute,
+                    ToolStatus::InProgress,
+                ),
+            ),
         ];
         for n in 0..20 {
             events.push(added(n + 3, agent(&"y".repeat(20 * 1024))));
@@ -304,13 +429,26 @@ mod tests {
             let absorbed = answer_fetch(&mut zone, &server, fetch, request);
             let len = zone.model.blocks().len();
             assert!(
-                absorbed.splices.iter().all(|splice| splice.range.end <= len),
+                absorbed
+                    .splices
+                    .iter()
+                    .all(|splice| splice.range.end <= len),
                 "the row shows throughout: no splice reaches past the blocks"
             );
             rows.push(zone.model.working_row());
             request += 1;
         }
-        assert!(rows.contains(&Some(WorkingRow::Tool { title: "cargo build".into() })), "{rows:?}");
-        assert_eq!(zone.model.working_row(), Some(WorkingRow::Tool { title: "cargo build".into() }));
+        assert!(
+            rows.contains(&Some(WorkingRow::Tool {
+                title: "cargo build".into()
+            })),
+            "{rows:?}"
+        );
+        assert_eq!(
+            zone.model.working_row(),
+            Some(WorkingRow::Tool {
+                title: "cargo build".into()
+            })
+        );
     }
 }

@@ -149,7 +149,10 @@ impl RenderOnce for Plan {
         let on_toggle = self.on_toggle;
         let dismiss = self.on_dismiss.map(|on_dismiss| {
             div()
-                .id(ElementId::NamedChild(Box::new(self.id.clone()), "dismiss".into()))
+                .id(ElementId::NamedChild(
+                    Box::new(self.id.clone()),
+                    "dismiss".into(),
+                ))
                 .debug_selector(|| "plan-dismiss".into())
                 .flex_none()
                 .p_0p5()
@@ -186,7 +189,11 @@ impl RenderOnce for Plan {
                     .debug_selector(|| "plan-chevron".into())
                     .flex_none()
                     .text_color(muted)
-                    .child(IconElement::new(Icon::ChevronDown).size(rems(1.)).turn(if open { 0.5 } else { 0. })),
+                    .child(
+                        IconElement::new(Icon::ChevronDown)
+                            .size(rems(1.))
+                            .turn(if open { 0.5 } else { 0. }),
+                    ),
             )
             .child(
                 div()
@@ -224,22 +231,28 @@ impl RenderOnce for Plan {
                 })
             });
         let content_id = ElementId::NamedChild(Box::new(self.id), "content".into());
-        div().flex().flex_col().w_full().min_w_0().child(trigger).when(open, |d| {
-            d.child(
-                div()
-                    .id(content_id)
-                    .debug_selector(|| "plan-content".into())
-                    .mt_1()
-                    .pl_6()
-                    .max_h(self.max_height)
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .text_size(rems(0.875))
-                    .children(self.children),
-            )
-        })
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .child(trigger)
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .id(content_id)
+                        .debug_selector(|| "plan-content".into())
+                        .mt_1()
+                        .pl_6()
+                        .max_h(self.max_height)
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .text_size(rems(0.875))
+                        .children(self.children),
+                )
+            })
     }
 }
 
@@ -253,7 +266,11 @@ pub struct PlanItem {
 
 impl PlanItem {
     pub fn new(status: PlanStatus) -> Self {
-        Self { status, high: false, children: Vec::new() }
+        Self {
+            status,
+            high: false,
+            children: Vec::new(),
+        }
     }
 
     /// Marks it high priority.
@@ -272,10 +289,16 @@ impl ParentElement for PlanItem {
 impl RenderOnce for PlanItem {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.ui_theme();
-        let text = if self.status.muted() { t.muted_foreground } else { t.foreground };
+        let text = if self.status.muted() {
+            t.muted_foreground
+        } else {
+            t.foreground
+        };
         let mark = match self.status {
             PlanStatus::InProgress => t.foreground,
-            PlanStatus::Pending | PlanStatus::Completed | PlanStatus::Cancelled => t.muted_foreground,
+            PlanStatus::Pending | PlanStatus::Completed | PlanStatus::Cancelled => {
+                t.muted_foreground
+            }
         };
         div()
             .flex()
@@ -315,12 +338,21 @@ mod tests {
 
     #[test]
     fn each_status_has_its_own_mark_and_the_finished_ones_are_muted() {
-        let all = [PlanStatus::Pending, PlanStatus::InProgress, PlanStatus::Completed, PlanStatus::Cancelled];
+        let all = [
+            PlanStatus::Pending,
+            PlanStatus::InProgress,
+            PlanStatus::Completed,
+            PlanStatus::Cancelled,
+        ];
         let marks = all.map(PlanStatus::icon);
         for (at, mark) in marks.iter().enumerate() {
             assert!(!marks[at + 1..].contains(mark), "{mark:?} twice");
             // Different shapes, not one shape in other colours.
-            assert!(marks[at + 1..].iter().all(|other| other.strokes() != mark.strokes()));
+            assert!(
+                marks[at + 1..]
+                    .iter()
+                    .all(|other| other.strokes() != mark.strokes())
+            );
         }
         assert_eq!(all.map(PlanStatus::muted), [false, false, true, true]);
     }
@@ -353,7 +385,9 @@ mod tests {
             let host = cx.weak_entity();
             let plan = Plan::new("plan", self.open)
                 .progress("3 of 7")
-                .current(Some("Run the whole test suite of the workspace, then the e2e cases".into()))
+                .current(Some(
+                    "Run the whole test suite of the workspace, then the e2e cases".into(),
+                ))
                 .max_height(rems(6.))
                 .on_toggle(move |open, _, cx| {
                     asked.set(Some(open));
@@ -364,9 +398,15 @@ mod tests {
                     .ok();
                 })
                 .children((0..self.items).map(|n| {
-                    PlanItem::new(PlanStatus::Pending).high(n == 0).child(div().h(px(20.)).child(format!("step {n}")))
+                    PlanItem::new(PlanStatus::Pending)
+                        .high(n == 0)
+                        .child(div().h(px(20.)).child(format!("step {n}")))
                 }));
-            let plan = if self.dismissible { plan.on_dismiss(move |_, _| dismissed.set(dismissed.get() + 1)) } else { plan };
+            let plan = if self.dismissible {
+                plan.on_dismiss(move |_, _| dismissed.set(dismissed.get() + 1))
+            } else {
+                plan
+            };
             div().w(self.width).child(plan)
         }
     }
@@ -378,7 +418,10 @@ mod tests {
         let mut app = test_support::app();
         let (view, cx) = app.add_window_view(|_, _| Host::new(false, 400.));
         cx.run_until_parked();
-        assert!(cx.debug_bounds("plan-content").is_none(), "closed, only the trigger");
+        assert!(
+            cx.debug_bounds("plan-content").is_none(),
+            "closed, only the trigger"
+        );
         let current = cx.debug_bounds("plan-current").expect("drawn");
         cx.simulate_click(current.center(), Modifiers::none());
         cx.run_until_parked();
@@ -387,7 +430,10 @@ mod tests {
         let trigger = cx.debug_bounds("plan-trigger").expect("drawn");
         let content = cx.debug_bounds("plan-content").expect("open");
         assert!(content.top() >= trigger.bottom());
-        assert!(cx.debug_bounds("plan-item-high").is_some(), "the first item is high priority");
+        assert!(
+            cx.debug_bounds("plan-item-high").is_some(),
+            "the first item is high priority"
+        );
     }
 
     /// The spec's "Dismiss doesn't open" and "No mark".
@@ -401,11 +447,15 @@ mod tests {
         assert!(mark.right() <= trigger.right());
         cx.simulate_click(mark.center(), Modifiers::none());
         cx.run_until_parked();
-        let (asked, dismissed) = cx.read_entity(&view, |host, _| (host.asked.get(), host.dismissed.get()));
+        let (asked, dismissed) =
+            cx.read_entity(&view, |host, _| (host.asked.get(), host.dismissed.get()));
         assert_eq!((asked, dismissed), (None, 1));
 
         let mut app = test_support::app();
-        let (_, cx) = app.add_window_view(|_, _| Host { dismissible: false, ..Host::new(false, 400.) });
+        let (_, cx) = app.add_window_view(|_, _| Host {
+            dismissible: false,
+            ..Host::new(false, 400.)
+        });
         cx.run_until_parked();
         assert!(cx.debug_bounds("plan-dismiss").is_none());
     }
@@ -418,12 +468,19 @@ mod tests {
             let (_, cx) = app.add_window_view(move |_, _| Host::new(false, width));
             cx.run_until_parked();
             let mut bounds = |name| cx.debug_bounds(name).expect("drawn");
-            (bounds("plan-progress"), bounds("plan-current"), bounds("plan-dismiss"))
+            (
+                bounds("plan-progress"),
+                bounds("plan-current"),
+                bounds("plan-dismiss"),
+            )
         };
         let (wide_count, wide_current, _) = measure(1200.);
         let (count, current, dismiss) = measure(300.);
         assert_eq!(count.size, wide_count.size, "the count stays whole");
-        assert!(current.size.width < wide_current.size.width, "{current:?} {wide_current:?}");
+        assert!(
+            current.size.width < wide_current.size.width,
+            "{current:?} {wide_current:?}"
+        );
         assert_eq!(current.size.height, wide_current.size.height, "one line");
         assert!(count.right() <= current.left() && current.right() <= dismiss.left());
         assert!(dismiss.right() <= px(300.));
@@ -434,14 +491,23 @@ mod tests {
     #[test]
     fn open_content_is_no_taller_than_its_height() {
         let mut app = test_support::app();
-        let (_, cx) = app.add_window_view(|_, _| Host { items: 60, ..Host::new(true, 400.) });
+        let (_, cx) = app.add_window_view(|_, _| Host {
+            items: 60,
+            ..Host::new(true, 400.)
+        });
         cx.run_until_parked();
         let content = cx.debug_bounds("plan-content").expect("open");
         assert!(content.size.height <= px(6. * 16.) + px(0.5), "{content:?}");
         let mut app = test_support::app();
-        let (_, cx) = app.add_window_view(|_, _| Host { items: 1, ..Host::new(true, 400.) });
+        let (_, cx) = app.add_window_view(|_, _| Host {
+            items: 1,
+            ..Host::new(true, 400.)
+        });
         cx.run_until_parked();
         let short = cx.debug_bounds("plan-content").expect("open");
-        assert!(short.size.height < content.size.height, "a short plan is as tall as its items");
+        assert!(
+            short.size.height < content.size.height,
+            "a short plan is as tall as its items"
+        );
     }
 }

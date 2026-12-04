@@ -16,10 +16,7 @@ use std::time::Duration;
     allow(dead_code, reason = "only the Linux PTY starts a login shell")
 )]
 pub(crate) mod program;
-#[cfg_attr(
-    windows,
-    allow(dead_code, reason = "only the Linux core reads /proc")
-)]
+#[cfg_attr(windows, allow(dead_code, reason = "only the Linux core reads /proc"))]
 mod stat;
 
 #[cfg(target_os = "linux")]

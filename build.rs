@@ -32,9 +32,17 @@ fn resources() {
     ];
     if ico.is_file() {
         // rc.exe reads the path as a C string, so its backslashes are doubled.
-        macros.push(format!("BRINDLE_ICON=\"{}\"", ico.display().to_string().replace('\\', "\\\\")));
+        macros.push(format!(
+            "BRINDLE_ICON=\"{}\"",
+            ico.display().to_string().replace('\\', "\\\\")
+        ));
     } else {
-        println!("cargo:warning=no {}: brindle.exe gets no icon (run scripts/render-icons.sh)", ico.display());
+        println!(
+            "cargo:warning=no {}: brindle.exe gets no icon (run scripts/render-icons.sh)",
+            ico.display()
+        );
     }
-    embed_resource::compile(&rc, &macros).manifest_optional().expect("compiling assets/windows/brindle.rc");
+    embed_resource::compile(&rc, &macros)
+        .manifest_optional()
+        .expect("compiling assets/windows/brindle.rc");
 }

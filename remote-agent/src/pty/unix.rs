@@ -123,7 +123,10 @@ fn command_for(request: &PtyCommand, program: OsString) -> Command {
         command.env_clear();
     }
     command.args(request.args).envs(request.env);
-    if let Some(dir) = request.cwd.and_then(|cwd| start_directory(cwd, request.env)) {
+    if let Some(dir) = request
+        .cwd
+        .and_then(|cwd| start_directory(cwd, request.env))
+    {
         command.current_dir(dir);
     }
     command
@@ -344,10 +347,7 @@ fn describe(pid: libc::pid_t, fallback: libc::pid_t) -> Foreground {
     let proc_dir = format!("/proc/{pid}");
     let name = fs::read_to_string(format!("{proc_dir}/comm"))
         .ok()
-        .map(|name| {
-            name.trim_end_matches(['\r', '\n'])
-                .to_owned()
-        })
+        .map(|name| name.trim_end_matches(['\r', '\n']).to_owned())
         .filter(|name| !name.is_empty());
     let cwd = fs::read_link(format!("{proc_dir}/cwd"))
         .or_else(|_| fs::read_link(format!("/proc/{fallback}/cwd")))

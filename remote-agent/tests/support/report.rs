@@ -118,7 +118,8 @@ impl Recent {
             self.lines.pop_front();
         }
         let text = debug_cut(message, FAILURE_MESSAGE_CHARS);
-        self.lines.push_back(format!("{} #{} {text}", stamp(at), self.total));
+        self.lines
+            .push_back(format!("{} #{} {text}", stamp(at), self.total));
     }
 
     /// The kept messages, oldest first, one per line.
@@ -128,7 +129,11 @@ impl Recent {
         }
         let mut text = String::new();
         if self.total > self.lines.len() {
-            text.push_str(&format!("(the last {} of {})\n", self.lines.len(), self.total));
+            text.push_str(&format!(
+                "(the last {} of {})\n",
+                self.lines.len(),
+                self.total
+            ));
         }
         for line in &self.lines {
             text.push_str(line);
@@ -278,20 +283,50 @@ mod tests {
         }
         .report();
 
-        assert!(report.starts_with("expected a message from the core, got TimedOut\n"), "{report}");
         assert!(
-            report.contains("waited 30.002s of its 30s limit, from 1764400000.000 to 1764400030.002\n"),
+            report.starts_with("expected a message from the core, got TimedOut\n"),
             "{report}"
         );
-        assert!(report.contains(&format!("(the last {FAILURE_MESSAGES} of {})\n", FAILURE_MESSAGES + 3)), "{report}");
-        assert!(!report.contains("\"message 2\""), "only the last are kept: {report}");
-        assert!(report.contains("1764400000.250 #4 \"message 3\"\n"), "{report}");
-        let long = format!("1764400000.250 #{} \"{}…\n", FAILURE_MESSAGES + 3, "x".repeat(FAILURE_MESSAGE_CHARS - 1));
+        assert!(
+            report.contains(
+                "waited 30.002s of its 30s limit, from 1764400000.000 to 1764400030.002\n"
+            ),
+            "{report}"
+        );
+        assert!(
+            report.contains(&format!(
+                "(the last {FAILURE_MESSAGES} of {})\n",
+                FAILURE_MESSAGES + 3
+            )),
+            "{report}"
+        );
+        assert!(
+            !report.contains("\"message 2\""),
+            "only the last are kept: {report}"
+        );
+        assert!(
+            report.contains("1764400000.250 #4 \"message 3\"\n"),
+            "{report}"
+        );
+        let long = format!(
+            "1764400000.250 #{} \"{}…\n",
+            FAILURE_MESSAGES + 3,
+            "x".repeat(FAILURE_MESSAGE_CHARS - 1)
+        );
         assert!(report.contains(&long), "{report}");
-        assert!(report.contains("--- state\nsession 1: agent=Ready\n"), "{report}");
+        assert!(
+            report.contains("--- state\nsession 1: agent=Ready\n"),
+            "{report}"
+        );
         assert!(report.contains("agent.gate-1 (0 bytes)\n"), "{report}");
-        assert!(report.contains(": initialize, response \"p1\", partial\n"), "{report}");
-        assert!(report.contains("--- core.log (1 lines)\n1.000 core[1]: started\n"), "{report}");
+        assert!(
+            report.contains(": initialize, response \"p1\", partial\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("--- core.log (1 lines)\n1.000 core[1]: started\n"),
+            "{report}"
+        );
     }
 
     #[test]

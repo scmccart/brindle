@@ -29,7 +29,11 @@ pub(super) enum Asking {
     /// `query` was asked as `req`, and isn't answered yet.
     Waiting { req: RequestId, query: String },
     /// As `Waiting`, with `next` typed since: asked when `req` is answered.
-    Behind { req: RequestId, query: String, next: String },
+    Behind {
+        req: RequestId,
+        query: String,
+        next: String,
+    },
 }
 
 /// The latest answer: the query it answers, its paths best first, and
@@ -60,20 +64,27 @@ impl Mentions {
     /// The zone's session is a new one: no search is in flight, and the
     /// next mention asks again (its directory may differ).
     pub(super) fn new_session(&mut self) {
-        *self = Self { dismissed: self.dismissed, ..Self::default() };
+        *self = Self {
+            dismissed: self.dismissed,
+            ..Self::default()
+        };
     }
 
     /// The mention under the cursor is now `mention` (`None`: none, or the
     /// slash list shows): a changed query is asked, or waits behind the one
     /// in flight; a dismissal ends with its word.
     fn follow(&mut self, mention: Option<&Mention>) {
-        if self.dismissed.is_some() && self.dismissed != mention.map(|mention| mention.range.start) {
+        if self.dismissed.is_some() && self.dismissed != mention.map(|mention| mention.range.start)
+        {
             self.dismissed = None;
         }
         let Some(mention) = mention else {
             // Nothing typed waits behind the search in flight.
             if let Asking::Behind { req, query, .. } = &self.asking {
-                self.asking = Asking::Waiting { req: *req, query: query.clone() };
+                self.asking = Asking::Waiting {
+                    req: *req,
+                    query: query.clone(),
+                };
             }
             return;
         };
@@ -86,12 +97,16 @@ impl Mentions {
                 }
                 Asking::Idle
             }
-            Asking::Waiting { req, query } | Asking::Behind { req, query, .. } if &query == wanted => {
+            Asking::Waiting { req, query } | Asking::Behind { req, query, .. }
+                if &query == wanted =>
+            {
                 Asking::Waiting { req, query }
             }
-            Asking::Waiting { req, query } | Asking::Behind { req, query, .. } => {
-                Asking::Behind { req, query, next: wanted.clone() }
-            }
+            Asking::Waiting { req, query } | Asking::Behind { req, query, .. } => Asking::Behind {
+                req,
+                query,
+                next: wanted.clone(),
+            },
         };
     }
 
@@ -100,7 +115,9 @@ impl Mentions {
     fn ended(&mut self, req: RequestId) -> bool {
         match std::mem::take(&mut self.asking) {
             Asking::Waiting { req: asked, .. } if asked == req => true,
-            Asking::Behind { req: asked, next, .. } if asked == req => {
+            Asking::Behind {
+                req: asked, next, ..
+            } if asked == req => {
                 self.asked = Some(next.clone());
                 self.due = Some(next);
                 true
@@ -133,7 +150,9 @@ impl Mentions {
             })
             .collect();
         (!items.is_empty()).then(|| Completion {
-            stage: Stage::Files { partial: answer.partial },
+            stage: Stage::Files {
+                partial: answer.partial,
+            },
             query: mention.query.clone(),
             range: mention.range.clone(),
             items,
@@ -145,7 +164,11 @@ impl Mentions {
 impl ChatModel {
     /// The mention under the draft's cursor, unless the slash list shows.
     pub(super) fn follow_mention(&mut self, slash_shows: bool) -> Option<Completion> {
-        let mention = if slash_shows { None } else { mentions::word(&self.draft.0, self.draft.1) };
+        let mention = if slash_shows {
+            None
+        } else {
+            mentions::word(&self.draft.0, self.draft.1)
+        };
         self.mentions.follow(mention.as_ref());
         mention.and_then(|mention| self.mentions.completion(&mention))
     }
@@ -198,12 +221,22 @@ impl ChatModel {
     /// `AGENT_FILES` answering `request`: taken while a mention shows, the
     /// list then following it; a query behind it is due. True when the
     /// list changed.
-    pub fn files_found(&mut self, request: RequestId, query: String, paths: Vec<String>, partial: bool) -> bool {
+    pub fn files_found(
+        &mut self,
+        request: RequestId,
+        query: String,
+        paths: Vec<String>,
+        partial: bool,
+    ) -> bool {
         if !self.mentions.ended(request) {
             return false;
         }
         let showing = mentions::word(&self.draft.0, self.draft.1).is_some();
-        self.mentions.answer = showing.then_some(Answer { query, paths, partial });
+        self.mentions.answer = showing.then_some(Answer {
+            query,
+            paths,
+            partial,
+        });
         if !showing {
             // Dropped: the query is asked again when it is typed again.
             self.mentions.asked = None;
@@ -247,7 +280,10 @@ mod tests {
     }
 
     fn rows(zone: &Zone) -> Vec<String> {
-        zone.model.completion().map(|c| c.items.iter().map(|item| item.label.clone()).collect()).unwrap_or_default()
+        zone.model
+            .completion()
+            .map(|c| c.items.iter().map(|item| item.label.clone()).collect())
+            .unwrap_or_default()
     }
 
     fn paths(list: &[&str]) -> Vec<String> {
@@ -268,13 +304,34 @@ mod tests {
         typing(&mut zone, "fix @m");
         typing(&mut zone, "fix @ma");
         assert_eq!(zone.model.take_search(), None, "one in flight");
-        assert!(zone.model.files_found(7, String::new(), paths(&["Cargo.toml", "src/main.rs", "docs/main.md"]), false));
-        assert_eq!(zone.model.take_search().as_deref(), Some("ma"), "the latest behind it");
-        assert_eq!(rows(&zone), ["src/main.rs", "docs/main.md"], "the old answer, filtered");
+        assert!(zone.model.files_found(
+            7,
+            String::new(),
+            paths(&["Cargo.toml", "src/main.rs", "docs/main.md"]),
+            false
+        ));
+        assert_eq!(
+            zone.model.take_search().as_deref(),
+            Some("ma"),
+            "the latest behind it"
+        );
+        assert_eq!(
+            rows(&zone),
+            ["src/main.rs", "docs/main.md"],
+            "the old answer, filtered"
+        );
         zone.model.searched("ma".into(), Ok(8));
         assert!(!zone.model.is_search(7));
-        assert!(!zone.model.files_found(7, "x".into(), paths(&["x"]), false), "a stale answer is dropped");
-        assert!(zone.model.files_found(8, "ma".into(), paths(&["src/main.rs", "src/agent/mail.rs"]), true));
+        assert!(
+            !zone.model.files_found(7, "x".into(), paths(&["x"]), false),
+            "a stale answer is dropped"
+        );
+        assert!(zone.model.files_found(
+            8,
+            "ma".into(),
+            paths(&["src/main.rs", "src/agent/mail.rs"]),
+            true
+        ));
         assert_eq!(rows(&zone), ["src/main.rs", "src/agent/mail.rs"]);
         let completion = zone.model.completion().unwrap();
         assert_eq!(completion.stage, Stage::Files { partial: true });
@@ -295,7 +352,8 @@ mod tests {
         zone.model.searched("a".into(), Ok(1));
         typing(&mut zone, "@ab");
         typing(&mut zone, "@a");
-        zone.model.files_found(1, "a".into(), paths(&["a.rs"]), false);
+        zone.model
+            .files_found(1, "a".into(), paths(&["a.rs"]), false);
         assert_eq!(zone.model.take_search(), None);
         assert_eq!(rows(&zone), ["a.rs"]);
         // Leaving the mention drops the query behind, and an answer then
@@ -305,11 +363,22 @@ mod tests {
         zone.model.searched("ab".into(), Ok(2));
         typing(&mut zone, "@abc");
         typing(&mut zone, "plain");
-        assert!(!zone.model.files_found(2, "ab".into(), paths(&["ab.rs"]), false));
+        assert!(
+            !zone
+                .model
+                .files_found(2, "ab".into(), paths(&["ab.rs"]), false)
+        );
         assert_eq!(zone.model.take_search(), None);
         typing(&mut zone, "@ab");
-        assert!(rows(&zone).is_empty(), "the answer came while no mention showed");
-        assert_eq!(zone.model.take_search().as_deref(), Some("ab"), "so it is asked again");
+        assert!(
+            rows(&zone).is_empty(),
+            "the answer came while no mention showed"
+        );
+        assert_eq!(
+            zone.model.take_search().as_deref(),
+            Some("ab"),
+            "so it is asked again"
+        );
     }
 
     /// Decision 8 and 11: a search not offered, unsent or refused shows
@@ -327,13 +396,24 @@ mod tests {
         zone.model.searched("ma".into(), Ok(3));
         typing(&mut zone, "@mai");
         assert!(zone.model.search_failed(3));
-        assert_eq!(zone.model.take_search().as_deref(), Some("mai"), "the query behind is asked");
-        assert!(!zone.model.search_failed(3), "not the zone's search any more");
+        assert_eq!(
+            zone.model.take_search().as_deref(),
+            Some("mai"),
+            "the query behind is asked"
+        );
+        assert!(
+            !zone.model.search_failed(3),
+            "not the zone's search any more"
+        );
         assert_eq!(zone.model.refusal(), None);
         zone.model.searched("mai".into(), Err(NotSent::LinkDown));
         typing(&mut zone, "@mai ");
         typing(&mut zone, "@mai");
-        assert_eq!(zone.model.take_search().as_deref(), Some("mai"), "asked again once the link may be back");
+        assert_eq!(
+            zone.model.take_search().as_deref(),
+            Some("mai"),
+            "asked again once the link may be back"
+        );
     }
 
     /// A new session (a restart, a respawn) forgets a search still in
@@ -375,31 +455,63 @@ mod tests {
             zone.model.typed(text, cursor, false);
             if let Some(query) = zone.model.take_search() {
                 zone.model.searched(query.clone(), Ok(req));
-                zone.model.files_found(req, query, paths(&["src/main.rs", "docs/main.md"]), false);
+                zone.model
+                    .files_found(req, query, paths(&["src/main.rs", "docs/main.md"]), false);
             }
         };
         found(&mut zone, "fix @ma now", 7, 1);
         assert_eq!(rows(&zone), ["src/main.rs", "docs/main.md"]);
-        assert_eq!(zone.model.completion_key(CompletionKey::Down), Some(KeyOutcome::Redraw));
-        assert_eq!(zone.model.completion_key(CompletionKey::Down), Some(KeyOutcome::Redraw));
-        assert_eq!(zone.model.completion().map(|c| c.highlighted), Some(0), "wrapped");
-        assert_eq!(zone.model.completion_key(CompletionKey::Enter), Some(KeyOutcome::Text("fix now".into(), 4)));
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Down),
+            Some(KeyOutcome::Redraw)
+        );
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Down),
+            Some(KeyOutcome::Redraw)
+        );
+        assert_eq!(
+            zone.model.completion().map(|c| c.highlighted),
+            Some(0),
+            "wrapped"
+        );
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Enter),
+            Some(KeyOutcome::Text("fix now".into(), 4))
+        );
         assert_eq!(zone.model.drafts(), [Draft::link("src/main.rs")]);
         assert!(zone.model.completion().is_none());
 
         found(&mut zone, "@ma", 3, 2);
-        assert_eq!(rows(&zone), ["src/main.rs", "docs/main.md"], "the last answer, for this query");
-        assert_eq!(zone.model.completion_key(CompletionKey::Escape), Some(KeyOutcome::Redraw));
+        assert_eq!(
+            rows(&zone),
+            ["src/main.rs", "docs/main.md"],
+            "the last answer, for this query"
+        );
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Escape),
+            Some(KeyOutcome::Redraw)
+        );
         assert!(zone.model.completion().is_none());
         typing(&mut zone, "@mai");
-        assert!(zone.model.completion().is_none(), "dismissed while it is that word");
+        assert!(
+            zone.model.completion().is_none(),
+            "dismissed while it is that word"
+        );
         typing(&mut zone, "x @ma");
         zone.model.take_search();
         zone.model.searched("ma".into(), Ok(3));
-        zone.model.files_found(3, "ma".into(), paths(&["docs/main.md"]), false);
+        zone.model
+            .files_found(3, "ma".into(), paths(&["docs/main.md"]), false);
         assert_eq!(rows(&zone), ["docs/main.md"], "another word lists again");
-        assert_eq!(zone.model.suggestion_pressed("docs/main.md"), Some(KeyOutcome::Text("x ".into(), 2)));
-        assert_eq!(zone.model.completion_key(CompletionKey::Tab), None, "no list");
+        assert_eq!(
+            zone.model.suggestion_pressed("docs/main.md"),
+            Some(KeyOutcome::Text("x ".into(), 2))
+        );
+        assert_eq!(
+            zone.model.completion_key(CompletionKey::Tab),
+            None,
+            "no list"
+        );
 
         for n in 2..MAX_ATTACHMENTS {
             zone.model.attach(Draft::link(&format!("f{n}"))).unwrap();
@@ -407,10 +519,15 @@ mod tests {
         found(&mut zone, "see @ma", 7, 4);
         assert_eq!(
             zone.model.completion_key(CompletionKey::Tab),
-            Some(KeyOutcome::Refused(format!("a prompt takes at most {MAX_ATTACHMENTS} attachments")))
+            Some(KeyOutcome::Refused(format!(
+                "a prompt takes at most {MAX_ATTACHMENTS} attachments"
+            )))
         );
         assert_eq!(zone.model.drafts().len(), MAX_ATTACHMENTS);
-        assert!(zone.model.completion().is_some(), "the text and its list kept");
+        assert!(
+            zone.model.completion().is_some(),
+            "the text and its list kept"
+        );
     }
 
     /// Decision 7: a prompt sent with a typed-out mention sends its text
@@ -419,7 +536,10 @@ mod tests {
     fn nothing_is_attached_without_a_choice() {
         let mut zone = with_lists();
         typing(&mut zone, "read @src/main.rs");
-        assert_eq!(zone.model.submit("read @src/main.rs", false), Submit::Send("read @src/main.rs".into()));
+        assert_eq!(
+            zone.model.submit("read @src/main.rs", false),
+            Submit::Send("read @src/main.rs".into())
+        );
         assert!(zone.model.drafts().is_empty());
     }
 
@@ -430,11 +550,19 @@ mod tests {
         typing(&mut zone, "@ma");
         zone.model.take_search();
         zone.model.searched("ma".into(), Ok(1));
-        zone.model.files_found(1, "ma".into(), paths(&["src/main.rs"]), true);
+        zone.model
+            .files_found(1, "ma".into(), paths(&["src/main.rs"]), true);
         let lines = zone.model.completion().unwrap().lines();
-        assert_eq!(lines, "--- completion files query=\"ma\" highlighted=0 partial\nsrc/main.rs\n");
+        assert_eq!(
+            lines,
+            "--- completion files query=\"ma\" highlighted=0 partial\nsrc/main.rs\n"
+        );
         zone.model.searched("ma".into(), Ok(2));
-        zone.model.files_found(2, "ma".into(), paths(&["src/main.rs"]), false);
-        assert_eq!(zone.model.completion().unwrap().lines(), "--- completion files query=\"ma\" highlighted=0\nsrc/main.rs\n");
+        zone.model
+            .files_found(2, "ma".into(), paths(&["src/main.rs"]), false);
+        assert_eq!(
+            zone.model.completion().unwrap().lines(),
+            "--- completion files query=\"ma\" highlighted=0\nsrc/main.rs\n"
+        );
     }
 }

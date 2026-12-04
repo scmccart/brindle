@@ -52,7 +52,10 @@ pub trait SessionSink: Send {
     /// then let go as broken, as for a panic. A terminal's sink never gets
     /// one from a correct core, and logs and drops it.
     fn transcript(&mut self, events: Vec<serde_json::Value>) -> std::result::Result<(), String> {
-        log::debug!("terminal server: {} transcript events for a terminal dropped", events.len());
+        log::debug!(
+            "terminal server: {} transcript events for a terminal dropped",
+            events.len()
+        );
         Ok(())
     }
     /// The core answered the agent request `request` (`OK`, or `ERROR`
@@ -79,7 +82,10 @@ pub trait SessionSink: Send {
         events: Vec<serde_json::Value>,
         _last: Option<bool>,
     ) -> std::result::Result<(), String> {
-        log::debug!("terminal server: a page of {} events for a terminal dropped", events.len());
+        log::debug!(
+            "terminal server: a page of {} events for a terminal dropped",
+            events.len()
+        );
         Ok(())
     }
     /// `AGENT_CONVERSATIONS` answering the agent request `request` (an
@@ -87,14 +93,20 @@ pub trait SessionSink: Send {
     /// agent's conversations, and the cursor for the next. A terminal's sink
     /// never gets one.
     fn conversations(&mut self, _request: RequestId, listed: ConversationPage) {
-        log::debug!("terminal server: {} listed conversations for terminal dropped", listed.conversations.len());
+        log::debug!(
+            "terminal server: {} listed conversations for terminal dropped",
+            listed.conversations.len()
+        );
     }
     /// `ATTACHMENT` answering the agent request `request` (an
     /// `AGENT_READ_ATTACHMENT`, OpenSpec changes `agents-prompt-context`
     /// and `agents-prompt-images`): a piece of a kept attachment. A
     /// terminal's sink never gets one.
     fn attachment(&mut self, _request: RequestId, piece: AttachmentChunk) {
-        log::debug!("terminal server: attachment {} for terminal dropped", piece.id);
+        log::debug!(
+            "terminal server: attachment {} for terminal dropped",
+            piece.id
+        );
     }
     /// The writer took `sent` bytes of upload `request`'s pieces (OpenSpec
     /// change `agents-prompt-images`, decision 6). A terminal's sink never
@@ -106,7 +118,10 @@ pub trait SessionSink: Send {
     /// files in the session's directory that match a query, best first. A
     /// terminal's sink never gets one.
     fn files(&mut self, _request: RequestId, found: FoundFiles) {
-        log::debug!("terminal server: {} files found for terminal dropped", found.paths.len());
+        log::debug!(
+            "terminal server: {} files found for terminal dropped",
+            found.paths.len()
+        );
     }
     /// The link to the core went down; the session stays shown, and a
     /// reconnect's replay of it (or its loss) follows.

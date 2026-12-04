@@ -11,7 +11,10 @@ use crate::{Ctx, Outcome, Result, ensure};
 
 /// A `send` step of a `session/update` whose `update` is `update`.
 fn update(update: Value) -> String {
-    format!("send {}", json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": update}}))
+    format!(
+        "send {}",
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": update}})
+    )
 }
 
 /// A `send` step of ACP v1's unnamed plan, its `entries` as (text, status),
@@ -29,17 +32,29 @@ fn plan(entries: &[(&str, &str)]) -> String {
 
 /// A plan of three steps (read, fix, run the tests) with these statuses.
 fn steps(statuses: [&str; 3]) -> String {
-    plan(&[("Read the test", statuses[0]), ("Fix it", statuses[1]), ("Run the tests", statuses[2])])
+    plan(&[
+        ("Read the test", statuses[0]),
+        ("Fix it", statuses[1]),
+        ("Run the tests", statuses[2]),
+    ])
 }
 
 /// The `--- plan` lines, without their `plan `.
 fn plan_lines(out: &Output) -> Vec<&str> {
-    out.dump.agent.iter().filter_map(|line| line.strip_prefix("plan ")).collect()
+    out.dump
+        .agent
+        .iter()
+        .filter_map(|line| line.strip_prefix("plan "))
+        .collect()
 }
 
 /// The `--- plan-item` lines, without their `plan-item `.
 fn plan_items(out: &Output) -> Vec<&str> {
-    out.dump.agent.iter().filter_map(|line| line.strip_prefix("plan-item ")).collect()
+    out.dump
+        .agent
+        .iter()
+        .filter_map(|line| line.strip_prefix("plan-item "))
+        .collect()
 }
 
 /// What `--wait-for` waits for once the agent has said `text`.
@@ -53,7 +68,9 @@ fn said(text: &str) -> String {
 pub fn progress(ctx: &Ctx) -> Result<Outcome> {
     let (one, two) = (gate(ctx, "one"), gate(ctx, "two"));
     let received = ctx.dir.join("received.jsonl");
-    let long: String = (1..=80).map(|n| format!("Line {n} of the reply.\n\n")).collect();
+    let long: String = (1..=80)
+        .map(|n| format!("Line {n} of the reply.\n\n"))
+        .collect();
     let profile = Script::initialized(&received, "{}")
         .step("expect session/new")
         .step(r#"respond {"sessionId":"s1"}"#)
@@ -72,9 +89,13 @@ pub fn progress(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("hi")
         .wait_for(r#"done=0 total=3 open=no current="Read the test""#);
-    let run = from_shell(run, &touch(&one), true).wait_for(r#"done=1 total=3 open=no current="Fix it""#);
+    let run =
+        from_shell(run, &touch(&one), true).wait_for(r#"done=1 total=3 open=no current="Fix it""#);
     // The reply is one message, so the turn's end says it has all come.
-    let out = from_shell(run, &touch(&two), false).wait_for("turn=ended:end_turn").dump_at(16.0).run()?;
+    let out = from_shell(run, &touch(&two), false)
+        .wait_for("turn=ended:end_turn")
+        .dump_at(16.0)
+        .run()?;
     waited(&out)?;
     ensure!(
         plan_lines(&out) == [r#"id="" kind=items done=2 total=3 open=no current="Run the tests""#],
@@ -112,21 +133,46 @@ pub fn markdown(ctx: &Ctx) -> Result<Outcome> {
         .step(says("Removed."))
         .step(stop("end_turn"))
         .profile(ctx, "markdown")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(&said("Drafted."));
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&profile)
+            .agent("Fake")
+            .first_prompt("hi")
+            .wait_for(&said("Drafted."))
+    };
 
-    let out = started("shown").action("toggle_agent_plan").wait_for("open=yes").dump_at(8.0).run()?;
+    let out = started("shown")
+        .action("toggle_agent_plan")
+        .wait_for("open=yes")
+        .dump_at(8.0)
+        .run()?;
     waited(&out)?;
     ensure!(
         plan_lines(&out)
-            == [r##"id="design" kind=markdown open=yes title="Migration" path="/p/PLAN.md" "# Migration\n\nMove the config, then the state.""##],
+            == [
+                r##"id="design" kind=markdown open=yes title="Migration" path="/p/PLAN.md" "# Migration\n\nMove the config, then the state.""##
+            ],
         "the Markdown plan: {:?}",
         out.dump.agent
     );
-    ensure!(plan_items(&out).is_empty(), "no items for a text: {:?}", plan_items(&out));
+    ensure!(
+        plan_items(&out).is_empty(),
+        "no items for a text: {:?}",
+        plan_items(&out)
+    );
 
-    let out = started("removed").send("done").key("enter").wait_for(&said("Removed.")).dump_at(10.0).run()?;
+    let out = started("removed")
+        .send("done")
+        .key("enter")
+        .wait_for(&said("Removed."))
+        .dump_at(10.0)
+        .run()?;
     waited(&out)?;
-    ensure!(plan_lines(&out).is_empty(), "removed, no line: {:?}", out.dump.agent);
+    ensure!(
+        plan_lines(&out).is_empty(),
+        "removed, no line: {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -177,11 +223,25 @@ pub fn dismiss(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
-    ensure!(plan_lines(&out).is_empty(), "dismissed, and the unchanged plan kept away: {:?}", out.dump.agent);
+    ensure!(
+        plan_lines(&out).is_empty(),
+        "dismissed, and the unchanged plan kept away: {:?}",
+        out.dump.agent
+    );
 
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().keep_detached().wait_for(&said("Unchanged.")).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "relaunch")
+        .config(&profile)
+        .restore()
+        .keep_detached()
+        .wait_for(&said("Unchanged."))
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
-    ensure!(plan_lines(&out).is_empty(), "still dismissed after a relaunch: {:?}", out.dump.agent);
+    ensure!(
+        plan_lines(&out).is_empty(),
+        "still dismissed after a relaunch: {:?}",
+        out.dump.agent
+    );
 
     let out = Run::new(ctx, "changed")
         .config(&profile)
@@ -223,13 +283,35 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     waited(&out)?;
     let (before, items) = (plan_lines(&out).join("\n"), plan_items(&out).join("\n"));
-    ensure!(before.contains(line) && !items.is_empty(), "the plan: {:?}", out.dump.agent);
+    ensure!(
+        before.contains(line) && !items.is_empty(),
+        "the plan: {:?}",
+        out.dump.agent
+    );
 
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for(line).wait_for(READY).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "relaunch")
+        .config(&profile)
+        .restore()
+        .wait_for(line)
+        .wait_for(READY)
+        .dump_at(5.0)
+        .run()?;
     waited(&out)?;
-    ensure!(plan_lines(&out).join("\n") == before, "restored: {:?}, before {before:?}", plan_lines(&out));
-    ensure!(plan_items(&out).join("\n") == items, "its items: {:?}", plan_items(&out));
-    ensure!(out.dump.agent_field("turn") == Some("working"), "mid-turn still: {:?}", out.dump.agent);
+    ensure!(
+        plan_lines(&out).join("\n") == before,
+        "restored: {:?}, before {before:?}",
+        plan_lines(&out)
+    );
+    ensure!(
+        plan_items(&out).join("\n") == items,
+        "its items: {:?}",
+        plan_items(&out)
+    );
+    ensure!(
+        out.dump.agent_field("turn") == Some("working"),
+        "mid-turn still: {:?}",
+        out.dump.agent
+    );
     Ok(Outcome::Pass)
 }
 
@@ -250,14 +332,34 @@ pub fn settings(ctx: &Ctx) -> Result<Outcome> {
         .step(stop("end_turn"))
         .profile(ctx, "settings")?;
     let config = format!("\n[agent]\nplan_details = \"open\"\n{profile}");
-    let started = |label| Run::new(ctx, label).config(&config).agent("Fake").first_prompt("hi");
+    let started = |label| {
+        Run::new(ctx, label)
+            .config(&config)
+            .agent("Fake")
+            .first_prompt("hi")
+    };
 
-    let out = started("open").wait_for("done=0 total=3 open=yes").dump_at(5.0).run()?;
+    let out = started("open")
+        .wait_for("done=0 total=3 open=yes")
+        .dump_at(5.0)
+        .run()?;
     waited(&out)?;
-    ensure!(plan_lines(&out).iter().all(|line| line.contains(" open=yes")), "open at once: {:?}", out.dump.agent);
+    ensure!(
+        plan_lines(&out)
+            .iter()
+            .all(|line| line.contains(" open=yes")),
+        "open at once: {:?}",
+        out.dump.agent
+    );
 
-    let run = started("closed").wait_for("done=0 total=3 open=yes").action("toggle_agent_plan").wait_for("open=no");
-    let out = from_shell(run, &touch(&next), true).wait_for(&answered()).dump_at(10.0).run()?;
+    let run = started("closed")
+        .wait_for("done=0 total=3 open=yes")
+        .action("toggle_agent_plan")
+        .wait_for("open=no");
+    let out = from_shell(run, &touch(&next), true)
+        .wait_for(&answered())
+        .dump_at(10.0)
+        .run()?;
     waited(&out)?;
     ensure!(
         plan_lines(&out) == [r#"id="" kind=items done=1 total=3 open=no current="Fix it""#],
@@ -267,8 +369,15 @@ pub fn settings(ctx: &Ctx) -> Result<Outcome> {
 
     // A config that doesn't load is the defaults', so no `Fake` profile: a
     // terminal tab (the implicit `Shell`) shows the line.
-    let out = Run::new(ctx, "bad").config("\n[agent]\nplan_details = \"wide\"\n").dump_at(3.0).run()?;
+    let out = Run::new(ctx, "bad")
+        .config("\n[agent]\nplan_details = \"wide\"\n")
+        .dump_at(3.0)
+        .run()?;
     let line = out.dump.config.as_deref().unwrap_or_default();
-    ensure!(line.contains("agent.plan_details") && line.contains("`open` or `closed`"), "config line {:?}", out.dump.config);
+    ensure!(
+        line.contains("agent.plan_details") && line.contains("`open` or `closed`"),
+        "config line {:?}",
+        out.dump.config
+    );
     Ok(Outcome::Pass)
 }

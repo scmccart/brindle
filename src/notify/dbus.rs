@@ -25,7 +25,10 @@ const RETRY: Duration = Duration::from_secs(30);
 /// What the service can do before it has been asked: urgency and expiry
 /// always, and buttons until `GetCapabilities` says there are no actions
 /// (as kitty assumes), since a query is answered at once.
-pub const CAPS: Caps = Caps { hints: true, buttons: true };
+pub const CAPS: Caps = Caps {
+    hints: true,
+    buttons: true,
+};
 
 /// The actions a notification is sent with: the default action, which a
 /// click on the notification invokes, then a key and label per button
@@ -67,7 +70,11 @@ struct Service {
     markup: bool,
 }
 
-pub async fn run(mut commands: UnboundedReceiver<Command>, replies: UnboundedSender<Reply>, executor: BackgroundExecutor) {
+pub async fn run(
+    mut commands: UnboundedReceiver<Command>,
+    replies: UnboundedSender<Reply>,
+    executor: BackgroundExecutor,
+) {
     let mut service: Option<Service> = None;
     let mut retry_at: Option<Instant> = None;
     let mut warned = false;
@@ -93,7 +100,14 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, replies: UnboundedSen
             continue;
         };
         match command {
-            Command::Notify { key, replaces, summary, body, hints, buttons } => {
+            Command::Notify {
+                key,
+                replaces,
+                summary,
+                body,
+                hints,
+                buttons,
+            } => {
                 match notify(s, replaces, &summary, &body, hints, &buttons).await {
                     Ok(id) => {
                         log::debug!("notification {id} shown");
@@ -107,7 +121,10 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, replies: UnboundedSen
                 }
             }
             Command::Close { id } => {
-                let closed = s.connection.call_method(Some(DEST), PATH, Some(IFACE), "CloseNotification", &(id,)).await;
+                let closed = s
+                    .connection
+                    .call_method(Some(DEST), PATH, Some(IFACE), "CloseNotification", &(id,))
+                    .await;
                 if let Err(err) = closed {
                     log::debug!("closing notification {id}: {err:#}");
                 }
@@ -116,9 +133,14 @@ pub async fn run(mut commands: UnboundedReceiver<Command>, replies: UnboundedSen
     }
 }
 
-async fn connect(replies: &UnboundedSender<Reply>, executor: &BackgroundExecutor) -> zbus::Result<Service> {
+async fn connect(
+    replies: &UnboundedSender<Reply>,
+    executor: &BackgroundExecutor,
+) -> zbus::Result<Service> {
     let connection = Connection::session().await?;
-    let reply = connection.call_method(Some(DEST), PATH, Some(IFACE), "GetCapabilities", &()).await?;
+    let reply = connection
+        .call_method(Some(DEST), PATH, Some(IFACE), "GetCapabilities", &())
+        .await?;
     let capabilities: Vec<String> = reply.body().deserialize()?;
     log::debug!("notification server capabilities: {capabilities:?}");
     let has = |name: &str| capabilities.iter().any(|c| c == name);
@@ -131,8 +153,14 @@ async fn connect(replies: &UnboundedSender<Reply>, executor: &BackgroundExecutor
     let stream = MessageStream::for_match_rule(rule, &connection, None).await?;
     executor.spawn(listen(stream, replies.clone())).detach();
     let actions = has("actions");
-    replies.unbounded_send(Reply::Capabilities { buttons: actions }).ok();
-    Ok(Service { connection, actions, markup: has("body-markup") })
+    replies
+        .unbounded_send(Reply::Capabilities { buttons: actions })
+        .ok();
+    Ok(Service {
+        connection,
+        actions,
+        markup: has("body-markup"),
+    })
 }
 
 /// Forwards the server's signals about our notifications.
@@ -141,15 +169,21 @@ async fn listen(mut stream: MessageStream, replies: UnboundedSender<Reply>) {
         let Ok(message) = message else { continue };
         let header = message.header();
         let reply = match header.member().map(|m| m.as_str()) {
-            Some("ActionInvoked") => {
-                message.body().deserialize::<(u32, String)>().ok().map(|(id, action)| Reply::Action { id, action })
-            }
-            Some("ActivationToken") => {
-                message.body().deserialize::<(u32, String)>().ok().map(|(id, token)| Reply::Token { id, token })
-            }
-            Some("NotificationClosed") => {
-                message.body().deserialize::<(u32, u32)>().ok().map(|(id, _reason)| Reply::Closed { id })
-            }
+            Some("ActionInvoked") => message
+                .body()
+                .deserialize::<(u32, String)>()
+                .ok()
+                .map(|(id, action)| Reply::Action { id, action }),
+            Some("ActivationToken") => message
+                .body()
+                .deserialize::<(u32, String)>()
+                .ok()
+                .map(|(id, token)| Reply::Token { id, token }),
+            Some("NotificationClosed") => message
+                .body()
+                .deserialize::<(u32, u32)>()
+                .ok()
+                .map(|(id, _reason)| Reply::Closed { id }),
             _ => None,
         };
         if let Some(reply) = reply
@@ -168,7 +202,11 @@ async fn notify(
     hints: Hints,
     buttons: &[String],
 ) -> zbus::Result<u32> {
-    let body = if service.markup { super::escape_markup(body) } else { body.to_string() };
+    let body = if service.markup {
+        super::escape_markup(body)
+    } else {
+        body.to_string()
+    };
     let actions = actions(service.actions, buttons);
     let mut map: HashMap<&str, Value> = HashMap::new();
     map.insert("desktop-entry", Value::from("brindle"));
@@ -183,7 +221,16 @@ async fn notify(
             PATH,
             Some(IFACE),
             "Notify",
-            &("Brindle", replaces, "brindle", summary, body.as_str(), actions, map, expire_timeout(hints.expiry)),
+            &(
+                "Brindle",
+                replaces,
+                "brindle",
+                summary,
+                body.as_str(),
+                actions,
+                map,
+                expire_timeout(hints.expiry),
+            ),
         )
         .await?;
     reply.body().deserialize::<u32>()
@@ -195,9 +242,15 @@ mod tests {
 
     #[test]
     fn the_action_list() {
-        assert!(actions(false, &["Allow".into()]).is_empty(), "no actions on the server: none at all");
+        assert!(
+            actions(false, &["Allow".into()]).is_empty(),
+            "no actions on the server: none at all"
+        );
         assert_eq!(actions(true, &[]), ["default", "Show"]);
-        assert_eq!(actions(true, &["Allow".into(), "Deny".into()]), ["default", "Show", "1", "Allow", "2", "Deny"]);
+        assert_eq!(
+            actions(true, &["Allow".into(), "Deny".into()]),
+            ["default", "Show", "1", "Allow", "2", "Deny"]
+        );
     }
 
     #[test]
@@ -208,10 +261,23 @@ mod tests {
         );
         assert_eq!(expire_timeout(Expiry::Default), -1);
         assert_eq!(expire_timeout(Expiry::Never), 0);
-        assert_eq!(expire_timeout(Expiry::After(Duration::from_millis(1500))), 1500);
-        assert_eq!(expire_timeout(Expiry::After(Duration::from_secs(u64::from(u32::MAX)))), i32::MAX);
+        assert_eq!(
+            expire_timeout(Expiry::After(Duration::from_millis(1500))),
+            1500
+        );
+        assert_eq!(
+            expire_timeout(Expiry::After(Duration::from_secs(u64::from(u32::MAX)))),
+            i32::MAX
+        );
         // Under a millisecond isn't "never".
         assert_eq!(expire_timeout(Expiry::After(Duration::from_micros(10))), 1);
-        assert_eq!(Hints::default(), Hints { urgency: Urgency::Normal, expiry: Expiry::Default, silent: false });
+        assert_eq!(
+            Hints::default(),
+            Hints {
+                urgency: Urgency::Normal,
+                expiry: Expiry::Default,
+                silent: false
+            }
+        );
     }
 }

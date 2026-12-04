@@ -23,8 +23,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, Styled, Window, div, prelude::FluentBuilder as _, rems,
 };
 
 use crate::components::{Button, ItemKey};
@@ -57,13 +57,23 @@ pub struct ConfirmationFrame {
 
 /// The frame of a confirmation of `tone` in `state`, from `t`: the
 /// destructive look only while requested.
-pub fn confirmation_frame(tone: ConfirmationTone, state: &ConfirmationState, t: &Tokens) -> ConfirmationFrame {
+pub fn confirmation_frame(
+    tone: ConfirmationTone,
+    state: &ConfirmationState,
+    t: &Tokens,
+) -> ConfirmationFrame {
     match (tone, state.outcome()) {
-        (ConfirmationTone::Destructive, None) => {
-            ConfirmationFrame { warning: true, background: t.destructive_tint, border: t.destructive }
-        }
+        (ConfirmationTone::Destructive, None) => ConfirmationFrame {
+            warning: true,
+            background: t.destructive_tint,
+            border: t.destructive,
+        },
         (ConfirmationTone::Default, _) | (ConfirmationTone::Destructive, Some(_)) => {
-            ConfirmationFrame { warning: false, background: t.card, border: t.border }
+            ConfirmationFrame {
+                warning: false,
+                background: t.card,
+                border: t.border,
+            }
         }
     }
 }
@@ -169,7 +179,11 @@ pub struct Confirmation {
 
 impl Confirmation {
     /// `id` is unique among the confirmations of one list.
-    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, state: ConfirmationState) -> Self {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        state: ConfirmationState,
+    ) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
@@ -194,7 +208,10 @@ impl Confirmation {
     }
 
     /// Called with the pressed action's key.
-    pub fn on_action(mut self, on_action: impl Fn(&ItemKey, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_action(
+        mut self,
+        on_action: impl Fn(&ItemKey, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_action = Some(Rc::new(on_action));
         self
     }
@@ -245,11 +262,17 @@ impl RenderOnce for Confirmation {
                         .gap_1()
                         .min_w_0()
                         .when(stacked, |d| d.w_full().items_start())
-                        .child(div().debug_selector(move || format!("confirmation-button-{ix}")).child(button))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("confirmation-button-{ix}"))
+                                .child(button),
+                        )
                         .when_some(action.description, |d, description| {
                             d.child(
                                 div()
-                                    .debug_selector(move || format!("confirmation-description-{ix}"))
+                                    .debug_selector(move || {
+                                        format!("confirmation-description-{ix}")
+                                    })
                                     .w_full()
                                     .text_size(rems(0.75))
                                     .text_color(muted)
@@ -285,10 +308,18 @@ impl RenderOnce for Confirmation {
                         .child(Icon::TriangleAlert.size(rems(1.)).color(t.destructive)),
                 )
             })
-            .child(div().flex_1().min_w_0().font_weight(gpui::FontWeight::MEDIUM).child(self.title));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(self.title),
+            );
         div()
             .id(self.id)
-            .when(frame.warning, |d| d.debug_selector(|| "confirmation-destructive".into()))
+            .when(frame.warning, |d| {
+                d.debug_selector(|| "confirmation-destructive".into())
+            })
             .flex()
             .flex_col()
             .gap_2()
@@ -321,27 +352,66 @@ mod tests {
     fn answered_shows_the_outcome() {
         assert_eq!(ConfirmationState::Requested.outcome(), None);
         assert_eq!(
-            ConfirmationState::Accepted { label: "Allow once".into() }.outcome(),
+            ConfirmationState::Accepted {
+                label: "Allow once".into()
+            }
+            .outcome(),
             Some((Icon::Check, "Allow once".into()))
         );
-        assert_eq!(ConfirmationState::Rejected { label: "Reject".into() }.outcome(), Some((Icon::X, "Reject".into())));
-        assert_eq!(ConfirmationState::Cancelled.outcome(), Some((Icon::X, "Cancelled".into())));
+        assert_eq!(
+            ConfirmationState::Rejected {
+                label: "Reject".into()
+            }
+            .outcome(),
+            Some((Icon::X, "Reject".into()))
+        );
+        assert_eq!(
+            ConfirmationState::Cancelled.outcome(),
+            Some((Icon::X, "Cancelled".into()))
+        );
     }
 
     #[test]
     fn the_destructive_tone_draws_only_while_requested() {
         let t = Tokens::neutral_light();
         let requested = ConfirmationState::Requested;
-        let rejected = ConfirmationState::Rejected { label: "Reject".into() };
-        let plain = ConfirmationFrame { warning: false, background: t.card, border: t.border };
-        assert_eq!(confirmation_frame(ConfirmationTone::Default, &requested, &t), plain);
+        let rejected = ConfirmationState::Rejected {
+            label: "Reject".into(),
+        };
+        let plain = ConfirmationFrame {
+            warning: false,
+            background: t.card,
+            border: t.border,
+        };
+        assert_eq!(
+            confirmation_frame(ConfirmationTone::Default, &requested, &t),
+            plain
+        );
         assert_eq!(
             confirmation_frame(ConfirmationTone::Destructive, &requested, &t),
-            ConfirmationFrame { warning: true, background: t.destructive_tint, border: t.destructive }
+            ConfirmationFrame {
+                warning: true,
+                background: t.destructive_tint,
+                border: t.destructive
+            }
         );
-        for answered in [rejected, ConfirmationState::Accepted { label: "Allow".into() }, ConfirmationState::Cancelled] {
-            assert_eq!(confirmation_frame(ConfirmationTone::Destructive, &answered, &t), plain, "{answered:?}");
-            assert_eq!(confirmation_frame(ConfirmationTone::Default, &answered, &t), plain, "{answered:?}");
+        for answered in [
+            rejected,
+            ConfirmationState::Accepted {
+                label: "Allow".into(),
+            },
+            ConfirmationState::Cancelled,
+        ] {
+            assert_eq!(
+                confirmation_frame(ConfirmationTone::Destructive, &answered, &t),
+                plain,
+                "{answered:?}"
+            );
+            assert_eq!(
+                confirmation_frame(ConfirmationTone::Default, &answered, &t),
+                plain,
+                "{answered:?}"
+            );
         }
     }
 
@@ -355,7 +425,11 @@ mod tests {
                 Confirmation::new("permission", "Run cargo test?", self.state.clone())
                     .tone(ConfirmationTone::Destructive)
                     .action(ConfirmationAction::new("Reject").key("reject"))
-                    .action(ConfirmationAction::new("Allow once").key("allow").variant(ButtonVariant::Destructive)),
+                    .action(
+                        ConfirmationAction::new("Allow once")
+                            .key("allow")
+                            .variant(ButtonVariant::Destructive),
+                    ),
             )
         }
     }
@@ -366,28 +440,58 @@ mod tests {
     #[test]
     fn a_destructive_confirmation_warns_until_answered() {
         let mut app = test_support::app();
-        let (host, cx) = app.add_window_view(|_, _| Toned { state: ConfirmationState::Requested });
+        let (host, cx) = app.add_window_view(|_, _| Toned {
+            state: ConfirmationState::Requested,
+        });
         cx.run_until_parked();
-        let frame = cx.debug_bounds("confirmation-destructive").expect("the tinted frame");
-        let icon = cx.debug_bounds("confirmation-warning").expect("the warning icon");
-        let actions = cx.debug_bounds("confirmation-actions").expect("the buttons");
-        assert!(icon.left() > frame.left() && icon.bottom() <= actions.top(), "{icon:?} in {frame:?}, above {actions:?}");
+        let frame = cx
+            .debug_bounds("confirmation-destructive")
+            .expect("the tinted frame");
+        let icon = cx
+            .debug_bounds("confirmation-warning")
+            .expect("the warning icon");
+        let actions = cx
+            .debug_bounds("confirmation-actions")
+            .expect("the buttons");
+        assert!(
+            icon.left() > frame.left() && icon.bottom() <= actions.top(),
+            "{icon:?} in {frame:?}, above {actions:?}"
+        );
         cx.update(|_, cx| {
             host.update(cx, |host, cx| {
-                host.state = ConfirmationState::Rejected { label: "Reject".into() };
+                host.state = ConfirmationState::Rejected {
+                    label: "Reject".into(),
+                };
                 cx.notify();
             })
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("confirmation-outcome").is_some(), "the outcome shows");
-        assert_eq!(cx.debug_bounds("confirmation-warning"), None, "no icon once answered");
-        assert_eq!(cx.debug_bounds("confirmation-destructive"), None, "no tint once answered");
+        assert!(
+            cx.debug_bounds("confirmation-outcome").is_some(),
+            "the outcome shows"
+        );
+        assert_eq!(
+            cx.debug_bounds("confirmation-warning"),
+            None,
+            "no icon once answered"
+        );
+        assert_eq!(
+            cx.debug_bounds("confirmation-destructive"),
+            None,
+            "no tint once answered"
+        );
     }
 
     #[test]
     fn a_description_stacks_the_actions() {
-        assert!(!actions_stack(&[ConfirmationAction::new("Allow"), ConfirmationAction::new("Reject")]));
-        assert!(actions_stack(&[ConfirmationAction::new("A"), ConfirmationAction::new("B").description("Use a key")]));
+        assert!(!actions_stack(&[
+            ConfirmationAction::new("Allow"),
+            ConfirmationAction::new("Reject")
+        ]));
+        assert!(actions_stack(&[
+            ConfirmationAction::new("A"),
+            ConfirmationAction::new("B").description("Use a key")
+        ]));
     }
 
     struct Described {
@@ -406,9 +510,22 @@ mod tests {
             let asked = self.asked.clone();
             div().w(px(400.)).child(
                 Confirmation::new("login", "Log in to continue", ConfirmationState::Requested)
-                    .action(ConfirmationAction::new("Log in with Google").key("google").focus(&self.first))
-                    .action(ConfirmationAction::new("API Key").key("key").description("Use an API key"))
-                    .action(ConfirmationAction::new("Terminal").key("terminal").description("unavailable").disabled(true))
+                    .action(
+                        ConfirmationAction::new("Log in with Google")
+                            .key("google")
+                            .focus(&self.first),
+                    )
+                    .action(
+                        ConfirmationAction::new("API Key")
+                            .key("key")
+                            .description("Use an API key"),
+                    )
+                    .action(
+                        ConfirmationAction::new("Terminal")
+                            .key("terminal")
+                            .description("unavailable")
+                            .disabled(true),
+                    )
                     .on_action(move |key, _, _| asked.borrow_mut().push(key.clone())),
             )
         }
@@ -422,18 +539,45 @@ mod tests {
         let mut app = test_support::app();
         let asked = Rc::new(RefCell::new(Vec::new()));
         let asked2 = asked.clone();
-        let (_, cx) = app.add_window_view(move |_, cx| Described { first: cx.focus_handle(), asked: asked2 });
+        let (_, cx) = app.add_window_view(move |_, cx| Described {
+            first: cx.focus_handle(),
+            asked: asked2,
+        });
         cx.run_until_parked();
-        let first = cx.debug_bounds("confirmation-action-0").expect("the first action");
-        let second = cx.debug_bounds("confirmation-action-1").expect("the second action");
-        let third = cx.debug_bounds("confirmation-action-2").expect("the third action");
-        let description = cx.debug_bounds("confirmation-description-1").expect("its description");
-        assert!(first.bottom() <= second.top() && second.bottom() <= third.top(), "stacked in order");
-        assert!(description.top() >= second.top() && description.bottom() <= second.bottom(), "under its button");
-        cx.simulate_click(second.origin + gpui::point(px(4.), px(4.)), gpui::Modifiers::none());
+        let first = cx
+            .debug_bounds("confirmation-action-0")
+            .expect("the first action");
+        let second = cx
+            .debug_bounds("confirmation-action-1")
+            .expect("the second action");
+        let third = cx
+            .debug_bounds("confirmation-action-2")
+            .expect("the third action");
+        let description = cx
+            .debug_bounds("confirmation-description-1")
+            .expect("its description");
+        assert!(
+            first.bottom() <= second.top() && second.bottom() <= third.top(),
+            "stacked in order"
+        );
+        assert!(
+            description.top() >= second.top() && description.bottom() <= second.bottom(),
+            "under its button"
+        );
+        cx.simulate_click(
+            second.origin + gpui::point(px(4.), px(4.)),
+            gpui::Modifiers::none(),
+        );
         assert_eq!(*asked.borrow(), [ItemKey::from("key")]);
-        cx.simulate_click(third.origin + gpui::point(px(4.), px(4.)), gpui::Modifiers::none());
-        assert_eq!(*asked.borrow(), [ItemKey::from("key")], "a disabled action asks nothing");
+        cx.simulate_click(
+            third.origin + gpui::point(px(4.), px(4.)),
+            gpui::Modifiers::none(),
+        );
+        assert_eq!(
+            *asked.borrow(),
+            [ItemKey::from("key")],
+            "a disabled action asks nothing"
+        );
     }
 
     /// Stacked actions in a 240px confirmation, the second with a
@@ -447,12 +591,25 @@ mod tests {
             div()
                 .flex()
                 .flex_col()
-                .child(div().debug_selector(|| "one-line".into()).text_size(rems(0.75)).child("x"))
+                .child(
+                    div()
+                        .debug_selector(|| "one-line".into())
+                        .text_size(rems(0.75))
+                        .child("x"),
+                )
                 .child(
                     div().w(px(240.)).child(
-                        Confirmation::new("login", "Log in to continue", ConfirmationState::Requested)
-                            .action(ConfirmationAction::new("Log in with Google").key("google"))
-                            .action(ConfirmationAction::new("Terminal").key("terminal").description(LONG)),
+                        Confirmation::new(
+                            "login",
+                            "Log in to continue",
+                            ConfirmationState::Requested,
+                        )
+                        .action(ConfirmationAction::new("Log in with Google").key("google"))
+                        .action(
+                            ConfirmationAction::new("Terminal")
+                                .key("terminal")
+                                .description(LONG),
+                        ),
                     ),
                 )
         }
@@ -467,18 +624,37 @@ mod tests {
         let (_, cx) = app.add_window_view(|_, _| Narrow);
         cx.run_until_parked();
         let line = cx.debug_bounds("one-line").expect("drawn");
-        let description = cx.debug_bounds("confirmation-description-1").expect("drawn");
+        let description = cx
+            .debug_bounds("confirmation-description-1")
+            .expect("drawn");
         let google = cx.debug_bounds("confirmation-button-0").expect("drawn");
         let terminal = cx.debug_bounds("confirmation-button-1").expect("drawn");
         let inside = (px(1. + 16.), px(240. - 1. - 16.));
-        assert_eq!((description.left(), description.right()), inside, "{description:?}");
-        assert!(description.size.height >= line.size.height * 3., "{description:?} isn't wrapped");
-        assert!(description.top() >= terminal.bottom(), "{description:?} under {terminal:?}");
+        assert_eq!(
+            (description.left(), description.right()),
+            inside,
+            "{description:?}"
+        );
+        assert!(
+            description.size.height >= line.size.height * 3.,
+            "{description:?} isn't wrapped"
+        );
+        assert!(
+            description.top() >= terminal.bottom(),
+            "{description:?} under {terminal:?}"
+        );
         // Each button at its own width, from the start: Terminal is
         // narrower than Log in with Google.
-        assert_eq!((google.left(), terminal.left()), (inside.0, inside.0), "{google:?} {terminal:?}");
+        assert_eq!(
+            (google.left(), terminal.left()),
+            (inside.0, inside.0),
+            "{google:?} {terminal:?}"
+        );
         assert!(google.right() < inside.1, "{google:?} stretched");
-        assert!(terminal.size.width < google.size.width, "{terminal:?} {google:?}");
+        assert!(
+            terminal.size.width < google.size.width,
+            "{terminal:?} {google:?}"
+        );
     }
 
     struct Host {
@@ -500,15 +676,31 @@ mod tests {
             let asked = self.asked.clone();
             div().w(px(400.)).child(
                 Confirmation::new("permission", "Run `cargo test`?", self.state.clone())
-                    .action(ConfirmationAction::new("Allow once").key("allow").variant(ButtonVariant::Default).focus(&self.allow))
-                    .action(ConfirmationAction::new("Reject").key("reject").focus(&self.reject))
+                    .action(
+                        ConfirmationAction::new("Allow once")
+                            .key("allow")
+                            .variant(ButtonVariant::Default)
+                            .focus(&self.allow),
+                    )
+                    .action(
+                        ConfirmationAction::new("Reject")
+                            .key("reject")
+                            .focus(&self.reject),
+                    )
                     .on_action(move |key, _, _| asked.borrow_mut().push(key.clone()))
                     .child({
                         let drawn = self.footer_drawn.clone();
                         let state = self.state.clone();
-                        gpui::canvas(|_, _, _| {}, move |_, _, _, _| {
-                            drawn.borrow_mut().push(if state.outcome().is_some() { "answered" } else { "requested" })
-                        })
+                        gpui::canvas(
+                            |_, _, _| {},
+                            move |_, _, _, _| {
+                                drawn.borrow_mut().push(if state.outcome().is_some() {
+                                    "answered"
+                                } else {
+                                    "requested"
+                                })
+                            },
+                        )
                         .h(px(1.))
                     }),
             )
@@ -532,27 +724,42 @@ mod tests {
             footer_drawn: drawn2,
         });
         cx.run_until_parked();
-        cx.debug_bounds("confirmation-actions").expect("the buttons show");
-        let allow = cx.debug_bounds("confirmation-action-0").expect("Allow once shows");
-        let reject_button = cx.debug_bounds("confirmation-action-1").expect("Reject shows");
-        assert!(allow.right() <= reject_button.left(), "in the owner's order");
+        cx.debug_bounds("confirmation-actions")
+            .expect("the buttons show");
+        let allow = cx
+            .debug_bounds("confirmation-action-0")
+            .expect("Allow once shows");
+        let reject_button = cx
+            .debug_bounds("confirmation-action-1")
+            .expect("Reject shows");
+        assert!(
+            allow.right() <= reject_button.left(),
+            "in the owner's order"
+        );
         let reject = host.read_with(cx, |host, _| host.reject.clone());
         cx.update(|window, _| reject.focus(window));
         cx.run_until_parked();
         cx.simulate_keystrokes("space");
         assert_eq!(*asked.borrow(), [ItemKey::from("reject")]);
         cx.simulate_click(allow.center(), gpui::Modifiers::none());
-        assert_eq!(*asked.borrow(), [ItemKey::from("reject"), ItemKey::from("allow")]);
+        assert_eq!(
+            *asked.borrow(),
+            [ItemKey::from("reject"), ItemKey::from("allow")]
+        );
         drawn.borrow_mut().clear();
         cx.update(|_, cx| {
             host.update(cx, |host, cx| {
-                host.state = ConfirmationState::Accepted { label: "Allow once".into() };
+                host.state = ConfirmationState::Accepted {
+                    label: "Allow once".into(),
+                };
                 cx.notify();
             })
         });
         cx.run_until_parked();
         assert_eq!(*drawn.borrow(), ["answered"]);
-        let outcome = cx.debug_bounds("confirmation-outcome").expect("the outcome shows");
+        let outcome = cx
+            .debug_bounds("confirmation-outcome")
+            .expect("the outcome shows");
         assert!(outcome.size.width > px(0.));
         // No buttons: space on the old handle asks nothing.
         cx.update(|window, _| reject.focus(window));

@@ -187,9 +187,11 @@ pub fn check_pipe_name(name: &str) -> Result<(), BadPipeName> {
 pub fn helper_copies(server_dir: Option<&Path>, local_app_data: &Path, elevated: bool) -> PathBuf {
     match server_dir {
         Some(dir) => dir.join("bin"),
-        None => local_app_data
-            .join("brindle")
-            .join(if elevated { "server-elevated" } else { "server" }),
+        None => local_app_data.join("brindle").join(if elevated {
+            "server-elevated"
+        } else {
+            "server"
+        }),
     }
 }
 
@@ -624,12 +626,22 @@ mod tests {
 
     #[test]
     fn a_holders_stem_gives_its_build_and_number() {
-        assert_eq!(parse_holder_stem("holder-b1-0"), Some(("b1".to_string(), 0)));
+        assert_eq!(
+            parse_holder_stem("holder-b1-0"),
+            Some(("b1".to_string(), 0))
+        );
         assert_eq!(
             parse_holder_stem("holder-0.3.1-abc-12"),
             Some(("0.3.1-abc".to_string(), 12))
         );
-        for other in ["holder-odd", "holder-", "holder--0", "holder-b1-", "holder-b1-0.lock", "b1-0"] {
+        for other in [
+            "holder-odd",
+            "holder-",
+            "holder--0",
+            "holder-b1-",
+            "holder-b1-0.lock",
+            "b1-0",
+        ] {
             assert_eq!(parse_holder_stem(other), None, "{other}");
         }
     }

@@ -12,8 +12,8 @@ use crate::TabKind;
 use crate::config::{Config, Profile, ProfileKind};
 use crate::layout::LayoutTab;
 use crate::server::Host;
-use brindle_remote_protocol::client::SessionInfo;
 use crate::session::ServerSession;
+use brindle_remote_protocol::client::SessionInfo;
 
 /// How long a session's owner may still come back for it: until then a
 /// launch doesn't attach it unless a restored zone recorded it.
@@ -48,7 +48,12 @@ fn prefer_kind(
         TabKind::Terminal => existing,
         TabKind::Agent => candidates
             .into_iter()
-            .find(|&index| config.profiles.get(index).is_some_and(|p| p.kind() == ProfileKind::Agent))
+            .find(|&index| {
+                config
+                    .profiles
+                    .get(index)
+                    .is_some_and(|p| p.kind() == ProfileKind::Agent)
+            })
             .unwrap_or(existing),
     }
 }
@@ -66,7 +71,12 @@ pub fn local_profile(info: &SessionInfo, config: &Config) -> usize {
         .filter(|&index| config.profiles[index].remote.is_none());
     let default = config.default_profile_index();
     let local = (0..config.profiles.len()).filter(|&index| config.profiles[index].remote.is_none());
-    prefer_kind(info, config, recorded.into_iter().chain([default]).chain(local), recorded.unwrap_or(default))
+    prefer_kind(
+        info,
+        config,
+        recorded.into_iter().chain([default]).chain(local),
+        recorded.unwrap_or(default),
+    )
 }
 
 /// The profile a session of `host`'s server opens with: the one it was
@@ -90,15 +100,26 @@ pub fn remote_profile(info: &SessionInfo, host: &Host, config: &Config) -> Optio
 /// default profile. The tab runs on `host` whatever the profile targets.
 /// An agent session takes the first agent profile among those, in that
 /// order (each profile that targets `host` counted), else the same answer.
-pub fn session_profile(info: &SessionInfo, host: &Host, config: &Config, first_tab_profile: Option<&str>) -> usize {
+pub fn session_profile(
+    info: &SessionInfo,
+    host: &Host,
+    config: &Config,
+    first_tab_profile: Option<&str>,
+) -> usize {
     match host {
         Host::Local => local_profile(info, config),
         Host::Remote(_) => {
             let first_tab = first_tab_profile.and_then(|name| config.profile_index(name));
             let default = config.default_profile_index();
-            let existing = remote_profile(info, host, config).or(first_tab).unwrap_or(default);
+            let existing = remote_profile(info, host, config)
+                .or(first_tab)
+                .unwrap_or(default);
             let on_host = |index: &usize| Host::of(&config.profiles[*index]) == *host;
-            let recorded = info.profile.as_deref().and_then(|name| config.profile_index(name)).filter(on_host);
+            let recorded = info
+                .profile
+                .as_deref()
+                .and_then(|name| config.profile_index(name))
+                .filter(on_host);
             let candidates = recorded
                 .into_iter()
                 .chain((0..config.profiles.len()).filter(on_host))
@@ -132,7 +153,12 @@ pub fn swept_tabs(
 /// kind, else the one [`session_profile`] gives the session on `host`, so
 /// the session comes back as what it is (OpenSpec change
 /// `zones-mixed-tabs`, decision 8).
-pub fn restored_profile(info: &SessionInfo, recorded: usize, host: &Host, config: &Config) -> usize {
+pub fn restored_profile(
+    info: &SessionInfo,
+    recorded: usize,
+    host: &Host,
+    config: &Config,
+) -> usize {
     if TabKind::of(config.profiles[recorded].kind()) == session_kind(info) {
         recorded
     } else {
@@ -161,7 +187,11 @@ pub fn sweep(listed: Vec<SessionInfo>, skip: &[ServerSession]) -> Vec<SessionInf
     let mut sessions: Vec<SessionInfo> = listed
         .into_iter()
         .filter(sweepable)
-        .filter(|info| !skip.iter().any(|s| s.id == info.session && s.key == info.key))
+        .filter(|info| {
+            !skip
+                .iter()
+                .any(|s| s.id == info.session && s.key == info.key)
+        })
         .collect();
     sessions.sort_by_key(|s| (s.started, s.session));
     sessions
@@ -170,7 +200,10 @@ pub fn sweep(listed: Vec<SessionInfo>, skip: &[ServerSession]) -> Vec<SessionInf
 /// Whether `profile` connects at launch: its remote target's
 /// `connect_at_launch`.
 pub fn connects_at_launch(profile: &Profile) -> bool {
-    profile.remote.as_ref().is_some_and(crate::config::RemoteTarget::connects_at_launch)
+    profile
+        .remote
+        .as_ref()
+        .is_some_and(crate::config::RemoteTarget::connects_at_launch)
 }
 
 /// The endpoints of the profiles that connect at launch, each once, in
@@ -179,7 +212,12 @@ pub fn connects_at_launch(profile: &Profile) -> bool {
 /// profiles is.
 pub fn eager_hosts(config: &Config) -> Vec<Host> {
     let mut hosts: Vec<Host> = Vec::new();
-    for host in config.profiles.iter().filter(|p| connects_at_launch(p)).map(Host::of) {
+    for host in config
+        .profiles
+        .iter()
+        .filter(|p| connects_at_launch(p))
+        .map(Host::of)
+    {
         if !hosts.contains(&host) {
             hosts.push(host);
         }
@@ -208,7 +246,11 @@ pub fn launch_hosts(restored: &[Host], config: &Config) -> Vec<Host> {
 pub fn endpoints_without_tabs(before: &[Host], after: &[Host], eager: &[Host]) -> Vec<Host> {
     let mut left: Vec<Host> = Vec::new();
     for host in before {
-        if !host.is_local() && !after.contains(host) && !eager.contains(host) && !left.contains(host) {
+        if !host.is_local()
+            && !after.contains(host)
+            && !eager.contains(host)
+            && !left.contains(host)
+        {
             left.push(host.clone());
         }
     }
@@ -246,14 +288,19 @@ impl Detached {
     }
 
     fn position(&self, recorded: &ServerSession) -> Option<usize> {
-        self.sessions.iter().position(|s| s.session == recorded.id && !s.key.is_empty() && s.key == recorded.key)
+        self.sessions
+            .iter()
+            .position(|s| s.session == recorded.id && !s.key.is_empty() && s.key == recorded.key)
     }
 
     /// Everything not taken that a launch attaches ([`sweepable`]), in
     /// start order. A restored zone takes its own session whatever its
     /// owner, so the owner rule applies only here.
     pub fn take_rest(&mut self) -> Vec<SessionInfo> {
-        let mut rest: Vec<SessionInfo> = std::mem::take(&mut self.sessions).into_iter().filter(sweepable).collect();
+        let mut rest: Vec<SessionInfo> = std::mem::take(&mut self.sessions)
+            .into_iter()
+            .filter(sweepable)
+            .collect();
         rest.sort_by_key(|s| (s.started, s.session));
         rest
     }
@@ -341,17 +388,30 @@ mod tests {
     }
 
     fn info(session: u32, key: &str, started: u64) -> SessionInfo {
-        SessionInfo { session, key: key.into(), started, ..Default::default() }
+        SessionInfo {
+            session,
+            key: key.into(),
+            started,
+            ..Default::default()
+        }
     }
 
     /// What a restored zone takes for `id` and `key`.
     fn take(detached: &mut Detached, id: u32, key: &str) -> Option<SessionInfo> {
-        detached.take(&ServerSession { id, key: key.into() })
+        detached.take(&ServerSession {
+            id,
+            key: key.into(),
+        })
     }
 
     #[test]
     fn a_zone_takes_only_its_own_session_and_the_rest_come_oldest_first() {
-        let mut detached = Detached::new(vec![info(3, "c", 30), info(1, "a", 10), info(2, "", 5), info(4, "d", 10)]);
+        let mut detached = Detached::new(vec![
+            info(3, "c", 30),
+            info(1, "a", 10),
+            info(2, "", 5),
+            info(4, "d", 10),
+        ]);
         // Same id, another key: a session that reused the id.
         assert_eq!(take(&mut detached, 1, "old"), None);
         // A core that predates keys: never matched.
@@ -364,7 +424,11 @@ mod tests {
     }
 
     fn owned(session: u32, key: &str, started: u64, detached_secs: u64) -> SessionInfo {
-        SessionInfo { owned: true, detached_secs, ..info(session, key, started) }
+        SessionInfo {
+            owned: true,
+            detached_secs,
+            ..info(session, key, started)
+        }
     }
 
     /// 7.3: a session whose owner left it less than 5 minutes ago may be
@@ -391,7 +455,10 @@ mod tests {
             title: None,
             updated_at: None,
         };
-        SessionInfo { agent: Some(agent), ..info(session, key, started) }
+        SessionInfo {
+            agent: Some(agent),
+            ..info(session, key, started)
+        }
     }
 
     /// Over a listing holding both kinds, a restored zone takes its own
@@ -404,7 +471,10 @@ mod tests {
         assert_eq!(session_kind(&agent), TabKind::Agent);
         let terminal = take(&mut detached, 1, "t").expect("the terminal session");
         assert_eq!(session_kind(&terminal), TabKind::Terminal);
-        assert!(detached.take_rest().is_empty(), "nothing left for the launch");
+        assert!(
+            detached.take_rest().is_empty(),
+            "nothing left for the launch"
+        );
     }
 
     /// A restored zone's listed session attaches under its resolved profile
@@ -423,8 +493,16 @@ mod tests {
         let agent = agent_info(2, "a", 20);
         assert_eq!(restored_profile(&terminal, 0, &Host::Local, &config), 0);
         assert_eq!(restored_profile(&agent, 1, &Host::Local, &config), 1);
-        assert_eq!(restored_profile(&agent, 0, &Host::Local, &config), 1, "an agent session under an agent profile");
-        assert_eq!(restored_profile(&terminal, 1, &Host::Local, &config), 0, "a terminal session under the default");
+        assert_eq!(
+            restored_profile(&agent, 0, &Host::Local, &config),
+            1,
+            "an agent session under an agent profile"
+        );
+        assert_eq!(
+            restored_profile(&terminal, 1, &Host::Local, &config),
+            0,
+            "a terminal session under the default"
+        );
     }
 
     /// 7.2: a remote endpoint's first listing attaches its detached
@@ -444,7 +522,16 @@ mod tests {
             info(5, "new", 5),
             info(7, "g", 10),
         ];
-        let restored = [ServerSession { id: 1, key: "a".into() }, ServerSession { id: 5, key: "old".into() }];
+        let restored = [
+            ServerSession {
+                id: 1,
+                key: "a".into(),
+            },
+            ServerSession {
+                id: 5,
+                key: "old".into(),
+            },
+        ];
         let swept: Vec<u32> = sweep(listed, &restored).iter().map(|s| s.session).collect();
         assert_eq!(swept, [5, 7, 3, 4]);
         assert!(sweep(Vec::new(), &restored).is_empty());
@@ -463,7 +550,10 @@ mod tests {
     }
 
     fn started_with(profile: Option<&str>) -> SessionInfo {
-        SessionInfo { profile: profile.map(Into::into), ..info(1, "k", 0) }
+        SessionInfo {
+            profile: profile.map(Into::into),
+            ..info(1, "k", 0)
+        }
     }
 
     /// 7.2: a remote session opens with the profile it was started with
@@ -472,12 +562,22 @@ mod tests {
     fn a_remote_session_opens_with_a_profile_on_its_endpoint() {
         let config = profiles();
         let a8 = Host::of(&config.profiles[2]);
-        assert_eq!(remote_profile(&started_with(Some("A8")), &a8, &config), Some(2));
-        assert_eq!(remote_profile(&started_with(Some("a8")), &a8, &config), Some(2));
+        assert_eq!(
+            remote_profile(&started_with(Some("A8")), &a8, &config),
+            Some(2)
+        );
+        assert_eq!(
+            remote_profile(&started_with(Some("a8")), &a8, &config),
+            Some(2)
+        );
         // Started from another machine with a profile this one lacks, with
         // a local profile, with one on another host, or with none.
         for other in [Some("Laptop A8"), Some("Work"), Some("B9"), None] {
-            assert_eq!(remote_profile(&started_with(other), &a8, &config), Some(1), "{other:?}");
+            assert_eq!(
+                remote_profile(&started_with(other), &a8, &config),
+                Some(1),
+                "{other:?}"
+            );
         }
         // No profile targets the endpoint.
         let c3 = Host::Remote(crate::config::RemoteTarget::Ssh {
@@ -486,9 +586,13 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         });
-        assert_eq!(remote_profile(&started_with(Some("A8")), &c3, &config), None);
+        assert_eq!(
+            remote_profile(&started_with(Some("A8")), &c3, &config),
+            None
+        );
     }
 
     fn ssh(host: &str) -> Host {
@@ -498,7 +602,8 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         })
     }
 
@@ -508,16 +613,31 @@ mod tests {
         let config = profiles();
         let a8 = Host::of(&config.profiles[2]);
         // The profile it started with, when it targets the endpoint.
-        assert_eq!(session_profile(&started_with(Some("A8")), &a8, &config, Some("Work")), 2);
+        assert_eq!(
+            session_profile(&started_with(Some("A8")), &a8, &config, Some("Work")),
+            2
+        );
         // Else the first profile that targets the endpoint, whatever the first tab's.
-        assert_eq!(session_profile(&started_with(Some("B9")), &a8, &config, Some("Work")), 1);
+        assert_eq!(
+            session_profile(&started_with(Some("B9")), &a8, &config, Some("Work")),
+            1
+        );
         assert_eq!(session_profile(&started_with(None), &a8, &config, None), 1);
         // No profile targets the endpoint: the first tab's profile ...
         let c3 = ssh("C3");
-        assert_eq!(session_profile(&started_with(Some("A8")), &c3, &config, Some("B9")), 3);
-        assert_eq!(session_profile(&started_with(None), &c3, &config, Some("Work")), 4);
+        assert_eq!(
+            session_profile(&started_with(Some("A8")), &c3, &config, Some("B9")),
+            3
+        );
+        assert_eq!(
+            session_profile(&started_with(None), &c3, &config, Some("Work")),
+            4
+        );
         // ... else the default, when that tab's profile is gone or there is no tab.
-        assert_eq!(session_profile(&started_with(None), &c3, &config, Some("Gone")), 0);
+        assert_eq!(
+            session_profile(&started_with(None), &c3, &config, Some("Gone")),
+            0
+        );
         assert_eq!(session_profile(&started_with(None), &c3, &config, None), 0);
     }
 
@@ -526,16 +646,30 @@ mod tests {
     fn a_local_session_is_unchanged_by_the_first_tab_profile() {
         let config = profiles();
         for first in [None, Some("B9"), Some("Gone")] {
-            assert_eq!(session_profile(&started_with(Some("Work")), &Host::Local, &config, first), 4);
-            assert_eq!(session_profile(&started_with(Some("A8")), &Host::Local, &config, first), 0);
-            assert_eq!(session_profile(&started_with(None), &Host::Local, &config, first), 0);
+            assert_eq!(
+                session_profile(&started_with(Some("Work")), &Host::Local, &config, first),
+                4
+            );
+            assert_eq!(
+                session_profile(&started_with(Some("A8")), &Host::Local, &config, first),
+                0
+            );
+            assert_eq!(
+                session_profile(&started_with(None), &Host::Local, &config, first),
+                0
+            );
         }
     }
 
     fn agent_session(profile: Option<&str>) -> SessionInfo {
         use brindle_remote_protocol::client::{AgentActivity, AgentInfo};
         SessionInfo {
-            agent: Some(AgentInfo { activity: AgentActivity::Idle, name: None, title: None, updated_at: None }),
+            agent: Some(AgentInfo {
+                activity: AgentActivity::Idle,
+                name: None,
+                title: None,
+                updated_at: None,
+            }),
             ..started_with(profile)
         }
     }
@@ -566,13 +700,33 @@ mod tests {
     #[test]
     fn a_local_agent_session_prefers_an_agent_profile() {
         let config = with_agents("Shell");
-        assert_eq!(local_profile(&agent_session(Some("Other")), &config), 4, "the one it started with");
-        assert_eq!(local_profile(&agent_session(Some("Gone")), &config), 2, "renamed: the first agent profile here");
+        assert_eq!(
+            local_profile(&agent_session(Some("Other")), &config),
+            4,
+            "the one it started with"
+        );
+        assert_eq!(
+            local_profile(&agent_session(Some("Gone")), &config),
+            2,
+            "renamed: the first agent profile here"
+        );
         assert_eq!(local_profile(&agent_session(None), &config), 2);
-        assert_eq!(local_profile(&agent_session(Some("Shell")), &config), 2, "started with what is now a terminal profile");
-        assert_eq!(local_profile(&agent_session(Some("Agent on A8")), &config), 2, "a remote profile isn't this machine's");
+        assert_eq!(
+            local_profile(&agent_session(Some("Shell")), &config),
+            2,
+            "started with what is now a terminal profile"
+        );
+        assert_eq!(
+            local_profile(&agent_session(Some("Agent on A8")), &config),
+            2,
+            "a remote profile isn't this machine's"
+        );
         let config = with_agents("Other");
-        assert_eq!(local_profile(&agent_session(Some("Gone")), &config), 4, "the default, when it is an agent profile");
+        assert_eq!(
+            local_profile(&agent_session(Some("Gone")), &config),
+            4,
+            "the default, when it is an agent profile"
+        );
         // A terminal session is unchanged.
         assert_eq!(local_profile(&started_with(Some("Gone")), &config), 4);
         assert_eq!(local_profile(&started_with(Some("Shell")), &config), 0);
@@ -586,8 +740,14 @@ mod tests {
         assert_eq!(local_profile(&agent_session(Some("Work")), &config), 4);
         assert_eq!(local_profile(&agent_session(None), &config), 0);
         let a8 = Host::of(&config.profiles[2]);
-        assert_eq!(session_profile(&agent_session(Some("A8")), &a8, &config, None), 2);
-        assert_eq!(session_profile(&agent_session(None), &ssh("C3"), &config, Some("Work")), 4);
+        assert_eq!(
+            session_profile(&agent_session(Some("A8")), &a8, &config, None),
+            2
+        );
+        assert_eq!(
+            session_profile(&agent_session(None), &ssh("C3"), &config, Some("Work")),
+            4
+        );
     }
 
     /// On an endpoint, an agent session takes the first agent profile among
@@ -597,14 +757,34 @@ mod tests {
     fn a_remote_agent_session_prefers_an_agent_profile() {
         let config = with_agents("Shell");
         let a8 = Host::of(&config.profiles[1]);
-        assert_eq!(session_profile(&agent_session(Some("A8")), &a8, &config, None), 3, "the agent profile on A8");
+        assert_eq!(
+            session_profile(&agent_session(Some("A8")), &a8, &config, None),
+            3,
+            "the agent profile on A8"
+        );
         assert_eq!(session_profile(&agent_session(None), &a8, &config, None), 3);
-        assert_eq!(session_profile(&started_with(None), &a8, &config, None), 1, "a terminal session as before");
+        assert_eq!(
+            session_profile(&started_with(None), &a8, &config, None),
+            1,
+            "a terminal session as before"
+        );
         let c3 = ssh("C3");
-        assert_eq!(session_profile(&agent_session(None), &c3, &config, Some("Fake")), 2, "the first tab's");
-        assert_eq!(session_profile(&agent_session(None), &c3, &config, Some("Shell")), 0, "no agent candidate");
+        assert_eq!(
+            session_profile(&agent_session(None), &c3, &config, Some("Fake")),
+            2,
+            "the first tab's"
+        );
+        assert_eq!(
+            session_profile(&agent_session(None), &c3, &config, Some("Shell")),
+            0,
+            "no agent candidate"
+        );
         let config = with_agents("Other");
-        assert_eq!(session_profile(&agent_session(None), &c3, &config, Some("Shell")), 4, "the default");
+        assert_eq!(
+            session_profile(&agent_session(None), &c3, &config, Some("Shell")),
+            4,
+            "the default"
+        );
     }
 
     /// 6.1: the swept tabs keep the sweep's order and skips, each with the
@@ -623,7 +803,10 @@ mod tests {
             with(2, "b", 20, None),
             with(4, "d", 5, Some("htop on A8")),
         ];
-        let skip = [ServerSession { id: 4, key: "d".into() }];
+        let skip = [ServerSession {
+            id: 4,
+            key: "d".into(),
+        }];
         let tabs: Vec<(u32, usize)> = swept_tabs(listed.clone(), &skip, &a8, &config, Some("B9"))
             .into_iter()
             .map(|tab| (tab.active().0.session, tab.active().1))
@@ -655,11 +838,34 @@ mod tests {
             layout: Some(layout.clone()),
             ..info(session, key, session.into())
         };
-        let listed = vec![member(1, "a", "Work"), member(2, "b", "A8"), member(3, "c", "Work"), info(4, "d", 0)];
-        let tabs = swept_tabs(listed, &[ServerSession { id: 3, key: "c".into() }], &a8, &config, None);
+        let listed = vec![
+            member(1, "a", "Work"),
+            member(2, "b", "A8"),
+            member(3, "c", "Work"),
+            info(4, "d", 0),
+        ];
+        let tabs = swept_tabs(
+            listed,
+            &[ServerSession {
+                id: 3,
+                key: "c".into(),
+            }],
+            &a8,
+            &config,
+            None,
+        );
         let shapes: Vec<(Vec<(u32, usize)>, u32)> = tabs
             .iter()
-            .map(|tab| (tab.zones.items().iter().map(|(s, ix)| (s.session, *ix)).collect(), tab.active().0.session))
+            .map(|tab| {
+                (
+                    tab.zones
+                        .items()
+                        .iter()
+                        .map(|(s, ix)| (s.session, *ix))
+                        .collect(),
+                    tab.active().0.session,
+                )
+            })
             .collect();
         assert_eq!(shapes, [(vec![(4, 1)], 4), (vec![(1, 1), (2, 2)], 2)]);
     }
@@ -679,9 +885,20 @@ mod tests {
     fn a_launch_connects_to_each_restored_remote_endpoint_once() {
         let config = profiles();
         let (a8, b9) = (Host::of(&config.profiles[1]), Host::of(&config.profiles[3]));
-        let hosts = launch_hosts(&[a8.clone(), Host::Local, b9.clone(), Host::of(&config.profiles[2])], &config);
+        let hosts = launch_hosts(
+            &[
+                a8.clone(),
+                Host::Local,
+                b9.clone(),
+                Host::of(&config.profiles[2]),
+            ],
+            &config,
+        );
         assert_eq!(hosts, [a8, b9]);
-        assert!(launch_hosts(&[], &config).is_empty(), "no profile connects at launch");
+        assert!(
+            launch_hosts(&[], &config).is_empty(),
+            "no profile connects at launch"
+        );
         assert!(eager_hosts(&config).is_empty());
     }
 
@@ -701,9 +918,16 @@ mod tests {
         .unwrap().config;
         let connects: Vec<bool> = config.profiles.iter().map(connects_at_launch).collect();
         assert_eq!(connects, [false, true, false, true, false, true]);
-        let (devbox, a8, b9) = (Host::of(&config.profiles[1]), Host::of(&config.profiles[2]), Host::of(&config.profiles[4]));
+        let (devbox, a8, b9) = (
+            Host::of(&config.profiles[1]),
+            Host::of(&config.profiles[2]),
+            Host::of(&config.profiles[4]),
+        );
         assert_eq!(eager_hosts(&config), [devbox.clone(), a8.clone()]);
-        assert_eq!(launch_hosts(&[b9.clone(), a8.clone()], &config), [b9, a8, devbox]);
+        assert_eq!(
+            launch_hosts(&[b9.clone(), a8.clone()], &config),
+            [b9, a8, devbox]
+        );
     }
 
     /// 3.2: the endpoints a close leaves with no tab are those the window
@@ -719,21 +943,42 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         });
         let local = Host::Local;
         // The last tab on A8 went; B9 has another tab left.
         let before = [local.clone(), a8.clone(), b9.clone(), b9.clone()];
-        assert_eq!(endpoints_without_tabs(&before, &[local.clone(), b9.clone()], &[]), std::slice::from_ref(&a8));
+        assert_eq!(
+            endpoints_without_tabs(&before, &[local.clone(), b9.clone()], &[]),
+            std::slice::from_ref(&a8)
+        );
         // Two tabs on A8 before: the first close leaves one.
-        assert!(endpoints_without_tabs(&[a8.clone(), a8.clone()], std::slice::from_ref(&a8), &[]).is_empty());
-        assert_eq!(endpoints_without_tabs(&[a8.clone(), a8.clone()], &[], &[]), std::slice::from_ref(&a8));
+        assert!(
+            endpoints_without_tabs(&[a8.clone(), a8.clone()], std::slice::from_ref(&a8), &[])
+                .is_empty()
+        );
+        assert_eq!(
+            endpoints_without_tabs(&[a8.clone(), a8.clone()], &[], &[]),
+            std::slice::from_ref(&a8)
+        );
         // An eager endpoint keeps its listing.
-        assert!(endpoints_without_tabs(&[local.clone(), a8.clone()], std::slice::from_ref(&local), std::slice::from_ref(&a8)).is_empty());
+        assert!(
+            endpoints_without_tabs(
+                &[local.clone(), a8.clone()],
+                std::slice::from_ref(&local),
+                std::slice::from_ref(&a8)
+            )
+            .is_empty()
+        );
         // This machine is never one, even with no tab left.
         assert!(endpoints_without_tabs(std::slice::from_ref(&local), &[], &[]).is_empty());
         // Several at once, in the window's order.
-        let gone = endpoints_without_tabs(&[c3.clone(), local.clone(), a8.clone(), b9.clone()], &[local], &[b9]);
+        let gone = endpoints_without_tabs(
+            &[c3.clone(), local.clone(), a8.clone(), b9.clone()],
+            &[local],
+            &[b9],
+        );
         assert_eq!(gone, [c3, a8]);
     }
 
@@ -743,9 +988,18 @@ mod tests {
         shown.attached = true;
         let sessions = [info(1, "a", 0), shown];
         assert_eq!(attach_target(1, &sessions).map(|s| s.key), Ok("a".into()));
-        assert_eq!(attach_target(2, &sessions), Err("session 2 is shown by another Brindle".into()));
-        assert_eq!(attach_target(99, &sessions), Err("the terminal server has no session 99".into()));
-        assert_eq!(attach_target(1, &[]), Err("the terminal server has no session 1".into()));
+        assert_eq!(
+            attach_target(2, &sessions),
+            Err("session 2 is shown by another Brindle".into())
+        );
+        assert_eq!(
+            attach_target(99, &sessions),
+            Err("the terminal server has no session 99".into())
+        );
+        assert_eq!(
+            attach_target(1, &[]),
+            Err("the terminal server has no session 1".into())
+        );
     }
 
     #[test]
@@ -753,10 +1007,25 @@ mod tests {
         let mut shown = info(2, "b", 0);
         shown.attached = true;
         let listing = Listing::Listed(vec![info(1, "a", 0), shown]);
-        assert_eq!(listing.attach_target(1).map(|s| s.key), Ok("a".into()), "a detached id");
-        assert_eq!(listing.attach_target(2), Err("session 2 is shown by another Brindle".into()), "an attached id");
-        assert_eq!(listing.attach_target(99), Err("the terminal server has no session 99".into()), "a missing id");
-        assert_eq!(Listing::Listed(Vec::new()).attach_target(1), Err("the terminal server has no session 1".into()));
+        assert_eq!(
+            listing.attach_target(1).map(|s| s.key),
+            Ok("a".into()),
+            "a detached id"
+        );
+        assert_eq!(
+            listing.attach_target(2),
+            Err("session 2 is shown by another Brindle".into()),
+            "an attached id"
+        );
+        assert_eq!(
+            listing.attach_target(99),
+            Err("the terminal server has no session 99".into()),
+            "a missing id"
+        );
+        assert_eq!(
+            Listing::Listed(Vec::new()).attach_target(1),
+            Err("the terminal server has no session 1".into())
+        );
     }
 
     #[test]
@@ -772,7 +1041,10 @@ mod tests {
         );
         for listing in [Listing::Failed("x".into()), Listing::Skipped] {
             let why = listing.attach_target(7).unwrap_err();
-            assert!(!why.contains("has no session"), "never says the session doesn't exist: {why}");
+            assert!(
+                !why.contains("has no session"),
+                "never says the session doesn't exist: {why}"
+            );
         }
     }
 

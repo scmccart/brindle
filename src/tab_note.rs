@@ -63,7 +63,10 @@ mod tests {
 
     #[test]
     fn lines_are_joined() {
-        assert_eq!(line("first\nsecond\r\nthird"), "\r\n\x1b[2mfirst; second; third\x1b[22m\r\n");
+        assert_eq!(
+            line("first\nsecond\r\nthird"),
+            "\r\n\x1b[2mfirst; second; third\x1b[22m\r\n"
+        );
         assert_eq!(line("one\n\n  \ntwo\n"), "\r\n\x1b[2mone; two\x1b[22m\r\n");
     }
 

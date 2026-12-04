@@ -37,7 +37,10 @@ impl Link {
     /// The local core's socket or pipe.
     pub fn local(stream: Stream) -> io::Result<Self> {
         let wire = Arc::new(stream.try_clone()?);
-        Ok(Self { reader: Box::new(stream), wire })
+        Ok(Self {
+            reader: Box::new(stream),
+            wire,
+        })
     }
 }
 

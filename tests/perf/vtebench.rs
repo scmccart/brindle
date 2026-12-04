@@ -21,13 +21,21 @@ pub struct Vtebench {
 fn run(command: &mut Command) -> Result {
     let out = command.output().map_err(|e| format!("{command:?}: {e}"))?;
     if !out.status.success() {
-        return Err(format!("{command:?}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "{command:?}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(())
 }
 
 fn head(dir: &Path) -> Result<String> {
-    let out = Command::new("git").arg("-C").arg(dir).args(["rev-parse", "HEAD"]).output().map_err(|e| e.to_string())?;
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -39,12 +47,19 @@ pub fn resolve(target_dir: &Path) -> Result<Vtebench> {
             let dir = target_dir.join("perf-tools/vtebench");
             if !dir.join(".git").exists() {
                 println!("perf: fetching vtebench into {}", dir.display());
-                std::fs::create_dir_all(dir.parent().expect("has a parent")).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(dir.parent().expect("has a parent"))
+                    .map_err(|e| e.to_string())?;
                 run(Command::new("git").args(["clone", "-q", REPO]).arg(&dir))?;
             }
             if head(&dir)? != PINNED {
-                run(Command::new("git").arg("-C").arg(&dir).args(["fetch", "-q", "origin"]))?;
-                run(Command::new("git").arg("-C").arg(&dir).args(["checkout", "-q", PINNED]))?;
+                run(Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(["fetch", "-q", "origin"]))?;
+                run(Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(["checkout", "-q", PINNED]))?;
             }
             dir
         }

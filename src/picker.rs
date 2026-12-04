@@ -21,8 +21,9 @@ mod sessions;
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, CursorStyle, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    App, AppContext as _, ClickEvent, Context, CursorStyle, DismissEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, Window, div,
 };
 
 pub use sessions::{KillOutcome, Listing, OPEN_GRACE, SessionRef, SessionRow, SessionsModel};
@@ -30,8 +31,8 @@ pub use sessions::{KillOutcome, Listing, OPEN_GRACE, SessionRef, SessionRow, Ses
 use crate::actions::PickerKill;
 use crate::palette_rows::{PaletteGroup, PaletteRow};
 use brindle_ui::{
-    Command, CommandEvent, CommandGroup, CommandItem, Dialog, Dismiss, FocusStops, Input, ItemKey, ListConfirm,
-    TextInput,
+    Command, CommandEvent, CommandGroup, CommandItem, Dialog, Dismiss, FocusStops, Input, ItemKey,
+    ListConfirm, TextInput,
 };
 
 pub enum PaletteEvent {
@@ -147,7 +148,11 @@ impl FocusStops for Palette {
 
 impl Palette {
     /// A filterable list of `rows`, with `placeholder` in the empty filter.
-    pub fn list(rows: Vec<PaletteRow>, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+    pub fn list(
+        rows: Vec<PaletteRow>,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self::list_grouped(vec![PaletteGroup::unnamed(rows)], placeholder, None, cx)
     }
 
@@ -161,7 +166,8 @@ impl Palette {
     ) -> Self {
         let placeholder = placeholder.into();
         let command = cx.new(|cx| {
-            let mut command = Command::new(command_groups(&groups), cx).with_placeholder(placeholder, cx);
+            let mut command =
+                Command::new(command_groups(&groups), cx).with_placeholder(placeholder, cx);
             command.set_empty_message(empty, cx);
             command
         });
@@ -169,7 +175,11 @@ impl Palette {
             CommandEvent::Confirmed(ix) => cx.emit(PaletteEvent::Confirmed(ix)),
             CommandEvent::Cancelled => cx.emit(PaletteEvent::Dismissed),
         });
-        Self { focus: cx.focus_handle(), mode: Mode::List(List { groups, command }), _subscription: Some(subscription) }
+        Self {
+            focus: cx.focus_handle(),
+            mode: Mode::List(List { groups, command }),
+            _subscription: Some(subscription),
+        }
     }
 
     pub fn prompt(request: PromptRequest, cx: &mut Context<Self>) -> Self {
@@ -179,8 +189,16 @@ impl Palette {
             input.select_all(cx);
             input
         });
-        let prompt = Prompt { label: request.label, input, submit: request.submit };
-        Self { focus: cx.focus_handle(), mode: Mode::Prompt(prompt), _subscription: None }
+        let prompt = Prompt {
+            label: request.label,
+            input,
+            submit: request.submit,
+        };
+        Self {
+            focus: cx.focus_handle(),
+            mode: Mode::Prompt(prompt),
+            _subscription: None,
+        }
     }
 
     /// Replaces a list's groups and its empty message (`None`: the command
@@ -229,7 +247,10 @@ impl Palette {
                     .highlighted()
                     .and_then(|item| command.rows().matches().iter().position(|&ix| ix == item))
                     .map_or_else(|| "none".to_string(), |at| at.to_string());
-                let mut out = format!("--- palette list query={:?} highlighted={highlighted}\n", command.query(cx));
+                let mut out = format!(
+                    "--- palette list query={:?} highlighted={highlighted}\n",
+                    command.query(cx)
+                );
                 for &ix in command.rows().matches() {
                     let Some(row) = list.row(ix) else { continue };
                     out.push_str(&row.label);
@@ -243,7 +264,11 @@ impl Palette {
                 }
                 out
             }
-            Mode::Prompt(p) => format!("--- palette prompt {:?} text={:?}\n", p.label, p.input.read(cx).text()),
+            Mode::Prompt(p) => format!(
+                "--- palette prompt {:?} text={:?}\n",
+                p.label,
+                p.input.read(cx).text()
+            ),
         }
     }
 
@@ -259,7 +284,9 @@ impl Palette {
     /// Enter in a prompt submits it, as enter in a one-field form does. A
     /// list confirms through its command list, which is nearer the focus.
     fn submit(&mut self, _: &ListConfirm, _: &mut Window, cx: &mut Context<Self>) {
-        let Mode::Prompt(prompt) = &self.mode else { return };
+        let Mode::Prompt(prompt) = &self.mode else {
+            return;
+        };
         let text = prompt.input.read(cx).text().to_string();
         (prompt.submit.clone())(text, cx);
         cx.emit(PaletteEvent::Dismissed);
@@ -285,7 +312,11 @@ impl Render for Palette {
             // CommandDialog: DialogContent with overflow-hidden p-0 around
             // the command list, its header for screen readers only and no
             // close button.
-            Mode::List(list) => Dialog::new().p_0().gap_0().overflow_hidden().child(list.command.clone()),
+            Mode::List(list) => Dialog::new()
+                .p_0()
+                .gap_0()
+                .overflow_hidden()
+                .child(list.command.clone()),
             Mode::Prompt(prompt) => Self::render_prompt(prompt, cx),
         };
         div()
@@ -307,13 +338,22 @@ mod tests {
     /// index is the one the command list keeps, even when labels repeat.
     #[test]
     fn rows_are_keyed_by_their_index_across_the_groups() {
-        let row = |label: &str| PaletteRow { label: label.to_string().into(), detail: None, shortcut: None, disabled: false };
+        let row = |label: &str| PaletteRow {
+            label: label.to_string().into(),
+            detail: None,
+            shortcut: None,
+            disabled: false,
+        };
         let groups = [
             PaletteGroup::named("This machine", vec![row("bash"), row("bash")]),
             PaletteGroup::named("A8", vec![row("bash")]),
         ];
         let command = command_groups(&groups);
-        let keys: Vec<&str> = command.iter().flat_map(|g| &g.items).map(|item| item.key.as_str()).collect();
+        let keys: Vec<&str> = command
+            .iter()
+            .flat_map(|g| &g.items)
+            .map(|item| item.key.as_str())
+            .collect();
         assert_eq!(keys, ["0", "1", "2"]);
         for ix in 0..3 {
             assert_eq!(brindle_ui::item_keyed(&command, &row_key(ix)), Some(ix));

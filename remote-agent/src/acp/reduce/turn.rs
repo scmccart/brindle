@@ -95,7 +95,11 @@ impl Step<'_> {
         self.mark(Moment::BeforeRequest);
     }
 
-    pub(super) fn prompt(&mut self, text: &str, attachments: Vec<Attachment>) -> Result<(), Refused> {
+    pub(super) fn prompt(
+        &mut self,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) -> Result<(), Refused> {
         if attachments.len() > MAX_ATTACHMENTS {
             return Err(Refused::TooManyAttachments {
                 count: attachments.len(),
@@ -773,5 +777,4 @@ mod tests {
         assert_eq!(*agent.turn_state(), ended(StopReason::Cancelled));
         assert_eq!(out.checkpoint, Some(Moment::TurnEnded));
     }
-
 }

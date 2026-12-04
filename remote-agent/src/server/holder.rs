@@ -428,10 +428,14 @@ impl Io {
     fn tokens(&self, output: Token) -> Vec<Token> {
         match self {
             Self::Pty(_) => vec![output],
-            Self::Pipes(pipes) => [Some(output), pipes.input.map(|(token, _)| token), pipes.error]
-                .into_iter()
-                .flatten()
-                .collect(),
+            Self::Pipes(pipes) => [
+                Some(output),
+                pipes.input.map(|(token, _)| token),
+                pipes.error,
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         }
     }
 }
@@ -552,10 +556,7 @@ impl<L: EventLoop> Holder<L> {
         let listener = Listener::bind(&slot.endpoint, Identity::own())?;
         ev.register(&listener.source(), LISTENER, Interest::READABLE)?;
         ev.waker().wake_on_child_exit()?;
-        log!(
-            "listening on {} (build {build})",
-            slot.endpoint.display()
-        );
+        log!("listening on {} (build {build})", slot.endpoint.display());
         Ok(Self {
             ev,
             build,
@@ -1264,7 +1265,11 @@ impl<L: EventLoop> Holder<L> {
             (piped.error_source(), error, Interest::READABLE),
         ]
         .into_iter()
-        .chain(piped.input_source().map(|source| (source, input, Interest::NONE)));
+        .chain(
+            piped
+                .input_source()
+                .map(|source| (source, input, Interest::NONE)),
+        );
         let mut registered = Vec::new();
         for (source, token, interest) in sources {
             if let Err(failed) = self.ev.register(&source, token, interest) {
@@ -1290,7 +1295,10 @@ impl<L: EventLoop> Holder<L> {
             log!("session {id}: can't watch its program for its exit: {failed}");
         }
         let pid = program.pid();
-        log!("session {id}: started {} on pipes as pid {pid}", spawn.command);
+        log!(
+            "session {id}: started {} on pipes as pid {pid}",
+            spawn.command
+        );
         self.sessions.insert(
             id,
             Session {
@@ -1332,7 +1340,12 @@ impl<L: EventLoop> Holder<L> {
         let Some(session) = self.sessions.get_mut(&data.session) else {
             return self.send_error(Some(data.session), no_session(data.session));
         };
-        let Some(limit) = session.io.as_ref().filter(|io| io.takes_input()).map(Io::input_limit) else {
+        let Some(limit) = session
+            .io
+            .as_ref()
+            .filter(|io| io.takes_input())
+            .map(Io::input_limit)
+        else {
             // Hung up (or its stdin closed): the program is going, so its
             // input is moot.
             return;
@@ -1453,7 +1466,12 @@ impl<L: EventLoop> Holder<L> {
                     room: session.tail.room(),
                 },
             };
-            let limit = read_limit(dest, session.paused, reads(mode, session.life), buffer.len());
+            let limit = read_limit(
+                dest,
+                session.paused,
+                reads(mode, session.life),
+                buffer.len(),
+            );
             if limit == 0 {
                 break;
             }
@@ -1801,7 +1819,8 @@ impl<L: EventLoop> Holder<L> {
             && self.hang_ups.is_empty()
             && (self.had_session
                 || self.draining
-                || (self.core.is_none() && (self.spawn_failed || now >= self.started + UNUSED_LIMIT)))
+                || (self.core.is_none()
+                    && (self.spawn_failed || now >= self.started + UNUSED_LIMIT)))
     }
 
     /// Exits. The core gets everything queued for it (the last session's
@@ -1848,7 +1867,11 @@ fn close_io<L: EventLoop>(ev: &mut L, sources: &mut HashMap<Token, Source>, sess
 }
 
 /// Closes a pipe session's stdin, and drops the input queued for it.
-fn close_stdin<L: EventLoop>(ev: &mut L, sources: &mut HashMap<Token, Source>, session: &mut Session) {
+fn close_stdin<L: EventLoop>(
+    ev: &mut L,
+    sources: &mut HashMap<Token, Source>,
+    session: &mut Session,
+) {
     session.input.clear();
     let Some(Io::Pipes(pipes)) = &mut session.io else {
         return;
@@ -1923,7 +1946,9 @@ fn reads(mode: SpawnMode, life: Life) -> Reads {
     match (mode, life) {
         (SpawnMode::Pipes, Life::Reaped { held, .. }) => Reads::Draining { held },
         (SpawnMode::Pipes, Life::Running | Life::Finished)
-        | (SpawnMode::Pty, Life::Running | Life::Reaped { .. } | Life::Finished) => Reads::Following,
+        | (SpawnMode::Pty, Life::Running | Life::Reaped { .. } | Life::Finished) => {
+            Reads::Following
+        }
     }
 }
 
@@ -2137,21 +2162,42 @@ mod tests {
     #[test]
     fn read_limit_is_zero_for_a_core_over_its_mark_or_a_paused_session() {
         let chunk = 4096;
-        assert_eq!(read_limit(Dest::Core { over: false }, false, FOLLOWING, chunk), chunk);
-        assert_eq!(read_limit(Dest::Core { over: true }, false, FOLLOWING, chunk), 0);
-        assert_eq!(read_limit(Dest::Core { over: false }, true, FOLLOWING, chunk), 0);
-        assert_eq!(read_limit(Dest::Core { over: true }, true, FOLLOWING, chunk), 0);
+        assert_eq!(
+            read_limit(Dest::Core { over: false }, false, FOLLOWING, chunk),
+            chunk
+        );
+        assert_eq!(
+            read_limit(Dest::Core { over: true }, false, FOLLOWING, chunk),
+            0
+        );
+        assert_eq!(
+            read_limit(Dest::Core { over: false }, true, FOLLOWING, chunk),
+            0
+        );
+        assert_eq!(
+            read_limit(Dest::Core { over: true }, true, FOLLOWING, chunk),
+            0
+        );
     }
 
     #[test]
     fn read_limit_without_a_core_is_the_tails_room() {
         let chunk = 4096;
-        assert_eq!(read_limit(Dest::Tail { room: 100 }, false, FOLLOWING, chunk), 100);
+        assert_eq!(
+            read_limit(Dest::Tail { room: 100 }, false, FOLLOWING, chunk),
+            100
+        );
         let roomy = Dest::Tail { room: 1 << 20 };
         assert_eq!(read_limit(roomy, false, FOLLOWING, chunk), chunk);
-        assert_eq!(read_limit(Dest::Tail { room: 0 }, false, FOLLOWING, chunk), 0);
+        assert_eq!(
+            read_limit(Dest::Tail { room: 0 }, false, FOLLOWING, chunk),
+            0
+        );
         // A pause is the core's, so it means nothing without one.
-        assert_eq!(read_limit(Dest::Tail { room: 100 }, true, FOLLOWING, chunk), 100);
+        assert_eq!(
+            read_limit(Dest::Tail { room: 100 }, true, FOLLOWING, chunk),
+            100
+        );
     }
 
     /// OpenSpec change `agents-prompt-images`, task 2.5: a pipe session's
@@ -2159,7 +2205,10 @@ mod tests {
     #[test]
     fn a_pipe_sessions_input_bound_holds_the_longest_prompt_line() {
         const _: () = assert!(crate::acp::limits::LARGEST_PROMPT_LINE <= PIPE_INPUT_QUEUE_LIMIT);
-        assert_eq!((INPUT_QUEUE_LIMIT, PIPE_INPUT_QUEUE_LIMIT), (4 << 20, 16 << 20));
+        assert_eq!(
+            (INPUT_QUEUE_LIMIT, PIPE_INPUT_QUEUE_LIMIT),
+            (4 << 20, 16 << 20)
+        );
     }
 
     // OpenSpec change `agents-process-lifecycle`, task 5.1 (decision 9).
@@ -2168,7 +2217,10 @@ mod tests {
     fn read_limit_lets_a_draining_pipe_session_read_past_a_pause_up_to_its_bound() {
         let chunk = 4096;
         let core = Dest::Core { over: false };
-        assert_eq!(read_limit(core, true, Reads::Draining { held: 0 }, chunk), chunk);
+        assert_eq!(
+            read_limit(core, true, Reads::Draining { held: 0 }, chunk),
+            chunk
+        );
         let near = Reads::Draining {
             held: DRAIN_PAST_HOLD - 100,
         };
@@ -2183,7 +2235,10 @@ mod tests {
     fn read_limit_lets_a_draining_pipe_session_read_past_the_cores_mark_up_to_its_bound() {
         let chunk = 4096;
         let over = Dest::Core { over: true };
-        assert_eq!(read_limit(over, false, Reads::Draining { held: 0 }, chunk), chunk);
+        assert_eq!(
+            read_limit(over, false, Reads::Draining { held: 0 }, chunk),
+            chunk
+        );
         let near = Reads::Draining {
             held: DRAIN_PAST_HOLD - 1,
         };
@@ -2194,7 +2249,10 @@ mod tests {
         assert_eq!(read_limit(over, false, spent, chunk), 0);
         // Under its marks and unpaused it reads as any session does,
         // whatever its count.
-        assert_eq!(read_limit(Dest::Core { over: false }, false, spent, chunk), chunk);
+        assert_eq!(
+            read_limit(Dest::Core { over: false }, false, spent, chunk),
+            chunk
+        );
     }
 
     #[test]
@@ -2202,8 +2260,14 @@ mod tests {
         let chunk = 4096;
         for held in [0, DRAIN_PAST_HOLD] {
             let draining = Reads::Draining { held };
-            assert_eq!(read_limit(Dest::Tail { room: 100 }, true, draining, chunk), 100);
-            assert_eq!(read_limit(Dest::Tail { room: 0 }, false, draining, chunk), 0);
+            assert_eq!(
+                read_limit(Dest::Tail { room: 100 }, true, draining, chunk),
+                100
+            );
+            assert_eq!(
+                read_limit(Dest::Tail { room: 0 }, false, draining, chunk),
+                0
+            );
         }
     }
 
@@ -2221,7 +2285,11 @@ mod tests {
                 Dest::Core { .. } => chunk,
                 Dest::Tail { room } => room.min(chunk),
             };
-            assert_eq!(read_limit(dest, paused, FOLLOWING, chunk), before, "{dest:?} {paused}");
+            assert_eq!(
+                read_limit(dest, paused, FOLLOWING, chunk),
+                before,
+                "{dest:?} {paused}"
+            );
         }
     }
 

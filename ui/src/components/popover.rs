@@ -59,8 +59,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ManagedView,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Refineable, RenderOnce, StyleRefinement, Styled, Window, div,
+    AnyElement, App, Bounds, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement,
+    ManagedView, MouseButton, MouseDownEvent, ParentElement, Pixels, Refineable, RenderOnce,
+    StyleRefinement, Styled, Window, div,
 };
 
 use crate::primitives::focus_scope::FocusStops;
@@ -111,7 +112,11 @@ pub fn trigger_action(open: bool, mouse: bool, pressed_open: bool) -> TriggerAct
 /// Whether the popover must draw again after recording the trigger's new
 /// `bounds`: when it is open and the trigger moved, since the panel was
 /// placed against `previous`.
-pub fn follows_trigger(previous: Option<Bounds<Pixels>>, bounds: Bounds<Pixels>, open: bool) -> bool {
+pub fn follows_trigger(
+    previous: Option<Bounds<Pixels>>,
+    bounds: Bounds<Pixels>,
+    open: bool,
+) -> bool {
     open && previous != Some(bounds)
 }
 
@@ -217,7 +222,15 @@ impl<V: ManagedView + FocusStops> Styled for Popover<V> {
 
 impl<V: ManagedView + FocusStops> RenderOnce for Popover<V> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, trigger, content, side, align, offset, style } = self;
+        let Self {
+            id,
+            trigger,
+            content,
+            side,
+            align,
+            offset,
+            style,
+        } = self;
         let state = window.use_keyed_state(id, cx, |_, _| PopoverState::<V> {
             overlay: Overlay::non_modal(),
             trigger: None,
@@ -290,8 +303,10 @@ impl<V: ManagedView + FocusStops> RenderOnce for Popover<V> {
 
         // A flex row, so the trigger keeps its own size and its bounds are
         // its own. The panel, absolute, takes no room in it.
-        let mut wrapper =
-            anchor_trigger(trigger, record).flex().on_mouse_down(MouseButton::Left, pressed).children(panel);
+        let mut wrapper = anchor_trigger(trigger, record)
+            .flex()
+            .on_mouse_down(MouseButton::Left, pressed)
+            .children(panel);
         // The owner's layout refinements win over the component's.
         wrapper.style().refine(&style);
         wrapper
@@ -348,8 +363,8 @@ impl RenderOnce for PopoverContent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{bounds, point, px, size};
     use TriggerAction::{Close, Open, Stay};
+    use gpui::{bounds, point, px, size};
 
     /// Every activation of the trigger, as (open now, a mouse click,
     /// pressed while open) → what it does.
@@ -375,7 +390,11 @@ mod tests {
         ];
         for ((open, mouse, pressed_open), expected) in cases {
             let case = format!("open={open} mouse={mouse} pressed_open={pressed_open}");
-            assert_eq!(trigger_action(open, mouse, pressed_open), expected, "{case}");
+            assert_eq!(
+                trigger_action(open, mouse, pressed_open),
+                expected,
+                "{case}"
+            );
         }
     }
 

@@ -45,7 +45,10 @@ pub mod choice;
 
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "only the Windows holder ends a console's processes")
+    allow(
+        dead_code,
+        reason = "only the Windows holder ends a console's processes"
+    )
 )]
 pub mod hosts;
 

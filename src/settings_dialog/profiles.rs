@@ -10,7 +10,9 @@
 use std::path::Path;
 
 use crate::config::{Profile, ProfileKey, ProfileKind, RemoteTarget};
-use crate::config_edit::{self, AGENT_PROFILES_IN_FILE, ConfigEdit, DefaultChange, FileText, IMPLICIT_PROFILE, ProfileRef};
+use crate::config_edit::{
+    self, AGENT_PROFILES_IN_FILE, ConfigEdit, DefaultChange, FileText, IMPLICIT_PROFILE, ProfileRef,
+};
 
 use super::{ListMode, Step};
 
@@ -143,7 +145,8 @@ pub enum RemoteKind {
     Container,
 }
 
-pub const REMOTE_KINDS: [RemoteKind; 3] = [RemoteKind::Local, RemoteKind::Ssh, RemoteKind::Container];
+pub const REMOTE_KINDS: [RemoteKind; 3] =
+    [RemoteKind::Local, RemoteKind::Ssh, RemoteKind::Container];
 
 pub fn remote_label(kind: RemoteKind) -> &'static str {
     match kind {
@@ -193,16 +196,27 @@ impl Field {
             Field::SshIdentity => "default key",
             Field::SshArgs => "shell words, e.g. -J bastion",
             Field::Container => "name or id",
-            Field::Name | Field::Theme | Field::Default | Field::Remote | Field::Engine | Field::ConnectAtLaunch => "",
+            Field::Name
+            | Field::Theme
+            | Field::Default
+            | Field::Remote
+            | Field::Engine
+            | Field::ConnectAtLaunch => "",
         }
     }
 
     fn ssh_only(self) -> bool {
-        matches!(self, Field::SshHost | Field::SshUser | Field::SshPort | Field::SshIdentity | Field::SshArgs)
+        matches!(
+            self,
+            Field::SshHost | Field::SshUser | Field::SshPort | Field::SshIdentity | Field::SshArgs
+        )
     }
 
     fn container_only(self) -> bool {
-        matches!(self, Field::Engine | Field::Container | Field::ContainerUser)
+        matches!(
+            self,
+            Field::Engine | Field::Container | Field::ContainerUser
+        )
     }
 
     /// Shown for both kinds of remote target, hidden for a local profile.
@@ -231,16 +245,26 @@ impl std::fmt::Display for Unquotable {
 /// Words joined so `shlex::split` gives them back, or the first word that
 /// can't be.
 fn join_words(words: &[String]) -> Result<String, Unquotable> {
-    words.iter().map(|word| quote(word)).collect::<Result<Vec<_>, _>>().map(|quoted| quoted.join(" "))
+    words
+        .iter()
+        .map(|word| quote(word))
+        .collect::<Result<Vec<_>, _>>()
+        .map(|quoted| quoted.join(" "))
 }
 
 fn quote(word: &str) -> Result<String, Unquotable> {
-    shlex::try_quote(word).map(|q| q.into_owned()).map_err(|_| Unquotable { word: word.to_string() })
+    shlex::try_quote(word)
+        .map(|q| q.into_owned())
+        .map_err(|_| Unquotable {
+            word: word.to_string(),
+        })
 }
 
 fn is_env_name(key: &str) -> bool {
     let mut chars = key.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
@@ -273,7 +297,8 @@ impl Values {
     /// as they are (see [`ProfileEditor::result`]).
     fn from_profile(p: &Profile, default: bool) -> (Self, Vec<(Field, Unquotable)>) {
         let mut unquotable = Vec::new();
-        let mut shown = |field: Field, words: Result<String, Unquotable>, plain: String| match words {
+        let mut shown = |field: Field, words: Result<String, Unquotable>, plain: String| match words
+        {
             Ok(words) => words,
             Err(reason) => {
                 unquotable.push((field, reason));
@@ -286,7 +311,12 @@ impl Values {
             .map(|(k, v)| quote(v).map(|v| format!("{k}={v}")))
             .collect::<Result<Vec<_>, _>>()
             .map(|env| env.join(" "));
-        let env_plain = p.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
+        let env_plain = p
+            .env
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         let args = shown(Field::Args, join_words(&p.args), p.args.join(" "));
         let env = shown(Field::Env, env, env_plain);
         let mut texts = [
@@ -304,28 +334,66 @@ impl Values {
             String::new(),
             String::new(),
         ];
-        let at = |field: Field| TEXT_FIELDS.iter().position(|f| *f == field).expect("text field");
+        let at = |field: Field| {
+            TEXT_FIELDS
+                .iter()
+                .position(|f| *f == field)
+                .expect("text field")
+        };
         let mut engine = ENGINES[0].to_string();
-        let connect_at_launch = p.remote.as_ref().is_some_and(RemoteTarget::connects_at_launch);
-        let attachments_dir = p.remote.as_ref().and_then(RemoteTarget::attachments_dir).map(str::to_owned);
+        let connect_at_launch = p
+            .remote
+            .as_ref()
+            .is_some_and(RemoteTarget::connects_at_launch);
+        let attachments_dir = p
+            .remote
+            .as_ref()
+            .and_then(RemoteTarget::attachments_dir)
+            .map(str::to_owned);
         let kind = match &p.remote {
             None => RemoteKind::Local,
-            Some(RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch: _, attachments_dir: _ }) => {
+            Some(RemoteTarget::Ssh {
+                host,
+                user,
+                port,
+                identity_file,
+                ssh_args,
+                connect_at_launch: _,
+                attachments_dir: _,
+            }) => {
                 texts[at(Field::SshHost)] = host.clone();
                 texts[at(Field::SshUser)] = user.clone().unwrap_or_default();
                 texts[at(Field::SshPort)] = port.map(|p| p.to_string()).unwrap_or_default();
                 texts[at(Field::SshIdentity)] = identity_file.clone().unwrap_or_default();
-                texts[at(Field::SshArgs)] = shown(Field::SshArgs, join_words(ssh_args), ssh_args.join(" "));
+                texts[at(Field::SshArgs)] =
+                    shown(Field::SshArgs, join_words(ssh_args), ssh_args.join(" "));
                 RemoteKind::Ssh
             }
-            Some(RemoteTarget::Container { engine: e, container, user, connect_at_launch: _, attachments_dir: _ }) => {
+            Some(RemoteTarget::Container {
+                engine: e,
+                container,
+                user,
+                connect_at_launch: _,
+                attachments_dir: _,
+            }) => {
                 engine = e.clone();
                 texts[at(Field::Container)] = container.clone();
                 texts[at(Field::ContainerUser)] = user.clone().unwrap_or_default();
                 RemoteKind::Container
             }
         };
-        (Self { texts, theme: p.theme.clone(), remote: kind, engine, connect_at_launch, attachments_dir, default }, unquotable)
+        (
+            Self {
+                texts,
+                theme: p.theme.clone(),
+                remote: kind,
+                engine,
+                connect_at_launch,
+                attachments_dir,
+                default,
+            },
+            unquotable,
+        )
     }
 
     fn text(&self, field: Field) -> &str {
@@ -352,9 +420,17 @@ pub struct ProfileEditor {
 }
 
 impl ProfileEditor {
-    fn new(profile: &Profile, target: Target, default: bool, return_to: Option<ProfileKey>, themes: &[String]) -> Self {
+    fn new(
+        profile: &Profile,
+        target: Target,
+        default: bool,
+        return_to: Option<ProfileKey>,
+        themes: &[String],
+    ) -> Self {
         let (values, unquotable) = Values::from_profile(profile, default);
-        let mut theme_choices: Vec<Option<String>> = std::iter::once(None).chain(themes.iter().cloned().map(Some)).collect();
+        let mut theme_choices: Vec<Option<String>> = std::iter::once(None)
+            .chain(themes.iter().cloned().map(Some))
+            .collect();
         // A theme that no longer exists stays choosable, so opening and
         // saving doesn't change it.
         if let Some(theme) = &profile.theme
@@ -362,7 +438,14 @@ impl ProfileEditor {
         {
             theme_choices.push(Some(theme.clone()));
         }
-        Self { target, return_to, initial: values.clone(), values, unquotable, theme_choices }
+        Self {
+            target,
+            return_to,
+            initial: values.clone(),
+            values,
+            unquotable,
+            theme_choices,
+        }
     }
 
     /// The editor's heading.
@@ -401,7 +484,10 @@ impl ProfileEditor {
     pub fn choice_labels(&self, field: Field, known: &[String]) -> Vec<String> {
         match field {
             Field::Theme => self.theme_labels(known),
-            Field::Remote => REMOTE_KINDS.iter().map(|&k| remote_label(k).to_string()).collect(),
+            Field::Remote => REMOTE_KINDS
+                .iter()
+                .map(|&k| remote_label(k).to_string())
+                .collect(),
             Field::Engine => ENGINES.iter().map(|e| e.to_string()).collect(),
             Field::Name
             | Field::Command
@@ -430,7 +516,8 @@ impl ProfileEditor {
     pub fn set_text(&mut self, field: Field, text: &str) {
         if let Some(ix) = field.text_index() {
             if self.values.texts[ix] != text {
-                self.unquotable.retain(|(unquotable, _)| *unquotable != field);
+                self.unquotable
+                    .retain(|(unquotable, _)| *unquotable != field);
             }
             self.values.texts[ix] = text.to_string();
         }
@@ -497,7 +584,10 @@ impl ProfileEditor {
     )]
     pub fn choice_index(&self, field: Field) -> Option<usize> {
         match field {
-            Field::Theme => self.theme_choices.iter().position(|t| *t == self.values.theme),
+            Field::Theme => self
+                .theme_choices
+                .iter()
+                .position(|t| *t == self.values.theme),
             Field::Remote => REMOTE_KINDS.iter().position(|k| *k == self.values.remote),
             Field::Engine => ENGINES.iter().position(|e| *e == self.values.engine),
             _ => None,
@@ -554,7 +644,11 @@ impl ProfileEditor {
         let text = |f: Field| self.values.text(f).trim();
         let optional = |f: Field| Some(text(f).to_string()).filter(|t| !t.is_empty());
         let words = |f: Field, errors: &mut Vec<(Field, String)>| {
-            if let Some((_, reason)) = self.unquotable.iter().find(|(unquotable, _)| *unquotable == f) {
+            if let Some((_, reason)) = self
+                .unquotable
+                .iter()
+                .find(|(unquotable, _)| *unquotable == f)
+            {
                 errors.push((f, reason.to_string()));
                 return Vec::new();
             }
@@ -571,14 +665,21 @@ impl ProfileEditor {
         if name.is_empty() {
             errors.push((Field::Name, "the name can't be empty".into()));
         } else if others.iter().any(|o| o.eq_ignore_ascii_case(name)) {
-            errors.push((Field::Name, format!("a profile named {name:?} already exists")));
+            errors.push((
+                Field::Name,
+                format!("a profile named {name:?} already exists"),
+            ));
         }
         let args = words(Field::Args, &mut errors);
         let mut env = std::collections::BTreeMap::new();
         for word in words(Field::Env, &mut errors) {
             match word.split_once('=') {
-                Some((key, value)) if is_env_name(key) => _ = env.insert(key.to_string(), value.to_string()),
-                Some((key, _)) => errors.push((Field::Env, format!("{key:?} isn't a valid variable name"))),
+                Some((key, value)) if is_env_name(key) => {
+                    _ = env.insert(key.to_string(), value.to_string())
+                }
+                Some((key, _)) => {
+                    errors.push((Field::Env, format!("{key:?} isn't a valid variable name")))
+                }
                 None => errors.push((Field::Env, format!("{word:?} has no `=`"))),
             }
         }
@@ -699,7 +800,12 @@ pub struct ProfilesState {
 impl ProfilesState {
     /// The list read from `text` (the file at `path`), with the default
     /// profile selected.
-    pub fn new(path: &Path, text: &FileText, fallback: Vec<Profile>, fallback_default: Option<String>) -> Self {
+    pub fn new(
+        path: &Path,
+        text: &FileText,
+        fallback: Vec<Profile>,
+        fallback_default: Option<String>,
+    ) -> Self {
         let mut state = Self {
             entries: Vec::new(),
             default_name: None,
@@ -728,14 +834,21 @@ impl ProfilesState {
         let read = match read {
             Ok((doc, read)) => {
                 self.read_only = None;
-                self.default_name = doc.get("default_profile").and_then(|i| i.as_str()).map(str::to_string);
+                self.default_name = doc
+                    .get("default_profile")
+                    .and_then(|i| i.as_str())
+                    .map(str::to_string);
                 read
             }
             Err(e) => {
                 self.read_only = Some(e);
                 self.default_name = fallback_default;
-                let named = |p: &Profile| Some(p.name.clone()).filter(|name| !name.trim().is_empty());
-                self.fallback.iter().map(|p| (named(p), Ok(p.clone()))).collect()
+                let named =
+                    |p: &Profile| Some(p.name.clone()).filter(|name| !name.trim().is_empty());
+                self.fallback
+                    .iter()
+                    .map(|p| (named(p), Ok(p.clone())))
+                    .collect()
             }
         };
         self.entries = read
@@ -743,7 +856,9 @@ impl ProfilesState {
             .enumerate()
             .map(|(index, (raw, profile))| {
                 // Unnamed profiles are listed as `Profile N`, as `Config` names them.
-                let name = raw.clone().unwrap_or_else(|| format!("Profile {}", index + 1));
+                let name = raw
+                    .clone()
+                    .unwrap_or_else(|| format!("Profile {}", index + 1));
                 let profile = profile.map(|mut p| {
                     p.name = name.clone();
                     p
@@ -803,7 +918,11 @@ impl ProfilesState {
     pub fn default_index(&self) -> usize {
         self.default_name
             .as_ref()
-            .and_then(|d| self.entries.iter().position(|e| e.name.eq_ignore_ascii_case(d)))
+            .and_then(|d| {
+                self.entries
+                    .iter()
+                    .position(|e| e.name.eq_ignore_ascii_case(d))
+            })
             .unwrap_or(0)
     }
 
@@ -843,15 +962,29 @@ impl ProfilesState {
     /// Where the profile `key` names is in the file, checked by the write:
     /// built only for that write, never kept.
     fn profile_ref(&self, key: &ProfileKey) -> Result<ProfileRef, String> {
-        let index = key.find(self.names()).ok_or(config_edit::PROFILES_CHANGED)?;
-        Ok(ProfileRef { index, name: self.entries[index].raw.clone() })
+        let index = key
+            .find(self.names())
+            .ok_or(config_edit::PROFILES_CHANGED)?;
+        Ok(ProfileRef {
+            index,
+            name: self.entries[index].raw.clone(),
+        })
     }
 
     /// The name and settings to preview on the edited profile's open tabs.
     pub fn preview(&self) -> Option<(String, Profile)> {
-        let Mode::Editor(editor) = &self.mode else { return None };
-        let Target::Saved(key) = &editor.target else { return None };
-        let base = self.entries.get(key.find(self.names())?)?.profile.as_ref().ok()?;
+        let Mode::Editor(editor) = &self.mode else {
+            return None;
+        };
+        let Target::Saved(key) = &editor.target else {
+            return None;
+        };
+        let base = self
+            .entries
+            .get(key.find(self.names())?)?
+            .profile
+            .as_ref()
+            .ok()?;
         Some((key.name.clone(), editor.preview(base)))
     }
 
@@ -860,7 +993,11 @@ impl ProfilesState {
             Mode::List => {
                 let n = self.entries.len();
                 let ix = self.selected_index().unwrap_or(0);
-                self.select_index(if forward { (ix + 1) % n } else { (ix + n - 1) % n });
+                self.select_index(if forward {
+                    (ix + 1) % n
+                } else {
+                    (ix + n - 1) % n
+                });
             }
             // The editor's fields are focus stops: the view moves focus.
             Mode::Editor(_) | Mode::ConfirmDelete => {}
@@ -875,7 +1012,11 @@ impl ProfilesState {
 
     /// Home and end: the first profile, or the `last`.
     pub fn edge(&self, last: bool) -> Option<usize> {
-        if last { self.entries.len().checked_sub(1) } else { Some(0) }
+        if last {
+            self.entries.len().checked_sub(1)
+        } else {
+            Some(0)
+        }
     }
 
     fn editable(&self) -> Result<(), String> {
@@ -886,7 +1027,13 @@ impl ProfilesState {
     }
 
     fn open_editor(&mut self, profile: &Profile, target: Target, default: bool, themes: &[String]) {
-        self.mode = Mode::Editor(ProfileEditor::new(profile, target, default, self.selected.clone(), themes));
+        self.mode = Mode::Editor(ProfileEditor::new(
+            profile,
+            target,
+            default,
+            self.selected.clone(),
+            themes,
+        ));
     }
 
     /// The selected profile, unless it is an agent profile, which the
@@ -901,7 +1048,9 @@ impl ProfilesState {
 
     /// The note under the list while an agent profile is selected.
     pub fn note(&self) -> Option<&'static str> {
-        self.selected_entry().filter(|entry| entry.is_agent()).map(|_| AGENT_PROFILES_IN_FILE)
+        self.selected_entry()
+            .filter(|entry| entry.is_agent())
+            .map(|_| AGENT_PROFILES_IN_FILE)
     }
 
     /// Edit: the selected profile.
@@ -909,7 +1058,9 @@ impl ProfilesState {
         self.editable()?;
         let entry = self.selected_terminal_entry()?;
         let key = self.selected.clone().ok_or("no profile selected")?;
-        let profile = entry.profile.map_err(|e| format!("{:?} can't be read: {e}", entry.name))?;
+        let profile = entry
+            .profile
+            .map_err(|e| format!("{:?} can't be read: {e}", entry.name))?;
         let default = self.selected_index() == Some(self.default_index());
         self.open_editor(&profile, Target::Saved(key), default, themes);
         Ok(())
@@ -923,7 +1074,15 @@ impl ProfilesState {
             .map(|n| format!("Profile {n}"))
             .find(|n| !taken.iter().any(|t| t.eq_ignore_ascii_case(n)))
             .unwrap();
-        self.open_editor(&Profile { name, ..Default::default() }, Target::New, false, themes);
+        self.open_editor(
+            &Profile {
+                name,
+                ..Default::default()
+            },
+            Target::New,
+            false,
+            themes,
+        );
         Ok(())
     }
 
@@ -931,14 +1090,19 @@ impl ProfilesState {
     pub fn start_duplicate(&mut self, themes: &[String]) -> Result<(), String> {
         self.editable()?;
         let entry = self.selected_terminal_entry()?;
-        let mut profile = entry.profile.map_err(|e| format!("{:?} can't be read: {e}", entry.name))?;
+        let mut profile = entry
+            .profile
+            .map_err(|e| format!("{:?} can't be read: {e}", entry.name))?;
         let taken = self.names_except(None);
         let free = |n: &String| !taken.iter().any(|t| t.eq_ignore_ascii_case(n));
         let first = format!("{} copy", entry.name);
         profile.name = if free(&first) {
             first
         } else {
-            (2..).map(|n| format!("{} copy {n}", entry.name)).find(free).unwrap()
+            (2..)
+                .map(|n| format!("{} copy {n}", entry.name))
+                .find(free)
+                .unwrap()
         };
         self.open_editor(&profile, Target::New, false, themes);
         Ok(())
@@ -979,10 +1143,17 @@ impl ProfilesState {
         let renamed = editor.target.name().filter(|old| *old != profile.name);
         let default = match (editor.is_default() && !editor.default_locked(), renamed) {
             (true, _) => DefaultChange::Set(profile.name.clone()),
-            (false, Some(old)) => DefaultChange::Rename { old: old.to_string(), new: profile.name.clone() },
+            (false, Some(old)) => DefaultChange::Rename {
+                old: old.to_string(),
+                new: profile.name.clone(),
+            },
             (false, None) => DefaultChange::Keep,
         };
-        Ok(Step::Write(ConfigEdit::SaveProfile { at, profile, default }))
+        Ok(Step::Write(ConfigEdit::SaveProfile {
+            at,
+            profile,
+            default,
+        }))
     }
 
     /// Discard: back to the list as it was.
@@ -1025,7 +1196,9 @@ impl ProfilesState {
     pub fn delete_question(&self) -> String {
         let name = self.selected_entry().map(|e| e.name.as_str()).unwrap_or("");
         if self.selected_index() == Some(self.default_index()) && self.default_name.is_some() {
-            format!("Delete {name:?}? It is the default profile; new tabs will use the first profile instead.")
+            format!(
+                "Delete {name:?}? It is the default profile; new tabs will use the first profile instead."
+            )
         } else {
             format!("Delete {name:?}?")
         }
@@ -1036,7 +1209,10 @@ impl ProfilesState {
         self.mode = Mode::List;
         let entry = self.selected_entry().ok_or("no profile selected")?;
         let key = self.selected.as_ref().ok_or("no profile selected")?;
-        Ok(Step::Write(ConfigEdit::DeleteProfile { at: self.profile_ref(key)?, name: entry.name.clone() }))
+        Ok(Step::Write(ConfigEdit::DeleteProfile {
+            at: self.profile_ref(key)?,
+            name: entry.name.clone(),
+        }))
     }
 
     /// alt-up / alt-down: moves the selected profile one place, unless it
@@ -1048,7 +1224,11 @@ impl ProfilesState {
         }
         let key = self.selected.as_ref().ok_or("no profile selected")?;
         let at = self.profile_ref(key)?;
-        let edge = if up { at.index == 0 } else { at.index + 1 >= self.entries.len() };
+        let edge = if up {
+            at.index == 0
+        } else {
+            at.index + 1 >= self.entries.len()
+        };
         if edge {
             return Ok(Step::Nothing);
         }
@@ -1059,16 +1239,30 @@ impl ProfilesState {
     /// gave), and the file now reads `text`: back to the list, with the
     /// saved profile selected, the one in a deleted profile's place, or the
     /// moved one.
-    pub fn written(&mut self, edit: &ConfigEdit, applied: config_edit::Applied, path: &Path, text: &FileText) {
+    pub fn written(
+        &mut self,
+        edit: &ConfigEdit,
+        applied: config_edit::Applied,
+        path: &Path,
+        text: &FileText,
+    ) {
         match edit {
             ConfigEdit::SaveProfile { profile, .. } => {
-                let old = self.editor().and_then(|e| e.target.name()).map(str::to_string);
+                let old = self
+                    .editor()
+                    .and_then(|e| e.target.name())
+                    .map(str::to_string);
                 if let Some(old) = old.filter(|old| *old != profile.name) {
                     self.renames.push((old, profile.name.clone()));
                 }
                 self.mode = Mode::List;
                 self.reload(path, text, None);
-                self.select_index(self.entries.iter().position(|e| e.name == profile.name).unwrap_or(0));
+                self.select_index(
+                    self.entries
+                        .iter()
+                        .position(|e| e.name == profile.name)
+                        .unwrap_or(0),
+                );
             }
             ConfigEdit::DeleteProfile { .. } => self.reload(path, text, None),
             ConfigEdit::MoveProfile { at, .. } => {
@@ -1119,9 +1313,16 @@ impl ProfilesState {
             Mode::List => format!(
                 "--- settings section={section} mode=list selected={:?} default={:?} profiles={:?} agent={:?} error={:?}\n",
                 self.selected_entry().map(|e| e.name.as_str()).unwrap_or(""),
-                self.entries.get(self.default_index()).map(|e| e.name.as_str()).unwrap_or(""),
+                self.entries
+                    .get(self.default_index())
+                    .map(|e| e.name.as_str())
+                    .unwrap_or(""),
                 self.names().collect::<Vec<_>>(),
-                self.entries.iter().filter(|e| e.is_agent()).map(|e| e.name.as_str()).collect::<Vec<_>>(),
+                self.entries
+                    .iter()
+                    .filter(|e| e.is_agent())
+                    .map(|e| e.name.as_str())
+                    .collect::<Vec<_>>(),
                 error
             ),
             Mode::Editor(editor) => {
@@ -1137,7 +1338,11 @@ impl ProfilesState {
                     editor.is_default(),
                     remote_label(editor.values.remote),
                     // Not shown for a local profile.
-                    if editor.values.remote == RemoteKind::Local { "-".to_string() } else { editor.connect_at_launch().to_string() },
+                    if editor.values.remote == RemoteKind::Local {
+                        "-".to_string()
+                    } else {
+                        editor.connect_at_launch().to_string()
+                    },
                     invalid,
                     invalid.is_empty(),
                     error
@@ -1155,18 +1360,19 @@ impl ProfilesState {
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 
 use super::{Btn, ListOp, Section, SettingsDialog};
 use crate::actions::{
-    SettingsDuplicate, SettingsMoveDown, SettingsMoveUp, SettingsSectionFirst, SettingsSectionLast, SettingsSectionNext,
-    SettingsSectionPrev,
+    SettingsDuplicate, SettingsMoveDown, SettingsMoveUp, SettingsSectionFirst, SettingsSectionLast,
+    SettingsSectionNext, SettingsSectionPrev,
 };
 use brindle_ui::{
-    ActiveTheme as _, ButtonVariant, Checkbox, FIELD_HEIGHT, Input, Select, SelectEvent, SelectOption, Switch, TextInput,
-    TextInputEvent, option_keyed,
+    ActiveTheme as _, ButtonVariant, Checkbox, FIELD_HEIGHT, Input, Select, SelectEvent,
+    SelectOption, Switch, TextInput, TextInputEvent, option_keyed,
 };
 
 /// The fields shown as a select rather than text.
@@ -1176,7 +1382,8 @@ impl SettingsDialog {
     /// Creates the profile editor's inputs and selects when it opens and
     /// drops them when it closes. Focus follows in `place_focus`.
     pub(super) fn sync_profile_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let editing = self.model.section() == Section::Profiles && self.model.profiles.editor().is_some();
+        let editing =
+            self.model.section() == Section::Profiles && self.model.profiles.editor().is_some();
         if !editing {
             // A dropped select would leave an open menu's layer behind.
             for (_, select) in std::mem::take(&mut self.profile_selects) {
@@ -1193,16 +1400,21 @@ impl SettingsDialog {
         let known = self.model.themes.theme_names();
         for field in TEXT_FIELDS {
             let text = editor.text(field).to_string();
-            let input = cx.new(|cx| TextInput::new(&text, cx).with_placeholder(field.placeholder()));
-            let changed = cx.subscribe_in(&input, window, move |this, input, _: &TextInputEvent, _, cx| {
-                let text = input.read(cx).text().to_string();
-                if let Some(editor) = this.model.profiles.editor_mut() {
-                    editor.set_text(field, &text);
-                }
-                this.model.error = None;
-                this.preview(cx);
-                cx.notify();
-            });
+            let input =
+                cx.new(|cx| TextInput::new(&text, cx).with_placeholder(field.placeholder()));
+            let changed = cx.subscribe_in(
+                &input,
+                window,
+                move |this, input, _: &TextInputEvent, _, cx| {
+                    let text = input.read(cx).text().to_string();
+                    if let Some(editor) = this.model.profiles.editor_mut() {
+                        editor.set_text(field, &text);
+                    }
+                    this.model.error = None;
+                    this.preview(cx);
+                    cx.notify();
+                },
+            );
             self._profile_subscriptions.push(changed);
             self.profile_inputs.push((field, input));
         }
@@ -1217,23 +1429,33 @@ impl SettingsDialog {
                 .collect();
             let selected = editor.choice_index(field);
             let select = cx.new(|cx| Select::new(options, selected, cx));
-            let changed = cx.subscribe_in(&select, window, move |this, select, event: &SelectEvent, window, cx| {
-                let SelectEvent::Changed(key) = event;
-                if let Some(ix) = option_keyed(select.read(cx).options(), key) {
-                    this.apply_choice(field, ix, window, cx);
-                }
-            });
+            let changed = cx.subscribe_in(
+                &select,
+                window,
+                move |this, select, event: &SelectEvent, window, cx| {
+                    let SelectEvent::Changed(key) = event;
+                    if let Some(ix) = option_keyed(select.read(cx).options(), key) {
+                        this.apply_choice(field, ix, window, cx);
+                    }
+                },
+            );
             self._profile_subscriptions.push(changed);
             self.profile_selects.push((field, select));
         }
     }
 
     fn profile_input(&self, field: Field) -> Option<&Entity<TextInput>> {
-        self.profile_inputs.iter().find(|(f, _)| *f == field).map(|(_, i)| i)
+        self.profile_inputs
+            .iter()
+            .find(|(f, _)| *f == field)
+            .map(|(_, i)| i)
     }
 
     fn profile_select(&self, field: Field) -> Option<&Entity<Select>> {
-        self.profile_selects.iter().find(|(f, _)| *f == field).map(|(_, s)| s)
+        self.profile_selects
+            .iter()
+            .find(|(f, _)| *f == field)
+            .map(|(_, s)| s)
     }
 
     /// The focus handle of a shown profile field, `None` for the default
@@ -1242,7 +1464,12 @@ impl SettingsDialog {
         clippy::wildcard_enum_match_arm,
         reason = "railway R3 exception: every field but the two switches and the selects is a text input"
     )]
-    fn profile_field_handle(&self, editor: &ProfileEditor, field: Field, cx: &App) -> Option<FocusHandle> {
+    fn profile_field_handle(
+        &self,
+        editor: &ProfileEditor,
+        field: Field,
+        cx: &App,
+    ) -> Option<FocusHandle> {
         match field {
             Field::Default => (!editor.default_locked()).then(|| self.default_handle.clone()),
             Field::ConnectAtLaunch => Some(self.connect_handle.clone()),
@@ -1253,18 +1480,28 @@ impl SettingsDialog {
 
     /// The profile editor's field stops: its shown fields, in order.
     pub(super) fn profile_field_stops(&self, cx: &App) -> Vec<FocusHandle> {
-        let Some(editor) = self.model.profiles.editor() else { return Vec::new() };
-        editor.visible_fields().into_iter().filter_map(|f| self.profile_field_handle(editor, f, cx)).collect()
+        let Some(editor) = self.model.profiles.editor() else {
+            return Vec::new();
+        };
+        editor
+            .visible_fields()
+            .into_iter()
+            .filter_map(|f| self.profile_field_handle(editor, f, cx))
+            .collect()
     }
 
     /// Scrolls the profile editor's focused field into view.
     pub(super) fn scroll_to_focused_profile_field(&self, window: &Window, cx: &App) {
-        let Some(editor) = self.model.profiles.editor() else { return };
+        let Some(editor) = self.model.profiles.editor() else {
+            return;
+        };
         // The name sits above the scrolling body.
         let rows = editor.visible_fields();
         let focused = rows.iter().position(|&f| {
-            self.profile_field_handle(editor, f, cx).is_some_and(|h| h.is_focused(window))
-                || (SELECT_FIELDS.contains(&f) && self.profile_select(f).is_some_and(|s| s.read(cx).is_open()))
+            self.profile_field_handle(editor, f, cx)
+                .is_some_and(|h| h.is_focused(window))
+                || (SELECT_FIELDS.contains(&f)
+                    && self.profile_select(f).is_some_and(|s| s.read(cx).is_open()))
         });
         if let Some(ix) = focused.filter(|ix| *ix > 0) {
             self.profile_editor_scroll.scroll_to_item(ix - 1);
@@ -1273,32 +1510,67 @@ impl SettingsDialog {
 
     // ---- actions ----
 
-    pub(super) fn section_next(&mut self, _: &SettingsSectionNext, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn section_next(
+        &mut self,
+        _: &SettingsSectionNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.switch_section(|model, text| model.next_section(true, text), window, cx);
     }
 
-    pub(super) fn section_prev(&mut self, _: &SettingsSectionPrev, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn section_prev(
+        &mut self,
+        _: &SettingsSectionPrev,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.switch_section(|model, text| model.next_section(false, text), window, cx);
     }
 
-    pub(super) fn section_first(&mut self, _: &SettingsSectionFirst, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn section_first(
+        &mut self,
+        _: &SettingsSectionFirst,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.switch_section(|model, text| model.edge_section(false, text), window, cx);
     }
 
-    pub(super) fn section_last(&mut self, _: &SettingsSectionLast, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn section_last(
+        &mut self,
+        _: &SettingsSectionLast,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.switch_section(|model, text| model.edge_section(true, text), window, cx);
     }
 
-    pub(super) fn duplicate(&mut self, _: &SettingsDuplicate, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn duplicate(
+        &mut self,
+        _: &SettingsDuplicate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.list_op(ListOp::Duplicate, window, cx);
     }
 
-    pub(super) fn move_up(&mut self, _: &SettingsMoveUp, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn move_up(
+        &mut self,
+        _: &SettingsMoveUp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let step = self.model.move_profile(true);
         self.step(step, window, cx);
     }
 
-    pub(super) fn move_down(&mut self, _: &SettingsMoveDown, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn move_down(
+        &mut self,
+        _: &SettingsMoveDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let step = self.model.move_profile(false);
         self.step(step, window, cx);
     }
@@ -1369,8 +1641,17 @@ impl SettingsDialog {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_color(if row.readable { fg } else { muted }).child(SharedString::from(row.name)))
-                            .child(div().text_xs().text_color(muted).child(SharedString::from(row.detail))),
+                            .child(
+                                div()
+                                    .text_color(if row.readable { fg } else { muted })
+                                    .child(SharedString::from(row.name)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(SharedString::from(row.detail)),
+                            ),
                     )
                     // A muted outlined `agent` mark, as shadcn's outline Badge.
                     .when(row.agent, |d| {
@@ -1386,7 +1667,15 @@ impl SettingsDialog {
                                 .child("agent"),
                         )
                     })
-                    .when(row.default, |d| d.child(div().flex_none().text_xs().text_color(t.primary).child("● default")))
+                    .when(row.default, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(t.primary)
+                                .child("● default"),
+                        )
+                    })
             })
             .collect::<Vec<_>>();
 
@@ -1400,30 +1689,48 @@ impl SettingsDialog {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(self.button(Btn::New, "New (n)", outline, cx, |this, window, cx| {
-                    this.list_op(ListOp::New, window, cx)
-                }))
-                .child(self.button(Btn::Duplicate, "Duplicate (c)", outline, cx, |this, window, cx| {
-                    this.list_op(ListOp::Duplicate, window, cx)
-                }))
-                .child(self.button(Btn::Edit, "Edit (e)", outline, cx, |this, window, cx| {
-                    this.list_op(ListOp::Edit, window, cx)
-                }))
-                .child(self.button(Btn::Delete, "Delete (d)", ButtonVariant::Destructive, cx, |this, window, cx| {
-                    this.list_op(ListOp::Delete, window, cx)
-                }))
+                .child(
+                    self.button(Btn::New, "New (n)", outline, cx, |this, window, cx| {
+                        this.list_op(ListOp::New, window, cx)
+                    }),
+                )
+                .child(self.button(
+                    Btn::Duplicate,
+                    "Duplicate (c)",
+                    outline,
+                    cx,
+                    |this, window, cx| this.list_op(ListOp::Duplicate, window, cx),
+                ))
+                .child(
+                    self.button(Btn::Edit, "Edit (e)", outline, cx, |this, window, cx| {
+                        this.list_op(ListOp::Edit, window, cx)
+                    }),
+                )
+                .child(self.button(
+                    Btn::Delete,
+                    "Delete (d)",
+                    ButtonVariant::Destructive,
+                    cx,
+                    |this, window, cx| this.list_op(ListOp::Delete, window, cx),
+                ))
                 .child(self.button(Btn::Up, "↑", outline, cx, |this, window, cx| {
                     let step = this.model.move_profile(true);
                     this.step(step, window, cx);
                 }))
-                .child(self.button(Btn::Down, "↓", outline, cx, |this, window, cx| {
-                    let step = this.model.move_profile(false);
-                    this.step(step, window, cx);
-                }))
+                .child(
+                    self.button(Btn::Down, "↓", outline, cx, |this, window, cx| {
+                        let step = this.model.move_profile(false);
+                        this.step(step, window, cx);
+                    }),
+                )
                 .child(div().flex_1())
-                .child(self.button(Btn::Close, "Close", ButtonVariant::Default, cx, |_, _, cx| {
-                    cx.emit(gpui::DismissEvent)
-                }))
+                .child(self.button(
+                    Btn::Close,
+                    "Close",
+                    ButtonVariant::Default,
+                    cx,
+                    |_, _, cx| cx.emit(gpui::DismissEvent),
+                ))
         };
 
         div()
@@ -1464,15 +1771,23 @@ impl SettingsDialog {
             Some(Err(errors)) => errors,
             Some(Ok(_)) | None => Vec::new(),
         };
-        let error_for = |field: Field| errors.iter().find(|(f, _)| *f == field).map(|(_, e)| e.clone());
-        let label = |text: &'static str| div().w(px(120.0)).flex_none().text_color(muted).child(text);
+        let error_for = |field: Field| {
+            errors
+                .iter()
+                .find(|(f, _)| *f == field)
+                .map(|(_, e)| e.clone())
+        };
+        let label =
+            |text: &'static str| div().w(px(120.0)).flex_none().text_color(muted).child(text);
 
         let row = |this: &Self, field: Field, cx: &mut Context<Self>| -> AnyElement {
             let error = error_for(field);
             let control: AnyElement = match field {
-                Field::Theme | Field::Remote | Field::Engine => {
-                    this.choice_slot(field).flex_1().min_w_0().into_any_element()
-                }
+                Field::Theme | Field::Remote | Field::Engine => this
+                    .choice_slot(field)
+                    .flex_1()
+                    .min_w_0()
+                    .into_any_element(),
                 Field::Default => this.render_default_toggle(editor, cx),
                 Field::ConnectAtLaunch => this.render_connect_toggle(editor, cx),
                 Field::Name
@@ -1490,7 +1805,10 @@ impl SettingsDialog {
                 | Field::ContainerUser => div()
                     .flex_1()
                     .min_w_0()
-                    .children(this.profile_input(field).map(|input| Input::new(input).invalid(error.is_some())))
+                    .children(
+                        this.profile_input(field)
+                            .map(|input| Input::new(input).invalid(error.is_some())),
+                    )
                     .into_any_element(),
             };
             // The control line is at least a text field tall with its control
@@ -1510,7 +1828,13 @@ impl SettingsDialog {
                         .child(control),
                 )
                 .when_some(error, |d, e| {
-                    d.child(div().pl(px(128.0)).text_xs().text_color(red).child(SharedString::from(e)))
+                    d.child(
+                        div()
+                            .pl(px(128.0))
+                            .text_xs()
+                            .text_color(red)
+                            .child(SharedString::from(e)),
+                    )
                 })
                 .into_any_element()
         };
@@ -1567,7 +1891,9 @@ impl SettingsDialog {
             .child(
                 Switch::new("profile-connect-at-launch", editor.connect_at_launch())
                     .focus(&self.connect_handle)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx))),
+                    .on_click(
+                        cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)),
+                    ),
             )
             .child(
                 div()
@@ -1604,7 +1930,9 @@ impl SettingsDialog {
                 Checkbox::new("profile-default", editor.is_default())
                     .disabled(locked)
                     .focus(&self.default_handle)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx))),
+                    .on_click(
+                        cx.listener(move |this, _: &bool, window, cx| toggle(this, window, cx)),
+                    ),
             )
             .child(
                 div()
@@ -1613,10 +1941,11 @@ impl SettingsDialog {
                     .text_color(muted)
                     // The note is the checkbox's label: a click on it toggles too.
                     .when(!locked, |d| {
-                        d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                            window.focus(&this.default_handle);
-                            toggle(this, window, cx)
-                        }))
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                window.focus(&this.default_handle);
+                                toggle(this, window, cx)
+                            }))
                     })
                     .child(note),
             )
@@ -1664,7 +1993,9 @@ theme = "gone"
 
     impl Fixture {
         fn new(text: &str) -> Self {
-            Self { text: Some(text.to_string()) }
+            Self {
+                text: Some(text.to_string()),
+            }
         }
 
         fn read(&self) -> FileText {
@@ -1685,12 +2016,17 @@ theme = "gone"
 
         /// Takes what an operation returned: writes its edit and reports
         /// it. Whether it wrote, or why not.
-        fn take(&mut self, state: &mut ProfilesState, step: Result<Step, String>) -> Result<bool, String> {
+        fn take(
+            &mut self,
+            state: &mut ProfilesState,
+            step: Result<Step, String>,
+        ) -> Result<bool, String> {
             match step? {
                 Step::Nothing => Ok(false),
                 Step::Close => panic!("the dialog closed"),
                 Step::Write(edit) => {
-                    let (text, applied) = config_edit::edited(self.text.as_deref(), |doc| edit.apply(doc))?;
+                    let (text, applied) =
+                        config_edit::edited(self.text.as_deref(), |doc| edit.apply(doc))?;
                     self.text = Some(text);
                     state.written(&edit, applied, path(), &self.read());
                     Ok(true)
@@ -1753,19 +2089,38 @@ theme = "gone"
         assert_eq!(state.default_index(), 0);
         // An unknown key elsewhere doesn't hide the profiles; a bad profile
         // is listed with its error and can't be edited.
-        let f = Fixture::new("fontsize = 3\n[[profiles]]\nname = \"Work\"\n[[profiles]]\nfont_size = \"big\"\n[[profiles]]\ncwd = \"~\"\n");
+        let f = Fixture::new(
+            "fontsize = 3\n[[profiles]]\nname = \"Work\"\n[[profiles]]\nfont_size = \"big\"\n[[profiles]]\ncwd = \"~\"\n",
+        );
         let mut state = f.state();
         assert_eq!(names(&state), ["Work", "Profile 2", "Profile 3"]);
         assert!(state.entries[1].profile.is_err());
         state.select(1);
-        assert!(state.start_edit(&themes()).unwrap_err().contains("can't be read"));
+        assert!(
+            state
+                .start_edit(&themes())
+                .unwrap_err()
+                .contains("can't be read")
+        );
         assert!(!edit(&mut state, "Work").dirty());
         // A file that isn't TOML lists the loaded profiles, read-only.
         let f = Fixture::new("[oops\n");
-        let mut state =
-            ProfilesState::new(path(), &f.read(), vec![Profile { name: "Loaded".into(), ..Default::default() }], None);
+        let mut state = ProfilesState::new(
+            path(),
+            &f.read(),
+            vec![Profile {
+                name: "Loaded".into(),
+                ..Default::default()
+            }],
+            None,
+        );
         assert_eq!(names(&state), ["Loaded"]);
-        assert!(state.start_edit(&themes()).unwrap_err().contains("isn't valid TOML"));
+        assert!(
+            state
+                .start_edit(&themes())
+                .unwrap_err()
+                .contains("isn't valid TOML")
+        );
         assert!(state.start_new(&themes()).is_err());
     }
 
@@ -1775,11 +2130,19 @@ theme = "gone"
         let f = Fixture::new("profiles = 3\n");
         let state = f.state();
         let why = state.read_only.clone().unwrap();
-        assert!(why.starts_with("profiles in ") && why.ends_with("config.toml is not an array"), "{why}");
+        assert!(
+            why.starts_with("profiles in ") && why.ends_with("config.toml is not an array"),
+            "{why}"
+        );
 
         // A file that can't be read at all.
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        let state = ProfilesState::new(path(), &config_edit::text_from(path(), Err(denied)), Vec::new(), None);
+        let state = ProfilesState::new(
+            path(),
+            &config_edit::text_from(path(), Err(denied)),
+            Vec::new(),
+            None,
+        );
         let why = state.read_only.clone().unwrap();
         assert!(why.starts_with("reading /c/config.toml: "), "{why}");
 
@@ -1792,11 +2155,22 @@ theme = "gone"
 
     #[test]
     fn a_word_with_nul_is_unquotable() {
-        assert_eq!(join_words(&["-c".into(), "a b".into()]).unwrap(), "-c 'a b'");
+        assert_eq!(
+            join_words(&["-c".into(), "a b".into()]).unwrap(),
+            "-c 'a b'"
+        );
         let nul = "a\0b".to_string();
         assert_eq!(quote(&nul), Err(Unquotable { word: nul.clone() }));
-        assert_eq!(join_words(&["-c".into(), nul.clone()]), Err(Unquotable { word: nul }));
-        assert!(quote("a\0b").unwrap_err().to_string().contains("can't be written as a shell word"));
+        assert_eq!(
+            join_words(&["-c".into(), nul.clone()]),
+            Err(Unquotable { word: nul })
+        );
+        assert!(
+            quote("a\0b")
+                .unwrap_err()
+                .to_string()
+                .contains("can't be written as a shell word")
+        );
     }
 
     /// Arguments from the file that can't be written as shell words are
@@ -1810,8 +2184,15 @@ theme = "gone"
         let mut state = f.state();
         edit(&mut state, "Odd");
         assert_eq!(invalid(&state), [Field::Args, Field::Env]);
-        let Err(errors) = state.editor_result().unwrap() else { panic!("saving must be refused") };
-        assert!(errors.iter().all(|(_, why)| why.contains("can't be written as a shell word")), "{errors:?}");
+        let Err(errors) = state.editor_result().unwrap() else {
+            panic!("saving must be refused")
+        };
+        assert!(
+            errors
+                .iter()
+                .all(|(_, why)| why.contains("can't be written as a shell word")),
+            "{errors:?}"
+        );
         // The file is untouched by a refused save.
         let before = f.text();
         assert!(f.save(&mut state).is_err());
@@ -1834,7 +2215,10 @@ theme = "gone"
         assert_eq!(editor.text(Field::Args), "-c 'echo hi; exec bash'");
         assert_eq!(editor.theme(), Some("gone"));
         // A missing theme stays choosable, after the known ones.
-        assert_eq!(editor.theme_choices.last().unwrap().as_deref(), Some("gone"));
+        assert_eq!(
+            editor.theme_choices.last().unwrap().as_deref(),
+            Some("gone")
+        );
         assert!(editor.is_default() && editor.default_locked());
         // Saving without changes keeps every value.
         f.save(&mut state).unwrap();
@@ -1842,7 +2226,12 @@ theme = "gone"
         assert_eq!(work.args, ["-c", "echo hi; exec bash"]);
         assert_eq!(work.env["PAGER"], "less -R");
         assert_eq!(work.theme.as_deref(), Some("gone"));
-        assert!(f.text().contains("# my work profile\n[[profiles]]\nname = \"Work\""), "{}", f.text());
+        assert!(
+            f.text()
+                .contains("# my work profile\n[[profiles]]\nname = \"Work\""),
+            "{}",
+            f.text()
+        );
     }
 
     #[test]
@@ -1857,7 +2246,10 @@ theme = "gone"
         editor.set_text(Field::Args, "-c \"echo hi");
         editor.set_text(Field::Env, "EDITOR=nvim verbose");
         editor.set_text(Field::FontSize, "200");
-        assert_eq!(invalid(&state), [Field::Name, Field::Args, Field::Env, Field::FontSize]);
+        assert_eq!(
+            invalid(&state),
+            [Field::Name, Field::Args, Field::Env, Field::FontSize]
+        );
         let editor = state.editor_mut().unwrap();
         editor.set_text(Field::Name, "Work");
         editor.set_text(Field::Args, "");
@@ -1883,7 +2275,10 @@ theme = "gone"
         let mut state = f.state();
         let editor = edit(&mut state, "Shell");
         let visible = editor.visible_fields();
-        assert_eq!(visible[visible.len() - 2..], [Field::FontSize, Field::Default]);
+        assert_eq!(
+            visible[visible.len() - 2..],
+            [Field::FontSize, Field::Default]
+        );
     }
 
     #[test]
@@ -1903,8 +2298,19 @@ theme = "gone"
         editor.set_text(Field::SshArgs, "-J 'my bastion'");
         f.save(&mut state).unwrap();
         match &f.config().profiles[2].remote {
-            Some(RemoteTarget::Ssh { host, user, port, identity_file, ssh_args, connect_at_launch, attachments_dir: None }) => {
-                assert_eq!((host.as_str(), user.as_deref(), *port), ("A8", Some("ubuntu"), Some(2222)));
+            Some(RemoteTarget::Ssh {
+                host,
+                user,
+                port,
+                identity_file,
+                ssh_args,
+                connect_at_launch,
+                attachments_dir: None,
+            }) => {
+                assert_eq!(
+                    (host.as_str(), user.as_deref(), *port),
+                    ("A8", Some("ubuntu"), Some(2222))
+                );
                 assert!(!connect_at_launch);
                 assert_eq!(identity_file, &None);
                 assert_eq!(ssh_args, &["-J", "my bastion"]);
@@ -1941,12 +2347,37 @@ theme = "gone"
         let config = f.config();
         let eager: Vec<(&str, bool, Option<&str>)> = config.profiles[1..]
             .iter()
-            .map(|p| (p.name.as_str(), p.remote.as_ref().unwrap().connects_at_launch(), p.cwd.as_deref()))
+            .map(|p| {
+                (
+                    p.name.as_str(),
+                    p.remote.as_ref().unwrap().connects_at_launch(),
+                    p.cwd.as_deref(),
+                )
+            })
             .collect();
-        assert_eq!(eager, [("A8", true, Some("/srv")), ("box", true, Some("/srv")), ("B9", false, Some("/srv"))]);
-        assert!(matches!(config.profiles[1].remote, Some(RemoteTarget::Container { .. })));
-        assert_eq!(f.text().matches("connect_at_launch = true").count(), 2, "{}", f.text());
-        assert!(!f.text().contains("connect_at_launch = false"), "{}", f.text());
+        assert_eq!(
+            eager,
+            [
+                ("A8", true, Some("/srv")),
+                ("box", true, Some("/srv")),
+                ("B9", false, Some("/srv"))
+            ]
+        );
+        assert!(matches!(
+            config.profiles[1].remote,
+            Some(RemoteTarget::Container { .. })
+        ));
+        assert_eq!(
+            f.text().matches("connect_at_launch = true").count(),
+            2,
+            "{}",
+            f.text()
+        );
+        assert!(
+            !f.text().contains("connect_at_launch = false"),
+            "{}",
+            f.text()
+        );
     }
 
     /// 8.4: the "Connect at launch" switch is shown for `ssh` and
@@ -1961,14 +2392,34 @@ theme = "gone"
         assert!(!editor.visible_fields().contains(&Field::ConnectAtLaunch));
         editor.choose_remote(RemoteKind::Ssh);
         let visible = editor.visible_fields();
-        let at = visible.iter().position(|f| *f == Field::ConnectAtLaunch).expect("shown for ssh");
+        let at = visible
+            .iter()
+            .position(|f| *f == Field::ConnectAtLaunch)
+            .expect("shown for ssh");
         assert_eq!(visible[at - 1], Field::SshArgs, "after the last ssh field");
-        assert_eq!(visible[at + 1], Field::Command, "before the profile's own fields");
+        assert_eq!(
+            visible[at + 1],
+            Field::Command,
+            "before the profile's own fields"
+        );
         editor.choose_remote(RemoteKind::Container);
         let visible = editor.visible_fields();
-        let at = visible.iter().position(|f| *f == Field::ConnectAtLaunch).expect("shown for container");
-        assert_eq!(visible[at - 1], Field::ContainerUser, "after the last container field");
-        assert_eq!(visible.iter().filter(|f| **f == Field::ConnectAtLaunch).count(), 1);
+        let at = visible
+            .iter()
+            .position(|f| *f == Field::ConnectAtLaunch)
+            .expect("shown for container");
+        assert_eq!(
+            visible[at - 1],
+            Field::ContainerUser,
+            "after the last container field"
+        );
+        assert_eq!(
+            visible
+                .iter()
+                .filter(|f| **f == Field::ConnectAtLaunch)
+                .count(),
+            1
+        );
         editor.choose_remote(RemoteKind::Local);
         assert!(!editor.visible_fields().contains(&Field::ConnectAtLaunch));
     }
@@ -1996,8 +2447,19 @@ theme = "gone"
         editor.choose_remote(RemoteKind::Ssh);
         assert!(editor.connect_at_launch());
         f.save(&mut state).unwrap();
-        assert!(f.text().contains(r#"remote = { type = "ssh", host = "A8", connect_at_launch = true }"#), "{}", f.text());
-        assert_eq!(f.config().profiles[2].remote.as_ref().map(RemoteTarget::connects_at_launch), Some(true));
+        assert!(
+            f.text()
+                .contains(r#"remote = { type = "ssh", host = "A8", connect_at_launch = true }"#),
+            "{}",
+            f.text()
+        );
+        assert_eq!(
+            f.config().profiles[2]
+                .remote
+                .as_ref()
+                .map(RemoteTarget::connects_at_launch),
+            Some(true)
+        );
 
         // Opened again it shows on, and turning it off removes the key.
         let editor = edit(&mut state, "Work");
@@ -2005,7 +2467,12 @@ theme = "gone"
         editor.toggle_connect_at_launch();
         f.save(&mut state).unwrap();
         assert!(!f.text().contains("connect_at_launch"), "{}", f.text());
-        assert!(f.text().contains(r#"remote = { type = "ssh", host = "A8" }"#), "{}", f.text());
+        assert!(
+            f.text()
+                .contains(r#"remote = { type = "ssh", host = "A8" }"#),
+            "{}",
+            f.text()
+        );
 
         // The container kind writes it the same way, and `none` drops it
         // with the rest of the target.
@@ -2014,11 +2481,19 @@ theme = "gone"
         editor.set_text(Field::Container, "box");
         editor.toggle_connect_at_launch();
         f.save(&mut state).unwrap();
-        assert!(f.text().contains("connect_at_launch = true"), "{}", f.text());
+        assert!(
+            f.text().contains("connect_at_launch = true"),
+            "{}",
+            f.text()
+        );
         let editor = edit(&mut state, "Work");
         editor.choose_remote(RemoteKind::Local);
         f.save(&mut state).unwrap();
-        assert!(!f.text().contains("remote") && !f.text().contains("connect_at_launch"), "{}", f.text());
+        assert!(
+            !f.text().contains("remote") && !f.text().contains("connect_at_launch"),
+            "{}",
+            f.text()
+        );
     }
 
     #[test]
@@ -2056,7 +2531,10 @@ theme = "gone"
             })
         );
         let editor = edit(&mut state, "Work");
-        assert_eq!((editor.remote_kind(), editor.engine()), (RemoteKind::Container, "podman"));
+        assert_eq!(
+            (editor.remote_kind(), editor.engine()),
+            (RemoteKind::Container, "podman")
+        );
         editor.choose_remote(RemoteKind::Local);
         f.save(&mut state).unwrap();
         assert_eq!(f.config().profiles[2].remote, None);
@@ -2096,7 +2574,10 @@ theme = "gone"
         assert_eq!(editor.choice_count(Field::Theme), 5);
         assert_eq!(editor.choice_index(Field::Theme), Some(4));
         editor.choose(Field::Theme, 0);
-        assert_eq!((editor.theme(), editor.choice_index(Field::Theme)), (None, Some(0)));
+        assert_eq!(
+            (editor.theme(), editor.choice_index(Field::Theme)),
+            (None, Some(0))
+        );
         editor.choose(Field::Theme, 4);
         assert_eq!(editor.theme(), Some("gone"));
         editor.choose(Field::Theme, 2);
@@ -2117,7 +2598,13 @@ theme = "gone"
         assert_eq!(editor.remote_kind(), RemoteKind::Ssh);
         assert!(editor.visible_fields().contains(&Field::SshHost));
         // Text fields aren't choices.
-        assert_eq!((editor.choice_count(Field::Cwd), editor.choice_index(Field::Cwd)), (0, None));
+        assert_eq!(
+            (
+                editor.choice_count(Field::Cwd),
+                editor.choice_index(Field::Cwd)
+            ),
+            (0, None)
+        );
     }
 
     #[test]
@@ -2130,7 +2617,10 @@ theme = "gone"
         editor.choose(Field::Theme, 1);
         editor.set_text(Field::FontSize, "18");
         let (name, profile) = state.preview().unwrap();
-        assert_eq!((name.as_str(), profile.theme.as_deref(), profile.font_size), ("Shell", Some("brindle-dark"), Some(18.0)));
+        assert_eq!(
+            (name.as_str(), profile.theme.as_deref(), profile.font_size),
+            ("Shell", Some("brindle-dark"), Some(18.0))
+        );
         // An invalid size keeps the one it had.
         state.editor_mut().unwrap().set_text(Field::FontSize, "1");
         assert_eq!(state.preview().unwrap().1.font_size, None);
@@ -2151,7 +2641,10 @@ theme = "gone"
         let config = f.config();
         assert_eq!(config.default_profile.as_deref(), Some("Job"));
         assert_eq!(config.profiles[2].name, "Job");
-        assert_eq!(state.take_renames(), [("Work".to_string(), "Job".to_string())]);
+        assert_eq!(
+            state.take_renames(),
+            [("Work".to_string(), "Job".to_string())]
+        );
         assert!(state.take_renames().is_empty());
         assert_eq!(state.selected_entry().unwrap().name, "Job");
         assert!(matches!(state.mode, Mode::List));
@@ -2230,7 +2723,10 @@ theme = "gone"
         assert_eq!(f.move_selected(&mut state, true), Ok(true));
         assert_eq!(names(&state), ["Shell", "Work", "htop"]);
         assert_eq!(state.selected_index(), Some(1));
-        assert!(f.text().contains("# my work profile\n[[profiles]]\nname = \"Work\""));
+        assert!(
+            f.text()
+                .contains("# my work profile\n[[profiles]]\nname = \"Work\"")
+        );
         state.select(0);
         assert_eq!(f.move_selected(&mut state, true), Ok(false));
         assert_eq!(f.config().profiles[1].name, "Work");
@@ -2264,7 +2760,10 @@ theme = "gone"
         let mut state = f.state();
         state.select(1);
         state.request_delete().unwrap();
-        assert_eq!(state.describe(&None, ""), "--- settings section=Profiles mode=confirm-delete profile=\"htop\"\n");
+        assert_eq!(
+            state.describe(&None, ""),
+            "--- settings section=Profiles mode=confirm-delete profile=\"htop\"\n"
+        );
     }
 
     #[test]
@@ -2286,34 +2785,88 @@ theme = "gone"
     fn operations_return_their_edits() {
         let f = Fixture::new(CONFIG);
         let mut state = f.state();
-        let work = ProfileRef { index: 2, name: Some("Work".into()) };
-        assert_eq!(state.move_selected(true), Ok(Step::Write(ConfigEdit::MoveProfile { at: work.clone(), up: true })));
+        let work = ProfileRef {
+            index: 2,
+            name: Some("Work".into()),
+        };
+        assert_eq!(
+            state.move_selected(true),
+            Ok(Step::Write(ConfigEdit::MoveProfile {
+                at: work.clone(),
+                up: true
+            }))
+        );
         assert_eq!(state.move_selected(false), Ok(Step::Nothing), "at the end");
         state.request_delete().unwrap();
         assert_eq!(
             state.delete_selected(),
-            Ok(Step::Write(ConfigEdit::DeleteProfile { at: work.clone(), name: "Work".into() }))
+            Ok(Step::Write(ConfigEdit::DeleteProfile {
+                at: work.clone(),
+                name: "Work".into()
+            }))
         );
         assert_eq!(state.list_mode(), ListMode::List);
         // A rename of the default renames `default_profile` with it.
         edit(&mut state, "Work").set_text(Field::Name, "Job");
-        let Ok(Step::Write(ConfigEdit::SaveProfile { at, profile, default })) = state.save() else { panic!("a save") };
+        let Ok(Step::Write(ConfigEdit::SaveProfile {
+            at,
+            profile,
+            default,
+        })) = state.save()
+        else {
+            panic!("a save")
+        };
         assert_eq!((at, profile.name.as_str()), (Some(work), "Job"));
-        assert_eq!(default, DefaultChange::Rename { old: "Work".into(), new: "Job".into() });
+        assert_eq!(
+            default,
+            DefaultChange::Rename {
+                old: "Work".into(),
+                new: "Job".into()
+            }
+        );
         state.discard();
         // Another made the default; a new one is added.
         edit(&mut state, "htop").toggle_default();
-        let Ok(Step::Write(ConfigEdit::SaveProfile { at, default, .. })) = state.save() else { panic!("a save") };
-        assert_eq!((at, default), (Some(ProfileRef { index: 1, name: Some("htop".into()) }), DefaultChange::Set("htop".into())));
+        let Ok(Step::Write(ConfigEdit::SaveProfile { at, default, .. })) = state.save() else {
+            panic!("a save")
+        };
+        assert_eq!(
+            (at, default),
+            (
+                Some(ProfileRef {
+                    index: 1,
+                    name: Some("htop".into())
+                }),
+                DefaultChange::Set("htop".into())
+            )
+        );
         state.discard();
         state.start_new(&themes()).unwrap();
-        let Ok(Step::Write(ConfigEdit::SaveProfile { at, profile, default })) = state.save() else { panic!("a save") };
-        assert_eq!((at, profile.name.as_str(), default), (None, "Profile 4", DefaultChange::Keep));
+        let Ok(Step::Write(ConfigEdit::SaveProfile {
+            at,
+            profile,
+            default,
+        })) = state.save()
+        else {
+            panic!("a save")
+        };
+        assert_eq!(
+            (at, profile.name.as_str(), default),
+            (None, "Profile 4", DefaultChange::Keep)
+        );
         // A profile renamed that isn't the default.
         state.discard();
         edit(&mut state, "Shell").set_text(Field::Name, "Main");
-        let Ok(Step::Write(ConfigEdit::SaveProfile { default, .. })) = state.save() else { panic!("a save") };
-        assert_eq!(default, DefaultChange::Rename { old: "Shell".into(), new: "Main".into() });
+        let Ok(Step::Write(ConfigEdit::SaveProfile { default, .. })) = state.save() else {
+            panic!("a save")
+        };
+        assert_eq!(
+            default,
+            DefaultChange::Rename {
+                old: "Shell".into(),
+                new: "Main".into()
+            }
+        );
         assert_eq!(f.text(), CONFIG);
     }
 
@@ -2330,7 +2883,13 @@ theme = "gone"
                 .into(),
         );
         state.reload(path(), &f.read(), None);
-        assert_eq!((state.selected_index(), state.selected_entry().unwrap().name.as_str()), (Some(0), "WORK"));
+        assert_eq!(
+            (
+                state.selected_index(),
+                state.selected_entry().unwrap().name.as_str()
+            ),
+            (Some(0), "WORK")
+        );
         // Gone: the profile now at its place.
         f.text = Some("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"htop\"\n".into());
         state.reload(path(), &f.read(), None);
@@ -2352,7 +2911,11 @@ theme = "gone"
         let text = f.read();
         state.reload(path(), &text, None);
         state.discard();
-        assert_eq!(state.selected_entry().unwrap().name, "htop", "Shell went: the one in its place");
+        assert_eq!(
+            state.selected_entry().unwrap().name,
+            "htop",
+            "Shell went: the one in its place"
+        );
     }
 
     /// The list's rows: name, detail, shortcut digit, selection and the
@@ -2363,15 +2926,21 @@ theme = "gone"
         let mut state = f.state();
         state.select(1);
         let rows = state.rows();
-        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Shell", "htop", "Work", "Profile 4"]);
-        assert_eq!(rows.iter().map(|r| (r.selected, r.default)).collect::<Vec<_>>(), [
-            (false, false),
-            (true, false),
-            (false, true),
-            (false, false)
-        ]);
+        assert_eq!(
+            rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Shell", "htop", "Work", "Profile 4"]
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.selected, r.default))
+                .collect::<Vec<_>>(),
+            [(false, false), (true, false), (false, true), (false, false)]
+        );
         assert_eq!(rows[1].hint.as_deref(), Some("2"));
-        assert_eq!(rows[1].detail, state.entries[1].profile.as_ref().unwrap().description());
+        assert_eq!(
+            rows[1].detail,
+            state.entries[1].profile.as_ref().unwrap().description()
+        );
         assert!(!rows[3].readable && !rows[3].detail.is_empty());
     }
 
@@ -2382,14 +2951,36 @@ theme = "gone"
         let mut state = f.state();
         let editor = edit(&mut state, "Work");
         assert_eq!(editor.title(), "Edit \"Work\"");
-        assert!(editor.default_note().starts_with("New tabs use this profile."));
-        assert_eq!(editor.theme_labels(&themes()), ["follow global", "brindle-dark", "tokyo-night", "mine", "gone (missing)"]);
-        assert_eq!(editor.choice_labels(Field::Theme, &themes()), editor.theme_labels(&themes()));
-        assert_eq!(editor.choice_labels(Field::Remote, &themes()), ["none", "ssh", "container"]);
+        assert!(
+            editor
+                .default_note()
+                .starts_with("New tabs use this profile.")
+        );
+        assert_eq!(
+            editor.theme_labels(&themes()),
+            [
+                "follow global",
+                "brindle-dark",
+                "tokyo-night",
+                "mine",
+                "gone (missing)"
+            ]
+        );
+        assert_eq!(
+            editor.choice_labels(Field::Theme, &themes()),
+            editor.theme_labels(&themes())
+        );
+        assert_eq!(
+            editor.choice_labels(Field::Remote, &themes()),
+            ["none", "ssh", "container"]
+        );
         assert!(editor.choice_labels(Field::Cwd, &themes()).is_empty());
         state.discard();
         let editor = edit(&mut state, "htop");
-        assert_eq!(editor.default_note(), "Use this profile for new tabs and windows");
+        assert_eq!(
+            editor.default_note(),
+            "Use this profile for new tabs and windows"
+        );
         state.discard();
         state.start_new(&themes()).unwrap();
         assert_eq!(state.editor().unwrap().title(), "New profile");
@@ -2403,7 +2994,10 @@ theme = "gone"
         state.select(0);
         assert!(state.enabled(Btn::Edit) && state.enabled(Btn::Down) && !state.enabled(Btn::Up));
         state.select(3);
-        assert!(!state.enabled(Btn::Edit) && !state.enabled(Btn::Duplicate), "unreadable");
+        assert!(
+            !state.enabled(Btn::Edit) && !state.enabled(Btn::Duplicate),
+            "unreadable"
+        );
         assert!(state.enabled(Btn::Delete) && state.enabled(Btn::Up) && !state.enabled(Btn::Down));
         let single = Fixture::new("[[profiles]]\nname = \"Only\"\n").state();
         assert!(!single.enabled(Btn::Delete));
@@ -2428,18 +3022,29 @@ args = ["--acp"]
         let mut state = Fixture::new(AGENT_CONFIG).state();
         state.select(1);
         let rows = state.rows();
-        let shown: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.detail.as_str(), r.agent, r.readable)).collect();
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.detail.as_str(), r.agent, r.readable))
+            .collect();
         assert_eq!(shown[1], ("Agent", "agent · agent-acp", true, true));
         assert!(!rows[0].agent);
         assert_eq!(rows[1].hint.as_deref(), Some("2"));
         assert!(rows[1].selected);
         let line = state.describe(&None, "");
-        assert!(line.contains(" profiles=[\"Shell\", \"Agent\"] agent=[\"Agent\"] error=None"), "{line}");
+        assert!(
+            line.contains(" profiles=[\"Shell\", \"Agent\"] agent=[\"Agent\"] error=None"),
+            "{line}"
+        );
         // The default marker, when `default_profile` names it.
         let state = Fixture::new(&format!("default_profile = \"Agent\"\n{AGENT_CONFIG}")).state();
-        assert_eq!(state.rows().iter().map(|r| r.default).collect::<Vec<_>>(), [false, true]);
+        assert_eq!(
+            state.rows().iter().map(|r| r.default).collect::<Vec<_>>(),
+            [false, true]
+        );
         // An unreadable profile isn't marked.
-        let state = Fixture::new("[[profiles]]\nname = \"A\"\ntype = \"agent\"\nfont_size = \"big\"\n").state();
+        let state =
+            Fixture::new("[[profiles]]\nname = \"A\"\ntype = \"agent\"\nfont_size = \"big\"\n")
+                .state();
         assert!(!state.rows()[0].agent && !state.rows()[0].readable);
     }
 
@@ -2457,12 +3062,21 @@ args = ["--acp"]
         assert!(!state.enabled(Btn::Edit) && !state.enabled(Btn::Duplicate));
         assert!(state.enabled(Btn::New) && state.enabled(Btn::Delete) && state.enabled(Btn::Up));
         assert_eq!(state.note(), Some(AGENT_PROFILES_IN_FILE));
-        assert_eq!(state.start_edit(&themes()), Err(AGENT_PROFILES_IN_FILE.to_string()));
-        assert_eq!(state.start_duplicate(&themes()), Err(AGENT_PROFILES_IN_FILE.to_string()));
+        assert_eq!(
+            state.start_edit(&themes()),
+            Err(AGENT_PROFILES_IN_FILE.to_string())
+        );
+        assert_eq!(
+            state.start_duplicate(&themes()),
+            Err(AGENT_PROFILES_IN_FILE.to_string())
+        );
         assert_eq!(state.list_mode(), ListMode::List);
         // New makes a terminal profile.
         state.start_new(&themes()).unwrap();
-        assert_eq!(state.editor_result().unwrap().unwrap().kind(), ProfileKind::Terminal);
+        assert_eq!(
+            state.editor_result().unwrap().unwrap().kind(),
+            ProfileKind::Terminal
+        );
         state.discard();
         // Moved whole, then deleted.
         state.select(1);

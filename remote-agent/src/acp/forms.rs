@@ -8,8 +8,7 @@ use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::{Map, Number, Value};
 use brindle_transcript::{
     ContextUsage, Continuation, Exit, ImageType, Location, LoginMethod, PermissionKind, Plan,
-    SessionOption,
-    SlashCommand, ToolKind, ToolStatus,
+    SessionOption, SlashCommand, ToolKind, ToolStatus,
 };
 
 use super::envelope::Id;
@@ -245,7 +244,9 @@ pub struct OfferedOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionKey {
     /// A config option, by the agent's id for it.
-    Config { id: String },
+    Config {
+        id: String,
+    },
     Modes,
     Models,
 }

@@ -16,23 +16,24 @@ pub mod filter;
 pub mod icon;
 pub mod primitives;
 pub mod style;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod text_area;
 pub mod text_input;
 pub mod theme;
-#[cfg(test)]
-pub(crate) mod test_support;
 
 pub use actions::*;
 pub use components::*;
 pub use icon::{Icon, IconElement, LEGIBLE_ICON_STROKE, stroke_width};
 pub use primitives::*;
 pub use style::{
-    ButtonSize, ButtonStyle, ButtonVariant, CARD_BORDER, CARD_HEADER_HEIGHT, CardColors, CardStyle, CheckboxStyle,
-    CommandStyle, DialogStyle, FIELD_HEIGHT, InputStyle, MenuStyle,
-    PopoverStyle, SelectStyle, SwitchStyle, TabColors, TabDragStyle, TabListStyle, TabStyle, TabWidth,
-    ToggleSize, ToggleStyle, ToggleVariant, TooltipStyle, button_style, checkbox_style, command_style, dialog_style,
-    card_style, focus_ring, input_style, menu_style, popover_style, select_style, switch_style, switch_thumb_offset,
-    tab_drag_style, tab_list_style, tab_style, toggle_style, tooltip_style,
+    ButtonSize, ButtonStyle, ButtonVariant, CARD_BORDER, CARD_HEADER_HEIGHT, CardColors, CardStyle,
+    CheckboxStyle, CommandStyle, DialogStyle, FIELD_HEIGHT, InputStyle, MenuStyle, PopoverStyle,
+    SelectStyle, SwitchStyle, TabColors, TabDragStyle, TabListStyle, TabStyle, TabWidth,
+    ToggleSize, ToggleStyle, ToggleVariant, TooltipStyle, button_style, card_style, checkbox_style,
+    command_style, dialog_style, focus_ring, input_style, menu_style, popover_style, select_style,
+    switch_style, switch_thumb_offset, tab_drag_style, tab_list_style, tab_style, toggle_style,
+    tooltip_style,
 };
 pub use text_area::{DEFAULT_MAX_LINES, TextArea, TextAreaEvent};
 pub use text_input::{TextInput, TextInputEvent};

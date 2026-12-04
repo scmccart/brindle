@@ -204,11 +204,19 @@ impl Step<'_> {
     /// The answer to a kept value set back made option `id` `value`: said
     /// (decision 8).
     pub(super) fn said_set_back(&mut self, id: &str, value: &OptionValue) {
-        let Some(option) = self.s.transcript.options().iter().find(|option| option.id == id) else {
+        let Some(option) = self
+            .s
+            .transcript
+            .options()
+            .iter()
+            .find(|option| option.id == id)
+        else {
             return;
         };
         let shown = match (&option.kind, value) {
-            (OptionControl::Select { current, choices }, OptionValue::Choice { value }) if current == value => {
+            (OptionControl::Select { current, choices }, OptionValue::Choice { value })
+                if current == value =>
+            {
                 choices
                     .iter()
                     .find(|choice| choice.value == *value)
@@ -243,7 +251,13 @@ mod tests {
 
     use super::*;
 
-    fn select(id: &str, name: &str, category: OptionCategory, current: &str, choices: &[(&str, &str)]) -> SessionOption {
+    fn select(
+        id: &str,
+        name: &str,
+        category: OptionCategory,
+        current: &str,
+        choices: &[(&str, &str)],
+    ) -> SessionOption {
         SessionOption {
             id: id.into(),
             name: name.into(),
@@ -269,31 +283,54 @@ mod tests {
             id: id.into(),
             name: name.into(),
             description: None,
-            category: OptionCategory::Other { name: "speed".into() },
+            category: OptionCategory::Other {
+                name: "speed".into(),
+            },
             kind: OptionControl::Toggle { on },
         }
     }
 
     fn mode(current: &str) -> SessionOption {
-        select("mode", "Mode", OptionCategory::Mode, current, &[("default", "Default"), ("plan", "Plan")])
+        select(
+            "mode",
+            "Mode",
+            OptionCategory::Mode,
+            current,
+            &[("default", "Default"), ("plan", "Plan")],
+        )
     }
 
     fn model(current: &str) -> SessionOption {
-        select("model", "Model", OptionCategory::Model, current, &[("opus", "Opus"), ("sonnet", "Sonnet")])
+        select(
+            "model",
+            "Model",
+            OptionCategory::Model,
+            current,
+            &[("opus", "Opus"), ("sonnet", "Sonnet")],
+        )
     }
 
     fn choice(id: &str, name: &str, value: &str, shown: &str) -> KeptValue {
         KeptValue {
             id: id.into(),
             name: name.into(),
-            value: OptionValue::Choice { value: value.into() },
+            value: OptionValue::Choice {
+                value: value.into(),
+            },
             shown: shown.into(),
         }
     }
 
     #[test]
     fn each_option_keeps_its_current_value_with_its_names() {
-        let kept = kept_values(&[mode("plan"), model("sonnet"), toggle("fast", "Fast mode", true)], &[]);
+        let kept = kept_values(
+            &[
+                mode("plan"),
+                model("sonnet"),
+                toggle("fast", "Fast mode", true),
+            ],
+            &[],
+        );
         assert_eq!(
             kept,
             [
@@ -314,18 +351,37 @@ mod tests {
         // Copilot's transient empty mode.
         let earlier = kept_values(&[mode("plan"), model("opus")], &[]);
         let kept = kept_values(&[mode(""), model("sonnet")], &earlier);
-        assert_eq!(kept, [choice("mode", "Mode", "plan", "Plan"), choice("model", "Model", "sonnet", "Sonnet")]);
+        assert_eq!(
+            kept,
+            [
+                choice("mode", "Mode", "plan", "Plan"),
+                choice("model", "Model", "sonnet", "Sonnet")
+            ]
+        );
         // With nothing earlier, nothing is kept for it.
         assert_eq!(kept_values(&[mode("")], &[]), []);
         // An option gone from the list is gone from the kept values.
-        assert_eq!(kept_values(&[model("opus")], &earlier), [choice("model", "Model", "opus", "Opus")]);
+        assert_eq!(
+            kept_values(&[model("opus")], &earlier),
+            [choice("model", "Model", "opus", "Opus")]
+        );
     }
 
     #[test]
     fn a_kept_value_is_current_settable_or_said() {
-        let options = [mode("default"), model("sonnet"), toggle("fast", "Fast mode", false)];
-        assert_eq!(resolve_kept(&options, &choice("model", "Model", "sonnet", "Sonnet")), Ok(true));
-        assert_eq!(resolve_kept(&options, &choice("mode", "Mode", "plan", "Plan")), Ok(false));
+        let options = [
+            mode("default"),
+            model("sonnet"),
+            toggle("fast", "Fast mode", false),
+        ];
+        assert_eq!(
+            resolve_kept(&options, &choice("model", "Model", "sonnet", "Sonnet")),
+            Ok(true)
+        );
+        assert_eq!(
+            resolve_kept(&options, &choice("mode", "Mode", "plan", "Plan")),
+            Ok(false)
+        );
         let on = KeptValue {
             id: "fast".into(),
             name: "Fast mode".into(),
@@ -335,24 +391,39 @@ mod tests {
         assert_eq!(resolve_kept(&options, &on), Ok(false));
 
         let gone = resolve_kept(&options, &choice("effort", "Effort", "high", "High")).unwrap_err();
-        assert_eq!(gone.to_string(), "the conversation's Effort was High, but the agent no longer offers that option");
-        let unlisted = resolve_kept(&options, &choice("model", "Model", "haiku", "Haiku")).unwrap_err();
+        assert_eq!(
+            gone.to_string(),
+            "the conversation's Effort was High, but the agent no longer offers that option"
+        );
+        let unlisted =
+            resolve_kept(&options, &choice("model", "Model", "haiku", "Haiku")).unwrap_err();
         assert_eq!(
             unlisted.to_string(),
             "the conversation's Model was Haiku, but the agent no longer offers that choice"
         );
         // An option of another kind now.
-        let fast_select = [select("fast", "Fast mode", OptionCategory::Other { name: "speed".into() }, "off", &[
-            ("off", "Off"),
-            ("on", "On"),
-        ])];
-        assert!(matches!(resolve_kept(&fast_select, &on), Err(Unkept::NoChoice { .. })));
+        let fast_select = [select(
+            "fast",
+            "Fast mode",
+            OptionCategory::Other {
+                name: "speed".into(),
+            },
+            "off",
+            &[("off", "Off"), ("on", "On")],
+        )];
+        assert!(matches!(
+            resolve_kept(&fast_select, &on),
+            Err(Unkept::NoChoice { .. })
+        ));
     }
 
     #[test]
     fn the_model_is_set_back_first_then_the_conversations_order() {
         let options = [mode("default"), model("opus")];
-        let left = [choice("mode", "Mode", "plan", "Plan"), choice("model", "Model", "sonnet", "Sonnet")];
+        let left = [
+            choice("mode", "Mode", "plan", "Plan"),
+            choice("model", "Model", "sonnet", "Sonnet"),
+        ];
         assert_eq!(next_restoring(&options, &left), Some(1));
         assert_eq!(next_restoring(&options, &left[..1]), Some(0));
         assert_eq!(next_restoring(&options, &[]), None);
@@ -362,7 +433,10 @@ mod tests {
 
     #[test]
     fn the_set_back_notice_names_the_option_and_value() {
-        assert_eq!(set_back("Model", "Sonnet"), "the agent didn't keep the conversation's Model; it was set back to Sonnet");
+        assert_eq!(
+            set_back("Model", "Sonnet"),
+            "the agent didn't keep the conversation's Model; it was set back to Sonnet"
+        );
     }
 
     #[test]
@@ -460,7 +534,13 @@ mod restoring {
     }
 
     fn current(agent: &Agent, id: &str) -> String {
-        let option = agent.s.transcript.options().iter().find(|option| option.id == id).expect("an option");
+        let option = agent
+            .s
+            .transcript
+            .options()
+            .iter()
+            .find(|option| option.id == id)
+            .expect("an option");
         match &option.kind {
             OptionControl::Select { current, .. } => current.clone(),
             OptionControl::Toggle { on } => on.to_string(),
@@ -472,15 +552,27 @@ mod restoring {
     }
 
     fn restoring(agent: &Agent) -> bool {
-        matches!(agent.s.phase(), Phase::Applying { applied: Applied::Restoring, .. })
+        matches!(
+            agent.s.phase(),
+            Phase::Applying {
+                applied: Applied::Restoring,
+                ..
+            }
+        )
     }
 
     fn mode_notices(agent: &Agent) -> Vec<String> {
-        agent.notices().into_iter().filter(|text| text.starts_with("Mode")).collect()
+        agent
+            .notices()
+            .into_iter()
+            .filter(|text| text.starts_with("Mode"))
+            .collect()
     }
 
-    const SET_BACK_MODEL: &str = "the agent didn't keep the conversation's Model; it was set back to Sonnet";
-    const SET_BACK_MODE: &str = "the agent didn't keep the conversation's Mode; it was set back to Plan";
+    const SET_BACK_MODEL: &str =
+        "the agent didn't keep the conversation's Model; it was set back to Sonnet";
+    const SET_BACK_MODE: &str =
+        "the agent didn't keep the conversation's Mode; it was set back to Plan";
 
     #[test]
     fn a_resume_that_forgets_the_model_and_mode_sets_both_back_model_first_before_ready() {
@@ -492,25 +584,46 @@ mod restoring {
         assert_eq!(out.checkpoint, Some(Moment::BeforeRequest));
         assert!(restoring(&agent));
         assert_eq!(*agent.agent_state(), AgentState::Starting);
-        assert_eq!(sets_since(&agent, sent), [("model".to_owned(), json!("sonnet"))]);
+        assert_eq!(
+            sets_since(&agent, sent),
+            [("model".to_owned(), json!("sonnet"))]
+        );
         // Not ready for a prompt or a client's set meanwhile.
         assert_eq!(agent.prompt("hi").reply, Some(Err(Refused::NotReady)));
         let set = Command::SetOption {
             option: "mode".into(),
-            value: OptionValue::Choice { value: "default".into() },
+            value: OptionValue::Choice {
+                value: "default".into(),
+            },
         };
         assert_eq!(agent.cmd(set).reply, Some(Err(Refused::NotReady)));
 
-        agent.feed(&result(resume + 1, json!({"configOptions": config("sonnet")})));
-        assert_eq!(sets_since(&agent, sent)[1], ("mode".to_owned(), json!("plan")));
+        agent.feed(&result(
+            resume + 1,
+            json!({"configOptions": config("sonnet")}),
+        ));
+        assert_eq!(
+            sets_since(&agent, sent)[1],
+            ("mode".to_owned(), json!("plan"))
+        );
         assert!(!ready(&agent));
         let out = agent.feed(&result(resume + 2, json!({})));
         assert_eq!(out.checkpoint, Some(Moment::Started));
         assert!(ready(&agent));
-        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("sonnet".into(), "plan".into()));
-        assert_eq!(mode_notices(&agent), ["Mode: Plan"], "none for the mode set back");
+        assert_eq!(
+            (current(&agent, "model"), current(&agent, "mode")),
+            ("sonnet".into(), "plan".into())
+        );
+        assert_eq!(
+            mode_notices(&agent),
+            ["Mode: Plan"],
+            "none for the mode set back"
+        );
         let notices = agent.notices();
-        assert_eq!(notices[notices.len() - 2..], [SET_BACK_MODEL.to_owned(), SET_BACK_MODE.to_owned()]);
+        assert_eq!(
+            notices[notices.len() - 2..],
+            [SET_BACK_MODEL.to_owned(), SET_BACK_MODE.to_owned()]
+        );
         assert!(agent.s.restoring.is_empty());
         assert_eq!(agent.turn("again"), resume + 3);
     }
@@ -532,8 +645,14 @@ mod restoring {
         let sent = agent.sent.len();
         let resume = continuing(&mut agent, both(), "session/resume");
         agent.feed(&result(resume, answer("plan", "opus")));
-        assert_eq!(sets_since(&agent, sent), [("model".to_owned(), json!("sonnet"))]);
-        agent.feed(&result(resume + 1, json!({"configOptions": config("sonnet")})));
+        assert_eq!(
+            sets_since(&agent, sent),
+            [("model".to_owned(), json!("sonnet"))]
+        );
+        agent.feed(&result(
+            resume + 1,
+            json!({"configOptions": config("sonnet")}),
+        ));
         assert!(ready(&agent));
         assert_eq!(sets_since(&agent, sent).len(), 1);
     }
@@ -548,9 +667,15 @@ mod restoring {
         let mut moved = answer("plan", "opus");
         moved["configOptions"][1]["currentValue"] = json!(true);
         agent.feed(&result(resume, moved));
-        agent.feed(&result(resume + 1, json!({"configOptions": config("sonnet")})));
+        agent.feed(&result(
+            resume + 1,
+            json!({"configOptions": config("sonnet")}),
+        ));
         assert!(ready(&agent));
-        assert_eq!(sets_since(&agent, sent), [("model".to_owned(), json!("sonnet"))]);
+        assert_eq!(
+            sets_since(&agent, sent),
+            [("model".to_owned(), json!("sonnet"))]
+        );
     }
 
     #[test]
@@ -569,8 +694,10 @@ mod restoring {
         assert_eq!(
             notices[notices.len() - 2..],
             [
-                "the conversation's Model was Sonnet, but the agent no longer offers that choice".to_owned(),
-                "the conversation's Fast mode was off, but the agent no longer offers that option".to_owned(),
+                "the conversation's Model was Sonnet, but the agent no longer offers that choice"
+                    .to_owned(),
+                "the conversation's Fast mode was off, but the agent no longer offers that option"
+                    .to_owned(),
             ]
         );
     }
@@ -580,14 +707,20 @@ mod restoring {
         let mut agent = exited_in(both(), "opus");
         let resume = continuing(&mut agent, both(), "session/resume");
         agent.feed(&result(resume, answer("default", "opus")));
-        assert_eq!(agent.last("session/set_mode")["params"]["modeId"], json!("plan"));
+        assert_eq!(
+            agent.last("session/set_mode")["params"]["modeId"],
+            json!("plan")
+        );
         agent.feed(&error(resume + 1, -32602, "plan mode is off"));
         assert!(ready(&agent));
         assert_eq!(current(&agent, "mode"), "default");
         let notices = agent.notices();
         assert_eq!(
             notices[notices.len() - 2..],
-            ["the agent didn't change Mode to Plan: plan mode is off".to_owned(), "Mode: Default".to_owned()]
+            [
+                "the agent didn't change Mode to Plan: plan mode is off".to_owned(),
+                "Mode: Default".to_owned()
+            ]
         );
     }
 
@@ -595,7 +728,15 @@ mod restoring {
     fn values_reported_in_passing_arent_kept() {
         // An empty mode while ready keeps Plan.
         let mut agent = exited_in(load_only(), "sonnet");
-        assert_eq!(agent.s.kept.iter().find(|kept| kept.id == "mode").map(|kept| kept.shown.as_str()), Some("Plan"));
+        assert_eq!(
+            agent
+                .s
+                .kept
+                .iter()
+                .find(|kept| kept.id == "mode")
+                .map(|kept| kept.shown.as_str()),
+            Some("Plan")
+        );
         let mut ready_agent = Agent::new();
         ready_agent.step(Input::Spawned);
         ready_agent.feed(&initialized(1, load_only()));
@@ -604,8 +745,18 @@ mod restoring {
         ready_agent.feed(&result(2, start));
         ready_agent.feed(&mode_update(""));
         assert_eq!(current(&ready_agent, "mode"), "");
-        let mode = ready_agent.s.kept.iter().find(|kept| kept.id == "mode").expect("kept");
-        assert_eq!(mode.value, OptionValue::Choice { value: "plan".into() });
+        let mode = ready_agent
+            .s
+            .kept
+            .iter()
+            .find(|kept| kept.id == "mode")
+            .expect("kept");
+        assert_eq!(
+            mode.value,
+            OptionValue::Choice {
+                value: "plan".into()
+            }
+        );
 
         // A load's replay: an empty mode, then Default, then the answer
         // keeps Plan; nothing is set or said.
@@ -619,7 +770,9 @@ mod restoring {
         assert_eq!(sets_since(&agent, sent), []);
         let after = &agent.notices()[notices..];
         assert!(
-            after.iter().all(|text| !text.starts_with("Mode") && !text.contains("set back") && !text.contains("offers")),
+            after.iter().all(|text| !text.starts_with("Mode")
+                && !text.contains("set back")
+                && !text.contains("offers")),
             "{after:?}"
         );
     }
@@ -635,10 +788,14 @@ mod restoring {
         assert_eq!(sets_since(&agent, sent), []);
         let set = Command::SetOption {
             option: "model".into(),
-            value: OptionValue::Choice { value: "sonnet".into() },
+            value: OptionValue::Choice {
+                value: "sonnet".into(),
+            },
         };
         assert_eq!(agent.cmd(set).reply, Some(Ok(())));
-        let id = agent.last("session/set_config_option")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_config_option")["id"]
+            .as_u64()
+            .expect("an id");
         agent.feed(&error(id, -32602, "not on this plan"));
         agent.exit();
         let sent = agent.sent.len();
@@ -666,13 +823,18 @@ mod restoring {
         let mut agent = exited_in(both(), "sonnet");
         agent.s.starting = vec![StartingOption {
             option: "model".into(),
-            value: StartingValue::Text { text: "opus".into() },
+            value: StartingValue::Text {
+                text: "opus".into(),
+            },
         }];
         let sent = agent.sent.len();
         let resume = continuing(&mut agent, both(), "session/resume");
         agent.feed(&result(resume, answer("plan", "opus")));
         assert!(agent.s.starting.is_empty());
-        assert_eq!(sets_since(&agent, sent), [("model".to_owned(), json!("sonnet"))]);
+        assert_eq!(
+            sets_since(&agent, sent),
+            [("model".to_owned(), json!("sonnet"))]
+        );
     }
 
     #[test]
@@ -686,12 +848,20 @@ mod restoring {
         ));
         assert_eq!(agent.last("session/set_mode")["id"], json!(resume + 2));
         // The lost answer, should it come, answers nothing.
-        agent.feed(&result(resume + 1, json!({"configOptions": config("sonnet")})));
+        agent.feed(&result(
+            resume + 1,
+            json!({"configOptions": config("sonnet")}),
+        ));
         agent.feed(&result(resume + 2, json!({})));
         assert!(ready(&agent), "{:?} {:?}", agent.s.phase(), agent.notices());
         assert_eq!(current(&agent, "model"), "opus");
         // Opus stands now: the kept values are the conversation's again.
-        let model = agent.s.kept.iter().find(|kept| kept.id == "model").expect("kept");
+        let model = agent
+            .s
+            .kept
+            .iter()
+            .find(|kept| kept.id == "model")
+            .expect("kept");
         assert_eq!(model.shown, "Opus");
     }
 
@@ -707,12 +877,18 @@ mod restoring {
         let sent = agent.sent.len();
         let resume = continuing(&mut agent, both(), "session/resume");
         agent.feed(&result(resume, answer("default", "opus")));
-        agent.feed(&result(resume + 1, json!({"configOptions": config("sonnet")})));
+        agent.feed(&result(
+            resume + 1,
+            json!({"configOptions": config("sonnet")}),
+        ));
         agent.feed(&result(resume + 2, json!({})));
         assert!(ready(&agent));
         assert_eq!(
             sets_since(&agent, sent),
-            [("model".to_owned(), json!("sonnet")), ("mode".to_owned(), json!("plan"))]
+            [
+                ("model".to_owned(), json!("sonnet")),
+                ("mode".to_owned(), json!("plan"))
+            ]
         );
     }
 
@@ -720,8 +896,10 @@ mod restoring {
 
     const CLAUDE: &[u8] =
         include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-continue-options.log");
-    const CODEX: &[u8] = include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-continue-options.log");
-    const COPILOT: &[u8] = include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-continue-options.log");
+    const CODEX: &[u8] =
+        include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-continue-options.log");
+    const COPILOT: &[u8] =
+        include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-continue-options.log");
 
     /// The captured lines of each agent process, in order: a new one starts
     /// at each `initialize` the client sent.
@@ -738,7 +916,9 @@ mod restoring {
             if ours && value["method"] == "initialize" {
                 runs.push(Vec::new());
             }
-            runs.last_mut().expect("initialize first").push((ours, value));
+            runs.last_mut()
+                .expect("initialize first")
+                .push((ours, value));
         }
         runs
     }
@@ -820,7 +1000,10 @@ mod restoring {
             .expect("a set")
             .1["id"]
             .clone();
-        let answer = runs[0].iter().find(|(ours, line)| !*ours && line["id"] == set).expect("its answer");
+        let answer = runs[0]
+            .iter()
+            .find(|(ours, line)| !*ours && line["id"] == set)
+            .expect("its answer");
         json!({"configOptions": answer.1["result"]["configOptions"].clone()})
     }
 
@@ -828,33 +1011,71 @@ mod restoring {
     fn claudes_resume_gets_its_model_set_back_alone() {
         let (mut agent, sent) = continued(CLAUDE);
         assert!(restoring(&agent));
-        assert_eq!(sets_since(&agent, sent), [("model".to_owned(), json!("default"))]);
+        assert_eq!(
+            sets_since(&agent, sent),
+            [("model".to_owned(), json!("default"))]
+        );
         // Answered as the first run's last set was: the model and mode as
         // the conversation had them.
-        let id = agent.last("session/set_config_option")["id"].as_u64().expect("an id");
+        let id = agent.last("session/set_config_option")["id"]
+            .as_u64()
+            .expect("an id");
         agent.feed(&result(id, first_runs_answer(CLAUDE, 1)));
         assert!(ready(&agent));
-        assert_eq!(sets_since(&agent, sent).len(), 1, "effort moved back with the model");
-        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("default".into(), "default".into()));
-        assert!(agent.notices().iter().any(|text| text.starts_with("the agent didn't keep the conversation's Model")));
-        assert_eq!(mode_notices(&agent).len(), 1, "the first run's own: {:?}", agent.notices());
+        assert_eq!(
+            sets_since(&agent, sent).len(),
+            1,
+            "effort moved back with the model"
+        );
+        assert_eq!(
+            (current(&agent, "model"), current(&agent, "mode")),
+            ("default".into(), "default".into())
+        );
+        assert!(
+            agent
+                .notices()
+                .iter()
+                .any(|text| text.starts_with("the agent didn't keep the conversation's Model"))
+        );
+        assert_eq!(
+            mode_notices(&agent).len(),
+            1,
+            "the first run's own: {:?}",
+            agent.notices()
+        );
     }
 
     #[test]
     fn codexs_resume_gets_its_model_then_its_mode_set_back() {
         let (mut agent, sent) = continued(CODEX);
         assert!(restoring(&agent));
-        assert_eq!(sets_since(&agent, sent), [("model".to_owned(), json!("gpt-5.6-terra"))]);
-        let id = agent.last("session/set_config_option")["id"].as_u64().expect("an id");
+        assert_eq!(
+            sets_since(&agent, sent),
+            [("model".to_owned(), json!("gpt-5.6-terra"))]
+        );
+        let id = agent.last("session/set_config_option")["id"]
+            .as_u64()
+            .expect("an id");
         agent.feed(&result(id, first_runs_answer(CODEX, 0)));
         assert_eq!(
             sets_since(&agent, sent),
-            [("model".to_owned(), json!("gpt-5.6-terra")), ("mode".to_owned(), json!("read-only"))]
+            [
+                ("model".to_owned(), json!("gpt-5.6-terra")),
+                ("mode".to_owned(), json!("read-only"))
+            ]
         );
         agent.feed(&result(id + 1, first_runs_answer(CODEX, 1)));
         assert!(ready(&agent));
-        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("gpt-5.6-terra".into(), "read-only".into()));
-        assert_eq!(mode_notices(&agent).len(), 1, "the first run's own: {:?}", agent.notices());
+        assert_eq!(
+            (current(&agent, "model"), current(&agent, "mode")),
+            ("gpt-5.6-terra".into(), "read-only".into())
+        );
+        assert_eq!(
+            mode_notices(&agent).len(),
+            1,
+            "the first run's own: {:?}",
+            agent.notices()
+        );
     }
 
     #[test]
@@ -865,11 +1086,19 @@ mod restoring {
         assert!(current(&agent, "mode").ends_with("#plan"));
         assert_eq!(current(&agent, "allow_all"), "auto");
         assert!(
-            !agent.notices().iter().any(|text| text.contains("set back") || text.contains("no longer offers")),
+            !agent
+                .notices()
+                .iter()
+                .any(|text| text.contains("set back") || text.contains("no longer offers")),
             "{:?}",
             agent.notices()
         );
-        assert_eq!(mode_notices(&agent).len(), 1, "the first run's own: {:?}", agent.notices());
+        assert_eq!(
+            mode_notices(&agent).len(),
+            1,
+            "the first run's own: {:?}",
+            agent.notices()
+        );
     }
 
     // --- the set-back captures (`origin/capture/option-restore`) ---------
@@ -881,7 +1110,8 @@ mod restoring {
 
     const CLAUDE_SET_BACK: &[u8] =
         include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-option-restore.log");
-    const CODEX_SET_BACK: &[u8] = include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-option-restore.log");
+    const CODEX_SET_BACK: &[u8] =
+        include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-option-restore.log");
     const ANTIGRAVITY_SET_BACK: &[u8] =
         include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.17-option-restore.log");
     const COPILOT_WHILE_READY: &[u8] =
@@ -895,7 +1125,9 @@ mod restoring {
             if line.0 {
                 out.push(Vec::new());
             }
-            out.last_mut().expect("a client line first").push(line.clone());
+            out.last_mut()
+                .expect("a client line first")
+                .push(line.clone());
         }
         out
     }
@@ -946,20 +1178,27 @@ mod restoring {
                 let at = sets
                     .iter()
                     .position(|exchange| request_of(&exchange[0].1) == request_of(&set))
-                    .unwrap_or_else(|| panic!("the core sent a set the capture has no answer for: {set}"));
+                    .unwrap_or_else(|| {
+                        panic!("the core sent a set the capture has no answer for: {set}")
+                    });
                 let exchange = sets.remove(at);
                 answered.push(own);
                 feed_exchange(agent, &exchange, own);
             }
         };
         for exchange in exchanges(lines) {
-            let method = exchange[0].1["method"].as_str().expect("a request").to_owned();
+            let method = exchange[0].1["method"]
+                .as_str()
+                .expect("a request")
+                .to_owned();
             match method.as_str() {
                 "session/set_config_option" | "session/set_mode" => sets.push(exchange),
                 "session/prompt" => {
                     drain(agent, &mut sets);
                     assert!(ready(agent), "ready before the turn: {:?}", agent.s.phase());
-                    let text = exchange[0].1["params"]["prompt"][0]["text"].as_str().expect("text");
+                    let text = exchange[0].1["params"]["prompt"][0]["text"]
+                        .as_str()
+                        .expect("text");
                     assert_eq!(agent.prompt(text).reply, Some(Ok(())));
                     let own = agent.prompt_id();
                     feed_exchange(agent, &exchange, own);
@@ -968,7 +1207,11 @@ mod restoring {
                 // the capture's.
                 _ => {
                     let sent = agent.sent.last().expect("a line sent").clone();
-                    assert_eq!(sent["method"].as_str(), Some(method.as_str()), "the core's request");
+                    assert_eq!(
+                        sent["method"].as_str(),
+                        Some(method.as_str()),
+                        "the core's request"
+                    );
                     feed_exchange(agent, &exchange, sent["id"].as_u64().expect("an id"));
                 }
             }
@@ -977,7 +1220,11 @@ mod restoring {
         agent
             .sent_since(base)
             .iter()
-            .filter(|line| line["method"].as_str().is_some_and(|method| method.starts_with("session/set_")))
+            .filter(|line| {
+                line["method"]
+                    .as_str()
+                    .is_some_and(|method| method.starts_with("session/set_"))
+            })
             .map(request_of)
             .collect()
     }
@@ -1002,11 +1249,19 @@ mod restoring {
     }
 
     fn config_set(id: &str, value: &str) -> (Value, Value) {
-        (json!("session/set_config_option"), json!({"configId": id, "value": value}))
+        (
+            json!("session/set_config_option"),
+            json!({"configId": id, "value": value}),
+        )
     }
 
     fn kept(agent: &Agent, id: &str) -> Option<Value> {
-        agent.s.kept.iter().find(|kept| kept.id == id).map(|kept| kept.to_value()["value"]["value"].clone())
+        agent
+            .s
+            .kept
+            .iter()
+            .find(|kept| kept.id == id)
+            .map(|kept| kept.to_value()["value"]["value"].clone())
     }
 
     #[test]
@@ -1014,10 +1269,25 @@ mod restoring {
         let (agent, sets, said) = set_back(CLAUDE_SET_BACK);
         assert_eq!(sets, [config_set("model", "haiku")]);
         assert!(ready(&agent));
-        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("haiku".into(), "auto".into()));
-        assert!(said.iter().any(|text| text.starts_with("the agent didn't keep the conversation's Model;")), "{said:?}");
-        assert!(!said.iter().any(|text| text.starts_with("Mode") || text.contains("no longer offers")), "{said:?}");
-        assert_eq!(agent.last("session/prompt")["params"]["prompt"][0]["text"], "Reply with just OK.");
+        assert_eq!(
+            (current(&agent, "model"), current(&agent, "mode")),
+            ("haiku".into(), "auto".into())
+        );
+        assert!(
+            said.iter()
+                .any(|text| text.starts_with("the agent didn't keep the conversation's Model;")),
+            "{said:?}"
+        );
+        assert!(
+            !said
+                .iter()
+                .any(|text| text.starts_with("Mode") || text.contains("no longer offers")),
+            "{said:?}"
+        );
+        assert_eq!(
+            agent.last("session/prompt")["params"]["prompt"][0]["text"],
+            "Reply with just OK."
+        );
     }
 
     #[test]
@@ -1026,12 +1296,32 @@ mod restoring {
         // Its mode is a config option, so the mode goes back through
         // `session/set_config_option` (answered with the options), never
         // `session/set_mode` (answered `{}` and no update).
-        assert_eq!(sets, [config_set("model", "gpt-5.6-terra"), config_set("mode", "read-only")]);
+        assert_eq!(
+            sets,
+            [
+                config_set("model", "gpt-5.6-terra"),
+                config_set("mode", "read-only")
+            ]
+        );
         assert!(ready(&agent), "nothing left waiting: {:?}", agent.s.phase());
-        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("gpt-5.6-terra".into(), "read-only".into()));
-        assert_eq!(said.iter().filter(|text| text.starts_with("the agent didn't keep the conversation's")).count(), 2);
-        assert!(!said.iter().any(|text| text.starts_with("Mode")), "{said:?}");
-        assert_eq!((kept(&agent, "model"), kept(&agent, "mode")), (Some(json!("gpt-5.6-terra")), Some(json!("read-only"))));
+        assert_eq!(
+            (current(&agent, "model"), current(&agent, "mode")),
+            ("gpt-5.6-terra".into(), "read-only".into())
+        );
+        assert_eq!(
+            said.iter()
+                .filter(|text| text.starts_with("the agent didn't keep the conversation's"))
+                .count(),
+            2
+        );
+        assert!(
+            !said.iter().any(|text| text.starts_with("Mode")),
+            "{said:?}"
+        );
+        assert_eq!(
+            (kept(&agent, "model"), kept(&agent, "mode")),
+            (Some(json!("gpt-5.6-terra")), Some(json!("read-only")))
+        );
     }
 
     #[test]
@@ -1041,10 +1331,25 @@ mod restoring {
         // the model's set already holds Plan, and the mode needs no set.
         assert_eq!(sets, [config_set("model", "gemini-3.8-flash")]);
         assert!(ready(&agent));
-        assert_eq!((current(&agent, "model"), current(&agent, "mode")), ("gemini-3.8-flash".into(), "plan".into()));
-        assert!(said.iter().any(|text| text.starts_with("the agent didn't keep the conversation's Model;")), "{said:?}");
-        assert!(!said.iter().any(|text| text.starts_with("Mode") || text.contains("no longer offers")), "{said:?}");
-        assert_eq!((kept(&agent, "model"), kept(&agent, "mode")), (Some(json!("gemini-3.8-flash")), Some(json!("plan"))));
+        assert_eq!(
+            (current(&agent, "model"), current(&agent, "mode")),
+            ("gemini-3.8-flash".into(), "plan".into())
+        );
+        assert!(
+            said.iter()
+                .any(|text| text.starts_with("the agent didn't keep the conversation's Model;")),
+            "{said:?}"
+        );
+        assert!(
+            !said
+                .iter()
+                .any(|text| text.starts_with("Mode") || text.contains("no longer offers")),
+            "{said:?}"
+        );
+        assert_eq!(
+            (kept(&agent, "model"), kept(&agent, "mode")),
+            (Some(json!("gemini-3.8-flash")), Some(json!("plan")))
+        );
     }
 
     #[test]
@@ -1058,19 +1363,72 @@ mod restoring {
         let mut after = Vec::new();
         for exchange in exchanges(&runs[0]) {
             play(&mut agent, &exchange);
-            let method = exchange[0].1["method"].as_str().expect("a request").to_owned();
-            let shown = if agent.s.transcript.options().is_empty() { String::new() } else { current(&agent, "mode") };
-            after.push((method, kept(&agent, "mode"), kept(&agent, "allow_all"), shown));
+            let method = exchange[0].1["method"]
+                .as_str()
+                .expect("a request")
+                .to_owned();
+            let shown = if agent.s.transcript.options().is_empty() {
+                String::new()
+            } else {
+                current(&agent, "mode")
+            };
+            after.push((
+                method,
+                kept(&agent, "mode"),
+                kept(&agent, "allow_all"),
+                shown,
+            ));
         }
         let at = |n: usize| after[n].clone();
         // `session/new`: the empty mode before its answer is never kept.
-        assert_eq!(at(1), ("session/new".into(), Some(json!(AGENT)), Some(json!("off")), AGENT.into()));
-        assert_eq!(at(2), ("session/set_config_option".into(), Some(json!(PLAN)), Some(json!("off")), PLAN.into()));
-        assert_eq!(at(4), ("session/set_config_option".into(), Some(json!(PLAN)), Some(json!("auto")), PLAN.into()));
-        assert_eq!(at(6), ("session/set_config_option".into(), Some(json!(AGENT)), Some(json!("auto")), AGENT.into()));
+        assert_eq!(
+            at(1),
+            (
+                "session/new".into(),
+                Some(json!(AGENT)),
+                Some(json!("off")),
+                AGENT.into()
+            )
+        );
+        assert_eq!(
+            at(2),
+            (
+                "session/set_config_option".into(),
+                Some(json!(PLAN)),
+                Some(json!("off")),
+                PLAN.into()
+            )
+        );
+        assert_eq!(
+            at(4),
+            (
+                "session/set_config_option".into(),
+                Some(json!(PLAN)),
+                Some(json!("auto")),
+                PLAN.into()
+            )
+        );
+        assert_eq!(
+            at(6),
+            (
+                "session/set_config_option".into(),
+                Some(json!(AGENT)),
+                Some(json!("auto")),
+                AGENT.into()
+            )
+        );
         assert!(ready(&agent));
         let notices = agent.notices();
-        assert_eq!(mode_notices(&agent), ["Mode: Plan", "Mode: Agent"], "{notices:?}");
-        assert!(!notices.iter().any(|text| text.contains("set back") || text.contains("no longer offers")), "{notices:?}");
+        assert_eq!(
+            mode_notices(&agent),
+            ["Mode: Plan", "Mode: Agent"],
+            "{notices:?}"
+        );
+        assert!(
+            !notices
+                .iter()
+                .any(|text| text.contains("set back") || text.contains("no longer offers")),
+            "{notices:?}"
+        );
     }
 }

@@ -89,7 +89,10 @@ fn find_files_form(welcome: &client::Welcome) -> &'static str {
         false => "client::Welcome.find_files=false",
     }
 }
-const FIND_FILES_FORMS: &[&str] = &["client::Welcome.find_files=true", "client::Welcome.find_files=false"];
+const FIND_FILES_FORMS: &[&str] = &[
+    "client::Welcome.find_files=true",
+    "client::Welcome.find_files=false",
+];
 
 /// Whether a dismissal names one plan or means them all (`agents-plans`).
 fn dismiss_form(dismiss: &client::AgentDismissPlan) -> &'static str {
@@ -98,7 +101,10 @@ fn dismiss_form(dismiss: &client::AgentDismissPlan) -> &'static str {
         None => "client::AgentDismissPlan.plan=None",
     }
 }
-const DISMISS_FORMS: &[&str] = &["client::AgentDismissPlan.plan=Some", "client::AgentDismissPlan.plan=None"];
+const DISMISS_FORMS: &[&str] = &[
+    "client::AgentDismissPlan.plan=Some",
+    "client::AgentDismissPlan.plan=None",
+];
 
 /// Whether an `AGENT_FILES` says a bound stopped its walk.
 fn partial_form(files: &client::AgentFiles) -> &'static str {
@@ -107,7 +113,10 @@ fn partial_form(files: &client::AgentFiles) -> &'static str {
         false => "client::AgentFiles.partial=false",
     }
 }
-const PARTIAL_FORMS: &[&str] = &["client::AgentFiles.partial=true", "client::AgentFiles.partial=false"];
+const PARTIAL_FORMS: &[&str] = &[
+    "client::AgentFiles.partial=true",
+    "client::AgentFiles.partial=false",
+];
 
 const PERMISSION_OPTION_FORMS: &[&str] = &[
     "client::AgentPermission.option=Some",
@@ -314,7 +323,12 @@ impl Step {
                             .filter_map(|held| held.exit.as_ref())
                             .map(exit_status_form),
                     );
-                    forms.extend(welcome.sessions.iter().map(|held| spawn_mode_form(&held.mode)));
+                    forms.extend(
+                        welcome
+                            .sessions
+                            .iter()
+                            .map(|held| spawn_mode_form(&held.mode)),
+                    );
                 }
                 forms
             }
@@ -349,12 +363,14 @@ enum Protocol {
 impl Protocol {
     fn decode(self, sender: &str, frame: &Frame) -> std::io::Result<Step> {
         Ok(match (self, sender) {
-            (Self::Client | Self::Client2 | Self::Client3 | Self::Client4 | Self::Relay, "client") => {
-                Step::Client(client::ToCore::decode(frame)?)
-            }
-            (Self::Client | Self::Client2 | Self::Client3 | Self::Client4 | Self::Relay, "core") => {
-                Step::CoreToClient(client::ToClient::decode(frame)?)
-            }
+            (
+                Self::Client | Self::Client2 | Self::Client3 | Self::Client4 | Self::Relay,
+                "client",
+            ) => Step::Client(client::ToCore::decode(frame)?),
+            (
+                Self::Client | Self::Client2 | Self::Client3 | Self::Client4 | Self::Relay,
+                "core",
+            ) => Step::CoreToClient(client::ToClient::decode(frame)?),
             (Self::Relay, "relay") => Step::Relay(relay::RelayMessage::decode(frame)?),
             (Self::Holder, "core") => Step::CoreToHolder(holder::ToHolder::decode(frame)?),
             (Self::Holder, "holder") => Step::Holder(holder::ToCore::decode(frame)?),
@@ -733,7 +749,11 @@ fn spawned(req: u64, session: u32, pid: u32) -> Step {
 }
 
 fn exit(session: u32, code: Option<i32>) -> Step {
-    s(client::ToClient::Exit(client::Exit { session, code, lost: None }))
+    s(client::ToClient::Exit(client::Exit {
+        session,
+        code,
+        lost: None,
+    }))
 }
 
 fn error(req: Option<u64>, session: Option<u32>, message: &str) -> Step {
@@ -1645,7 +1665,11 @@ fn plan_transcripts() -> Vec<Transcript> {
                 ok(2),
                 transcript(1, vec![json!({"event": "plan_removed", "id": "design"})]),
                 dismiss_plan(3, 1, Some("design")),
-                error(Some(3), Some(1), "session 1: the session has no plan \"design\""),
+                error(
+                    Some(3),
+                    Some(1),
+                    "session 1: the session has no plan \"design\"",
+                ),
                 dismiss_plan(4, 1, None),
                 ok(4),
                 transcript(1, vec![json!({"event": "plan_removed", "id": ""})]),
@@ -1674,7 +1698,11 @@ fn plan_transcripts() -> Vec<Transcript> {
                     find_files: false,
                 })),
                 dismiss_plan(2, 2, None),
-                error(Some(2), Some(2), "AGENT_DISMISS_PLAN needs client protocol 4"),
+                error(
+                    Some(2),
+                    Some(2),
+                    "AGENT_DISMISS_PLAN needs client protocol 4",
+                ),
             ],
         },
     ]
@@ -1822,7 +1850,11 @@ fn chunk(session: u32, upload: u64, data: &[u8]) -> Step {
 }
 
 fn end(req: u64, session: u32, upload: u64) -> Step {
-    c(client::ToCore::AgentUploadEnd(client::AgentUploadEnd { req, session, upload }))
+    c(client::ToCore::AgentUploadEnd(client::AgentUploadEnd {
+        req,
+        session,
+        upload,
+    }))
 }
 
 /// A text uploaded whole in one piece (`agents-prompt-images`): its begin
@@ -1839,7 +1871,14 @@ fn attach(req: u64, session: u32, name: &str, text: &str) -> Vec<Step> {
 }
 
 fn read(req: u64, session: u32, id: u64, offset: u64) -> Step {
-    c(client::ToCore::AgentReadAttachment(client::AgentReadAttachment { req, session, id, offset }))
+    c(client::ToCore::AgentReadAttachment(
+        client::AgentReadAttachment {
+            req,
+            session,
+            id,
+            offset,
+        },
+    ))
 }
 
 fn piece(req: u64, session: u32, id: u64, offset: u64, total: usize, data: &[u8]) -> Step {
@@ -1853,7 +1892,12 @@ fn piece(req: u64, session: u32, id: u64, offset: u64, total: usize, data: &[u8]
     }))
 }
 
-fn prompt_with(req: u64, session: u32, text: &str, attachments: Vec<client::PromptAttachment>) -> Step {
+fn prompt_with(
+    req: u64,
+    session: u32,
+    text: &str,
+    attachments: Vec<client::PromptAttachment>,
+) -> Step {
     c(client::ToCore::AgentPrompt(client::AgentPrompt {
         attachments,
         ..client::AgentPrompt::text(req, session, text)
@@ -2063,38 +2107,70 @@ fn upload_transcript() -> Transcript {
             read(7, 1, 1, image.len() as u64),
             piece(7, 1, 1, image.len() as u64, image.len(), b""),
             image_begin(8, client::UploadKind::Text, 6 * 1024 * 1024),
-            error(Some(8), Some(1), "session 1: the attached text is 6291456 bytes, over the limit of 5242880 (5 MiB)"),
+            error(
+                Some(8),
+                Some(1),
+                "session 1: the attached text is 6291456 bytes, over the limit of 5242880 (5 MiB)",
+            ),
             image_begin(9, client::UploadKind::Jpeg, 5 * 1024 * 1024 + 1),
-            error(Some(9), Some(1), "session 1: the attached image is 5242881 bytes, over the limit of 5242880 (5 MiB)"),
+            error(
+                Some(9),
+                Some(1),
+                "session 1: the attached image is 5242881 bytes, over the limit of 5242880 (5 MiB)",
+            ),
             image_begin(10, client::UploadKind::Gif, 2 * 1024 * 1024),
             ok(10),
             image_begin(11, client::UploadKind::Webp, 12),
-            error(Some(11), Some(1), "session 1: upload 10 is still being sent on this connection; one upload goes at a time"),
+            error(
+                Some(11),
+                Some(1),
+                "session 1: upload 10 is still being sent on this connection; one upload goes at a time",
+            ),
             chunk(1, 10, b"GIF89a"),
             end(12, 1, 10),
-            error(Some(12), Some(1), "session 1: upload 10 is incomplete: 6 of its 2097152 bytes arrived"),
+            error(
+                Some(12),
+                Some(1),
+                "session 1: upload 10 is incomplete: 6 of its 2097152 bytes arrived",
+            ),
             image_begin(13, client::UploadKind::Png, 8),
             ok(13),
             chunk(1, 13, b"\x89PNG\r\n\x1a\n!"),
             end(14, 1, 13),
-            error(Some(14), Some(1), "session 1: upload 13 got more than its 8 bytes"),
+            error(
+                Some(14),
+                Some(1),
+                "session 1: upload 13 got more than its 8 bytes",
+            ),
             image_begin(15, client::UploadKind::Png, 4),
             ok(15),
             chunk(1, 15, b"\xff\xd8\xff\xe0"),
             end(16, 1, 15),
-            error(Some(16), Some(1), "session 1: upload 15's bytes are a JPEG image, not a PNG"),
+            error(
+                Some(16),
+                Some(1),
+                "session 1: upload 15's bytes are a JPEG image, not a PNG",
+            ),
             begin(17, 1, client::UploadKind::Text, "a.bin", 2),
             ok(17),
             chunk(1, 17, b"\xff\xfe"),
             end(18, 1, 17),
-            error(Some(18), Some(1), "session 1: upload 17 isn't text: its bytes aren't UTF-8"),
+            error(
+                Some(18),
+                Some(1),
+                "session 1: upload 17 isn't text: its bytes aren't UTF-8",
+            ),
             begin(19, 1, client::UploadKind::Text, "notes", 3),
             ok(19),
             chunk(1, 19, b"ok\n"),
             end(20, 1, 19),
             ok(20),
             end(21, 1, 19),
-            error(Some(21), Some(1), "session 1: upload 19 has already ended, so it is dropped"),
+            error(
+                Some(21),
+                Some(1),
+                "session 1: upload 19 has already ended, so it is dropped",
+            ),
         ],
     }
 }
@@ -2144,7 +2220,13 @@ fn file_search_transcripts() -> Vec<Transcript> {
                 spawned(1, 1, 5000),
                 transcript(1, vec![choosing(None)]),
                 find(2, 1, "ma"),
-                found(2, 1, "ma", &["src/main.rs", "docs/main.md", "src/agent/mail.rs"], false),
+                found(
+                    2,
+                    1,
+                    "ma",
+                    &["src/main.rs", "docs/main.md", "src/agent/mail.rs"],
+                    false,
+                ),
                 find(3, 1, ""),
                 found(3, 1, "", &["Cargo.toml", "README.md", "src/main.rs"], false),
                 find(4, 1, "zzz"),
@@ -2164,7 +2246,11 @@ fn file_search_transcripts() -> Vec<Transcript> {
                 spawned(1, 1, 5000),
                 transcript(1, vec![choosing(None)]),
                 find(2, 1, &"a".repeat(300)),
-                error(Some(2), Some(1), "session 1: a file search takes a query of at most 256 bytes, not 300"),
+                error(
+                    Some(2),
+                    Some(1),
+                    "session 1: a file search takes a query of at most 256 bytes, not 300",
+                ),
                 find(3, 9, "ma"),
                 error(Some(3), Some(9), "no session 9"),
                 c(client::ToCore::Spawn(client::Spawn {
@@ -2185,7 +2271,11 @@ fn file_search_transcripts() -> Vec<Transcript> {
                 find(5, 2, "ma"),
                 error(Some(5), Some(2), "session 2 is not an agent session"),
                 find(6, 1, "ma"),
-                error(Some(6), Some(1), "session 1: too many file searches are running"),
+                error(
+                    Some(6),
+                    Some(1),
+                    "session 1: too many file searches are running",
+                ),
                 find(7, 1, "ma"),
                 error(
                     Some(7),
@@ -2497,11 +2587,23 @@ fn options_transcripts() -> Vec<Transcript> {
                     ],
                 ),
                 set_option(4, 1, "speed", choice_value("fast")),
-                error(Some(4), Some(1), "session 1: the agent offers no option \"speed\""),
+                error(
+                    Some(4),
+                    Some(1),
+                    "session 1: the agent offers no option \"speed\"",
+                ),
                 set_option(5, 1, "model", choice_value("gpt-5")),
-                error(Some(5), Some(1), "session 1: option \"model\" offers no choice \"gpt-5\""),
+                error(
+                    Some(5),
+                    Some(1),
+                    "session 1: option \"model\" offers no choice \"gpt-5\"",
+                ),
                 set_option(6, 1, "fast", choice_value("on")),
-                error(Some(6), Some(1), "session 1: option \"fast\" offers no choice \"on\""),
+                error(
+                    Some(6),
+                    Some(1),
+                    "session 1: option \"fast\" offers no choice \"on\"",
+                ),
                 set_option(7, 1, "model", choice_value("sonnet")),
                 ok(7),
                 set_option(8, 1, "mode", choice_value("plan")),
@@ -2577,7 +2679,10 @@ fn options_transcripts() -> Vec<Transcript> {
                 })),
                 transcript(
                     1,
-                    vec![conversation("resume_and_load"), fake_options("default", "opus", false)],
+                    vec![
+                        conversation("resume_and_load"),
+                        fake_options("default", "opus", false),
+                    ],
                 ),
                 prompt(2, 1, "hi"),
                 error(Some(2), Some(1), "session 1: the agent isn't ready"),
@@ -2632,7 +2737,9 @@ fn spawn_choosing(req: u64) -> Step {
 
 fn choosing(message: Option<&str>) -> serde_json::Value {
     match message {
-        Some(message) => json!({"event": "agent", "state": {"agent": "choosing", "message": message}}),
+        Some(message) => {
+            json!({"event": "agent", "state": {"agent": "choosing", "message": message}})
+        }
         None => json!({"event": "agent", "state": {"agent": "choosing"}}),
     }
 }
@@ -2667,12 +2774,14 @@ fn conversations(
     conversations: Vec<client::ListedConversation>,
     next: Option<&str>,
 ) -> Step {
-    s(client::ToClient::AgentConversations(client::AgentConversations {
-        req,
-        session,
-        conversations,
-        next: next.map(str::to_owned),
-    }))
+    s(client::ToClient::AgentConversations(
+        client::AgentConversations {
+            req,
+            session,
+            conversations,
+            next: next.map(str::to_owned),
+        },
+    ))
 }
 
 /// Transcripts added by `agents-session-list`, within protocol 4 before it
@@ -2694,7 +2803,11 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     2,
                     1,
                     vec![
-                        listed("sess-9a", Some("Fix the upload test"), Some("2026-11-26T18:05:00Z")),
+                        listed(
+                            "sess-9a",
+                            Some("Fix the upload test"),
+                            Some("2026-11-26T18:05:00Z"),
+                        ),
                         listed("sess-7f", None, None),
                     ],
                     Some("page-2"),
@@ -2703,7 +2816,11 @@ fn session_list_transcripts() -> Vec<Transcript> {
                 conversations(
                     3,
                     1,
-                    vec![listed(CONVERSATION, Some("Add paging"), Some("2026-11-20T09:00:00.125Z"))],
+                    vec![listed(
+                        CONVERSATION,
+                        Some("Add paging"),
+                        Some("2026-11-20T09:00:00.125Z"),
+                    )],
                     None,
                 ),
                 choose(4, 1, Some(CONVERSATION)),
@@ -2713,7 +2830,9 @@ fn session_list_transcripts() -> Vec<Transcript> {
                     vec![
                         added(
                             1,
-                            notice("this continues an earlier conversation; what follows is the agent's replay of it"),
+                            notice(
+                                "this continues an earlier conversation; what follows is the agent's replay of it",
+                            ),
                         ),
                         added(2, text_entry("user", "add paging")),
                         added(3, text_entry("agent", "Paging is in.")),
@@ -2750,11 +2869,17 @@ fn session_list_transcripts() -> Vec<Transcript> {
                 spawn_choosing(1),
                 spawned(1, 1, 5000),
                 transcript(1, vec![choosing(None)]),
-                c(client::ToCore::AgentPrompt(client::AgentPrompt::text(2, 1, "hi"))),
+                c(client::ToCore::AgentPrompt(client::AgentPrompt::text(
+                    2, 1, "hi",
+                ))),
                 error(Some(2), Some(1), "session 1: the agent isn't ready"),
                 list(3, 1, None),
                 list(4, 1, None),
-                error(Some(4), Some(1), "session 1: a list of conversations is already being answered"),
+                error(
+                    Some(4),
+                    Some(1),
+                    "session 1: a list of conversations is already being answered",
+                ),
                 error(
                     Some(3),
                     Some(1),
@@ -2769,7 +2894,11 @@ fn session_list_transcripts() -> Vec<Transcript> {
                 choose(7, 1, None),
                 error(Some(7), Some(1), "session 1: the agent isn't choosing"),
                 list(8, 2, None),
-                error(Some(8), Some(2), "session 2: the agent can't list conversations"),
+                error(
+                    Some(8),
+                    Some(2),
+                    "session 2: the agent can't list conversations",
+                ),
             ],
         },
         Transcript {
@@ -2860,7 +2989,9 @@ fn welcome_4() -> Step {
 }
 
 fn prompt(req: u64, session: u32, text: &str) -> Step {
-    c(client::ToCore::AgentPrompt(client::AgentPrompt::text(req, session, text)))
+    c(client::ToCore::AgentPrompt(client::AgentPrompt::text(
+        req, session, text,
+    )))
 }
 
 fn answer(req: u64, session: u32, entry: u64, option: Option<&str>) -> Step {
@@ -3111,7 +3242,10 @@ fn paging_transcripts() -> Vec<Transcript> {
                 fetch(6, 2, 5, 262_144),
                 error(Some(6), Some(2), "session 2's replay hasn't ended"),
                 replay_start(5, 2),
-                transcript(2, vec![window(5, 4), added(5, text_entry("agent", "hi")), ready()]),
+                transcript(
+                    2,
+                    vec![window(5, 4), added(5, text_entry("agent", "hi")), ready()],
+                ),
                 replay_end(2),
             ],
         },
@@ -3166,13 +3300,18 @@ fn paging_transcripts() -> Vec<Transcript> {
                         env: BTreeMap::from([("HOME".into(), "/home/u".into())]),
                         meta: meta("detach", AGENT),
                     })),
-                    h(holder::ToCore::Spawned(holder::Spawned { session: 2, pid: 5002 })),
+                    h(holder::ToCore::Spawned(holder::Spawned {
+                        session: 2,
+                        pid: 5002,
+                    })),
                 ],
                 checkpoint_to_holder(2, APPEND_BASE, 16, 120),
                 append_to_holder(2, APPEND_FIRST, 16, 64),
                 append_to_holder(2, APPEND_SECOND, 16, 30),
                 vec![
-                    ch(holder::ToHolder::Goodbye(holder::Goodbye { handover: false })),
+                    ch(holder::ToHolder::Goodbye(holder::Goodbye {
+                        handover: false,
+                    })),
                     ch(holder::ToHolder::Hello(holder::Hello {
                         min: 1,
                         max: 3,
@@ -3196,7 +3335,12 @@ fn paging_transcripts() -> Vec<Transcript> {
                         }],
                     })),
                 ],
-                adopted(2, &[APPEND_BASE, APPEND_FIRST, APPEND_SECOND].concat(), b"{\"jsonrpc\"", 16),
+                adopted(
+                    2,
+                    &[APPEND_BASE, APPEND_FIRST, APPEND_SECOND].concat(),
+                    b"{\"jsonrpc\"",
+                    16,
+                ),
             ]
             .concat(),
         },
@@ -3227,7 +3371,10 @@ fn paging_transcripts() -> Vec<Transcript> {
                         env: BTreeMap::new(),
                         meta: meta("detach", AGENT),
                     })),
-                    h(holder::ToCore::Spawned(holder::Spawned { session: 2, pid: 5002 })),
+                    h(holder::ToCore::Spawned(holder::Spawned {
+                        session: 2,
+                        pid: 5002,
+                    })),
                 ],
                 append_to_holder(2, APPEND_FIRST, 16, 64),
                 vec![
@@ -3243,7 +3390,9 @@ fn paging_transcripts() -> Vec<Transcript> {
                         session: Some(2),
                         message: "session 2's blob is 67108865 bytes; the limit is 67108864".into(),
                     })),
-                    ch(holder::ToHolder::Goodbye(holder::Goodbye { handover: false })),
+                    ch(holder::ToHolder::Goodbye(holder::Goodbye {
+                        handover: false,
+                    })),
                     ch(holder::ToHolder::Hello(holder::Hello {
                         min: 1,
                         max: 2,
@@ -3257,7 +3406,10 @@ fn paging_transcripts() -> Vec<Transcript> {
                         previous: Previous::Crash,
                         sessions: Vec::new(),
                     })),
-                    ch(holder::ToHolder::CheckpointAppend(holder::BlobBegin { session: 2, len: 5 })),
+                    ch(holder::ToHolder::CheckpointAppend(holder::BlobBegin {
+                        session: 2,
+                        len: 5,
+                    })),
                     h(holder::ToCore::Error(holder::ErrorMessage {
                         session: Some(2),
                         message: "CHECKPOINT_APPEND needs H1 version 3".into(),

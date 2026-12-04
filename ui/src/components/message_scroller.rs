@@ -59,8 +59,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels,
-    Render, Styled, Window, canvas, div, list, px,
+    AnyElement, App, Bounds, Context, InteractiveElement, IntoElement, ListAlignment, ListOffset,
+    ListState, ParentElement, Pixels, Render, Styled, Window, canvas, div, list, px,
 };
 
 use crate::components::Button;
@@ -83,7 +83,11 @@ impl Follow {
     /// its scroll position, which a bottom-aligned list does exactly when
     /// it is scrolled to its end.
     pub fn after_scroll(is_scrolled: bool) -> Follow {
-        if is_scrolled { Follow::Away } else { Follow::AtEnd }
+        if is_scrolled {
+            Follow::Away
+        } else {
+            Follow::AtEnd
+        }
     }
 
     /// After a frame: away from the end, but showing the last item's end
@@ -120,7 +124,12 @@ pub enum PageScroll {
 /// view, `None` when that isn't known (an item there isn't in view, so it
 /// is more than nothing). Down to within a page of the end goes to the end
 /// and follows it.
-pub fn page_scroll(dir: PageDirection, page: f32, above: Option<f32>, below: Option<f32>) -> PageScroll {
+pub fn page_scroll(
+    dir: PageDirection,
+    page: f32,
+    above: Option<f32>,
+    below: Option<f32>,
+) -> PageScroll {
     match dir {
         PageDirection::Down => match below {
             Some(below) if below <= page => PageScroll::ToEnd,
@@ -144,11 +153,17 @@ pub struct Top {
 
 impl Top {
     fn of(offset: ListOffset) -> Self {
-        Self { item: offset.item_ix, offset: f32::from(offset.offset_in_item) }
+        Self {
+            item: offset.item_ix,
+            offset: f32::from(offset.offset_in_item),
+        }
     }
 
     fn list_offset(self) -> ListOffset {
-        ListOffset { item_ix: self.item, offset_in_item: px(self.offset) }
+        ListOffset {
+            item_ix: self.item,
+            offset_in_item: px(self.offset),
+        }
     }
 }
 
@@ -161,13 +176,22 @@ impl Top {
 /// puts the item after the removed run at the top.
 pub fn top_after_splice(top: Top, old: Range<usize>, count: usize) -> Top {
     if old.end <= top.item {
-        Top { item: top.item - old.len() + count, ..top }
+        Top {
+            item: top.item - old.len() + count,
+            ..top
+        }
     } else if old.start > top.item {
         top
     } else if count > 0 {
-        Top { item: top.item.min(old.start + count - 1), ..top }
+        Top {
+            item: top.item.min(old.start + count - 1),
+            ..top
+        }
     } else {
-        Top { item: old.start, offset: 0. }
+        Top {
+            item: old.start,
+            offset: 0.,
+        }
     }
 }
 
@@ -201,8 +225,14 @@ impl Anchor {
 /// nothing to change.
 pub fn settle_anchor(anchor: Anchor, height: f32) -> Option<Top> {
     match anchor {
-        Anchor::Offset { item, offset } => (height <= offset).then_some(Top { item: item + 1, offset: 0. }),
-        Anchor::Fraction { item, fraction } => Some(Top { item, offset: fraction * height }),
+        Anchor::Offset { item, offset } => (height <= offset).then_some(Top {
+            item: item + 1,
+            offset: 0.,
+        }),
+        Anchor::Fraction { item, fraction } => Some(Top {
+            item,
+            offset: fraction * height,
+        }),
     }
 }
 
@@ -231,7 +261,9 @@ pub enum Reveal {
 /// least distance that shows it whole, or its top when it is taller than
 /// the view.
 pub fn reveal_plan(drawn: Option<(f32, f32)>, view: (f32, f32)) -> Reveal {
-    let Some((top, bottom)) = drawn else { return Reveal::Undrawn };
+    let Some((top, bottom)) = drawn else {
+        return Reveal::Undrawn;
+    };
     let (view_top, view_bottom) = view;
     if top >= view_top - 0.5 && bottom <= view_bottom + 0.5 {
         Reveal::InView
@@ -337,7 +369,10 @@ impl MessageScroller {
 
     /// The owner's top row, rendered by `render_top` while shown
     /// ([`show_top_row`](Self::show_top_row)).
-    pub fn with_top_row(mut self, render_top: impl FnMut(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+    pub fn with_top_row(
+        mut self,
+        render_top: impl FnMut(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
         self.render_top = Some(Rc::new(RefCell::new(Box::new(render_top))));
         self
     }
@@ -406,10 +441,15 @@ impl MessageScroller {
             (true, true, Some(anchor @ Anchor::Fraction { .. })) if anchor.item() == was.item => {
                 Some(anchor.with_item(top.item))
             }
-            (true, true, _) => Some(Anchor::Offset { item: top.item, offset: top.offset }),
+            (true, true, _) => Some(Anchor::Offset {
+                item: top.item,
+                offset: top.offset,
+            }),
             // The top item removed: the next is at the top, whole.
             (true, false, _) => None,
-            (false, _, Some(anchor)) if anchor.item() == was.item => Some(anchor.with_item(top.item)),
+            (false, _, Some(anchor)) if anchor.item() == was.item => {
+                Some(anchor.with_item(top.item))
+            }
             (false, _, Some(_) | None) => None,
         };
     }
@@ -428,10 +468,17 @@ impl MessageScroller {
     /// whether the row is in view to the next frame (rule 6).
     pub fn splice(&mut self, old: Range<usize>, count: usize, cx: &mut Context<Self>) {
         let top = self.state.logical_scroll_top();
-        let row_first = self.top_shown && self.follow == Follow::Away && top.item_ix == 0 && old == (0..0) && count > 0;
+        let row_first = self.top_shown
+            && self.follow == Follow::Away
+            && top.item_ix == 0
+            && old == (0..0)
+            && count > 0;
         if row_first {
             self.state.splice(self.list_ix(0)..self.list_ix(0), count);
-            self.state.scroll_to(ListOffset { item_ix: self.list_ix(count), offset_in_item: px(0.) });
+            self.state.scroll_to(ListOffset {
+                item_ix: self.list_ix(count),
+                offset_in_item: px(0.),
+            });
             self.anchor = None;
         } else {
             self.splice_list(self.list_ix(old.start)..self.list_ix(old.end), count);
@@ -452,12 +499,24 @@ impl MessageScroller {
         let was = Top::of(self.state.logical_scroll_top());
         self.state.splice(0..count, count);
         if self.follow == Follow::Away {
-            let drawn = self.drawn.borrow().items.iter().find(|(ix, _)| *ix == was.item).map(|(_, b)| f32::from(b.size.height));
+            let drawn = self
+                .drawn
+                .borrow()
+                .items
+                .iter()
+                .find(|(ix, _)| *ix == was.item)
+                .map(|(_, b)| f32::from(b.size.height));
             self.state.scroll_to(was.list_offset());
             self.anchor = Some(match drawn {
-                Some(height) if height > 0. => Anchor::Fraction { item: was.item, fraction: was.offset / height },
+                Some(height) if height > 0. => Anchor::Fraction {
+                    item: was.item,
+                    fraction: was.offset / height,
+                },
                 // Not drawn in the last frame: its offset, kept.
-                Some(_) | None => Anchor::Offset { item: was.item, offset: was.offset },
+                Some(_) | None => Anchor::Offset {
+                    item: was.item,
+                    offset: was.offset,
+                },
             });
         } else {
             self.anchor = None;
@@ -468,7 +527,9 @@ impl MessageScroller {
     /// After a frame: the pending anchor, settled against the height its
     /// item was drawn at. A settle that moves the view draws again.
     fn settle(&mut self, cx: &mut Context<Self>) {
-        let Some(anchor) = self.anchor.take() else { return };
+        let Some(anchor) = self.anchor.take() else {
+            return;
+        };
         if self.follow == Follow::AtEnd {
             return;
         }
@@ -476,11 +537,20 @@ impl MessageScroller {
         if now.item != anchor.item() {
             return;
         }
-        let height = self.drawn.borrow().items.iter().find(|(ix, _)| *ix == now.item).map(|(_, b)| f32::from(b.size.height));
+        let height = self
+            .drawn
+            .borrow()
+            .items
+            .iter()
+            .find(|(ix, _)| *ix == now.item)
+            .map(|(_, b)| f32::from(b.size.height));
         let Some(height) = height else { return };
         // A replaced item is checked at the offset the view is at now.
         let anchor = match anchor {
-            Anchor::Offset { item, .. } => Anchor::Offset { item, offset: now.offset },
+            Anchor::Offset { item, .. } => Anchor::Offset {
+                item,
+                offset: now.offset,
+            },
             fraction @ Anchor::Fraction { .. } => fraction,
         };
         if let Some(top) = settle_anchor(anchor, height).filter(|top| *top != now) {
@@ -518,12 +588,20 @@ impl MessageScroller {
     /// debug selector's bounds).
     pub fn item_bounds(&self, ix: usize) -> Option<Bounds<Pixels>> {
         let list_ix = self.list_ix(ix);
-        self.drawn.borrow().items.iter().find(|(i, _)| *i == list_ix).map(|(_, b)| *b)
+        self.drawn
+            .borrow()
+            .items
+            .iter()
+            .find(|(i, _)| *i == list_ix)
+            .map(|(_, b)| *b)
     }
 
     /// Scrolls to the end and follows it.
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
-        self.state.scroll_to(ListOffset { item_ix: self.state.item_count(), offset_in_item: px(0.) });
+        self.state.scroll_to(ListOffset {
+            item_ix: self.state.item_count(),
+            offset_in_item: px(0.),
+        });
         self.follow = Follow::AtEnd;
         self.anchor = None;
         self.revealing = None;
@@ -535,9 +613,15 @@ impl MessageScroller {
     pub fn scroll_page(&mut self, dir: PageDirection, cx: &mut Context<Self>) {
         let (top, above, below, page) = {
             let drawn = self.drawn.borrow();
-            let Some(viewport) = drawn.viewport else { return };
+            let Some(viewport) = drawn.viewport else {
+                return;
+            };
             let count = self.state.item_count();
-            let top = drawn.items.iter().find(|(_, b)| b.bottom() > viewport.top()).copied();
+            let top = drawn
+                .items
+                .iter()
+                .find(|(_, b)| b.bottom() > viewport.top())
+                .copied();
             let above = drawn
                 .items
                 .iter()
@@ -558,7 +642,10 @@ impl MessageScroller {
                 // From where the view shows now: a list at its end keeps no
                 // position of its own to scroll from.
                 if let (Some((ix, bounds)), Some(viewport)) = (top, self.drawn.borrow().viewport) {
-                    self.state.scroll_to(ListOffset { item_ix: ix, offset_in_item: viewport.top() - bounds.top() });
+                    self.state.scroll_to(ListOffset {
+                        item_ix: ix,
+                        offset_in_item: viewport.top() - bounds.top(),
+                    });
                 }
                 self.state.scroll_by(px(distance));
                 self.follow = Follow::Away;
@@ -575,8 +662,14 @@ impl MessageScroller {
         let list_ix = self.list_ix(ix);
         let (plan, top, first) = {
             let drawn = self.drawn.borrow();
-            let Some(viewport) = drawn.viewport else { return };
-            let bounds = drawn.items.iter().find(|(i, _)| *i == list_ix).map(|(_, b)| *b);
+            let Some(viewport) = drawn.viewport else {
+                return;
+            };
+            let bounds = drawn
+                .items
+                .iter()
+                .find(|(i, _)| *i == list_ix)
+                .map(|(_, b)| *b);
             let plan = reveal_plan(
                 bounds.map(|b| (f32::from(b.top()), f32::from(b.bottom()))),
                 (f32::from(viewport.top()), f32::from(viewport.bottom())),
@@ -588,13 +681,19 @@ impl MessageScroller {
                 .items
                 .iter()
                 .find(|(_, b)| b.bottom() > viewport.top())
-                .map(|(i, b)| ListOffset { item_ix: *i, offset_in_item: viewport.top() - b.top() });
+                .map(|(i, b)| ListOffset {
+                    item_ix: *i,
+                    offset_in_item: viewport.top() - b.top(),
+                });
             (plan, top, drawn.items.iter().map(|(i, _)| *i).min())
         };
         self.revealing = None;
         match plan {
             Reveal::InView => return,
-            Reveal::ToTop => self.state.scroll_to(ListOffset { item_ix: list_ix, offset_in_item: px(0.) }),
+            Reveal::ToTop => self.state.scroll_to(ListOffset {
+                item_ix: list_ix,
+                offset_in_item: px(0.),
+            }),
             Reveal::By(distance) => {
                 if let Some(top) = top {
                     self.state.scroll_to(top);
@@ -607,7 +706,10 @@ impl MessageScroller {
                 // its end to the view's bottom (`finish_reveal`), the least
                 // distance. gpui's `scroll_to_reveal_item` counts an
                 // unmeasured item as no height, leaving it under the view.
-                self.state.scroll_to(ListOffset { item_ix: list_ix, offset_in_item: px(0.) });
+                self.state.scroll_to(ListOffset {
+                    item_ix: list_ix,
+                    offset_in_item: px(0.),
+                });
                 let below = first.is_none_or(|first| list_ix > first);
                 self.revealing = below.then_some(list_ix);
             }
@@ -626,12 +728,25 @@ impl MessageScroller {
         self.revealing = None;
         let (bounds, viewport) = {
             let drawn = self.drawn.borrow();
-            (drawn.items.iter().find(|(i, _)| *i == list_ix).map(|(_, b)| *b), drawn.viewport)
+            (
+                drawn
+                    .items
+                    .iter()
+                    .find(|(i, _)| *i == list_ix)
+                    .map(|(_, b)| *b),
+                drawn.viewport,
+            )
         };
         if let (Some(bounds), Some(viewport)) = (bounds, viewport)
-            && let Some(up) = end_at_bottom(f32::from(bounds.size.height), f32::from(viewport.size.height))
+            && let Some(up) = end_at_bottom(
+                f32::from(bounds.size.height),
+                f32::from(viewport.size.height),
+            )
         {
-            self.state.scroll_to(ListOffset { item_ix: list_ix, offset_in_item: viewport.top() - bounds.top() });
+            self.state.scroll_to(ListOffset {
+                item_ix: list_ix,
+                offset_in_item: viewport.top() - bounds.top(),
+            });
             self.state.scroll_by(px(-up));
         }
         // A frame tells the owner what is in view now.
@@ -657,11 +772,14 @@ impl Render for MessageScroller {
                 .relative()
                 .child(item)
                 .child(
-                    canvas(move |bounds, _, _| drawn.borrow_mut().items.push((ix, bounds)), |_, _, _, _| {})
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
+                    canvas(
+                        move |bounds, _, _| drawn.borrow_mut().items.push((ix, bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
                 )
                 .into_any_element()
         })
@@ -698,20 +816,31 @@ impl Render for MessageScroller {
                                 .find(|(ix, _)| *ix + 1 == count)
                                 .map(|(_, b)| f32::from(b.bottom()));
                             let top_in_view = top_shown
-                                && drawn.items.iter().any(|(ix, b)| *ix == 0 && b.bottom() > bounds.top());
+                                && drawn
+                                    .items
+                                    .iter()
+                                    .any(|(ix, b)| *ix == 0 && b.bottom() > bounds.top());
                             // The owner's items with any part in view.
                             let owners = drawn
                                 .items
                                 .iter()
                                 .filter(|(ix, b)| {
-                                    !(top_shown && *ix == 0) && b.bottom() > bounds.top() && b.top() < bounds.bottom()
+                                    !(top_shown && *ix == 0)
+                                        && b.bottom() > bounds.top()
+                                        && b.top() < bounds.bottom()
                                 })
                                 .map(|(ix, _)| ix - usize::from(top_shown));
-                            let in_view = owners.clone().min().zip(owners.max()).map_or(0..0, |(lo, hi)| lo..hi + 1);
+                            let in_view = owners
+                                .clone()
+                                .min()
+                                .zip(owners.max())
+                                .map_or(0..0, |(lo, hi)| lo..hi + 1);
                             (last_bottom, top_in_view, in_view)
                         };
                         if revealing.is_none() && told.as_ref() != Some(&in_view) {
-                            after_draw.update(cx, |this, _| this.items_in_view = Some(in_view.clone())).ok();
+                            after_draw
+                                .update(cx, |this, _| this.items_in_view = Some(in_view.clone()))
+                                .ok();
                             if let Some(on_view) = on_items_view.clone() {
                                 cx.defer(move |cx| on_view(in_view, cx));
                             }
@@ -725,11 +854,15 @@ impl Render for MessageScroller {
                             }
                         }
                         if follow.after_draw(last_bottom, f32::from(bounds.bottom())) != follow {
-                            after_draw.update(cx, |this, cx| this.scroll_to_end(cx)).ok();
+                            after_draw
+                                .update(cx, |this, cx| this.scroll_to_end(cx))
+                                .ok();
                         } else if let Some(ix) = revealing {
                             let finish = after_draw.clone();
                             cx.defer(move |cx| {
-                                finish.update(cx, |this, cx| this.finish_reveal(ix, cx)).ok();
+                                finish
+                                    .update(cx, |this, cx| this.finish_reveal(ix, cx))
+                                    .ok();
                             });
                         } else if settling {
                             // After the frame, so its notify draws another.
@@ -747,22 +880,32 @@ impl Render for MessageScroller {
                 .size_full(),
             )
             .children((self.follow == Follow::Away).then(|| {
-                div().absolute().bottom_4().left_0().right_0().flex().justify_center().child(
-                    Button::icon_only("message-scroller-end", Icon::ArrowDown)
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::IconSm)
-                        .rounded_full()
-                        .on_click(move |_, _, cx| {
-                            scroller.update(cx, |this, cx| this.scroll_to_end(cx)).ok();
-                        }),
-                )
+                div()
+                    .absolute()
+                    .bottom_4()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        Button::icon_only("message-scroller-end", Icon::ArrowDown)
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::IconSm)
+                            .rounded_full()
+                            .on_click(move |_, _, cx| {
+                                scroller.update(cx, |this, cx| this.scroll_to_end(cx)).ok();
+                            }),
+                    )
             }))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext, Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase, VisualTestContext, point};
+    use gpui::{
+        AppContext, Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase,
+        VisualTestContext, point,
+    };
 
     use super::*;
     use crate::test_support;
@@ -780,12 +923,24 @@ mod tests {
         // Down within a page of the end goes there and follows it.
         assert_eq!(page_scroll(Down, 300., None, Some(120.)), PageScroll::ToEnd);
         assert_eq!(page_scroll(Down, 300., None, Some(0.)), PageScroll::ToEnd);
-        assert_eq!(page_scroll(Down, 300., None, Some(900.)), PageScroll::By(300.));
-        assert_eq!(page_scroll(Down, 300., Some(0.), None), PageScroll::By(300.));
+        assert_eq!(
+            page_scroll(Down, 300., None, Some(900.)),
+            PageScroll::By(300.)
+        );
+        assert_eq!(
+            page_scroll(Down, 300., Some(0.), None),
+            PageScroll::By(300.)
+        );
         // Up a page, what is left, or nothing at the top.
         assert_eq!(page_scroll(Up, 300., None, None), PageScroll::By(-300.));
-        assert_eq!(page_scroll(Up, 300., Some(120.), None), PageScroll::By(-120.));
-        assert_eq!(page_scroll(Up, 300., Some(0.), Some(50.)), PageScroll::Nothing);
+        assert_eq!(
+            page_scroll(Up, 300., Some(120.), None),
+            PageScroll::By(-120.)
+        );
+        assert_eq!(
+            page_scroll(Up, 300., Some(0.), Some(50.)),
+            PageScroll::Nothing
+        );
     }
 
     /// Twenty items 50px tall in a 300px view, each growable.
@@ -795,11 +950,18 @@ mod tests {
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(400.)).h(px(300.)).flex().flex_col().child(self.scroller.clone())
+            div()
+                .w(px(400.))
+                .h(px(300.))
+                .flex()
+                .flex_col()
+                .child(self.scroller.clone())
         }
     }
 
-    fn host(heights: Rc<RefCell<Vec<f32>>>) -> (Entity<MessageScroller>, &'static mut VisualTestContext) {
+    fn host(
+        heights: Rc<RefCell<Vec<f32>>>,
+    ) -> (Entity<MessageScroller>, &'static mut VisualTestContext) {
         let mut app = test_support::app();
         let (host, cx) = app.add_window_view(move |_, cx| {
             let count = heights.borrow().len();
@@ -807,7 +969,12 @@ mod tests {
             let scroller = cx.new(|cx| {
                 MessageScroller::new(
                     count,
-                    move |ix, _, _| div().h(px(heights.borrow()[ix])).w_full().into_any_element(),
+                    move |ix, _, _| {
+                        div()
+                            .h(px(heights.borrow()[ix]))
+                            .w_full()
+                            .into_any_element()
+                    },
                     cx,
                 )
             });
@@ -819,8 +986,19 @@ mod tests {
         (scroller, cx)
     }
 
-    fn item_bounds(scroller: &Entity<MessageScroller>, ix: usize, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
-        scroller.read_with(cx, |s, _| s.drawn.borrow().items.iter().find(|(i, _)| *i == ix).map(|(_, b)| *b))
+    fn item_bounds(
+        scroller: &Entity<MessageScroller>,
+        ix: usize,
+        cx: &mut VisualTestContext,
+    ) -> Option<Bounds<Pixels>> {
+        scroller.read_with(cx, |s, _| {
+            s.drawn
+                .borrow()
+                .items
+                .iter()
+                .find(|(i, _)| *i == ix)
+                .map(|(_, b)| *b)
+        })
     }
 
     fn redraw(scroller: &Entity<MessageScroller>, cx: &mut VisualTestContext) {
@@ -840,7 +1018,10 @@ mod tests {
         cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(19..20, 1, cx)));
         cx.run_until_parked();
         let last = item_bounds(&scroller, 19, cx).expect("the last item in view");
-        assert_eq!((f32::from(last.bottom()), f32::from(last.size.height)), (300., 250.));
+        assert_eq!(
+            (f32::from(last.bottom()), f32::from(last.size.height)),
+            (300., 250.)
+        );
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
     }
 
@@ -877,7 +1058,10 @@ mod tests {
         cx.simulate_click(button, Modifiers::none());
         redraw(&scroller, cx);
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
-        assert_eq!(item_bounds(&scroller, 20, cx).map(|b| f32::from(b.bottom())), Some(300.));
+        assert_eq!(
+            item_bounds(&scroller, 20, cx).map(|b| f32::from(b.bottom())),
+            Some(300.)
+        );
     }
 
     /// Page up leaves the end and page down comes back to it.
@@ -897,7 +1081,10 @@ mod tests {
         cx.update(|_, cx| scroller.update(cx, |s, cx| s.scroll_page(PageDirection::Down, cx)));
         cx.run_until_parked();
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
-        assert_eq!(item_bounds(&scroller, 19, cx).map(|b| f32::from(b.bottom())), Some(300.));
+        assert_eq!(
+            item_bounds(&scroller, 19, cx).map(|b| f32::from(b.bottom())),
+            Some(300.)
+        );
     }
 
     #[test]
@@ -913,7 +1100,11 @@ mod tests {
     /// the top row's view changes as the callback saw them.
     fn host_with_top(
         heights: Rc<RefCell<Vec<f32>>>,
-    ) -> (Entity<MessageScroller>, Rc<RefCell<Vec<bool>>>, &'static mut VisualTestContext) {
+    ) -> (
+        Entity<MessageScroller>,
+        Rc<RefCell<Vec<bool>>>,
+        &'static mut VisualTestContext,
+    ) {
         let mut app = test_support::app();
         let seen: Rc<RefCell<Vec<bool>>> = Rc::default();
         let views = seen.clone();
@@ -924,7 +1115,12 @@ mod tests {
             let scroller = cx.new(|cx| {
                 let mut scroller = MessageScroller::new(
                     count,
-                    move |ix, _, _| div().h(px(heights.borrow()[ix])).w_full().into_any_element(),
+                    move |ix, _, _| {
+                        div()
+                            .h(px(heights.borrow()[ix]))
+                            .w_full()
+                            .into_any_element()
+                    },
                     cx,
                 )
                 .with_top_row(|_, _| div().h(px(40.)).w_full().into_any_element())
@@ -941,8 +1137,15 @@ mod tests {
     }
 
     /// Items spliced in at the owner's start, with heights of 50px.
-    fn prepend(scroller: &Entity<MessageScroller>, heights: &Rc<RefCell<Vec<f32>>>, count: usize, cx: &mut VisualTestContext) {
-        heights.borrow_mut().splice(0..0, std::iter::repeat_n(50., count));
+    fn prepend(
+        scroller: &Entity<MessageScroller>,
+        heights: &Rc<RefCell<Vec<f32>>>,
+        count: usize,
+        cx: &mut VisualTestContext,
+    ) {
+        heights
+            .borrow_mut()
+            .splice(0..0, std::iter::repeat_n(50., count));
         cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(0..0, count, cx)));
         cx.run_until_parked();
     }
@@ -980,27 +1183,53 @@ mod tests {
             // Following the end: the last item stays at the bottom.
             let end = item_bounds(&scroller, last, cx).expect("the end shows first");
             prepend(&scroller, &heights, 3, cx);
-            assert_eq!(item_bounds(&scroller, last + 3, cx), Some(end), "working: {working}");
+            assert_eq!(
+                item_bounds(&scroller, last + 3, cx),
+                Some(end),
+                "working: {working}"
+            );
             assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
 
             // Away, the row out of view: nothing in view moves.
-            scroll_to(&scroller, ListOffset { item_ix: 8, offset_in_item: px(20.) }, cx);
+            scroll_to(
+                &scroller,
+                ListOffset {
+                    item_ix: 8,
+                    offset_in_item: px(20.),
+                },
+                cx,
+            );
             let shown = item_bounds(&scroller, 10, cx).expect("item 10 in view");
             assert!(!scroller.read_with(cx, |s, _| s.top_row_in_view()));
             prepend(&scroller, &heights, 3, cx);
-            assert_eq!(item_bounds(&scroller, 13, cx), Some(shown), "working: {working}");
+            assert_eq!(
+                item_bounds(&scroller, 13, cx),
+                Some(shown),
+                "working: {working}"
+            );
             assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::Away);
 
             // Away, the row in view (scrolled 10px into it): the first item
             // goes to the top, 30px up, and the row and the new items are
             // above the view.
-            scroll_to(&scroller, ListOffset { item_ix: 0, offset_in_item: px(10.) }, cx);
+            scroll_to(
+                &scroller,
+                ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(10.),
+                },
+                cx,
+            );
             assert!(scroller.read_with(cx, |s, _| s.top_row_in_view()));
             let first = item_bounds(&scroller, 1, cx).expect("the first item in view");
             assert_eq!(f32::from(first.top()), 30.);
             prepend(&scroller, &heights, 3, cx);
             let moved = item_bounds(&scroller, 4, cx).expect("the item that was first");
-            assert_eq!((f32::from(moved.top()), moved.size), (0., first.size), "working: {working}");
+            assert_eq!(
+                (f32::from(moved.top()), moved.size),
+                (0., first.size),
+                "working: {working}"
+            );
             assert_eq!(item_bounds(&scroller, 0, cx), None);
             assert!(!scroller.read_with(cx, |s, _| s.top_row_in_view()));
         }
@@ -1015,7 +1244,11 @@ mod tests {
     fn the_top_after_a_splice() {
         // a_splice_before_the_top_shifts_it_and_keeps_its_offset
         assert_eq!(top_after_splice(top(5, 12.), 1..3, 4), top(7, 12.));
-        assert_eq!(top_after_splice(top(5, 12.), 5..5, 2), top(7, 12.), "an insert at the top's index goes before it");
+        assert_eq!(
+            top_after_splice(top(5, 12.), 5..5, 2),
+            top(7, 12.),
+            "an insert at the top's index goes before it"
+        );
         assert_eq!(top_after_splice(top(5, 12.), 0..2, 0), top(3, 12.));
         // a_splice_after_the_top_leaves_it
         assert_eq!(top_after_splice(top(5, 12.), 6..8, 1), top(5, 12.));
@@ -1023,7 +1256,11 @@ mod tests {
         // a_splice_that_replaces_the_top_keeps_its_item_and_offset
         assert_eq!(top_after_splice(top(5, 12.), 5..6, 1), top(5, 12.));
         assert_eq!(top_after_splice(top(5, 12.), 3..8, 6), top(5, 12.));
-        assert_eq!(top_after_splice(top(0, 12.), 0..1, 1), top(0, 12.), "the top row replaced by itself");
+        assert_eq!(
+            top_after_splice(top(0, 12.), 0..1, 1),
+            top(0, 12.),
+            "the top row replaced by itself"
+        );
         // a_splice_that_shortens_past_the_top_keeps_the_last_new_item
         assert_eq!(top_after_splice(top(6, 12.), 3..8, 2), top(4, 12.));
         // a_splice_that_removes_the_top_puts_the_next_item_at_the_top
@@ -1035,14 +1272,68 @@ mod tests {
     #[test]
     fn settling_an_anchor() {
         // an_item_that_grew_needs_no_settling
-        assert_eq!(super::settle_anchor(Anchor::Offset { item: 3, offset: 200. }, 600.), None);
-        assert_eq!(super::settle_anchor(Anchor::Offset { item: 3, offset: 200. }, 200.5), None);
+        assert_eq!(
+            super::settle_anchor(
+                Anchor::Offset {
+                    item: 3,
+                    offset: 200.
+                },
+                600.
+            ),
+            None
+        );
+        assert_eq!(
+            super::settle_anchor(
+                Anchor::Offset {
+                    item: 3,
+                    offset: 200.
+                },
+                200.5
+            ),
+            None
+        );
         // an_item_shrunk_under_its_offset_gives_the_top_to_the_next_item
-        assert_eq!(super::settle_anchor(Anchor::Offset { item: 3, offset: 400. }, 100.), Some(top(4, 0.)));
-        assert_eq!(super::settle_anchor(Anchor::Offset { item: 3, offset: 100. }, 100.), Some(top(4, 0.)));
+        assert_eq!(
+            super::settle_anchor(
+                Anchor::Offset {
+                    item: 3,
+                    offset: 400.
+                },
+                100.
+            ),
+            Some(top(4, 0.))
+        );
+        assert_eq!(
+            super::settle_anchor(
+                Anchor::Offset {
+                    item: 3,
+                    offset: 100.
+                },
+                100.
+            ),
+            Some(top(4, 0.))
+        );
         // a_fraction_settles_at_the_new_height
-        assert_eq!(super::settle_anchor(Anchor::Fraction { item: 5, fraction: 0.4 }, 200.), Some(top(5, 80.)));
-        assert_eq!(super::settle_anchor(Anchor::Fraction { item: 5, fraction: 0.4 }, 50.), Some(top(5, 20.)));
+        assert_eq!(
+            super::settle_anchor(
+                Anchor::Fraction {
+                    item: 5,
+                    fraction: 0.4
+                },
+                200.
+            ),
+            Some(top(5, 80.))
+        );
+        assert_eq!(
+            super::settle_anchor(
+                Anchor::Fraction {
+                    item: 5,
+                    fraction: 0.4
+                },
+                50.
+            ),
+            Some(top(5, 20.))
+        );
     }
 
     /// Rule 6, in the owner's indices (`inserts_at_start`).
@@ -1050,20 +1341,43 @@ mod tests {
     fn an_insert_at_the_start() {
         // only_an_insert_at_the_owners_first_item_counts
         assert!(super::inserts_at_start(&(0..0), 3));
-        assert!(super::inserts_at_start(&(0..2), 5), "a replay that adds items");
-        assert!(!super::inserts_at_start(&(0..3), 1), "a replay that shortens");
-        assert!(!super::inserts_at_start(&(0..1), 1), "the first item replaced by itself");
+        assert!(
+            super::inserts_at_start(&(0..2), 5),
+            "a replay that adds items"
+        );
+        assert!(
+            !super::inserts_at_start(&(0..3), 1),
+            "a replay that shortens"
+        );
+        assert!(
+            !super::inserts_at_start(&(0..1), 1),
+            "the first item replaced by itself"
+        );
         assert!(!super::inserts_at_start(&(4..4), 2), "an insert further on");
         assert!(!super::inserts_at_start(&(0..0), 0));
     }
 
     /// Twenty 50px items with item 3 `tall`, scrolled `into` px into item 3.
-    fn away_in_a_tall_item(tall: f32, into: f32) -> (Entity<MessageScroller>, Rc<RefCell<Vec<f32>>>, &'static mut VisualTestContext) {
+    fn away_in_a_tall_item(
+        tall: f32,
+        into: f32,
+    ) -> (
+        Entity<MessageScroller>,
+        Rc<RefCell<Vec<f32>>>,
+        &'static mut VisualTestContext,
+    ) {
         let mut items = vec![50.; 20];
         items[3] = tall;
         let heights = Rc::new(RefCell::new(items));
         let (scroller, cx) = host(heights.clone());
-        scroll_to(&scroller, ListOffset { item_ix: 3, offset_in_item: px(into) }, cx);
+        scroll_to(
+            &scroller,
+            ListOffset {
+                item_ix: 3,
+                offset_in_item: px(into),
+            },
+            cx,
+        );
         (scroller, heights, cx)
     }
 
@@ -1078,7 +1392,10 @@ mod tests {
         cx.update(|_, cx| scroller.update(cx, |s, cx| s.splice(3..4, 1, cx)));
         cx.run_until_parked();
         let after = item_bounds(&scroller, 3, cx).expect("item 3 at the top");
-        assert_eq!((f32::from(after.top()), f32::from(after.size.height)), (-200., 600.));
+        assert_eq!(
+            (f32::from(after.top()), f32::from(after.size.height)),
+            (-200., 600.)
+        );
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::Away);
     }
 
@@ -1104,7 +1421,10 @@ mod tests {
     fn a_prepend_while_following_clears_the_top_row_until_a_frame_shows_it() {
         let heights = Rc::new(RefCell::new(vec![50.; 3]));
         let (scroller, seen, cx) = host_with_top(heights.clone());
-        assert!(scroller.read_with(cx, |s, _| s.top_row_in_view()), "a short list shows its row");
+        assert!(
+            scroller.read_with(cx, |s, _| s.top_row_in_view()),
+            "a short list shows its row"
+        );
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
         heights.borrow_mut().insert(0, 50.);
         // Read before the test context draws the frame the splice asks for.
@@ -1116,8 +1436,15 @@ mod tests {
         });
         assert!(!in_view, "unknown until a frame shows it");
         cx.run_until_parked();
-        assert!(scroller.read_with(cx, |s, _| s.top_row_in_view()), "the frame shows it again");
-        assert_eq!(*seen.borrow(), [true, true], "the owner hears it come into view again");
+        assert!(
+            scroller.read_with(cx, |s, _| s.top_row_in_view()),
+            "the frame shows it again"
+        );
+        assert_eq!(
+            *seen.borrow(),
+            [true, true],
+            "the owner hears it come into view again"
+        );
     }
 
     /// The spec's "Every item measured again" (rule 8): 40% into item 5,
@@ -1128,16 +1455,39 @@ mod tests {
     fn remeasuring_every_item_keeps_the_top_item_at_its_fraction() {
         let heights = Rc::new(RefCell::new(vec![100.; 20]));
         let (scroller, cx) = host(heights.clone());
-        scroll_to(&scroller, ListOffset { item_ix: 5, offset_in_item: px(40.) }, cx);
-        assert_eq!(item_bounds(&scroller, 5, cx).map(|b| f32::from(b.top())), Some(-40.));
+        scroll_to(
+            &scroller,
+            ListOffset {
+                item_ix: 5,
+                offset_in_item: px(40.),
+            },
+            cx,
+        );
+        assert_eq!(
+            item_bounds(&scroller, 5, cx).map(|b| f32::from(b.top())),
+            Some(-40.)
+        );
         heights.borrow_mut().iter_mut().for_each(|h| *h *= 2.);
         cx.update(|_, cx| scroller.update(cx, |s, cx| s.remeasure_all(cx)));
         cx.run_until_parked();
         let fifth = item_bounds(&scroller, 5, cx).expect("item 5 at the top");
-        assert_eq!((f32::from(fifth.top()), f32::from(fifth.size.height)), (-80., 200.));
+        assert_eq!(
+            (f32::from(fifth.top()), f32::from(fifth.size.height)),
+            (-80., 200.)
+        );
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::Away);
-        scroll_to(&scroller, ListOffset { item_ix: 1, offset_in_item: px(0.) }, cx);
-        assert_eq!(item_bounds(&scroller, 1, cx).map(|b| f32::from(b.size.height)), Some(200.));
+        scroll_to(
+            &scroller,
+            ListOffset {
+                item_ix: 1,
+                offset_in_item: px(0.),
+            },
+            cx,
+        );
+        assert_eq!(
+            item_bounds(&scroller, 1, cx).map(|b| f32::from(b.size.height)),
+            Some(200.)
+        );
     }
 
     /// Rule 8 while following: the end stays in view.
@@ -1149,7 +1499,10 @@ mod tests {
         cx.update(|_, cx| scroller.update(cx, |s, cx| s.remeasure_all(cx)));
         cx.run_until_parked();
         let last = item_bounds(&scroller, 19, cx).expect("the end in view");
-        assert_eq!((f32::from(last.bottom()), f32::from(last.size.height)), (300., 100.));
+        assert_eq!(
+            (f32::from(last.bottom()), f32::from(last.size.height)),
+            (300., 100.)
+        );
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
     }
 
@@ -1159,7 +1512,11 @@ mod tests {
     fn an_item_drawn_whole_is_in_view() {
         assert_eq!(reveal_plan(Some((0., 50.)), (0., 300.)), Reveal::InView);
         assert_eq!(reveal_plan(Some((250., 300.)), (0., 300.)), Reveal::InView);
-        assert_eq!(reveal_plan(Some((-0.4, 299.6)), (0., 300.)), Reveal::InView, "within half a pixel");
+        assert_eq!(
+            reveal_plan(Some((-0.4, 299.6)), (0., 300.)),
+            Reveal::InView,
+            "within half a pixel"
+        );
     }
 
     #[test]
@@ -1171,9 +1528,21 @@ mod tests {
 
     #[test]
     fn an_item_cut_at_either_edge_or_undrawn_scrolls() {
-        assert_eq!(reveal_plan(Some((-20., 30.)), (0., 300.)), Reveal::ToTop, "cut at the top");
-        assert_eq!(reveal_plan(Some((280., 330.)), (0., 300.)), Reveal::By(30.), "cut at the bottom: the least distance");
-        assert_eq!(reveal_plan(Some((200., 600.)), (0., 300.)), Reveal::ToTop, "taller than the view: its top");
+        assert_eq!(
+            reveal_plan(Some((-20., 30.)), (0., 300.)),
+            Reveal::ToTop,
+            "cut at the top"
+        );
+        assert_eq!(
+            reveal_plan(Some((280., 330.)), (0., 300.)),
+            Reveal::By(30.),
+            "cut at the bottom: the least distance"
+        );
+        assert_eq!(
+            reveal_plan(Some((200., 600.)), (0., 300.)),
+            Reveal::ToTop,
+            "taller than the view: its top"
+        );
         assert_eq!(reveal_plan(Some((-100., 400.)), (0., 300.)), Reveal::ToTop);
         assert_eq!(reveal_plan(None, (0., 300.)), Reveal::Undrawn);
     }
@@ -1189,10 +1558,21 @@ mod tests {
     fn revealing_an_item_above_the_view_puts_its_top_at_the_top_and_shows_the_button() {
         let heights = Rc::new(RefCell::new(vec![50.; 20]));
         let (scroller, cx) = host(heights);
-        assert_eq!(item_bounds(&scroller, 5, cx), None, "item 5 isn't drawn at the end");
+        assert_eq!(
+            item_bounds(&scroller, 5, cx),
+            None,
+            "item 5 isn't drawn at the end"
+        );
         reveal(&scroller, 5, cx);
-        assert_eq!(item_bounds(&scroller, 5, cx).map(|b| f32::from(b.top())), Some(0.));
-        assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::Away, "the button shows while away");
+        assert_eq!(
+            item_bounds(&scroller, 5, cx).map(|b| f32::from(b.top())),
+            Some(0.)
+        );
+        assert_eq!(
+            scroller.read_with(cx, |s, _| s.follow()),
+            Follow::Away,
+            "the button shows while away"
+        );
     }
 
     /// Revealing an item below the view that no frame has measured yet puts
@@ -1206,19 +1586,37 @@ mod tests {
         let (host, cx) = app.add_window_view(move |_, cx| {
             let told = told.clone();
             let scroller = cx.new(|cx| {
-                MessageScroller::new(40, move |_, _, _| div().h(px(50.)).w_full().into_any_element(), cx)
-                    .on_items_view(move |range, _| told.borrow_mut().push(range))
+                MessageScroller::new(
+                    40,
+                    move |_, _, _| div().h(px(50.)).w_full().into_any_element(),
+                    cx,
+                )
+                .on_items_view(move |range, _| told.borrow_mut().push(range))
             });
             Host { scroller }
         });
         let scroller = host.read_with(cx, |host, _| host.scroller.clone());
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
         cx.run_until_parked();
-        scroll_to(&scroller, ListOffset { item_ix: 0, offset_in_item: px(0.) }, cx);
+        scroll_to(
+            &scroller,
+            ListOffset {
+                item_ix: 0,
+                offset_in_item: px(0.),
+            },
+            cx,
+        );
         seen.borrow_mut().clear();
         reveal(&scroller, 20, cx);
-        assert_eq!(item_bounds(&scroller, 20, cx).map(|b| f32::from(b.bottom())), Some(300.));
-        assert_eq!(seen.borrow().as_slice(), std::slice::from_ref(&(15..21)), "told once, where it settled");
+        assert_eq!(
+            item_bounds(&scroller, 20, cx).map(|b| f32::from(b.bottom())),
+            Some(300.)
+        );
+        assert_eq!(
+            seen.borrow().as_slice(),
+            std::slice::from_ref(&(15..21)),
+            "told once, where it settled"
+        );
     }
 
     /// The spec's "Already in view": nothing moves.
@@ -1238,11 +1636,21 @@ mod tests {
     fn revealing_the_last_item_while_away_follows_the_end_again() {
         let heights = Rc::new(RefCell::new(vec![50.; 20]));
         let (scroller, cx) = host(heights);
-        scroll_to(&scroller, ListOffset { item_ix: 5, offset_in_item: px(0.) }, cx);
+        scroll_to(
+            &scroller,
+            ListOffset {
+                item_ix: 5,
+                offset_in_item: px(0.),
+            },
+            cx,
+        );
         assert_eq!(item_bounds(&scroller, 19, cx), None);
         reveal(&scroller, 19, cx);
         redraw(&scroller, cx);
-        assert_eq!(item_bounds(&scroller, 19, cx).map(|b| f32::from(b.bottom())), Some(300.));
+        assert_eq!(
+            item_bounds(&scroller, 19, cx).map(|b| f32::from(b.bottom())),
+            Some(300.)
+        );
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::AtEnd);
     }
 
@@ -1256,7 +1664,10 @@ mod tests {
         let cut = item_bounds(&scroller, 15, cx).expect("item 15 cut at the top");
         assert_eq!(f32::from(cut.top()), -50.);
         reveal(&scroller, 15, cx);
-        assert_eq!(item_bounds(&scroller, 15, cx).map(|b| f32::from(b.top())), Some(0.));
+        assert_eq!(
+            item_bounds(&scroller, 15, cx).map(|b| f32::from(b.top())),
+            Some(0.)
+        );
         assert_eq!(scroller.read_with(cx, |s, _| s.follow()), Follow::Away);
     }
 
@@ -1272,8 +1683,17 @@ mod tests {
             let heights = heights.clone();
             let told = told.clone();
             let scroller = cx.new(|cx| {
-                MessageScroller::new(20, move |ix, _, _| div().h(px(heights.borrow()[ix])).w_full().into_any_element(), cx)
-                    .on_items_view(move |range, _| told.borrow_mut().push(range))
+                MessageScroller::new(
+                    20,
+                    move |ix, _, _| {
+                        div()
+                            .h(px(heights.borrow()[ix]))
+                            .w_full()
+                            .into_any_element()
+                    },
+                    cx,
+                )
+                .on_items_view(move |range, _| told.borrow_mut().push(range))
             });
             Host { scroller }
         });
@@ -1283,7 +1703,14 @@ mod tests {
         assert_eq!(seen.borrow().as_slice(), std::slice::from_ref(&(14..20)));
         redraw(&scroller, cx);
         assert_eq!(seen.borrow().len(), 1, "the same items: nothing to tell");
-        scroll_to(&scroller, ListOffset { item_ix: 3, offset_in_item: px(25.) }, cx);
+        scroll_to(
+            &scroller,
+            ListOffset {
+                item_ix: 3,
+                offset_in_item: px(25.),
+            },
+            cx,
+        );
         assert_eq!(*seen.borrow(), [14..20, 3..10]);
     }
 
@@ -1293,12 +1720,22 @@ mod tests {
     fn a_page_up_reaches_the_top_row() {
         let heights = Rc::new(RefCell::new(vec![50.; 20]));
         let (scroller, seen, cx) = host_with_top(heights);
-        scroll_to(&scroller, ListOffset { item_ix: 1, offset_in_item: px(0.) }, cx);
+        scroll_to(
+            &scroller,
+            ListOffset {
+                item_ix: 1,
+                offset_in_item: px(0.),
+            },
+            cx,
+        );
         assert!(!scroller.read_with(cx, |s, _| s.top_row_in_view()));
         cx.update(|_, cx| scroller.update(cx, |s, cx| s.scroll_page(PageDirection::Up, cx)));
         redraw(&scroller, cx);
         assert!(scroller.read_with(cx, |s, _| s.top_row_in_view()));
-        assert_eq!(item_bounds(&scroller, 0, cx).map(|b| f32::from(b.top())), Some(0.));
+        assert_eq!(
+            item_bounds(&scroller, 0, cx).map(|b| f32::from(b.top())),
+            Some(0.)
+        );
         // A page down takes it out of view again; hiding it takes it out
         // of the list.
         cx.update(|_, cx| scroller.update(cx, |s, cx| s.scroll_page(PageDirection::Down, cx)));
@@ -1307,6 +1744,9 @@ mod tests {
         assert_eq!(*seen.borrow(), [true, false]);
         cx.update(|_, cx| scroller.update(cx, |s, cx| s.show_top_row(false, cx)));
         redraw(&scroller, cx);
-        assert_eq!(scroller.read_with(cx, |s, _| (s.item_count(), s.state.item_count())), (20, 20));
+        assert_eq!(
+            scroller.read_with(cx, |s, _| (s.item_count(), s.state.item_count())),
+            (20, 20)
+        );
     }
 }

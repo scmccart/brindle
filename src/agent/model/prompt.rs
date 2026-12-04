@@ -6,8 +6,8 @@ use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{AgentState, Slot};
 use brindle_remote_protocol::client::OptionValue;
 
-use super::{ChatModel, SessionHandle};
 use super::phase::{AgentPhase, DisabledWhy, Link, PromptStatus, SessionLife};
+use super::{ChatModel, SessionHandle};
 
 /// Why enter sends nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,10 +51,16 @@ pub enum Submit {
     /// An option command (OpenSpec change `agents-commands`, decision 6):
     /// ask the server to set option `option` (named `name`) to `value`,
     /// the input emptied, nothing sent to the agent or queued.
-    Set { option: String, name: String, value: OptionValue },
+    Set {
+        option: String,
+        name: String,
+        value: OptionValue,
+    },
     /// An option command alone: show option `option`'s choices, the input
     /// emptied.
-    Choose { option: String },
+    Choose {
+        option: String,
+    },
     Nothing(Why),
 }
 
@@ -97,19 +103,35 @@ impl ChatModel {
                 match (status_from, self.link, self.handle) {
                     (StatusFrom::Replay, _, _) => First::Draft(text),
                     (StatusFrom::Unchanged | StatusFrom::Live, Link::Reconnecting, _)
-                    | (StatusFrom::Unchanged | StatusFrom::Live, Link::Up, SessionHandle::Starting) => return None,
-                    (StatusFrom::Unchanged | StatusFrom::Live, Link::Up, SessionHandle::Running) if shown => {
-                        First::SendIfUnchanged(text)
-                    }
-                    (StatusFrom::Unchanged | StatusFrom::Live, Link::Up, SessionHandle::Running) => First::Send(text),
+                    | (
+                        StatusFrom::Unchanged | StatusFrom::Live,
+                        Link::Up,
+                        SessionHandle::Starting,
+                    ) => return None,
+                    (
+                        StatusFrom::Unchanged | StatusFrom::Live,
+                        Link::Up,
+                        SessionHandle::Running,
+                    ) if shown => First::SendIfUnchanged(text),
+                    (
+                        StatusFrom::Unchanged | StatusFrom::Live,
+                        Link::Up,
+                        SessionHandle::Running,
+                    ) => First::Send(text),
                 }
             }
             (
                 AgentPhase::Connecting
-                | AgentPhase::Live(AgentState::Starting | AgentState::LoggingIn { .. } | AgentState::Choosing { .. }),
+                | AgentPhase::Live(
+                    AgentState::Starting
+                    | AgentState::LoggingIn { .. }
+                    | AgentState::Choosing { .. },
+                ),
                 SessionLife::Open,
             ) => return None,
-            (AgentPhase::Live(AgentState::LoginRequired { .. }), SessionLife::Open) if self.logins_usable() => {
+            (AgentPhase::Live(AgentState::LoginRequired { .. }), SessionLife::Open)
+                if self.logins_usable() =>
+            {
                 if shown {
                     return None;
                 }
@@ -151,9 +173,17 @@ impl ChatModel {
         // decision 6): carried out during a turn too, never queued.
         if !composing && let Some(local) = self.local(draft) {
             return match local {
-                Local::Set { option, name, value } => {
+                Local::Set {
+                    option,
+                    name,
+                    value,
+                } => {
                     self.refusal = None;
-                    Submit::Set { option, name, value }
+                    Submit::Set {
+                        option,
+                        name,
+                        value,
+                    }
                 }
                 Local::Choose { option } => {
                     self.refusal = None;
@@ -208,18 +238,36 @@ mod tests {
     #[test]
     fn the_first_prompt_is_sent_once_on_the_first_live_ready() {
         let mut zone = Zone::new(Some("run the tests"));
-        assert_eq!(zone.feed(&[agent_state(AgentState::Starting)]).first, None, "not yet");
-        assert_eq!(zone.feed(&[ready()]).first, Some(First::Send("run the tests".into())));
+        assert_eq!(
+            zone.feed(&[agent_state(AgentState::Starting)]).first,
+            None,
+            "not yet"
+        );
+        assert_eq!(
+            zone.feed(&[ready()]).first,
+            Some(First::Send("run the tests".into()))
+        );
         assert_eq!(zone.feed(&[ready()]).first, None, "once");
         assert_eq!(zone.model.ended().first, None);
 
         let mut zone = Zone::new(Some("run the tests"));
         zone.model.set_link(Link::Reconnecting);
-        assert_eq!(zone.feed(&[ready()]).first, None, "held back while reconnecting");
-        assert_eq!(zone.model.set_link(Link::Up).first, Some(First::Send("run the tests".into())));
+        assert_eq!(
+            zone.feed(&[ready()]).first,
+            None,
+            "held back while reconnecting"
+        );
+        assert_eq!(
+            zone.model.set_link(Link::Up).first,
+            Some(First::Send("run the tests".into()))
+        );
 
         let mut zone = Zone::new(None);
-        assert_eq!(zone.feed(&[ready()]).first, None, "a restored or attached zone has none");
+        assert_eq!(
+            zone.feed(&[ready()]).first,
+            None,
+            "a restored or attached zone has none"
+        );
     }
 
     /// Decision 3: a replay never sends it; every failure leaves it as the
@@ -228,20 +276,41 @@ mod tests {
     fn the_first_prompt_becomes_the_draft_on_a_failure_or_a_replay() {
         let draft = Some(First::Draft("run the tests".into()));
         let mut zone = Zone::new(Some("run the tests"));
-        assert_eq!(zone.replay(&[ready()]).first, draft, "never sent from a replay");
+        assert_eq!(
+            zone.replay(&[ready()]).first,
+            draft,
+            "never sent from a replay"
+        );
 
         let failed = [
-            AgentState::LoginRequired { message: "log in".into(), methods: Vec::new() },
-            AgentState::Failed { message: "bad".into() },
-            AgentState::Exited { code: Some(1), stderr: String::new() },
+            AgentState::LoginRequired {
+                message: "log in".into(),
+                methods: Vec::new(),
+            },
+            AgentState::Failed {
+                message: "bad".into(),
+            },
+            AgentState::Exited {
+                code: Some(1),
+                stderr: String::new(),
+            },
         ];
         for state in failed {
             let mut zone = Zone::new(Some("run the tests"));
-            assert_eq!(zone.feed(&[agent_state(state.clone())]).first, draft, "{state:?}");
+            assert_eq!(
+                zone.feed(&[agent_state(state.clone())]).first,
+                draft,
+                "{state:?}"
+            );
             assert_eq!(zone.feed(&[ready()]).first, None, "and never sent later");
         }
         let mut zone = Zone::new(Some("run the tests"));
-        assert_eq!(zone.model.not_started(StartFailure::NoServer("no helper".into())).first, draft);
+        assert_eq!(
+            zone.model
+                .not_started(StartFailure::NoServer("no helper".into()))
+                .first,
+            draft
+        );
         let mut zone = Zone::new(Some("run the tests"));
         assert_eq!(zone.model.lost("gone").first, draft);
         let mut zone = Zone::new(Some("run the tests"));
@@ -253,9 +322,13 @@ mod tests {
         // A refused send leaves it as the draft, with the refusal.
         let mut zone = Zone::new(Some("run the tests"));
         zone.feed(&[ready()]);
-        zone.model.sent(7, zone.model.sent_prompt("run the tests", true));
+        zone.model
+            .sent(7, zone.model.sent_prompt("run the tests", true));
         assert_eq!(zone.model.prompt_status(), PromptStatus::Submitted);
-        assert_eq!(zone.model.replied(7, Err("the agent isn't ready".into())), Replied::SetDraft("run the tests".into()));
+        assert_eq!(
+            zone.model.replied(7, Err("the agent isn't ready".into())),
+            Replied::SetDraft("run the tests".into())
+        );
         assert_eq!(zone.model.refusal(), Some("the agent isn't ready"));
     }
 
@@ -265,46 +338,89 @@ mod tests {
     fn a_new_prompt_beside_the_slot() {
         let mut zone = Zone::ready();
         zone.feed(&[queue(held(HoldReason::Cancelled))]);
-        assert_eq!(zone.model.submit("again", false), Submit::Send("again".into()), "no turn: held doesn't block");
+        assert_eq!(
+            zone.model.submit("again", false),
+            Submit::Send("again".into()),
+            "no turn: held doesn't block"
+        );
         zone.feed(&[turn(TurnState::Working)]);
         assert_eq!(zone.model.prompt_status(), PromptStatus::Streaming);
-        assert_eq!(zone.model.submit("again", false), Submit::Nothing(Why::AlreadyQueued));
+        assert_eq!(
+            zone.model.submit("again", false),
+            Submit::Nothing(Why::AlreadyQueued)
+        );
         assert_eq!(zone.model.refusal(), Some(ALREADY_QUEUED));
         zone.feed(&[queue(waiting())]);
-        assert_eq!(zone.model.submit("again", false), Submit::Nothing(Why::AlreadyQueued));
+        assert_eq!(
+            zone.model.submit("again", false),
+            Submit::Nothing(Why::AlreadyQueued)
+        );
         zone.feed(&[queue(Slot::Empty)]);
-        assert_eq!(zone.model.submit("again", false), Submit::Send("again".into()), "the server queues it");
+        assert_eq!(
+            zone.model.submit("again", false),
+            Submit::Send("again".into()),
+            "the server queues it"
+        );
         assert_eq!(zone.model.refusal(), None);
 
-        assert_eq!(zone.model.submit("again", true), Submit::Nothing(Why::Composing));
+        assert_eq!(
+            zone.model.submit("again", true),
+            Submit::Nothing(Why::Composing)
+        );
         assert_eq!(zone.model.submit(" \n", false), Submit::Nothing(Why::Blank));
         zone.model.sent(1, zone.model.sent_prompt("again", false));
-        assert_eq!(zone.model.submit("again", false), Submit::Nothing(Why::InFlight));
+        assert_eq!(
+            zone.model.submit("again", false),
+            Submit::Nothing(Why::InFlight)
+        );
         assert_eq!(zone.model.replied(1, Ok(())), Replied::ClearDraft);
         zone.model.sent(2, zone.model.sent_prompt("again", false));
-        assert_eq!(zone.model.replied(2, Err("no".into())), Replied::Nothing, "a refused prompt keeps the draft");
+        assert_eq!(
+            zone.model.replied(2, Err("no".into())),
+            Replied::Nothing,
+            "a refused prompt keeps the draft"
+        );
         assert_eq!(zone.model.refusal(), Some("no"));
-        assert_eq!(zone.model.replied(2, Ok(())), Replied::Nothing, "answered once");
+        assert_eq!(
+            zone.model.replied(2, Ok(())),
+            Replied::Nothing,
+            "answered once"
+        );
         zone.model.set_link(Link::Reconnecting);
-        assert_eq!(zone.model.submit("again", false), Submit::Nothing(Why::NotReady(DisabledWhy::Reconnecting)));
-        assert_eq!(Zone::new(None).model.submit("hi", false), Submit::Nothing(Why::NotReady(DisabledWhy::Connecting)));
+        assert_eq!(
+            zone.model.submit("again", false),
+            Submit::Nothing(Why::NotReady(DisabledWhy::Reconnecting))
+        );
+        assert_eq!(
+            Zone::new(None).model.submit("hi", false),
+            Submit::Nothing(Why::NotReady(DisabledWhy::Connecting))
+        );
     }
 
     /// Decision 9: no slot change touches the prompt input's draft.
     #[test]
     fn no_slot_change_alters_the_draft() {
         let mut zone = Zone::new(Some("first"));
-        assert_eq!(zone.feed(&[ready()]).first, Some(First::Send("first".into())));
+        assert_eq!(
+            zone.feed(&[ready()]).first,
+            Some(First::Send("first".into()))
+        );
         let mut slots = vec![Slot::Empty, waiting()];
         slots.extend(EVERY_HOLD.iter().cloned().map(held));
         for slot in slots.iter().chain(slots.iter().rev()) {
             let absorbed = zone.feed(&[queue(slot.clone())]);
             assert_eq!(absorbed.first, None, "{slot:?}");
-            assert!(absorbed.splices.is_empty() && absorbed.status.is_none(), "{slot:?}");
+            assert!(
+                absorbed.splices.is_empty() && absorbed.status.is_none(),
+                "{slot:?}"
+            );
         }
         zone.model.sent(3, Sent::Unqueue);
         zone.model.sent(4, Sent::Resend);
         assert_eq!(zone.model.replied(3, Ok(())), Replied::Nothing);
-        assert_eq!(zone.model.replied(4, Err("no prompt is held".into())), Replied::Nothing);
+        assert_eq!(
+            zone.model.replied(4, Err("no prompt is held".into())),
+            Replied::Nothing
+        );
     }
 }

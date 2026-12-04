@@ -38,13 +38,18 @@ pub fn word(text: &str, cursor: usize) -> Option<Mention> {
         .rev()
         .find(|(_, c)| c.is_whitespace())
         .map_or(0, |(at, c)| at + c.len_utf8());
-    let end = text[cursor..].find(char::is_whitespace).map_or(text.len(), |at| cursor + at);
+    let end = text[cursor..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |at| cursor + at);
     let found = &text[start..end];
     let rest = found.strip_prefix('@')?;
     if cursor <= start || !rest.chars().all(path_like) {
         return None;
     }
-    Some(Mention { range: start..end, query: rest.replace('\\', "/") })
+    Some(Mention {
+        range: start..end,
+        query: rest.replace('\\', "/"),
+    })
 }
 
 /// `text` with the bytes `range` (a mention word) taken out, and the
@@ -74,10 +79,30 @@ mod tests {
 
     #[test]
     fn a_mention_is_an_at_word_at_the_start_or_after_whitespace() {
-        assert_eq!(word("@ma", 3), Some(Mention { range: 0..3, query: "ma".into() }));
-        assert_eq!(word("see @src/ma and", 11), Some(Mention { range: 4..11, query: "src/ma".into() }));
-        assert_eq!(query("see\n@x", 6).as_deref(), Some("x"), "after a line break");
-        assert_eq!(query("@", 1).as_deref(), Some(""), "the `@` alone lists everything");
+        assert_eq!(
+            word("@ma", 3),
+            Some(Mention {
+                range: 0..3,
+                query: "ma".into()
+            })
+        );
+        assert_eq!(
+            word("see @src/ma and", 11),
+            Some(Mention {
+                range: 4..11,
+                query: "src/ma".into()
+            })
+        );
+        assert_eq!(
+            query("see\n@x", 6).as_deref(),
+            Some("x"),
+            "after a line break"
+        );
+        assert_eq!(
+            query("@", 1).as_deref(),
+            Some(""),
+            "the `@` alone lists everything"
+        );
         // The cursor anywhere after the `@` in the word.
         assert_eq!(query("@main.rs", 2).as_deref(), Some("main.rs"));
         assert_eq!(query("@main.rs", 0), None, "before the `@`");
@@ -97,7 +122,11 @@ mod tests {
     #[test]
     fn path_characters_of_every_kind_are_taken() {
         assert_eq!(query("@~/a_b-c+d.e", 12).as_deref(), Some("~/a_b-c+d.e"));
-        assert_eq!(query("@src\\agent\\ma", 13).as_deref(), Some("src/agent/ma"), "`\\` reads as `/`");
+        assert_eq!(
+            query("@src\\agent\\ma", 13).as_deref(),
+            Some("src/agent/ma"),
+            "`\\` reads as `/`"
+        );
         assert_eq!(query("voir @café", 11).as_deref(), Some("café"));
         assert_eq!(query("@é", 1).as_deref(), Some("é"));
         assert_eq!(query("@é", 2), None, "not a character boundary");

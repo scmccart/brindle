@@ -36,11 +36,16 @@ pub enum Purpose {
     Authenticate,
     /// A list of the agent's conversations, for the client's request `req`
     /// (`agents-session-list` decision 2). Never checkpointed (flag 4).
-    List { req: RequestId },
+    List {
+        req: RequestId,
+    },
     /// A set of the session option `id` to `value` (OpenSpec change
     /// `agents-commands`, flag 3): an answer's notice names them, and an
     /// empty answer sets the value. Never checkpointed, as a list isn't.
-    SetOption { id: String, value: OptionValue },
+    SetOption {
+        id: String,
+        value: OptionValue,
+    },
     /// A set of a starting value (OpenSpec change `agents-option-defaults`,
     /// decision 12): the option and value are the applying phase's, which
     /// waits on it, so it is checkpointed.
@@ -49,7 +54,9 @@ pub enum Purpose {
     /// `agents-session-info`, decision 8): an answer without a title takes
     /// it, and a refusal's notice names it. Never checkpointed, as a set
     /// of an option isn't.
-    SetTitle { title: String },
+    SetTitle {
+        title: String,
+    },
 }
 
 /// The cap of [`MAX_PENDING_PERMISSIONS`] is reached: answer this request
@@ -190,7 +197,13 @@ impl Rpc {
     /// no replay, with no MCP servers, and `directories` as
     /// [`new_session`](Self::new_session) has them.
     pub fn resume(&mut self, session: &str, cwd: &str, directories: &[String]) -> Vec<u8> {
-        self.continuing(Purpose::Resume, Continued::Resume, session, cwd, directories)
+        self.continuing(
+            Purpose::Resume,
+            Continued::Resume,
+            session,
+            cwd,
+            directories,
+        )
     }
 
     /// Continues conversation `session` in `cwd`, replayed first, as
@@ -265,12 +278,7 @@ impl Rpc {
     /// starting value `value` in conversation `session` (OpenSpec change
     /// `agents-option-defaults`): a set as [`Rpc::set_option`]'s, awaited
     /// as [`Purpose::Starting`], whose option the applying phase holds.
-    pub fn starting(
-        &mut self,
-        session: &str,
-        key: &OptionKey,
-        value: &OptionValue,
-    ) -> Vec<u8> {
+    pub fn starting(&mut self, session: &str, key: &OptionKey, value: &OptionValue) -> Vec<u8> {
         let id = self.request(Purpose::Starting);
         self.dialect.encode(Request::SetOption {
             id,
@@ -292,7 +300,8 @@ impl Rpc {
         let id = self.request(Purpose::SetTitle {
             title: title.to_owned(),
         });
-        self.dialect.encode(Request::SetTitle { id, session, title })
+        self.dialect
+            .encode(Request::SetTitle { id, session, title })
     }
 
     /// Whether a rename of the conversation is awaited.
@@ -305,7 +314,10 @@ impl Rpc {
     /// Stops awaiting any set of an option or rename of the conversation.
     pub fn forget_sets(&mut self) {
         self.outgoing.retain(|_, purpose| {
-            !matches!(purpose, Purpose::SetOption { .. } | Purpose::SetTitle { .. })
+            !matches!(
+                purpose,
+                Purpose::SetOption { .. } | Purpose::SetTitle { .. }
+            )
         });
     }
 
@@ -473,8 +485,13 @@ mod tests {
     fn initialize_offers_terminals_only_when_asked() {
         const CODEX_TERMINAL: &str =
             include_str!("../../tests/fixtures/acp/codex-acp-2.12.0-edit-run-terminal.log");
-        let captured = captured(CODEX_TERMINAL, r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#);
-        assert!(captured.contains(r#""clientCapabilities":{"auth":{"terminal":true},"terminal":true}"#));
+        let captured = captured(
+            CODEX_TERMINAL,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#,
+        );
+        assert!(
+            captured.contains(r#""clientCapabilities":{"auth":{"terminal":true},"terminal":true}"#)
+        );
         let offered = text(&Rpc::new().initialize_offering("0.3.0", true)).to_owned();
         let plain = text(&Rpc::new().initialize_offering("0.3.0", false)).to_owned();
         assert_eq!(
@@ -487,7 +504,10 @@ mod tests {
         assert_ne!(offered, plain);
         assert_eq!(plain, text(&Rpc::new().initialize("0.3.0")));
         let value: Value = serde_json::from_str(&offered).unwrap_or_default();
-        assert_eq!(value["params"]["clientCapabilities"]["terminal"], json!(true));
+        assert_eq!(
+            value["params"]["clientCapabilities"]["terminal"],
+            json!(true)
+        );
         assert_eq!(value["params"]["clientCapabilities"].get("fs"), None);
     }
 
@@ -497,7 +517,10 @@ mod tests {
         // The capture's line, from before the boolean capability
         // (`agents-commands`) and the plan one (`agents-plans`), with them
         // added beside `auth`.
-        let earlier = captured(CLAUDE_AUTH, r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#);
+        let earlier = captured(
+            CLAUDE_AUTH,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize""#,
+        );
         assert_eq!(
             text(&rpc.initialize("0.3.0")),
             earlier.replace(
@@ -746,8 +769,15 @@ mod tests {
                 "s",
                 &[
                     PromptPart::Text("hi"),
-                    PromptPart::Link { uri: "file:///a\n", name: "a\"" },
-                    PromptPart::Embedded { uri: "file:///c/1", name: "n", text: "x\n\u{1b}" },
+                    PromptPart::Link {
+                        uri: "file:///a\n",
+                        name: "a\"",
+                    },
+                    PromptPart::Embedded {
+                        uri: "file:///c/1",
+                        name: "n",
+                        text: "x\n\u{1b}",
+                    },
                 ],
             ),
             rpc.authenticate("m\n"),

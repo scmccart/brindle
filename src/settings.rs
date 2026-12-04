@@ -112,7 +112,8 @@ impl Settings {
     pub fn new(config: Config, report: ConfigReport, installed: Vec<String>) -> Self {
         let font = terminal_font(resolve_family(&config.font.family, &installed), &installed);
         let ui_font_family = resolve_ui_family(&config.ui_font.family, &installed);
-        let config_line = config_line(report.error.as_deref(), &report.findings, &[]).map(SharedString::from);
+        let config_line =
+            config_line(report.error.as_deref(), &report.findings, &[]).map(SharedString::from);
         Self {
             config,
             config_error: report.error,
@@ -146,7 +147,8 @@ impl Settings {
 
     pub fn from_platform(config: Config, report: ConfigReport, cx: &App) -> Self {
         let settings = Self::new(config, report, installed_families(cx));
-        let (font_family, ui_font_family): (&str, &str) = (&settings.font.family, &settings.ui_font_family);
+        let (font_family, ui_font_family): (&str, &str) =
+            (&settings.font.family, &settings.ui_font_family);
         log::info!("using font family {font_family:?}");
         log::info!("using UI font family {ui_font_family:?}");
         settings
@@ -182,9 +184,18 @@ impl Settings {
     }
 
     fn reword_config_line(&mut self) {
-        let notices: Vec<String> = self.notices.iter().chain(&self.transient_notices).cloned().collect();
-        self.config_line =
-            config_line(self.config_error.as_deref(), &self.config_findings, &notices).map(SharedString::from);
+        let notices: Vec<String> = self
+            .notices
+            .iter()
+            .chain(&self.transient_notices)
+            .cloned()
+            .collect();
+        self.config_line = config_line(
+            self.config_error.as_deref(),
+            &self.config_findings,
+            &notices,
+        )
+        .map(SharedString::from);
     }
 
     /// Makes the config's global theme the active `brindle-ui` token set,
@@ -207,7 +218,11 @@ impl Settings {
     /// chrome draws in, `brindle-ui`'s own roots included.
     pub fn apply_ui_font(cx: &mut App) {
         let family = Self::get(cx).ui_font_family();
-        if cx.try_global::<brindle_ui::UiFont>().map(|font| &font.family) != Some(&family) {
+        if cx
+            .try_global::<brindle_ui::UiFont>()
+            .map(|font| &font.family)
+            != Some(&family)
+        {
             brindle_ui::UiFont::set(family, cx);
         }
     }
@@ -235,19 +250,30 @@ impl Settings {
     /// A terminal's font size: its profile's, else the previewed or the
     /// configured size, plus the zoom.
     pub fn font_size(&self, profile_size: Option<f32>) -> Pixels {
-        let size = self.preview.as_ref().and_then(|p| p.fonts.size).unwrap_or(self.config.font.size);
+        let size = self
+            .preview
+            .as_ref()
+            .and_then(|p| p.fonts.size)
+            .unwrap_or(self.config.font.size);
         px((profile_size.unwrap_or(size) + self.zoom).clamp(5.0, 96.0))
     }
 
     /// The terminal's line height, as a multiple of its font size: the
     /// previewed one, else the configured one.
     pub fn line_height(&self) -> f32 {
-        self.preview.as_ref().and_then(|p| p.fonts.line_height).unwrap_or(self.config.font.line_height)
+        self.preview
+            .as_ref()
+            .and_then(|p| p.fonts.line_height)
+            .unwrap_or(self.config.font.line_height)
     }
 
     /// The chrome's family: the previewed one, else the configured one.
     pub fn ui_font_family(&self) -> SharedString {
-        match self.preview.as_ref().and_then(|p| p.ui_font_family.as_ref()) {
+        match self
+            .preview
+            .as_ref()
+            .and_then(|p| p.ui_font_family.as_ref())
+        {
             Some(family) => family.clone(),
             None => self.ui_font_family.clone(),
         }
@@ -269,23 +295,33 @@ impl Settings {
     /// ([`Settings::apply_ui_font`]).
     pub fn set_font_preview(&mut self, preview: Option<FontPreview>) {
         let installed = &self.installed;
-        self.preview = preview.filter(|p| *p != FontPreview::default()).map(|fonts| {
-            let font = fonts.terminal_family.as_ref().map(|choice| {
-                let family = match choice {
-                    FamilyChoice::Default => resolve_family(&FontConfig::default().family, installed),
-                    FamilyChoice::Family(name) => resolve_family(std::slice::from_ref(name), installed),
-                };
-                terminal_font(family, installed)
+        self.preview = preview
+            .filter(|p| *p != FontPreview::default())
+            .map(|fonts| {
+                let font = fonts.terminal_family.as_ref().map(|choice| {
+                    let family = match choice {
+                        FamilyChoice::Default => {
+                            resolve_family(&FontConfig::default().family, installed)
+                        }
+                        FamilyChoice::Family(name) => {
+                            resolve_family(std::slice::from_ref(name), installed)
+                        }
+                    };
+                    terminal_font(family, installed)
+                });
+                let ui_font_family = fonts.ui_family.as_ref().map(|choice| {
+                    let preferred = match choice {
+                        FamilyChoice::Default => Vec::new(),
+                        FamilyChoice::Family(name) => vec![name.clone()],
+                    };
+                    resolve_ui_family(&preferred, installed).into()
+                });
+                Preview {
+                    fonts,
+                    font,
+                    ui_font_family,
+                }
             });
-            let ui_font_family = fonts.ui_family.as_ref().map(|choice| {
-                let preferred = match choice {
-                    FamilyChoice::Default => Vec::new(),
-                    FamilyChoice::Family(name) => vec![name.clone()],
-                };
-                resolve_ui_family(&preferred, installed).into()
-            });
-            Preview { fonts, font, ui_font_family }
-        });
     }
 }
 
@@ -311,7 +347,9 @@ const GPUI_ADDED_NAMES: &[&str] = &[
 /// when the platform has that family.
 fn installed_families(cx: &App) -> Vec<String> {
     let text_system = cx.text_system();
-    without_unverified(text_system.all_font_names(), |name| platform_has_family(text_system, name))
+    without_unverified(text_system.all_font_names(), |name| {
+        platform_has_family(text_system, name)
+    })
 }
 
 /// `names` without the [`GPUI_ADDED_NAMES`] that `has` says aren't
@@ -329,7 +367,9 @@ fn platform_has_family(_: &gpui::TextSystem, family: &str) -> bool {
     static LOGGED: std::sync::Once = std::sync::Once::new();
     let (has, failure) = has_or_keep(crate::win::has_font_family(family));
     if let Some(error) = failure {
-        LOGGED.call_once(|| log::warn!("can't tell whether {family:?} is installed, so it stays listed: {error}"));
+        LOGGED.call_once(|| {
+            log::warn!("can't tell whether {family:?} is installed, so it stays listed: {error}")
+        });
     }
     has
 }
@@ -357,7 +397,9 @@ fn platform_has_family(text_system: &gpui::TextSystem, family: &str) -> bool {
     }
     let resolve = std::panic::AssertUnwindSafe(|| {
         let id = text_system.resolve_font(&gpui::font(family.to_string()));
-        text_system.get_font_for_id(id).is_some_and(|font| font.family == family)
+        text_system
+            .get_font_for_id(id)
+            .is_some_and(|font| font.family == family)
     });
     // `resolve_font` panics when not even GPUI's fallbacks load.
     std::panic::catch_unwind(resolve).unwrap_or(false)
@@ -387,7 +429,11 @@ fn terminal_font(family: String, installed: &[String]) -> Font {
 pub fn first_installed(preferred: &[String], installed: &[String]) -> Option<String> {
     preferred
         .iter()
-        .find_map(|want| installed.iter().find(|have| have.eq_ignore_ascii_case(want)))
+        .find_map(|want| {
+            installed
+                .iter()
+                .find(|have| have.eq_ignore_ascii_case(want))
+        })
         .cloned()
 }
 
@@ -399,7 +445,14 @@ fn resolve_family(preferred: &[String], installed: &[String]) -> String {
         return found;
     }
     // Linux families, then Windows' (Cascadia Mono ships with Windows 11).
-    for fallback in ["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Cascadia Mono", "Consolas"] {
+    for fallback in [
+        "DejaVu Sans Mono",
+        "Liberation Mono",
+        "Noto Sans Mono",
+        "Ubuntu Mono",
+        "Cascadia Mono",
+        "Consolas",
+    ] {
         if installed.iter().any(|have| have == fallback) {
             return fallback.into();
         }
@@ -441,17 +494,36 @@ mod tests {
     /// exactly.
     #[test]
     fn the_terminal_font_falls_back_to_the_installed_glyph_families_but_its_own() {
-        let fallbacks = |font: &Font| font.fallbacks.as_ref().map(|list| list.fallback_list().to_vec());
-        let installed =
-            names(&["Noto Color Emoji", "DejaVu Sans Mono", "Arial", "Symbols Nerd Font Mono", "noto sans mono"]);
+        let fallbacks = |font: &Font| {
+            font.fallbacks
+                .as_ref()
+                .map(|list| list.fallback_list().to_vec())
+        };
+        let installed = names(&[
+            "Noto Color Emoji",
+            "DejaVu Sans Mono",
+            "Arial",
+            "Symbols Nerd Font Mono",
+            "noto sans mono",
+        ]);
         let font = terminal_font("DejaVu Sans Mono".into(), &installed);
         assert_eq!(font.family.to_string(), "DejaVu Sans Mono");
         assert_eq!(font.features, FontFeatures::disable_ligatures());
-        assert_eq!(fallbacks(&font), Some(names(&["Symbols Nerd Font Mono", "Noto Color Emoji"])));
+        assert_eq!(
+            fallbacks(&font),
+            Some(names(&["Symbols Nerd Font Mono", "Noto Color Emoji"]))
+        );
 
         // A family that isn't a glyph family keeps every installed one.
         let font = terminal_font("Iosevka".into(), &installed);
-        assert_eq!(fallbacks(&font), Some(names(&["Symbols Nerd Font Mono", "DejaVu Sans Mono", "Noto Color Emoji"])));
+        assert_eq!(
+            fallbacks(&font),
+            Some(names(&[
+                "Symbols Nerd Font Mono",
+                "DejaVu Sans Mono",
+                "Noto Color Emoji"
+            ]))
+        );
 
         // Nothing installed: no fallbacks.
         let font = terminal_font("Iosevka".into(), &[]);
@@ -465,14 +537,31 @@ mod tests {
     /// family list.
     #[test]
     fn names_gpui_adds_count_only_when_the_platform_has_them() {
-        let listed = names(&[".SystemUIFont", "Arial", "Cantarell", "Consolas", "Noto Sans", "Segoe UI", ".ZedMono"]);
+        let listed = names(&[
+            ".SystemUIFont",
+            "Arial",
+            "Cantarell",
+            "Consolas",
+            "Noto Sans",
+            "Segoe UI",
+            ".ZedMono",
+        ]);
         let has = |name: &str| ["Arial", "Segoe UI"].contains(&name);
         let installed = without_unverified(listed, has);
         assert_eq!(installed, names(&["Arial", "Consolas", "Segoe UI"]));
         assert_eq!(resolve_ui_family(&[], &installed), "Segoe UI");
-        assert_eq!(resolve_ui_family(&names(&["Noto Sans", "Arial"]), &installed), "Arial");
+        assert_eq!(
+            resolve_ui_family(&names(&["Noto Sans", "Arial"]), &installed),
+            "Arial"
+        );
         // Nothing of the built-in list installed: the platform's UI font.
-        assert_eq!(resolve_ui_family(&[], &without_unverified(names(&["Cantarell", "Consolas"]), |_| false)), SYSTEM_UI_FONT);
+        assert_eq!(
+            resolve_ui_family(
+                &[],
+                &without_unverified(names(&["Cantarell", "Consolas"]), |_| false)
+            ),
+            SYSTEM_UI_FONT
+        );
     }
 
     /// A platform that can't say keeps the family listed, with its error.
@@ -489,15 +578,34 @@ mod tests {
     /// `bind_keys` couldn't bind join it afterwards.
     #[test]
     fn the_config_line_has_the_findings_and_the_bindings_added_later() {
-        let finding = ConfigFinding::UnknownTheme { name: "x".into(), profile: None };
-        let report = ConfigReport { error: None, findings: vec![finding] };
+        let finding = ConfigFinding::UnknownTheme {
+            name: "x".into(),
+            profile: None,
+        };
+        let report = ConfigReport {
+            error: None,
+            findings: vec![finding],
+        };
         let mut settings = Settings::new(Config::default(), report, names(&["DejaVu Sans Mono"]));
-        assert_eq!(settings.config_line.as_ref().map(|line| line.as_ref()), Some("Config: unknown theme \"x\", using brindle-dark"));
-        let binding = ConfigFinding::UnknownAction { keys: "ctrl-shift-y".into(), action: "nope".into() };
+        assert_eq!(
+            settings.config_line.as_ref().map(|line| line.as_ref()),
+            Some("Config: unknown theme \"x\", using brindle-dark")
+        );
+        let binding = ConfigFinding::UnknownAction {
+            keys: "ctrl-shift-y".into(),
+            action: "nope".into(),
+        };
         settings.add_binding_findings(vec![binding]);
         let line: &str = settings.config_line.as_ref().unwrap();
-        assert!(line.contains("unknown theme") && line.contains("ctrl-shift-y"), "{line}");
-        let clean = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]));
+        assert!(
+            line.contains("unknown theme") && line.contains("ctrl-shift-y"),
+            "{line}"
+        );
+        let clean = Settings::new(
+            Config::default(),
+            ConfigReport::default(),
+            names(&["DejaVu Sans Mono"]),
+        );
         assert_eq!(clean.config_line, None);
     }
 
@@ -506,12 +614,25 @@ mod tests {
     #[test]
     fn notices_end_the_config_line() {
         let notice = crate::session::NO_STATE_DIR.to_string();
-        let mut settings = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]))
-            .with_notices(vec![notice.clone()]);
-        assert_eq!(settings.config_line.as_ref().map(|line| line.as_ref()), Some(notice.as_str()));
-        settings.add_binding_findings(vec![ConfigFinding::UnknownAction { keys: "ctrl-y".into(), action: "nope".into() }]);
+        let mut settings = Settings::new(
+            Config::default(),
+            ConfigReport::default(),
+            names(&["DejaVu Sans Mono"]),
+        )
+        .with_notices(vec![notice.clone()]);
+        assert_eq!(
+            settings.config_line.as_ref().map(|line| line.as_ref()),
+            Some(notice.as_str())
+        );
+        settings.add_binding_findings(vec![ConfigFinding::UnknownAction {
+            keys: "ctrl-y".into(),
+            action: "nope".into(),
+        }]);
         let line: &str = settings.config_line.as_ref().unwrap();
-        assert!(line.starts_with("Config: ") && line.ends_with(&notice), "{line}");
+        assert!(
+            line.starts_with("Config: ") && line.ends_with(&notice),
+            "{line}"
+        );
         assert_eq!(settings.notices(), [notice]);
     }
 
@@ -519,23 +640,39 @@ mod tests {
     /// them; the config's findings and the window notices stay.
     #[test]
     fn transient_notices_follow_the_window_notices_and_go_alone() {
-        let finding = ConfigFinding::UnknownTheme { name: "x".into(), profile: None };
-        let report = ConfigReport { error: None, findings: vec![finding] };
+        let finding = ConfigFinding::UnknownTheme {
+            name: "x".into(),
+            profile: None,
+        };
+        let report = ConfigReport {
+            error: None,
+            findings: vec![finding],
+        };
         let notice = crate::session::NO_STATE_DIR.to_string();
-        let mut settings =
-            Settings::new(Config::default(), report, names(&["DejaVu Sans Mono"])).with_notices(vec![notice.clone()]);
+        let mut settings = Settings::new(Config::default(), report, names(&["DejaVu Sans Mono"]))
+            .with_notices(vec![notice.clone()]);
         let before = settings.config_line.clone();
         settings.set_transient_notices(vec!["couldn't open a".into(), "couldn't open b".into()]);
         let line: &str = settings.config_line.as_ref().unwrap();
         assert!(line.starts_with("Config: unknown theme"), "{line}");
-        assert!(line.ends_with(&format!("{notice}; couldn't open a; couldn't open b")), "{line}");
+        assert!(
+            line.ends_with(&format!("{notice}; couldn't open a; couldn't open b")),
+            "{line}"
+        );
         settings.set_transient_notices(Vec::new());
         assert_eq!(settings.config_line, before);
         assert_eq!(settings.notices(), [notice]);
 
-        let mut clean = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]));
+        let mut clean = Settings::new(
+            Config::default(),
+            ConfigReport::default(),
+            names(&["DejaVu Sans Mono"]),
+        );
         clean.set_transient_notices(vec!["couldn't open a".into()]);
-        assert_eq!(clean.config_line.as_ref().map(|line| line.as_ref()), Some("couldn't open a"));
+        assert_eq!(
+            clean.config_line.as_ref().map(|line| line.as_ref()),
+            Some("couldn't open a")
+        );
         clean.set_transient_notices(Vec::new());
         assert_eq!(clean.config_line, None);
     }
@@ -552,31 +689,58 @@ mod tests {
     fn the_ui_family_is_the_first_installed_of_the_config_list() {
         let installed = names(&["Arial", "Inter", "Segoe UI", "Consolas"]);
         // Matched case-insensitively, in the installed spelling.
-        assert_eq!(resolve_ui_family(&names(&["Missing", "arial"]), &installed), "Arial");
-        assert_eq!(resolve_ui_family(&names(&["Segoe UI", "Arial"]), &installed), "Segoe UI");
+        assert_eq!(
+            resolve_ui_family(&names(&["Missing", "arial"]), &installed),
+            "Arial"
+        );
+        assert_eq!(
+            resolve_ui_family(&names(&["Segoe UI", "Arial"]), &installed),
+            "Segoe UI"
+        );
     }
 
     #[test]
     fn a_ui_list_with_nothing_installed_falls_back_to_the_builtin_list() {
         let installed = names(&["Arial", "Segoe UI"]);
-        assert_eq!(resolve_ui_family(&names(&["Nonexistent"]), &installed), "Segoe UI");
-        assert_eq!(resolve_ui_family(&names(&["Nonexistent"]), &names(&["Inter", "Segoe UI"])), "Inter");
+        assert_eq!(
+            resolve_ui_family(&names(&["Nonexistent"]), &installed),
+            "Segoe UI"
+        );
+        assert_eq!(
+            resolve_ui_family(&names(&["Nonexistent"]), &names(&["Inter", "Segoe UI"])),
+            "Inter"
+        );
     }
 
     #[test]
     fn an_empty_ui_list_takes_the_builtin_list_then_the_system_font() {
-        assert_eq!(resolve_ui_family(&[], &names(&["Cantarell", "Segoe UI"])), "Cantarell");
+        assert_eq!(
+            resolve_ui_family(&[], &names(&["Cantarell", "Segoe UI"])),
+            "Cantarell"
+        );
         assert_eq!(resolve_ui_family(&[], &names(&["Arial"])), SYSTEM_UI_FONT);
     }
 
     #[test]
     fn the_terminal_family_falls_back_as_before() {
         let installed = names(&["Cascadia Mono", "Consolas", "Arial"]);
-        assert_eq!(resolve_family(&names(&["consolas"]), &installed), "Consolas");
-        assert_eq!(resolve_family(&names(&["Nonexistent"]), &installed), "Cascadia Mono");
-        assert_eq!(resolve_family(&[], &names(&["Iosevka Mono"])), "Iosevka Mono");
+        assert_eq!(
+            resolve_family(&names(&["consolas"]), &installed),
+            "Consolas"
+        );
+        assert_eq!(
+            resolve_family(&names(&["Nonexistent"]), &installed),
+            "Cascadia Mono"
+        );
+        assert_eq!(
+            resolve_family(&[], &names(&["Iosevka Mono"])),
+            "Iosevka Mono"
+        );
         assert_eq!(resolve_family(&[], &names(&["Arial"])), "monospace");
-        assert_eq!(first_installed(&names(&["Nonexistent", "cascadia mono"]), &installed).as_deref(), Some("Cascadia Mono"));
+        assert_eq!(
+            first_installed(&names(&["Nonexistent", "cascadia mono"]), &installed).as_deref(),
+            Some("Cascadia Mono")
+        );
         assert_eq!(first_installed(&names(&["Nonexistent"]), &installed), None);
     }
 
@@ -636,8 +800,11 @@ mod tests {
     /// wins over its size, and clearing it brings back the config's fonts.
     #[test]
     fn a_font_preview_overrides_the_config_until_cleared() {
-        let mut settings =
-            Settings::new(Config::default(), ConfigReport::default(), names(&["Cascadia Mono", "Consolas", "Arial", "Segoe UI"]));
+        let mut settings = Settings::new(
+            Config::default(),
+            ConfigReport::default(),
+            names(&["Cascadia Mono", "Consolas", "Arial", "Segoe UI"]),
+        );
         let (font, ui) = (settings.font(), settings.ui_font_family());
         // The config's lists, resolved against the installed families.
         assert_eq!(font.family.as_ref(), "Cascadia Mono");
@@ -656,7 +823,10 @@ mod tests {
         assert!(settings.font_preview().is_some());
 
         // Only what the preview changes is overridden.
-        settings.set_font_preview(Some(FontPreview { size: Some(18.0), ..Default::default() }));
+        settings.set_font_preview(Some(FontPreview {
+            size: Some(18.0),
+            ..Default::default()
+        }));
         assert_eq!(settings.font(), font);
         assert_eq!(settings.ui_font_family(), ui);
         assert_eq!(settings.line_height(), 1.25);
@@ -679,7 +849,11 @@ mod tests {
     /// stays within 5 to 96 pixels.
     #[test]
     fn font_sizes_are_clamped_to_5_to_96() {
-        let mut settings = Settings::new(Config::default(), ConfigReport::default(), names(&["DejaVu Sans Mono"]));
+        let mut settings = Settings::new(
+            Config::default(),
+            ConfigReport::default(),
+            names(&["DejaVu Sans Mono"]),
+        );
         assert_eq!(settings.font_size(Some(1.0)), px(5.0));
         assert_eq!(settings.font_size(Some(200.0)), px(96.0));
         assert_eq!(settings.font_size(Some(12.0)), px(12.0));
@@ -702,8 +876,16 @@ mod tests {
             None => 0.0,
         };
         for zoom in [-10.0, -9.0, 0.0, 3.0, 59.0, 60.0] {
-            for (change, delta) in [(Zoom::By(1.0), Some(1.0)), (Zoom::By(-1.0), Some(-1.0)), (Zoom::Reset, None)] {
-                assert_eq!(Settings::zoomed(zoom, change), before(zoom, delta), "{zoom} {change:?}");
+            for (change, delta) in [
+                (Zoom::By(1.0), Some(1.0)),
+                (Zoom::By(-1.0), Some(-1.0)),
+                (Zoom::Reset, None),
+            ] {
+                assert_eq!(
+                    Settings::zoomed(zoom, change),
+                    before(zoom, delta),
+                    "{zoom} {change:?}"
+                );
             }
         }
         assert_eq!(Settings::zoomed(0.0, Zoom::By(1.0)), 1.0);

@@ -35,7 +35,12 @@ mod tests {
 
     #[test]
     fn filtering_keeps_order() {
-        let labels = ["Reload Config", "Clear Scrollback", "Close Tab", "Split Right"];
+        let labels = [
+            "Reload Config",
+            "Clear Scrollback",
+            "Close Tab",
+            "Split Right",
+        ];
         assert_eq!(filter("", labels), vec![0, 1, 2, 3]);
         assert_eq!(filter("c", labels), vec![0, 1, 2]);
         assert_eq!(filter("clrsc", labels), vec![1]);

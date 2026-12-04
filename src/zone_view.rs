@@ -6,44 +6,45 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use brindle_ui::{
-    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader, ContextMenuTarget as _, EdgeBar,
-    Icon, Loader, Modality, ThemeScope, Tokens, Tooltip, TooltipFor as _, modality, shows_ring,
-};
-use gpui::prelude::FluentBuilder as _;
-use gpui::{
-    Action, AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    SharedString, Size, Styled, Subscription, Window, div, px, size,
-};
 use crate::actions::*;
 use crate::agent::close::{BusyAgent, ClosePlan, Closing, close_plan};
-use crate::agent::model::LoginZoneEnd;
 use crate::agent::conversations::{ZoneAt, ZoneFacts, ZoneRun};
-use crate::agent::{Agent, AgentAsk, AttachRefused, LoginZone, OptionRefused};
+use crate::agent::model::LoginZoneEnd;
 use crate::agent::spawn::OpenedBy;
 use crate::agent::view::{AgentView, ConfirmLink};
-use brindle_ui::FocusStops as _;
-use gpui::Focusable as _;
+use crate::agent::{Agent, AgentAsk, AttachRefused, LoginZone, OptionRefused};
 use crate::config::{Config, Profile, ProfileKey, ProfileKind};
 use crate::ids::TabId;
+use crate::links;
+use crate::mark::{Mark, mark};
+use crate::motion::{self, Motion};
 use crate::server::Host;
 use crate::settings::Settings;
-use crate::links;
 use crate::terminal::MIN_COLS;
+use crate::terminal::cmdline::{program_title, terminal_automatic_title};
 use crate::terminal::context::{Badge, BadgeKind};
 use crate::terminal::process::LOCAL_PATH_STYLE;
 use crate::terminal::progress::{self, Progress};
 use crate::terminal::status::State;
 use crate::terminal::{Terminal, TerminalEvent};
-use crate::zone_feed::ZoneEvent;
 use crate::terminal_element::cell_metrics;
 use crate::terminal_view::{GridLayout, LinkFailed, SendOutput, TerminalView};
 use crate::theme::Theme;
-use crate::mark::{Mark, mark};
-use crate::terminal::cmdline::{program_title, terminal_automatic_title};
-use crate::motion::{self, Motion};
+use crate::zone_feed::ZoneEvent;
 pub use crate::zone_tree::{Direction, SplitAxis, ZoneId, ZoneTree, split_target};
+use brindle_ui::FocusStops as _;
+use brindle_ui::{
+    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Card, CardColors, CardHeader,
+    ContextMenuTarget as _, EdgeBar, Icon, Modality, Spinner, ThemeScope, Tokens, Tooltip,
+    TooltipFor as _, modality, shows_ring,
+};
+use gpui::Focusable as _;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    Action, AnyElement, App, AppContext as _, Bounds, Context, CursorStyle, Entity, EventEmitter,
+    FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Point, Render, SharedString, Size, Styled, Subscription, Window, div, px, size,
+};
 
 mod login;
 
@@ -140,10 +141,16 @@ pub fn split_choice(want: ProfileKind, zone: Option<usize>, config: &Config) -> 
     if let Some(key) = zone.filter(of_kind).and_then(key) {
         return SplitChoice::Run(key);
     }
-    if let Some(key) = Some(config.default_profile_index()).filter(of_kind).and_then(key) {
+    if let Some(key) = Some(config.default_profile_index())
+        .filter(of_kind)
+        .and_then(key)
+    {
         return SplitChoice::Run(key);
     }
-    let mut kind: Vec<ProfileKey> = (0..config.profiles.len()).filter(of_kind).filter_map(key).collect();
+    let mut kind: Vec<ProfileKey> = (0..config.profiles.len())
+        .filter(of_kind)
+        .filter_map(key)
+        .collect();
     match kind.len() {
         0 => SplitChoice::Refused(SplitRefusal::NoProfileOfKind(want)),
         1 => SplitChoice::Run(kind.remove(0)),
@@ -179,7 +186,12 @@ pub struct MenuSplits {
 /// kind's items, when the config has a profile of that kind (the two that
 /// ask take any); Close Zone always is.
 pub fn zone_menu_rows(splits: MenuSplits) -> Vec<ActionRow> {
-    let MenuSplits { right, down, terminal, agent } = splits;
+    let MenuSplits {
+        right,
+        down,
+        terminal,
+        agent,
+    } = splits;
     let any = terminal || agent;
     vec![
         ActionRow::item(SplitTerminalRight, right && terminal),
@@ -262,7 +274,11 @@ impl ZoneLine<'_> {
 /// Formats `--dump-screen-after` zone lines when a tab has 2 or more zones,
 /// each with what `line` says of it, or returns an empty string for a
 /// single-zone tab.
-pub fn describe_zone_tree<'a>(tree: &ZoneTree, active: ZoneId, line: impl Fn(ZoneId) -> Option<ZoneLine<'a>>) -> String {
+pub fn describe_zone_tree<'a>(
+    tree: &ZoneTree,
+    active: ZoneId,
+    line: impl Fn(ZoneId) -> Option<ZoneLine<'a>>,
+) -> String {
     let rects = tree.rects();
     if rects.len() < 2 {
         return String::new();
@@ -320,9 +336,8 @@ impl BadgeDraw {
 pub fn ui_badge(badge: &Badge, theme: &Theme) -> brindle_ui::Badge {
     let color = theme.badge_color(badge.kind());
     match BadgeDraw::of(badge.kind()) {
-        BadgeDraw::Icon => {
-            brindle_ui::Badge::icon(Icon::TriangleAlert, color).tooltip(format!("Running as {}", badge.label()))
-        }
+        BadgeDraw::Icon => brindle_ui::Badge::icon(Icon::TriangleAlert, color)
+            .tooltip(format!("Running as {}", badge.label())),
         BadgeDraw::Text => brindle_ui::Badge::new(badge.label().to_owned(), color),
     }
 }
@@ -330,14 +345,21 @@ pub fn ui_badge(badge: &Badge, theme: &Theme) -> brindle_ui::Badge {
 /// A badge for the dump: `kind=… label="…" draw=icon|text`, the label kept
 /// as data even when only an icon is drawn.
 pub fn describe_badge(badge: &Badge) -> String {
-    format!("{} draw={}", badge.describe(), BadgeDraw::of(badge.kind()).name())
+    format!(
+        "{} draw={}",
+        badge.describe(),
+        BadgeDraw::of(badge.kind()).name()
+    )
 }
 
 /// Formats `--dump-screen-after` zone badge lines when a tab has 2 or more
 /// zones (`--- badge zone=ID kind=… label="…" draw=…`, the active zone
 /// first, then by id), one per zone whose header shows a badge, or returns
 /// an empty string for a single-zone tab, which has no headers.
-pub fn describe_zone_badges<'a>(zones: impl IntoIterator<Item = (ZoneId, Option<&'a Badge>)>, active: ZoneId) -> String {
+pub fn describe_zone_badges<'a>(
+    zones: impl IntoIterator<Item = (ZoneId, Option<&'a Badge>)>,
+    active: ZoneId,
+) -> String {
     let mut zones: Vec<(ZoneId, Option<&Badge>)> = zones.into_iter().collect();
     if zones.len() < 2 {
         return String::new();
@@ -345,7 +367,13 @@ pub fn describe_zone_badges<'a>(zones: impl IntoIterator<Item = (ZoneId, Option<
     zones.sort_by_key(|(id, _)| (*id != active, id.0));
     zones
         .into_iter()
-        .filter_map(|(id, badge)| Some(format!("--- badge zone={} {}\n", id.0, describe_badge(badge?))))
+        .filter_map(|(id, badge)| {
+            Some(format!(
+                "--- badge zone={} {}\n",
+                id.0,
+                describe_badge(badge?)
+            ))
+        })
         .collect()
 }
 
@@ -353,7 +381,10 @@ pub fn describe_zone_badges<'a>(zones: impl IntoIterator<Item = (ZoneId, Option<
 /// more zones (`--- progress zone=ID state=…[ percent=N]`, the active zone
 /// first, then by id), one per zone with progress, or returns an empty
 /// string for a single-zone tab, whose tab line says the same.
-pub fn describe_zone_progress(zones: impl IntoIterator<Item = (ZoneId, Option<Progress>)>, active: ZoneId) -> String {
+pub fn describe_zone_progress(
+    zones: impl IntoIterator<Item = (ZoneId, Option<Progress>)>,
+    active: ZoneId,
+) -> String {
     let mut zones: Vec<(ZoneId, Option<Progress>)> = zones.into_iter().collect();
     if zones.len() < 2 {
         return String::new();
@@ -361,7 +392,13 @@ pub fn describe_zone_progress(zones: impl IntoIterator<Item = (ZoneId, Option<Pr
     zones.sort_by_key(|(id, _)| (*id != active, id.0));
     zones
         .into_iter()
-        .filter_map(|(id, progress)| Some(format!("--- progress zone={} {}\n", id.0, progress?.describe())))
+        .filter_map(|(id, progress)| {
+            Some(format!(
+                "--- progress zone={} {}\n",
+                id.0,
+                progress?.describe()
+            ))
+        })
         .collect()
 }
 
@@ -395,7 +432,12 @@ impl ZoneSpec {
     pub fn of(profile: Profile, host: Host, config: &Config) -> Self {
         let theme = config.profile_theme(&profile);
         let font_size = profile.font_size;
-        Self { profile, host, theme, font_size }
+        Self {
+            profile,
+            host,
+            theme,
+            font_size,
+        }
     }
 }
 
@@ -452,7 +494,11 @@ impl ZoneContent {
     pub fn contains_focused(&self, window: &Window, cx: &App) -> bool {
         match self {
             Self::Terminal(view) => view.read(cx).focus_handle.contains_focused(window, cx),
-            Self::Agent(view) => view.read(cx).stops(cx).iter().any(|stop| stop.contains_focused(window, cx)),
+            Self::Agent(view) => view
+                .read(cx)
+                .stops(cx)
+                .iter()
+                .any(|stop| stop.contains_focused(window, cx)),
         }
     }
 
@@ -482,7 +528,10 @@ impl ZoneContent {
     pub fn server_session(
         &self,
         cx: &App,
-    ) -> Option<(brindle_remote_protocol::SessionId, Option<crate::server::SessionKey>)> {
+    ) -> Option<(
+        brindle_remote_protocol::SessionId,
+        Option<crate::server::SessionKey>,
+    )> {
         match self {
             Self::Terminal(view) => view.read(cx).terminal.read(cx).server_session(),
             Self::Agent(view) => view.read(cx).agent().read(cx).server_session(),
@@ -502,7 +551,13 @@ impl ZoneContent {
                     Some(_) => None,
                     None => terminal.foreground_process_name(),
                 };
-                terminal_automatic_title(terminal.title(), profile_name, LOCAL_PATH_STYLE, process_name).into()
+                terminal_automatic_title(
+                    terminal.title(),
+                    profile_name,
+                    LOCAL_PATH_STYLE,
+                    process_name,
+                )
+                .into()
             }
             Self::Agent(view) => view.read(cx).agent().read(cx).title().into(),
         }
@@ -516,10 +571,19 @@ impl ZoneContent {
         match self {
             Self::Terminal(view) => {
                 let terminal = view.read(cx).terminal.read(cx);
-                (terminal.status().summary(), terminal.progress(), terminal.badge().cloned())
+                (
+                    terminal.status().summary(),
+                    terminal.progress(),
+                    terminal.badge().cloned(),
+                )
             }
             Self::Agent(view) => {
-                let status = view.read(cx).agent().read(cx).status().filter(|&state| state != State::Idle);
+                let status = view
+                    .read(cx)
+                    .agent()
+                    .read(cx)
+                    .status()
+                    .filter(|&state| state != State::Idle);
                 (status, None, None)
             }
         }
@@ -545,7 +609,11 @@ impl ZoneContent {
     pub fn close(&self, cx: &mut App) {
         match self {
             Self::Terminal(view) => view.read(cx).terminal.clone().update(cx, |t, _| t.close()),
-            Self::Agent(view) => view.read(cx).agent().clone().update(cx, |agent, _| agent.close()),
+            Self::Agent(view) => view
+                .read(cx)
+                .agent()
+                .clone()
+                .update(cx, |agent, _| agent.close()),
         }
     }
 
@@ -553,8 +621,16 @@ impl ZoneContent {
     /// a kept one detached with its tab's `layout`.
     pub fn quit_with(&self, layout: Option<serde_json::Value>, cx: &mut App) {
         match self {
-            Self::Terminal(view) => view.read(cx).terminal.clone().update(cx, |t, _| t.quit_with(layout)),
-            Self::Agent(view) => view.read(cx).agent().clone().update(cx, |agent, _| agent.quit_with(layout)),
+            Self::Terminal(view) => view
+                .read(cx)
+                .terminal
+                .clone()
+                .update(cx, |t, _| t.quit_with(layout)),
+            Self::Agent(view) => view
+                .read(cx)
+                .agent()
+                .clone()
+                .update(cx, |agent, _| agent.quit_with(layout)),
         }
     }
 
@@ -570,8 +646,16 @@ impl ZoneContent {
     /// the agent zone's conversation.
     pub fn note(&self, text: &str, cx: &mut App) {
         match self {
-            Self::Terminal(view) => view.read(cx).terminal.clone().update(cx, |t, cx| t.note(text, cx)),
-            Self::Agent(view) => view.read(cx).agent().clone().update(cx, |agent, cx| agent.note(text, cx)),
+            Self::Terminal(view) => view
+                .read(cx)
+                .terminal
+                .clone()
+                .update(cx, |t, cx| t.note(text, cx)),
+            Self::Agent(view) => view
+                .read(cx)
+                .agent()
+                .clone()
+                .update(cx, |agent, cx| agent.note(text, cx)),
         }
     }
 
@@ -585,7 +669,13 @@ impl ZoneContent {
                 let at_end = view.scroller().read(cx).follow() == brindle_ui::Follow::AtEnd;
                 let agent = view.agent().read(cx);
                 let now = crate::agent::view::wall_now();
-                Some(agent.model().describe(zone.0, at_end, &agent.offer(cx), &links::plan_here, now))
+                Some(agent.model().describe(
+                    zone.0,
+                    at_end,
+                    &agent.offer(cx),
+                    &links::plan_here,
+                    now,
+                ))
             }
         }
     }
@@ -597,7 +687,11 @@ impl ZoneContent {
             Self::Terminal(view) => view.read(cx).terminal.read(cx).screen_text(),
             Self::Agent(view) => {
                 let agent = view.read(cx).agent().read(cx);
-                agent.model().wait_text(&agent.offer(cx), &links::plan_here, crate::agent::view::wall_now())
+                agent.model().wait_text(
+                    &agent.offer(cx),
+                    &links::plan_here,
+                    crate::agent::view::wall_now(),
+                )
             }
         }
     }
@@ -654,7 +748,10 @@ pub struct Zone {
 /// The leaves session restore and a detached layout record: every one but
 /// a terminal login's zone (`logins`), which a quit ends.
 pub fn recorded_leaves(leaves: Vec<ZoneId>, logins: &[ZoneId]) -> Vec<ZoneId> {
-    leaves.into_iter().filter(|id| !logins.contains(id)).collect()
+    leaves
+        .into_iter()
+        .filter(|id| !logins.contains(id))
+        .collect()
 }
 
 /// A split of the active zone wants a profile chosen (OpenSpec change
@@ -744,7 +841,12 @@ impl EventEmitter<ConfirmLink> for ZoneTreeView {}
 
 impl ZoneTreeView {
     /// Creates a `ZoneTreeView` with a single initial zone, of `spec`.
-    pub fn new(spec: ZoneSpec, start: ZoneStart, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        spec: ZoneSpec,
+        start: ZoneStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let id = ZoneId(1);
         let mut this = Self::empty(ZoneTree::new(id), id, 2, cx);
         Self::unwant_on_release(cx);
@@ -777,7 +879,8 @@ impl ZoneTreeView {
     /// A closed tab can't keep the motion clock running.
     fn unwant_on_release(cx: &mut Context<Self>) {
         let id = cx.entity_id();
-        cx.on_release(move |_, cx| Motion::want(id, false, cx)).detach();
+        cx.on_release(move |_, cx| Motion::want(id, false, cx))
+            .detach();
     }
 
     /// Creates a `ZoneTreeView` from a restored split tree and the zones
@@ -806,59 +909,110 @@ impl ZoneTreeView {
     /// Puts zone `id` in the tree's map, showing what `start` started, of
     /// `spec`'s profile, host, theme and font size, with the subscriptions
     /// its kind has.
-    fn insert_zone(&mut self, id: ZoneId, spec: ZoneSpec, start: ZoneStart, window: &mut Window, cx: &mut Context<Self>) {
-        let ZoneSpec { profile, host, theme, font_size } = spec;
+    fn insert_zone(
+        &mut self,
+        id: ZoneId,
+        spec: ZoneSpec,
+        start: ZoneStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ZoneSpec {
+            profile,
+            host,
+            theme,
+            font_size,
+        } = spec;
         let zone_tokens = theme.zone_tokens();
         let zone_theme = theme.clone();
         let (content, initial_title, mut subscriptions) = match start {
             ZoneStart::Terminal(terminal) => {
                 terminal.update(cx, |t, _| t.theme = theme);
                 let view = cx.new(|cx| TerminalView::new(terminal.clone(), font_size, window, cx));
-                let events = cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| {
-                    this.on_zone_terminal_event(id, event, window, cx);
+                let events =
+                    cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| {
+                        this.on_zone_terminal_event(id, event, window, cx);
+                    });
+                let link_failed = cx.subscribe(&view, |_, _, failed: &LinkFailed, cx| {
+                    cx.emit(failed.clone())
                 });
-                let link_failed = cx.subscribe(&view, |_, _, failed: &LinkFailed, cx| cx.emit(failed.clone()));
                 // Its last command's output, for an agent zone's prompt.
                 let send = cx.subscribe(&view, |_, _, send: &SendOutput, cx| cx.emit(send.clone()));
                 // Without the process name, which the next refresh reads.
                 let title: SharedString = {
                     let t = terminal.read(cx);
-                    terminal_automatic_title(t.title(), &profile.name, LOCAL_PATH_STYLE, None).into()
+                    terminal_automatic_title(t.title(), &profile.name, LOCAL_PATH_STYLE, None)
+                        .into()
                 };
-                (ZoneContent::Terminal(view), title, vec![events, link_failed, send])
+                (
+                    ZoneContent::Terminal(view),
+                    title,
+                    vec![events, link_failed, send],
+                )
             }
             ZoneStart::Agent(agent) => {
                 let view = cx.new(|cx| AgentView::new(agent.clone(), theme, font_size, window, cx));
                 // The agent emits the terminals' status and title events,
                 // never `Exited`: its zone stays until the user closes it.
-                let events = cx.subscribe_in(&agent, window, move |this, _, event: &ZoneEvent, window, cx| {
-                    let event = match event {
-                        ZoneEvent::TitleChanged => TerminalEvent::TitleChanged,
-                        ZoneEvent::Status(notice) => TerminalEvent::Status(notice.clone()),
-                    };
-                    this.on_zone_terminal_event(id, &event, window, cx);
-                });
+                let events = cx.subscribe_in(
+                    &agent,
+                    window,
+                    move |this, _, event: &ZoneEvent, window, cx| {
+                        let event = match event {
+                            ZoneEvent::TitleChanged => TerminalEvent::TitleChanged,
+                            ZoneEvent::Status(notice) => TerminalEvent::Status(notice.clone()),
+                        };
+                        this.on_zone_terminal_event(id, &event, window, cx);
+                    },
+                );
                 // Its links, as a terminal's: a failure for the config line,
                 // and a link that asks first for the window's confirmation.
-                let link_failed = cx.subscribe(&view, |_, _, failed: &LinkFailed, cx| cx.emit(failed.clone()));
-                let confirm_link = cx.subscribe(&view, |_, _, confirm: &ConfirmLink, cx| cx.emit(confirm.clone()));
-                // A terminal login's zone, beside this one.
-                let login = cx.subscribe_in(&agent, window, move |this, _, event: &LoginZone, window, cx| {
-                    this.on_login_zone(id, event, window, cx);
+                let link_failed = cx.subscribe(&view, |_, _, failed: &LinkFailed, cx| {
+                    cx.emit(failed.clone())
                 });
+                let confirm_link = cx.subscribe(&view, |_, _, confirm: &ConfirmLink, cx| {
+                    cx.emit(confirm.clone())
+                });
+                // A terminal login's zone, beside this one.
+                let login = cx.subscribe_in(
+                    &agent,
+                    window,
+                    move |this, _, event: &LoginZone, window, cx| {
+                        this.on_login_zone(id, event, window, cx);
+                    },
+                );
                 // Its conversations palette, which the window opens.
                 // And its options palette (OpenSpec change `agents-commands`).
                 let ask = cx.subscribe(&agent, move |_, _, ask: &AgentAsk, cx| match ask {
                     AgentAsk::Conversations => cx.emit(ConversationsAsk { zone: id }),
-                    AgentAsk::Options { option } => cx.emit(OptionsAsk { zone: id, option: option.clone() }),
+                    AgentAsk::Options { option } => cx.emit(OptionsAsk {
+                        zone: id,
+                        option: option.clone(),
+                    }),
                     AgentAsk::AttachFile => cx.emit(AttachFileAsk { zone: id }),
                 });
                 // A set the server refused, for the notice line.
-                let refused = cx.subscribe(&agent, |_, _, refused: &OptionRefused, cx| cx.emit(refused.clone()));
+                let refused = cx.subscribe(&agent, |_, _, refused: &OptionRefused, cx| {
+                    cx.emit(refused.clone())
+                });
                 // An attachment the zone refused, for the notice line too.
-                let attach = cx.subscribe(&agent, |_, _, refused: &AttachRefused, cx| cx.emit(refused.clone()));
+                let attach = cx.subscribe(&agent, |_, _, refused: &AttachRefused, cx| {
+                    cx.emit(refused.clone())
+                });
                 let title: SharedString = agent.read(cx).title().into();
-                (ZoneContent::Agent(view), title, vec![events, link_failed, confirm_link, login, ask, refused, attach])
+                (
+                    ZoneContent::Agent(view),
+                    title,
+                    vec![
+                        events,
+                        link_failed,
+                        confirm_link,
+                        login,
+                        ask,
+                        refused,
+                        attach,
+                    ],
+                )
             }
         };
         let focus = content.focus_handle(cx);
@@ -899,7 +1053,9 @@ impl ZoneTreeView {
     /// Whether one of the tab's working zones is an agent zone: what the
     /// tab's face needs to draw its `working` as a spinner.
     pub fn agent_working(&self) -> bool {
-        self.zones.values().any(|zone| Self::zone_mark(zone).is_spinner())
+        self.zones
+            .values()
+            .any(|zone| Self::zone_mark(zone).is_spinner())
     }
 
     /// Whether a zone header shows a spinner: the tab has 2+ zones and one
@@ -920,14 +1076,22 @@ impl ZoneTreeView {
         if self.zones.len() < 2 {
             return String::new();
         }
-        let mut ids: Vec<ZoneId> =
-            self.zones.iter().filter(|(_, zone)| Self::zone_mark(zone).is_spinner()).map(|(id, _)| *id).collect();
+        let mut ids: Vec<ZoneId> = self
+            .zones
+            .iter()
+            .filter(|(_, zone)| Self::zone_mark(zone).is_spinner())
+            .map(|(id, _)| *id)
+            .collect();
         ids.sort_by_key(|id| (*id != self.active, id.0));
-        ids.into_iter().map(|id| format!("--- spinner zone={}\n", id.0)).collect()
+        ids.into_iter()
+            .map(|id| format!("--- spinner zone={}\n", id.0))
+            .collect()
     }
 
     fn on_zone_focused(&mut self, id: ZoneId, cx: &mut Context<Self>) {
-        let Some(zone) = self.zones.get_mut(&id) else { return };
+        let Some(zone) = self.zones.get_mut(&id) else {
+            return;
+        };
         self.focus_serial += 1;
         zone.last_focused = self.focus_serial;
         if self.active != id {
@@ -951,7 +1115,11 @@ impl ZoneTreeView {
             TerminalEvent::Exited => {
                 // A terminal login's program: its status first reaches
                 // its agent zone.
-                let code = self.zones.get(&id).and_then(|zone| zone.content.terminal(cx)).and_then(|t| t.read(cx).exit_code());
+                let code = self
+                    .zones
+                    .get(&id)
+                    .and_then(|zone| zone.content.terminal(cx))
+                    .and_then(|t| t.read(cx).exit_code());
                 self.end_login(id, LoginZoneEnd::Exited { code }, cx);
                 self.close_zone_by_id(id, window, cx);
             }
@@ -990,7 +1158,11 @@ impl ZoneTreeView {
 
     /// The active zone's terminal view; `None` for an agent zone.
     pub fn active_terminal_view(&self) -> Option<Entity<TerminalView>> {
-        self.zones.get(&self.active)?.content.terminal_view().cloned()
+        self.zones
+            .get(&self.active)?
+            .content
+            .terminal_view()
+            .cloned()
     }
 
     /// The active zone's terminal; `None` for an agent zone.
@@ -1016,7 +1188,6 @@ impl ZoneTreeView {
         &self.tree
     }
 
-
     pub fn zone_working_directory(&self, id: ZoneId, cx: &App) -> Option<PathBuf> {
         self.zones.get(&id)?.content.working_directory(cx)
     }
@@ -1026,7 +1197,11 @@ impl ZoneTreeView {
     /// message (an attach that failed), and an agent zone whose session
     /// isn't open, has no entry ([`ZoneContent::unrecorded`]).
     pub fn zone_records(&self, cx: &App) -> HashMap<ZoneId, crate::session::ZoneRecord> {
-        let unrecorded = |id: &ZoneId| self.zones.get(id).is_some_and(|zone| zone.content.unrecorded(cx));
+        let unrecorded = |id: &ZoneId| {
+            self.zones
+                .get(id)
+                .is_some_and(|zone| zone.content.unrecorded(cx))
+        };
         recorded_leaves(self.tree.leaves(), &self.login_zones())
             .into_iter()
             .filter(|id| !unrecorded(id))
@@ -1045,13 +1220,19 @@ impl ZoneTreeView {
     }
 
     /// The terminal server session zone `id` shows, for session restore.
-    pub fn zone_server_session(&self, id: ZoneId, cx: &App) -> Option<crate::session::ServerSession> {
+    pub fn zone_server_session(
+        &self,
+        id: ZoneId,
+        cx: &App,
+    ) -> Option<crate::session::ServerSession> {
         #[cfg(any(target_os = "linux", windows))]
         {
             let zone = self.zones.get(&id)?;
             let (id, key) = zone.content.server_session(cx)?;
             // The state file's form: an empty key for none.
-            let key = key.map(crate::server::SessionKey::into_string).unwrap_or_default();
+            let key = key
+                .map(crate::server::SessionKey::into_string)
+                .unwrap_or_default();
             Some(crate::session::ServerSession { id, key })
         }
         #[cfg(not(any(target_os = "linux", windows)))]
@@ -1065,7 +1246,10 @@ impl ZoneTreeView {
     /// cached it (its program's, else its profile's name): the tab's
     /// automatic title. Empty with no zone, which only a closing tab has.
     pub fn active_title(&self) -> SharedString {
-        self.zones.get(&self.active).map(|zone| zone.title.clone()).unwrap_or_default()
+        self.zones
+            .get(&self.active)
+            .map(|zone| zone.title.clone())
+            .unwrap_or_default()
     }
 
     /// The active zone, which the tab takes its profile's look from.
@@ -1076,7 +1260,9 @@ impl ZoneTreeView {
     /// The active zone's theme: the tab face's (`tabs`' "A tab follows its
     /// active zone"). The default theme with no zone.
     pub fn active_theme(&self) -> Theme {
-        self.active_zone().map(|zone| zone.theme.clone()).unwrap_or_default()
+        self.active_zone()
+            .map(|zone| zone.theme.clone())
+            .unwrap_or_default()
     }
 
     /// The name of the profile of the zone whose bell or notification was
@@ -1092,7 +1278,11 @@ impl ZoneTreeView {
 
     /// The tree's zones in its order.
     pub fn zones_in_order(&self) -> Vec<&Zone> {
-        self.tree.leaves().iter().filter_map(|id| self.zones.get(id)).collect()
+        self.tree
+            .leaves()
+            .iter()
+            .filter_map(|id| self.zones.get(id))
+            .collect()
     }
 
     /// The endpoints the tab's zones run on, in the tree's order, each
@@ -1110,7 +1300,10 @@ impl ZoneTreeView {
     /// The name of the profile of the first zone on `host`, in the tree's
     /// order.
     pub fn profile_on(&self, host: &Host) -> Option<String> {
-        self.zones_in_order().into_iter().find(|zone| zone.host == *host).map(|zone| zone.profile.name.clone())
+        self.zones_in_order()
+            .into_iter()
+            .find(|zone| zone.host == *host)
+            .map(|zone| zone.profile.name.clone())
     }
 
     /// The terminal server sessions the zones on `host` show.
@@ -1134,7 +1327,9 @@ impl ZoneTreeView {
     }
 
     fn refresh_zone_title(&mut self, id: ZoneId, cx: &App) -> bool {
-        let Some(zone) = self.zones.get_mut(&id) else { return false };
+        let Some(zone) = self.zones.get_mut(&id) else {
+            return false;
+        };
         let title = zone.content.title(&zone.profile.name, cx);
         let changed = zone.title != title;
         zone.title = title;
@@ -1144,7 +1339,10 @@ impl ZoneTreeView {
     /// The most pressing status across all zones in this tab: the
     /// terminals' program status and the agent zones' shown status.
     pub fn status_summary(&self, cx: &App) -> Option<State> {
-        self.zones.values().filter_map(|z| z.content.status(cx).0).max()
+        self.zones
+            .values()
+            .filter_map(|z| z.content.status(cx).0)
+            .max()
     }
 
     /// The most pressing progress across all zones in this tab
@@ -1156,7 +1354,10 @@ impl ZoneTreeView {
     /// The zones' progress lines for `--dump-screen-after`
     /// ([`describe_zone_progress`]).
     pub fn describe_progress(&self) -> String {
-        describe_zone_progress(self.zones.iter().map(|(id, z)| (*id, z.progress)), self.active)
+        describe_zone_progress(
+            self.zones.iter().map(|(id, z)| (*id, z.progress)),
+            self.active,
+        )
     }
 
     /// The active zone's context badge, from its cached value: what the
@@ -1168,7 +1369,10 @@ impl ZoneTreeView {
     /// The zones' badge lines for `--dump-screen-after`
     /// ([`describe_zone_badges`]).
     pub fn describe_badges(&self) -> String {
-        describe_zone_badges(self.zones.iter().map(|(id, z)| (*id, z.badge.as_ref())), self.active)
+        describe_zone_badges(
+            self.zones.iter().map(|(id, z)| (*id, z.badge.as_ref())),
+            self.active,
+        )
     }
 
     /// Gives each zone the profile `follow` gives its own (the config's
@@ -1186,13 +1390,18 @@ impl ZoneTreeView {
     /// profile (the config's, or the settings dialog's preview), an agent
     /// zone taking its profile's name too (a title that is the profile's
     /// follows a rename).
-    pub fn restyle(&mut self, look: &dyn Fn(&Profile) -> (Theme, Option<f32>), cx: &mut Context<Self>) {
+    pub fn restyle(
+        &mut self,
+        look: &dyn Fn(&Profile) -> (Theme, Option<f32>),
+        cx: &mut Context<Self>,
+    ) {
         for zone in self.zones.values_mut() {
             let (theme, font_size) = look(&zone.profile);
             zone.zone_tokens = theme.zone_tokens();
             zone.theme = theme.clone();
             zone.font_size = font_size;
-            zone.content.set_profile(&zone.profile.name, theme, font_size, cx);
+            zone.content
+                .set_profile(&zone.profile.name, theme, font_size, cx);
         }
         cx.notify();
     }
@@ -1211,7 +1420,13 @@ impl ZoneTreeView {
     /// with this tab's layout (its split tree with the zones' session keys,
     /// the `index`th tab of the Brindle `origin`, titled `title`), so a
     /// launch that sweeps it rebuilds the tab.
-    pub fn quit_all(&mut self, origin: &str, index: usize, title: Option<&str>, cx: &mut Context<Self>) {
+    pub fn quit_all(
+        &mut self,
+        origin: &str,
+        index: usize,
+        title: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         self.shutting_down = true;
         let layout = self.layout(origin, index, title, cx);
         for zone in self.zones.values() {
@@ -1222,8 +1437,21 @@ impl ZoneTreeView {
     /// This tab's layout as the `index`th tab of the Brindle `origin`
     /// (`layout::origin_id`), titled `title` ([`crate::layout::record`]);
     /// `None` when no zone has a session.
-    pub fn layout(&self, origin: &str, index: usize, title: Option<&str>, cx: &App) -> Option<serde_json::Value> {
-        crate::layout::record(&self.tree, self.active, &self.session_keys(cx), origin, index, title)
+    pub fn layout(
+        &self,
+        origin: &str,
+        index: usize,
+        title: Option<&str>,
+        cx: &App,
+    ) -> Option<serde_json::Value> {
+        crate::layout::record(
+            &self.tree,
+            self.active,
+            &self.session_keys(cx),
+            origin,
+            index,
+            title,
+        )
     }
 
     /// The session key of each zone that shows a session with one, for
@@ -1253,7 +1481,10 @@ impl ZoneTreeView {
 
     /// Every terminal zone's terminal (agent zones have none).
     pub fn terminals(&self, cx: &App) -> Vec<Entity<Terminal>> {
-        self.zones.values().filter_map(|z| z.content.terminal(cx)).collect()
+        self.zones
+            .values()
+            .filter_map(|z| z.content.terminal(cx))
+            .collect()
     }
 
     /// A restore's note for the active zone ([`ZoneContent::note`]).
@@ -1271,7 +1502,11 @@ impl ZoneTreeView {
     pub fn describe_zones(&self) -> String {
         describe_zone_tree(&self.tree, self.active, |id| {
             let zone = self.zones.get(&id)?;
-            Some(ZoneLine { kind: zone.content.kind(), profile: &zone.profile.name, host: &zone.host })
+            Some(ZoneLine {
+                kind: zone.content.kind(),
+                profile: &zone.profile.name,
+                host: &zone.host,
+            })
         })
     }
 
@@ -1286,7 +1521,11 @@ impl ZoneTreeView {
             let h = grid.line_height * grid.rows as f32
                 + padding * 2.0
                 + border
-                + if has_header { px(ZONE_HEADER_HEIGHT) } else { px(0.0) };
+                + if has_header {
+                    px(ZONE_HEADER_HEIGHT)
+                } else {
+                    px(0.0)
+                };
             return Some(size(w, h));
         }
         // Before a terminal's first paint, and for an agent zone (which has
@@ -1296,21 +1535,29 @@ impl ZoneTreeView {
         let win_size = window.inner_window_bounds().get_bounds().size;
         let content_w = (f32::from(win_size.width) - ZONE_GAP * 2.0).max(0.0);
         let content_h = (f32::from(win_size.height) - self.strip_height - ZONE_GAP * 2.0).max(0.0);
-        Some(size(px(content_w * rect.w as f32), px(content_h * rect.h as f32)))
+        Some(size(
+            px(content_w * rect.w as f32),
+            px(content_h * rect.h as f32),
+        ))
     }
 
     /// Which profile a split of zone `id` asking for `want` runs, from the
     /// config as it is now ([`split_choice`]).
     fn split_choice(&self, id: ZoneId, want: ProfileKind, cx: &App) -> SplitChoice {
         let config = &Settings::get(cx).config;
-        let own = self.zones.get(&id).and_then(|zone| config.profile_index(&zone.profile.name));
+        let own = self
+            .zones
+            .get(&id)
+            .and_then(|zone| config.profile_index(&zone.profile.name));
         split_choice(want, own, config)
     }
 
     /// Whether zone `id` can be split at all: it is there and isn't a
     /// terminal login's zone, which no split starts from.
     fn splittable(&self, id: ZoneId) -> bool {
-        self.zones.get(&id).is_some_and(|zone| zone.login_for.is_none())
+        self.zones
+            .get(&id)
+            .is_some_and(|zone| zone.login_for.is_none())
     }
 
     /// Whether a split of zone `id` asking for `want` runs a profile, so its
@@ -1330,9 +1577,17 @@ impl ZoneTreeView {
         let metrics = cell_metrics(font_size, window, cx);
         let padding = px(Settings::get(cx).config.padding);
         let has_header = self.zones.len() >= 2;
-        self.zone_outer_size(id, window, cx).is_none_or(|zone_size| {
-            can_split_zone(zone_size, has_header, axis, padding, metrics.cell_width, metrics.line_height)
-        })
+        self.zone_outer_size(id, window, cx)
+            .is_none_or(|zone_size| {
+                can_split_zone(
+                    zone_size,
+                    has_header,
+                    axis,
+                    padding,
+                    metrics.cell_width,
+                    metrics.line_height,
+                )
+            })
     }
 
     /// Focuses zone `id`, then asks the window for its header menu at `at`
@@ -1357,7 +1612,12 @@ impl ZoneTreeView {
             terminal: self.can_split_with(id, ProfileKind::Terminal, cx),
             agent: self.can_split_with(id, ProfileKind::Agent, cx),
         });
-        cx.emit(ZoneMenuRequest { rows, at, press, tokens: self.scope_of(id) });
+        cx.emit(ZoneMenuRequest {
+            rows,
+            at,
+            press,
+            tokens: self.scope_of(id),
+        });
     }
 
     /// The theme scope zone `id` is drawn in, which its tooltips and header
@@ -1378,7 +1638,10 @@ impl ZoneTreeView {
     /// focus ring, which would otherwise take the scope's.
     fn leaf_look(&self, id: ZoneId, window: &Tokens) -> (CardColors, Option<Tokens>) {
         let scope = self.scope_of(id);
-        let mut colors = self.zones.get(&id).map_or_else(|| Theme::default().card_colors(), |z| z.theme.card_colors());
+        let mut colors = self
+            .zones
+            .get(&id)
+            .map_or_else(|| Theme::default().card_colors(), |z| z.theme.card_colors());
         colors.surround = Some(window.background);
         if scope.is_some() {
             colors.ring = Some(brindle_ui::focus_ring(window));
@@ -1404,7 +1667,14 @@ impl ZoneTreeView {
     /// ([`SplitAsk`]), and one with no profile says so ([`SplitRefused`]).
     /// The new zone runs where [`split_host`] says, in the directory
     /// [`split_cwd`] gives, and takes focus.
-    pub fn split_zone(&mut self, target: ZoneId, axis: SplitAxis, with: SplitWith, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn split_zone(
+        &mut self,
+        target: ZoneId,
+        axis: SplitAxis,
+        with: SplitWith,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.splittable(target) || !self.fits(target, axis, window, cx) {
             return;
         }
@@ -1413,7 +1683,11 @@ impl ZoneTreeView {
             SplitWith::Kind(want) => match self.split_choice(target, want, cx) {
                 SplitChoice::Run(key) => key,
                 SplitChoice::Ask(profiles) => {
-                    cx.emit(SplitAsk { zone: target, axis, profiles });
+                    cx.emit(SplitAsk {
+                        zone: target,
+                        axis,
+                        profiles,
+                    });
                     return;
                 }
                 SplitChoice::Refused(refusal) => {
@@ -1424,21 +1698,40 @@ impl ZoneTreeView {
             SplitWith::Profile(key) => key,
         };
         // A profile chosen in a palette may have gone since it opened.
-        let Some(profile) = config.find_profile(&key).map(|ix| config.profiles[ix].clone()) else { return };
-        let Some(split) = self.zones.get(&target) else { return };
+        let Some(profile) = config
+            .find_profile(&key)
+            .map(|ix| config.profiles[ix].clone())
+        else {
+            return;
+        };
+        let Some(split) = self.zones.get(&target) else {
+            return;
+        };
         // The target zone's working directory (an agent zone's: the one its
         // session started in) when the new zone runs on its endpoint; else
         // the spawn takes the profile's directory, or home there.
-        let (host, cwd) = split_target(&split.profile, &split.host, self.zone_working_directory(target, cx), &profile);
+        let (host, cwd) = split_target(
+            &split.profile,
+            &split.host,
+            self.zone_working_directory(target, cx),
+            &profile,
+        );
         let start = match profile.kind() {
-            ProfileKind::Terminal => {
-                ZoneStart::Terminal(cx.new(|cx| Terminal::spawn(&profile, &host, None, cwd, &config, cx)))
-            }
-            ProfileKind::Agent => {
-                ZoneStart::Agent(cx.new(|cx| Agent::spawn(&profile, &host, cwd, OpenedBy::Window, None, cx)))
-            }
+            ProfileKind::Terminal => ZoneStart::Terminal(
+                cx.new(|cx| Terminal::spawn(&profile, &host, None, cwd, &config, cx)),
+            ),
+            ProfileKind::Agent => ZoneStart::Agent(
+                cx.new(|cx| Agent::spawn(&profile, &host, cwd, OpenedBy::Window, None, cx)),
+            ),
         };
-        self.insert_split(target, axis, ZoneSpec::of(profile, host, &config), start, window, cx);
+        self.insert_split(
+            target,
+            axis,
+            ZoneSpec::of(profile, host, &config),
+            start,
+            window,
+            cx,
+        );
     }
 
     /// Whether zone `id` can be split along `axis` now: it is there, isn't a
@@ -1501,16 +1794,31 @@ impl ZoneTreeView {
     /// started for the list, OpenSpec change `agents-session-list` decision
     /// 5). The zone keeps its place, profile, host and look, and focus when
     /// it had it. False, `agent` unused, when it isn't an agent zone.
-    pub fn replace_agent(&mut self, id: ZoneId, agent: Entity<Agent>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(zone) = self.zones.get(&id) else { return false };
+    pub fn replace_agent(
+        &mut self,
+        id: ZoneId,
+        agent: Entity<Agent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(zone) = self.zones.get(&id) else {
+            return false;
+        };
         match zone.content {
             ZoneContent::Agent(_) => {}
             ZoneContent::Terminal(_) => return false,
         }
         let had_focus = zone.content.contains_focused(window, cx);
-        let Some(old) = self.zones.remove(&id) else { return false };
+        let Some(old) = self.zones.remove(&id) else {
+            return false;
+        };
         old.content.close(cx);
-        let spec = ZoneSpec { profile: old.profile, host: old.host, theme: old.theme, font_size: old.font_size };
+        let spec = ZoneSpec {
+            profile: old.profile,
+            host: old.host,
+            theme: old.theme,
+            font_size: old.font_size,
+        };
         self.insert_zone(id, spec, ZoneStart::Agent(agent), window, cx);
         self.refresh_zone_title(id, cx);
         if had_focus || self.active == id {
@@ -1528,7 +1836,15 @@ impl ZoneTreeView {
 
     /// The agent zone `id`'s agent; `None` for a terminal zone.
     pub fn agent_of(&self, id: ZoneId, cx: &App) -> Option<Entity<Agent>> {
-        Some(self.zones.get(&id)?.content.agent_view()?.read(cx).agent().clone())
+        Some(
+            self.zones
+                .get(&id)?
+                .content
+                .agent_view()?
+                .read(cx)
+                .agent()
+                .clone(),
+        )
     }
 
     /// The tab was renamed to `title` by hand (OpenSpec change
@@ -1569,7 +1885,12 @@ impl ZoneTreeView {
 
     /// Closes zone `target`, ending its terminal's program or its agent
     /// session.
-    pub fn close_zone_by_id(&mut self, target: ZoneId, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_zone_by_id(
+        &mut self,
+        target: ZoneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A terminal login's zone closed before its program exited is a
         // cancel; an agent zone's login zone closes with it.
         self.end_login(target, LoginZoneEnd::Closed, cx);
@@ -1579,7 +1900,9 @@ impl ZoneTreeView {
             }
             self.close_zone_by_id(login, window, cx);
         }
-        let Some(removed) = self.zones.remove(&target) else { return };
+        let Some(removed) = self.zones.remove(&target) else {
+            return;
+        };
         removed.content.close(cx);
         self.refresh_motion(cx);
 
@@ -1616,8 +1939,15 @@ impl ZoneTreeView {
         cx.notify();
     }
 
-    pub fn focus_direction(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self.tree.focus_target(self.active, direction) else { return };
+    pub fn focus_direction(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.tree.focus_target(self.active, direction) else {
+            return;
+        };
         self.focus_zone(target, window, cx);
     }
 
@@ -1641,39 +1971,103 @@ impl ZoneTreeView {
 
     // ---- action listeners -------------------------------------------------------
 
-    fn split_terminal_right(&mut self, _: &SplitTerminalRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.split_zone(self.active, SplitAxis::Horizontal, SplitWith::Kind(ProfileKind::Terminal), window, cx);
+    fn split_terminal_right(
+        &mut self,
+        _: &SplitTerminalRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_zone(
+            self.active,
+            SplitAxis::Horizontal,
+            SplitWith::Kind(ProfileKind::Terminal),
+            window,
+            cx,
+        );
     }
 
-    fn split_terminal_down(&mut self, _: &SplitTerminalDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.split_zone(self.active, SplitAxis::Vertical, SplitWith::Kind(ProfileKind::Terminal), window, cx);
+    fn split_terminal_down(
+        &mut self,
+        _: &SplitTerminalDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_zone(
+            self.active,
+            SplitAxis::Vertical,
+            SplitWith::Kind(ProfileKind::Terminal),
+            window,
+            cx,
+        );
     }
 
-    fn split_agent_right(&mut self, _: &SplitAgentRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.split_zone(self.active, SplitAxis::Horizontal, SplitWith::Kind(ProfileKind::Agent), window, cx);
+    fn split_agent_right(
+        &mut self,
+        _: &SplitAgentRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_zone(
+            self.active,
+            SplitAxis::Horizontal,
+            SplitWith::Kind(ProfileKind::Agent),
+            window,
+            cx,
+        );
     }
 
-    fn split_agent_down(&mut self, _: &SplitAgentDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.split_zone(self.active, SplitAxis::Vertical, SplitWith::Kind(ProfileKind::Agent), window, cx);
+    fn split_agent_down(
+        &mut self,
+        _: &SplitAgentDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.split_zone(
+            self.active,
+            SplitAxis::Vertical,
+            SplitWith::Kind(ProfileKind::Agent),
+            window,
+            cx,
+        );
     }
 
-    fn split_right_with_profile(&mut self, _: &SplitRightWithProfile, window: &mut Window, cx: &mut Context<Self>) {
+    fn split_right_with_profile(
+        &mut self,
+        _: &SplitRightWithProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.ask_split_profile(self.active, SplitAxis::Horizontal, window, cx);
     }
 
-    fn split_down_with_profile(&mut self, _: &SplitDownWithProfile, window: &mut Window, cx: &mut Context<Self>) {
+    fn split_down_with_profile(
+        &mut self,
+        _: &SplitDownWithProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.ask_split_profile(self.active, SplitAxis::Vertical, window, cx);
     }
 
     /// Asks the window which profile to split zone `target` with, offering
     /// every profile ([`split_profile_choices`]), when the zone can be split
     /// along `axis`.
-    fn ask_split_profile(&mut self, target: ZoneId, axis: SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_split_profile(
+        &mut self,
+        target: ZoneId,
+        axis: SplitAxis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.splittable(target) || !self.fits(target, axis, window, cx) {
             return;
         }
         let profiles = split_profile_choices(&Settings::get(cx).config);
-        cx.emit(SplitAsk { zone: target, axis, profiles });
+        cx.emit(SplitAsk {
+            zone: target,
+            axis,
+            profiles,
+        });
     }
 
     /// Close Zone (its key, the header's ×, the header menu's item): at
@@ -1685,8 +2079,15 @@ impl ZoneTreeView {
 
     /// The user asked to close zone `target`: [`close_plan`] decides
     /// whether it closes now or the window asks first ([`CloseZoneAsk`]).
-    pub fn request_close_zone(&mut self, target: ZoneId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(closing) = self.closing_zone(target, cx) else { return };
+    pub fn request_close_zone(
+        &mut self,
+        target: ZoneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(closing) = self.closing_zone(target, cx) else {
+            return;
+        };
         match close_plan(&[closing]) {
             ClosePlan::Now => self.close_zone_by_id(target, window, cx),
             ClosePlan::Ask(busy) => cx.emit(CloseZoneAsk { zone: target, busy }),
@@ -1710,7 +2111,11 @@ impl ZoneTreeView {
     /// What closing the whole tab would end: every zone, in the tree's
     /// order.
     pub fn closing(&self, cx: &App) -> Vec<Closing> {
-        self.tree.leaves().into_iter().filter_map(|id| self.closing_zone(id, cx)).collect()
+        self.tree
+            .leaves()
+            .into_iter()
+            .filter_map(|id| self.closing_zone(id, cx))
+            .collect()
     }
 
     /// Whether the tab still has zone `id` (a confirmation open on it
@@ -1748,10 +2153,20 @@ impl ZoneTreeView {
     /// The split tree under `node`: a card per zone, the [`ZONE_GAP`]
     /// between them (no dividers), on the chrome's background token, which the
     /// root paints.
-    fn render_tree(&self, node: &ZoneTree, tokens: &Tokens, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tree(
+        &self,
+        node: &ZoneTree,
+        tokens: &Tokens,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match node {
             ZoneTree::Leaf(id) => self.render_leaf(*id, tokens, window, cx),
-            ZoneTree::Split { axis, first, second } => {
+            ZoneTree::Split {
+                axis,
+                first,
+                second,
+            } => {
                 let first_el = self.render_tree(first, tokens, window, cx);
                 let second_el = self.render_tree(second, tokens, window, cx);
                 // Nothing here clips: the focus ring is drawn in the gap.
@@ -1763,8 +2178,22 @@ impl ZoneTreeView {
                     .size_full()
                     .min_w_0()
                     .min_h_0()
-                    .child(div().flex_1().min_w_0().min_h_0().size_full().child(first_el))
-                    .child(div().flex_1().min_w_0().min_h_0().size_full().child(second_el))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .size_full()
+                            .child(first_el),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .size_full()
+                            .child(second_el),
+                    )
                     .into_any_element()
             }
         }
@@ -1774,7 +2203,13 @@ impl ZoneTreeView {
     /// a header when the tab has 2+ zones (recorded for `menu_anchor`), and
     /// the focus ring when it is the active zone of such a tab and focus
     /// came there from the keyboard.
-    fn render_leaf(&self, id: ZoneId, tokens: &Tokens, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_leaf(
+        &self,
+        id: ZoneId,
+        tokens: &Tokens,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(zone) = self.zones.get(&id) else {
             return div().size_full().into_any_element();
         };
@@ -1809,14 +2244,23 @@ impl ZoneTreeView {
             Some(set) => ThemeScope::new(set, card).into_any_element(),
             None => card,
         };
-        let card = Card::new(("zone", id.0 as usize)).colors(colors).size_full().min_w_0().min_h_0();
+        let card = Card::new(("zone", id.0 as usize))
+            .colors(colors)
+            .size_full()
+            .min_w_0()
+            .min_h_0();
         if self.zones.len() <= 1 {
             return scoped(card.child(view).into_any_element());
         }
 
         let active = id == self.active;
         let focus = zone.content.focus_handle(cx);
-        let ring = active && shows_ring(zone.content.contains_focused(window, cx), modality(window, cx), false);
+        let ring = active
+            && shows_ring(
+                zone.content.contains_focused(window, cx),
+                modality(window, cx),
+                false,
+            );
         // Status dots in the chrome theme's colours, like the strip's; an
         // agent's `working` is a spinner in the working dot's colour, at
         // the motion clock's step.
@@ -1824,16 +2268,30 @@ impl ZoneTreeView {
             Mark::None => None,
             Mark::Dot(state) => {
                 let color = Settings::chrome_theme(cx).status_color(state, tokens.muted_foreground);
-                Some(div().flex_none().size(px(6.0)).rounded_full().bg(color).into_any_element())
+                Some(
+                    div()
+                        .flex_none()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(color)
+                        .into_any_element(),
+                )
             }
             Mark::Spinner => {
-                let color = Settings::chrome_theme(cx).status_color(State::Working, tokens.muted_foreground);
-                Some(Loader::new().step(motion::loader_step(Motion::step(cx))).color(color).into_any_element())
+                let color = Settings::chrome_theme(cx)
+                    .status_color(State::Working, tokens.muted_foreground);
+                Some(
+                    Spinner::new()
+                        .step(motion::spinner_step(Motion::step(cx)))
+                        .color(color)
+                        .into_any_element(),
+                )
             }
         };
         // Its progress bar, drawn as the tab's is, from the same colours.
         let progress_bar = zone.progress.map(|progress| {
-            let (length, color) = Settings::chrome_theme(cx).progress_bar(progress, tokens.muted_foreground);
+            let (length, color) =
+                Settings::chrome_theme(cx).progress_bar(progress, tokens.muted_foreground);
             EdgeBar::new(length, color)
         });
         let title = zone.title.clone();
@@ -1844,7 +2302,9 @@ impl ZoneTreeView {
         // the lookup starts at this zone's terminal, which is inside it.
         let tip = |label: &'static str, action: Box<dyn Action>| {
             let (focus, action): (FocusHandle, Rc<dyn Action>) = (focus.clone(), Rc::from(action));
-            move |window: &mut Window, _: &mut App| Tooltip::new(label).shortcut_opt(shortcut(&*action, &focus, window))
+            move |window: &mut Window, _: &mut App| {
+                Tooltip::new(label).shortcut_opt(shortcut(&*action, &focus, window))
+            }
         };
         // In the terminal's muted colour: a `Button` sets its own text
         // colour, so the header's action slot can't give it one.
@@ -1891,7 +2351,9 @@ impl ZoneTreeView {
             }));
         let close = button("zone-close", Icon::X)
             .tooltip_with(tip("Close zone", Box::new(CloseZone)))
-            .on_click(cx.listener(move |this, _, window, cx| this.request_close_zone(id, window, cx)));
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.request_close_zone(id, window, cx)),
+            );
 
         // The title in the terminal's foreground on the active zone, muted
         // on the others (`trigger_label` cuts it, as `truncate` can't).
@@ -1910,15 +2372,20 @@ impl ZoneTreeView {
             .title(title)
             .title_muted(!active)
             .cursor(CursorStyle::Arrow)
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                this.focus_zone(id, window, cx);
-                cx.stop_propagation();
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.focus_zone(id, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
             // A secondary press focuses the zone and opens its menu at the
             // pointer; it goes no further and moves focus nowhere else.
-            .on_context_menu(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                this.open_menu(id, event.position, Some(event.clone()), window, cx);
-            }))
+            .on_context_menu(
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_menu(id, event.position, Some(event.clone()), window, cx);
+                }),
+            )
             .action(inert("zone-split-right-press", split_right))
             .action(inert("zone-split-down-press", split_down))
             .action(inert("zone-close-press", close));
@@ -1947,16 +2414,26 @@ impl Render for ZoneTreeView {
         let content = self.render_tree(&tree, &tokens, window, cx);
         let laid_out = self.laid_out.clone();
         div()
-            .on_children_prepainted(move |bounds, _, _| laid_out.borrow_mut().tree = bounds.first().copied())
+            .on_children_prepainted(move |bounds, _, _| {
+                laid_out.borrow_mut().tree = bounds.first().copied()
+            })
             .id("zone-tree")
             .key_context("ZoneTree")
             .track_focus(&self.focus_handle)
-            .on_modifiers_changed(cx.listener(|this, e: &gpui::ModifiersChangedEvent, window, cx| {
-                let position = window.mouse_position();
-                for view in this.zones.values().filter_map(|zone| zone.content.terminal_view()) {
-                    view.update(cx, |view, cx| view.modifiers_changed(position, e.modifiers, cx));
-                }
-            }))
+            .on_modifiers_changed(cx.listener(
+                |this, e: &gpui::ModifiersChangedEvent, window, cx| {
+                    let position = window.mouse_position();
+                    for view in this
+                        .zones
+                        .values()
+                        .filter_map(|zone| zone.content.terminal_view())
+                    {
+                        view.update(cx, |view, cx| {
+                            view.modifiers_changed(position, e.modifiers, cx)
+                        });
+                    }
+                },
+            ))
             .on_action(cx.listener(Self::split_terminal_right))
             .on_action(cx.listener(Self::split_terminal_down))
             .on_action(cx.listener(Self::split_agent_right))
@@ -1971,7 +2448,9 @@ impl Render for ZoneTreeView {
             .on_action(cx.listener(Self::focus_down))
             // A press anywhere in the tab is pointer input: the zone it
             // focuses shows no ring. It goes on to whatever was pressed.
-            .capture_any_mouse_down(|_, window, cx| brindle_ui::set_modality(window, Modality::Pointer, cx))
+            .capture_any_mouse_down(|_, window, cx| {
+                brindle_ui::set_modality(window, Modality::Pointer, cx)
+            })
             .relative()
             .size_full()
             .p(px(ZONE_GAP))
@@ -1990,16 +2469,27 @@ mod tests {
         let profiles = profiles
             .iter()
             .map(|(name, agent)| {
-                let kind = if *agent { "type = \"agent\"\ncommand = \"agent\"\n" } else { "" };
+                let kind = if *agent {
+                    "type = \"agent\"\ncommand = \"agent\"\n"
+                } else {
+                    ""
+                };
                 format!("[[profiles]]\nname = \"{name}\"\n{kind}\n")
             })
             .collect::<String>();
-        let default = default.map(|name| format!("default_profile = \"{name}\"\n")).unwrap_or_default();
-        Config::parse(&format!("{default}{profiles}")).expect("the test config").config
+        let default = default
+            .map(|name| format!("default_profile = \"{name}\"\n"))
+            .unwrap_or_default();
+        Config::parse(&format!("{default}{profiles}"))
+            .expect("the test config")
+            .config
     }
 
     fn run(name: &str, nth: usize) -> SplitChoice {
-        SplitChoice::Run(ProfileKey { name: name.into(), nth })
+        SplitChoice::Run(ProfileKey {
+            name: name.into(),
+            nth,
+        })
     }
 
     /// Each rule of `split_choice`, for each kind: the zone's own profile,
@@ -2008,31 +2498,101 @@ mod tests {
     #[test]
     fn a_split_runs_the_first_profile_its_rules_give() {
         use ProfileKind::{Agent, Terminal};
-        let config = kinds_config(&[("Shell", false), ("Work", false), ("Claude", true)], Some("Shell"));
-        assert_eq!(split_choice(Terminal, Some(1), &config), run("Work", 0), "the zone's own profile");
-        assert_eq!(split_choice(Agent, Some(2), &config), run("Claude", 0), "an agent zone's own profile");
-        assert_eq!(split_choice(Terminal, None, &config), run("Shell", 0), "its profile gone: the default");
-        assert_eq!(split_choice(Terminal, Some(2), &config), run("Shell", 0), "of the other kind: the default");
-        assert_eq!(split_choice(Agent, Some(0), &config), run("Claude", 0), "the only agent profile");
-        let config = kinds_config(&[("Shell", false), ("Claude", true), ("Codex", true)], Some("Shell"));
-        let keys = |names: &[&str]| names.iter().map(|n| ProfileKey { name: (*n).into(), nth: 0 }).collect();
-        assert_eq!(split_choice(Agent, Some(0), &config), SplitChoice::Ask(keys(&["Claude", "Codex"])), "several");
-        assert_eq!(split_choice(Agent, Some(2), &config), run("Codex", 0), "several, the zone's own first");
-        let config = kinds_config(&[("Claude", true), ("Shell", false), ("Work", false)], Some("Claude"));
-        assert_eq!(split_choice(Terminal, Some(0), &config), SplitChoice::Ask(keys(&["Shell", "Work"])));
-        let config = kinds_config(&[("Shell", false), ("Work", false), ("Claude", true)], Some("Work"));
-        assert_eq!(split_choice(Terminal, Some(2), &config), run("Work", 0), "the default of the kind");
+        let config = kinds_config(
+            &[("Shell", false), ("Work", false), ("Claude", true)],
+            Some("Shell"),
+        );
+        assert_eq!(
+            split_choice(Terminal, Some(1), &config),
+            run("Work", 0),
+            "the zone's own profile"
+        );
+        assert_eq!(
+            split_choice(Agent, Some(2), &config),
+            run("Claude", 0),
+            "an agent zone's own profile"
+        );
+        assert_eq!(
+            split_choice(Terminal, None, &config),
+            run("Shell", 0),
+            "its profile gone: the default"
+        );
+        assert_eq!(
+            split_choice(Terminal, Some(2), &config),
+            run("Shell", 0),
+            "of the other kind: the default"
+        );
+        assert_eq!(
+            split_choice(Agent, Some(0), &config),
+            run("Claude", 0),
+            "the only agent profile"
+        );
+        let config = kinds_config(
+            &[("Shell", false), ("Claude", true), ("Codex", true)],
+            Some("Shell"),
+        );
+        let keys = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| ProfileKey {
+                    name: (*n).into(),
+                    nth: 0,
+                })
+                .collect()
+        };
+        assert_eq!(
+            split_choice(Agent, Some(0), &config),
+            SplitChoice::Ask(keys(&["Claude", "Codex"])),
+            "several"
+        );
+        assert_eq!(
+            split_choice(Agent, Some(2), &config),
+            run("Codex", 0),
+            "several, the zone's own first"
+        );
+        let config = kinds_config(
+            &[("Claude", true), ("Shell", false), ("Work", false)],
+            Some("Claude"),
+        );
+        assert_eq!(
+            split_choice(Terminal, Some(0), &config),
+            SplitChoice::Ask(keys(&["Shell", "Work"]))
+        );
+        let config = kinds_config(
+            &[("Shell", false), ("Work", false), ("Claude", true)],
+            Some("Work"),
+        );
+        assert_eq!(
+            split_choice(Terminal, Some(2), &config),
+            run("Work", 0),
+            "the default of the kind"
+        );
         let config = kinds_config(&[("Shell", false)], None);
-        assert_eq!(split_choice(Agent, Some(0), &config), SplitChoice::Refused(SplitRefusal::NoProfileOfKind(Agent)));
-        assert_eq!(SplitRefusal::NoProfileOfKind(Agent).text(), "no agent profile to split with");
+        assert_eq!(
+            split_choice(Agent, Some(0), &config),
+            SplitChoice::Refused(SplitRefusal::NoProfileOfKind(Agent))
+        );
+        assert_eq!(
+            SplitRefusal::NoProfileOfKind(Agent).text(),
+            "no agent profile to split with"
+        );
         let config = kinds_config(&[("Claude", true)], None);
-        assert_eq!(split_choice(Terminal, Some(0), &config), SplitChoice::Refused(SplitRefusal::NoProfileOfKind(Terminal)));
+        assert_eq!(
+            split_choice(Terminal, Some(0), &config),
+            SplitChoice::Refused(SplitRefusal::NoProfileOfKind(Terminal))
+        );
     }
 
     #[test]
     fn split_with_profile_lists_every_profile_the_default_first() {
-        let config = kinds_config(&[("Shell", false), ("Claude", true), ("Work", false)], Some("Work"));
-        let names: Vec<String> = split_profile_choices(&config).into_iter().map(|key| key.name).collect();
+        let config = kinds_config(
+            &[("Shell", false), ("Claude", true), ("Work", false)],
+            Some("Work"),
+        );
+        let names: Vec<String> = split_profile_choices(&config)
+            .into_iter()
+            .map(|key| key.name)
+            .collect();
         assert_eq!(names, ["Work", "Shell", "Claude"]);
     }
 
@@ -2042,11 +2602,20 @@ mod tests {
     /// a kind's where the config has no profile of it ("No agent profile").
     #[test]
     fn zone_menu_items() {
-        let all = MenuSplits { right: true, down: true, terminal: true, agent: true };
+        let all = MenuSplits {
+            right: true,
+            down: true,
+            terminal: true,
+            agent: true,
+        };
         let menu_of = |rows: Vec<ActionRow>| {
             let shortcuts: Vec<Option<gpui::SharedString>> = rows
                 .iter()
-                .map(|row| row.action().filter(|a| a.partial_eq(&CloseZone)).map(|_| "ctrl-shift-x".into()))
+                .map(|row| {
+                    row.action()
+                        .filter(|a| a.partial_eq(&CloseZone))
+                        .map(|_| "ctrl-shift-x".into())
+                })
                 .collect();
             ActionMenu::new(rows, &shortcuts)
         };
@@ -2068,7 +2637,10 @@ mod tests {
              |Split Right With Profile…|Split Down With Profile…|-|Close Zone"
         );
         assert_eq!(
-            describe(MenuSplits { right: false, ..all }),
+            describe(MenuSplits {
+                right: false,
+                ..all
+            }),
             "[Split Terminal Right]|Split Terminal Down|[Split Agent Right]|Split Agent Down\
              |[Split Right With Profile…]|Split Down With Profile…|-|Close Zone"
         );
@@ -2078,27 +2650,49 @@ mod tests {
              |Split Right With Profile…|[Split Down With Profile…]|-|Close Zone"
         );
         assert_eq!(
-            describe(MenuSplits { right: false, down: false, ..all }),
+            describe(MenuSplits {
+                right: false,
+                down: false,
+                ..all
+            }),
             "[Split Terminal Right]|[Split Terminal Down]|[Split Agent Right]|[Split Agent Down]\
              |[Split Right With Profile…]|[Split Down With Profile…]|-|Close Zone"
         );
         assert_eq!(
-            describe(MenuSplits { agent: false, ..all }),
+            describe(MenuSplits {
+                agent: false,
+                ..all
+            }),
             "Split Terminal Right|Split Terminal Down|[Split Agent Right]|[Split Agent Down]\
              |Split Right With Profile…|Split Down With Profile…|-|Close Zone"
         );
         assert_eq!(
-            describe(MenuSplits { terminal: false, ..all }),
+            describe(MenuSplits {
+                terminal: false,
+                ..all
+            }),
             "[Split Terminal Right]|[Split Terminal Down]|Split Agent Right|Split Agent Down\
              |Split Right With Profile…|Split Down With Profile…|-|Close Zone"
         );
         let menu = menu_of(zone_menu_rows(MenuSplits { down: false, ..all }));
-        assert!(menu.action(0).is_some_and(|a| a.partial_eq(&SplitTerminalRight)));
+        assert!(
+            menu.action(0)
+                .is_some_and(|a| a.partial_eq(&SplitTerminalRight))
+        );
         assert!(menu.action(1).is_none(), "a disabled split runs nothing");
-        assert!(menu.action(2).is_some_and(|a| a.partial_eq(&SplitAgentRight)));
-        assert!(menu.action(4).is_some_and(|a| a.partial_eq(&SplitRightWithProfile)));
+        assert!(
+            menu.action(2)
+                .is_some_and(|a| a.partial_eq(&SplitAgentRight))
+        );
+        assert!(
+            menu.action(4)
+                .is_some_and(|a| a.partial_eq(&SplitRightWithProfile))
+        );
         assert!(menu.action(7).is_some_and(|a| a.partial_eq(&CloseZone)));
-        assert_eq!(menu.entries[7].item().and_then(|i| i.shortcut.clone()), Some("ctrl-shift-x".into()));
+        assert_eq!(
+            menu.entries[7].item().and_then(|i| i.shortcut.clone()),
+            Some("ctrl-shift-x".into())
+        );
     }
 
     /// A zone's header buttons split it as its own kind.
@@ -2124,19 +2718,75 @@ mod tests {
         // Horizontal split needs width >= 2 * 90 + 6 (gap) = 186px, height >= 70px.
         // Vertical split needs width >= 90px, height >= 2 * 70 + 6 = 146px.
         assert_eq!(MIN_COLS, 10);
-        assert!(can_split_zone(size(px(186.0), px(70.0)), false, SplitAxis::Horizontal, pad, cw, lh));
-        assert!(!can_split_zone(size(px(185.0), px(70.0)), false, SplitAxis::Horizontal, pad, cw, lh));
-        assert!(!can_split_zone(size(px(300.0), px(69.0)), false, SplitAxis::Horizontal, pad, cw, lh));
+        assert!(can_split_zone(
+            size(px(186.0), px(70.0)),
+            false,
+            SplitAxis::Horizontal,
+            pad,
+            cw,
+            lh
+        ));
+        assert!(!can_split_zone(
+            size(px(185.0), px(70.0)),
+            false,
+            SplitAxis::Horizontal,
+            pad,
+            cw,
+            lh
+        ));
+        assert!(!can_split_zone(
+            size(px(300.0), px(69.0)),
+            false,
+            SplitAxis::Horizontal,
+            pad,
+            cw,
+            lh
+        ));
 
-        assert!(can_split_zone(size(px(90.0), px(146.0)), true, SplitAxis::Vertical, pad, cw, lh));
-        assert!(!can_split_zone(size(px(90.0), px(145.0)), true, SplitAxis::Vertical, pad, cw, lh));
-        assert!(!can_split_zone(size(px(89.0), px(146.0)), true, SplitAxis::Vertical, pad, cw, lh));
+        assert!(can_split_zone(
+            size(px(90.0), px(146.0)),
+            true,
+            SplitAxis::Vertical,
+            pad,
+            cw,
+            lh
+        ));
+        assert!(!can_split_zone(
+            size(px(90.0), px(145.0)),
+            true,
+            SplitAxis::Vertical,
+            pad,
+            cw,
+            lh
+        ));
+        assert!(!can_split_zone(
+            size(px(89.0), px(146.0)),
+            true,
+            SplitAxis::Vertical,
+            pad,
+            cw,
+            lh
+        ));
 
         // The spec's "Card chrome counts": a zone exactly as wide as two
         // minimum grids plus their padding (2 * 88), but not the gap and the
         // borders, can't split right; the same tall enough can't split down.
-        assert!(!can_split_zone(size(px(176.0), px(500.0)), true, SplitAxis::Horizontal, pad, cw, lh));
-        assert!(!can_split_zone(size(px(500.0), px(2.0 * (40.0 + 28.0))), true, SplitAxis::Vertical, pad, cw, lh));
+        assert!(!can_split_zone(
+            size(px(176.0), px(500.0)),
+            true,
+            SplitAxis::Horizontal,
+            pad,
+            cw,
+            lh
+        ));
+        assert!(!can_split_zone(
+            size(px(500.0), px(2.0 * (40.0 + 28.0))),
+            true,
+            SplitAxis::Vertical,
+            pad,
+            cw,
+            lh
+        ));
 
         // describe_zone_tree is empty for 1 zone and prints normalized rects for 2+ zones.
         let z1 = ZoneId(1);
@@ -2145,7 +2795,13 @@ mod tests {
         assert_eq!(describe_zone_tree(&tree, z1, |_| None), "");
 
         tree.split(z1, SplitAxis::Horizontal, z2);
-        let shell = |_| Some(ZoneLine { kind: ProfileKind::Terminal, profile: "Shell", host: &Host::Local });
+        let shell = |_| {
+            Some(ZoneLine {
+                kind: ProfileKind::Terminal,
+                profile: "Shell",
+                host: &Host::Local,
+            })
+        };
         assert_eq!(
             describe_zone_tree(&tree, z2, shell),
             "--- zones count=2 active=2\n--- zone id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"\n\
@@ -2169,19 +2825,33 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         });
         let devbox = Host::Remote(RemoteTarget::Container {
             engine: "docker".into(),
             container: "devbox".into(),
             user: None,
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         });
         let lines = |id: ZoneId| {
             Some(match id.0 {
-                1 => ZoneLine { kind: ProfileKind::Terminal, profile: "Shell \"main\"", host: &Host::Local },
-                2 => ZoneLine { kind: ProfileKind::Agent, profile: "Claude", host: &a8 },
-                _ => ZoneLine { kind: ProfileKind::Terminal, profile: "Box", host: &devbox },
+                1 => ZoneLine {
+                    kind: ProfileKind::Terminal,
+                    profile: "Shell \"main\"",
+                    host: &Host::Local,
+                },
+                2 => ZoneLine {
+                    kind: ProfileKind::Agent,
+                    profile: "Claude",
+                    host: &a8,
+                },
+                _ => ZoneLine {
+                    kind: ProfileKind::Terminal,
+                    profile: "Box",
+                    host: &devbox,
+                },
             })
         };
         assert_eq!(
@@ -2205,8 +2875,15 @@ mod tests {
         };
         let root = badge(b"start=a;type=elevate;targetuser=root");
         let web = badge(b"start=c;type=container;container=web");
-        assert_eq!(describe_zone_badges([(ZoneId(1), root.as_ref())], ZoneId(1)), "");
-        let zones = [(ZoneId(3), web.as_ref()), (ZoneId(1), root.as_ref()), (ZoneId(2), None)];
+        assert_eq!(
+            describe_zone_badges([(ZoneId(1), root.as_ref())], ZoneId(1)),
+            ""
+        );
+        let zones = [
+            (ZoneId(3), web.as_ref()),
+            (ZoneId(1), root.as_ref()),
+            (ZoneId(2), None),
+        ];
         assert_eq!(
             describe_zone_badges(zones, ZoneId(3)),
             "--- badge zone=3 kind=elsewhere label=\"web\" draw=text\n\
@@ -2232,18 +2909,32 @@ mod tests {
         let drawn = ui_badge(&root, &theme);
         assert_eq!(drawn.content(), &BadgeContent::Icon(Icon::TriangleAlert));
         assert_eq!(drawn.color(), theme.badge_color(BadgeKind::Privileged));
-        assert_eq!(drawn.tooltip_text().map(|text| text.as_ref()), Some("Running as root"));
-        assert_eq!(describe_badge(&root), "kind=privileged label=\"root\" draw=icon");
+        assert_eq!(
+            drawn.tooltip_text().map(|text| text.as_ref()),
+            Some("Running as root")
+        );
+        assert_eq!(
+            describe_badge(&root),
+            "kind=privileged label=\"root\" draw=icon"
+        );
         let chpriv = badge(b"start=b;type=chpriv;targetuser=postgres");
         assert_eq!(BadgeDraw::of(chpriv.kind()), BadgeDraw::Icon);
-        assert_eq!(ui_badge(&chpriv, &theme).tooltip_text().map(|text| text.as_ref()), Some("Running as postgres"));
+        assert_eq!(
+            ui_badge(&chpriv, &theme)
+                .tooltip_text()
+                .map(|text| text.as_ref()),
+            Some("Running as postgres")
+        );
 
         let web = badge(b"start=c;type=container;container=web");
         let drawn = ui_badge(&web, &theme);
         assert_eq!(drawn.content(), &BadgeContent::Label("web".into()));
         assert_eq!(drawn.color(), theme.badge_color(BadgeKind::Elsewhere));
         assert_eq!(drawn.tooltip_text(), None);
-        assert_eq!(describe_badge(&web), "kind=elsewhere label=\"web\" draw=text");
+        assert_eq!(
+            describe_badge(&web),
+            "kind=elsewhere label=\"web\" draw=text"
+        );
     }
 
     /// A tab of one agent zone (task 6.1): no terminal paths, the agent's
@@ -2256,8 +2947,15 @@ mod tests {
         let zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
         let profile = Profile::default_shell();
-        let spec = ZoneSpec { profile, host: Host::Local, theme: Theme::default(), font_size: None };
-        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::new(spec, ZoneStart::Agent(agent), window, cx));
+        let spec = ZoneSpec {
+            profile,
+            host: Host::Local,
+            theme: Theme::default(),
+            font_size: None,
+        };
+        let (view, cx) = app.add_window_view(|window, cx| {
+            ZoneTreeView::new(spec, ZoneStart::Agent(agent), window, cx)
+        });
         let mut zone = zone;
         zone.feed(&[ready()]);
         settle(cx);
@@ -2286,14 +2984,22 @@ mod tests {
     /// Puts `toml`'s config in the test app's settings.
     fn use_config(cx: &mut gpui::TestAppContext, toml: &str) {
         let config = Config::parse(toml).expect("the test config").config;
-        cx.update(|cx| cx.set_global(Settings::new(config, crate::config::ConfigReport::default(), Vec::new())));
+        cx.update(|cx| {
+            cx.set_global(Settings::new(
+                config,
+                crate::config::ConfigReport::default(),
+                Vec::new(),
+            ))
+        });
     }
 
     /// Whether each split item of a zone menu is enabled.
     fn split_items(rows: &[ActionRow]) -> Vec<bool> {
         rows.iter()
             .filter_map(|row| match row {
-                ActionRow::Item { action, enabled } if action.name() != CloseZone.name() => Some(*enabled),
+                ActionRow::Item { action, enabled } if action.name() != CloseZone.name() => {
+                    Some(*enabled)
+                }
                 ActionRow::Item { .. } | ActionRow::Separator => None,
             })
             .collect()
@@ -2312,7 +3018,11 @@ mod tests {
     }
 
     impl Tab {
-        fn new(app: &mut gpui::TestAppContext, profile: Profile, start: impl FnOnce(&mut App) -> ZoneStart) -> Self {
+        fn new(
+            app: &mut gpui::TestAppContext,
+            profile: Profile,
+            start: impl FnOnce(&mut App) -> ZoneStart,
+        ) -> Self {
             Self::themed(app, profile, Theme::default(), start)
         }
 
@@ -2324,10 +3034,19 @@ mod tests {
             start: impl FnOnce(&mut App) -> ZoneStart,
         ) -> Self {
             let start = app.update(start);
-            let spec = ZoneSpec { profile, host: Host::Local, theme, font_size: None };
-            let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::new(spec, start, window, cx));
+            let spec = ZoneSpec {
+                profile,
+                host: Host::Local,
+                theme,
+                font_size: None,
+            };
+            let (view, cx) =
+                app.add_window_view(|window, cx| ZoneTreeView::new(spec, start, window, cx));
             let cx: &'static mut gpui::VisualTestContext = Box::leak(Box::new(cx.clone()));
-            let (menus, exited) = (Rc::<RefCell<Vec<Vec<bool>>>>::default(), Rc::new(Cell::new(false)));
+            let (menus, exited) = (
+                Rc::<RefCell<Vec<Vec<bool>>>>::default(),
+                Rc::new(Cell::new(false)),
+            );
             let menu_sets = Rc::<RefCell<Vec<Option<Tokens>>>>::default();
             let subscriptions = cx.update(|_, cx| {
                 let menus = menus.clone();
@@ -2345,7 +3064,14 @@ mod tests {
                     }),
                 ]
             });
-            Self { view, cx, menus, menu_sets, exited, _subscriptions: subscriptions }
+            Self {
+                view,
+                cx,
+                menus,
+                menu_sets,
+                exited,
+                _subscriptions: subscriptions,
+            }
         }
 
         /// The only zone's scope and card look, and the set the menu it
@@ -2356,22 +3082,35 @@ mod tests {
                 let (colors, scope) = view.leaf_look(view.active, &window);
                 (scope, colors)
             });
-            self.view.update_in(self.cx, |view, window, cx| view.open_menu(view.active, Point::default(), None, window, cx));
-            let menu = self.menu_sets.borrow_mut().pop().expect("the zone asked for its menu");
+            self.view.update_in(self.cx, |view, window, cx| {
+                view.open_menu(view.active, Point::default(), None, window, cx)
+            });
+            let menu = self
+                .menu_sets
+                .borrow_mut()
+                .pop()
+                .expect("the zone asked for its menu");
             (scope, colors, menu)
         }
 
         /// Which of the active zone's menu's six split items are enabled.
         fn splits(&mut self) -> Vec<bool> {
             let view = self.view.clone();
-            view.update_in(self.cx, |view, window, cx| view.open_menu(view.active, Point::default(), None, window, cx));
-            self.menus.borrow_mut().pop().expect("the zone asked for its menu")
+            view.update_in(self.cx, |view, window, cx| {
+                view.open_menu(view.active, Point::default(), None, window, cx)
+            });
+            self.menus
+                .borrow_mut()
+                .pop()
+                .expect("the zone asked for its menu")
         }
 
         /// Whether the active zone's header button splitting it as `kind`
         /// is enabled.
         fn button(&mut self, kind: ProfileKind) -> bool {
-            self.view.read_with(self.cx, |view, cx| view.can_split_with(view.active, kind, cx))
+            self.view.read_with(self.cx, |view, cx| {
+                view.can_split_with(view.active, kind, cx)
+            })
         }
 
         fn zones(&mut self) -> usize {
@@ -2394,7 +3133,10 @@ mod tests {
             &mut app,
             "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Other\"\ntype = \"agent\"\ncommand = \"fake\"\n",
         );
-        let gone = Profile { name: "Gone".into(), ..Profile::default_shell() };
+        let gone = Profile {
+            name: "Gone".into(),
+            ..Profile::default_shell()
+        };
         let zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
         let mut tab = Tab::new(&mut app, gone.clone(), |_| ZoneStart::Agent(agent));
@@ -2406,14 +3148,24 @@ mod tests {
         let agent = zone.agent.clone();
         let mut tab = Tab::new(&mut app, gone, |_| ZoneStart::Agent(agent));
         assert_eq!(tab.splits(), vec![true, true, false, false, true, true]);
-        assert!(!tab.button(ProfileKind::Agent), "an agent zone's own button");
+        assert!(
+            !tab.button(ProfileKind::Agent),
+            "an agent zone's own button"
+        );
         let refused = Rc::<RefCell<Vec<SplitRefusal>>>::default();
         let _refused = tab.cx.update(|_, cx| {
             let refused = refused.clone();
-            cx.subscribe(&tab.view, move |_, SplitRefused(why): &SplitRefused, _| refused.borrow_mut().push(*why))
+            cx.subscribe(&tab.view, move |_, SplitRefused(why): &SplitRefused, _| {
+                refused.borrow_mut().push(*why)
+            })
         });
-        tab.view.update_in(tab.cx, |view, window, cx| view.split_agent_right(&SplitAgentRight, window, cx));
-        assert_eq!(*refused.borrow(), [SplitRefusal::NoProfileOfKind(ProfileKind::Agent)]);
+        tab.view.update_in(tab.cx, |view, window, cx| {
+            view.split_agent_right(&SplitAgentRight, window, cx)
+        });
+        assert_eq!(
+            *refused.borrow(),
+            [SplitRefusal::NoProfileOfKind(ProfileKind::Agent)]
+        );
         assert_eq!(refused.borrow()[0].text(), "no agent profile to split with");
         assert_eq!(tab.zones(), 1, "no zone was started");
     }
@@ -2430,25 +3182,43 @@ mod tests {
         let mut app = app();
         let light = crate::theme::builtin_theme("brindle-light").unwrap();
         let window = app.update(|cx| cx.window_theme());
-        assert_ne!(window, light.zone_tokens(), "the case needs a profile theme unlike the window's");
+        assert_ne!(
+            window,
+            light.zone_tokens(),
+            "the case needs a profile theme unlike the window's"
+        );
 
         let zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
-        let mut tab = Tab::themed(&mut app, Profile::default_shell(), light.clone(), |_| ZoneStart::Agent(agent));
+        let mut tab = Tab::themed(&mut app, Profile::default_shell(), light.clone(), |_| {
+            ZoneStart::Agent(agent)
+        });
         let (scope, colors, menu) = tab.look(&window);
         assert_eq!(scope, Some(light.zone_tokens()));
-        assert_eq!(colors.ring, Some(brindle_ui::focus_ring(&window)), "the ring is the window's");
+        assert_eq!(
+            colors.ring,
+            Some(brindle_ui::focus_ring(&window)),
+            "the ring is the window's"
+        );
         assert_eq!(colors.surround, Some(window.background));
         assert_eq!(colors.surface, light.card_colors().surface);
         assert_eq!(menu, Some(light.zone_tokens()));
 
         let dark = crate::theme::builtin_theme("tokyo-night").unwrap();
-        tab.view.update(tab.cx, |view, cx| view.restyle(&|_| (dark.clone(), None), cx));
-        assert_eq!(tab.look(&window).0, Some(dark.zone_tokens()), "a restyle refreshes the set");
+        tab.view.update(tab.cx, |view, cx| {
+            view.restyle(&|_| (dark.clone(), None), cx)
+        });
+        assert_eq!(
+            tab.look(&window).0,
+            Some(dark.zone_tokens()),
+            "a restyle refreshes the set"
+        );
 
         let mut terminal = Tab::themed(&mut app, Profile::default_shell(), light.clone(), |cx| {
             let config = Settings::get(cx).config.clone();
-            ZoneStart::Terminal(cx.new(|cx| Terminal::message("shell", Theme::default(), &config, cx)))
+            ZoneStart::Terminal(
+                cx.new(|cx| Terminal::message("shell", Theme::default(), &config, cx)),
+            )
         });
         let (scope, colors, menu) = terminal.look(&window);
         assert_eq!((scope, colors.ring, menu), (None, None, None));
@@ -2462,9 +3232,15 @@ mod tests {
         let mut app = app();
         let mut zone = Zone::new(Some("hi"), &mut app);
         let agent = zone.agent.clone();
-        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| {
+            ZoneStart::Agent(agent)
+        });
         settle(tab.cx);
-        assert_eq!(zone.take_calls(), Vec::new(), "nothing before the agent is ready");
+        assert_eq!(
+            zone.take_calls(),
+            Vec::new(),
+            "nothing before the agent is ready"
+        );
         zone.feed(&[ready()]);
         settle(tab.cx);
         assert_eq!(zone.take_calls(), vec![Call::Prompt("hi".into())]);
@@ -2494,21 +3270,39 @@ mod tests {
         let mut app = app();
         let mut zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
-        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| {
+            ZoneStart::Agent(agent)
+        });
         zone.feed(&[conversation(true)]);
         settle(tab.cx);
-        tab.view.update(tab.cx, |view, cx| view.retitle_active("Build", cx));
-        assert_eq!(zone.take_calls(), Vec::new(), "not before the agent is ready");
+        tab.view
+            .update(tab.cx, |view, cx| view.retitle_active("Build", cx));
+        assert_eq!(
+            zone.take_calls(),
+            Vec::new(),
+            "not before the agent is ready"
+        );
         zone.feed(&[ready()]);
         settle(tab.cx);
-        tab.view.update(tab.cx, |view, cx| view.retitle_active("Build", cx));
+        tab.view
+            .update(tab.cx, |view, cx| view.retitle_active("Build", cx));
         assert_eq!(zone.take_calls(), vec![Call::SetTitle("Build".into())]);
-        tab.view.update(tab.cx, |view, cx| view.retitle_active("Old", cx));
-        assert_eq!(zone.take_calls(), Vec::new(), "the conversation's title already");
+        tab.view
+            .update(tab.cx, |view, cx| view.retitle_active("Old", cx));
+        assert_eq!(
+            zone.take_calls(),
+            Vec::new(),
+            "the conversation's title already"
+        );
         zone.feed(&[conversation(false)]);
         settle(tab.cx);
-        tab.view.update(tab.cx, |view, cx| view.retitle_active("Build", cx));
-        assert_eq!(zone.take_calls(), Vec::new(), "an agent that doesn't take a title");
+        tab.view
+            .update(tab.cx, |view, cx| view.retitle_active("Build", cx));
+        assert_eq!(
+            zone.take_calls(),
+            Vec::new(),
+            "an agent that doesn't take a title"
+        );
     }
 
     /// Close Zone (its key and the header menu's item, both the
@@ -2522,34 +3316,71 @@ mod tests {
         let mut app = app();
         let mut zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
-        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| {
+            ZoneStart::Agent(agent)
+        });
         let asks = Rc::<RefCell<Vec<CloseZoneAsk>>>::default();
         let _asked = tab.cx.update(|_, cx| {
             let asks = asks.clone();
-            cx.subscribe(&tab.view, move |_, ask: &CloseZoneAsk, _| asks.borrow_mut().push(ask.clone()))
+            cx.subscribe(&tab.view, move |_, ask: &CloseZoneAsk, _| {
+                asks.borrow_mut().push(ask.clone())
+            })
         });
-        zone.feed(&[ready(), Event::Turn { state: TurnState::Working }]);
+        zone.feed(&[
+            ready(),
+            Event::Turn {
+                state: TurnState::Working,
+            },
+        ]);
         settle(tab.cx);
 
         // The action, as ctrl-shift-x and the header menu's item run it.
-        tab.view.update_in(tab.cx, |view, window, cx| view.close_active_zone(&CloseZone, window, cx));
+        tab.view.update_in(tab.cx, |view, window, cx| {
+            view.close_active_zone(&CloseZone, window, cx)
+        });
         // The header's ×.
-        tab.view.update_in(tab.cx, |view, window, cx| view.request_close_zone(view.active, window, cx));
-        let asked: Vec<_> = asks.borrow().iter().map(|ask| (ask.zone, describe_busy(&ask.busy))).collect();
-        assert_eq!(asked, [(ZoneId(1), "1:working".to_string()), (ZoneId(1), "1:working".to_string())]);
+        tab.view.update_in(tab.cx, |view, window, cx| {
+            view.request_close_zone(view.active, window, cx)
+        });
+        let asked: Vec<_> = asks
+            .borrow()
+            .iter()
+            .map(|ask| (ask.zone, describe_busy(&ask.busy)))
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                (ZoneId(1), "1:working".to_string()),
+                (ZoneId(1), "1:working".to_string())
+            ]
+        );
         assert!(!tab.exited.get(), "nothing closed");
-        assert!(!zone.take_calls().contains(&Call::Close), "the session wasn't ended");
+        assert!(
+            !zone.take_calls().contains(&Call::Close),
+            "the session wasn't ended"
+        );
 
         // Closing the whole tab would name it too.
         let closing = tab.view.read_with(tab.cx, |view, cx| view.closing(cx));
-        assert!(matches!(close_plan(&closing), ClosePlan::Ask(busy) if describe_busy(&busy) == "1:working"));
+        assert!(
+            matches!(close_plan(&closing), ClosePlan::Ask(busy) if describe_busy(&busy) == "1:working")
+        );
 
         // Once the turn has ended, the same close is at once.
-        zone.feed(&[Event::Turn { state: TurnState::Ended { stop: crate::agent::transcript::StopReason::EndTurn } }]);
+        zone.feed(&[Event::Turn {
+            state: TurnState::Ended {
+                stop: crate::agent::transcript::StopReason::EndTurn,
+            },
+        }]);
         settle(tab.cx);
-        tab.view.update_in(tab.cx, |view, window, cx| view.close_active_zone(&CloseZone, window, cx));
+        tab.view.update_in(tab.cx, |view, window, cx| {
+            view.close_active_zone(&CloseZone, window, cx)
+        });
         assert_eq!(asks.borrow().len(), 2, "nothing more asked");
-        assert!(tab.exited.get(), "the only zone closed, and the tab with it");
+        assert!(
+            tab.exited.get(),
+            "the only zone closed, and the tab with it"
+        );
         assert_eq!(zone.take_calls(), vec![Call::Close]);
     }
 
@@ -2562,16 +3393,27 @@ mod tests {
         let mut app = app();
         let mut zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
-        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
-        zone.feed(&[ready(), Event::Turn { state: TurnState::Blocked }]);
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| {
+            ZoneStart::Agent(agent)
+        });
+        zone.feed(&[
+            ready(),
+            Event::Turn {
+                state: TurnState::Blocked,
+            },
+        ]);
         settle(tab.cx);
         let closing = tab.view.read_with(tab.cx, |view, cx| view.closing(cx));
         assert!(matches!(&closing[..], [Closing::Agent { name, .. }] if name == "Fake"));
-        assert!(matches!(close_plan(&closing), ClosePlan::Ask(busy) if describe_busy(&busy) == "1:blocked"));
+        assert!(
+            matches!(close_plan(&closing), ClosePlan::Ask(busy) if describe_busy(&busy) == "1:blocked")
+        );
 
         let shell = Tab::new(&mut app, Profile::default_shell(), |cx| {
             let config = Settings::get(cx).config.clone();
-            ZoneStart::Terminal(cx.new(|cx| Terminal::message("shell", Theme::default(), &config, cx)))
+            ZoneStart::Terminal(
+                cx.new(|cx| Terminal::message("shell", Theme::default(), &config, cx)),
+            )
         });
         let closing = shell.view.read_with(shell.cx, |view, cx| view.closing(cx));
         assert_eq!(close_plan(&closing), ClosePlan::Now);
@@ -2587,20 +3429,31 @@ mod tests {
         let mut app = app();
         let mut zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
-        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent.clone()));
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| {
+            ZoneStart::Agent(agent.clone())
+        });
         let dot = |tab: &Tab| {
-            tab.view.read_with(tab.cx, |view, cx| (view.zones[&view.active].status, view.status_summary(cx)))
+            tab.view.read_with(tab.cx, |view, cx| {
+                (view.zones[&view.active].status, view.status_summary(cx))
+            })
         };
         zone.feed(&[ready()]);
         settle(tab.cx);
         assert_eq!(dot(&tab), (None, None), "idle shows no dot");
-        zone.feed(&[Event::Turn { state: TurnState::Blocked }]);
+        zone.feed(&[Event::Turn {
+            state: TurnState::Blocked,
+        }]);
         settle(tab.cx);
         assert_eq!(dot(&tab), (Some(State::Blocked), Some(State::Blocked)));
-        zone.feed(&[Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } }]);
+        zone.feed(&[Event::Turn {
+            state: TurnState::Ended {
+                stop: StopReason::EndTurn,
+            },
+        }]);
         settle(tab.cx);
         assert_eq!(dot(&tab), (Some(State::Done), Some(State::Done)));
-        tab.cx.update(|_, cx| agent.update(cx, |agent, cx| agent.seen(cx)));
+        tab.cx
+            .update(|_, cx| agent.update(cx, |agent, cx| agent.seen(cx)));
         settle(tab.cx);
         assert_eq!(dot(&tab), (None, None), "seen");
     }
@@ -2616,26 +3469,54 @@ mod tests {
         let mut app = app();
         let mut zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
-        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent.clone()));
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| {
+            ZoneStart::Agent(agent.clone())
+        });
         let face = |tab: &Tab| {
             tab.view.read_with(tab.cx, |view, cx| {
-                (mark(view.status_summary(cx), view.agent_working()), view.describe_spinners())
+                (
+                    mark(view.status_summary(cx), view.agent_working()),
+                    view.describe_spinners(),
+                )
             })
         };
-        zone.feed(&[ready(), Event::Turn { state: TurnState::Working }]);
+        zone.feed(&[
+            ready(),
+            Event::Turn {
+                state: TurnState::Working,
+            },
+        ]);
         settle(tab.cx);
         assert_eq!(face(&tab), (Mark::Spinner, String::new()));
         let id = tab.view.entity_id();
-        assert!(!tab.cx.update(|_, cx| Motion::wants(id, cx)), "no header to spin");
-        zone.feed(&[Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } }]);
+        assert!(
+            !tab.cx.update(|_, cx| Motion::wants(id, cx)),
+            "no header to spin"
+        );
+        zone.feed(&[Event::Turn {
+            state: TurnState::Ended {
+                stop: StopReason::EndTurn,
+            },
+        }]);
         settle(tab.cx);
-        assert_eq!(face(&tab), (Mark::Dot(State::Done), String::new()), "the green dot once the turn ends");
+        assert_eq!(
+            face(&tab),
+            (Mark::Dot(State::Done), String::new()),
+            "the green dot once the turn ends"
+        );
 
         let shell = Tab::new(&mut app, Profile::default_shell(), |cx| {
             let config = Settings::get(cx).config.clone();
-            ZoneStart::Terminal(cx.new(|cx| Terminal::message("shell", Theme::default(), &config, cx)))
+            ZoneStart::Terminal(
+                cx.new(|cx| Terminal::message("shell", Theme::default(), &config, cx)),
+            )
         });
-        assert!(!shell.view.read_with(shell.cx, |view, _| view.agent_working()), "a terminal never spins");
+        assert!(
+            !shell
+                .view
+                .read_with(shell.cx, |view, _| view.agent_working()),
+            "a terminal never spins"
+        );
     }
 
     /// A renamed profile reaches an agent zone whose agent hasn't named
@@ -2646,16 +3527,27 @@ mod tests {
         let mut app = app();
         let zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
-        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
-        let renamed = Profile { name: "Renamed".into(), ..Profile::default_shell() };
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| {
+            ZoneStart::Agent(agent)
+        });
+        let renamed = Profile {
+            name: "Renamed".into(),
+            ..Profile::default_shell()
+        };
         tab.view.update(tab.cx, |view, cx| {
             view.follow_profiles(&|_| Some(renamed.clone()));
             view.restyle(&|_| (Theme::default(), None), cx);
         });
         settle(tab.cx);
-        let title = tab.view.read_with(tab.cx, |view, _| view.zones[&view.active].title.clone());
+        let title = tab
+            .view
+            .read_with(tab.cx, |view, _| view.zones[&view.active].title.clone());
         assert_eq!(title.as_ref(), "Renamed");
-        assert_eq!(tab.view.read_with(tab.cx, |view, _| view.profile_on(&Host::Local)), Some("Renamed".into()));
+        assert_eq!(
+            tab.view
+                .read_with(tab.cx, |view, _| view.profile_on(&Host::Local)),
+            Some("Renamed".into())
+        );
     }
 
     /// A mixed tab (`zones-mixed-tabs` decisions 1, 5, 6): a terminal zone
@@ -2679,10 +3571,17 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         });
-        let shell = Profile { name: "Shell".into(), ..Profile::default_shell() };
-        let fake = Profile { name: "Fake".into(), ..Profile::default_shell() };
+        let shell = Profile {
+            name: "Shell".into(),
+            ..Profile::default_shell()
+        };
+        let fake = Profile {
+            name: "Fake".into(),
+            ..Profile::default_shell()
+        };
         let zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
         let terminal = app.update(|cx| {
@@ -2693,35 +3592,99 @@ mod tests {
         let mut tree = ZoneTree::new(z1);
         tree.split(z1, SplitAxis::Horizontal, z2);
         let zones = vec![
-            (z1, ZoneSpec { profile: shell, host: Host::Local, theme: dark.clone(), font_size: None }, ZoneStart::Terminal(terminal)),
-            (z2, ZoneSpec { profile: fake, host: remote.clone(), theme: light.clone(), font_size: None }, ZoneStart::Agent(agent)),
+            (
+                z1,
+                ZoneSpec {
+                    profile: shell,
+                    host: Host::Local,
+                    theme: dark.clone(),
+                    font_size: None,
+                },
+                ZoneStart::Terminal(terminal),
+            ),
+            (
+                z2,
+                ZoneSpec {
+                    profile: fake,
+                    host: remote.clone(),
+                    theme: light.clone(),
+                    font_size: None,
+                },
+                ZoneStart::Agent(agent),
+            ),
         ];
-        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, z2, window, cx));
+        let (view, cx) = app
+            .add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, z2, window, cx));
         settle(cx);
         view.read_with(cx, |view, _| {
             let (first, first_scope) = view.leaf_look(z1, &window_tokens);
             let (second, second_scope) = view.leaf_look(z2, &window_tokens);
-            assert_eq!(first.surface, dark.card_colors().surface, "the terminal zone in its profile's theme");
-            assert_eq!(second.surface, light.card_colors().surface, "the agent zone in its profile's theme");
-            assert_eq!((first_scope, second_scope), (None, Some(light.zone_tokens())));
-            assert_eq!(view.active_theme(), light, "the tab's face is the active zone's");
-            let titles: Vec<&str> = view.zones_in_order().iter().map(|zone| zone.title.as_ref()).collect();
+            assert_eq!(
+                first.surface,
+                dark.card_colors().surface,
+                "the terminal zone in its profile's theme"
+            );
+            assert_eq!(
+                second.surface,
+                light.card_colors().surface,
+                "the agent zone in its profile's theme"
+            );
+            assert_eq!(
+                (first_scope, second_scope),
+                (None, Some(light.zone_tokens()))
+            );
+            assert_eq!(
+                view.active_theme(),
+                light,
+                "the tab's face is the active zone's"
+            );
+            let titles: Vec<&str> = view
+                .zones_in_order()
+                .iter()
+                .map(|zone| zone.title.as_ref())
+                .collect();
             assert_eq!(titles, ["Shell", "Fake"]);
             assert_eq!(view.hosts(), [Host::Local, remote.clone()]);
             assert_eq!(view.profile_on(&Host::Local).as_deref(), Some("Shell"));
             assert_eq!(view.profile_on(&remote).as_deref(), Some("Fake"));
-            assert_eq!(view.notifying_profile(), "Fake", "nothing notified: the active zone's");
+            assert_eq!(
+                view.notifying_profile(),
+                "Fake",
+                "nothing notified: the active zone's"
+            );
         });
         view.update_in(cx, |view, window, cx| view.focus_zone(z1, window, cx));
-        assert_eq!(view.read_with(cx, |view, _| view.active_theme()), dark, "the face follows the active zone");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.active_theme()),
+            dark,
+            "the face follows the active zone"
+        );
 
         // A reload: each zone's profile gives its own look.
         view.update(cx, |view, cx| {
-            view.restyle(&|profile| (if profile.name == "Shell" { light.clone() } else { dark.clone() }, None), cx);
+            view.restyle(
+                &|profile| {
+                    (
+                        if profile.name == "Shell" {
+                            light.clone()
+                        } else {
+                            dark.clone()
+                        },
+                        None,
+                    )
+                },
+                cx,
+            );
         });
         view.read_with(cx, |view, _| {
-            assert_eq!(view.leaf_look(z1, &window_tokens).0.surface, light.card_colors().surface);
-            assert_eq!(view.leaf_look(z2, &window_tokens).1, Some(dark.zone_tokens()));
+            assert_eq!(
+                view.leaf_look(z1, &window_tokens).0.surface,
+                light.card_colors().surface
+            );
+            assert_eq!(
+                view.leaf_look(z2, &window_tokens).1,
+                Some(dark.zone_tokens())
+            );
             assert_eq!(view.active_theme(), light);
         });
     }
@@ -2734,13 +3697,17 @@ mod tests {
         let mut app = app();
         let mut zone = Zone::new(None, &mut app);
         let agent = zone.agent.clone();
-        let mut tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
+        let mut tab = Tab::new(&mut app, Profile::default_shell(), |_| {
+            ZoneStart::Agent(agent)
+        });
         zone.feed(&[ready()]);
         zone.sink.exited(Some(0));
         settle(tab.cx);
         assert_eq!(tab.zones(), 1);
         assert!(!tab.exited.get(), "the tab didn't close");
-        let unrecorded = tab.view.read_with(tab.cx, |view, cx| view.zones[&view.active].content.unrecorded(cx));
+        let unrecorded = tab.view.read_with(tab.cx, |view, cx| {
+            view.zones[&view.active].content.unrecorded(cx)
+        });
         assert!(unrecorded, "an ended session isn't recorded");
     }
 
@@ -2766,18 +3733,27 @@ mod tests {
     // OpenSpec change `agents-zone-focus-and-scroll`, task 8.1: one press
     // rule for an agent zone.
 
-    use crate::agent::test_support::{Call, Zone as AgentZone, added, agent as agent_entry, ready, settle, user};
+    use crate::agent::test_support::{
+        Call, Zone as AgentZone, added, agent as agent_entry, ready, settle, user,
+    };
     use crate::agent::transcript::{Entry, Event, PermissionKind, PermissionOption, TurnState};
     use gpui::{ClipboardItem, Modifiers, MouseButton};
 
     /// A tab of one agent zone fed `events`, its prompt focused.
-    fn agent_tab(app: &mut gpui::TestAppContext, events: &[Event]) -> (AgentZone, Tab, Entity<AgentView>) {
+    fn agent_tab(
+        app: &mut gpui::TestAppContext,
+        events: &[Event],
+    ) -> (AgentZone, Tab, Entity<AgentView>) {
         let mut zone = AgentZone::new(None, app);
         let agent = zone.agent.clone();
         let tab = Tab::new(app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
         zone.feed(events);
         settle(tab.cx);
-        let view = tab.view.read_with(tab.cx, |view, _| view.active_content().and_then(ZoneContent::agent_view).cloned());
+        let view = tab.view.read_with(tab.cx, |view, _| {
+            view.active_content()
+                .and_then(ZoneContent::agent_view)
+                .cloned()
+        });
         let view = view.expect("an agent zone");
         let prompt = view.read_with(tab.cx, |view, cx| view.focus_handle(cx));
         tab.cx.update(|window, _| window.focus(&prompt));
@@ -2789,11 +3765,16 @@ mod tests {
     /// (`--- focus agent stop=…`); `None` reads `--- focus other` there.
     fn stop(tab: &mut Tab, view: &Entity<AgentView>) -> Option<String> {
         let view = view.clone();
-        tab.cx.update(|window, cx| view.read(cx).focused_stop(window, cx))
+        tab.cx
+            .update(|window, cx| view.read(cx).focused_stop(window, cx))
     }
 
     fn click(tab: &mut Tab, selector: &'static str) {
-        let at = tab.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+        let at = tab
+            .cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+            .center();
         tab.cx.simulate_click(at, Modifiers::none());
         settle(tab.cx);
     }
@@ -2805,15 +3786,24 @@ mod tests {
 
     fn draft(tab: &mut Tab, view: &Entity<AgentView>) -> String {
         let view = view.clone();
-        tab.cx.update(|_, cx| view.read(cx).prompt().read(cx).text(cx).to_string())
+        tab.cx
+            .update(|_, cx| view.read(cx).prompt().read(cx).text(cx).to_string())
     }
 
     fn conversation() -> Vec<Event> {
-        vec![ready(), added(1, user("hi")), added(2, agent_entry("Hello there."))]
+        vec![
+            ready(),
+            added(1, user("hi")),
+            added(2, agent_entry("Hello there.")),
+        ]
     }
 
     fn request() -> Entry {
-        let option = |id: &str, name: &str, kind| PermissionOption { id: id.into(), name: name.into(), kind };
+        let option = |id: &str, name: &str, kind| PermissionOption {
+            id: id.into(),
+            name: name.into(),
+            kind,
+        };
         Entry::Permission {
             call: None,
             title: "Run cargo test?".into(),
@@ -2843,7 +3833,12 @@ mod tests {
         let (zone, mut tab, view) = agent_tab(&mut app, &events);
         click(&mut tab, "reasoning-trigger");
         let open = zone.agent.read_with(tab.cx, |agent, _| {
-            agent.model().blocks().iter().any(|b| matches!(b.body, crate::agent::model::BlockBody::Thought { open: true, .. }))
+            agent.model().blocks().iter().any(|b| {
+                matches!(
+                    b.body,
+                    crate::agent::model::BlockBody::Thought { open: true, .. }
+                )
+            })
         });
         assert!(open, "the press opened it");
         assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
@@ -2853,7 +3848,12 @@ mod tests {
     fn a_press_on_a_tool_rows_line_opens_it_and_keeps_the_prompt_focused() {
         use crate::agent::transcript::{ToolKind, ToolStatus};
         let mut app = crate::agent::test_support::app();
-        let mut tool = Entry::tool("c1".into(), "Run".into(), ToolKind::Execute, ToolStatus::Completed);
+        let mut tool = Entry::tool(
+            "c1".into(),
+            "Run".into(),
+            ToolKind::Execute,
+            ToolStatus::Completed,
+        );
         if let Entry::Tool { input, .. } = &mut tool {
             *input = Some("ls".into());
         }
@@ -2874,10 +3874,12 @@ mod tests {
     fn a_press_on_a_messages_copy_button_copies_and_keeps_the_prompt_focused() {
         let mut app = crate::agent::test_support::app();
         let (_zone, mut tab, view) = agent_tab(&mut app, &conversation());
-        tab.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+        tab.cx
+            .write_to_clipboard(ClipboardItem::new_string("before".into()));
         // Over the agent's message (the last one drawn), its copy button shows.
         let message = tab.cx.debug_bounds("agent-message-content").expect("drawn");
-        tab.cx.simulate_mouse_move(message.center(), None, Modifiers::none());
+        tab.cx
+            .simulate_mouse_move(message.center(), None, Modifiers::none());
         tab.cx.update(|window, _| window.refresh());
         settle(tab.cx);
         click(&mut tab, "agent-message-copy");
@@ -2894,14 +3896,31 @@ mod tests {
         let mut server = Transcript::new();
         let mut events = vec![ready(), added(1, user("go"))];
         for n in 0..40u64 {
-            events.push(added(n + 2, Entry::Thought { text: format!("{n} {}", "x".repeat(100 * 1024)) }));
+            events.push(added(
+                n + 2,
+                Entry::Thought {
+                    text: format!("{n} {}", "x".repeat(100 * 1024)),
+                },
+            ));
         }
-        events.push(Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } });
+        events.push(Event::Turn {
+            state: TurnState::Ended {
+                stop: StopReason::EndTurn,
+            },
+        });
         for event in &events {
             server.apply(event).unwrap();
         }
         zone.sink.replay(true);
-        zone.sink.transcript(server.page(PAGE_BYTES).iter().map(Event::to_value).collect()).unwrap();
+        zone.sink
+            .transcript(
+                server
+                    .page(PAGE_BYTES)
+                    .iter()
+                    .map(Event::to_value)
+                    .collect(),
+            )
+            .unwrap();
         zone.sink.replay(false);
         settle(tab.cx);
         click(&mut tab, "agent-earlier");
@@ -2912,9 +3931,15 @@ mod tests {
     fn a_right_press_on_a_message_keeps_the_prompt_focused() {
         let mut app = crate::agent::test_support::app();
         let (_zone, mut tab, view) = agent_tab(&mut app, &conversation());
-        let at = tab.cx.debug_bounds("agent-message-content").expect("drawn").center();
-        tab.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-        tab.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        let at = tab
+            .cx
+            .debug_bounds("agent-message-content")
+            .expect("drawn")
+            .center();
+        tab.cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        tab.cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
         settle(tab.cx);
         assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
     }
@@ -2923,12 +3948,24 @@ mod tests {
     fn a_press_from_a_permission_button_to_a_message_focuses_the_prompt() {
         let mut app = crate::agent::test_support::app();
         let mut events = conversation();
-        events.extend([Event::Turn { state: TurnState::Working }, added(3, request())]);
+        events.extend([
+            Event::Turn {
+                state: TurnState::Working,
+            },
+            added(3, request()),
+        ]);
         let (_zone, mut tab, view) = agent_tab(&mut app, &events);
-        let reject = view.read_with(tab.cx, |view, _| view.permission_handle(crate::agent::transcript::EntryId(3), "reject-once").cloned());
-        tab.cx.update(|window, _| window.focus(&reject.expect("pending")));
+        let reject = view.read_with(tab.cx, |view, _| {
+            view.permission_handle(crate::agent::transcript::EntryId(3), "reject-once")
+                .cloned()
+        });
+        tab.cx
+            .update(|window, _| window.focus(&reject.expect("pending")));
         settle(tab.cx);
-        assert_eq!(stop(&mut tab, &view).as_deref(), Some("permission:3:reject-once"));
+        assert_eq!(
+            stop(&mut tab, &view).as_deref(),
+            Some("permission:3:reject-once")
+        );
         click(&mut tab, "agent-message-content");
         assert_eq!(stop(&mut tab, &view).as_deref(), Some("prompt"));
     }
@@ -2937,7 +3974,9 @@ mod tests {
     fn escape_after_a_press_cancels_the_turn() {
         let mut app = crate::agent::test_support::app();
         let mut events = conversation();
-        events.push(Event::Turn { state: TurnState::Working });
+        events.push(Event::Turn {
+            state: TurnState::Working,
+        });
         let (zone, mut tab, _view) = agent_tab(&mut app, &events);
         zone.take_calls();
         click(&mut tab, "agent-message-content");
@@ -2950,12 +3989,24 @@ mod tests {
     fn a_press_on_a_permission_button_answers_it() {
         let mut app = crate::agent::test_support::app();
         let mut events = conversation();
-        events.extend([Event::Turn { state: TurnState::Working }, added(3, request())]);
+        events.extend([
+            Event::Turn {
+                state: TurnState::Working,
+            },
+            added(3, request()),
+        ]);
         let (zone, mut tab, view) = agent_tab(&mut app, &events);
         zone.take_calls();
         click(&mut tab, "confirmation-button-0");
-        assert_eq!(zone.take_calls(), [Call::Answer(3, Some("reject-once".into()))]);
-        assert_eq!(stop(&mut tab, &view).as_deref(), Some("permission:3:reject-once"), "the button took focus");
+        assert_eq!(
+            zone.take_calls(),
+            [Call::Answer(3, Some("reject-once".into()))]
+        );
+        assert_eq!(
+            stop(&mut tab, &view).as_deref(),
+            Some("permission:3:reject-once"),
+            "the button took focus"
+        );
     }
 
     #[test]
@@ -2970,16 +4021,38 @@ mod tests {
         let (z1, z2) = (ZoneId(1), ZoneId(2));
         let mut tree = ZoneTree::new(z1);
         tree.split(z1, SplitAxis::Horizontal, z2);
-        let spec = || ZoneSpec { profile: Profile::default_shell(), host: Host::Local, theme: Theme::default(), font_size: None };
-        let zones = vec![(z1, spec(), ZoneStart::Terminal(terminal)), (z2, spec(), ZoneStart::Agent(agent))];
-        let (tree_view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, z1, window, cx));
+        let spec = || ZoneSpec {
+            profile: Profile::default_shell(),
+            host: Host::Local,
+            theme: Theme::default(),
+            font_size: None,
+        };
+        let zones = vec![
+            (z1, spec(), ZoneStart::Terminal(terminal)),
+            (z2, spec(), ZoneStart::Agent(agent)),
+        ];
+        let (tree_view, cx) = app
+            .add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, z1, window, cx));
         zone.feed(&conversation());
         settle(cx);
-        let at = cx.debug_bounds("agent-message-content").expect("drawn").center();
+        let at = cx
+            .debug_bounds("agent-message-content")
+            .expect("drawn")
+            .center();
         cx.simulate_click(at, Modifiers::none());
         settle(cx);
-        let view = tree_view.read_with(cx, |view, _| view.zones[&z2].content.agent_view().cloned()).expect("an agent zone");
-        assert_eq!(tree_view.read_with(cx, |view, _| view.active), z2, "the press made it the active zone");
-        assert_eq!(cx.update(|window, cx| view.read(cx).focused_stop(window, cx)).as_deref(), Some("prompt"));
+        let view = tree_view
+            .read_with(cx, |view, _| view.zones[&z2].content.agent_view().cloned())
+            .expect("an agent zone");
+        assert_eq!(
+            tree_view.read_with(cx, |view, _| view.active),
+            z2,
+            "the press made it the active zone"
+        );
+        assert_eq!(
+            cx.update(|window, cx| view.read(cx).focused_stop(window, cx))
+                .as_deref(),
+            Some("prompt")
+        );
     }
 }

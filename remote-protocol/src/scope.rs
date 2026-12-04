@@ -145,7 +145,11 @@ mod tests {
         Some(OsStr::new(value))
     }
 
-    fn outcome_with(no_scope: Option<&OsStr>, runtime: Option<&OsStr>, path: Option<&OsStr>) -> Outcome {
+    fn outcome_with(
+        no_scope: Option<&OsStr>,
+        runtime: Option<&OsStr>,
+        path: Option<&OsStr>,
+    ) -> Outcome {
         decide(
             no_scope,
             runtime,
@@ -155,7 +159,11 @@ mod tests {
         )
     }
 
-    fn decide_with(no_scope: Option<&OsStr>, runtime: Option<&OsStr>, path: Option<&OsStr>) -> Decision {
+    fn decide_with(
+        no_scope: Option<&OsStr>,
+        runtime: Option<&OsStr>,
+        path: Option<&OsStr>,
+    ) -> Decision {
         outcome_with(no_scope, runtime, path).decision
     }
 
@@ -174,9 +182,18 @@ mod tests {
     #[test]
     fn anything_missing_starts_the_role_directly() {
         let full = (os("/run/user/1000"), os("/usr/bin"));
-        assert_eq!(decide_with(os("1"), full.0, full.1), Decision::Plain("BRINDLE_NO_SCOPE=1"));
-        assert_eq!(decide_with(None, None, full.1), Decision::Plain("XDG_RUNTIME_DIR is unset"));
-        assert_eq!(decide_with(None, os(""), full.1), Decision::Plain("XDG_RUNTIME_DIR is unset"));
+        assert_eq!(
+            decide_with(os("1"), full.0, full.1),
+            Decision::Plain("BRINDLE_NO_SCOPE=1")
+        );
+        assert_eq!(
+            decide_with(None, None, full.1),
+            Decision::Plain("XDG_RUNTIME_DIR is unset")
+        );
+        assert_eq!(
+            decide_with(None, os(""), full.1),
+            Decision::Plain("XDG_RUNTIME_DIR is unset")
+        );
         assert_eq!(
             decide_with(None, os("/run/user/1001"), full.1),
             Decision::Plain("no systemd user manager")
@@ -185,7 +202,10 @@ mod tests {
             decide_with(None, full.0, os("/bin:usr/bin")),
             Decision::Plain("systemd-run isn't on PATH")
         );
-        assert_eq!(decide_with(None, full.0, None), Decision::Plain("systemd-run isn't on PATH"));
+        assert_eq!(
+            decide_with(None, full.0, None),
+            Decision::Plain("systemd-run isn't on PATH")
+        );
     }
 
     #[test]
@@ -208,12 +228,19 @@ mod tests {
     #[test]
     fn unit_names_are_the_role_pid_and_nanoseconds_in_hex() {
         assert_eq!(unit_name("serve", 0x4d2, 0x2a), "brindle-serve-4d20000002a");
-        assert_eq!(unit_name("hold", 0x1, 0x3b9a_c9ff), "brindle-hold-13b9ac9ff");
+        assert_eq!(
+            unit_name("hold", 0x1, 0x3b9a_c9ff),
+            "brindle-hold-13b9ac9ff"
+        );
     }
 
     #[test]
     fn a_scoped_command_wraps_the_program() {
-        let args = [OsString::from("serve"), OsString::from("--ready-fd"), OsString::from("3")];
+        let args = [
+            OsString::from("serve"),
+            OsString::from("--ready-fd"),
+            OsString::from("3"),
+        ];
         let scoped = command(
             &Decision::Scope(PathBuf::from("/usr/bin/systemd-run")),
             "brindle-serve-4d20000002a",
@@ -221,13 +248,27 @@ mod tests {
             &args,
         );
         assert_eq!(scoped.get_program(), "/usr/bin/systemd-run");
-        let got: Vec<_> = scoped.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        let got: Vec<_> = scoped
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(&got[..4], ["--user", "--scope", "--collect", "--quiet"]);
         assert_eq!(got[4], "--unit=brindle-serve-4d20000002a");
-        assert_eq!(&got[5..], ["--", "/opt/brindle-remote", "serve", "--ready-fd", "3"]);
+        assert_eq!(
+            &got[5..],
+            ["--", "/opt/brindle-remote", "serve", "--ready-fd", "3"]
+        );
 
-        let plain = command(&Decision::Plain("test"), "brindle-hold-1", OsStr::new("/opt/x"), &args);
+        let plain = command(
+            &Decision::Plain("test"),
+            "brindle-hold-1",
+            OsStr::new("/opt/x"),
+            &args,
+        );
         assert_eq!(plain.get_program(), "/opt/x");
-        assert_eq!(plain.get_args().collect::<Vec<_>>(), ["serve", "--ready-fd", "3"]);
+        assert_eq!(
+            plain.get_args().collect::<Vec<_>>(),
+            ["serve", "--ready-fd", "3"]
+        );
     }
 }

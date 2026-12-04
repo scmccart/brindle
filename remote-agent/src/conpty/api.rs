@@ -101,8 +101,11 @@ fn packaged() -> Result<Api, String> {
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let elevated = win::is_elevated()
         .map_err(|err| format!("can't tell whether this process is elevated: {err}"))?;
-    let extract_dir =
-        choice::extract_dir(std::env::var_os("LOCALAPPDATA").as_deref(), version, elevated);
+    let extract_dir = choice::extract_dir(
+        std::env::var_os("LOCALAPPDATA").as_deref(),
+        version,
+        elevated,
+    );
     // An elevated holder's extraction (`conpty-elevated\<version>`) is for
     // Administrators and SYSTEM only, and held for the holder's life, so
     // the files it loads are never ones an unelevated process wrote or

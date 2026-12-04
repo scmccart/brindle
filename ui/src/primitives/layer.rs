@@ -76,7 +76,8 @@ impl LayerStack {
     /// can't be deferred: the one below is drawn deferred, and gpui refuses
     /// a `defer_draw` while it draws the deferred elements.
     pub fn non_modal_below(&self, id: LayerId) -> bool {
-        self.depth(id).is_some_and(|depth| self.layers[..depth].iter().any(|layer| !layer.modal))
+        self.depth(id)
+            .is_some_and(|depth| self.layers[..depth].iter().any(|layer| !layer.modal))
     }
 
     pub fn contains(&self, id: LayerId) -> bool {
@@ -105,7 +106,12 @@ impl LayerStack {
     /// without closing), keeping the others in order. Returns the closed
     /// ones, bottom first, for the caller to forget too.
     pub fn prune(&mut self, live: impl Fn(LayerId) -> bool) -> Vec<LayerId> {
-        let dead: Vec<LayerId> = self.layers.iter().map(|layer| layer.id).filter(|&id| !live(id)).collect();
+        let dead: Vec<LayerId> = self
+            .layers
+            .iter()
+            .map(|layer| layer.id)
+            .filter(|&id| !live(id))
+            .collect();
         self.layers.retain(|layer| !dead.contains(&layer.id));
         dead
     }
@@ -127,7 +133,11 @@ impl WindowLayers {
     /// ([`LayerStack::prune`]) and forgets their handles.
     fn prune(&mut self) {
         let handles = &self.handles;
-        let dead = self.stack.prune(|id| handles.get(&id).is_some_and(|handle| handle.upgrade().is_some()));
+        let dead = self.stack.prune(|id| {
+            handles
+                .get(&id)
+                .is_some_and(|handle| handle.upgrade().is_some())
+        });
         for id in dead {
             self.handles.remove(&id);
         }
@@ -145,7 +155,11 @@ impl Global for Layers {}
 /// Opens a layer in `window` for the view whose focus handle is `handle`,
 /// which also tells the registry when the layer's overlay is gone.
 pub fn push(window: &Window, modal: bool, handle: WeakFocusHandle, cx: &mut App) -> LayerId {
-    let layers = cx.default_global::<Layers>().windows.entry(window.window_handle().window_id()).or_default();
+    let layers = cx
+        .default_global::<Layers>()
+        .windows
+        .entry(window.window_handle().window_id())
+        .or_default();
     layers.prune();
     let id = layers.stack.push(modal);
     layers.handles.insert(id, handle);
@@ -181,7 +195,10 @@ pub fn is_top(window: &Window, id: LayerId, cx: &mut App) -> bool {
 /// The stack of `window`, or `None` when it has no open layers. Read-only
 /// (it prunes nothing), so it can be called while rendering.
 pub fn stack<'a>(window: &Window, cx: &'a App) -> Option<&'a LayerStack> {
-    let layers = cx.try_global::<Layers>()?.windows.get(&window.window_handle().window_id())?;
+    let layers = cx
+        .try_global::<Layers>()?
+        .windows
+        .get(&window.window_handle().window_id())?;
     Some(&layers.stack)
 }
 
@@ -207,8 +224,20 @@ mod tests {
         assert!(!stack.is_top(dialog));
         assert_eq!(stack.depth(dialog), Some(0));
         assert_eq!(stack.depth(popover), Some(1));
-        assert_eq!(stack.get(dialog), Some(LayerEntry { id: dialog, modal: true }));
-        assert_eq!(stack.get(popover), Some(LayerEntry { id: popover, modal: false }));
+        assert_eq!(
+            stack.get(dialog),
+            Some(LayerEntry {
+                id: dialog,
+                modal: true
+            })
+        );
+        assert_eq!(
+            stack.get(popover),
+            Some(LayerEntry {
+                id: popover,
+                modal: false
+            })
+        );
         // Closing the top layer hands the top back.
         assert!(stack.remove(popover));
         assert!(stack.is_top(dialog));
@@ -227,7 +256,10 @@ mod tests {
         let b = stack.push(false);
         let c = stack.push(false);
         assert!(stack.remove(b));
-        assert_eq!(stack.layers().iter().map(|l| l.id).collect::<Vec<_>>(), [a, c]);
+        assert_eq!(
+            stack.layers().iter().map(|l| l.id).collect::<Vec<_>>(),
+            [a, c]
+        );
         assert!(stack.is_top(c));
         assert_eq!(stack.depth(c), Some(1));
         // Ids are never reused.
@@ -269,12 +301,42 @@ mod tests {
             empty: bool,
         }
         let cases = [
-            Case { layers: 0, dead: &[], kept: &[], empty: true },
-            Case { layers: 3, dead: &[], kept: &[0, 1, 2], empty: false },
-            Case { layers: 3, dead: &[1], kept: &[0, 2], empty: false },
-            Case { layers: 3, dead: &[0, 2], kept: &[1], empty: false },
-            Case { layers: 1, dead: &[0], kept: &[], empty: true },
-            Case { layers: 3, dead: &[2, 1, 0], kept: &[], empty: true },
+            Case {
+                layers: 0,
+                dead: &[],
+                kept: &[],
+                empty: true,
+            },
+            Case {
+                layers: 3,
+                dead: &[],
+                kept: &[0, 1, 2],
+                empty: false,
+            },
+            Case {
+                layers: 3,
+                dead: &[1],
+                kept: &[0, 2],
+                empty: false,
+            },
+            Case {
+                layers: 3,
+                dead: &[0, 2],
+                kept: &[1],
+                empty: false,
+            },
+            Case {
+                layers: 1,
+                dead: &[0],
+                kept: &[],
+                empty: true,
+            },
+            Case {
+                layers: 3,
+                dead: &[2, 1, 0],
+                kept: &[],
+                empty: true,
+            },
         ];
         for case in cases {
             let mut stack = LayerStack::new();
@@ -307,7 +369,10 @@ mod tests {
         let handlers = [popover, dialog];
 
         let snapshot = stack.clone();
-        let dismiss: Vec<LayerId> = handlers.into_iter().filter(|id| snapshot.is_top(*id)).collect();
+        let dismiss: Vec<LayerId> = handlers
+            .into_iter()
+            .filter(|id| snapshot.is_top(*id))
+            .collect();
         for id in &dismiss {
             stack.remove(*id);
         }

@@ -119,7 +119,9 @@ impl AgentChoose {
 /// its answer; else the answer itself.
 pub fn refusal_text(kind: Option<&str>, why: &str) -> String {
     match kind {
-        Some(AGENT_CHOOSE_KIND) if why.contains(&format!("can't open {AGENT_CHOOSE_KIND} tabs")) => {
+        Some(AGENT_CHOOSE_KIND)
+            if why.contains(&format!("can't open {AGENT_CHOOSE_KIND} tabs")) =>
+        {
             format!("the running Brindle is older and can't continue a conversation ({why})")
         }
         Some(_) | None => why.to_string(),
@@ -132,12 +134,18 @@ impl AgentRequest {
     fn launch(&self) -> Result<AgentLaunch, String> {
         let prompt = match &self.prompt {
             Some(text) => Some(PromptArg::Text(
-                FirstPrompt::new(text.clone()).map_err(|why| format!("the agent request's prompt: {why}"))?,
+                FirstPrompt::new(text.clone())
+                    .map_err(|why| format!("the agent request's prompt: {why}"))?,
             )),
             None => None,
         };
         let choose = self.choose.map(AgentChoose::launch);
-        Ok(AgentLaunch { profile: self.profile.clone(), cwd: self.cwd.clone(), prompt, choose })
+        Ok(AgentLaunch {
+            profile: self.profile.clone(),
+            cwd: self.cwd.clone(),
+            prompt,
+            choose,
+        })
     }
 }
 
@@ -173,15 +181,19 @@ impl Request {
             Some(kind) if kind == TabKind::Terminal.word() => Ok(terminal()),
             // This version reads a continue as an agent request with its
             // choice.
-            Some(kind) if kind == TabKind::Agent.word() || kind == AGENT_CHOOSE_KIND => match &self.agent {
-                Some(agent) => agent.launch().map(Forward::Agent),
-                None => Err(NO_AGENT_FIELDS.into()),
-            },
+            Some(kind) if kind == TabKind::Agent.word() || kind == AGENT_CHOOSE_KIND => {
+                match &self.agent {
+                    Some(agent) => agent.launch().map(Forward::Agent),
+                    None => Err(NO_AGENT_FIELDS.into()),
+                }
+            }
             Some(kind) => Err(format!(
                 "this Brindle ({}) can't open {kind} tabs; quit it and launch again",
                 env!("CARGO_PKG_VERSION")
             )),
-            None if self.profile.is_some() || self.cwd.is_some() || self.command.is_some() => Ok(terminal()),
+            None if self.profile.is_some() || self.cwd.is_some() || self.command.is_some() => {
+                Ok(terminal())
+            }
             None => Ok(Forward::Raise),
         }
     }
@@ -231,7 +243,10 @@ pub fn fits(line: &str) -> Result<(), String> {
     if line.len() as u64 <= MAX_REQUEST {
         Ok(())
     } else {
-        Err(format!("the launch is {} bytes, over the 1 MiB a running Brindle takes", line.len()))
+        Err(format!(
+            "the launch is {} bytes, over the 1 MiB a running Brindle takes",
+            line.len()
+        ))
     }
 }
 
@@ -239,18 +254,26 @@ pub fn fits(line: &str) -> Result<(), String> {
 /// `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`: the first that is set
 /// and not empty.
 pub fn launch_token(xdg: Option<String>, startup_id: Option<String>) -> Option<String> {
-    [xdg, startup_id].into_iter().flatten().find(|token| !token.is_empty())
+    [xdg, startup_id]
+        .into_iter()
+        .flatten()
+        .find(|token| !token.is_empty())
 }
 
 /// FNV-1a, so every Brindle version names the same directory's socket the
 /// same way (std's hasher may change between Rust releases).
 fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// The instance's name for `state_dir`.
 pub fn name(state_dir: &Path) -> String {
-    format!("brindle-instance-{:016x}", fnv1a(state_dir.as_os_str().as_encoded_bytes()))
+    format!(
+        "brindle-instance-{:016x}",
+        fnv1a(state_dir.as_os_str().as_encoded_bytes())
+    )
 }
 
 /// The instance's socket on Unix: `<name>.sock` in `runtime_dir`
@@ -275,8 +298,11 @@ pub fn socket_path_in(
 /// becomes `_`, and a missing user leaves that part empty.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn pipe_name_for(user: Option<String>, state_dir: &Path) -> String {
-    let user: String =
-        user.unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let user: String = user
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
     format!(r"\\.\pipe\{}-{user}", name(state_dir))
 }
 
@@ -303,10 +329,16 @@ fn read_request(stream: impl Read) -> Result<Request, String> {
 /// Sends `request` over `stream` and reads the answer; `Err` when the
 /// exchange itself failed.
 fn exchange(mut stream: impl Read + Write, request: &Request) -> Result<Answer, String> {
-    stream.write_all(request.encode().as_bytes()).map_err(|e| format!("sending the request: {e}"))?;
-    stream.flush().map_err(|e| format!("sending the request: {e}"))?;
+    stream
+        .write_all(request.encode().as_bytes())
+        .map_err(|e| format!("sending the request: {e}"))?;
+    stream
+        .flush()
+        .map_err(|e| format!("sending the request: {e}"))?;
     let mut line = String::new();
-    BufReader::new(stream.take(MAX_REQUEST)).read_line(&mut line).map_err(|e| format!("waiting for an answer: {e}"))?;
+    BufReader::new(stream.take(MAX_REQUEST))
+        .read_line(&mut line)
+        .map_err(|e| format!("waiting for an answer: {e}"))?;
     Ok(parse_answer(&line))
 }
 
@@ -337,7 +369,9 @@ fn not_sent(address: &str, why: impl std::fmt::Display) -> String {
 fn same_user(own: u32, peer: io::Result<u32>) -> Result<(), String> {
     match peer {
         Ok(peer) if peer == own => Ok(()),
-        Ok(peer) => Err(format!("it is served by another user (uid {peer}, not {own})")),
+        Ok(peer) => Err(format!(
+            "it is served by another user (uid {peer}, not {own})"
+        )),
         Err(error) => Err(format!("the user serving it can't be told: {error}")),
     }
 }
@@ -368,7 +402,12 @@ mod imp {
     /// `$XDG_RUNTIME_DIR/<name>.sock`, else under `~/.cache/brindle/run`
     /// ([`socket_path_in`]).
     pub fn socket_path(state_dir: &Path) -> PathBuf {
-        socket_path_in(std::env::var_os("XDG_RUNTIME_DIR"), dirs::cache_dir(), std::env::temp_dir(), state_dir)
+        socket_path_in(
+            std::env::var_os("XDG_RUNTIME_DIR"),
+            dirs::cache_dir(),
+            std::env::temp_dir(),
+            state_dir,
+        )
     }
 
     pub fn listen(state_dir: &Path, handler: Handler) -> io::Result<PathBuf> {
@@ -378,7 +417,10 @@ mod imp {
     /// [`listen`] on the socket at `path`.
     pub(super) fn listen_at(path: PathBuf, handler: Handler) -> io::Result<PathBuf> {
         if let Some(dir) = path.parent() {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
         }
         // The caller holds the session lock, so a socket left here belongs to
         // an instance that is gone.
@@ -389,14 +431,16 @@ mod imp {
         let listener = UnixListener::bind(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
         let uid = unsafe { libc::getuid() };
-        std::thread::Builder::new().name("instance".into()).spawn(move || {
-            for stream in listener.incoming() {
-                match stream {
-                    Ok(stream) => serve(stream, uid, &handler),
-                    Err(e) => log::warn!("instance socket: {e}"),
+        std::thread::Builder::new()
+            .name("instance".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    match stream {
+                        Ok(stream) => serve(stream, uid, &handler),
+                        Err(e) => log::warn!("instance socket: {e}"),
+                    }
                 }
-            }
-        })?;
+            })?;
         Ok(path)
     }
 
@@ -425,7 +469,11 @@ mod imp {
     pub(super) fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
         #[cfg(target_os = "linux")]
         {
-            let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+            let mut cred = libc::ucred {
+                pid: 0,
+                uid: 0,
+                gid: 0,
+            };
             let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
             // SAFETY: `cred` and `len` are valid for the call.
             let result = unsafe {
@@ -473,13 +521,21 @@ mod imp {
                     log::debug!("connecting to {}: {e}", path.display());
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                Err(e) => return Err(format!("could not reach the running Brindle at {}: {e}", path.display())),
+                Err(e) => {
+                    return Err(format!(
+                        "could not reach the running Brindle at {}: {e}",
+                        path.display()
+                    ));
+                }
             }
         };
         // SAFETY: takes no argument and can't fail.
         let own = unsafe { libc::geteuid() };
-        same_user(own, peer_uid(&stream)).map_err(|why| not_sent(&path.display().to_string(), why))?;
-        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_secs(1));
+        same_user(own, peer_uid(&stream))
+            .map_err(|why| not_sent(&path.display().to_string(), why))?;
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_secs(1));
         stream.set_read_timeout(Some(left)).ok();
         stream.set_write_timeout(Some(left)).ok();
         exchange(&stream, request)
@@ -494,11 +550,12 @@ mod imp {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
     use windows::Win32::Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
+        SECURITY_SQOS_PRESENT,
     };
     use windows::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
     use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
     use windows::core::HSTRING;
@@ -541,32 +598,34 @@ mod imp {
         let name = pipe_name(state_dir);
         let wide = HSTRING::from(name.as_str());
         let mut next = Some(create(&wide, true)?);
-        std::thread::Builder::new().name("instance".into()).spawn(move || {
-            loop {
-                let pipe = match next.take().map(Ok).unwrap_or_else(|| create(&wide, false)) {
-                    Ok(pipe) => pipe,
-                    Err(e) => {
-                        log::warn!("instance pipe: {e}");
-                        return;
+        std::thread::Builder::new()
+            .name("instance".into())
+            .spawn(move || {
+                loop {
+                    let pipe = match next.take().map(Ok).unwrap_or_else(|| create(&wide, false)) {
+                        Ok(pipe) => pipe,
+                        Err(e) => {
+                            log::warn!("instance pipe: {e}");
+                            return;
+                        }
+                    };
+                    // SAFETY: the pipe handle is live.
+                    match unsafe { ConnectNamedPipe(HANDLE(pipe.as_raw_handle()), None) } {
+                        Ok(()) => {}
+                        Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
+                        Err(e) => {
+                            log::warn!("instance pipe: {e}");
+                            continue;
+                        }
                     }
-                };
-                // SAFETY: the pipe handle is live.
-                match unsafe { ConnectNamedPipe(HANDLE(pipe.as_raw_handle()), None) } {
-                    Ok(()) => {}
-                    Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
-                    Err(e) => {
-                        log::warn!("instance pipe: {e}");
-                        continue;
+                    let reply = reply_to(read_request(&pipe), &handler);
+                    // Closing a pipe drops what the client hasn't read yet, so
+                    // wait until it has (FlushFileBuffers).
+                    if let Err(e) = answer(&pipe, &reply).and_then(|()| pipe.sync_all()) {
+                        log::warn!("answering a launch: {e}");
                     }
                 }
-                let reply = reply_to(read_request(&pipe), &handler);
-                // Closing a pipe drops what the client hasn't read yet, so
-                // wait until it has (FlushFileBuffers).
-                if let Err(e) = answer(&pipe, &reply).and_then(|()| pipe.sync_all()) {
-                    log::warn!("answering a launch: {e}");
-                }
-            }
-        })?;
+            })?;
         Ok(PathBuf::from(name))
     }
 
@@ -592,7 +651,11 @@ mod imp {
                     log::debug!("connecting to {name}: {e}");
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                Err(e) => return Err(format!("could not reach the running Brindle at {name}: {e}")),
+                Err(e) => {
+                    return Err(format!(
+                        "could not reach the running Brindle at {name}: {e}"
+                    ));
+                }
             }
         };
         win::check_server(&pipe).map_err(|why| not_sent(&name, why))?;
@@ -635,7 +698,10 @@ mod tests {
             activation_token: Some("tok".into()),
         };
         let line = request.encode();
-        assert!(line.ends_with('\n') && line.matches('\n').count() == 1, "{line:?}");
+        assert!(
+            line.ends_with('\n') && line.matches('\n').count() == 1,
+            "{line:?}"
+        );
         assert_eq!(Request::decode(&line), Ok(request));
         // A plain launch is an empty object, and unknown fields are ignored.
         assert_eq!(Request::default().encode(), "{}\n");
@@ -659,7 +725,14 @@ mod tests {
     #[test]
     fn this_versions_requests_are_pinned() {
         assert_eq!(Request::default().encode(), "{}\n", "a bare launch");
-        assert_eq!(Request { kind: Some("terminal".into()), ..Default::default() }.encode(), "{\"kind\":\"terminal\"}\n");
+        assert_eq!(
+            Request {
+                kind: Some("terminal".into()),
+                ..Default::default()
+            }
+            .encode(),
+            "{\"kind\":\"terminal\"}\n"
+        );
         let launch = Request {
             kind: Some("terminal".into()),
             profile: Some("Work".into()),
@@ -684,29 +757,55 @@ mod tests {
             Ok(Forward::Terminal(TerminalLaunch {
                 profile: profile.map(Into::into),
                 cwd: cwd.map(Into::into),
-                command: command.map(|program| Command { program: program.into(), args: Vec::new() }),
+                command: command.map(|program| Command {
+                    program: program.into(),
+                    args: Vec::new(),
+                }),
             }))
         };
-        assert_eq!(asked("{\"profile\":\"work\"}\n"), terminal(Some("work"), None, None));
+        assert_eq!(
+            asked("{\"profile\":\"work\"}\n"),
+            terminal(Some("work"), None, None)
+        );
         assert_eq!(
             asked("{\"cwd\":\"/srv\",\"command\":[\"htop\"],\"launch_dir\":\"/srv\"}\n"),
             terminal(None, Some("/srv"), Some("htop"))
         );
-        assert_eq!(asked("{\"attach\":7,\"profile\":\"x\"}\n"), Ok(Forward::Attach(7)), "attach wins");
+        assert_eq!(
+            asked("{\"attach\":7,\"profile\":\"x\"}\n"),
+            Ok(Forward::Attach(7)),
+            "attach wins"
+        );
         assert_eq!(asked("{}\n"), Ok(Forward::Raise));
         assert_eq!(asked("{\"launch_dir\":\"/home/u\"}\n"), Ok(Forward::Raise));
-        assert_eq!(asked("{\"kind\":\"terminal\"}\n"), terminal(None, None, None), "brindle terminal alone");
-        assert_eq!(asked("{\"future\":1,\"profile\":\"w\"}\n"), terminal(Some("w"), None, None), "unknown fields are ignored");
+        assert_eq!(
+            asked("{\"kind\":\"terminal\"}\n"),
+            terminal(None, None, None),
+            "brindle terminal alone"
+        );
+        assert_eq!(
+            asked("{\"future\":1,\"profile\":\"w\"}\n"),
+            terminal(Some("w"), None, None),
+            "unknown fields are ignored"
+        );
     }
 
     #[test]
     fn a_kind_this_brindle_cant_open_is_refused_by_name() {
-        let refused = Request::decode("{\"kind\":\"chat\",\"chat\":{}}\n").and_then(|request| request.asked());
+        let refused = Request::decode("{\"kind\":\"chat\",\"chat\":{}}\n")
+            .and_then(|request| request.asked());
         let why = refused.unwrap_err();
-        assert!(why.contains("can't open chat tabs") && why.contains(env!("CARGO_PKG_VERSION")), "{why}");
+        assert!(
+            why.contains("can't open chat tabs") && why.contains(env!("CARGO_PKG_VERSION")),
+            "{why}"
+        );
     }
 
-    fn agent_launch(profile: Option<&str>, cwd: Option<&str>, prompt: Option<&str>) -> Result<Forward, String> {
+    fn agent_launch(
+        profile: Option<&str>,
+        cwd: Option<&str>,
+        prompt: Option<&str>,
+    ) -> Result<Forward, String> {
         Ok(Forward::Agent(AgentLaunch {
             profile: profile.map(Into::into),
             cwd: cwd.map(Into::into),
@@ -722,18 +821,37 @@ mod tests {
     fn a_continue_goes_under_its_own_kind() {
         let request = |choose| Request {
             kind: Some(AGENT_CHOOSE_KIND.into()),
-            agent: Some(AgentRequest { profile: Some("Fake".into()), choose: Some(choose), ..Default::default() }),
+            agent: Some(AgentRequest {
+                profile: Some("Fake".into()),
+                choose: Some(choose),
+                ..Default::default()
+            }),
             ..Default::default()
         };
-        let line = "{\"kind\":\"agent-choose\",\"agent\":{\"profile\":\"Fake\",\"choose\":\"last\"}}\n";
+        let line =
+            "{\"kind\":\"agent-choose\",\"agent\":{\"profile\":\"Fake\",\"choose\":\"last\"}}\n";
         assert_eq!(request(AgentChoose::Last).encode(), line);
         assert_eq!(Request::decode(line), Ok(request(AgentChoose::Last)));
         let launch = |choose| {
-            Ok(Forward::Agent(AgentLaunch { profile: Some("Fake".into()), choose: Some(choose), ..Default::default() }))
+            Ok(Forward::Agent(AgentLaunch {
+                profile: Some("Fake".into()),
+                choose: Some(choose),
+                ..Default::default()
+            }))
         };
-        assert_eq!(request(AgentChoose::Last).asked(), launch(LaunchChoice::Last));
-        assert_eq!(request(AgentChoose::List).asked(), launch(LaunchChoice::List));
-        assert!(request(AgentChoose::List).encode().contains("\"choose\":\"list\""));
+        assert_eq!(
+            request(AgentChoose::Last).asked(),
+            launch(LaunchChoice::Last)
+        );
+        assert_eq!(
+            request(AgentChoose::List).asked(),
+            launch(LaunchChoice::List)
+        );
+        assert!(
+            request(AgentChoose::List)
+                .encode()
+                .contains("\"choose\":\"list\"")
+        );
         assert_eq!(AgentChoose::of(LaunchChoice::List), AgentChoose::List);
 
         // An older Brindle refuses the kind by name.
@@ -742,8 +860,14 @@ mod tests {
             refusal_text(Some(AGENT_CHOOSE_KIND), older),
             format!("the running Brindle is older and can't continue a conversation ({older})")
         );
-        assert_eq!(refusal_text(Some("agent"), "Brindle is quitting"), "Brindle is quitting");
-        assert_eq!(refusal_text(Some(AGENT_CHOOSE_KIND), "Brindle is quitting"), "Brindle is quitting");
+        assert_eq!(
+            refusal_text(Some("agent"), "Brindle is quitting"),
+            "Brindle is quitting"
+        );
+        assert_eq!(
+            refusal_text(Some(AGENT_CHOOSE_KIND), "Brindle is quitting"),
+            "Brindle is quitting"
+        );
     }
 
     /// `process R6`: an agent request's line, byte for byte, with each
@@ -763,16 +887,40 @@ mod tests {
         };
         let line = "{\"kind\":\"agent\",\"agent\":{\"profile\":\"Fake\",\"cwd\":\"/src\",\"prompt\":\"run the tests\"},\
                     \"launch_dir\":\"/home/u/src\"}\n";
-        assert_eq!(full.encode(), line, "brindle agent Fake -d /src -p 'run the tests', launched in /home/u/src");
+        assert_eq!(
+            full.encode(),
+            line,
+            "brindle agent Fake -d /src -p 'run the tests', launched in /home/u/src"
+        );
         assert_eq!(Request::decode(line), Ok(full.clone()));
-        assert_eq!(full.asked(), agent_launch(Some("Fake"), Some("/src"), Some("run the tests")));
-        let bare = Request { kind: Some("agent".into()), agent: Some(AgentRequest::default()), ..Default::default() };
-        assert_eq!(bare.encode(), "{\"kind\":\"agent\",\"agent\":{}}\n", "brindle agent alone");
+        assert_eq!(
+            full.asked(),
+            agent_launch(Some("Fake"), Some("/src"), Some("run the tests"))
+        );
+        let bare = Request {
+            kind: Some("agent".into()),
+            agent: Some(AgentRequest::default()),
+            ..Default::default()
+        };
+        assert_eq!(
+            bare.encode(),
+            "{\"kind\":\"agent\",\"agent\":{}}\n",
+            "brindle agent alone"
+        );
         assert_eq!(bare.asked(), agent_launch(None, None, None));
         let asked = |line: &str| Request::decode(line).and_then(|request| request.asked());
-        assert_eq!(asked("{\"kind\":\"agent\",\"agent\":{\"profile\":\"F\"}}\n"), agent_launch(Some("F"), None, None));
-        assert_eq!(asked("{\"kind\":\"agent\",\"agent\":{\"prompt\":\"hi\"}}\n"), agent_launch(None, None, Some("hi")));
-        assert_eq!(asked("{\"kind\":\"agent\",\"agent\":{\"cwd\":\"/srv\"}}\n"), agent_launch(None, Some("/srv"), None));
+        assert_eq!(
+            asked("{\"kind\":\"agent\",\"agent\":{\"profile\":\"F\"}}\n"),
+            agent_launch(Some("F"), None, None)
+        );
+        assert_eq!(
+            asked("{\"kind\":\"agent\",\"agent\":{\"prompt\":\"hi\"}}\n"),
+            agent_launch(None, None, Some("hi"))
+        );
+        assert_eq!(
+            asked("{\"kind\":\"agent\",\"agent\":{\"cwd\":\"/srv\"}}\n"),
+            agent_launch(None, Some("/srv"), None)
+        );
         assert_eq!(
             asked("{\"kind\":\"agent\",\"agent\":{\"profile\":\"F\",\"future\":1}}\n"),
             agent_launch(Some("F"), None, None),
@@ -783,7 +931,10 @@ mod tests {
     #[test]
     fn an_agent_request_without_its_fields_or_with_a_bad_prompt_is_refused() {
         let asked = |line: &str| Request::decode(line).and_then(|request| request.asked());
-        assert_eq!(asked("{\"kind\":\"agent\"}\n"), Err("an agent request needs its agent fields".into()));
+        assert_eq!(
+            asked("{\"kind\":\"agent\"}\n"),
+            Err("an agent request needs its agent fields".into())
+        );
         assert_eq!(
             asked("{\"kind\":\"agent\",\"profile\":\"Fake\"}\n"),
             Err("an agent request needs its agent fields".into()),
@@ -807,20 +958,41 @@ mod tests {
     fn an_agent_requests_size_is_checked_by_fits() {
         let with_prompt = |prompt: String| Request {
             kind: Some("agent".into()),
-            agent: Some(AgentRequest { profile: Some("Fake".into()), cwd: None, prompt: Some(prompt), choose: None }),
+            agent: Some(AgentRequest {
+                profile: Some("Fake".into()),
+                cwd: None,
+                prompt: Some(prompt),
+                choose: None,
+            }),
             launch_dir: Some("/home/u".into()),
             ..Default::default()
         };
         let plain = with_prompt("x".repeat(crate::PROMPT_LIMIT));
         assert_eq!(fits(&plain.encode()), Ok(()));
-        assert_eq!(Request::decode(&plain.encode()).map(|r| r.asked().is_ok()), Ok(true));
+        assert_eq!(
+            Request::decode(&plain.encode()).map(|r| r.asked().is_ok()),
+            Ok(true)
+        );
         let controls = with_prompt("\u{1}".repeat(crate::PROMPT_LIMIT));
-        assert!(FirstPrompt::new("\u{1}".repeat(crate::PROMPT_LIMIT)).is_ok(), "a prompt the launch took");
-        assert_eq!(controls.agent.as_ref().and_then(|a| a.prompt.as_ref()).map(String::len), Some(crate::PROMPT_LIMIT));
+        assert!(
+            FirstPrompt::new("\u{1}".repeat(crate::PROMPT_LIMIT)).is_ok(),
+            "a prompt the launch took"
+        );
+        assert_eq!(
+            controls
+                .agent
+                .as_ref()
+                .and_then(|a| a.prompt.as_ref())
+                .map(String::len),
+            Some(crate::PROMPT_LIMIT)
+        );
         let line = controls.encode();
         assert!(line.len() > 1 << 20, "{} bytes", line.len());
         let why = fits(&line).unwrap_err();
-        assert!(why.contains("over the 1 MiB a running Brindle takes"), "{why}");
+        assert!(
+            why.contains("over the 1 MiB a running Brindle takes"),
+            "{why}"
+        );
     }
 
     /// `process R6`: the three answer lines, written and read back.
@@ -834,12 +1006,25 @@ mod tests {
         assert_eq!(written(&Answer::Accepted), "ok\n");
         assert_eq!(written(&Answer::Refused("x".into())), "error: x\n");
         assert_eq!(written(&Answer::Usage("x".into())), "usage: x\n");
-        assert_eq!(written(&Answer::Refused("two\nlines".into())), "error: two lines\n");
-        for reply in [Answer::Accepted, Answer::Refused("no window".into()), Answer::Usage("no profile".into())] {
+        assert_eq!(
+            written(&Answer::Refused("two\nlines".into())),
+            "error: two lines\n"
+        );
+        for reply in [
+            Answer::Accepted,
+            Answer::Refused("no window".into()),
+            Answer::Usage("no profile".into()),
+        ] {
             assert_eq!(parse_answer(&written(&reply)), reply);
         }
-        assert!(matches!(parse_answer(""), Answer::Refused(_)), "a closed connection");
-        assert_eq!(parse_answer("something else\n"), Answer::Refused("something else".into()));
+        assert!(
+            matches!(parse_answer(""), Answer::Refused(_)),
+            "a closed connection"
+        );
+        assert_eq!(
+            parse_answer("something else\n"),
+            Answer::Refused("something else".into())
+        );
     }
 
     #[test]
@@ -847,19 +1032,32 @@ mod tests {
         let limit = MAX_REQUEST as usize;
         assert_eq!(fits(&"x".repeat(limit)), Ok(()));
         let why = fits(&"x".repeat(limit + 1)).unwrap_err();
-        assert!(why.contains("1 MiB") && why.contains(&(limit + 1).to_string()), "{why}");
+        assert!(
+            why.contains("1 MiB") && why.contains(&(limit + 1).to_string()),
+            "{why}"
+        );
     }
 
     #[test]
     fn a_request_over_the_limit_is_refused_as_such() {
         let line = "x".repeat(2 << 20);
-        assert_eq!(read_request(line.as_bytes()), Err("the request is over the 1 MiB limit".into()));
+        assert_eq!(
+            read_request(line.as_bytes()),
+            Err("the request is over the 1 MiB limit".into())
+        );
         // Exactly at the limit, line end included, is read.
-        let mut at_limit = format!("{{\"profile\":\"{}\"}}", "p".repeat(MAX_REQUEST as usize - 15));
+        let mut at_limit = format!(
+            "{{\"profile\":\"{}\"}}",
+            "p".repeat(MAX_REQUEST as usize - 15)
+        );
         at_limit.push('\n');
         assert_eq!(at_limit.len() as u64, MAX_REQUEST);
         assert!(read_request(at_limit.as_bytes()).is_ok());
-        assert!(read_request("nope\n".as_bytes()).unwrap_err().starts_with("bad request: "));
+        assert!(
+            read_request("nope\n".as_bytes())
+                .unwrap_err()
+                .starts_with("bad request: ")
+        );
     }
 
     #[test]
@@ -877,34 +1075,72 @@ mod tests {
         let state = Path::new("/home/u/.local/state/brindle");
         let socket = format!("{}.sock", name(state));
         let at = |runtime: Option<&str>, cache: Option<&str>| {
-            socket_path_in(runtime.map(OsString::from), cache.map(PathBuf::from), PathBuf::from("/tmp"), state)
+            socket_path_in(
+                runtime.map(OsString::from),
+                cache.map(PathBuf::from),
+                PathBuf::from("/tmp"),
+                state,
+            )
         };
-        assert_eq!(at(Some("/run/user/1000"), Some("/home/u/.cache")), PathBuf::from("/run/user/1000").join(&socket));
-        assert_eq!(at(None, Some("/home/u/.cache")), PathBuf::from("/home/u/.cache").join("brindle/run").join(&socket));
-        assert_eq!(at(None, None), PathBuf::from("/tmp").join("brindle/run").join(&socket));
+        assert_eq!(
+            at(Some("/run/user/1000"), Some("/home/u/.cache")),
+            PathBuf::from("/run/user/1000").join(&socket)
+        );
+        assert_eq!(
+            at(None, Some("/home/u/.cache")),
+            PathBuf::from("/home/u/.cache")
+                .join("brindle/run")
+                .join(&socket)
+        );
+        assert_eq!(
+            at(None, None),
+            PathBuf::from("/tmp").join("brindle/run").join(&socket)
+        );
     }
 
     #[test]
     fn an_empty_runtime_dir_counts_as_unset() {
         let state = Path::new("/home/u/.local/state/brindle");
         assert_eq!(
-            socket_path_in(Some(OsString::new()), Some(PathBuf::from("/home/u/.cache")), PathBuf::from("/tmp"), state),
-            socket_path_in(None, Some(PathBuf::from("/home/u/.cache")), PathBuf::from("/tmp"), state)
+            socket_path_in(
+                Some(OsString::new()),
+                Some(PathBuf::from("/home/u/.cache")),
+                PathBuf::from("/tmp"),
+                state
+            ),
+            socket_path_in(
+                None,
+                Some(PathBuf::from("/home/u/.cache")),
+                PathBuf::from("/tmp"),
+                state
+            )
         );
     }
 
     #[test]
     fn the_pipe_names_its_user_in_letters_digits_and_underscores() {
         let state = Path::new(r"C:\Users\me\AppData\Local\brindle\state");
-        assert_eq!(pipe_name_for(Some("me".into()), state), format!(r"\\.\pipe\{}-me", name(state)));
-        assert_eq!(pipe_name_for(Some("J. Doe-2\\é".into()), state), format!(r"\\.\pipe\{}-J__Doe_2__", name(state)));
+        assert_eq!(
+            pipe_name_for(Some("me".into()), state),
+            format!(r"\\.\pipe\{}-me", name(state))
+        );
+        assert_eq!(
+            pipe_name_for(Some("J. Doe-2\\é".into()), state),
+            format!(r"\\.\pipe\{}-J__Doe_2__", name(state))
+        );
     }
 
     #[test]
     fn a_missing_user_leaves_the_user_part_empty() {
         let state = Path::new(r"C:\Users\me\AppData\Local\brindle\state");
-        assert_eq!(pipe_name_for(None, state), format!(r"\\.\pipe\{}-", name(state)));
-        assert_eq!(pipe_name_for(Some(String::new()), state), pipe_name_for(None, state));
+        assert_eq!(
+            pipe_name_for(None, state),
+            format!(r"\\.\pipe\{}-", name(state))
+        );
+        assert_eq!(
+            pipe_name_for(Some(String::new()), state),
+            pipe_name_for(None, state)
+        );
     }
 
     /// A launch hands its request only to an instance of its own user:
@@ -913,11 +1149,20 @@ mod tests {
     fn a_launch_is_sent_only_to_an_instance_of_the_same_user() {
         assert_eq!(same_user(1000, Ok(1000)), Ok(()));
         assert_eq!(same_user(0, Ok(0)), Ok(()));
-        assert_eq!(same_user(1000, Ok(0)), Err("it is served by another user (uid 0, not 1000)".into()));
-        assert_eq!(same_user(0, Ok(1000)), Err("it is served by another user (uid 1000, not 0)".into()));
+        assert_eq!(
+            same_user(1000, Ok(0)),
+            Err("it is served by another user (uid 0, not 1000)".into())
+        );
+        assert_eq!(
+            same_user(0, Ok(1000)),
+            Err("it is served by another user (uid 1000, not 0)".into())
+        );
         // Not knowing who serves it refuses it too.
         let unknown = io::Error::new(io::ErrorKind::PermissionDenied, "not permitted");
-        assert_eq!(same_user(1000, Err(unknown)), Err("the user serving it can't be told: not permitted".into()));
+        assert_eq!(
+            same_user(1000, Err(unknown)),
+            Err("the user serving it can't be told: not permitted".into())
+        );
 
         let socket = "/run/user/1000/brindle-instance-cbf29ce484222325.sock";
         assert_eq!(
@@ -927,7 +1172,10 @@ mod tests {
         );
         // A pipe's refusal reads the same way.
         assert_eq!(
-            not_sent(r"\\.\pipe\brindle-instance-cbf29ce484222325-me", "the server runs at medium integrity, and this process at high"),
+            not_sent(
+                r"\\.\pipe\brindle-instance-cbf29ce484222325-me",
+                "the server runs at medium integrity, and this process at high"
+            ),
             r"not sending the launch to \\.\pipe\brindle-instance-cbf29ce484222325-me: the server runs at medium integrity, and this process at high"
         );
     }
@@ -939,7 +1187,13 @@ mod tests {
     fn socket_of_another_user() -> Option<PathBuf> {
         // SAFETY: takes no argument and can't fail.
         let own = unsafe { libc::geteuid() };
-        ["/run/dbus/system_bus_socket", "/var/run/dbus/system_bus_socket"].into_iter().map(PathBuf::from).find(|path| {
+        [
+            "/run/dbus/system_bus_socket",
+            "/var/run/dbus/system_bus_socket",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| {
             std::os::unix::net::UnixStream::connect(path)
                 .and_then(|stream| imp::peer_uid(&stream))
                 .is_ok_and(|peer| peer != own)
@@ -960,9 +1214,15 @@ mod tests {
             );
             return;
         };
-        let request = Request { command: Some(vec!["secret".into()]), ..Default::default() };
+        let request = Request {
+            command: Some(vec!["secret".into()]),
+            ..Default::default()
+        };
         let error = imp::forward_to(&socket, &request).unwrap_err();
-        let expected = format!("not sending the launch to {}: it is served by another user (uid ", socket.display());
+        let expected = format!(
+            "not sending the launch to {}: it is served by another user (uid ",
+            socket.display()
+        );
         assert!(error.starts_with(&expected), "{error}");
     }
 
@@ -972,22 +1232,36 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_forwarded_request_reaches_the_handler_through_the_checked_pipe() {
-        let state = std::env::temp_dir().join(format!("brindle-instance-win-test-{}", std::process::id()));
+        let state =
+            std::env::temp_dir().join(format!("brindle-instance-win-test-{}", std::process::id()));
         let (tx, rx) = std::sync::mpsc::channel();
         imp::listen(
             &state,
             Box::new(move |request: Request| {
                 let refuse = request.attach == Some(0);
                 tx.send(request).unwrap();
-                if refuse { Answer::Refused("no such session".into()) } else { Answer::Accepted }
+                if refuse {
+                    Answer::Refused("no such session".into())
+                } else {
+                    Answer::Accepted
+                }
             }),
         )
         .unwrap();
-        let request = Request { profile: Some("p".into()), ..Default::default() };
+        let request = Request {
+            profile: Some("p".into()),
+            ..Default::default()
+        };
         assert_eq!(forward(&state, &request), Ok(Answer::Accepted));
         assert_eq!(rx.recv().unwrap(), request);
         assert_eq!(
-            forward(&state, &Request { attach: Some(0), ..Default::default() }),
+            forward(
+                &state,
+                &Request {
+                    attach: Some(0),
+                    ..Default::default()
+                }
+            ),
             Ok(Answer::Refused("no such session".into()))
         );
     }
@@ -995,7 +1269,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_forwarded_request_reaches_the_handler() {
-        let dir = std::env::temp_dir().join(format!("brindle-instance-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("brindle-instance-test-{}", std::process::id()));
         // A private socket, given by path: setting XDG_RUNTIME_DIR would
         // change it for every test in this process, and the terminal
         // server's scope decision reads it.
@@ -1014,15 +1289,30 @@ mod tests {
             }),
         )
         .unwrap();
-        let request = Request { profile: Some("p".into()), ..Default::default() };
+        let request = Request {
+            profile: Some("p".into()),
+            ..Default::default()
+        };
         assert_eq!(imp::forward_to(&socket, &request), Ok(Answer::Accepted));
         assert_eq!(rx.recv().unwrap(), request);
         assert_eq!(
-            imp::forward_to(&socket, &Request { attach: Some(0), ..Default::default() }),
+            imp::forward_to(
+                &socket,
+                &Request {
+                    attach: Some(0),
+                    ..Default::default()
+                }
+            ),
             Ok(Answer::Refused("no such session".into()))
         );
         assert_eq!(
-            imp::forward_to(&socket, &Request { profile: Some("wrk".into()), ..Default::default() }),
+            imp::forward_to(
+                &socket,
+                &Request {
+                    profile: Some("wrk".into()),
+                    ..Default::default()
+                }
+            ),
             Ok(Answer::Usage("no profile is named \"wrk\"".into()))
         );
         std::fs::remove_dir_all(&dir).ok();

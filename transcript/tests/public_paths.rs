@@ -4,16 +4,16 @@
 
 #[allow(unused_imports)]
 use brindle_transcript::{
-    Activity, AgentState, Attachment, AttachmentId, CALL_LIMIT, IMAGE_HEAD, IMAGE_LIMIT, ImageType,
-    PROMPT_IMAGES, UPLOAD_LIMIT, image_type,
-    MAX_ATTACHMENT_NAME, MAX_ATTACHMENTS, ContentBudget, Continuation, Conversation, DecodeError,
-    DiffLine, ENTRY_FRAMING, Entry, EntryId, Event, Exit, Fetched, FileChange, FileOp, FoldError,
-    HUNK_FRAMING, HoldReason, Hunk, ITEM_LIMIT, LINE_FRAMING, Location, LoginKind, LoginMethod,
-    MAX_CHOICES, MAX_COMMANDS, MAX_EVENT, MAX_ITEMS, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH,
-    NoticeLevel, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES,
-    PermissionKind, PermissionOption, PermissionOutcome, RAW_LIMIT, SIGNAL_RESERVE,
+    Activity, AgentState, Attachment, AttachmentId, CALL_LIMIT, ContentBudget, Continuation,
+    Conversation, DecodeError, DiffLine, ENTRY_FRAMING, Entry, EntryId, Event, Exit, Fetched,
+    FileChange, FileOp, FoldError, HUNK_FRAMING, HoldReason, Hunk, IMAGE_HEAD, IMAGE_LIMIT,
+    ITEM_LIMIT, ImageType, LINE_FRAMING, Location, LoginKind, LoginMethod, MAX_ATTACHMENT_NAME,
+    MAX_ATTACHMENTS, MAX_CHOICES, MAX_COMMANDS, MAX_EVENT, MAX_ITEMS, MAX_LOCATIONS, MAX_OPTIONS,
+    MAX_PATH, NoticeLevel, OptionCategory, OptionChoice, OptionControl, Output, PAGE_BYTES,
+    PROMPT_IMAGES, PermissionKind, PermissionOption, PermissionOutcome, RAW_LIMIT, SIGNAL_RESERVE,
     SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ToolItem, ToolKind, ToolStatus,
-    Transcript, TurnState, Window, chunks, clean, cleaned_len, escaped_len, item_pieces,
+    Transcript, TurnState, UPLOAD_LIMIT, Window, chunks, clean, cleaned_len, escaped_len,
+    image_type, item_pieces,
 };
 
 #[test]

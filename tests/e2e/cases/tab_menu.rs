@@ -31,23 +31,39 @@ fn three_tabs(run: Run) -> Run {
 const THREE_TABS: usize = 5;
 
 fn expect_focus(out: &Output, place: &str, what: &str) -> Result {
-    ensure!(out.dump.focus.as_deref() == Some(place), "{what}: focus {:?}, want {place}", out.dump.focus);
+    ensure!(
+        out.dump.focus.as_deref() == Some(place),
+        "{what}: focus {:?}, want {place}",
+        out.dump.focus
+    );
     Ok(())
 }
 
 fn expect_items(out: &Output, items: &str, what: &str) -> Result {
     let header = out.dump.menu.first().map(String::as_str);
-    ensure!(header == Some(&*format!("items={items} highlighted=none")), "{what}: menu {:?}", out.dump.menu);
+    ensure!(
+        header == Some(&*format!("items={items} highlighted=none")),
+        "{what}: menu {:?}",
+        out.dump.menu
+    );
     Ok(())
 }
 
 fn expect_closed(out: &Output, what: &str) -> Result {
-    ensure!(out.dump.menu.is_empty(), "{what}: the menu is open: {:?}", out.dump.menu);
+    ensure!(
+        out.dump.menu.is_empty(),
+        "{what}: the menu is open: {:?}",
+        out.dump.menu
+    );
     Ok(())
 }
 
 fn titles(out: &Output) -> Vec<(&str, bool)> {
-    out.dump.tabs.iter().map(|(title, active)| (title.as_str(), *active)).collect()
+    out.dump
+        .tabs
+        .iter()
+        .map(|(title, active)| (title.as_str(), *active))
+        .collect()
 }
 
 /// The last tab's menu lists the items with Move Tab Right disabled and
@@ -55,14 +71,30 @@ fn titles(out: &Output) -> Vec<(&str, bool)> {
 /// disabled, and a lone tab's both. Escape closes it and gives focus back
 /// to the terminal, and a key the config binds to `open_tab_menu` opens it.
 pub fn items(ctx: &Ctx) -> Result<Outcome> {
-    let out = three_tabs(Run::new(ctx, "last")).action("open_tab_menu").dump_at(step_time(THREE_TABS + 1) + 1.0).run()?;
-    expect_items(&out, "Rename Tab|Move Tab Left|[Move Tab Right]|-|Close Tab", "the last tab")?;
+    let out = three_tabs(Run::new(ctx, "last"))
+        .action("open_tab_menu")
+        .dump_at(step_time(THREE_TABS + 1) + 1.0)
+        .run()?;
+    expect_items(
+        &out,
+        "Rename Tab|Move Tab Left|[Move Tab Right]|-|Close Tab",
+        "the last tab",
+    )?;
     let rows = &out.dump.menu[1..];
     ensure!(
-        rows == ["Rename Tab", "Move Tab Left  [ctrl-shift-pageup]", "Move Tab Right  [ctrl-shift-pagedown]", "Close Tab  [ctrl-shift-w]"],
+        rows == [
+            "Rename Tab",
+            "Move Tab Left  [ctrl-shift-pageup]",
+            "Move Tab Right  [ctrl-shift-pagedown]",
+            "Close Tab  [ctrl-shift-w]"
+        ],
         "the last tab's rows: {rows:?}"
     );
-    ensure!(titles(&out) == [("first", false), ("second", false), ("third", true)], "tabs {:?}", out.dump.tabs);
+    ensure!(
+        titles(&out) == [("first", false), ("second", false), ("third", true)],
+        "tabs {:?}",
+        out.dump.tabs
+    );
     expect_focus(&out, "menu", "after open_tab_menu")?;
 
     let out = three_tabs(Run::new(ctx, "first"))
@@ -70,10 +102,21 @@ pub fn items(ctx: &Ctx) -> Result<Outcome> {
         .action("open_tab_menu")
         .dump_at(step_time(THREE_TABS + 2) + 1.0)
         .run()?;
-    expect_items(&out, "Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab", "the first tab")?;
+    expect_items(
+        &out,
+        "Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab",
+        "the first tab",
+    )?;
 
-    let out = shell(Run::new(ctx, "lone")).action("open_tab_menu").dump_at(step_time(2) + 1.0).run()?;
-    expect_items(&out, "Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab", "a lone tab")?;
+    let out = shell(Run::new(ctx, "lone"))
+        .action("open_tab_menu")
+        .dump_at(step_time(2) + 1.0)
+        .run()?;
+    expect_items(
+        &out,
+        "Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab",
+        "a lone tab",
+    )?;
 
     let out = shell(Run::new(ctx, "escape"))
         .action("open_tab_menu")
@@ -82,7 +125,11 @@ pub fn items(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(4) + 1.0)
         .run()?;
     expect_closed(&out, "after escape")?;
-    ensure!(out.dump.palette.is_empty(), "a palette is open after escape: {:?}", out.dump.palette);
+    ensure!(
+        out.dump.palette.is_empty(),
+        "a palette is open after escape: {:?}",
+        out.dump.palette
+    );
     expect_focus(&out, "terminal", "after escape")?;
 
     let out = shell(Run::new(ctx, "bound-key"))
@@ -90,7 +137,11 @@ pub fn items(ctx: &Ctx) -> Result<Outcome> {
         .key("ctrl-shift-m")
         .dump_at(step_time(2) + 1.0)
         .run()?;
-    expect_items(&out, "Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab", "after the bound key")?;
+    expect_items(
+        &out,
+        "Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab",
+        "after the bound key",
+    )?;
     expect_focus(&out, "menu", "after the bound key")?;
     Ok(Outcome::Pass)
 }
@@ -108,7 +159,11 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(THREE_TABS + 5) + 1.0)
         .run()?;
     expect_closed(&out, "after Move Tab Left")?;
-    ensure!(titles(&out) == [("second", true), ("first", false), ("third", false)], "tabs {:?}", out.dump.tabs);
+    ensure!(
+        titles(&out) == [("second", true), ("first", false), ("third", false)],
+        "tabs {:?}",
+        out.dump.tabs
+    );
     expect_focus(&out, "terminal", "after Move Tab Left")?;
 
     let out = shell(Run::new(ctx, "rename"))
@@ -119,7 +174,11 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
         .run()?;
     expect_closed(&out, "after Rename Tab")?;
     let header = out.dump.palette.first().map(String::as_str).unwrap_or("");
-    ensure!(header.starts_with("prompt \"Rename tab\" text=\"first\""), "palette after Rename Tab: {:?}", out.dump.palette);
+    ensure!(
+        header.starts_with("prompt \"Rename tab\" text=\"first\""),
+        "palette after Rename Tab: {:?}",
+        out.dump.palette
+    );
     expect_focus(&out, "palette", "after Rename Tab")?;
 
     // Close Tab (end, enter) on the last of three tabs closes it, and the
@@ -131,7 +190,11 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(THREE_TABS + 3) + 1.5)
         .run()?;
     expect_closed(&out, "after Close Tab")?;
-    ensure!(titles(&out) == [("first", false), ("second", true)], "tabs after Close Tab: {:?}", out.dump.tabs);
+    ensure!(
+        titles(&out) == [("first", false), ("second", true)],
+        "tabs after Close Tab: {:?}",
+        out.dump.tabs
+    );
     Ok(Outcome::Pass)
 }
 
@@ -144,7 +207,14 @@ pub fn exclusive(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(3) + 1.0)
         .run()?;
     // The profile menu: the one profile, then its Settings item.
-    ensure!(out.dump.menu.first().is_some_and(|h| h.starts_with("items=Shell|-|Settings ")), "menu {:?}", out.dump.menu);
+    ensure!(
+        out.dump
+            .menu
+            .first()
+            .is_some_and(|h| h.starts_with("items=Shell|-|Settings ")),
+        "menu {:?}",
+        out.dump.menu
+    );
     expect_focus(&out, "menu", "tab menu, then the profile menu")?;
 
     let out = shell(Run::new(ctx, "profile-then-tab"))
@@ -152,7 +222,11 @@ pub fn exclusive(ctx: &Ctx) -> Result<Outcome> {
         .action("open_tab_menu")
         .dump_at(step_time(3) + 1.0)
         .run()?;
-    expect_items(&out, "Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab", "profile menu, then the tab menu")?;
+    expect_items(
+        &out,
+        "Rename Tab|[Move Tab Left]|[Move Tab Right]|-|Close Tab",
+        "profile menu, then the tab menu",
+    )?;
     expect_focus(&out, "menu", "profile menu, then the tab menu")?;
 
     let out = shell(Run::new(ctx, "palette-then-tab"))
@@ -162,7 +236,11 @@ pub fn exclusive(ctx: &Ctx) -> Result<Outcome> {
         .dump_at(step_time(4) + 1.0)
         .run()?;
     expect_closed(&out, "command palette, tab menu, escape")?;
-    ensure!(out.dump.palette.is_empty(), "palette still open: {:?}", out.dump.palette);
+    ensure!(
+        out.dump.palette.is_empty(),
+        "palette still open: {:?}",
+        out.dump.palette
+    );
     expect_focus(&out, "terminal", "command palette, tab menu, escape")?;
     Ok(Outcome::Pass)
 }

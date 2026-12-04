@@ -19,7 +19,8 @@ pub enum ClipboardField {
     RightClick,
 }
 
-pub const CLIPBOARD_FIELDS: [ClipboardField; 2] = [ClipboardField::CopyOnSelect, ClipboardField::RightClick];
+pub const CLIPBOARD_FIELDS: [ClipboardField; 2] =
+    [ClipboardField::CopyOnSelect, ClipboardField::RightClick];
 
 impl ClipboardField {
     /// The switch's label, which the dump's `field=` names too.
@@ -34,9 +35,9 @@ impl ClipboardField {
     pub fn hint(self) -> Option<&'static str> {
         match self {
             ClipboardField::CopyOnSelect => None,
-            ClipboardField::RightClick => {
-                Some("Clears any selection and pastes. Hold shift to paste where a program uses the mouse.")
-            }
+            ClipboardField::RightClick => Some(
+                "Clears any selection and pastes. Hold shift to paste where a program uses the mouse.",
+            ),
         }
     }
 }
@@ -52,13 +53,19 @@ pub fn is_on(values: &ClipboardValues, field: ClipboardField) -> bool {
 /// `values` with `field`'s switch flipped.
 fn toggled(values: ClipboardValues, field: ClipboardField) -> ClipboardValues {
     match field {
-        ClipboardField::CopyOnSelect => ClipboardValues { copy_on_select: !values.copy_on_select, ..values },
+        ClipboardField::CopyOnSelect => ClipboardValues {
+            copy_on_select: !values.copy_on_select,
+            ..values
+        },
         ClipboardField::RightClick => {
             let right_click = match values.right_click {
                 RightClick::Nothing => RightClick::Paste,
                 RightClick::Paste => RightClick::Nothing,
             };
-            ClipboardValues { right_click, ..values }
+            ClipboardValues {
+                right_click,
+                ..values
+            }
         }
     }
 }
@@ -88,7 +95,13 @@ impl ClipboardState {
     /// config when it doesn't exist), or from `fallback` (the loaded
     /// config's values), read-only, when the file can't be parsed.
     pub fn new(text: &FileText, fallback: ClipboardValues) -> Self {
-        let mut state = Self { saved: fallback, current: fallback, read_only: None, note: None, fallback };
+        let mut state = Self {
+            saved: fallback,
+            current: fallback,
+            read_only: None,
+            note: None,
+            fallback,
+        };
         state.reload(text);
         state
     }
@@ -151,8 +164,10 @@ impl ClipboardState {
         }
         let (saved, current) = (self.saved, self.current);
         let changes = [
-            (current.copy_on_select != saved.copy_on_select).then_some(ClipboardChange::CopyOnSelect(current.copy_on_select)),
-            (current.right_click != saved.right_click).then_some(ClipboardChange::RightClick(current.right_click)),
+            (current.copy_on_select != saved.copy_on_select)
+                .then_some(ClipboardChange::CopyOnSelect(current.copy_on_select)),
+            (current.right_click != saved.right_click)
+                .then_some(ClipboardChange::RightClick(current.right_click)),
         ];
         let changes: Vec<ClipboardChange> = changes.into_iter().flatten().collect();
         if changes.is_empty() {
@@ -197,8 +212,8 @@ impl ClipboardState {
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement as _, Styled, Window, div, px,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
 };
 
 use super::SettingsDialog;
@@ -206,7 +221,10 @@ use brindle_ui::{ActiveTheme as _, ButtonVariant, FIELD_HEIGHT, Switch};
 
 impl SettingsDialog {
     fn clipboard_handle(&self, field: ClipboardField) -> Option<&FocusHandle> {
-        self.clipboard_handles.iter().find(|(f, _)| *f == field).map(|(_, h)| h)
+        self.clipboard_handles
+            .iter()
+            .find(|(f, _)| *f == field)
+            .map(|(_, h)| h)
     }
 
     /// The Clipboard section's field stops, in order: its switches, unless
@@ -215,16 +233,27 @@ impl SettingsDialog {
         if !self.model.clipboard.editable() {
             return Vec::new();
         }
-        CLIPBOARD_FIELDS.iter().filter_map(|&field| self.clipboard_handle(field).cloned()).collect()
+        CLIPBOARD_FIELDS
+            .iter()
+            .filter_map(|&field| self.clipboard_handle(field).cloned())
+            .collect()
     }
 
     /// The switch that has focus.
     pub(super) fn focused_clipboard_field(&self, window: &Window) -> Option<ClipboardField> {
-        self.clipboard_handles.iter().find(|(_, h)| h.is_focused(window)).map(|(f, _)| *f)
+        self.clipboard_handles
+            .iter()
+            .find(|(_, h)| h.is_focused(window))
+            .map(|(f, _)| *f)
     }
 
     /// A switch was flipped, by space or a click on it or its label.
-    fn toggle_clipboard(&mut self, field: ClipboardField, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_clipboard(
+        &mut self,
+        field: ClipboardField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.model.toggle_clipboard(field);
         self.changed(window, cx);
     }
@@ -251,16 +280,19 @@ impl SettingsDialog {
                     .text_color(muted)
                     // The label is the switch's: a click on it toggles too.
                     .when(editable, |d| {
-                        d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                            window.focus(&handle);
-                            this.toggle_clipboard(field, window, cx)
-                        }))
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                window.focus(&handle);
+                                this.toggle_clipboard(field, window, cx)
+                            }))
                     })
                     .child(field.label());
                 let switch = Switch::new(("clipboard-switch", ix), state.is_on(field))
                     .disabled(!editable)
                     .focus(self.clipboard_handle(field)?)
-                    .on_click(cx.listener(move |this, _: &bool, window, cx| this.toggle_clipboard(field, window, cx)));
+                    .on_click(cx.listener(move |this, _: &bool, window, cx| {
+                        this.toggle_clipboard(field, window, cx)
+                    }));
                 Some(
                     div()
                         .flex()
@@ -270,9 +302,14 @@ impl SettingsDialog {
                         .min_h(FIELD_HEIGHT)
                         .child(label)
                         .child(switch)
-                        .children(
-                            field.hint().map(|hint| div().flex_1().min_w_0().text_xs().text_color(muted).child(hint)),
-                        ),
+                        .children(field.hint().map(|hint| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(hint)
+                        })),
                 )
             })
             .collect::<Vec<_>>();
@@ -290,22 +327,45 @@ impl SettingsDialog {
                     .child("Apply writes these to the config file, and open tabs follow at once."),
             )
             .when_some(state.read_only.clone(), |d, e| {
-                d.child(div().text_xs().text_color(t.destructive).child(SharedString::from(format!("Read-only: {e}"))))
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(t.destructive)
+                        .child(SharedString::from(format!("Read-only: {e}"))),
+                )
             })
-            .child(div().flex().flex_col().flex_1().min_h_0().gap_1().children(rows))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_1()
+                    .children(rows),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(div().flex_1())
-                    .child(self.button(Btn::Cancel, "Cancel", ButtonVariant::Outline, cx, |_, _, cx| {
-                        cx.emit(gpui::DismissEvent)
-                    }))
-                    .child(self.button(Btn::Apply, "Apply", ButtonVariant::Default, cx, |this, window, cx| {
-                        let step = this.model.confirm();
-                        this.step(step, window, cx);
-                    })),
+                    .child(self.button(
+                        Btn::Cancel,
+                        "Cancel",
+                        ButtonVariant::Outline,
+                        cx,
+                        |_, _, cx| cx.emit(gpui::DismissEvent),
+                    ))
+                    .child(self.button(
+                        Btn::Apply,
+                        "Apply",
+                        ButtonVariant::Default,
+                        cx,
+                        |this, window, cx| {
+                            let step = this.model.confirm();
+                            this.step(step, window, cx);
+                        },
+                    )),
             )
             .into_any_element()
     }
@@ -316,7 +376,10 @@ mod tests {
     use super::*;
 
     fn values(copy_on_select: bool, right_click: RightClick) -> ClipboardValues {
-        ClipboardValues { copy_on_select, right_click }
+        ClipboardValues {
+            copy_on_select,
+            right_click,
+        }
     }
 
     /// The config file as text: the state reads it, and an apply's edit is
@@ -327,7 +390,9 @@ mod tests {
 
     impl Fixture {
         fn new(text: &str) -> Self {
-            Self { text: Some(text.to_string()) }
+            Self {
+                text: Some(text.to_string()),
+            }
         }
 
         fn read(&self) -> FileText {
@@ -358,7 +423,9 @@ mod tests {
     #[test]
     fn the_switches_show_the_files_values() {
         let state = Fixture::new("copy_on_select = true\n").state();
-        assert!(state.is_on(ClipboardField::CopyOnSelect) && !state.is_on(ClipboardField::RightClick));
+        assert!(
+            state.is_on(ClipboardField::CopyOnSelect) && !state.is_on(ClipboardField::RightClick)
+        );
         assert_eq!((state.read_only.as_deref(), state.note()), (None, None));
         let state = Fixture::new("bogus = 1\ntheme = 7\nright_click = \"paste\"\n").state();
         assert_eq!(state.current, values(false, RightClick::Paste));
@@ -374,7 +441,11 @@ mod tests {
         let state = Fixture::new("copy_on_select = \"yes\"\nright_click = \"menu\"\n").state();
         assert_eq!(state.current, ClipboardValues::default());
         let note = state.note().unwrap();
-        assert!(note.contains("copy_on_select isn't true or false") && note.contains("; right_click isn't"), "{note}");
+        assert!(
+            note.contains("copy_on_select isn't true or false")
+                && note.contains("; right_click isn't"),
+            "{note}"
+        );
         assert!(state.can_apply());
     }
 
@@ -386,15 +457,27 @@ mod tests {
         let mut f = Fixture::new("[oops\ncopy_on_select = false\n");
         let mut state = ClipboardState::new(&f.read(), values(true, RightClick::Paste));
         assert_eq!(state.current, values(true, RightClick::Paste));
-        assert!(state.read_only.as_deref().unwrap().contains("not valid TOML"));
+        assert!(
+            state
+                .read_only
+                .as_deref()
+                .unwrap()
+                .contains("not valid TOML")
+        );
         state.toggle(ClipboardField::CopyOnSelect);
         assert_eq!(state.current, values(true, RightClick::Paste));
         assert!(!state.can_apply() && !state.enabled(Btn::Apply) && state.enabled(Btn::Cancel));
         assert!(f.apply(&state).unwrap_err().contains("not valid TOML"));
         assert_eq!(f.text(), "[oops\ncopy_on_select = false\n");
         // An unreadable file is read-only with the read's error.
-        let state = ClipboardState::new(&Err("reading /c/config.toml: denied".into()), ClipboardValues::default());
-        assert_eq!(state.read_only.as_deref(), Some("reading /c/config.toml: denied"));
+        let state = ClipboardState::new(
+            &Err("reading /c/config.toml: denied".into()),
+            ClipboardValues::default(),
+        );
+        assert_eq!(
+            state.read_only.as_deref(),
+            Some("reading /c/config.toml: denied")
+        );
         assert!(state.describe(&None, "").contains(" can_apply=false "));
     }
 
@@ -419,19 +502,35 @@ mod tests {
         let mut f = Fixture::new(text);
         let mut state = f.state();
         state.toggle(ClipboardField::CopyOnSelect);
-        assert_eq!(state.apply(), Ok(Step::Write(ConfigEdit::SetClipboard(vec![ClipboardChange::CopyOnSelect(true)]))));
+        assert_eq!(
+            state.apply(),
+            Ok(Step::Write(ConfigEdit::SetClipboard(vec![
+                ClipboardChange::CopyOnSelect(true)
+            ])))
+        );
         assert!(matches!(f.apply(&state), Ok(Step::Write(_))));
-        assert_eq!(f.text(), text.replace("# dark\n", "# dark\ncopy_on_select = true\n"));
+        assert_eq!(
+            f.text(),
+            text.replace("# dark\n", "# dark\ncopy_on_select = true\n")
+        );
         assert!(!f.text().contains("right_click"));
 
         let mut state = f.state();
         state.toggle(ClipboardField::RightClick);
         assert_eq!(
             state.apply(),
-            Ok(Step::Write(ConfigEdit::SetClipboard(vec![ClipboardChange::RightClick(RightClick::Paste)])))
+            Ok(Step::Write(ConfigEdit::SetClipboard(vec![
+                ClipboardChange::RightClick(RightClick::Paste)
+            ])))
         );
         f.apply(&state).unwrap();
-        assert_eq!(f.text(), text.replace("# dark\n", "# dark\ncopy_on_select = true\nright_click = \"paste\"\n"));
+        assert_eq!(
+            f.text(),
+            text.replace(
+                "# dark\n",
+                "# dark\ncopy_on_select = true\nright_click = \"paste\"\n"
+            )
+        );
         let config = crate::config::Config::parse(&f.text()).unwrap().config;
         assert!(config.copy_on_select && config.right_click == RightClick::Paste);
 
@@ -456,7 +555,10 @@ mod tests {
         let mut state = f.state();
         state.toggle(ClipboardField::RightClick);
         f.apply(&state).unwrap();
-        assert_eq!(f.text(), "copy_on_select = \"yes\"\nright_click = \"paste\"\n");
+        assert_eq!(
+            f.text(),
+            "copy_on_select = \"yes\"\nright_click = \"paste\"\n"
+        );
         let mut state = f.state();
         state.toggle(ClipboardField::CopyOnSelect);
         f.apply(&state).unwrap();
@@ -496,13 +598,25 @@ mod tests {
 
     #[test]
     fn fields_are_labelled_and_listed_in_tab_order() {
-        assert_eq!(CLIPBOARD_FIELDS.map(ClipboardField::label), ["Copy on select", "Right-click pastes"]);
+        assert_eq!(
+            CLIPBOARD_FIELDS.map(ClipboardField::label),
+            ["Copy on select", "Right-click pastes"]
+        );
         assert_eq!(
             CLIPBOARD_FIELDS.map(ClipboardField::hint),
-            [None, Some("Clears any selection and pastes. Hold shift to paste where a program uses the mouse.")]
+            [
+                None,
+                Some(
+                    "Clears any selection and pastes. Hold shift to paste where a program uses the mouse."
+                )
+            ]
         );
         let on = values(true, RightClick::Paste);
         assert!(CLIPBOARD_FIELDS.iter().all(|&f| is_on(&on, f)));
-        assert!(CLIPBOARD_FIELDS.iter().all(|&f| !is_on(&toggled(on, f), f) && is_on(&toggled(toggled(on, f), f), f)));
+        assert!(
+            CLIPBOARD_FIELDS
+                .iter()
+                .all(|&f| !is_on(&toggled(on, f), f) && is_on(&toggled(toggled(on, f), f), f))
+        );
     }
 }

@@ -45,23 +45,23 @@ use std::collections::BTreeMap;
 use agent_client_protocol_schema::v1 as acp;
 use brindle_remote_protocol::serde_json::{self, Map, Value};
 use brindle_transcript::{
-    ContextUsage, Exit, Location, LoginKind, LoginMethod, OptionCategory, OptionChoice, OptionControl,
-    PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind, ToolStatus,
+    ContextUsage, Exit, Location, LoginKind, LoginMethod, OptionCategory, OptionChoice,
+    OptionControl, PermissionKind, RAW_LIMIT, SessionOption, SlashCommand, StopReason, ToolKind,
+    ToolStatus,
 };
 
 use crate::acp::envelope::{BadParams, Id, RpcError};
+use crate::acp::forms::PlanChange;
 use crate::acp::forms::{
-    AgentInfo, Content, ContentKind, Continued, CostForm, InfoUpdate, Initialized, Listed,
-    Listing, MAX_LOGIN_ARG, UsageUpdate,
-    MAX_LOGIN_ARGS,
-    MAX_LOGIN_DESCRIPTION, MAX_LOGIN_ID, MAX_LOGIN_METHODS, MAX_LOGIN_METHODS_LEN, Methods,
-    NewSession, NotificationKind, Offered, OfferedOption, OptionKey, OptionKind, OutputForm, Patch, PermissionRequest, PromptSupport, RequestKind,
-    RequestedOption, SessionUpdate, ToolCall, ToolChange, ToolDetail, ToolItemForm,
-    Failure, Update, CreateTerminal, TerminalMethod, TerminalRequest,
+    AgentInfo, Content, ContentKind, Continued, CostForm, CreateTerminal, Failure, InfoUpdate,
+    Initialized, Listed, Listing, MAX_LOGIN_ARG, MAX_LOGIN_ARGS, MAX_LOGIN_DESCRIPTION,
+    MAX_LOGIN_ID, MAX_LOGIN_METHODS, MAX_LOGIN_METHODS_LEN, Methods, NewSession, NotificationKind,
+    Offered, OfferedOption, OptionKey, OptionKind, OutputForm, Patch, PermissionRequest,
+    PromptSupport, RequestKind, RequestedOption, SessionUpdate, TerminalMethod, TerminalRequest,
+    ToolCall, ToolChange, ToolDetail, ToolItemForm, Update, UsageUpdate,
 };
 use brindle_transcript::Continuation;
 use brindle_transcript::{ItemStatus, Plan, PlanBody, PlanItem, Priority};
-use crate::acp::forms::PlanChange;
 
 pub fn request_kind(method: &str) -> RequestKind {
     match method {
@@ -77,11 +77,15 @@ pub fn request_kind(method: &str) -> RequestKind {
 
 /// A terminal request's params (OpenSpec change `agents-client-terminals`),
 /// read through the schema crate's types.
-pub fn terminal_request(method: TerminalMethod, params: Value) -> Result<TerminalRequest, BadParams> {
+pub fn terminal_request(
+    method: TerminalMethod,
+    params: Value,
+) -> Result<TerminalRequest, BadParams> {
     let read = |error: serde_json::Error| BadParams::from_serde(&error);
     match method {
         TerminalMethod::Create => {
-            let request: acp::CreateTerminalRequest = serde_json::from_value(params).map_err(read)?;
+            let request: acp::CreateTerminalRequest =
+                serde_json::from_value(params).map_err(read)?;
             Ok(TerminalRequest::Create(CreateTerminal {
                 command: request.command,
                 args: request.args,
@@ -90,14 +94,13 @@ pub fn terminal_request(method: TerminalMethod, params: Value) -> Result<Termina
                     .into_iter()
                     .map(|variable| (variable.name, variable.value))
                     .collect(),
-                cwd: request
-                    .cwd
-                    .map(|cwd| cwd.to_string_lossy().into_owned()),
+                cwd: request.cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
                 limit: request.output_byte_limit,
             }))
         }
         TerminalMethod::Output => {
-            let request: acp::TerminalOutputRequest = serde_json::from_value(params).map_err(read)?;
+            let request: acp::TerminalOutputRequest =
+                serde_json::from_value(params).map_err(read)?;
             Ok(TerminalRequest::Output {
                 terminal: request.terminal_id.0.to_string(),
             })
@@ -116,7 +119,8 @@ pub fn terminal_request(method: TerminalMethod, params: Value) -> Result<Termina
             })
         }
         TerminalMethod::Release => {
-            let request: acp::ReleaseTerminalRequest = serde_json::from_value(params).map_err(read)?;
+            let request: acp::ReleaseTerminalRequest =
+                serde_json::from_value(params).map_err(read)?;
             Ok(TerminalRequest::Release {
                 terminal: request.terminal_id.0.to_string(),
             })
@@ -158,7 +162,10 @@ pub fn initialize_result(mut result: Value) -> Result<Initialized, BadParams> {
             embedded: capabilities.prompt_capabilities.embedded_context,
             images: capabilities.prompt_capabilities.image,
         },
-        directories: capabilities.session_capabilities.additional_directories.is_some(),
+        directories: capabilities
+            .session_capabilities
+            .additional_directories
+            .is_some(),
         retitle,
         agent: response.agent_info.map(|info| AgentInfo {
             name: info.name,
@@ -546,13 +553,17 @@ fn plan_entries(entries: &[Value]) -> (Vec<PlanItem>, usize) {
                     "in_progress" => ItemStatus::InProgress,
                     "completed" => ItemStatus::Completed,
                     "cancelled" => ItemStatus::Cancelled,
-                    other => ItemStatus::Other { name: other.to_owned() },
+                    other => ItemStatus::Other {
+                        name: other.to_owned(),
+                    },
                 },
                 priority: match priority {
                     "high" => Priority::High,
                     "medium" => Priority::Medium,
                     "low" => Priority::Low,
-                    other => Priority::Other { name: other.to_owned() },
+                    other => Priority::Other {
+                        name: other.to_owned(),
+                    },
                 },
             }),
             (None, _, _) | (_, None, _) | (_, _, None) => unreadable += 1,
@@ -988,14 +999,25 @@ pub fn continued_result(how: Continued, result: Value) -> Result<Offered, BadPar
 pub fn start_options(result: &Value) -> Offered {
     let mut offered = config_options(result.get("configOptions"));
     let has = |offered: &Offered, category: &OptionCategory| {
-        offered.options.iter().any(|held| held.option.category == *category)
+        offered
+            .options
+            .iter()
+            .any(|held| held.option.category == *category)
     };
     if !has(&offered, &OptionCategory::Mode)
-        && let Some((current, choices)) =
-            result.get("modes").and_then(|modes| listed(modes, "currentModeId", "availableModes", "id"))
+        && let Some((current, choices)) = result
+            .get("modes")
+            .and_then(|modes| listed(modes, "currentModeId", "availableModes", "id"))
     {
         let id = free_id(&offered.options, "mode");
-        offered.options.push(made(id, "Mode", OptionCategory::Mode, current, choices, OptionKey::Modes));
+        offered.options.push(made(
+            id,
+            "Mode",
+            OptionCategory::Mode,
+            current,
+            choices,
+            OptionKey::Modes,
+        ));
     }
     if !has(&offered, &OptionCategory::Model)
         && let Some((current, choices)) = result
@@ -1003,7 +1025,14 @@ pub fn start_options(result: &Value) -> Offered {
             .and_then(|models| listed(models, "currentModelId", "availableModels", "modelId"))
     {
         let id = free_id(&offered.options, "model");
-        offered.options.push(made(id, "Model", OptionCategory::Model, current, choices, OptionKey::Models));
+        offered.options.push(made(
+            id,
+            "Model",
+            OptionCategory::Model,
+            current,
+            choices,
+            OptionKey::Models,
+        ));
     }
     offered
 }
@@ -1028,7 +1057,10 @@ pub fn set_option_result(key: &OptionKey, result: &Value) -> Result<Option<Offer
 /// `null`, as the resume and load answers are; anything else is malformed.
 pub fn set_title_result(result: &Value) -> Result<Option<String>, BadParams> {
     match result {
-        Value::Object(answer) => Ok(answer.get("title").and_then(Value::as_str).map(str::to_owned)),
+        Value::Object(answer) => Ok(answer
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::to_owned)),
         Value::Null => Ok(None),
         Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
             Err(BadParams::missing("an answer object"))
@@ -1047,7 +1079,11 @@ pub fn merge_options(held: &[OfferedOption], mut update: Offered) -> Offered {
             OptionKey::Modes => OptionCategory::Mode,
             OptionKey::Models => OptionCategory::Model,
         };
-        if update.options.iter().any(|offered| offered.option.category == category) {
+        if update
+            .options
+            .iter()
+            .any(|offered| offered.option.category == category)
+        {
             continue;
         }
         let mut kept = kept.clone();
@@ -1114,7 +1150,8 @@ fn config_option(item: &Value) -> Read {
     };
     let kind = match item.get("type").and_then(Value::as_str) {
         Some("select") => {
-            let (Some(current), Some(Value::Array(listed))) = (text("currentValue"), item.get("options"))
+            let (Some(current), Some(Value::Array(listed))) =
+                (text("currentValue"), item.get("options"))
             else {
                 return Read::Unreadable;
             };
@@ -1189,7 +1226,12 @@ fn optional_text(item: &Value, key: &str) -> Result<Option<String>, ()> {
 /// availableModels: [{modelId, name, description?}]}`), read by hand as a
 /// current value and its choices; `None` for any other shape or an empty
 /// list. A choice that can't be read is left out.
-fn listed(state: &Value, current: &str, list: &str, value: &str) -> Option<(String, Vec<OptionChoice>)> {
+fn listed(
+    state: &Value,
+    current: &str,
+    list: &str,
+    value: &str,
+) -> Option<(String, Vec<OptionChoice>)> {
     let current = state.get(current)?.as_str()?.to_owned();
     let choices: Vec<OptionChoice> = state
         .get(list)?
@@ -1388,15 +1430,38 @@ mod tests {
             }))
         );
         for (method, form) in [
-            (TerminalMethod::Output, TerminalRequest::Output { terminal: "brindle-1".into() }),
-            (TerminalMethod::Wait, TerminalRequest::Wait { terminal: "brindle-1".into() }),
-            (TerminalMethod::Kill, TerminalRequest::Kill { terminal: "brindle-1".into() }),
-            (TerminalMethod::Release, TerminalRequest::Release { terminal: "brindle-1".into() }),
+            (
+                TerminalMethod::Output,
+                TerminalRequest::Output {
+                    terminal: "brindle-1".into(),
+                },
+            ),
+            (
+                TerminalMethod::Wait,
+                TerminalRequest::Wait {
+                    terminal: "brindle-1".into(),
+                },
+            ),
+            (
+                TerminalMethod::Kill,
+                TerminalRequest::Kill {
+                    terminal: "brindle-1".into(),
+                },
+            ),
+            (
+                TerminalMethod::Release,
+                TerminalRequest::Release {
+                    terminal: "brindle-1".into(),
+                },
+            ),
         ] {
             let params = json!({"sessionId": "s1", "terminalId": "brindle-1"});
             assert_eq!(terminal_request(method, params), Ok(form), "{method:?}");
             // A missing or mistyped terminal id is bad params.
-            assert!(terminal_request(method, json!({"sessionId": "s1"})).is_err(), "{method:?}");
+            assert!(
+                terminal_request(method, json!({"sessionId": "s1"})).is_err(),
+                "{method:?}"
+            );
             assert!(
                 terminal_request(method, json!({"sessionId": "s1", "terminalId": 7})).is_err(),
                 "{method:?}"
@@ -1410,7 +1475,10 @@ mod tests {
             json!({"sessionId": "s1", "command": "ls", "outputByteLimit": -1}),
             json!(null),
         ] {
-            assert!(terminal_request(TerminalMethod::Create, bad.clone()).is_err(), "{bad}");
+            assert!(
+                terminal_request(TerminalMethod::Create, bad.clone()).is_err(),
+                "{bad}"
+            );
         }
     }
 
@@ -1435,7 +1503,11 @@ mod tests {
             ("terminal/kill", TerminalMethod::Kill),
             ("terminal/release", TerminalMethod::Release),
         ] {
-            assert_eq!(request_kind(method), RequestKind::Terminal(kind), "{method}");
+            assert_eq!(
+                request_kind(method),
+                RequestKind::Terminal(kind),
+                "{method}"
+            );
         }
         assert_eq!(
             notification_kind("session/update"),
@@ -1536,7 +1608,11 @@ mod tests {
     fn object(value: Value) -> Map<String, Value> {
         match value {
             Value::Object(map) => map,
-            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_) => {
                 panic!("not an object")
             }
         }
@@ -1549,8 +1625,18 @@ mod tests {
     fn a_session_info_update_reads_its_title_and_time_and_keeps_every_other_key() {
         let set = |text: &str| Patch::Set(text.to_owned());
         let rows = [
-            (json!({"_meta": {"codex": {}}}), Patch::Keep, Patch::Keep, json!({"_meta": {"codex": {}}})),
-            (json!({"title": null, "updatedAt": null}), Patch::Clear, Patch::Clear, json!({})),
+            (
+                json!({"_meta": {"codex": {}}}),
+                Patch::Keep,
+                Patch::Keep,
+                json!({"_meta": {"codex": {}}}),
+            ),
+            (
+                json!({"title": null, "updatedAt": null}),
+                Patch::Clear,
+                Patch::Clear,
+                json!({}),
+            ),
             (
                 json!({"title": "Hello.txt file creation", "updatedAt": "2026-11-25T02:15:11.854Z"}),
                 set("Hello.txt file creation"),
@@ -1560,12 +1646,37 @@ mod tests {
             (json!({"title": ""}), set(""), Patch::Keep, json!({})),
             // Any other type is no title or time, kept as sent: the update
             // stays.
-            (json!({"title": 7}), Patch::Keep, Patch::Keep, json!({"title": 7})),
-            (json!({"title": ["a"]}), Patch::Keep, Patch::Keep, json!({"title": ["a"]})),
-            (json!({"title": {"text": "a"}}), Patch::Keep, Patch::Keep, json!({"title": {"text": "a"}})),
-            (json!({"title": true, "updatedAt": 17}), Patch::Keep, Patch::Keep, json!({"title": true, "updatedAt": 17})),
+            (
+                json!({"title": 7}),
+                Patch::Keep,
+                Patch::Keep,
+                json!({"title": 7}),
+            ),
+            (
+                json!({"title": ["a"]}),
+                Patch::Keep,
+                Patch::Keep,
+                json!({"title": ["a"]}),
+            ),
+            (
+                json!({"title": {"text": "a"}}),
+                Patch::Keep,
+                Patch::Keep,
+                json!({"title": {"text": "a"}}),
+            ),
+            (
+                json!({"title": true, "updatedAt": 17}),
+                Patch::Keep,
+                Patch::Keep,
+                json!({"title": true, "updatedAt": 17}),
+            ),
             // A key ACP doesn't define yet.
-            (json!({"title": "T", "pinned": true}), set("T"), Patch::Keep, json!({"pinned": true})),
+            (
+                json!({"title": "T", "pinned": true}),
+                set("T"),
+                Patch::Keep,
+                json!({"pinned": true}),
+            ),
         ];
         for (fields, title, updated_at, rest) in rows {
             let mut update = json!({"sessionUpdate": "session_info_update"});
@@ -1720,9 +1831,17 @@ mod tests {
                         assert_eq!(listed.id, sent["sessionId"].as_str().unwrap(), "{name}");
                         assert_eq!(listed.cwd, sent["cwd"].as_str().unwrap(), "{name}");
                         assert_eq!(listed.title.as_deref(), sent["title"].as_str(), "{name}");
-                        assert_eq!(listed.updated.as_deref(), sent["updatedAt"].as_str(), "{name}");
+                        assert_eq!(
+                            listed.updated.as_deref(),
+                            sent["updatedAt"].as_str(),
+                            "{name}"
+                        );
                     }
-                    assert_eq!(listing.next.as_deref(), result["nextCursor"].as_str(), "{name}");
+                    assert_eq!(
+                        listing.next.as_deref(),
+                        result["nextCursor"].as_str(),
+                        "{name}"
+                    );
                     answers += 1;
                 }
             }
@@ -1743,26 +1862,40 @@ mod tests {
             "nextCursor": "p2"
         }))
         .unwrap();
-        let ids: Vec<&str> = listing.conversations.iter().map(|c| c.id.as_str()).collect();
+        let ids: Vec<&str> = listing
+            .conversations
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
         assert_eq!(ids, ["a", "c"]);
         assert_eq!(listing.unreadable, 3);
         assert_eq!(listing.conversations[1].title, None);
         assert_eq!(listing.conversations[1].updated, None);
         assert_eq!(listing.next.as_deref(), Some("p2"));
-        assert_eq!(list_result(&json!({"sessions": []})).unwrap(), Listing::default());
+        assert_eq!(
+            list_result(&json!({"sessions": []})).unwrap(),
+            Listing::default()
+        );
         assert!(list_result(&json!({"sessions": {}})).is_err());
         assert!(list_result(&json!([])).is_err());
-        assert_eq!(list_result(&json!({"sessions": [], "nextCursor": 3})).unwrap().next, None);
+        assert_eq!(
+            list_result(&json!({"sessions": [], "nextCursor": 3}))
+                .unwrap()
+                .next,
+            None
+        );
     }
 
     #[test]
     fn a_list_request_names_its_directory_and_cursor() {
         let line = |cursor| {
-            String::from_utf8(crate::acp::v1::encode::encode(crate::acp::forms::Request::List {
-                id: 9,
-                cwd: "/home/u/src",
-                cursor,
-            }))
+            String::from_utf8(crate::acp::v1::encode::encode(
+                crate::acp::forms::Request::List {
+                    id: 9,
+                    cwd: "/home/u/src",
+                    cursor,
+                },
+            ))
             .unwrap()
         };
         assert_eq!(
@@ -1778,9 +1911,11 @@ mod tests {
     #[test]
     fn a_list_capability_is_read_from_initialize() {
         let lists = |caps: Value| {
-            initialize_result(json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": caps}}))
-                .unwrap()
-                .lists
+            initialize_result(
+                json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": caps}}),
+            )
+            .unwrap()
+            .lists
         };
         assert!(lists(json!({"list": {}})));
         assert!(!lists(json!({})));
@@ -2080,7 +2215,11 @@ mod tests {
     }
 
     fn medium(text: &str, status: ItemStatus) -> PlanItem {
-        PlanItem { text: text.into(), status, priority: Priority::Medium }
+        PlanItem {
+            text: text.into(),
+            status,
+            priority: Priority::Medium,
+        }
     }
 
     // agents-plans 2.1.
@@ -2097,19 +2236,33 @@ mod tests {
             {"content": "y", "status": "pending"},
         ]}))
         .unwrap();
-        let PlanChange::Set { plan, unreadable } = change else { panic!("{change:?}") };
+        let PlanChange::Set { plan, unreadable } = change else {
+            panic!("{change:?}")
+        };
         assert_eq!((plan.id.as_str(), unreadable), ("", 3));
         assert_eq!(
             plan.body,
             PlanBody::Items {
                 items: vec![
                     medium("Read the test", ItemStatus::Completed),
-                    PlanItem { text: "Fix it".into(), status: ItemStatus::InProgress, priority: Priority::High },
-                    PlanItem { text: "Run the tests".into(), status: ItemStatus::Pending, priority: Priority::Low },
+                    PlanItem {
+                        text: "Fix it".into(),
+                        status: ItemStatus::InProgress,
+                        priority: Priority::High
+                    },
+                    PlanItem {
+                        text: "Run the tests".into(),
+                        status: ItemStatus::Pending,
+                        priority: Priority::Low
+                    },
                     PlanItem {
                         text: "Later".into(),
-                        status: ItemStatus::Other { name: "blocked".into() },
-                        priority: Priority::Other { name: "urgent".into() },
+                        status: ItemStatus::Other {
+                            name: "blocked".into()
+                        },
+                        priority: Priority::Other {
+                            name: "urgent".into()
+                        },
                     },
                 ],
                 omitted: 0,
@@ -2126,13 +2279,18 @@ mod tests {
     #[test]
     fn plan_update_reads_each_type_and_names_what_it_cant() {
         assert_eq!(
-            plan_of(json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a",
-                "entries": [{"content": "Fix it", "status": "cancelled", "priority": "medium"}]}}))
+            plan_of(
+                json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "a",
+                "entries": [{"content": "Fix it", "status": "cancelled", "priority": "medium"}]}})
+            )
             .unwrap(),
             PlanChange::Set {
                 plan: Plan {
                     id: "a".into(),
-                    body: PlanBody::Items { items: vec![medium("Fix it", ItemStatus::Cancelled)], omitted: 0 },
+                    body: PlanBody::Items {
+                        items: vec![medium("Fix it", ItemStatus::Cancelled)],
+                        omitted: 0
+                    },
                 },
                 unreadable: 0,
             }
@@ -2158,11 +2316,17 @@ mod tests {
         for (plan, what) in [
             (json!(null), "it has no plan"),
             (json!({"type": "items", "entries": []}), "it has no plan id"),
-            (json!({"type": "items", "planId": "", "entries": []}), "it has no plan id"),
+            (
+                json!({"type": "items", "planId": "", "entries": []}),
+                "it has no plan id",
+            ),
             (json!({"type": "items", "planId": "a"}), "it has no entries"),
             (json!({"type": "markdown", "planId": "a"}), "it has no text"),
             (json!({"planId": "a"}), "it has no type"),
-            (json!({"type": "graph", "planId": "a"}), "its type \"graph\""),
+            (
+                json!({"type": "graph", "planId": "a"}),
+                "its type \"graph\"",
+            ),
         ] {
             assert_eq!(
                 plan_of(json!({"sessionUpdate": "plan_update", "plan": plan})).unwrap(),
@@ -2178,10 +2342,15 @@ mod tests {
             plan_of(json!({"sessionUpdate": "plan_removed", "planId": "a"})).unwrap(),
             PlanChange::Removed { id: "a".into() }
         );
-        for update in [json!({"sessionUpdate": "plan_removed"}), json!({"sessionUpdate": "plan_removed", "planId": ""})] {
+        for update in [
+            json!({"sessionUpdate": "plan_removed"}),
+            json!({"sessionUpdate": "plan_removed", "planId": ""}),
+        ] {
             assert_eq!(
                 plan_of(update).unwrap(),
-                PlanChange::Unreadable { what: "it has no plan id".into() }
+                PlanChange::Unreadable {
+                    what: "it has no plan id".into()
+                }
             );
         }
     }
@@ -2237,7 +2406,10 @@ mod tests {
                 ],
             }
         );
-        assert_eq!(offered.options[1].option.kind, OptionControl::Toggle { on: true });
+        assert_eq!(
+            offered.options[1].option.kind,
+            OptionControl::Toggle { on: true }
+        );
         // No category is one of no name.
         assert_eq!(
             offered.options[1].option.category,
@@ -2245,7 +2417,10 @@ mod tests {
                 name: String::new()
             }
         );
-        assert_eq!(offered.options[2].option.category, OptionCategory::ModelConfig);
+        assert_eq!(
+            offered.options[2].option.category,
+            OptionCategory::ModelConfig
+        );
         assert_eq!(config_options(Some(&json!({"a": 1}))).unreadable, 1);
         assert_eq!(config_options(None), Offered::default());
         assert_eq!(config_options(Some(&Value::Null)), Offered::default());
@@ -2273,7 +2448,12 @@ mod tests {
             select("mode", "mode", "default", &["default", "plan"]),
             select("model", "model", "opus", &["opus"])]}));
         assert_eq!(option_ids(&offered), ["mode", "model"]);
-        assert!(offered.options.iter().all(|o| matches!(o.key, OptionKey::Config { .. })));
+        assert!(
+            offered
+                .options
+                .iter()
+                .all(|o| matches!(o.key, OptionKey::Config { .. }))
+        );
         // A config option of another category taking the id: `mode'`.
         let offered = start_options(&json!({"modes": modes, "configOptions": [
             select("mode", "thought_level", "low", &["low", "high"])]}));
@@ -2312,13 +2492,18 @@ mod tests {
             Ok(Some(1))
         );
         assert!(set_option_result(&config, &json!({})).is_err());
-        assert_eq!(set_option_result(&OptionKey::Models, &json!(null)), Ok(None));
+        assert_eq!(
+            set_option_result(&OptionKey::Models, &json!(null)),
+            Ok(None)
+        );
     }
 
     #[test]
     fn a_config_list_keeps_the_options_made_from_modes_until_it_covers_them() {
         let modes = json!({"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}]});
-        let held = start_options(&json!({"modes": modes, "configOptions": [select("model", "model", "a", &["a"])]}));
+        let held = start_options(
+            &json!({"modes": modes, "configOptions": [select("model", "model", "a", &["a"])]}),
+        );
         assert_eq!(option_ids(&held), ["model", "mode"]);
         let update = config_options(Some(&json!([select("model", "model", "b", &["a", "b"])])));
         let merged = merge_options(&held.options, update);
@@ -2326,7 +2511,10 @@ mod tests {
         // A config option now named `mode`, of another category: the kept
         // one moves aside.
         let update = config_options(Some(&json!([select("mode", "other", "x", &["x"])])));
-        assert_eq!(option_ids(&merge_options(&held.options, update)), ["mode", "mode'"]);
+        assert_eq!(
+            option_ids(&merge_options(&held.options, update)),
+            ["mode", "mode'"]
+        );
         // One of category mode replaces it.
         let update = config_options(Some(&json!([select("m", "mode", "x", &["x"])])));
         assert_eq!(option_ids(&merge_options(&held.options, update)), ["m"]);
@@ -2518,7 +2706,9 @@ mod tests {
         ),
         (
             "claude-agent-acp-0.113.0-attach-embedded",
-            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-attach-embedded.log"),
+            include_bytes!(
+                "../../../tests/fixtures/acp/claude-agent-acp-0.113.0-attach-embedded.log"
+            ),
         ),
         (
             "claude-agent-acp-0.113.0-attach-link",
@@ -2526,7 +2716,9 @@ mod tests {
         ),
         (
             "claude-agent-acp-0.113.0-attach-no-dirs",
-            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-attach-no-dirs.log"),
+            include_bytes!(
+                "../../../tests/fixtures/acp/claude-agent-acp-0.113.0-attach-no-dirs.log"
+            ),
         ),
         (
             "codex-acp-2.12.1-attach-embedded",
@@ -2601,7 +2793,10 @@ mod tests {
             assert_eq!(named.is_some(), names_it, "{name}: {named:?}");
             if let Some(Value::Array(dirs)) = &named {
                 assert_eq!(dirs.len(), 1, "{name}");
-                assert!(dirs[0].as_str().is_some_and(|d| d.contains("attachments")), "{name}");
+                assert!(
+                    dirs[0].as_str().is_some_and(|d| d.contains("attachments")),
+                    "{name}"
+                );
             }
             let prompt = params("session/prompt");
             let parts = prompt["prompt"].as_array().cloned().unwrap_or_default();
@@ -2610,7 +2805,10 @@ mod tests {
             let uri = if name.ends_with("-embedded") {
                 assert_eq!(parts[1]["type"], "resource", "{name}");
                 assert_eq!(parts[1]["resource"]["mimeType"], "text/plain", "{name}");
-                assert_eq!(parts[1]["resource"]["text"], "1\n2\n3\n4\n5\n6\n7\n8\n9\n10", "{name}");
+                assert_eq!(
+                    parts[1]["resource"]["text"], "1\n2\n3\n4\n5\n6\n7\n8\n9\n10",
+                    "{name}"
+                );
                 parts[1]["resource"]["uri"].clone()
             } else {
                 assert_eq!(parts[1]["type"], "resource_link", "{name}");
@@ -2618,7 +2816,10 @@ mod tests {
                 parts[1]["uri"].clone()
             };
             let uri = uri.as_str().unwrap_or_default().to_string();
-            assert!(uri.starts_with("file:///C:/") && uri.contains("/attachments/"), "{name}: {uri}");
+            assert!(
+                uri.starts_with("file:///C:/") && uri.contains("/attachments/"),
+                "{name}: {uri}"
+            );
         }
     }
 
@@ -2682,17 +2883,18 @@ mod tests {
                 for advertised in [true, false] {
                     let read = auth_methods(&answer, advertised);
                     let expected: Vec<&str> = match *name {
-                        n if is_antigravity(n) && offered_terminal(n) && advertised => {
-                            antigravity
-                                .iter()
-                                .copied()
-                                .chain(["terminal-login"])
-                                .collect()
-                        }
+                        n if is_antigravity(n) && offered_terminal(n) && advertised => antigravity
+                            .iter()
+                            .copied()
+                            .chain(["terminal-login"])
+                            .collect(),
                         n if is_antigravity(n) => antigravity.to_vec(),
                         // 0.112's two terminal logins, offered to the later
                         // `initialize` only, and 0.113's.
-                        n if n.starts_with("claude-agent-acp") && offered_terminal(n) && advertised => {
+                        n if n.starts_with("claude-agent-acp")
+                            && offered_terminal(n)
+                            && advertised =>
+                        {
                             vec!["claude-ai-login", "console-login"]
                         }
                         n if n.starts_with("claude-agent-acp") => Vec::new(),
@@ -2748,17 +2950,27 @@ mod tests {
         }
         assert_eq!(seen, 18 + 11);
         let read = |capabilities: Value| {
-            initialize_result(json!({"protocolVersion": 1, "agentCapabilities": capabilities})).unwrap()
+            initialize_result(json!({"protocolVersion": 1, "agentCapabilities": capabilities}))
+                .unwrap()
         };
         assert_eq!(read(json!({})).prompts, PromptSupport::default());
         assert!(!read(json!({})).directories);
         assert_eq!(
             read(json!({"promptCapabilities": {"embeddedContext": true, "image": true}})).prompts,
-            PromptSupport { embedded: true, images: true }
+            PromptSupport {
+                embedded: true,
+                images: true
+            }
         );
         // A malformed capability reads as not offered.
-        assert_eq!(read(json!({"promptCapabilities": {"embeddedContext": "yes"}})).prompts, PromptSupport::default());
-        assert_eq!(read(json!({"promptCapabilities": 3})).prompts, PromptSupport::default());
+        assert_eq!(
+            read(json!({"promptCapabilities": {"embeddedContext": "yes"}})).prompts,
+            PromptSupport::default()
+        );
+        assert_eq!(
+            read(json!({"promptCapabilities": 3})).prompts,
+            PromptSupport::default()
+        );
         assert!(read(json!({"sessionCapabilities": {"additionalDirectories": {}}})).directories);
         assert!(!read(json!({"sessionCapabilities": {"additionalDirectories": 4}})).directories);
     }
@@ -3085,7 +3297,11 @@ mod tests {
             Update::SessionInfo(info) => {
                 let mut map = info.rest.clone();
                 put(&mut map, "title", info.title.clone().map(Value::String));
-                put(&mut map, "updatedAt", info.updated_at.clone().map(Value::String));
+                put(
+                    &mut map,
+                    "updatedAt",
+                    info.updated_at.clone().map(Value::String),
+                );
                 Some(map)
             }
             Update::Usage(usage) => {
@@ -3128,21 +3344,33 @@ mod tests {
             .chain(INFO_CAPTURES.iter());
         for (name, log) in logs {
             for line in std::str::from_utf8(log).unwrap().lines() {
-                let Some((dir, json)) = line.split_once('\t') else { continue };
+                let Some((dir, json)) = line.split_once('\t') else {
+                    continue;
+                };
                 let Ok(value) = serde_json::from_str::<Value>(json) else {
                     continue;
                 };
                 let mut update = value["params"]["update"].clone();
-                let kind = update["sessionUpdate"].as_str().unwrap_or_default().to_owned();
-                if dir != "a>c" || !matches!(kind.as_str(), "session_info_update" | "usage_update") {
+                let kind = update["sessionUpdate"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                if dir != "a>c" || !matches!(kind.as_str(), "session_info_update" | "usage_update")
+                {
                     continue;
                 }
                 let decoded = session_update(value["params"].clone()).map(|u| u.update);
                 let decoded = decoded.unwrap_or_else(|e| panic!("{name}: {e:?}: {json}"));
                 update.as_object_mut().unwrap().remove("sessionUpdate");
-                assert_eq!(said(&decoded).map(Value::Object), Some(update.clone()), "{name}: {json}");
+                assert_eq!(
+                    said(&decoded).map(Value::Object),
+                    Some(update.clone()),
+                    "{name}: {json}"
+                );
                 let flat = |prefix: &str, map: &Map<String, Value>| {
-                    map.iter().map(|(key, _)| format!("{kind}:{prefix}{key}")).collect::<Vec<_>>()
+                    map.iter()
+                        .map(|(key, _)| format!("{kind}:{prefix}{key}"))
+                        .collect::<Vec<_>>()
                 };
                 keys.extend(flat("", update.as_object().unwrap()));
                 if let Some(meta) = update["_meta"].as_object() {
@@ -3207,7 +3435,10 @@ mod tests {
         }
         let first = |name: &str| firsts.iter().find(|(n, _)| *n == name).map(|(_, u)| *u);
         let usage = |used, size| Some(ContextUsage { used, size });
-        assert_eq!(first("claude-agent-acp-0.112.0-reject"), usage(24839, 400000));
+        assert_eq!(
+            first("claude-agent-acp-0.112.0-reject"),
+            usage(24839, 400000)
+        );
         assert_eq!(first("codex-acp-2.12.0-reject"), usage(14201, 258400));
         assert_eq!(first("copilot-1.0.115-reject"), usage(17298, 922000));
         assert_eq!(first("antigravity-1.5.16-reject"), usage(0, 1048576));
@@ -3232,24 +3463,35 @@ mod tests {
             let Ok(initialized) = initialize_result(answer) else {
                 continue;
             };
-            let offered = name.starts_with("claude-agent-acp-0.112.0") || name.starts_with("codex-acp-2.12.0");
+            let offered = name.starts_with("claude-agent-acp-0.112.0")
+                || name.starts_with("codex-acp-2.12.0");
             assert_eq!(initialized.retitle, offered, "{name}");
         }
         let retitle = |caps: Value| {
-            initialize_result(json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": caps}}))
-                .unwrap()
-                .retitle
+            initialize_result(
+                json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": caps}}),
+            )
+            .unwrap()
+            .retitle
         };
         assert!(retitle(json!({"title": {}})));
         assert!(retitle(json!({"title": {"_meta": {}}})));
-        for caps in [json!({}), json!({"title": null}), json!({"title": true}), json!({"title": []})] {
+        for caps in [
+            json!({}),
+            json!({"title": null}),
+            json!({"title": true}),
+            json!({"title": []}),
+        ] {
             assert!(!retitle(caps.clone()), "{caps}");
         }
     }
 
     #[test]
     fn a_rename_answer_gives_the_stored_title_when_it_has_one() {
-        assert_eq!(set_title_result(&json!({"title": "Stored"})), Ok(Some("Stored".into())));
+        assert_eq!(
+            set_title_result(&json!({"title": "Stored"})),
+            Ok(Some("Stored".into()))
+        );
         assert_eq!(set_title_result(&json!({})), Ok(None));
         assert_eq!(set_title_result(&json!({"title": 7})), Ok(None));
         assert_eq!(set_title_result(&json!({"title": null})), Ok(None));
@@ -3280,14 +3522,19 @@ mod tests {
             })
         };
         assert_eq!(
-            read(json!({"used": 53000, "size": 200000, "cost": {"amount": 0.0052, "currency": "USD"}})),
+            read(
+                json!({"used": 53000, "size": 200000, "cost": {"amount": 0.0052, "currency": "USD"}})
+            ),
             usage(53000, 200000, usd(0.0052), json!({}))
         );
         assert_eq!(
             read(json!({"used": u64::MAX, "size": 0, "_meta": {"x": 1}})),
             usage(u64::MAX, 0, Patch::Keep, json!({"_meta": {"x": 1}}))
         );
-        assert_eq!(read(json!({"used": 1, "size": 2, "cost": null})), usage(1, 2, Patch::Clear, json!({})));
+        assert_eq!(
+            read(json!({"used": 1, "size": 2, "cost": null})),
+            usage(1, 2, Patch::Clear, json!({}))
+        );
         // A cost of another shape is kept as sent, and keeps the cost.
         for odd in [
             json!({"amount": "0.1", "currency": "USD"}),
@@ -3808,7 +4055,11 @@ mod tests {
         }
         // The capped writer is offered at most its limit plus one write.
         let capped = pretty_capped(&value, RAW_CAP);
-        assert!(capped.offered <= RAW_CAP + capped.largest, "{} offered", capped.offered);
+        assert!(
+            capped.offered <= RAW_CAP + capped.largest,
+            "{} offered",
+            capped.offered
+        );
         let text = raw_input(value);
         assert!(text.len() <= RAW_LIMIT + 4, "{}", text.len());
         assert!(text.starts_with("[\n  [\n"), "{}", &text[..16]);

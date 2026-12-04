@@ -16,16 +16,21 @@
 //! [`Switch`]: crate::components::Switch
 
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyboardButton, MouseButton,
-    ParentElement, Refineable, RenderOnce, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyboardButton,
+    MouseButton, ParentElement, Refineable, RenderOnce, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder,
 };
 // (`on_click` and the key-down come through `activates`, so the stateful
 // trait isn't named here.)
 
-use crate::components::{CHECKBOX_KEYS, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction};
+use crate::components::{
+    CHECKBOX_KEYS, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction,
+};
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
-use crate::style::{CHECKBOX_RADIUS, CHECKBOX_SIZE, CHECKBOX_TICK_SIZE, checkbox_style, focus_ring};
+use crate::style::{
+    CHECKBOX_RADIUS, CHECKBOX_SIZE, CHECKBOX_TICK_SIZE, checkbox_style, focus_ring,
+};
 use crate::theme::ActiveTheme;
 
 /// The handler a toggle calls with the value it asks for.
@@ -121,7 +126,9 @@ impl RenderOnce for Checkbox {
         let style = checkbox_style(self.checked, t);
         let (checked, disabled) = (self.checked, self.disabled);
         let (focus, on_click) = interaction(disabled, self.focus, self.on_click);
-        let focused = focus.as_ref().is_some_and(|handle| handle.is_focused(window));
+        let focused = focus
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window));
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         // size-4 shrink-0 rounded-[4px] border border-input
         let mut checkbox = div()
@@ -138,11 +145,15 @@ impl RenderOnce for Checkbox {
             .text_color(style.tick)
             .when(ring_shown, |d| d.border_color(ring))
             .focus_ring(ring_shown, ring_color, window)
-            .when(disabled, |d| inert_press(d.opacity(DISABLED_OPACITY).cursor_not_allowed()))
+            .when(disabled, |d| {
+                inert_press(d.opacity(DISABLED_OPACITY).cursor_not_allowed())
+            })
             .when(!disabled, |d| d.cursor_pointer())
             .when_some(focus, |d, handle| {
                 d.track_focus(&handle)
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_from_pointer(&handle, window, cx))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        focus_from_pointer(&handle, window, cx)
+                    })
             })
             .when_some(on_click, |d, on_click| {
                 activates(
@@ -196,9 +207,15 @@ mod tests {
     fn a_click_names_its_key_or_none() {
         use gpui::{Bounds, KeyboardClickEvent, MouseClickEvent};
         for button in [KeyboardButton::Enter, KeyboardButton::Space] {
-            let click = ClickEvent::Keyboard(KeyboardClickEvent { button, bounds: Bounds::default() });
+            let click = ClickEvent::Keyboard(KeyboardClickEvent {
+                button,
+                bounds: Bounds::default(),
+            });
             assert_eq!(click_key(&click), Some(button));
         }
-        assert_eq!(click_key(&ClickEvent::Mouse(MouseClickEvent::default())), None);
+        assert_eq!(
+            click_key(&ClickEvent::Mouse(MouseClickEvent::default())),
+            None
+        );
     }
 }

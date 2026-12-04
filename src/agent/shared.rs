@@ -40,14 +40,20 @@ impl Dirty {
     /// that either touched, or a replacement when either replaced it.
     fn and(self, later: Self) -> Self {
         match (self, later) {
-            (Self::Output { item: a }, Self::Output { item: b }) if a == b => Self::Output { item: a },
+            (Self::Output { item: a }, Self::Output { item: b }) if a == b => {
+                Self::Output { item: a }
+            }
             (
                 Self::ToolItems { from: a } | Self::Output { item: a },
                 Self::ToolItems { from: b } | Self::Output { item: b },
             ) => Self::ToolItems { from: a.min(b) },
-            (Self::Replaced | Self::Appended { .. } | Self::ToolItems { .. } | Self::Output { .. }, _) => {
+            (
                 Self::Replaced
-            }
+                | Self::Appended { .. }
+                | Self::ToolItems { .. }
+                | Self::Output { .. },
+                _,
+            ) => Self::Replaced,
         }
     }
 }
@@ -116,7 +122,9 @@ impl Changes {
         if self.is_new(id) {
             return;
         }
-        self.changed.entry(id).or_insert(Dirty::Appended { from_byte });
+        self.changed
+            .entry(id)
+            .or_insert(Dirty::Appended { from_byte });
     }
 
     fn replaced(&mut self, id: EntryId) {
@@ -131,12 +139,18 @@ impl Changes {
         if self.is_new(id) {
             return;
         }
-        let merged = self.changed.get(&id).map_or(dirty, |before| before.and(dirty));
+        let merged = self
+            .changed
+            .get(&id)
+            .map_or(dirty, |before| before.and(dirty));
         self.changed.insert(id, merged);
     }
 
     fn trimmed(&mut self, through: EntryId) {
-        self.trimmed_through = Some(self.trimmed_through.map_or(through, |before| before.max(through)));
+        self.trimmed_through = Some(
+            self.trimmed_through
+                .map_or(through, |before| before.max(through)),
+        );
         self.changed.retain(|id, _| *id > through);
     }
 }
@@ -179,7 +193,11 @@ impl AgentShared {
         self.transcript = Transcript::new();
         self.replaying = true;
         // A replay that brings no status event is still all from a replay.
-        self.changes = Changes { reset: true, status_from: StatusFrom::Replay, ..Changes::default() };
+        self.changes = Changes {
+            reset: true,
+            status_from: StatusFrom::Replay,
+            ..Changes::default()
+        };
     }
 
     /// A fold for a new session that takes the zone's place (a continue in
@@ -200,8 +218,11 @@ impl AgentShared {
     /// events before it stay folded (the zone is left as it was shown).
     pub fn apply(&mut self, values: &[Value]) -> Result<(), Broken> {
         for value in values {
-            let event = Event::from_value(value)
-                .map_err(|why| Broken(format!("an event from the terminal server couldn't be read: {why}")))?;
+            let event = Event::from_value(value).map_err(|why| {
+                Broken(format!(
+                    "an event from the terminal server couldn't be read: {why}"
+                ))
+            })?;
             self.fold(&event)?;
         }
         Ok(())
@@ -226,12 +247,18 @@ impl AgentShared {
             | Event::PlanRemoved { .. }
             | Event::Window { .. } => None,
         };
-        self.transcript
-            .apply(event)
-            .map_err(|why| Broken(format!("an event from the terminal server couldn't be applied: {why}")))?;
+        self.transcript.apply(event).map_err(|why| {
+            Broken(format!(
+                "an event from the terminal server couldn't be applied: {why}"
+            ))
+        })?;
         let changes = &mut self.changes;
         if let Event::Turn { .. } | Event::Agent { .. } = event {
-            changes.status_from = if self.replaying { StatusFrom::Replay } else { StatusFrom::Live };
+            changes.status_from = if self.replaying {
+                StatusFrom::Replay
+            } else {
+                StatusFrom::Live
+            };
         }
         // A paged copy ignores a change to an entry below its window: there
         // is nothing the zone shows to redraw.
@@ -245,12 +272,24 @@ impl AgentShared {
                 if !held(id) => {}
             Event::Added { id, .. } => changes.added(*id),
             Event::Appended { id, .. } => changes.appended(*id, before.unwrap_or(0)),
-            Event::ToolItems { id, from, .. } => changes.tool_content(*id, Dirty::ToolItems { from: *from as usize }),
-            Event::ToolOutput { id, item, .. } => changes.tool_content(*id, Dirty::Output { item: *item as usize }),
+            Event::ToolItems { id, from, .. } => changes.tool_content(
+                *id,
+                Dirty::ToolItems {
+                    from: *from as usize,
+                },
+            ),
+            Event::ToolOutput { id, item, .. } => changes.tool_content(
+                *id,
+                Dirty::Output {
+                    item: *item as usize,
+                },
+            ),
             Event::ToolChanged { id, .. } | Event::Answered { id, .. } => changes.replaced(*id),
             Event::Queue { .. } => changes.slot_changed = true,
             // The conversation decides whether a continue is offered.
-            Event::Turn { .. } | Event::Agent { .. } | Event::Conversation { .. } => changes.turn_or_agent = true,
+            Event::Turn { .. } | Event::Agent { .. } | Event::Conversation { .. } => {
+                changes.turn_or_agent = true
+            }
             // The agent's commands and options (`agents-commands`).
             Event::Commands { .. } | Event::Options { .. } => changes.lists_changed = true,
             // The agent's plans (`agents-plans`).
@@ -274,11 +313,17 @@ impl AgentShared {
             .iter()
             .map(Event::from_value)
             .collect::<Result<Vec<Event>, _>>()
-            .map_err(|why| Broken(format!("an event from the terminal server couldn't be read: {why}")))?;
+            .map_err(|why| {
+                Broken(format!(
+                    "an event from the terminal server couldn't be read: {why}"
+                ))
+            })?;
         let before = self.transcript.entries().count();
-        self.transcript
-            .prepend(&events, more)
-            .map_err(|why| Broken(format!("a page from the terminal server couldn't be applied: {why}")))?;
+        self.transcript.prepend(&events, more).map_err(|why| {
+            Broken(format!(
+                "a page from the terminal server couldn't be applied: {why}"
+            ))
+        })?;
         let added = self.transcript.entries().count() - before;
         self.changes.prepended = Some(self.changes.prepended.unwrap_or(0) + added);
         Ok(())
@@ -303,8 +348,8 @@ fn text_len(entry: &Entry) -> usize {
 mod tests {
     use super::*;
     use crate::agent::transcript::{
-        AgentState, HoldReason, NoticeLevel, Output, PermissionKind, PermissionOption, PermissionOutcome, Slot,
-        StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
+        AgentState, HoldReason, NoticeLevel, Output, PermissionKind, PermissionOption,
+        PermissionOutcome, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
     };
 
     fn values(events: &[Event]) -> Vec<Value> {
@@ -312,7 +357,10 @@ mod tests {
     }
 
     fn added(id: u64, entry: Entry) -> Event {
-        Event::Added { id: EntryId(id), entry }
+        Event::Added {
+            id: EntryId(id),
+            entry,
+        }
     }
 
     fn agent(text: &str) -> Entry {
@@ -323,13 +371,22 @@ mod tests {
         Entry::Permission {
             call: Some("call_2".into()),
             title: "Run cargo test?".into(),
-            options: vec![PermissionOption { id: "allow-once".into(), name: "Allow once".into(), kind: PermissionKind::AllowOnce }],
+            options: vec![PermissionOption {
+                id: "allow-once".into(),
+                name: "Allow once".into(),
+                kind: PermissionKind::AllowOnce,
+            }],
             outcome: None,
         }
     }
 
     fn tool() -> Entry {
-        Entry::tool("call_1".into(), "Read main.rs".into(), ToolKind::Read, ToolStatus::Pending)
+        Entry::tool(
+            "call_1".into(),
+            "Read main.rs".into(),
+            ToolKind::Read,
+            ToolStatus::Pending,
+        )
     }
 
     /// Every event kind folds, and each says what changed.
@@ -342,16 +399,34 @@ mod tests {
             added(3, Entry::Thought { text: "hmm".into() }),
             added(4, tool()),
             added(5, permission()),
-            added(6, Entry::Notice { level: NoticeLevel::Warning, text: "1 line was not an ACP message".into() }),
+            added(
+                6,
+                Entry::Notice {
+                    level: NoticeLevel::Warning,
+                    text: "1 line was not an ACP message".into(),
+                },
+            ),
         ];
         shared.apply(&values(&first)).unwrap();
         let changes = shared.take_changes();
-        assert_eq!(changes, Changes { added_from: Some(EntryId(1)), ..Changes::default() });
+        assert_eq!(
+            changes,
+            Changes {
+                added_from: Some(EntryId(1)),
+                ..Changes::default()
+            }
+        );
         assert!(shared.take_changes().is_empty(), "taken");
 
         let next = [
-            Event::Appended { id: EntryId(2), text: "lo".into() },
-            Event::Appended { id: EntryId(2), text: "!".into() },
+            Event::Appended {
+                id: EntryId(2),
+                text: "lo".into(),
+            },
+            Event::Appended {
+                id: EntryId(2),
+                text: "!".into(),
+            },
             Event::ToolChanged {
                 id: EntryId(4),
                 title: None,
@@ -362,12 +437,29 @@ mod tests {
                 result: None,
                 more: None,
             },
-            Event::Answered { id: EntryId(5), outcome: PermissionOutcome::Selected { option: "allow-once".into() } },
-            Event::Queue { slot: Slot::waiting("next") },
-            Event::Turn { state: TurnState::Working },
-            Event::Agent { state: AgentState::Ready { name: Some("Fake Agent".into()), version: None } },
+            Event::Answered {
+                id: EntryId(5),
+                outcome: PermissionOutcome::Selected {
+                    option: "allow-once".into(),
+                },
+            },
+            Event::Queue {
+                slot: Slot::waiting("next"),
+            },
+            Event::Turn {
+                state: TurnState::Working,
+            },
+            Event::Agent {
+                state: AgentState::Ready {
+                    name: Some("Fake Agent".into()),
+                    version: None,
+                },
+            },
             added(7, agent("new")),
-            Event::Appended { id: EntryId(7), text: " text".into() },
+            Event::Appended {
+                id: EntryId(7),
+                text: " text".into(),
+            },
         ];
         shared.apply(&values(&next)).unwrap();
         let changes = shared.take_changes();
@@ -387,19 +479,43 @@ mod tests {
             },
             "an appended entry keeps its first tail; a new entry's changes aren't listed"
         );
-        assert_eq!(shared.transcript().entry(EntryId(2)), Some(&agent("Hello!")));
-        assert_eq!(shared.transcript().entry(EntryId(7)), Some(&agent("new text")));
+        assert_eq!(
+            shared.transcript().entry(EntryId(2)),
+            Some(&agent("Hello!"))
+        );
+        assert_eq!(
+            shared.transcript().entry(EntryId(7)),
+            Some(&agent("new text"))
+        );
 
-        shared.apply(&values(&[Event::Appended { id: EntryId(6), text: "x".into() }])).unwrap_err();
+        shared
+            .apply(&values(&[Event::Appended {
+                id: EntryId(6),
+                text: "x".into(),
+            }]))
+            .unwrap_err();
         let trim = [
-            Event::Appended { id: EntryId(2), text: "?".into() },
-            Event::Appended { id: EntryId(7), text: "!".into() },
-            Event::Trimmed { through: EntryId(3), dropped: 3 },
+            Event::Appended {
+                id: EntryId(2),
+                text: "?".into(),
+            },
+            Event::Appended {
+                id: EntryId(7),
+                text: "!".into(),
+            },
+            Event::Trimmed {
+                through: EntryId(3),
+                dropped: 3,
+            },
         ];
         shared.apply(&values(&trim)).unwrap();
         let changes = shared.take_changes();
         assert_eq!(changes.trimmed_through, Some(EntryId(3)));
-        assert_eq!(changes.changed, BTreeMap::from([(EntryId(7), Dirty::Appended { from_byte: 8 })]), "trimmed ones go");
+        assert_eq!(
+            changes.changed,
+            BTreeMap::from([(EntryId(7), Dirty::Appended { from_byte: 8 })]),
+            "trimmed ones go"
+        );
         assert_eq!(changes.status_from, StatusFrom::Unchanged);
     }
 
@@ -410,15 +526,29 @@ mod tests {
     fn a_replay_starts_over_and_carries_the_slot() {
         for slot in [
             Slot::waiting("next"),
-            Slot::held("next", HoldReason::Stopped { stop: StopReason::MaxTokens }),
+            Slot::held(
+                "next",
+                HoldReason::Stopped {
+                    stop: StopReason::MaxTokens,
+                },
+            ),
         ] {
             let mut source = Transcript::new();
             for event in [
                 added(1, Entry::user("hi")),
                 added(2, agent("Hello!")),
                 Event::Queue { slot: slot.clone() },
-                Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } },
-                Event::Agent { state: AgentState::Ready { name: None, version: None } },
+                Event::Turn {
+                    state: TurnState::Ended {
+                        stop: StopReason::EndTurn,
+                    },
+                },
+                Event::Agent {
+                    state: AgentState::Ready {
+                        name: None,
+                        version: None,
+                    },
+                },
             ] {
                 source.apply(&event).unwrap();
             }
@@ -435,7 +565,11 @@ mod tests {
             assert_eq!(changes.added_from, Some(EntryId(1)));
             assert_eq!(shared.transcript(), &source, "the copy is the server's log");
             assert_eq!(shared.transcript().slot(), &slot);
-            shared.apply(&values(&[Event::Turn { state: TurnState::Working }])).unwrap();
+            shared
+                .apply(&values(&[Event::Turn {
+                    state: TurnState::Working,
+                }]))
+                .unwrap();
             let live = shared.take_changes();
             assert!(!live.reset && live.turn_or_agent);
             assert_eq!(live.status_from, StatusFrom::Live);
@@ -449,18 +583,48 @@ mod tests {
     fn the_newest_status_event_says_where_it_was_folded() {
         let mut shared = AgentShared::new();
         shared.apply(&values(&[added(1, agent("hi"))])).unwrap();
-        assert_eq!(shared.take_changes().status_from, StatusFrom::Unchanged, "entries alone");
+        assert_eq!(
+            shared.take_changes().status_from,
+            StatusFrom::Unchanged,
+            "entries alone"
+        );
         shared.replay_start();
-        shared.apply(&values(&[Event::Turn { state: TurnState::Idle }])).unwrap();
+        shared
+            .apply(&values(&[Event::Turn {
+                state: TurnState::Idle,
+            }]))
+            .unwrap();
         shared.replay_end();
         // A replay starts the log over, so its first entry is 1 again.
-        shared.apply(&values(&[added(1, agent("live")), Event::Agent { state: AgentState::Ready { name: None, version: None } }])).unwrap();
-        assert_eq!(shared.take_changes().status_from, StatusFrom::Live, "the live one came last");
+        shared
+            .apply(&values(&[
+                added(1, agent("live")),
+                Event::Agent {
+                    state: AgentState::Ready {
+                        name: None,
+                        version: None,
+                    },
+                },
+            ]))
+            .unwrap();
+        assert_eq!(
+            shared.take_changes().status_from,
+            StatusFrom::Live,
+            "the live one came last"
+        );
         shared.replay_start();
-        shared.apply(&values(&[Event::Turn { state: TurnState::Idle }])).unwrap();
+        shared
+            .apply(&values(&[Event::Turn {
+                state: TurnState::Idle,
+            }]))
+            .unwrap();
         shared.replay_end();
         shared.apply(&values(&[added(1, agent("live"))])).unwrap();
-        assert_eq!(shared.take_changes().status_from, StatusFrom::Replay, "a live entry doesn't count");
+        assert_eq!(
+            shared.take_changes().status_from,
+            StatusFrom::Replay,
+            "a live entry doesn't count"
+        );
     }
 
     /// A value `from_value` rejects and an event the fold rejects each
@@ -468,16 +632,34 @@ mod tests {
     #[test]
     fn an_event_that_doesnt_decode_or_fold_breaks_the_session() {
         let mut shared = AgentShared::new();
-        let bad = [added(1, agent("kept")).to_value(), serde_json::json!({"event": "teleported"})];
+        let bad = [
+            added(1, agent("kept")).to_value(),
+            serde_json::json!({"event": "teleported"}),
+        ];
         let Broken(why) = shared.apply(&bad).unwrap_err();
-        assert!(why.starts_with("an event from the terminal server couldn't be read: "), "{why}");
+        assert!(
+            why.starts_with("an event from the terminal server couldn't be read: "),
+            "{why}"
+        );
         assert_eq!(shared.transcript().entry(EntryId(1)), Some(&agent("kept")));
-        let Broken(why) = shared.apply(&[serde_json::json!("not an object")]).unwrap_err();
+        let Broken(why) = shared
+            .apply(&[serde_json::json!("not an object")])
+            .unwrap_err();
         assert!(why.contains("a transcript event is a JSON object"), "{why}");
 
-        let Broken(why) = shared.apply(&values(&[added(5, agent("out of order"))])).unwrap_err();
-        assert_eq!(why, "an event from the terminal server couldn't be applied: entry 5 was added where entry 2 was next");
-        let Broken(why) = shared.apply(&values(&[Event::Appended { id: EntryId(9), text: "x".into() }])).unwrap_err();
+        let Broken(why) = shared
+            .apply(&values(&[added(5, agent("out of order"))]))
+            .unwrap_err();
+        assert_eq!(
+            why,
+            "an event from the terminal server couldn't be applied: entry 5 was added where entry 2 was next"
+        );
+        let Broken(why) = shared
+            .apply(&values(&[Event::Appended {
+                id: EntryId(9),
+                text: "x".into(),
+            }]))
+            .unwrap_err();
         assert!(why.ends_with("there is no entry 9"), "{why}");
         assert_eq!(Broken("x".into()).to_string(), "x");
     }
@@ -485,15 +667,27 @@ mod tests {
     // agents-tool-content 5.2: tool content's changes.
 
     fn output(text: &str) -> ToolItem {
-        ToolItem::Output(Output { text: text.into(), ..Output::default() })
+        ToolItem::Output(Output {
+            text: text.into(),
+            ..Output::default()
+        })
     }
 
     fn items(id: u64, from: u32, items: Vec<ToolItem>) -> Event {
-        Event::ToolItems { id: EntryId(id), from, items }
+        Event::ToolItems {
+            id: EntryId(id),
+            from,
+            items,
+        }
     }
 
     fn out(id: u64, item: u32, text: &str) -> Event {
-        Event::ToolOutput { id: EntryId(id), item, text: text.into(), exit: None }
+        Event::ToolOutput {
+            id: EntryId(id),
+            item,
+            text: text.into(),
+            exit: None,
+        }
     }
 
     /// Each tool content event folds and is recorded as what it changed;
@@ -501,17 +695,36 @@ mod tests {
     #[test]
     fn tool_content_events_record_the_items_they_change() {
         let mut shared = AgentShared::new();
-        shared.apply(&values(&[added(1, tool()), added(2, tool())])).unwrap();
-        shared.apply(&values(&[items(1, 0, vec![output("a\n"), output("b\n")])])).unwrap();
+        shared
+            .apply(&values(&[added(1, tool()), added(2, tool())]))
+            .unwrap();
+        shared
+            .apply(&values(&[items(1, 0, vec![output("a\n"), output("b\n")])]))
+            .unwrap();
         shared.take_changes();
 
         let table: Vec<(Vec<Event>, Dirty)> = vec![
             (vec![out(1, 1, "more\n")], Dirty::Output { item: 1 }),
-            (vec![out(1, 1, "x"), out(1, 1, "y\n")], Dirty::Output { item: 1 }),
-            (vec![out(1, 1, "x"), out(1, 0, "y\n")], Dirty::ToolItems { from: 0 }),
-            (vec![items(1, 1, vec![output("c\n")])], Dirty::ToolItems { from: 1 }),
-            (vec![out(1, 1, "x"), items(1, 2, vec![output("d\n")])], Dirty::ToolItems { from: 1 }),
-            (vec![items(1, 3, vec![]), out(1, 0, "z\n")], Dirty::ToolItems { from: 0 }),
+            (
+                vec![out(1, 1, "x"), out(1, 1, "y\n")],
+                Dirty::Output { item: 1 },
+            ),
+            (
+                vec![out(1, 1, "x"), out(1, 0, "y\n")],
+                Dirty::ToolItems { from: 0 },
+            ),
+            (
+                vec![items(1, 1, vec![output("c\n")])],
+                Dirty::ToolItems { from: 1 },
+            ),
+            (
+                vec![out(1, 1, "x"), items(1, 2, vec![output("d\n")])],
+                Dirty::ToolItems { from: 1 },
+            ),
+            (
+                vec![items(1, 3, vec![]), out(1, 0, "z\n")],
+                Dirty::ToolItems { from: 0 },
+            ),
             (
                 vec![
                     out(1, 0, "z\n"),
@@ -533,21 +746,46 @@ mod tests {
         for (events, dirty) in table {
             shared.apply(&values(&events)).unwrap();
             let changes = shared.take_changes();
-            assert_eq!(changes.changed, BTreeMap::from([(EntryId(1), dirty)]), "{events:?}");
+            assert_eq!(
+                changes.changed,
+                BTreeMap::from([(EntryId(1), dirty)]),
+                "{events:?}"
+            );
         }
-        let Some(Entry::Tool { content, .. }) = shared.transcript().entry(EntryId(1)) else { panic!("a tool") };
+        let Some(Entry::Tool { content, .. }) = shared.transcript().entry(EntryId(1)) else {
+            panic!("a tool")
+        };
         assert!(!content.is_empty());
 
         // Content for a tool entry added in the same changes isn't listed.
-        shared.apply(&values(&[added(3, tool()), items(3, 0, vec![output("new\n")]), out(3, 0, "more\n")])).unwrap();
+        shared
+            .apply(&values(&[
+                added(3, tool()),
+                items(3, 0, vec![output("new\n")]),
+                out(3, 0, "more\n"),
+            ]))
+            .unwrap();
         let changes = shared.take_changes();
         assert_eq!(changes.added_from, Some(EntryId(3)));
         assert!(changes.changed.is_empty(), "{:?}", changes.changed);
         // A trim drops the trimmed entries' changes.
-        shared.apply(&values(&[items(2, 0, vec![output("x\n")]), out(1, 0, "a\n")])).unwrap();
-        shared.apply(&values(&[Event::Trimmed { through: EntryId(1), dropped: 1 }])).unwrap();
+        shared
+            .apply(&values(&[
+                items(2, 0, vec![output("x\n")]),
+                out(1, 0, "a\n"),
+            ]))
+            .unwrap();
+        shared
+            .apply(&values(&[Event::Trimmed {
+                through: EntryId(1),
+                dropped: 1,
+            }]))
+            .unwrap();
         let changes = shared.take_changes();
-        assert_eq!(changes.changed, BTreeMap::from([(EntryId(2), Dirty::ToolItems { from: 0 })]));
+        assert_eq!(
+            changes.changed,
+            BTreeMap::from([(EntryId(2), Dirty::ToolItems { from: 0 })])
+        );
     }
 
     /// A replay and a prepended page carry tool content whole: the copy is
@@ -558,7 +796,17 @@ mod tests {
         for event in [
             added(1, Entry::user("go")),
             added(2, tool()),
-            items(2, 0, vec![ToolItem::Text { text: "**done**".into(), cut: false }, output("one\n")]),
+            items(
+                2,
+                0,
+                vec![
+                    ToolItem::Text {
+                        text: "**done**".into(),
+                        cut: false,
+                    },
+                    output("one\n"),
+                ],
+            ),
             out(2, 1, "two\n"),
             added(3, agent("ok")),
         ] {
@@ -579,12 +827,21 @@ mod tests {
         shared.replay_end();
         shared.take_changes();
         let fetched = source.fetch(EntryId(3), usize::MAX);
-        shared.prepend(&values(&fetched.events), fetched.more).unwrap();
+        shared
+            .prepend(&values(&fetched.events), fetched.more)
+            .unwrap();
         let changes = shared.take_changes();
         assert_eq!(changes.prepended, Some(2));
         assert!(changes.changed.is_empty());
-        assert_eq!(changes.status_from, StatusFrom::Unchanged, "a page carries no status");
-        assert_eq!(shared.transcript().entry(EntryId(2)), source.entry(EntryId(2)));
+        assert_eq!(
+            changes.status_from,
+            StatusFrom::Unchanged,
+            "a page carries no status"
+        );
+        assert_eq!(
+            shared.transcript().entry(EntryId(2)),
+            source.entry(EntryId(2))
+        );
     }
 
     fn commands() -> Event {
@@ -593,20 +850,34 @@ mod tests {
             description: "Free up context".into(),
             hint: Some("<instructions>".into()),
         };
-        Event::Commands { commands: vec![compact] }
+        Event::Commands {
+            commands: vec![compact],
+        }
     }
 
     fn options() -> Event {
-        use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, SessionOption};
-        let choice = |value: &str| OptionChoice { value: value.into(), name: value.into(), description: None, group: None };
+        use crate::agent::transcript::{
+            OptionCategory, OptionChoice, OptionControl, SessionOption,
+        };
+        let choice = |value: &str| OptionChoice {
+            value: value.into(),
+            name: value.into(),
+            description: None,
+            group: None,
+        };
         let mode = SessionOption {
             id: "mode".into(),
             name: "Mode".into(),
             description: None,
             category: OptionCategory::Mode,
-            kind: OptionControl::Select { current: "auto".into(), choices: vec![choice("auto"), choice("plan")] },
+            kind: OptionControl::Select {
+                current: "auto".into(),
+                choices: vec![choice("auto"), choice("plan")],
+            },
         };
-        Event::Options { options: vec![mode] }
+        Event::Options {
+            options: vec![mode],
+        }
     }
 
     /// `agents-commands` 4.1: each list event folds and says so, replacing
@@ -615,19 +886,38 @@ mod tests {
     fn the_commands_and_the_options_fold_and_replay() {
         let mut shared = AgentShared::new();
         shared.apply(&values(&[commands()])).unwrap();
-        assert_eq!(shared.take_changes(), Changes { lists_changed: true, ..Changes::default() });
+        assert_eq!(
+            shared.take_changes(),
+            Changes {
+                lists_changed: true,
+                ..Changes::default()
+            }
+        );
         assert_eq!(shared.transcript().commands().len(), 1);
         shared.apply(&values(&[options()])).unwrap();
-        assert_eq!(shared.take_changes(), Changes { lists_changed: true, ..Changes::default() });
+        assert_eq!(
+            shared.take_changes(),
+            Changes {
+                lists_changed: true,
+                ..Changes::default()
+            }
+        );
         assert_eq!(shared.transcript().options().len(), 1);
-        shared.apply(&values(&[Event::Commands { commands: vec![] }])).unwrap();
+        shared
+            .apply(&values(&[Event::Commands { commands: vec![] }]))
+            .unwrap();
         assert!(shared.take_changes().lists_changed);
         assert!(shared.transcript().commands().is_empty(), "replaced whole");
 
         let mut source = Transcript::new();
         for event in [
             added(1, Entry::user("hi")),
-            Event::Agent { state: AgentState::Ready { name: None, version: None } },
+            Event::Agent {
+                state: AgentState::Ready {
+                    name: None,
+                    version: None,
+                },
+            },
             commands(),
             options(),
         ] {
@@ -640,7 +930,13 @@ mod tests {
         let changes = shared.take_changes();
         assert!(changes.reset && changes.lists_changed);
         assert_eq!(shared.transcript(), &source);
-        assert_eq!((shared.transcript().commands().len(), shared.transcript().options().len()), (1, 1));
+        assert_eq!(
+            (
+                shared.transcript().commands().len(),
+                shared.transcript().options().len()
+            ),
+            (1, 1)
+        );
     }
 
     /// `agents-plans` 4.2: a plan and its removal fold and say so; a
@@ -651,16 +947,36 @@ mod tests {
         let plan = Plan {
             id: String::new(),
             body: PlanBody::Items {
-                items: vec![PlanItem { text: "Fix it".into(), status: ItemStatus::InProgress, priority: Priority::Medium }],
+                items: vec![PlanItem {
+                    text: "Fix it".into(),
+                    status: ItemStatus::InProgress,
+                    priority: Priority::Medium,
+                }],
                 omitted: 0,
             },
         };
         let mut shared = AgentShared::new();
-        shared.apply(&values(&[Event::Plan { plan: plan.clone() }])).unwrap();
-        assert_eq!(shared.take_changes(), Changes { plans_changed: true, ..Changes::default() });
+        shared
+            .apply(&values(&[Event::Plan { plan: plan.clone() }]))
+            .unwrap();
+        assert_eq!(
+            shared.take_changes(),
+            Changes {
+                plans_changed: true,
+                ..Changes::default()
+            }
+        );
         assert_eq!(shared.transcript().plans(), std::slice::from_ref(&plan));
-        shared.apply(&values(&[Event::PlanRemoved { id: String::new() }])).unwrap();
-        assert_eq!(shared.take_changes(), Changes { plans_changed: true, ..Changes::default() });
+        shared
+            .apply(&values(&[Event::PlanRemoved { id: String::new() }]))
+            .unwrap();
+        assert_eq!(
+            shared.take_changes(),
+            Changes {
+                plans_changed: true,
+                ..Changes::default()
+            }
+        );
         assert!(shared.transcript().plans().is_empty());
 
         let mut source = Transcript::new();
@@ -681,7 +997,11 @@ mod tests {
     #[test]
     fn tool_content_below_the_window_records_nothing() {
         let mut source = Transcript::new();
-        for event in [added(1, tool()), items(1, 0, vec![output("a\n")]), added(2, agent("later"))] {
+        for event in [
+            added(1, tool()),
+            items(1, 0, vec![output("a\n")]),
+            added(2, agent("later")),
+        ] {
             source.apply(&event).unwrap();
         }
         let mut shared = AgentShared::new();
@@ -689,8 +1009,16 @@ mod tests {
         shared.apply(&values(&source.page(1))).unwrap();
         shared.replay_end();
         shared.take_changes();
-        assert!(shared.transcript().entry(EntryId(1)).is_none(), "below the window");
-        shared.apply(&values(&[out(1, 0, "b\n"), items(1, 1, vec![output("c\n")])])).unwrap();
+        assert!(
+            shared.transcript().entry(EntryId(1)).is_none(),
+            "below the window"
+        );
+        shared
+            .apply(&values(&[
+                out(1, 0, "b\n"),
+                items(1, 1, vec![output("c\n")]),
+            ]))
+            .unwrap();
         let changes = shared.take_changes();
         assert!(changes.is_empty(), "{changes:?}");
     }
@@ -701,26 +1029,46 @@ mod tests {
     fn a_prepended_page_is_recorded_as_from_a_replay_and_a_bad_one_changes_nothing() {
         let mut shared = AgentShared::new();
         shared.replay_start();
-        let window = Event::Window { from: EntryId(3), earlier: 2 };
-        shared.apply(&values(&[window, added(3, agent("three"))])).unwrap();
+        let window = Event::Window {
+            from: EntryId(3),
+            earlier: 2,
+        };
+        shared
+            .apply(&values(&[window, added(3, agent("three"))]))
+            .unwrap();
         shared.replay_end();
         shared.take_changes();
 
         // Entry 2 alone leaves entry 1 earlier: `more` must say so.
-        let refused = shared.prepend(&values(&[added(2, agent("two"))]), false).unwrap_err();
+        let refused = shared
+            .prepend(&values(&[added(2, agent("two"))]), false)
+            .unwrap_err();
         assert!(refused.0.contains("couldn't be applied"), "{refused}");
         assert_eq!(shared.transcript().entries().count(), 1);
         assert!(shared.take_changes().is_empty());
         // Not an event at all.
-        let refused = shared.prepend(&[serde_json::json!({"event": "nope"})], false).unwrap_err();
+        let refused = shared
+            .prepend(&[serde_json::json!({"event": "nope"})], false)
+            .unwrap_err();
         assert!(refused.0.contains("couldn't be read"), "{refused}");
 
-        shared.prepend(&values(&[added(2, agent("two"))]), true).unwrap();
-        shared.prepend(&values(&[added(1, agent("one"))]), false).unwrap();
+        shared
+            .prepend(&values(&[added(2, agent("two"))]), true)
+            .unwrap();
+        shared
+            .prepend(&values(&[added(1, agent("one"))]), false)
+            .unwrap();
         let changes = shared.take_changes();
         assert_eq!(changes.prepended, Some(2));
-        assert_eq!(changes.status_from, StatusFrom::Unchanged, "a page carries no status");
-        assert_eq!(changes.added_from, None, "nothing new after the shown entries");
+        assert_eq!(
+            changes.status_from,
+            StatusFrom::Unchanged,
+            "a page carries no status"
+        );
+        assert_eq!(
+            changes.added_from, None,
+            "nothing new after the shown entries"
+        );
         assert!(shared.transcript().window().is_none());
         assert_eq!(shared.transcript().entries().count(), 3);
     }

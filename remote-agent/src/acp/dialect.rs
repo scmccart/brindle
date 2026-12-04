@@ -10,8 +10,9 @@ use brindle_remote_protocol::serde_json::Value;
 
 use super::envelope::{BadParams, Id, RpcError};
 use super::forms::{
-    Continued, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered, OfferedOption, OptionKey,
-    PermissionRequest, Request, RequestKind, SessionUpdate, TerminalMethod, TerminalRequest,
+    Continued, Failure, Initialized, Listing, Methods, NewSession, NotificationKind, Offered,
+    OfferedOption, OptionKey, PermissionRequest, Request, RequestKind, SessionUpdate,
+    TerminalMethod, TerminalRequest,
 };
 use super::v1;
 use brindle_transcript::StopReason;

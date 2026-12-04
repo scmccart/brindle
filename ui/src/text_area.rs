@@ -21,23 +21,27 @@
 use std::ops::Range;
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, Context, ContentMask, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, GlobalElementId,
-    InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    ParentElement, Pixels, Point, Render, ScrollWheelEvent, SharedString, Style, Styled, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, WrappedLine, div, fill, point, px, relative, size,
+    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, Font, GlobalElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render,
+    ScrollWheelEvent, SharedString, Style, Styled, TextAlign, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, div, fill, point, px, relative, size,
 };
 
 use crate::actions::{
-    TextAreaDown, TextAreaEnter, TextAreaLineEnd, TextAreaLineStart, TextAreaNewline, TextAreaSelectDown, TextAreaSelectLineEnd,
-    TextAreaSelectLineStart, TextAreaSelectUp, TextAreaUp, TextInputBackspace, TextInputCopy, TextInputCut,
-    TextInputDelete, TextInputDeleteWordBack, TextInputEnd, TextInputHome, TextInputLeft, TextInputPaste,
-    TextInputRight, TextInputSelectAll, TextInputSelectEnd, TextInputSelectHome, TextInputSelectLeft,
-    TextInputSelectRight, TextInputSelectWordLeft, TextInputSelectWordRight, TextInputWordLeft, TextInputWordRight,
+    TextAreaDown, TextAreaEnter, TextAreaLineEnd, TextAreaLineStart, TextAreaNewline,
+    TextAreaSelectDown, TextAreaSelectLineEnd, TextAreaSelectLineStart, TextAreaSelectUp,
+    TextAreaUp, TextInputBackspace, TextInputCopy, TextInputCut, TextInputDelete,
+    TextInputDeleteWordBack, TextInputEnd, TextInputHome, TextInputLeft, TextInputPaste,
+    TextInputRight, TextInputSelectAll, TextInputSelectEnd, TextInputSelectHome,
+    TextInputSelectLeft, TextInputSelectRight, TextInputSelectWordLeft, TextInputSelectWordRight,
+    TextInputWordLeft, TextInputWordRight,
 };
 use crate::primitives::focus_visible::focus_from_pointer;
 use crate::text_input::{
-    EditState, Motion, Underline, Vertical, VerticalMotion, WrapMap, WrapRow, first_row_for_cursor, motion_vertical,
+    EditState, Motion, Underline, Vertical, VerticalMotion, WrapMap, WrapRow, first_row_for_cursor,
+    motion_vertical,
 };
 
 /// The rows a text area grows to before it scrolls, unless its owner sets
@@ -69,14 +73,29 @@ fn wrap_map(lines: &[WrappedLine]) -> WrapMap {
     let mut base = 0;
     for line in lines {
         let layout = &line.unwrapped_layout;
-        let glyphs: Vec<(usize, Pixels)> =
-            layout.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.index, glyph.position.x))).collect();
+        let glyphs: Vec<(usize, Pixels)> = layout
+            .runs
+            .iter()
+            .flat_map(|run| {
+                run.glyphs
+                    .iter()
+                    .map(|glyph| (glyph.index, glyph.position.x))
+            })
+            .collect();
         let glyph_at = |run_ix: usize, glyph_ix: usize| {
-            layout.runs.get(run_ix).and_then(|run| run.glyphs.get(glyph_ix)).map(|g| (g.index, g.position.x))
+            layout
+                .runs
+                .get(run_ix)
+                .and_then(|run| run.glyphs.get(glyph_ix))
+                .map(|g| (g.index, g.position.x))
         };
         // Where each row starts, as (index in the line, x).
         let mut starts = vec![(0, px(0.))];
-        starts.extend(line.wrap_boundaries.iter().filter_map(|b| glyph_at(b.run_ix, b.glyph_ix)));
+        starts.extend(
+            line.wrap_boundaries
+                .iter()
+                .filter_map(|b| glyph_at(b.run_ix, b.glyph_ix)),
+        );
         // Every char boundary's x, in one pass over the glyphs.
         let mut glyph = 0;
         let bounds: Vec<(usize, Pixels)> = line
@@ -99,7 +118,12 @@ fn wrap_map(lines: &[WrappedLine]) -> WrapMap {
                 .filter(|(ix, _)| (start..=end).contains(ix))
                 .map(|(ix, x)| (base + ix, f32::from(*x - start_x)))
                 .collect();
-            rows.push(WrapRow { start: base + start, end: base + end, wraps: next.is_some(), stops });
+            rows.push(WrapRow {
+                start: base + start,
+                end: base + end,
+                wraps: next.is_some(),
+                stops,
+            });
         }
         base += line.text.len() + 1;
     }
@@ -109,7 +133,10 @@ fn wrap_map(lines: &[WrappedLine]) -> WrapMap {
 /// The x of `offset` on `row`, from the row's start.
 fn x_in_row(row: &WrapRow, offset: usize) -> f32 {
     let ix = row.stops.partition_point(|(stop, _)| *stop < offset);
-    row.stops.get(ix).or(row.stops.last()).map_or(0., |(_, x)| *x)
+    row.stops
+        .get(ix)
+        .or(row.stops.last())
+        .map_or(0., |(_, x)| *x)
 }
 
 /// The layout the last paint used: what the pointer and the input method
@@ -184,7 +211,11 @@ impl TextArea {
         self
     }
 
-    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.placeholder = placeholder.into();
         cx.notify();
     }
@@ -336,7 +367,11 @@ impl TextArea {
             return;
         };
         let cursor = self.state.cursor();
-        let target = if end { painted.wrap.row_end(cursor) } else { painted.wrap.row_start(cursor) };
+        let target = if end {
+            painted.wrap.row_end(cursor)
+        } else {
+            painted.wrap.row_start(cursor)
+        };
         self.state.move_to(target, extend);
         self.goal_x = None;
         self.follow_cursor = true;
@@ -386,10 +421,20 @@ impl TextArea {
     fn line_end(&mut self, _: &TextAreaLineEnd, _: &mut Window, cx: &mut Context<Self>) {
         self.move_within_row(true, false, cx);
     }
-    fn select_line_start(&mut self, _: &TextAreaSelectLineStart, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_line_start(
+        &mut self,
+        _: &TextAreaSelectLineStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.move_within_row(false, true, cx);
     }
-    fn select_line_end(&mut self, _: &TextAreaSelectLineEnd, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_line_end(
+        &mut self,
+        _: &TextAreaSelectLineEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.move_within_row(true, true, cx);
     }
     fn newline(&mut self, _: &TextAreaNewline, _: &mut Window, cx: &mut Context<Self>) {
@@ -428,10 +473,20 @@ impl TextArea {
     fn select_right(&mut self, _: &TextInputSelectRight, _: &mut Window, cx: &mut Context<Self>) {
         self.motion(Motion::Right, true, cx);
     }
-    fn select_word_left(&mut self, _: &TextInputSelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_word_left(
+        &mut self,
+        _: &TextInputSelectWordLeft,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.motion(Motion::WordLeft, true, cx);
     }
-    fn select_word_right(&mut self, _: &TextInputSelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_word_right(
+        &mut self,
+        _: &TextInputSelectWordRight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.motion(Motion::WordRight, true, cx);
     }
     fn select_home(&mut self, _: &TextInputSelectHome, _: &mut Window, cx: &mut Context<Self>) {
@@ -440,7 +495,12 @@ impl TextArea {
     fn select_end(&mut self, _: &TextInputSelectEnd, _: &mut Window, cx: &mut Context<Self>) {
         self.motion(Motion::End, true, cx);
     }
-    fn select_all_action(&mut self, _: &TextInputSelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_all_action(
+        &mut self,
+        _: &TextInputSelectAll,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_all(cx);
     }
 
@@ -450,7 +510,12 @@ impl TextArea {
     fn delete(&mut self, _: &TextInputDelete, _: &mut Window, cx: &mut Context<Self>) {
         self.edit(cx, EditState::delete);
     }
-    fn delete_word_back(&mut self, _: &TextInputDeleteWordBack, _: &mut Window, cx: &mut Context<Self>) {
+    fn delete_word_back(
+        &mut self,
+        _: &TextInputDeleteWordBack,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.edit(cx, EditState::delete_word_back);
     }
 
@@ -476,14 +541,18 @@ impl TextArea {
     /// The text offset under a window position: the nearest place on the
     /// shown row under it (the first or last row above or below the area).
     fn offset_for_position(&self, position: Point<Pixels>) -> usize {
-        let Some(painted) = &self.painted else { return 0 };
+        let Some(painted) = &self.painted else {
+            return 0;
+        };
         let rows = painted.wrap.rows().len();
         if rows == 0 {
             return 0;
         }
         let from_top = ((position.y - painted.bounds.top()) / painted.line_height).floor();
         let row = (painted.first_row as f32 + from_top).clamp(0., (rows - 1) as f32) as usize;
-        painted.wrap.offset_at(row, f32::from(position.x - painted.bounds.left()))
+        painted
+            .wrap
+            .offset_at(row, f32::from(position.x - painted.bounds.left()))
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -505,7 +574,8 @@ impl TextArea {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.selecting && e.pressed_button == Some(MouseButton::Left) {
-            self.state.move_to(self.offset_for_position(e.position), true);
+            self.state
+                .move_to(self.offset_for_position(e.position), true);
             self.follow_cursor = true;
             cx.notify();
         }
@@ -545,12 +615,22 @@ impl EntityInputHandler for TextArea {
         Some(self.state.text()[range].to_string())
     }
 
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        Some(UTF16Selection { range: self.state.range_to_utf16(&self.state.selection()), reversed: self.state.reversed() })
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.state.range_to_utf16(&self.state.selection()),
+            reversed: self.state.reversed(),
+        })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.state.marked().map(|range| self.state.range_to_utf16(&range))
+        self.state
+            .marked()
+            .map(|range| self.state.range_to_utf16(&range))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -609,8 +689,13 @@ impl EntityInputHandler for TextArea {
         let range = self.state.range_from_utf16(&range_utf16);
         let row_ix = painted.wrap.row_of(range.start);
         let row = painted.wrap.rows().get(row_ix)?;
-        let end = if painted.wrap.row_of(range.end) == row_ix { range.end } else { row.end };
-        let top = painted.bounds.top() + painted.line_height * (row_ix as f32 - painted.first_row as f32);
+        let end = if painted.wrap.row_of(range.end) == row_ix {
+            range.end
+        } else {
+            row.end
+        };
+        let top =
+            painted.bounds.top() + painted.line_height * (row_ix as f32 - painted.first_row as f32);
         let left = painted.bounds.left();
         Some(Bounds::from_corners(
             point(left + px(x_in_row(row, range.start)), top),
@@ -707,10 +792,18 @@ fn shown_text(area: &TextArea, window: &Window) -> (SharedString, Vec<TextRun>) 
     };
     if area.state.shows_placeholder() {
         let text = area.placeholder.clone();
-        let faded = TextRun { len: text.len(), color: color.opacity(0.45), ..run };
+        let faded = TextRun {
+            len: text.len(),
+            color: color.opacity(0.45),
+            ..run
+        };
         return (text, vec![faded]);
     }
-    let color = if area.read_only { color.opacity(0.5) } else { color };
+    let color = if area.read_only {
+        color.opacity(0.5)
+    } else {
+        color
+    };
     let runs = area
         .state
         .run_lens()
@@ -720,7 +813,11 @@ fn shown_text(area: &TextArea, window: &Window) -> (SharedString, Vec<TextRun>) 
             color,
             underline: match underline {
                 Underline::None => None,
-                Underline::Composition => Some(UnderlineStyle { color: Some(color), thickness: px(1.0), wavy: false }),
+                Underline::Composition => Some(UnderlineStyle {
+                    color: Some(color),
+                    thickness: px(1.0),
+                    wavy: false,
+                }),
             },
             ..run.clone()
         })
@@ -772,8 +869,16 @@ impl Element for TextAreaElement {
             let rows = window
                 .text_system()
                 .shape_text(text.clone(), font_size, &runs, width, None)
-                .map_or(1, |lines| lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum());
-            size(width.unwrap_or(px(0.)), line_height * shown_rows(rows, max_lines) as f32)
+                .map_or(1, |lines| {
+                    lines
+                        .iter()
+                        .map(|line| line.wrap_boundaries().len() + 1)
+                        .sum()
+                });
+            size(
+                width.unwrap_or(px(0.)),
+                line_height * shown_rows(rows, max_lines) as f32,
+            )
         });
         (layout, ())
     }
@@ -801,10 +906,20 @@ impl Element for TextAreaElement {
             .unwrap_or_default();
         // The rows of the text itself (an empty text's one row while the
         // placeholder shows), from the cache while nothing changed.
-        let key = WrapKey { generation: area.generation, width: bounds.size.width, font_size, font: style.font() };
+        let key = WrapKey {
+            generation: area.generation,
+            width: bounds.size.width,
+            font_size,
+            font: style.font(),
+        };
         let wrap = match &area.wrap_cache {
             Some((cached, wrap)) if *cached == key && !placeholder => wrap.clone(),
-            _ if placeholder => WrapMap::new(vec![WrapRow { start: 0, end: 0, wraps: false, stops: vec![(0, 0.)] }]),
+            _ if placeholder => WrapMap::new(vec![WrapRow {
+                start: 0,
+                end: 0,
+                wraps: false,
+                stops: vec![(0, 0.)],
+            }]),
             _ => wrap_map(&shaped),
         };
         let total = wrap.rows().len();
@@ -839,7 +954,11 @@ impl Element for TextAreaElement {
                     let from = x_in_row(r, selection.start.max(r.start));
                     let to = x_in_row(r, selection.end.min(r.end));
                     // A selected line break shows as a sliver past the row.
-                    let to = if selection.end > r.end && !r.wraps { to + 4. } else { to };
+                    let to = if selection.end > r.end && !r.wraps {
+                        to + 4.
+                    } else {
+                        to
+                    };
                     fill(
                         Bounds::from_corners(
                             point(bounds.left() + px(from), row_top(ix)),
@@ -852,7 +971,13 @@ impl Element for TextAreaElement {
         };
         let caret_x = if placeholder { 0. } else { wrap.x_of(cursor) };
         let caret = (!area.read_only).then(|| {
-            fill(Bounds::new(point(bounds.left() + px(caret_x), row_top(cursor_row)), size(px(1.5), line_height)), color)
+            fill(
+                Bounds::new(
+                    point(bounds.left() + px(caret_x), row_top(cursor_row)),
+                    size(px(1.5), line_height),
+                ),
+                color,
+            )
         });
         self.area.update(cx, |area, _| {
             area.first_row = first_row;
@@ -860,9 +985,19 @@ impl Element for TextAreaElement {
             if !placeholder {
                 area.wrap_cache = Some((key, wrap.clone()));
             }
-            area.painted = Some(Painted { wrap, bounds, line_height, first_row, visible });
+            area.painted = Some(Painted {
+                wrap,
+                bounds,
+                line_height,
+                first_row,
+                visible,
+            });
         });
-        Prepainted { lines, selection: selection_quads, caret }
+        Prepainted {
+            lines,
+            selection: selection_quads,
+            caret,
+        }
     }
 
     fn paint(
@@ -876,7 +1011,11 @@ impl Element for TextAreaElement {
         cx: &mut App,
     ) {
         let focus_handle = self.area.read(cx).focus_handle.clone();
-        window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.area.clone()), cx);
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.area.clone()),
+            cx,
+        );
         let focused = focus_handle.is_focused(window);
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -889,7 +1028,15 @@ impl Element for TextAreaElement {
                 if *top + height < bounds.top() || *top > bounds.bottom() {
                     continue;
                 }
-                line.paint(point(bounds.left(), *top), line_height, TextAlign::Left, None, window, cx).ok();
+                line.paint(
+                    point(bounds.left(), *top),
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
             }
             if focused && let Some(caret) = prepainted.caret.take() {
                 window.paint_quad(caret);
@@ -901,14 +1048,17 @@ impl Element for TextAreaElement {
 #[cfg(test)]
 mod tests {
     use gpui::{
-        AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, KeyBinding, ParentElement,
-        Render, Styled, VisualTestContext, Window, actions, div, px,
+        AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, KeyBinding,
+        ParentElement, Render, Styled, VisualTestContext, Window, actions, div, px,
     };
 
     use super::*;
     use crate::test_support;
 
-    actions!(text_area_test, [OwnerEnter, OwnerUp, OwnerDown, OwnerTab, OwnerEscape]);
+    actions!(
+        text_area_test,
+        [OwnerEnter, OwnerUp, OwnerDown, OwnerTab, OwnerEscape]
+    );
 
     /// An owner around a text area that binds the keys the area leaves it,
     /// and counts them.
@@ -936,7 +1086,13 @@ mod tests {
     }
 
     /// A focused text area holding `text`, cursor at its end, in an owner.
-    fn area(text: &str) -> (Entity<Host>, Entity<TextArea>, &'static mut VisualTestContext) {
+    fn area(
+        text: &str,
+    ) -> (
+        Entity<Host>,
+        Entity<TextArea>,
+        &'static mut VisualTestContext,
+    ) {
         let mut app = test_support::app();
         app.update(|cx| {
             cx.bind_keys([
@@ -948,7 +1104,10 @@ mod tests {
             ])
         });
         let text = text.to_string();
-        let (host, cx) = app.add_window_view(move |_, cx| Host { area: cx.new(|cx| TextArea::new(&text, cx)), owned: Vec::new() });
+        let (host, cx) = app.add_window_view(move |_, cx| Host {
+            area: cx.new(|cx| TextArea::new(&text, cx)),
+            owned: Vec::new(),
+        });
         let area = host.read_with(cx, |host, _| host.area.clone());
         cx.update(|window, cx| window.focus(&area.focus_handle(cx)));
         cx.run_until_parked();
@@ -1035,11 +1194,17 @@ mod tests {
     fn enter_while_composing_is_not_the_owners() {
         let (host, area, cx) = area("ab");
         cx.update(|window, cx| {
-            area.update(cx, |area, cx| area.replace_and_mark_text_in_range(None, "e", None, window, cx));
+            area.update(cx, |area, cx| {
+                area.replace_and_mark_text_in_range(None, "e", None, window, cx)
+            });
         });
         assert!(area.read_with(cx, |area, _| area.composing()));
         cx.simulate_keystrokes("enter");
-        cx.update(|window, cx| area.update(cx, |area, cx| area.replace_text_in_range(None, "é", window, cx)));
+        cx.update(|window, cx| {
+            area.update(cx, |area, cx| {
+                area.replace_text_in_range(None, "é", window, cx)
+            })
+        });
         assert_eq!(text(&area, cx), "abé");
         assert!(!area.read_with(cx, |area, _| area.composing()));
         assert!(owned(&host, cx).is_empty());
@@ -1054,7 +1219,11 @@ mod tests {
     fn grows_to_its_lines_then_scrolls() {
         let (_, area, cx) = area("one");
         let height = |cx: &mut VisualTestContext| {
-            area.read_with(cx, |area, _| area.painted.as_ref().map(|p| f32::from(p.bounds.size.height)))
+            area.read_with(cx, |area, _| {
+                area.painted
+                    .as_ref()
+                    .map(|p| f32::from(p.bounds.size.height))
+            })
         };
         assert_eq!(height(cx), Some(10.));
         cx.simulate_keystrokes("shift-enter shift-enter");
@@ -1063,7 +1232,10 @@ mod tests {
         cx.update(|_, cx| area.update(cx, |area, cx| area.set_text(&twelve.join("\n"), cx)));
         cx.run_until_parked();
         assert_eq!(height(cx), Some(80.));
-        assert_eq!(area.read_with(cx, |area, _| (area.shown(), area.rows())), (Some((4, 8)), Some(12)));
+        assert_eq!(
+            area.read_with(cx, |area, _| (area.shown(), area.rows())),
+            (Some((4, 8)), Some(12))
+        );
         // Back to the first line: its row comes into view.
         cx.simulate_keystrokes("ctrl-home");
         assert_eq!(area.read_with(cx, |area, _| area.shown()), Some((0, 8)));
@@ -1107,10 +1279,14 @@ mod tests {
     fn caret_bounds_follow_wrapped_rows() {
         let (_, area, cx) = area("abcdefghijklmnopqrstuvwxyz0123");
         let bounds = cx.update(|window, cx| {
-            area.update(cx, |area, cx| area.bounds_for_range(22..23, Bounds::default(), window, cx))
+            area.update(cx, |area, cx| {
+                area.bounds_for_range(22..23, Bounds::default(), window, cx)
+            })
         });
         let bounds = bounds.expect("bounds on a painted area");
-        let origin = area.read_with(cx, |area, _| area.painted.as_ref().map(|p| p.bounds.origin)).unwrap_or_default();
+        let origin = area
+            .read_with(cx, |area, _| area.painted.as_ref().map(|p| p.bounds.origin))
+            .unwrap_or_default();
         assert_eq!(f32::from(bounds.top() - origin.y), 10.);
         assert_eq!(f32::from(bounds.left() - origin.x), 12.);
         assert_eq!(f32::from(bounds.size.width), 6.);

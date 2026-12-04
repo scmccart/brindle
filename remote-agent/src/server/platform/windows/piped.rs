@@ -47,12 +47,12 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-    STARTUPINFOEXW, STARTUPINFOW_FLAGS, UpdateProcThreadAttribute,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOEXW,
+    STARTUPINFOW_FLAGS, UpdateProcThreadAttribute,
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use super::super::piped::{self as decide, ChildEnds, CREATION_FLAGS, JOB_LIMITS, STARTUP_FLAGS};
+use super::super::piped::{self as decide, CREATION_FLAGS, ChildEnds, JOB_LIMITS, STARTUP_FLAGS};
 use super::event_loop::{Source, os_error, win32};
 use super::pipe::Pipe;
 use super::pty::{Program, pipe};
@@ -81,7 +81,10 @@ pub fn agent_directory(cwd: Option<&str>, env: &BTreeMap<String, String>) -> Str
         .iter()
         .find_map(|name| env.get(*name).filter(|home| !home.is_empty()))
         .map(std::path::PathBuf::from)
-        .or_else(|| own.filter(|home| !home.is_empty()).map(std::path::PathBuf::from));
+        .or_else(|| {
+            own.filter(|home| !home.is_empty())
+                .map(std::path::PathBuf::from)
+        });
     decide::agent_dir(cwd, home.as_deref(), Path::is_absolute, Path::is_dir)
         .or_else(|| std::env::current_dir().ok())
         .map(|dir| dir.to_string_lossy().into_owned())
@@ -256,12 +259,18 @@ pub fn spawn_piped(request: &PipeCommand) -> io::Result<(Piped, Program)> {
 
     // The program's ends may also be asked about and have their mode set,
     // as runtimes that wrap their standard handles do.
-    let (input, child_input) =
-        pipe(PIPE_ACCESS_OUTBOUND, GENERIC_READ.0 | FILE_WRITE_ATTRIBUTES.0)?;
-    let (output, child_output) =
-        pipe(PIPE_ACCESS_INBOUND, GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0)?;
-    let (error, child_error) =
-        pipe(PIPE_ACCESS_INBOUND, GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0)?;
+    let (input, child_input) = pipe(
+        PIPE_ACCESS_OUTBOUND,
+        GENERIC_READ.0 | FILE_WRITE_ATTRIBUTES.0,
+    )?;
+    let (output, child_output) = pipe(
+        PIPE_ACCESS_INBOUND,
+        GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0,
+    )?;
+    let (error, child_error) = pipe(
+        PIPE_ACCESS_INBOUND,
+        GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0,
+    )?;
     for end in [&child_input, &child_output, &child_error] {
         inheritable(end)?;
     }
@@ -374,6 +383,9 @@ mod tests {
             panic!("a missing program started");
         };
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        assert!(error.to_string().contains("brindle-no-such-agent"), "{error}");
+        assert!(
+            error.to_string().contains("brindle-no-such-agent"),
+            "{error}"
+        );
     }
 }

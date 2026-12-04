@@ -157,7 +157,9 @@ fn whole(field: &[u8]) -> Option<u64> {
     if field.is_empty() || !field.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    Some(field.iter().fold(0u64, |n, &b| n.saturating_mul(10).saturating_add(u64::from(b - b'0'))))
+    Some(field.iter().fold(0u64, |n, &b| {
+        n.saturating_mul(10).saturating_add(u64::from(b - b'0'))
+    }))
 }
 
 /// The progress after `report`, from `current`. Normal without a percent
@@ -166,7 +168,9 @@ pub fn apply(current: Option<Progress>, report: Report) -> Option<Progress> {
     let kept = |given: Option<Percent>| given.or_else(|| current.and_then(Progress::percent));
     match report {
         Report::Clear => None,
-        Report::Set(Reported::Normal(percent)) => Some(Progress::Normal(percent.unwrap_or(Percent(0)))),
+        Report::Set(Reported::Normal(percent)) => {
+            Some(Progress::Normal(percent.unwrap_or(Percent(0))))
+        }
         Report::Set(Reported::Error(percent)) => Some(Progress::Error(kept(percent))),
         Report::Set(Reported::Indeterminate) => Some(Progress::Indeterminate),
         Report::Set(Reported::Paused(percent)) => Some(Progress::Paused(kept(percent))),
@@ -177,7 +181,9 @@ pub fn apply(current: Option<Progress>, report: Report) -> Option<Progress> {
 /// else a normal one, else an indeterminate one; the shortest bar among
 /// equals (the lowest percent).
 pub fn most_pressing(progresses: impl IntoIterator<Item = Progress>) -> Option<Progress> {
-    progresses.into_iter().min_by_key(|progress| progress.urgency())
+    progresses
+        .into_iter()
+        .min_by_key(|progress| progress.urgency())
 }
 
 #[cfg(test)]
@@ -190,27 +196,44 @@ mod tests {
 
     /// The progress after each payload in turn, from none.
     fn after(payloads: &[&str]) -> Option<Progress> {
-        payloads.iter().fold(None, |current, payload| match parse(payload.as_bytes()) {
-            Some(report) => apply(current, report),
-            None => current,
-        })
+        payloads
+            .iter()
+            .fold(None, |current, payload| match parse(payload.as_bytes()) {
+                Some(report) => apply(current, report),
+                None => current,
+            })
     }
 
     #[test]
     fn each_state_parses() {
         assert_eq!(parse(b"4;0"), Some(Report::Clear));
         assert_eq!(parse(b"4;0;50"), Some(Report::Clear));
-        assert_eq!(parse(b"4;1;30"), Some(Report::Set(Reported::Normal(Some(pct(30))))));
-        assert_eq!(parse(b"4;2;10"), Some(Report::Set(Reported::Error(Some(pct(10))))));
+        assert_eq!(
+            parse(b"4;1;30"),
+            Some(Report::Set(Reported::Normal(Some(pct(30)))))
+        );
+        assert_eq!(
+            parse(b"4;2;10"),
+            Some(Report::Set(Reported::Error(Some(pct(10)))))
+        );
         assert_eq!(parse(b"4;3"), Some(Report::Set(Reported::Indeterminate)));
         assert_eq!(parse(b"4;3;50"), Some(Report::Set(Reported::Indeterminate)));
-        assert_eq!(parse(b"4;4;50"), Some(Report::Set(Reported::Paused(Some(pct(50))))));
-        assert_eq!(parse(b"4;1;30;extra"), Some(Report::Set(Reported::Normal(Some(pct(30))))));
+        assert_eq!(
+            parse(b"4;4;50"),
+            Some(Report::Set(Reported::Paused(Some(pct(50)))))
+        );
+        assert_eq!(
+            parse(b"4;1;30;extra"),
+            Some(Report::Set(Reported::Normal(Some(pct(30)))))
+        );
     }
 
     #[test]
     fn other_payloads_are_not_reports() {
-        for payload in ["", "4", "4;", "4;x", "4;-1", "4;7;50", "4;5", "4;01x", "42;1;30", "04;1;30", "9;/home", "1;100", "hello"] {
+        for payload in [
+            "", "4", "4;", "4;x", "4;-1", "4;7;50", "4;5", "4;01x", "42;1;30", "04;1;30",
+            "9;/home", "1;100", "hello",
+        ] {
             assert_eq!(parse(payload.as_bytes()), None, "{payload:?}");
         }
     }
@@ -218,22 +241,45 @@ mod tests {
     #[test]
     fn a_percent_over_100_is_100_and_a_bad_one_is_absent() {
         assert_eq!(after(&["4;1;250"]), Some(Progress::Normal(pct(100))));
-        assert_eq!(after(&["4;1;999999999999999999999999"]), Some(Progress::Normal(pct(100))));
+        assert_eq!(
+            after(&["4;1;999999999999999999999999"]),
+            Some(Progress::Normal(pct(100)))
+        );
         assert_eq!(after(&["4;1;100"]), Some(Progress::Normal(pct(100))));
         assert_eq!(after(&["4;1;0"]), Some(Progress::Normal(pct(0))));
         for bad in ["4;1", "4;1;", "4;1;x", "4;1;-5", "4;1;12.5", "4;1; 5"] {
-            assert_eq!(after(&[bad]), Some(Progress::Normal(pct(0))), "{bad:?}: normal without a percent is 0%");
+            assert_eq!(
+                after(&[bad]),
+                Some(Progress::Normal(pct(0))),
+                "{bad:?}: normal without a percent is 0%"
+            );
         }
     }
 
     #[test]
     fn error_and_paused_keep_the_previous_percent() {
-        assert_eq!(after(&["4;1;60", "4;2"]), Some(Progress::Error(Some(pct(60)))));
-        assert_eq!(after(&["4;1;60", "4;4"]), Some(Progress::Paused(Some(pct(60)))));
-        assert_eq!(after(&["4;1;60", "4;2;10"]), Some(Progress::Error(Some(pct(10)))));
-        assert_eq!(after(&["4;4;20", "4;2"]), Some(Progress::Error(Some(pct(20)))));
+        assert_eq!(
+            after(&["4;1;60", "4;2"]),
+            Some(Progress::Error(Some(pct(60))))
+        );
+        assert_eq!(
+            after(&["4;1;60", "4;4"]),
+            Some(Progress::Paused(Some(pct(60))))
+        );
+        assert_eq!(
+            after(&["4;1;60", "4;2;10"]),
+            Some(Progress::Error(Some(pct(10))))
+        );
+        assert_eq!(
+            after(&["4;4;20", "4;2"]),
+            Some(Progress::Error(Some(pct(20))))
+        );
         assert_eq!(after(&["4;2"]), Some(Progress::Error(None)));
-        assert_eq!(after(&["4;3", "4;4"]), Some(Progress::Paused(None)), "indeterminate had no percent");
+        assert_eq!(
+            after(&["4;3", "4;4"]),
+            Some(Progress::Paused(None)),
+            "indeterminate had no percent"
+        );
         // Normal never keeps one.
         assert_eq!(after(&["4;1;60", "4;1"]), Some(Progress::Normal(pct(0))));
     }
@@ -246,7 +292,10 @@ mod tests {
 
     #[test]
     fn an_unknown_state_changes_nothing() {
-        assert_eq!(after(&["4;1;10", "4;7;50"]), Some(Progress::Normal(pct(10))));
+        assert_eq!(
+            after(&["4;1;10", "4;7;50"]),
+            Some(Progress::Normal(pct(10)))
+        );
     }
 
     #[test]
@@ -259,13 +308,31 @@ mod tests {
     fn the_most_pressing_is_error_then_paused_then_the_lowest_normal_then_indeterminate() {
         use Progress::{Error, Indeterminate, Normal, Paused};
         assert_eq!(most_pressing([]), None);
-        assert_eq!(most_pressing([Normal(pct(80)), Error(Some(pct(10)))]), Some(Error(Some(pct(10)))));
-        assert_eq!(most_pressing([Normal(pct(30)), Paused(Some(pct(70)))]), Some(Paused(Some(pct(70)))));
-        assert_eq!(most_pressing([Paused(Some(pct(5))), Error(Some(pct(90)))]), Some(Error(Some(pct(90)))));
-        assert_eq!(most_pressing([Normal(pct(80)), Normal(pct(20)), Normal(pct(50))]), Some(Normal(pct(20))));
-        assert_eq!(most_pressing([Indeterminate, Normal(pct(90))]), Some(Normal(pct(90))));
+        assert_eq!(
+            most_pressing([Normal(pct(80)), Error(Some(pct(10)))]),
+            Some(Error(Some(pct(10))))
+        );
+        assert_eq!(
+            most_pressing([Normal(pct(30)), Paused(Some(pct(70)))]),
+            Some(Paused(Some(pct(70))))
+        );
+        assert_eq!(
+            most_pressing([Paused(Some(pct(5))), Error(Some(pct(90)))]),
+            Some(Error(Some(pct(90))))
+        );
+        assert_eq!(
+            most_pressing([Normal(pct(80)), Normal(pct(20)), Normal(pct(50))]),
+            Some(Normal(pct(20)))
+        );
+        assert_eq!(
+            most_pressing([Indeterminate, Normal(pct(90))]),
+            Some(Normal(pct(90)))
+        );
         assert_eq!(most_pressing([Indeterminate]), Some(Indeterminate));
-        assert_eq!(most_pressing([Error(None), Error(Some(pct(40)))]), Some(Error(Some(pct(40)))));
+        assert_eq!(
+            most_pressing([Error(None), Error(Some(pct(40)))]),
+            Some(Error(Some(pct(40))))
+        );
     }
 
     #[test]
@@ -280,18 +347,36 @@ mod tests {
 
     #[test]
     fn describe_names_the_state_and_percent() {
-        assert_eq!(Progress::Normal(pct(30)).describe(), "state=normal percent=30");
+        assert_eq!(
+            Progress::Normal(pct(30)).describe(),
+            "state=normal percent=30"
+        );
         assert_eq!(Progress::Error(None).describe(), "state=error");
         assert_eq!(Progress::Indeterminate.describe(), "state=indeterminate");
-        assert_eq!(Progress::Paused(Some(pct(20))).describe(), "state=paused percent=20");
+        assert_eq!(
+            Progress::Paused(Some(pct(20))).describe(),
+            "state=paused percent=20"
+        );
     }
 
     #[test]
     fn an_encoded_progress_parses_back_from_none() {
         use Progress::{Error, Indeterminate, Normal, Paused};
-        for progress in [Normal(pct(0)), Normal(pct(100)), Error(None), Error(Some(pct(7))), Indeterminate, Paused(None), Paused(Some(pct(20)))] {
+        for progress in [
+            Normal(pct(0)),
+            Normal(pct(100)),
+            Error(None),
+            Error(Some(pct(7))),
+            Indeterminate,
+            Paused(None),
+            Paused(Some(pct(20))),
+        ] {
             let report = parse(progress.encode().as_bytes());
-            assert_eq!(report.and_then(|report| apply(None, report)), Some(progress), "{progress:?}");
+            assert_eq!(
+                report.and_then(|report| apply(None, report)),
+                Some(progress),
+                "{progress:?}"
+            );
         }
     }
 }

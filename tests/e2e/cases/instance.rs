@@ -42,7 +42,10 @@ impl Launcher {
     /// so it hands itself to the running Brindle.
     pub(super) fn launch(&self, cwd: &std::path::Path, args: &[&str]) -> Result {
         let (status, _) = self.exit_of(cwd, args)?;
-        ensure!(status == Some(0), "brindle {args:?} exited with {status:?}; see launches.log");
+        ensure!(
+            status == Some(0),
+            "brindle {args:?} exited with {status:?}; see launches.log"
+        );
         Ok(())
     }
 
@@ -68,7 +71,11 @@ impl Launcher {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| format!("launching {args:?}: {e}"))?;
-        let exited = self.scale.poll(8.0, &format!("brindle {args:?} exiting"), || child.try_wait().map_err(|e| e.to_string()));
+        let exited = self
+            .scale
+            .poll(8.0, &format!("brindle {args:?} exiting"), || {
+                child.try_wait().map_err(|e| e.to_string())
+            });
         let status = match exited {
             Ok(status) => status,
             Err(why) => {
@@ -81,9 +88,16 @@ impl Launcher {
         if let Some(mut pipe) = child.stderr.take() {
             std::io::Read::read_to_string(&mut pipe, &mut stderr).map_err(|e| e.to_string())?;
         }
-        let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&self.log).map_err(|e| e.to_string())?;
-        std::io::Write::write_all(&mut log, format!("--- brindle {args:?}: {status}\n{stderr}").as_bytes())
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
             .map_err(|e| e.to_string())?;
+        std::io::Write::write_all(
+            &mut log,
+            format!("--- brindle {args:?}: {status}\n{stderr}").as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
         Ok((status.code(), stderr))
     }
 
@@ -91,7 +105,10 @@ impl Launcher {
     /// and returns the first line it printed.
     pub(super) fn refused(&self, cwd: &std::path::Path, args: &[&str]) -> Result<String> {
         let (status, stderr) = self.exit_of(cwd, args)?;
-        ensure!(status == Some(2), "brindle {args:?} exited with {status:?}, not 2: {stderr:?}");
+        ensure!(
+            status == Some(2),
+            "brindle {args:?} exited with {status:?}, not 2: {stderr:?}"
+        );
         Ok(stderr.lines().next().unwrap_or_default().to_string())
     }
 }
@@ -110,14 +127,31 @@ pub fn second_launch(ctx: &Ctx) -> Result<Outcome> {
         .send("echo first-tab\r")
         .call_at(2.0, move |_| {
             launcher.launch(&cwd, &[])?;
-            launcher.launch(&cwd, &["terminal", "-e", "sh", "-c", "echo forwarded-$((40+2)) in $(pwd); exec sleep 100"])
+            launcher.launch(
+                &cwd,
+                &[
+                    "terminal",
+                    "-e",
+                    "sh",
+                    "-c",
+                    "echo forwarded-$((40+2)) in $(pwd); exec sleep 100",
+                ],
+            )
         })
         .wait_for("forwarded-42")
         .dump_at(10.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "tabs: {:?}", out.dump.tabs);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "tabs: {:?}",
+        out.dump.tabs
+    );
     let shown = out.dump.screen.concat();
-    ensure!(shown.contains(&format!("forwarded-42 in {}", elsewhere.display())), "screen: {:?}", out.dump.screen);
+    ensure!(
+        shown.contains(&format!("forwarded-42 in {}", elsewhere.display())),
+        "screen: {:?}",
+        out.dump.screen
+    );
     Ok(Outcome::Pass)
 }
 
@@ -136,8 +170,16 @@ pub fn terminal_tab(ctx: &Ctx) -> Result<Outcome> {
         })
         .dump_at(6.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "tabs: {:?}", out.dump.tabs);
-    ensure!(!out.dump.screen.concat().contains("first-tab"), "the new tab isn't active: {:?}", out.dump.screen);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "tabs: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        !out.dump.screen.concat().contains("first-tab"),
+        "the new tab isn't active: {:?}",
+        out.dump.screen
+    );
     Ok(Outcome::Pass)
 }
 
@@ -151,7 +193,10 @@ pub fn removed_option(ctx: &Ctx) -> Result<Outcome> {
         .default_profile("Shell")
         .call_at(2.0, move |_| {
             let said = launcher.refused(&cwd, &["-d", "/tmp"])?;
-            ensure!(said.contains("brindle terminal -d /tmp"), "the refusal says {said:?}");
+            ensure!(
+                said.contains("brindle terminal -d /tmp"),
+                "the refusal says {said:?}"
+            );
             Ok(())
         })
         .dump_at(5.0)
@@ -188,16 +233,34 @@ pub fn unknown_profile(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("logs-2")
         .dump_at(10.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "tabs: {:?}", out.dump.tabs);
-    ensure!(out.dump.screen.iter().any(|l| l.contains("logs-2")), "screen: {:?}", out.dump.screen);
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "tabs: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump.screen.iter().any(|l| l.contains("logs-2")),
+        "screen: {:?}",
+        out.dump.screen
+    );
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "waits that gave up: {:?}",
+        out.dump.wait_timeouts
+    );
     Ok(Outcome::Pass)
 }
 
 /// `brindle --attach ID` beside the running Brindle opens that detached
 /// session there.
 pub fn attach(ctx: &Ctx) -> Result<Outcome> {
-    Run::new(ctx, "first").keep_detached().profile("Shell").send("echo attach-$((1+1))\r").wait_for("attach-2").dump_at(4.0).run()?;
+    Run::new(ctx, "first")
+        .keep_detached()
+        .profile("Shell")
+        .send("echo attach-$((1+1))\r")
+        .wait_for("attach-2")
+        .dump_at(4.0)
+        .run()?;
     let helper = ctx.helper.clone();
     let server_dir = ctx.server_dir.clone();
     let listed = Command::new(&helper)
@@ -222,7 +285,15 @@ pub fn attach(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("attach-2")
         .dump_at(8.0)
         .run()?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "tabs: {:?}", out.dump.tabs);
-    ensure!(out.dump.screen.iter().any(|l| l.contains("attach-2")), "screen: {:?}", out.dump.screen);
+    ensure!(
+        out.dump.tabs.len() == 2 && out.dump.tabs[1].1,
+        "tabs: {:?}",
+        out.dump.tabs
+    );
+    ensure!(
+        out.dump.screen.iter().any(|l| l.contains("attach-2")),
+        "screen: {:?}",
+        out.dump.screen
+    );
     Ok(Outcome::Pass)
 }

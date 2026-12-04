@@ -393,7 +393,10 @@ mod tests {
         // Something left to send in flight: nothing moves.
         let mut state = writer(10, 4, 3);
         assert_eq!(state.rotate(Handle::Open), Rotation::Send);
-        assert_eq!((state.sending.len(), state.sent, state.queued.len()), (10, 4, 3));
+        assert_eq!(
+            (state.sending.len(), state.sent, state.queued.len()),
+            (10, 4, 3)
+        );
 
         // All sent: the queue is sent next, and the sent buffer becomes the
         // queue, empty.
@@ -481,7 +484,8 @@ mod tests {
         };
         let (empty, mut holding) = (reader(), reader());
         holding.end = 3;
-        let (full, idle, mut in_flight) = (writer(0, 0, WRITE_MARK), writer(0, 0, 0), writer(4, 0, 0));
+        let (full, idle, mut in_flight) =
+            (writer(0, 0, WRITE_MARK), writer(0, 0, 0), writer(4, 0, 0));
         fn sides<'a>(reader: Option<&'a ReadState>, writer: Option<&'a WriteState>) -> Sides<'a> {
             Sides { reader, writer }
         }

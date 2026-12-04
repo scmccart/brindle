@@ -135,7 +135,10 @@ mod tests {
     fn one_byte_is_listening() {
         assert!(matches!(ready_read(Ok(1), &[BYTE]), ReadyRead::Listening));
         // Read into a larger buffer: the first byte says it.
-        assert!(matches!(ready_read(Ok(1), &[BYTE, 0, 0, 0]), ReadyRead::Listening));
+        assert!(matches!(
+            ready_read(Ok(1), &[BYTE, 0, 0, 0]),
+            ReadyRead::Listening
+        ));
         // Another byte isn't the ready byte.
         assert!(matches!(ready_read(Ok(1), b"r"), ReadyRead::Ended));
     }
@@ -145,9 +148,15 @@ mod tests {
         assert!(matches!(ready_read(Ok(0), &[0; 16]), ReadyRead::Ended));
         // A read that would block is no answer yet.
         let would_block = io::Error::from(io::ErrorKind::WouldBlock);
-        assert!(matches!(ready_read(Err(would_block), &[]), ReadyRead::Pending));
+        assert!(matches!(
+            ready_read(Err(would_block), &[]),
+            ReadyRead::Pending
+        ));
         let interrupted = io::Error::from(io::ErrorKind::Interrupted);
-        assert!(matches!(ready_read(Err(interrupted), &[]), ReadyRead::Pending));
+        assert!(matches!(
+            ready_read(Err(interrupted), &[]),
+            ReadyRead::Pending
+        ));
     }
 
     #[test]

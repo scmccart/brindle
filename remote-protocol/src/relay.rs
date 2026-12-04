@@ -165,7 +165,8 @@ pub(crate) mod samples {
             }),
             RelayMessage::Heartbeat,
             RelayMessage::Error(RelayError {
-                message: "no server directory: $HOME is unset; core log /tmp/brindle/core.log".into(),
+                message: "no server directory: $HOME is unset; core log /tmp/brindle/core.log"
+                    .into(),
             }),
         ]
     }
@@ -236,8 +237,15 @@ mod tests {
             frame.payload,
             br#"{"version":"0.3.0","build":"b1d0","env":{"A":"1"},"shell":"/bin/sh","home":"/root","server_dir":"/tmp/b","core_pid":7}"#
         );
-        let frame = RelayMessage::Error(RelayError { message: "m".into() }).encode().unwrap();
-        assert_eq!((frame.msg_type, &frame.payload[..]), (0xF2, &br#"{"message":"m"}"#[..]));
+        let frame = RelayMessage::Error(RelayError {
+            message: "m".into(),
+        })
+        .encode()
+        .unwrap();
+        assert_eq!(
+            (frame.msg_type, &frame.payload[..]),
+            (0xF2, &br#"{"message":"m"}"#[..])
+        );
         let frame = RelayMessage::Heartbeat.encode().unwrap();
         assert_eq!((frame.msg_type, frame.payload.len()), (0xF1, 0));
     }

@@ -21,47 +21,54 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _,
+    App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _,
+    Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window, div, prelude::FluentBuilder as _,
 };
 
 use brindle_ui::{
-    ActiveTheme as _, Alert as UiAlert, AlertVariant, BubblePart, Button, ButtonSize, ButtonVariant, Confirmation, ConfirmationAction,
-    ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Loader, Message, MessageFrom, MessageScroller,
-    PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued, Reasoning,
-    Resend as UiResend, Response, RichBlock, Shimmer, TextAreaEvent, Tool, ToolStatus as UiToolStatus, TooltipFor as _,
+    ActiveTheme as _, Alert as UiAlert, AlertVariant, BubblePart, Button, ButtonSize,
+    ButtonVariant, Confirmation, ConfirmationAction, ConfirmationState, ConfirmationTone,
+    FocusScope, FocusStops, Icon, ItemKey, Message, MessageFrom, MessageScroller, PageDirection,
+    PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued,
+    Reasoning, Resend as UiResend, Response, RichBlock, Shimmer, Spinner, TextAreaEvent, Tool,
+    ToolStatus as UiToolStatus, TooltipFor as _,
 };
 use brindle_ui::{
-    AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
-    TextInputPaste,
+    AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, Suggestion, SuggestionKey,
+    Suggestions, TextInputBackspace, TextInputPaste,
 };
 
 use crate::agent::commands::{Completion, CompletionKey, OptionItem};
 use brindle_ui::{Code, CodeBlock, Diff, IconElement};
 
 use crate::actions::{
-    AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
-    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleAgentToolDetails,
-    AgentDismissPlan, ToggleAgentPlan,
+    AgentAttachFile, AgentCancel, AgentClearAttachments, AgentContinue, AgentConversations,
+    AgentDismissPlan, AgentNextMode, AgentOptions, AgentPasteImage, AgentResend,
+    AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
+    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentPlan,
+    ToggleAgentThoughts, ToggleAgentToolDetails,
 };
-use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
 use crate::agent::model::{
-    self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus, Summary,
-    QueueRow, Resend, ShownPart, AttachedState, UsageLevel, UsageNote, WorkingRow, ZoneChoice, EpochSeconds, ShownLimit,
+    self as model, AgentPhase, Attached, AttachedState, Block, BlockBody, ChatModel, Draft,
+    DraftKey, Earlier, EpochSeconds, LoginRow, MethodChoice, NoOffer, Offer, PlanParts,
+    PromptStatus, QueueRow, Resend, ShownLimit, ShownPart, Summary, UsageLevel, UsageNote,
+    WorkingRow, ZoneChoice,
 };
 use crate::agent::tool::{self, DetailPart};
-use crate::motion::{self, Motion};
 use crate::agent::transcript::{
     Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome, ToolKind, ToolStatus,
 };
 use crate::agent::{Agent, AgentUpdate, AttachRefused};
-use crate::settings::Settings;
 use crate::links::{self, OpenError, Plan};
+use crate::motion::{self, Motion};
+use crate::settings::Settings;
 use crate::terminal_view::LinkFailed;
 use crate::theme::Theme;
+use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 
 /// A link in the conversation asks before it opens (a scheme the terminal
 /// opens, other than http and https): the window shows the link
@@ -76,7 +83,11 @@ pub struct ConfirmLink {
 /// What a press released on a link with `modifiers` does: nothing without
 /// the terminal's link gesture ([`links::wants_links`]), else what
 /// [`link_action`] says of `target` with its `plan`.
-pub fn link_press(target: &str, modifiers: &Modifiers, plan: impl FnOnce(&str) -> Plan) -> Option<LinkAction> {
+pub fn link_press(
+    target: &str,
+    modifiers: &Modifiers,
+    plan: impl FnOnce(&str) -> Plan,
+) -> Option<LinkAction> {
     links::wants_links(modifiers).then(|| link_action(target, plan(target)))
 }
 
@@ -113,7 +124,9 @@ pub fn link_step(target: &str, action: LinkAction) -> LinkStep {
     match action {
         LinkAction::Open => LinkStep::Open,
         LinkAction::Confirm => LinkStep::Confirm,
-        LinkAction::Refuse(refusal) => LinkStep::Fail(links::failure_text(target, &OpenError::Refused(refusal))),
+        LinkAction::Refuse(refusal) => {
+            LinkStep::Fail(links::failure_text(target, &OpenError::Refused(refusal)))
+        }
     }
 }
 
@@ -129,7 +142,9 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
         // A tool row and its open detail read as one: padded above its
         // line and below its last part.
         BlockBody::Tool { .. } | BlockBody::ToolDetail(_) => (block.part == 0, block.last),
-        BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } => (true, true),
+        BlockBody::Thought { .. } | BlockBody::Permission { .. } | BlockBody::Notice { .. } => {
+            (true, true)
+        }
     }
 }
 
@@ -158,7 +173,13 @@ pub fn method_description(choice: &MethodChoice) -> Option<SharedString> {
         MethodOffer::Terminal(plan) => Some(plan.shown()).filter(|shown| !shown.is_empty()),
         MethodOffer::Withheld(withheld) => Some(withheld.why.clone()),
     };
-    let parts: Vec<&str> = choice.description.as_ref().map(|d| d.as_ref()).into_iter().chain(extra.as_deref()).collect();
+    let parts: Vec<&str> = choice
+        .description
+        .as_ref()
+        .map(|d| d.as_ref())
+        .into_iter()
+        .chain(extra.as_deref())
+        .collect();
     (!parts.is_empty()).then(|| parts.join(" · ").into())
 }
 
@@ -183,7 +204,13 @@ impl PromptState {
 
 /// The reason line's buttons for `choices`, each keyed by its stop's name.
 pub fn prompt_actions(choices: &[ZoneChoice]) -> Vec<PromptAction> {
-    choices.iter().map(|choice| PromptAction { key: choice.word().into(), label: choice.label().into() }).collect()
+    choices
+        .iter()
+        .map(|choice| PromptAction {
+            key: choice.word().into(),
+            label: choice.label().into(),
+        })
+        .collect()
 }
 
 /// What the prompt input shows for the model and its continue `offer`
@@ -199,10 +226,15 @@ pub fn prompt_state(model: &ChatModel, offer: &Offer) -> PromptState {
         PromptStatus::Streaming => (UiStatus::Streaming, None),
         // The stop square stops the send (`agents-prompt-images`, flag
         // 16); the reason line says how far it got.
-        PromptStatus::Sending { sent, total } => (UiStatus::Streaming, Some(SharedString::from(model::sending_text(sent, total)))),
+        PromptStatus::Sending { sent, total } => (
+            UiStatus::Streaming,
+            Some(SharedString::from(model::sending_text(sent, total))),
+        ),
         PromptStatus::Disabled(why) => (UiStatus::Disabled, Some(SharedString::from(why.text()))),
     };
-    let refusal = model.refusal().map(|refusal| SharedString::from(refusal.to_string()));
+    let refusal = model
+        .refusal()
+        .map(|refusal| SharedString::from(refusal.to_string()));
     let reason = match offer {
         Offer::Restart | Offer::Respawn { .. } => refusal.or(reason),
         // A choosing agent's reason is the screen's (decision 6).
@@ -210,12 +242,21 @@ pub fn prompt_state(model: &ChatModel, offer: &Offer) -> PromptState {
             refusal.or_else(|| Some(SharedString::from(model.choosing_reason())))
         }
         Offer::None(NoOffer::NotEnded) => reason.or(refusal),
-        Offer::None(NoOffer::NoConversation) if matches!(model.phase(), AgentPhase::NotStarted(_)) => reason.or(refusal),
-        Offer::None(why @ (NoOffer::NoConversation | NoOffer::NotOffered | NoOffer::ProfileGone { .. })) => {
-            Some(SharedString::from(why.text()))
+        Offer::None(NoOffer::NoConversation)
+            if matches!(model.phase(), AgentPhase::NotStarted(_)) =>
+        {
+            reason.or(refusal)
         }
+        Offer::None(
+            why @ (NoOffer::NoConversation | NoOffer::NotOffered | NoOffer::ProfileGone { .. }),
+        ) => Some(SharedString::from(why.text())),
     };
-    PromptState { status, queued: queued_of(model.queue()), reason, actions: model.zone_choices(offer) }
+    PromptState {
+        status,
+        queued: queued_of(model.queue()),
+        reason,
+        actions: model.zone_choices(offer),
+    }
 }
 
 /// The prompt input's suggestions for the model's completion list (OpenSpec
@@ -231,7 +272,10 @@ pub fn suggestions_of(completion: &Completion) -> Suggestions {
             description: item.description.clone().map(Into::into),
         })
         .collect();
-    Suggestions { rows, highlighted: completion.highlighted }
+    Suggestions {
+        rows,
+        highlighted: completion.highlighted,
+    }
 }
 
 /// The prompt input's attachment items for the draft (OpenSpec change
@@ -283,13 +327,17 @@ struct Pictures(Vec<(model::Bytes, Option<Arc<gpui::Image>>)>);
 impl Pictures {
     /// The picture of `bytes`, once it is built.
     fn get(&self, bytes: &model::Bytes) -> Option<Arc<gpui::Image>> {
-        self.0.iter().find(|(own, _)| Arc::ptr_eq(&own.0, &bytes.0)).and_then(|(_, picture)| picture.clone())
+        self.0
+            .iter()
+            .find(|(own, _)| Arc::ptr_eq(&own.0, &bytes.0))
+            .and_then(|(_, picture)| picture.clone())
     }
 
     /// Keeps the pictures of `wanted` and drops the rest; the ones of
     /// `wanted` it had none of are given back, to build.
     fn keep(&mut self, wanted: &[model::Bytes]) -> Vec<model::Bytes> {
-        self.0.retain(|(own, _)| wanted.iter().any(|bytes| Arc::ptr_eq(&own.0, &bytes.0)));
+        self.0
+            .retain(|(own, _)| wanted.iter().any(|bytes| Arc::ptr_eq(&own.0, &bytes.0)));
         let mut new = Vec::new();
         for bytes in wanted {
             if !self.0.iter().any(|(own, _)| Arc::ptr_eq(&own.0, &bytes.0)) {
@@ -302,7 +350,11 @@ impl Pictures {
 
     /// `picture` was built for `bytes`: whether it is still wanted.
     fn built(&mut self, bytes: &model::Bytes, picture: Arc<gpui::Image>) -> bool {
-        match self.0.iter_mut().find(|(own, _)| Arc::ptr_eq(&own.0, &bytes.0)) {
+        match self
+            .0
+            .iter_mut()
+            .find(|(own, _)| Arc::ptr_eq(&own.0, &bytes.0))
+        {
             Some((_, slot)) => {
                 *slot = Some(picture);
                 true
@@ -316,12 +368,17 @@ impl Pictures {
 /// first image's bytes. GPUI's name for the image's format isn't kept: the
 /// bytes decide (`agents-prompt-images`, decision 2).
 pub fn clipboard_of(item: Option<ClipboardItem>) -> model::Clipboard {
-    let Some(item) = item else { return model::Clipboard::default() };
+    let Some(item) = item else {
+        return model::Clipboard::default();
+    };
     let image = item.entries().iter().find_map(|entry| match entry {
         gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
         gpui::ClipboardEntry::String(_) => None,
     });
-    model::Clipboard { text: item.text(), image }
+    model::Clipboard {
+        text: item.text(),
+        image,
+    }
 }
 
 /// The draft key a remove mark's item key names.
@@ -332,7 +389,13 @@ pub fn draft_key_of(key: &str) -> Option<DraftKey> {
 /// The prompt input's footer for the options under it, each keyed by its
 /// option's id.
 pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
-    items.iter().map(|item| FooterItem { key: item.id.clone().into(), label: item.label.clone().into() }).collect()
+    items
+        .iter()
+        .map(|item| FooterItem {
+            key: item.id.clone().into(),
+            label: item.label.clone().into(),
+        })
+        .collect()
 }
 
 /// The tone a note at `level` is drawn in: a high one warns.
@@ -348,9 +411,15 @@ fn tone_of(level: UsageLevel) -> FooterTone {
 /// nearest limit, each part in its own tone; none with neither.
 pub fn footer_note_of(usage: Option<UsageNote>, limit: Option<ShownLimit>) -> Option<FooterNote> {
     let parts: Vec<FooterPart> = usage
-        .map(|note| FooterPart { label: note.label.into(), tone: tone_of(note.level) })
+        .map(|note| FooterPart {
+            label: note.label.into(),
+            tone: tone_of(note.level),
+        })
         .into_iter()
-        .chain(limit.map(|shown| FooterPart { label: shown.label.into(), tone: tone_of(shown.level) }))
+        .chain(limit.map(|shown| FooterPart {
+            label: shown.label.into(),
+            tone: tone_of(shown.level),
+        }))
         .collect();
     (!parts.is_empty()).then_some(FooterNote { parts })
 }
@@ -365,7 +434,9 @@ pub fn limit_wait(next: EpochSeconds, now: Duration) -> Duration {
 /// The wall clock as a time since the epoch, for the limits' resets,
 /// which are wall time (a clock before the epoch reads as the epoch).
 fn wall_clock() -> Duration {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 /// The wall clock in whole seconds, for the dump's limits.
@@ -397,8 +468,16 @@ fn counted(text: &SharedString, attachments: usize) -> SharedString {
 pub fn queued_of(row: &QueueRow) -> Option<Queued> {
     match row {
         QueueRow::None => None,
-        QueueRow::Waiting { text, attachments } => Some(Queued::Waiting { text: counted(text, *attachments) }),
-        QueueRow::Held { text, attachments, why, resend, reason: _ } => Some(Queued::Held {
+        QueueRow::Waiting { text, attachments } => Some(Queued::Waiting {
+            text: counted(text, *attachments),
+        }),
+        QueueRow::Held {
+            text,
+            attachments,
+            why,
+            resend,
+            reason: _,
+        } => Some(Queued::Held {
             text: counted(text, *attachments),
             reason: why.clone(),
             resend: match resend {
@@ -441,7 +520,10 @@ pub fn part_gap(block: &Block) -> PartGap {
         return PartGap::None;
     }
     match &block.body {
-        BlockBody::AgentPart { block: rich, continues: true } => match &**rich {
+        BlockBody::AgentPart {
+            block: rich,
+            continues: true,
+        } => match &**rich {
             RichBlock::Table(_) => PartGap::None,
             RichBlock::List { .. } => PartGap::Item,
             RichBlock::Paragraph(_)
@@ -450,7 +532,9 @@ pub fn part_gap(block: &Block) -> PartGap {
             | RichBlock::Quote(_)
             | RichBlock::Rule => PartGap::Block,
         },
-        BlockBody::AgentPart { continues: false, .. }
+        BlockBody::AgentPart {
+            continues: false, ..
+        }
         | BlockBody::UserText { .. }
         | BlockBody::Attached { .. }
         | BlockBody::Thought { .. }
@@ -464,7 +548,11 @@ pub fn part_gap(block: &Block) -> PartGap {
 /// The icon a tool call's row shows: a review's shield (OpenSpec change
 /// `agents-zone-review-fixes`), else its kind's.
 pub fn row_icon(kind: ToolKind, review: bool) -> Icon {
-    if review { Icon::ShieldCheck } else { tool_icon(kind) }
+    if review {
+        Icon::ShieldCheck
+    } else {
+        tool_icon(kind)
+    }
 }
 
 /// The icon a tool call's row shows for its kind.
@@ -501,7 +589,11 @@ fn allows(kind: PermissionKind) -> bool {
 /// A permission option's button: an allow option is destructive while
 /// the request is pending, a reject option an outline (decision 4).
 pub fn permission_variant(kind: PermissionKind) -> ButtonVariant {
-    if allows(kind) { ButtonVariant::Destructive } else { ButtonVariant::Outline }
+    if allows(kind) {
+        ButtonVariant::Destructive
+    } else {
+        ButtonVariant::Outline
+    }
 }
 
 /// What a conversation item's height depends on besides its text and the
@@ -617,20 +709,25 @@ impl AgentView {
                 // The row came into view, or went: a fetch may be due.
                 .on_top_row_view(move |in_view, cx| {
                     told.update(cx, |this, cx| {
-                        this.agent.update(cx, |agent, cx| agent.fetch_if_due(in_view, !in_view, cx));
+                        this.agent
+                            .update(cx, |agent, cx| agent.fetch_if_due(in_view, !in_view, cx));
                     })
                     .ok();
                 })
                 // A focused permission's block may have left the view.
                 .on_items_view(move |in_view, cx| {
                     window_handle
-                        .update(cx, |_, window, cx| gave.update(cx, |this, cx| this.give_back(in_view, window, cx)))
+                        .update(cx, |_, window, cx| {
+                            gave.update(cx, |this, cx| this.give_back(in_view, window, cx))
+                        })
                         .ok();
                 })
         });
         let area = prompt.read(cx).area().clone();
         let subscriptions = vec![
-            cx.subscribe_in(&agent, window, |this, _, update: &AgentUpdate, _, cx| this.on_update(update, cx)),
+            cx.subscribe_in(&agent, window, |this, _, update: &AgentUpdate, _, cx| {
+                this.on_update(update, cx)
+            }),
             cx.observe_in(&agent, window, |this, _, window, cx| this.sync(window, cx)),
             // The continue offer reads the config's profiles: an edit can
             // take the button away or bring it back. A zoom, a font
@@ -639,7 +736,9 @@ impl AgentView {
                 this.remeasure_if_changed(cx);
                 this.sync(window, cx);
             }),
-            cx.subscribe(&prompt, |this, _, event: &PromptInputEvent, cx| this.on_prompt(event, cx)),
+            cx.subscribe(&prompt, |this, _, event: &PromptInputEvent, cx| {
+                this.on_prompt(event, cx)
+            }),
             cx.subscribe(&area, |this, _, _: &TextAreaEvent, cx| {
                 this.agent.update(cx, |agent, cx| agent.seen(cx));
             }),
@@ -647,8 +746,10 @@ impl AgentView {
             // change `agents-commands`): any change of the area's.
             cx.observe(&area, |this, area, cx| {
                 let area = area.read(cx);
-                let (text, cursor, composing) = (area.text().to_string(), area.cursor(), area.composing());
-                this.agent.update(cx, |agent, cx| agent.typed(&text, cursor, composing, cx));
+                let (text, cursor, composing) =
+                    (area.text().to_string(), area.cursor(), area.composing());
+                this.agent
+                    .update(cx, |agent, cx| agent.typed(&text, cursor, composing, cx));
             }),
             // A closed zone can't keep the clock running.
             cx.on_release({
@@ -707,7 +808,8 @@ impl AgentView {
             self.refresh_motion(cx);
         }
         if self.scroller.read(cx).top_row_in_view() {
-            self.agent.update(cx, |agent, cx| agent.fetch_if_due(true, true, cx));
+            self.agent
+                .update(cx, |agent, cx| agent.fetch_if_due(true, true, cx));
         }
     }
 
@@ -736,7 +838,11 @@ impl AgentView {
                 PromptFocus::Action(key) => key.to_string(),
             });
         }
-        if let Some((id, _)) = self.logins.iter().find(|(_, handle)| handle.is_focused(window)) {
+        if let Some((id, _)) = self
+            .logins
+            .iter()
+            .find(|(_, handle)| handle.is_focused(window))
+        {
             return Some(format!("login:{id}"));
         }
         if self.cancel_login.is_focused(window) {
@@ -753,7 +859,11 @@ impl AgentView {
     fn login_stops(&self) -> Vec<FocusHandle> {
         match &self.login {
             LoginRow::None => Vec::new(),
-            LoginRow::Choose { .. } => self.logins.iter().map(|(_, handle)| handle.clone()).collect(),
+            LoginRow::Choose { .. } => self
+                .logins
+                .iter()
+                .map(|(_, handle)| handle.clone())
+                .collect(),
             LoginRow::Running { .. } => vec![self.cancel_login.clone()],
         }
     }
@@ -761,7 +871,10 @@ impl AgentView {
     /// The login row's method `id`'s focus handle, while it is a stop.
     #[cfg(test)]
     pub fn login_handle(&self, id: &str) -> Option<&FocusHandle> {
-        self.logins.iter().find(|(own, _)| own.as_ref() == id).map(|(_, handle)| handle)
+        self.logins
+            .iter()
+            .find(|(own, _)| own.as_ref() == id)
+            .map(|(_, handle)| handle)
     }
 
     /// Cancel login's handle.
@@ -782,9 +895,15 @@ impl AgentView {
     /// included, takes the theme scope's tokens it is drawn in: the
     /// theme's zone tokens, which `ZoneTreeView` keeps and wraps the zone
     /// in.
-    pub fn set_profile(&mut self, theme: Theme, font_size_override: Option<f32>, cx: &mut Context<Self>) {
+    pub fn set_profile(
+        &mut self,
+        theme: Theme,
+        font_size_override: Option<f32>,
+        cx: &mut Context<Self>,
+    ) {
         let held = theme.ansi[3].hsla();
-        self.prompt.update(cx, |prompt, cx| prompt.set_held_color(held, cx));
+        self.prompt
+            .update(cx, |prompt, cx| prompt.set_held_color(held, cx));
         self.theme = theme;
         self.font_size_override = font_size_override;
         // A theme changes colours only; a size may change the heights.
@@ -798,7 +917,8 @@ impl AgentView {
         let measure = measure_of(self.font_size_override, cx);
         if measure != self.measure {
             self.measure = measure;
-            self.scroller.update(cx, |scroller, cx| scroller.remeasure_all(cx));
+            self.scroller
+                .update(cx, |scroller, cx| scroller.remeasure_all(cx));
         }
     }
 
@@ -817,13 +937,17 @@ impl AgentView {
                 }
             }),
             AgentUpdate::ClearDraft => self.prompt.update(cx, |prompt, cx| prompt.set_text("", cx)),
-            AgentUpdate::SetDraft(text) => self.prompt.update(cx, |prompt, cx| prompt.set_text(text, cx)),
+            AgentUpdate::SetDraft(text) => self
+                .prompt
+                .update(cx, |prompt, cx| prompt.set_text(text, cx)),
             AgentUpdate::SetDraftAt(text, cursor) => {
-                self.prompt.update(cx, |prompt, cx| prompt.set_text_at(text, *cursor, cx));
+                self.prompt
+                    .update(cx, |prompt, cx| prompt.set_text_at(text, *cursor, cx));
             }
             AgentUpdate::SendFirstIfUnchanged(text) => {
                 if self.prompt.read(cx).area().read(cx).text() == text.as_str() {
-                    self.agent.update(cx, |agent, cx| agent.send_first(text, cx));
+                    self.agent
+                        .update(cx, |agent, cx| agent.send_first(text, cx));
                 }
             }
         }
@@ -834,32 +958,41 @@ impl AgentView {
             PromptInputEvent::Submit(text) => {
                 let composing = self.prompt.read(cx).area().read(cx).composing();
                 let text = text.clone();
-                self.agent.update(cx, |agent, cx| agent.prompt(&text, composing, cx));
+                self.agent
+                    .update(cx, |agent, cx| agent.prompt(&text, composing, cx));
             }
             PromptInputEvent::Stop => self.agent.update(cx, |agent, cx| agent.cancel(cx)),
             PromptInputEvent::RemoveQueued => self.agent.update(cx, |agent, cx| agent.unqueue(cx)),
             PromptInputEvent::ResendQueued => self.agent.update(cx, |agent, cx| agent.resend(cx)),
             PromptInputEvent::SuggestionKey(key) => {
                 let key = completion_key_of(*key);
-                self.agent.update(cx, |agent, cx| agent.completion(Some(key), None, cx));
+                self.agent
+                    .update(cx, |agent, cx| agent.completion(Some(key), None, cx));
             }
             PromptInputEvent::SuggestionPressed(label) => {
                 let label = label.to_string();
-                self.agent.update(cx, |agent, cx| agent.completion(None, Some(&label), cx));
+                self.agent
+                    .update(cx, |agent, cx| agent.completion(None, Some(&label), cx));
             }
             PromptInputEvent::Footer(id) => {
                 let id = id.to_string();
-                self.agent.update(cx, |agent, cx| agent.footer_pressed(&id, cx));
+                self.agent
+                    .update(cx, |agent, cx| agent.footer_pressed(&id, cx));
             }
             PromptInputEvent::RemoveAttachment(key) => {
                 if let Some(key) = draft_key_of(key) {
-                    self.agent.update(cx, |agent, cx| agent.remove_attachment(key, cx));
+                    self.agent
+                        .update(cx, |agent, cx| agent.remove_attachment(key, cx));
                 }
             }
             PromptInputEvent::Action(key) => {
-                let choice = [ZoneChoice::Continue, ZoneChoice::Conversations, ZoneChoice::New]
-                    .into_iter()
-                    .find(|choice| choice.word() == key.as_ref());
+                let choice = [
+                    ZoneChoice::Continue,
+                    ZoneChoice::Conversations,
+                    ZoneChoice::New,
+                ]
+                .into_iter()
+                .find(|choice| choice.word() == key.as_ref());
                 self.agent.update(cx, |agent, cx| match choice {
                     Some(ZoneChoice::Continue) => agent.continue_conversation(cx),
                     Some(ZoneChoice::Conversations) => agent.ask_conversations(cx),
@@ -881,7 +1014,10 @@ impl AgentView {
         self.refresh_motion(cx);
         let after = self.stops(cx);
         let focused = window.focused(cx);
-        if focused.as_ref().is_some_and(|focused| before.contains(focused) && !after.contains(focused)) {
+        if focused
+            .as_ref()
+            .is_some_and(|focused| before.contains(focused) && !after.contains(focused))
+        {
             let prompt = self.prompt.read(cx).focus_handle(cx);
             window.focus(&prompt);
         }
@@ -892,11 +1028,13 @@ impl AgentView {
     /// then draws it where it is still wanted. Bytes that aren't an image
     /// GPUI knows stay without one, their icon shown.
     fn build_picture(&mut self, bytes: model::Bytes, cx: &mut Context<Self>) {
-        let Some(kind) = crate::agent::transcript::image_type(&bytes.0) else { return };
+        let Some(kind) = crate::agent::transcript::image_type(&bytes.0) else {
+            return;
+        };
         let source = bytes.0.clone();
-        let build = cx
-            .background_executor()
-            .spawn(async move { Arc::new(gpui::Image::from_bytes(image_format(kind), source.to_vec())) });
+        let build = cx.background_executor().spawn(async move {
+            Arc::new(gpui::Image::from_bytes(image_format(kind), source.to_vec()))
+        });
         cx.spawn(async move |this, cx| {
             let picture = build.await;
             this.update(cx, |view, cx| {
@@ -958,10 +1096,14 @@ impl AgentView {
         let clock = wall_clock();
         let limits = agent.model().limits_note(EpochSeconds(clock.as_secs()));
         let next_change = limits.as_ref().and_then(|view| view.next_change);
-        let note = footer_note_of(agent.model().usage_note(), limits.and_then(|view| view.shown));
+        let note = footer_note_of(
+            agent.model().usage_note(),
+            limits.and_then(|view| view.shown),
+        );
         let wanted = agent.model().drawn_images();
         let pictures = &self.pictures;
-        let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
+        let attachments =
+            attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
         for bytes in self.pictures.keep(&wanted) {
             self.build_picture(bytes, cx);
         }
@@ -978,8 +1120,14 @@ impl AgentView {
         self.time_limit(next_change, clock, cx);
         // The set (16 requests at most) as the handles were built from:
         // kept while it is the same, as while a message streams.
-        let keys = pending.iter().flat_map(|(entry, options)| options.iter().map(move |option| (*entry, option)));
-        if keys.eq(self.permissions.iter().map(|((entry, option), _)| (*entry, option))) {
+        let keys = pending
+            .iter()
+            .flat_map(|(entry, options)| options.iter().map(move |option| (*entry, option)));
+        if keys.eq(self
+            .permissions
+            .iter()
+            .map(|((entry, option), _)| (*entry, option)))
+        {
             return;
         }
         #[cfg(test)]
@@ -1001,15 +1149,21 @@ impl AgentView {
 
     /// The pending request whose button `handle` is, if it is one.
     fn permission_of(&self, handle: &FocusHandle) -> Option<EntryId> {
-        self.permissions.iter().find(|(_, own)| own == handle).map(|((entry, _), _)| *entry)
+        self.permissions
+            .iter()
+            .find(|(_, own)| own == handle)
+            .map(|((entry, _), _)| *entry)
     }
 
     /// Brings the block of the permission button Tab just focused into
     /// view; any other stop is in the prompt area, always shown.
     fn reveal_permission(&mut self, handle: &FocusHandle, cx: &mut Context<Self>) {
-        let Some(entry) = self.permission_of(handle) else { return };
+        let Some(entry) = self.permission_of(handle) else {
+            return;
+        };
         if let Some(block) = self.agent.read(cx).model().permission_block(entry) {
-            self.scroller.update(cx, |scroller, cx| scroller.reveal(block, cx));
+            self.scroller
+                .update(cx, |scroller, cx| scroller.reveal(block, cx));
         }
     }
 
@@ -1017,8 +1171,12 @@ impl AgentView {
     /// button whose block left the view gives focus to the prompt, as a
     /// stop that left the model does (`sync`). Nothing is answered.
     fn give_back(&mut self, in_view: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(focused) = window.focused(cx) else { return };
-        let Some(entry) = self.permission_of(&focused) else { return };
+        let Some(focused) = window.focused(cx) else {
+            return;
+        };
+        let Some(entry) = self.permission_of(&focused) else {
+            return;
+        };
         let block = self.agent.read(cx).model().permission_block(entry);
         if gives_back(block, &in_view) {
             let prompt = self.prompt.read(cx).focus_handle(cx);
@@ -1030,13 +1188,17 @@ impl AgentView {
     /// while it is pending.
     #[cfg(test)]
     pub fn permission_handle(&self, entry: EntryId, option: &str) -> Option<&FocusHandle> {
-        self.permissions.iter().find(|((own, id), _)| *own == entry && id == option).map(|(_, handle)| handle)
+        self.permissions
+            .iter()
+            .find(|((own, id), _)| *own == entry && id == option)
+            .map(|(_, handle)| handle)
     }
 
     fn submit(&mut self, _: &AgentSubmit, _: &mut Window, cx: &mut Context<Self>) {
         let area = self.prompt.read(cx).area().read(cx);
         let (text, composing) = (area.text().to_string(), area.composing());
-        self.agent.update(cx, |agent, cx| agent.prompt(&text, composing, cx));
+        self.agent
+            .update(cx, |agent, cx| agent.prompt(&text, composing, cx));
     }
 
     fn cancel(&mut self, _: &AgentCancel, _: &mut Window, cx: &mut Context<Self>) {
@@ -1054,18 +1216,21 @@ impl AgentView {
     /// `agent_continue`: as the Continue conversation button, nothing when
     /// it isn't offered.
     fn continue_conversation(&mut self, _: &AgentContinue, _: &mut Window, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.continue_conversation(cx));
+        self.agent
+            .update(cx, |agent, cx| agent.continue_conversation(cx));
     }
 
     /// `agent_conversations`: as the Conversations… button, for the zone's
     /// profile and directory.
     fn conversations(&mut self, _: &AgentConversations, _: &mut Window, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.ask_conversations(cx));
+        self.agent
+            .update(cx, |agent, cx| agent.ask_conversations(cx));
     }
 
     /// `agent_options`: the window's options palette on the zone.
     fn options(&mut self, _: &AgentOptions, _: &mut Window, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.ask_options(None, cx));
+        self.agent
+            .update(cx, |agent, cx| agent.ask_options(None, cx));
     }
 
     /// `agent_next_mode`: the mode after the current one.
@@ -1079,8 +1244,14 @@ impl AgentView {
     }
 
     /// `agent_clear_attachments`.
-    fn clear_attachments(&mut self, _: &AgentClearAttachments, _: &mut Window, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.clear_attachments(cx));
+    fn clear_attachments(
+        &mut self,
+        _: &AgentClearAttachments,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent
+            .update(cx, |agent, cx| agent.clear_attachments(cx));
     }
 
     /// Backspace in the prompt input, before the text area takes it (a
@@ -1094,7 +1265,9 @@ impl AgentView {
         }
         let selection = area.selection();
         let (at_start, selected) = (selection.end == 0, !selection.is_empty());
-        if self.agent.update(cx, |agent, cx| agent.backspace_at_start(at_start, selected, cx)) {
+        if self.agent.update(cx, |agent, cx| {
+            agent.backspace_at_start(at_start, selected, cx)
+        }) {
             cx.stop_propagation();
         }
     }
@@ -1107,9 +1280,13 @@ impl AgentView {
         if !self.prompt.read(cx).area().read(cx).is_focused(window) {
             return;
         }
-        if let model::Paste::Image(draft) = model::paste_plan(clipboard_of(cx.read_from_clipboard()), false) {
+        if let model::Paste::Image(draft) =
+            model::paste_plan(clipboard_of(cx.read_from_clipboard()), false)
+        {
             cx.stop_propagation();
-            self.agent.update(cx, |agent, cx| agent.attach_draft(draft, model::PASTED_IMAGE, cx));
+            self.agent.update(cx, |agent, cx| {
+                agent.attach_draft(draft, model::PASTED_IMAGE, cx)
+            });
         }
     }
 
@@ -1118,21 +1295,37 @@ impl AgentView {
     fn paste_image(&mut self, _: &AgentPasteImage, _: &mut Window, cx: &mut Context<Self>) {
         match model::paste_plan(clipboard_of(cx.read_from_clipboard()), true) {
             model::Paste::Image(draft) => {
-                self.agent.update(cx, |agent, cx| agent.attach_draft(draft, model::PASTED_IMAGE, cx));
+                self.agent.update(cx, |agent, cx| {
+                    agent.attach_draft(draft, model::PASTED_IMAGE, cx)
+                });
             }
-            model::Paste::Refused(why) => self.agent.update(cx, |_, cx| cx.emit(AttachRefused(why.text()))),
+            model::Paste::Refused(why) => self
+                .agent
+                .update(cx, |_, cx| cx.emit(AttachRefused(why.text()))),
             model::Paste::Text(_) | model::Paste::Nothing => {}
         }
     }
 
     fn copy_queued(&mut self, _: &CopyQueuedPrompt, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.agent.read(cx).model().queued_text().map(str::to_string) {
+        if let Some(text) = self
+            .agent
+            .read(cx)
+            .model()
+            .queued_text()
+            .map(str::to_string)
+        {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn copy_last(&mut self, _: &CopyLastAgentMessage, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.agent.read(cx).model().last_agent_message().map(str::to_string) {
+        if let Some(text) = self
+            .agent
+            .read(cx)
+            .model()
+            .last_agent_message()
+            .map(str::to_string)
+        {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -1149,7 +1342,9 @@ impl AgentView {
     /// with the link gesture it opens, asks first or says why not
     /// ([`link_press`], [`link_step`]); without it nothing happens.
     pub fn press_link(&mut self, target: &str, modifiers: Modifiers, cx: &mut Context<Self>) {
-        let Some(action) = link_press(target, &modifiers, links::plan_here) else { return };
+        let Some(action) = link_press(target, &modifiers, links::plan_here) else {
+            return;
+        };
         match link_step(target, action) {
             LinkStep::Open => {
                 let failed = links::open_reporting(target);
@@ -1162,7 +1357,10 @@ impl AgentView {
             }
             LinkStep::Confirm => {
                 let back = self.prompt.read(cx).focus_handle(cx);
-                cx.emit(ConfirmLink { uri: target.to_string(), back });
+                cx.emit(ConfirmLink {
+                    uri: target.to_string(),
+                    back,
+                });
             }
             LinkStep::Fail(text) => {
                 log::warn!("{text}");
@@ -1175,16 +1373,24 @@ impl AgentView {
         self.agent.update(cx, |agent, cx| agent.toggle_thoughts(cx));
     }
 
-    fn toggle_tool_details(&mut self, _: &ToggleAgentToolDetails, _: &mut Window, cx: &mut Context<Self>) {
-        self.agent.update(cx, |agent, cx| agent.toggle_tool_details(cx));
+    fn toggle_tool_details(
+        &mut self,
+        _: &ToggleAgentToolDetails,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent
+            .update(cx, |agent, cx| agent.toggle_tool_details(cx));
     }
 
     fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
-        self.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+        self.scroller
+            .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
     }
 
     fn page(&mut self, dir: PageDirection, cx: &mut Context<Self>) {
-        self.scroller.update(cx, |scroller, cx| scroller.scroll_page(dir, cx));
+        self.scroller
+            .update(cx, |scroller, cx| scroller.scroll_page(dir, cx));
     }
 
     /// The login row (decision 6): `brindle-ui`'s confirmation, one plain
@@ -1215,12 +1421,18 @@ impl AgentView {
                 })
                 .on_dismiss(move |_, cx| {
                     let plan = Some(plan_id.clone());
-                    dismissed.update(cx, |agent, cx| agent.dismiss_plan(plan, cx)).ok();
+                    dismissed
+                        .update(cx, |agent, cx| agent.dismiss_plan(plan, cx))
+                        .ok();
                 });
             let block = match &shown.summary {
-                Summary::Items { done, total, current } => {
-                    block.progress(format!("{done} of {total}")).current(current.clone().map(Into::into))
-                }
+                Summary::Items {
+                    done,
+                    total,
+                    current,
+                } => block
+                    .progress(format!("{done} of {total}"))
+                    .current(current.clone().map(Into::into)),
                 Summary::Markdown { title } => block.current(Some(title.clone().into())),
             };
             if !open {
@@ -1228,29 +1440,49 @@ impl AgentView {
             }
             let view = view.clone();
             let block = match &shown.parts {
-                PlanParts::Items { items, .. } => block.children(items.iter().enumerate().map(|(index, item)| {
-                    let text = response(
-                        view.clone(),
-                        element(&format!("item-{index}")),
-                        item.parts.iter().map(|part| part.block.clone()),
-                        code_font.clone(),
-                    );
-                    UiPlanItem::new(model::plan_status(&item.status))
-                        .high(item.priority == crate::agent::transcript::Priority::High)
-                        .child(text)
-                })),
+                PlanParts::Items { items, .. } => {
+                    block.children(items.iter().enumerate().map(|(index, item)| {
+                        let text = response(
+                            view.clone(),
+                            element(&format!("item-{index}")),
+                            item.parts.iter().map(|part| part.block.clone()),
+                            code_font.clone(),
+                        );
+                        UiPlanItem::new(model::plan_status(&item.status))
+                            .high(item.priority == crate::agent::transcript::Priority::High)
+                            .child(text)
+                    }))
+                }
                 PlanParts::Markdown { parts, path, .. } => block
-                    .child(response(view, element("text"), parts.iter().map(|part| part.block.clone()), code_font.clone()))
+                    .child(response(
+                        view,
+                        element("text"),
+                        parts.iter().map(|part| part.block.clone()),
+                        code_font.clone(),
+                    ))
                     .children(path.clone().map(|path| {
-                        div().text_size(gpui::rems(0.75)).text_color(muted).font_family(code_font.clone()).child(path)
+                        div()
+                            .text_size(gpui::rems(0.75))
+                            .text_color(muted)
+                            .font_family(code_font.clone())
+                            .child(path)
                     })),
             };
-            block.children(
-                model::left_out(&shown.parts)
-                    .map(|line| div().text_size(gpui::rems(0.75)).text_color(muted).child(line)),
-            )
+            block.children(model::left_out(&shown.parts).map(|line| {
+                div()
+                    .text_size(gpui::rems(0.75))
+                    .text_color(muted)
+                    .child(line)
+            }))
         });
-        Some(div().debug_selector(|| "agent-plans".into()).flex().flex_col().gap_1().children(blocks))
+        Some(
+            div()
+                .debug_selector(|| "agent-plans".into())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(blocks),
+        )
     }
 
     fn login_row(&self, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -1276,11 +1508,17 @@ impl AgentView {
                 let agent = self.agent.downgrade();
                 row = row.on_action(move |key: &ItemKey, _, cx| {
                     let method = key.as_str().to_string();
-                    agent.update(cx, |agent, cx| agent.choose_login(&method, cx)).ok();
+                    agent
+                        .update(cx, |agent, cx| agent.choose_login(&method, cx))
+                        .ok();
                 });
             }
             LoginRow::Running { .. } => {
-                row = row.action(ConfirmationAction::new(CANCEL_LOGIN).key("cancel").focus(&self.cancel_login));
+                row = row.action(
+                    ConfirmationAction::new(CANCEL_LOGIN)
+                        .key("cancel")
+                        .focus(&self.cancel_login),
+                );
                 let agent = self.agent.downgrade();
                 row = row.on_action(move |_: &ItemKey, _, cx| {
                     agent.update(cx, |agent, cx| agent.cancel_login(cx)).ok();
@@ -1288,7 +1526,11 @@ impl AgentView {
             }
         }
         let row = row.children(note.map(|note| {
-            div().debug_selector(|| "agent-login-note".into()).text_color(error).whitespace_normal().child(note)
+            div()
+                .debug_selector(|| "agent-login-note".into())
+                .text_color(error)
+                .whitespace_normal()
+                .child(note)
         }));
         Some(div().debug_selector(|| "agent-login".into()).child(row))
     }
@@ -1301,7 +1543,11 @@ impl AgentView {
         let (command, endpoint) = agent.names();
         let alert = agent.model().alert(command, &endpoint)?;
         let mono = Settings::get(cx).font().family;
-        let variant = if alert.destructive { AlertVariant::Destructive } else { AlertVariant::Default };
+        let variant = if alert.destructive {
+            AlertVariant::Destructive
+        } else {
+            AlertVariant::Default
+        };
         Some(
             div().debug_selector(|| "agent-alert".into()).child(
                 UiAlert::new(alert.text)
@@ -1318,7 +1564,12 @@ impl AgentView {
                         )
                     })
                     .when_some(alert.mono, |a, line| {
-                        a.child(div().debug_selector(|| "agent-alert-mono".into()).font_family(mono).child(line))
+                        a.child(
+                            div()
+                                .debug_selector(|| "agent-alert-mono".into())
+                                .font_family(mono)
+                                .child(line),
+                        )
                     }),
             ),
         )
@@ -1327,7 +1578,9 @@ impl AgentView {
 
 /// Draws block `ix` of the conversation, from the model as it is.
 fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::AnyElement {
-    let Some(entity) = view.upgrade() else { return div().into_any_element() };
+    let Some(entity) = view.upgrade() else {
+        return div().into_any_element();
+    };
     let this = entity.read(cx);
     let blocks = this.agent.read(cx).model().blocks().len();
     if ix == blocks
@@ -1335,7 +1588,9 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
     {
         return working_row(&row, Motion::step(cx));
     }
-    let Some(block) = this.agent.read(cx).model().blocks().get(ix).cloned() else { return div().into_any_element() };
+    let Some(block) = this.agent.read(cx).model().blocks().get(ix).cloned() else {
+        return div().into_any_element();
+    };
     let handles: Vec<(SharedString, FocusHandle)> = this
         .permissions
         .iter()
@@ -1346,7 +1601,10 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
     let code_font = Settings::get(cx).font().family;
     // A long diff's or output's runs read as one frame.
     let below = if let BlockBody::ToolDetail(part) = &block.body
-        && let Some(Block { body: BlockBody::ToolDetail(next), .. }) = this.agent.read(cx).model().blocks().get(ix + 1)
+        && let Some(Block {
+            body: BlockBody::ToolDetail(next),
+            ..
+        }) = this.agent.read(cx).model().blocks().get(ix + 1)
         && next.entry == part.entry
     {
         tool::continues_into(&part.part, Some(&next.part))
@@ -1354,14 +1612,32 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         false
     };
     let muted = cx.ui_theme().muted_foreground;
-    let picture = if let BlockBody::Attached { state: AttachedState::Image(bytes), .. } = &block.body {
+    let picture = if let BlockBody::Attached {
+        state: AttachedState::Image(bytes),
+        ..
+    } = &block.body
+    {
         this.pictures.get(bytes)
     } else {
         None
     };
-    let body = block_element(view.clone(), &block, &handles, colors, code_font, (below, muted), picture);
+    let body = block_element(
+        view.clone(),
+        &block,
+        &handles,
+        colors,
+        code_font,
+        (below, muted),
+        picture,
+    );
     let (top, bottom) = item_padding(&block);
-    div().px_3().when(top, |d| d.pt_1()).when(bottom, |d| d.pb_1()).w_full().child(body).into_any_element()
+    div()
+        .px_3()
+        .when(top, |d| d.pt_1())
+        .when(bottom, |d| d.pb_1())
+        .w_full()
+        .child(body)
+        .into_any_element()
 }
 
 /// The Earlier row's words.
@@ -1373,7 +1649,9 @@ const EARLIER_MESSAGES: &str = "Earlier messages";
 /// pressable to ask again. It takes no focus: shift-pageup scrolls it into
 /// view, which asks.
 fn earlier_row(view: &WeakEntity<AgentView>, cx: &mut App) -> gpui::AnyElement {
-    let Some(entity) = view.upgrade() else { return div().into_any_element() };
+    let Some(entity) = view.upgrade() else {
+        return div().into_any_element();
+    };
     let this = entity.read(cx);
     let (earlier, agent) = (this.earlier.clone(), this.agent.downgrade());
     let tokens = cx.ui_theme();
@@ -1392,7 +1670,11 @@ fn earlier_row(view: &WeakEntity<AgentView>, cx: &mut App) -> gpui::AnyElement {
         Earlier::None => row.into_any_element(),
         Earlier::Available { .. } => row.child(EARLIER_MESSAGES).into_any_element(),
         Earlier::Loading { .. } => row
-            .child(Loader::new().step(motion::loader_step(Motion::step(cx))).color(tokens.muted_foreground))
+            .child(
+                Spinner::new()
+                    .step(motion::spinner_step(Motion::step(cx)))
+                    .color(tokens.muted_foreground),
+            )
             .child(EARLIER_MESSAGES)
             .into_any_element(),
         Earlier::Failed { why, .. } => row
@@ -1437,16 +1719,24 @@ fn response(
         .link_modifiers(Modifiers::control())
         .on_link(move |link, modifiers, _, cx| {
             let target = link.target.clone();
-            view.update(cx, |view, cx| view.press_link(&target, modifiers, cx)).ok();
+            view.update(cx, |view, cx| view.press_link(&target, modifiers, cx))
+                .ok();
         })
-        .on_copy_code(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
+        .on_copy_code(|text, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
+        })
 }
 
 /// Writes the copy text of item `item` of tool call `entry` (a unified
 /// diff, an output's text) to the clipboard.
 fn copy_tool_item(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, cx: &mut App) {
     let Some(view) = view.upgrade() else { return };
-    let text = view.read(cx).agent.read(cx).model().tool_copy_text(entry, item);
+    let text = view
+        .read(cx)
+        .agent
+        .read(cx)
+        .model()
+        .tool_copy_text(entry, item);
     if let Some(text) = text {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
@@ -1467,12 +1757,18 @@ fn detail_element(
 ) -> gpui::AnyElement {
     let entry = shown.entry;
     match &shown.part {
-        DetailPart::Text { .. } => {
-            response(view.clone(), id, shown.text.iter().cloned(), code_font.clone()).into_any_element()
-        }
+        DetailPart::Text { .. } => response(
+            view.clone(),
+            id,
+            shown.text.iter().cloned(),
+            code_font.clone(),
+        )
+        .into_any_element(),
         DetailPart::Diff { item, head, rows } => {
             let (view, item) = (view.clone(), *item);
-            let diff = Diff::new(id, rows.iter().cloned()).font(code_font.clone()).joined(head.is_none(), below);
+            let diff = Diff::new(id, rows.iter().cloned())
+                .font(code_font.clone())
+                .joined(head.is_none(), below);
             match head {
                 Some(head) => diff
                     .header(head.op.clone(), head.path.clone(), head.from.clone())
@@ -1491,7 +1787,9 @@ fn detail_element(
         }
         DetailPart::Title { code } => CodeBlock::new(id, code.clone())
             .font(code_font.clone())
-            .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
+            .on_copy(|text, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
+            })
             .into_any_element(),
         DetailPart::Report { item, code } => {
             let (view, item) = (view.clone(), *item);
@@ -1500,12 +1798,12 @@ fn detail_element(
                 .on_copy(move |_, _, cx| copy_tool_item(&view, entry, item, cx))
                 .into_any_element()
         }
-        DetailPart::Raw { code, .. } => {
-            CodeBlock::new(id, code.clone())
-                .font(code_font.clone())
-                .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
-                .into_any_element()
-        }
+        DetailPart::Raw { code, .. } => CodeBlock::new(id, code.clone())
+            .font(code_font.clone())
+            .on_copy(|text, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
+            })
+            .into_any_element(),
         DetailPart::Locations { lines } => div()
             .debug_selector(|| "agent-tool-locations".into())
             .flex()
@@ -1515,9 +1813,11 @@ fn detail_element(
             .font_family(code_font.clone())
             .children(lines.iter().cloned())
             .into_any_element(),
-        DetailPart::Mark { text } => {
-            div().text_size(gpui::rems(0.75)).text_color(muted).child(text.clone()).into_any_element()
-        }
+        DetailPart::Mark { text } => div()
+            .text_size(gpui::rems(0.75))
+            .text_color(muted)
+            .child(text.clone())
+            .into_any_element(),
     }
 }
 
@@ -1531,7 +1831,8 @@ fn block_element(
     picture: Option<Arc<gpui::Image>>,
 ) -> gpui::AnyElement {
     let entry = block.entry;
-    let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
+    let id =
+        |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
     // One part of a message: a later part is set apart from the one above
     // it as a response's blocks are (`gap-3`), inside the same bubble; one
     // continuing a long table or list as its rows or items are.
@@ -1543,7 +1844,13 @@ fn block_element(
             .tooltip_for("Copy", None)
             .on_click(move |_, _, cx| {
                 let Some(view) = view.upgrade() else { return };
-                let text = view.read(cx).agent.read(cx).model().message_text(entry).map(str::to_string);
+                let text = view
+                    .read(cx)
+                    .agent
+                    .read(cx)
+                    .model()
+                    .message_text(entry)
+                    .map(str::to_string);
                 if let Some(text) = text {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
@@ -1555,54 +1862,109 @@ fn block_element(
                     .debug_selector(|| "agent-message-content".into())
                     .when(gap == PartGap::Block, |d| d.pt_3())
                     .when(gap == PartGap::Item, |d| d.pt_1())
-                    .child(div().debug_selector(move || format!("agent-part {}-{part}", entry.0)).child(content)),
+                    .child(
+                        div()
+                            .debug_selector(move || format!("agent-part {}-{part}", entry.0))
+                            .child(content),
+                    ),
             )
-            .action(div().debug_selector(|| "agent-message-copy".into()).child(copy))
+            .action(
+                div()
+                    .debug_selector(|| "agent-message-copy".into())
+                    .child(copy),
+            )
             .into_any_element()
     };
     match &block.body {
-        BlockBody::UserText { text } => message(view, MessageFrom::User, text.clone().into_any_element()),
+        BlockBody::UserText { text } => {
+            message(view, MessageFrom::User, text.clone().into_any_element())
+        }
         BlockBody::AgentPart { block: rich, .. } => {
-            let content = response(view.clone(), id("response"), [rich.clone()], code_font).into_any_element();
+            let content = response(view.clone(), id("response"), [rich.clone()], code_font)
+                .into_any_element();
             message(view, MessageFrom::Assistant, content)
         }
         BlockBody::Thought { blocks, open } => {
-            let content = response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font);
+            let content = response(
+                view.clone(),
+                id("thought-response"),
+                blocks.iter().cloned(),
+                code_font,
+            );
             Reasoning::new(id("thought"), *open)
                 .label("Thought")
                 .on_toggle(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_thought(entry, cx))).ok();
+                    view.update(cx, |view, cx| {
+                        view.agent
+                            .update(cx, |agent, cx| agent.toggle_thought(entry, cx))
+                    })
+                    .ok();
                 })
                 .child(content)
                 .into_any_element()
         }
-        BlockBody::Tool { kind, title, status, summary, review, state } => {
-            Tool::new(row_icon(*kind, *review), title.clone(), tool_status(*status))
-                .id(id("tool"))
-                .when_some(summary.clone(), |tool, summary| tool.summary(summary))
-                .open(state.open())
-                .on_toggle(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_tool(entry, cx))).ok();
-                })
-                .into_any_element()
-        }
-        BlockBody::ToolDetail(shown) => {
-            div().pt_1().child(detail_element(&view, id("detail"), shown, below, &code_font, muted)).into_any_element()
-        }
-        BlockBody::Permission { title, options, outcome, detail, .. } => {
+        BlockBody::Tool {
+            kind,
+            title,
+            status,
+            summary,
+            review,
+            state,
+        } => Tool::new(
+            row_icon(*kind, *review),
+            title.clone(),
+            tool_status(*status),
+        )
+        .id(id("tool"))
+        .when_some(summary.clone(), |tool, summary| tool.summary(summary))
+        .open(state.open())
+        .on_toggle(move |_, _, cx| {
+            view.update(cx, |view, cx| {
+                view.agent
+                    .update(cx, |agent, cx| agent.toggle_tool(entry, cx))
+            })
+            .ok();
+        })
+        .into_any_element(),
+        BlockBody::ToolDetail(shown) => div()
+            .pt_1()
+            .child(detail_element(
+                &view,
+                id("detail"),
+                shown,
+                below,
+                &code_font,
+                muted,
+            ))
+            .into_any_element(),
+        BlockBody::Permission {
+            title,
+            options,
+            outcome,
+            detail,
+            ..
+        } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,
-                Some(PermissionOutcome::Selected { option }) => match options.iter().find(|o| o.id.as_ref() == option) {
-                    Some(chosen) if allows(chosen.kind) => ConfirmationState::Accepted { label: chosen.name.clone() },
-                    Some(chosen) => ConfirmationState::Rejected { label: chosen.name.clone() },
-                    None => ConfirmationState::Accepted { label: option.clone().into() },
-                },
+                Some(PermissionOutcome::Selected { option }) => {
+                    match options.iter().find(|o| o.id.as_ref() == option) {
+                        Some(chosen) if allows(chosen.kind) => ConfirmationState::Accepted {
+                            label: chosen.name.clone(),
+                        },
+                        Some(chosen) => ConfirmationState::Rejected {
+                            label: chosen.name.clone(),
+                        },
+                        None => ConfirmationState::Accepted {
+                            label: option.clone().into(),
+                        },
+                    }
+                }
                 Some(PermissionOutcome::Cancelled) => ConfirmationState::Cancelled,
             };
             // Drawn as a risk while pending; the component draws an
             // answered one plain whatever its tone.
-            let mut confirmation =
-                Confirmation::new(id("permission"), title.clone(), state).tone(ConfirmationTone::Destructive);
+            let mut confirmation = Confirmation::new(id("permission"), title.clone(), state)
+                .tone(ConfirmationTone::Destructive);
             for option in options.iter().filter(|_| outcome.is_none()) {
                 let mut action = ConfirmationAction::new(option.name.clone())
                     .key(ItemKey::new(option.id.clone()))
@@ -1615,19 +1977,29 @@ fn block_element(
             // A pending request shows its call's detail inside its alert,
             // between the title and the buttons.
             let parts = detail.iter().enumerate().map(|(k, shown)| {
-                let below = tool::continues_into(&shown.part, detail.get(k + 1).map(|next| &next.part));
+                let below =
+                    tool::continues_into(&shown.part, detail.get(k + 1).map(|next| &next.part));
                 let id = ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
                 detail_element(&view, id, shown, below, &code_font, muted)
             });
             let parts: Vec<gpui::AnyElement> = parts.collect();
             confirmation
                 .when(!parts.is_empty(), |c| {
-                    c.child(div().debug_selector(|| "agent-permission-detail".into()).flex().flex_col().children(parts))
+                    c.child(
+                        div()
+                            .debug_selector(|| "agent-permission-detail".into())
+                            .flex()
+                            .flex_col()
+                            .children(parts),
+                    )
                 })
                 .on_action(move |key: &ItemKey, _, cx| {
                     let option = key.as_str().to_string();
-                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.answer(entry, &option, cx)))
-                        .ok();
+                    view.update(cx, |view, cx| {
+                        view.agent
+                            .update(cx, |agent, cx| agent.answer(entry, &option, cx))
+                    })
+                    .ok();
                 })
                 .into_any_element()
         }
@@ -1644,8 +2016,21 @@ fn block_element(
                 .child(text.clone())
                 .into_any_element()
         }
-        BlockBody::Attached { index, attachment, state } => {
-            let content = attached_element(view.clone(), entry, *index, attachment, state, picture, &code_font, muted);
+        BlockBody::Attached {
+            index,
+            attachment,
+            state,
+        } => {
+            let content = attached_element(
+                view.clone(),
+                entry,
+                *index,
+                attachment,
+                state,
+                picture,
+                &code_font,
+                muted,
+            );
             message(view, MessageFrom::User, content)
         }
     }
@@ -1673,7 +2058,8 @@ fn attached_element(
     code_font: &SharedString,
     muted: gpui::Hsla,
 ) -> gpui::AnyElement {
-    let id = |what: &str| ElementId::Name(format!("agent-attached-{what}-{}-{index}", entry.0).into());
+    let id =
+        |what: &str| ElementId::Name(format!("agent-attached-{what}-{}-{index}", entry.0).into());
     let line = |icon: Icon, name: String, detail: String| {
         div()
             .flex()
@@ -1685,32 +2071,60 @@ fn attached_element(
             .child(div().flex_none().text_color(muted).child(detail))
     };
     match attachment {
-        Attachment::Link { path, name } => {
-            line(Icon::FileText, name.clone(), path.clone()).debug_selector(|| "agent-attached-link".into()).into_any_element()
-        }
+        Attachment::Link { path, name } => line(Icon::FileText, name.clone(), path.clone())
+            .debug_selector(|| "agent-attached-link".into())
+            .into_any_element(),
         Attachment::Text { name, bytes, .. } | Attachment::Image { name, bytes, .. } => {
             let (icon, detail, selector) = match attachment {
-                Attachment::Image { kind, .. } => (Icon::Image, format!("{kind} · {}", model::size(*bytes)), "agent-attached-image"),
-                Attachment::Text { .. } | Attachment::Link { .. } => (Icon::Terminal, model::size(*bytes), "agent-attached-text"),
+                Attachment::Image { kind, .. } => (
+                    Icon::Image,
+                    format!("{kind} · {}", model::size(*bytes)),
+                    "agent-attached-image",
+                ),
+                Attachment::Text { .. } | Attachment::Link { .. } => {
+                    (Icon::Terminal, model::size(*bytes), "agent-attached-text")
+                }
             };
             let open = state.open();
             let row = line(icon, name.clone(), detail)
                 .id(id("row"))
                 .debug_selector(move || selector.into())
                 .cursor_pointer()
-                .child(IconElement::new(Icon::ChevronDown).size(gpui::rems(0.75)).color(muted).turn(if open { 0.5 } else { 0. }))
+                .child(
+                    IconElement::new(Icon::ChevronDown)
+                        .size(gpui::rems(0.75))
+                        .color(muted)
+                        .turn(if open { 0.5 } else { 0. }),
+                )
                 .on_click(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx))).ok();
+                    view.update(cx, |view, cx| {
+                        view.agent
+                            .update(cx, |agent, cx| agent.press_row(entry, index, cx))
+                    })
+                    .ok();
                 });
-            let words = |text: String| div().text_size(gpui::rems(0.75)).text_color(muted).child(text).into_any_element();
+            let words = |text: String| {
+                div()
+                    .text_size(gpui::rems(0.75))
+                    .text_color(muted)
+                    .child(text)
+                    .into_any_element()
+            };
             let below = match state {
                 AttachedState::Closed => Vec::new(),
-                AttachedState::Loading { got, total } => vec![words(model::loading_text(*got, *total))],
+                AttachedState::Loading { got, total } => {
+                    vec![words(model::loading_text(*got, *total))]
+                }
                 AttachedState::Text { text, total } => {
-                    let code = CodeBlock::new(id("code"), Code::new(Some(name.clone().into()), text.clone()))
-                        .font(code_font.clone())
-                        .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
-                        .into_any_element();
+                    let code = CodeBlock::new(
+                        id("code"),
+                        Code::new(Some(name.clone().into()), text.clone()),
+                    )
+                    .font(code_font.clone())
+                    .on_copy(|text, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
+                    })
+                    .into_any_element();
                     let line = model::long_text_line(text.len() as u64, *total).map(|line| {
                         div()
                             .debug_selector(|| "agent-attached-long".into())
@@ -1723,7 +2137,13 @@ fn attached_element(
                 AttachedState::Gone(why) => vec![words(why.clone())],
                 AttachedState::Undrawable => vec![words(model::UNDRAWABLE.into())],
             };
-            div().flex().flex_col().gap_1().child(row).children(below).into_any_element()
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(row)
+                .children(below)
+                .into_any_element()
         }
     }
 }
@@ -1732,7 +2152,11 @@ fn attached_element(
 /// [`PICTURE_HEIGHT`], laid out from its header so nothing moves when GPUI
 /// has decoded it, the image scaled whole into it and never up. Empty
 /// while its picture is built.
-fn picture_element(id: ElementId, bytes: &model::Bytes, picture: Option<Arc<gpui::Image>>) -> gpui::AnyElement {
+fn picture_element(
+    id: ElementId,
+    bytes: &model::Bytes,
+    picture: Option<Arc<gpui::Image>>,
+) -> gpui::AnyElement {
     let most = gpui::rems(PICTURE_HEIGHT);
     let height = match model::image_size(&bytes.0) {
         // Its height in the zone's pixels, but no taller than the most.
@@ -1746,7 +2170,10 @@ fn picture_element(id: ElementId, bytes: &model::Bytes, picture: Option<Arc<gpui
         .h(height)
         .max_h(most)
         .when_some(picture, |d, picture| {
-            d.child(gpui::StyledImage::object_fit(gpui::img(picture).size_full(), gpui::ObjectFit::ScaleDown))
+            d.child(gpui::StyledImage::object_fit(
+                gpui::img(picture).size_full(),
+                gpui::ObjectFit::ScaleDown,
+            ))
         })
         .into_any_element()
 }
@@ -1787,7 +2214,10 @@ impl gpui::Element for RemScope {
         cx: &mut App,
     ) -> (gpui::LayoutId, ()) {
         let child = &mut self.child;
-        (window.with_rem_size(Some(self.size), |window| child.request_layout(window, cx)), ())
+        (
+            window.with_rem_size(Some(self.size), |window| child.request_layout(window, cx)),
+            (),
+        )
     }
 
     fn prepaint(
@@ -1872,23 +2302,30 @@ impl Render for AgentView {
                 this.agent.update(cx, |agent, cx| agent.toggle_plan(cx));
             }))
             .on_action(cx.listener(|this, _: &AgentDismissPlan, _, cx| {
-                this.agent.update(cx, |agent, cx| agent.dismiss_plan(None, cx));
+                this.agent
+                    .update(cx, |agent, cx| agent.dismiss_plan(None, cx));
             }))
             // A link shows the pointing hand only while ctrl is held: a
             // modifiers change with the pointer still reaches only the
             // focused path (the prompt input, inside this), so the frame is
             // drawn again here for the links' pointer to follow it, when
             // the gesture flipped and only then (decision 6).
-            .on_modifiers_changed(cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, cx| {
-                if let Some(now) = link_gesture_flip(this.link_gesture, &event.modifiers) {
-                    this.link_gesture = now;
-                    cx.notify();
-                }
-            }))
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    if let Some(now) = link_gesture_flip(this.link_gesture, &event.modifiers) {
+                        this.link_gesture = now;
+                        cx.notify();
+                    }
+                },
+            ))
             .on_action(cx.listener(|this, _: &AgentScrollToBottom, _, cx| this.scroll_to_end(cx)))
             .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| this.scroll_to_end(cx)))
-            .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| this.page(PageDirection::Up, cx)))
-            .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| this.page(PageDirection::Down, cx)))
+            .on_action(
+                cx.listener(|this, _: &ScrollPageUp, _, cx| this.page(PageDirection::Up, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ScrollPageDown, _, cx| this.page(PageDirection::Down, cx)),
+            )
             .size_full()
             .min_h_0()
             .bg(bg)
@@ -1902,7 +2339,8 @@ impl Render for AgentView {
                     .on_step({
                         let view = cx.weak_entity();
                         move |handle, _, cx| {
-                            view.update(cx, |this, cx| this.reveal_permission(handle, cx)).ok();
+                            view.update(cx, |this, cx| this.reveal_permission(handle, cx))
+                                .ok();
                         }
                     })
                     .size_full()
@@ -1929,7 +2367,14 @@ impl Render for AgentView {
                             .opacity(0.8)
                             .child(note)
                     }))
-                    .child(div().flex_1().min_h_0().flex().flex_col().child(self.scroller.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.scroller.clone()),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -1951,7 +2396,9 @@ impl Render for AgentView {
                                     .rounded(tokens.radius_md())
                                     .border_1()
                                     .border_color(gpui::transparent_black())
-                                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(ring))
+                                    .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                                        style.border_color(ring)
+                                    })
                                     .child(self.prompt.clone()),
                             ),
                     ),
@@ -1959,9 +2406,13 @@ impl Render for AgentView {
             // Files dropped anywhere on the zone (decision 8).
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 let paths = paths.paths().to_vec();
-                this.agent.update(cx, |agent, cx| agent.drop_paths(paths, cx));
+                this.agent
+                    .update(cx, |agent, cx| agent.drop_paths(paths, cx));
             }));
-        RemScope { size, child: content.into_any_element() }
+        RemScope {
+            size,
+            child: content.into_any_element(),
+        }
     }
 }
 

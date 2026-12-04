@@ -24,7 +24,11 @@ pub struct ListNav {
 
 impl ListNav {
     pub fn new(count: usize, wrap: bool) -> Self {
-        Self { highlight: None, count, wrap }
+        Self {
+            highlight: None,
+            count,
+            wrap,
+        }
     }
 
     /// Highlights the next enabled option (the first one when nothing is
@@ -41,7 +45,9 @@ impl ListNav {
     ///
     /// [`next`]: ListNav::next
     pub fn prev(&mut self, enabled: impl Fn(usize) -> bool) -> Option<usize> {
-        let start = self.highlight.map_or(self.count as isize - 1, |ix| ix as isize - 1);
+        let start = self
+            .highlight
+            .map_or(self.count as isize - 1, |ix| ix as isize - 1);
         self.pick(self.walk(start, -1), enabled)
     }
 
@@ -68,7 +74,11 @@ impl ListNav {
     }
 
     /// Moves the highlight to the first enabled candidate, if any.
-    fn pick(&mut self, mut candidates: impl Iterator<Item = usize>, enabled: impl Fn(usize) -> bool) -> Option<usize> {
+    fn pick(
+        &mut self,
+        mut candidates: impl Iterator<Item = usize>,
+        enabled: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
         if let Some(ix) = candidates.find(|ix| enabled(*ix)) {
             self.highlight = Some(ix);
         }
@@ -119,7 +129,8 @@ impl Typeahead {
     /// Whether a character typed at `now` extends the query. A select
     /// uses it to let space continue a search instead of choosing.
     pub fn is_searching(&self, now: Instant) -> bool {
-        self.last.is_some_and(|last| now.saturating_duration_since(last) <= TYPEAHEAD_TIMEOUT)
+        self.last
+            .is_some_and(|last| now.saturating_duration_since(last) <= TYPEAHEAD_TIMEOUT)
     }
 
     /// Forgets the query, as when the list closes.
@@ -162,7 +173,13 @@ pub fn typeahead_find<S: AsRef<str>>(
     current: Option<usize>,
     enabled: impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    find_in(query, labels.len(), |ix| Some(labels[ix].as_ref()), current, enabled)
+    find_in(
+        query,
+        labels.len(),
+        |ix| Some(labels[ix].as_ref()),
+        current,
+        enabled,
+    )
 }
 
 /// [`typeahead_find`] over rows of which some have no label (a menu's
@@ -173,7 +190,13 @@ pub fn typeahead_find_labelled<S: AsRef<str>>(
     current: Option<usize>,
     enabled: impl Fn(usize) -> bool,
 ) -> Option<usize> {
-    find_in(query, labels.len(), |ix| labels[ix].as_ref().map(AsRef::as_ref), current, enabled)
+    find_in(
+        query,
+        labels.len(),
+        |ix| labels[ix].as_ref().map(AsRef::as_ref),
+        current,
+        enabled,
+    )
 }
 
 /// The search both finds share, over `count` rows whose labels `label`
@@ -194,9 +217,9 @@ fn find_in<'a>(
         Some(ix) => ix,
         None => 0,
     };
-    (0..count)
-        .map(|step| (start + step) % count)
-        .find(|&ix| enabled(ix) && label(ix).is_some_and(|label| starts_with_ignoring_case(label, &query)))
+    (0..count).map(|step| (start + step) % count).find(|&ix| {
+        enabled(ix) && label(ix).is_some_and(|label| starts_with_ignoring_case(label, &query))
+    })
 }
 
 fn starts_with_ignoring_case(label: &str, query_lowercase: &[char]) -> bool {
@@ -284,7 +307,10 @@ mod tests {
         assert!(typeahead.is_searching(t0 + Duration::from_millis(2999)));
         assert!(!typeahead.is_searching(t0 + Duration::from_millis(3000)));
         // Upper case is kept; matching ignores case.
-        assert_eq!(typeahead.push('T', t0 + Duration::from_millis(2500)), "fooT");
+        assert_eq!(
+            typeahead.push('T', t0 + Duration::from_millis(2500)),
+            "fooT"
+        );
     }
 
     #[test]
@@ -352,7 +378,13 @@ mod tests {
         assert_eq!(typeahead_find_labelled("a", &labels, Some(2), ALL), Some(0));
         assert_eq!(typeahead_find_labelled("ap", &labels, None, ALL), Some(2));
         assert_eq!(typeahead_find_labelled("b", &labels, None, ALL), None);
-        assert_eq!(typeahead_find_labelled("a", &[None::<&str>, None], None, ALL), None);
-        assert_eq!(typeahead_find_labelled("a", &[] as &[Option<&str>], None, ALL), None);
+        assert_eq!(
+            typeahead_find_labelled("a", &[None::<&str>, None], None, ALL),
+            None
+        );
+        assert_eq!(
+            typeahead_find_labelled("a", &[] as &[Option<&str>], None, ALL),
+            None
+        );
     }
 }

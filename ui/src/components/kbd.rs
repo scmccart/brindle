@@ -12,8 +12,8 @@
 //! A keycap handles no pointer events and takes no focus.
 
 use gpui::{
-    App, FontWeight, Hsla, IntoElement, ParentElement, Refineable, Rems, RenderOnce, SharedString, StyleRefinement,
-    Styled, Window, div, rems,
+    App, FontWeight, Hsla, IntoElement, ParentElement, Refineable, Rems, RenderOnce, SharedString,
+    StyleRefinement, Styled, Window, div, rems,
 };
 
 use crate::theme::{ActiveTheme, Tokens};
@@ -91,7 +91,11 @@ pub struct Kbd {
 
 impl Kbd {
     pub fn new(keys: impl Into<SharedString>) -> Self {
-        Self { keys: keys.into(), colors: None, style: StyleRefinement::default() }
+        Self {
+            keys: keys.into(),
+            colors: None,
+            style: StyleRefinement::default(),
+        }
     }
 
     /// Draws the keycaps in `background` and `foreground` instead of the
@@ -112,7 +116,11 @@ impl RenderOnce for Kbd {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = kbd_style(&cx.ui_theme());
         let (background, foreground) = self.colors.unwrap_or((style.background, style.foreground));
-        let mut group = div().flex().flex_none().items_center().gap(style.stroke_gap);
+        let mut group = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(style.stroke_gap);
         for stroke in keycaps(&self.keys) {
             let mut strokes = div().flex().items_center().gap(style.key_gap);
             for cap in stroke {
@@ -150,7 +158,10 @@ mod tests {
     }
 
     fn owned(strokes: &[&[&str]]) -> Vec<Vec<String>> {
-        strokes.iter().map(|s| s.iter().map(|k| k.to_string()).collect()).collect()
+        strokes
+            .iter()
+            .map(|s| s.iter().map(|k| k.to_string()).collect())
+            .collect()
     }
 
     #[test]
@@ -161,7 +172,10 @@ mod tests {
 
     #[test]
     fn strokes_split_on_spaces() {
-        assert_eq!(split("ctrl-k ctrl-c"), owned(&[&["ctrl", "k"], &["ctrl", "c"]]));
+        assert_eq!(
+            split("ctrl-k ctrl-c"),
+            owned(&[&["ctrl", "k"], &["ctrl", "c"]])
+        );
     }
 
     #[test]
@@ -195,7 +209,10 @@ mod tests {
         assert_eq!((s.background, s.foreground), (t.muted, t.muted_foreground));
         assert_eq!((s.height, s.min_width), (rems(1.25), rems(1.25)));
         assert_eq!((s.text_size, s.radius), (rems(0.75), t.radius_sm()));
-        assert!(s.stroke_gap.0 > s.key_gap.0, "strokes are further apart than the keys of one");
+        assert!(
+            s.stroke_gap.0 > s.key_gap.0,
+            "strokes are further apart than the keys of one"
+        );
     }
 
     #[test]

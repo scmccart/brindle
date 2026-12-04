@@ -79,7 +79,10 @@ impl ToolBook {
 /// [`ToolBook::tools`] always equals (OpenSpec change
 /// `agents-checkpoint-deltas`, decision 2), and how a restored session
 /// rebuilds it.
-pub(in crate::acp) fn tool_index(transcript: &Transcript, epoch: EntryId) -> BTreeMap<String, EntryId> {
+pub(in crate::acp) fn tool_index(
+    transcript: &Transcript,
+    epoch: EntryId,
+) -> BTreeMap<String, EntryId> {
     transcript
         .entries()
         .filter(|(id, _)| *id >= epoch)
@@ -146,8 +149,10 @@ impl DiffMemo {
     /// Replaces `entry`'s digests with `kept`'s, by item index.
     pub(in crate::acp) fn keep(&mut self, entry: EntryId, kept: Vec<(u32, u64)>) {
         self.digests.retain(|(id, _), _| *id != entry);
-        self.digests
-            .extend(kept.into_iter().map(|(index, digest)| ((entry, index), digest)));
+        self.digests.extend(
+            kept.into_iter()
+                .map(|(index, digest)| ((entry, index), digest)),
+        );
     }
 
     fn forget_through(&mut self, through: EntryId) {
@@ -528,7 +533,11 @@ impl Step<'_> {
                 ToolItemForm::Unknown { kind } => {
                     text_item(&format!("[content Brindle doesn't show: {kind}]"))
                 }
-                ToolItemForm::RawDiff { path, old: was, new } => {
+                ToolItemForm::RawDiff {
+                    path,
+                    old: was,
+                    new,
+                } => {
                     // The same texts at the same item reuse the kept diff
                     // rather than diffing them again (decision 11).
                     let digest = DiffMemo::digest(&path, was.as_deref(), &new);
@@ -787,7 +796,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn a_diff_becomes_a_file_change_and_a_resent_list_emits_nothing() {
         let mut agent = Agent::ready();
@@ -885,7 +893,6 @@ mod tests {
         );
     }
 
-
     #[test]
     fn codexs_meta_output_ends_as_one_output_with_its_exit() {
         let mut agent = Agent::ready();
@@ -913,7 +920,10 @@ mod tests {
                 ..ToolOutputItem::default()
             })]
         );
-        assert!(agent.s.process.book.outputs.is_empty(), "closed at its exit");
+        assert!(
+            agent.s.process.book.outputs.is_empty(),
+            "closed at its exit"
+        );
         // Output for a terminal nothing opened opens one on its call (flag 16).
         agent.feed(&tool_call("c2", "Read", "in_progress"));
         agent.feed(&meta(
@@ -1202,7 +1212,11 @@ mod tests {
             step.add_text(RunKind::Agent, &filler);
         }
         let out = step.finish();
-        assert!(out.events.iter().any(|event| matches!(event, Event::Trimmed { .. })));
+        assert!(
+            out.events
+                .iter()
+                .any(|event| matches!(event, Event::Trimmed { .. }))
+        );
         for event in &out.events {
             agent.client.apply(event).expect("the client folds");
         }
@@ -1215,7 +1229,11 @@ mod tests {
         agent.feed(&initialized(id, both()));
         let resume = agent.last("session/resume")["id"].as_u64().expect("an id");
         agent.feed(&result(resume, json!({})));
-        assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{:?}", agent.s.phase());
+        assert!(
+            matches!(agent.s.phase(), Phase::Ready { .. }),
+            "{:?}",
+            agent.s.phase()
+        );
     }
 
     fn assert_indexed(agent: &Agent, after: &str) {
@@ -1228,8 +1246,10 @@ mod tests {
     }
 
     fn diff_update(call: &str, old: &str, new: &str) -> String {
-        update(json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
-            "content": [diff_item("/w/notes.txt", old, new)]}))
+        update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+            "content": [diff_item("/w/notes.txt", old, new)]}),
+        )
     }
 
     /// Design 2's invariant over random steps: tool calls with repeated
@@ -1293,7 +1313,10 @@ mod tests {
                 assert_indexed(&agent, what);
             }
         }
-        assert!(trims >= 10 && restarts > 300, "{trims} trims, {restarts} restarts");
+        assert!(
+            trims >= 10 && restarts > 300,
+            "{trims} trims, {restarts} restarts"
+        );
     }
 
     #[test]
@@ -1311,7 +1334,10 @@ mod tests {
         agent.feed(&tool_call("c1", "Edit again", "pending"));
         let (second, entry) = agent.last_entry();
         assert!(second >= epoch && matches!(entry, Entry::Tool { .. }));
-        assert_eq!(agent.s.process.book.tools, BTreeMap::from([("c1".to_owned(), second)]));
+        assert_eq!(
+            agent.s.process.book.tools,
+            BTreeMap::from([("c1".to_owned(), second)])
+        );
         assert!(matches!(
             agent.s.transcript.entry(first),
             Some(Entry::Tool { title, .. }) if title == "Edit"
@@ -1330,7 +1356,11 @@ mod tests {
         ] {
             assert_ne!(digest, other);
         }
-        assert_eq!(digest, DiffMemo::digest("/w/a", Some("a\n"), "b\n"), "fixed keys");
+        assert_eq!(
+            digest,
+            DiffMemo::digest("/w/a", Some("a\n"), "b\n"),
+            "fixed keys"
+        );
         let change = ToolItem::Diff(FileChange {
             op: FileOp::Modify,
             path: "/w/a".into(),
@@ -1341,13 +1371,37 @@ mod tests {
         let mut memo = DiffMemo::default();
         memo.keep(EntryId(3), vec![(1, digest)]);
         assert_eq!(memo.reused(EntryId(3), 1, digest, &old), Some(change));
-        assert_eq!(memo.reused(EntryId(3), 1, digest ^ 1, &old), None, "other texts");
-        assert_eq!(memo.reused(EntryId(3), 0, digest, &old), None, "another item");
-        assert_eq!(memo.reused(EntryId(4), 1, digest, &old), None, "another entry");
+        assert_eq!(
+            memo.reused(EntryId(3), 1, digest ^ 1, &old),
+            None,
+            "other texts"
+        );
+        assert_eq!(
+            memo.reused(EntryId(3), 0, digest, &old),
+            None,
+            "another item"
+        );
+        assert_eq!(
+            memo.reused(EntryId(4), 1, digest, &old),
+            None,
+            "another entry"
+        );
         memo.keep(EntryId(3), vec![(0, digest), (2, digest)]);
-        assert_eq!(memo.reused(EntryId(3), 1, digest, &old), None, "keep replaces");
-        assert_eq!(memo.reused(EntryId(3), 0, digest, &old), None, "the item isn't a diff");
-        assert_eq!(memo.reused(EntryId(3), 2, digest, &old), None, "past the items");
+        assert_eq!(
+            memo.reused(EntryId(3), 1, digest, &old),
+            None,
+            "keep replaces"
+        );
+        assert_eq!(
+            memo.reused(EntryId(3), 0, digest, &old),
+            None,
+            "the item isn't a diff"
+        );
+        assert_eq!(
+            memo.reused(EntryId(3), 2, digest, &old),
+            None,
+            "past the items"
+        );
         assert_eq!(memo, DiffMemo::default(), "equal whatever it holds");
     }
 
@@ -1387,12 +1441,19 @@ mod tests {
         };
         assert_eq!(
             change.hunks[0].lines,
-            [DiffLine::Removed("apple".into()), DiffLine::Added("cherry".into())]
+            [
+                DiffLine::Removed("apple".into()),
+                DiffLine::Added("cherry".into())
+            ]
         );
         let entry = agent.s.process.book.tools["c1"];
         assert_eq!(
             agent.s.process.book.diffs.digest_at(entry, 0),
-            Some(DiffMemo::digest("/w/notes.txt", Some("apple\n"), "cherry\n"))
+            Some(DiffMemo::digest(
+                "/w/notes.txt",
+                Some("apple\n"),
+                "cherry\n"
+            ))
         );
     }
 
@@ -1421,7 +1482,9 @@ mod tests {
         agent.turn("edit");
         agent.feed(&tool_call("c1", "Edit", "in_progress"));
         agent.feed(&diff_update("c1", "apple\n", "banana\n"));
-        let bytes = crate::acp::checkpoint::encode(&agent.s).expect("it fits").bytes;
+        let bytes = crate::acp::checkpoint::encode(&agent.s)
+            .expect("it fits")
+            .bytes;
         agent.s = crate::acp::checkpoint::decode(&bytes, agent.now).expect("it decodes");
         assert!(agent.s.process.book.diffs.is_empty());
         let out = agent.feed(&diff_update("c1", "apple\n", "banana\n"));

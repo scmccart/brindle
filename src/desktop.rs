@@ -57,7 +57,9 @@ fn request_on(
     windows: bool,
 ) -> Result<Option<Request>, &'static str> {
     if windows && prefix.is_some() && (install || uninstall) {
-        return Err("--prefix isn't used on Windows: install Brindle with WinGet (winget install scmccart.brindle), or run brindle.exe from anywhere");
+        return Err(
+            "--prefix isn't used on Windows: install Brindle with WinGet (winget install scmccart.brindle), or run brindle.exe from anywhere",
+        );
     }
     let command = match (install, uninstall) {
         (true, true) => return Err("--install-desktop and --uninstall-desktop are exclusive"),
@@ -112,7 +114,8 @@ pub fn entry_path(data: &Path) -> PathBuf {
 }
 
 pub fn icon_path(data: &Path) -> PathBuf {
-    data.join("icons/hicolor/scalable/apps").join(format!("{APP_ID}.svg"))
+    data.join("icons/hicolor/scalable/apps")
+        .join(format!("{APP_ID}.svg"))
 }
 
 pub fn install(data: &Path, exe: &Path) -> Result<()> {
@@ -134,7 +137,9 @@ pub fn uninstall(data: &Path) -> Result<()> {
         match std::fs::remove_file(&path) {
             Ok(()) => println!("removed {}", path.display()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err).with_context(|| format!("can't remove {}", path.display())),
+            Err(err) => {
+                return Err(err).with_context(|| format!("can't remove {}", path.display()));
+            }
         }
     }
     refresh_caches(data);
@@ -146,7 +151,10 @@ pub fn uninstall(data: &Path) -> Result<()> {
 fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let dir = path.parent().expect("install paths have a parent");
     std::fs::create_dir_all(dir).with_context(|| format!("can't create {}", dir.display()))?;
-    let name = path.file_name().expect("install paths have a file name").to_string_lossy();
+    let name = path
+        .file_name()
+        .expect("install paths have a file name")
+        .to_string_lossy();
     let tmp = dir.join(format!(".{name}.tmp"));
     std::fs::write(&tmp, contents)
         .and_then(|()| std::fs::rename(&tmp, path))
@@ -209,11 +217,19 @@ pub fn quote_exec(path: &Path) -> String {
 fn refresh_caches(data: &Path) {
     let applications = data.join("applications");
     if applications.is_dir() {
-        run_tool("update-desktop-database", &["-q".as_ref(), applications.as_os_str()]);
+        run_tool(
+            "update-desktop-database",
+            &["-q".as_ref(), applications.as_os_str()],
+        );
     }
     let hicolor = data.join("icons/hicolor");
     if hicolor.join("icon-theme.cache").exists() {
-        let args = ["-q".as_ref(), "-t".as_ref(), "-f".as_ref(), hicolor.as_os_str()];
+        let args = [
+            "-q".as_ref(),
+            "-t".as_ref(),
+            "-f".as_ref(),
+            hicolor.as_os_str(),
+        ];
         run_tool("gtk-update-icon-cache", &args);
     }
 }
@@ -253,19 +269,26 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("brindle-desktop-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("brindle-desktop-{}-{name}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         dir
     }
 
     #[test]
     fn plain_path_is_not_quoted() {
-        assert_eq!(quote_exec(Path::new("/home/u/.cargo/bin/brindle")), "/home/u/.cargo/bin/brindle");
+        assert_eq!(
+            quote_exec(Path::new("/home/u/.cargo/bin/brindle")),
+            "/home/u/.cargo/bin/brindle"
+        );
     }
 
     #[test]
     fn path_with_space_is_quoted() {
-        assert_eq!(quote_exec(Path::new("/opt/my apps/brindle")), "\"/opt/my apps/brindle\"");
+        assert_eq!(
+            quote_exec(Path::new("/opt/my apps/brindle")),
+            "\"/opt/my apps/brindle\""
+        );
     }
 
     #[test]
@@ -276,7 +299,10 @@ mod tests {
 
     #[test]
     fn percent_is_doubled() {
-        assert_eq!(quote_exec(Path::new("/opt/100%/brindle")), "/opt/100%%/brindle");
+        assert_eq!(
+            quote_exec(Path::new("/opt/100%/brindle")),
+            "/opt/100%%/brindle"
+        );
     }
 
     #[test]
@@ -297,7 +323,10 @@ mod tests {
     #[test]
     fn prefix_targets_share() {
         let data = data_dir(Some(Path::new("/usr/local"))).unwrap();
-        assert_eq!(entry_path(&data), Path::new("/usr/local/share/applications/brindle.desktop"));
+        assert_eq!(
+            entry_path(&data),
+            Path::new("/usr/local/share/applications/brindle.desktop")
+        );
         assert_eq!(
             icon_path(&data),
             Path::new("/usr/local/share/icons/hicolor/scalable/apps/brindle.svg")
@@ -321,7 +350,13 @@ mod tests {
         // No temp files left behind.
         let leftovers = std::fs::read_dir(data.join("applications"))
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".tmp")
+            })
             .count();
         assert_eq!(leftovers, 0);
 
@@ -355,17 +390,24 @@ mod tests {
         assert!(err.contains("winget install"), "{err}");
         assert!(request_on(false, true, prefix.clone(), true).is_err());
         // Without a desktop command it is the usual stray-prefix error.
-        assert_eq!(request_on(false, false, prefix.clone(), true), request_on(false, false, prefix, false));
+        assert_eq!(
+            request_on(false, false, prefix.clone(), true),
+            request_on(false, false, prefix, false)
+        );
         assert_eq!(
             request_on(true, false, None, true),
-            Ok(Some(Request { command: DesktopCommand::Install, prefix: None }))
+            Ok(Some(Request {
+                command: DesktopCommand::Install,
+                prefix: None
+            }))
         );
     }
 
     #[test]
     fn a_verbatim_disk_path_loses_its_prefix() {
         assert_eq!(
-            without_verbatim_prefix(r"\\?\C:\Users\me\AppData\Local\brindle\brindle.exe").as_deref(),
+            without_verbatim_prefix(r"\\?\C:\Users\me\AppData\Local\brindle\brindle.exe")
+                .as_deref(),
             Some(r"C:\Users\me\AppData\Local\brindle\brindle.exe")
         );
     }
@@ -380,7 +422,13 @@ mod tests {
 
     #[test]
     fn a_plain_path_is_left_alone() {
-        for plain in [r"C:\Tools\brindle.exe", r"\\server\share\brindle.exe", r"\\.\pipe\x", "/usr/bin/brindle", ""] {
+        for plain in [
+            r"C:\Tools\brindle.exe",
+            r"\\server\share\brindle.exe",
+            r"\\.\pipe\x",
+            "/usr/bin/brindle",
+            "",
+        ] {
             assert_eq!(without_verbatim_prefix(plain), None, "{plain}");
         }
     }
@@ -391,12 +439,18 @@ mod tests {
         assert_eq!(request(false, false, None), Ok(None));
         assert_eq!(
             request(true, false, None),
-            Ok(Some(Request { command: DesktopCommand::Install, prefix: None }))
+            Ok(Some(Request {
+                command: DesktopCommand::Install,
+                prefix: None
+            }))
         );
         let prefix = Some(PathBuf::from("/usr/local"));
         assert_eq!(
             request(false, true, prefix.clone()),
-            Ok(Some(Request { command: DesktopCommand::Uninstall, prefix: prefix.clone() }))
+            Ok(Some(Request {
+                command: DesktopCommand::Uninstall,
+                prefix: prefix.clone()
+            }))
         );
         assert!(request(false, false, prefix).is_err());
         assert!(request(true, true, None).is_err());
@@ -410,12 +464,15 @@ mod start_menu {
 
     use anyhow::{Context as _, Result, anyhow};
     use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, IPersistFile,
     };
     use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-    use windows::Win32::UI::Shell::{FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
-    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
+    };
     use windows::core::{HSTRING, Interface as _};
 
     /// `Brindle.lnk` in the user's Start Menu Programs folder.
@@ -424,7 +481,9 @@ mod start_menu {
         unsafe {
             let path = SHGetKnownFolderPath(&FOLDERID_Programs, KF_FLAG_DEFAULT, None)
                 .context("can't find the Start Menu Programs folder")?;
-            let dir = path.to_string().map_err(|err| anyhow!("Start Menu Programs folder: {err}"));
+            let dir = path
+                .to_string()
+                .map_err(|err| anyhow!("Start Menu Programs folder: {err}"));
             CoTaskMemFree(Some(path.0 as *const _));
             Ok(PathBuf::from(dir?).join("Brindle.lnk"))
         }
@@ -433,7 +492,9 @@ mod start_menu {
     /// The file behind `exe`, through any symlinks, without the `\\?\` that
     /// `canonicalize` adds.
     fn resolved(exe: &Path) -> PathBuf {
-        let Ok(path) = std::fs::canonicalize(exe) else { return exe.to_path_buf() };
+        let Ok(path) = std::fs::canonicalize(exe) else {
+            return exe.to_path_buf();
+        };
         match path.to_str().and_then(super::without_verbatim_prefix) {
             Some(plain) => PathBuf::from(plain),
             None => path,
@@ -445,7 +506,8 @@ mod start_menu {
         // SAFETY: COM calls on objects created here, on this thread.
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok();
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).context("creating a shortcut")?;
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+                .context("creating a shortcut")?;
             // The shortcut starts `exe` as given, so it follows WinGet's
             // symlink across upgrades, but the shell reads no icon through a
             // symlink, so the icon comes from the file it resolves to.
@@ -455,10 +517,14 @@ mod start_menu {
             // The same identity as Brindle's windows and toasts, so the
             // taskbar groups them under this shortcut.
             let properties: IPropertyStore = link.cast()?;
-            properties.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(crate::win::APP_ID))?;
+            properties.SetValue(
+                &PKEY_AppUserModel_ID,
+                &PROPVARIANT::from(crate::win::APP_ID),
+            )?;
             properties.Commit()?;
             let file: IPersistFile = link.cast()?;
-            file.Save(&HSTRING::from(path.as_os_str()), true).with_context(|| format!("can't write {}", path.display()))?;
+            file.Save(&HSTRING::from(path.as_os_str()), true)
+                .with_context(|| format!("can't write {}", path.display()))?;
         }
         println!("installed {}", path.display());
         Ok(())
@@ -469,7 +535,9 @@ mod start_menu {
         match std::fs::remove_file(&path) {
             Ok(()) => println!("removed {}", path.display()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err).with_context(|| format!("can't remove {}", path.display())),
+            Err(err) => {
+                return Err(err).with_context(|| format!("can't remove {}", path.display()));
+            }
         }
         // What toasts registered for this user (see `notify`).
         crate::win::unregister_app_id().context("removing Brindle's notification registration")?;

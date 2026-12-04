@@ -85,9 +85,16 @@ impl Image {
             *counts.entry(p).or_default() += 1;
         }
         let most = counts.values().copied().max()?;
-        let mut leaders = counts.into_iter().filter(|&(_, n)| n == most).map(|(c, _)| c);
+        let mut leaders = counts
+            .into_iter()
+            .filter(|&(_, n)| n == most)
+            .map(|(c, _)| c);
         let leader = leaders.next();
-        if leaders.next().is_some() { None } else { leader }
+        if leaders.next().is_some() {
+            None
+        } else {
+            leader
+        }
     }
 
     /// The colors in `r`, most common first, for failure messages.
@@ -98,20 +105,35 @@ impl Image {
         }
         let mut counts: Vec<_> = counts.into_iter().collect();
         counts.sort_by_key(|a| std::cmp::Reverse(a.1));
-        counts.iter().take(5).map(|(c, n)| format!("{} x{n}", c.hex())).collect::<Vec<_>>().join(", ")
+        counts
+            .iter()
+            .take(5)
+            .map(|(c, n)| format!("{} x{n}", c.hex()))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// Fails unless at least `min` pixels in `r` are close to `color`.
     pub fn expect(&self, what: &str, r: PxRect, color: Rgb, min: usize) -> Result {
         let n = self.count(r, color);
-        ensure!(n >= min, "{what}: {n} pixels of {} in {r:?} (want {min}); found {}", color.hex(), self.summary(r));
+        ensure!(
+            n >= min,
+            "{what}: {n} pixels of {} in {r:?} (want {min}); found {}",
+            color.hex(),
+            self.summary(r)
+        );
         Ok(())
     }
 
     /// Fails if more than a few pixels in `r` are close to `color`.
     pub fn expect_none(&self, what: &str, r: PxRect, color: Rgb) -> Result {
         let n = self.count(r, color);
-        ensure!(n <= 2, "{what}: {n} pixels of {} in {r:?}; found {}", color.hex(), self.summary(r));
+        ensure!(
+            n <= 2,
+            "{what}: {n} pixels of {} in {r:?}; found {}",
+            color.hex(),
+            self.summary(r)
+        );
         Ok(())
     }
 
@@ -131,20 +153,36 @@ impl Image {
                 data.extend_from_slice(&[c.0, c.1, c.2]);
             }
         }
-        Image { width, height, data }
+        Image {
+            width,
+            height,
+            data,
+        }
     }
 
     /// The whole image, as a rectangle.
     pub fn all(&self) -> PxRect {
-        PxRect { x0: 0, y0: 0, x1: self.width, y1: self.height }
+        PxRect {
+            x0: 0,
+            y0: 0,
+            x1: self.width,
+            y1: self.height,
+        }
     }
 
     /// Where `self` and `other`, two captures of the same window, differ
     /// within `r`: the pixels more than `tolerance` apart on some channel.
     pub fn changes(&self, other: &Image, r: PxRect, tolerance: u8) -> Result<Changes> {
-        ensure!((self.width, self.height) == (other.width, other.height), "the window changed size");
+        ensure!(
+            (self.width, self.height) == (other.width, other.height),
+            "the window changed size"
+        );
         let (x1, y1) = (r.x1.min(self.width), r.y1.min(self.height));
-        let mut changes = Changes { count: 0, bbox: None, color: None };
+        let mut changes = Changes {
+            count: 0,
+            bbox: None,
+            color: None,
+        };
         let mut colors: HashMap<Rgb, usize> = HashMap::new();
         for y in r.y0..y1 {
             for x in r.x0..x1 {
@@ -155,8 +193,18 @@ impl Image {
                 changes.count += 1;
                 *colors.entry(p).or_default() += 1;
                 changes.bbox = Some(match changes.bbox {
-                    None => PxRect { x0: x, y0: y, x1: x + 1, y1: y + 1 },
-                    Some(b) => PxRect { x0: b.x0.min(x), y0: b.y0.min(y), x1: b.x1.max(x + 1), y1: b.y1.max(y + 1) },
+                    None => PxRect {
+                        x0: x,
+                        y0: y,
+                        x1: x + 1,
+                        y1: y + 1,
+                    },
+                    Some(b) => PxRect {
+                        x0: b.x0.min(x),
+                        y0: b.y0.min(y),
+                        x1: b.x1.max(x + 1),
+                        y1: b.y1.max(y + 1),
+                    },
                 });
             }
         }
@@ -167,7 +215,13 @@ impl Image {
     /// The runs of pixels within `tolerance` of `color` along row `y`, from
     /// column `x0` up to `x1`: each run's first column and the one after its
     /// last.
-    pub fn runs_in_row(&self, y: u32, (x0, x1): (u32, u32), color: Rgb, tolerance: u8) -> Vec<(u32, u32)> {
+    pub fn runs_in_row(
+        &self,
+        y: u32,
+        (x0, x1): (u32, u32),
+        color: Rgb,
+        tolerance: u8,
+    ) -> Vec<(u32, u32)> {
         if y >= self.height {
             return Vec::new();
         }
@@ -175,7 +229,13 @@ impl Image {
     }
 
     /// As [`Image::runs_in_row`], down column `x` from row `y0` up to `y1`.
-    pub fn runs_in_column(&self, x: u32, (y0, y1): (u32, u32), color: Rgb, tolerance: u8) -> Vec<(u32, u32)> {
+    pub fn runs_in_column(
+        &self,
+        x: u32,
+        (y0, y1): (u32, u32),
+        color: Rgb,
+        tolerance: u8,
+    ) -> Vec<(u32, u32)> {
         if x >= self.width {
             return Vec::new();
         }
@@ -261,7 +321,11 @@ pub fn grab(_display: &str, _pid: u32, _slow: f64) -> Result<Image> {
 
 /// Without X11 no window is ever seen: the receiver reports a closed channel.
 #[cfg(not(target_os = "linux"))]
-pub fn watch_window(_display: &str, _pid: u32, _slow: f64) -> std::sync::mpsc::Receiver<std::time::Instant> {
+pub fn watch_window(
+    _display: &str,
+    _pid: u32,
+    _slow: f64,
+) -> std::sync::mpsc::Receiver<std::time::Instant> {
     std::sync::mpsc::channel().1
 }
 
@@ -276,9 +340,15 @@ pub fn watch_window(display: &str, pid: u32, slow: f64) -> std::sync::mpsc::Rece
     let display = display.to_string();
     std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs_f64(WINDOW_WAIT_SECS * slow);
-        let Ok((conn, screen)) = x11rb::connect(Some(&display)) else { return };
+        let Ok((conn, screen)) = x11rb::connect(Some(&display)) else {
+            return;
+        };
         let root = conn.setup().roots[screen].root;
-        let Some(atom) = conn.intern_atom(false, b"_NET_WM_PID").ok().and_then(|c| c.reply().ok()).map(|r| r.atom)
+        let Some(atom) = conn
+            .intern_atom(false, b"_NET_WM_PID")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
         else {
             return;
         };
@@ -303,7 +373,8 @@ pub const WINDOW_WAIT_SECS: f64 = 10.0;
 /// for it up to `WINDOW_WAIT_SECS` scaled by `slow`.
 #[cfg(target_os = "linux")]
 pub fn grab(display: &str, pid: u32, slow: f64) -> Result<Image> {
-    let (conn, screen) = x11rb::connect(Some(display)).map_err(|e| format!("X display {display}: {e}"))?;
+    let (conn, screen) =
+        x11rb::connect(Some(display)).map_err(|e| format!("X display {display}: {e}"))?;
     let root = conn.setup().roots[screen].root;
     let atom = conn
         .intern_atom(false, b"_NET_WM_PID")
@@ -316,20 +387,42 @@ pub fn grab(display: &str, pid: u32, slow: f64) -> Result<Image> {
         if let Some(w) = find_window(&conn, root, atom, pid) {
             break w;
         }
-        ensure!(Instant::now() < deadline, "no viewable window for pid {pid} on {display}");
+        ensure!(
+            Instant::now() < deadline,
+            "no viewable window for pid {pid} on {display}"
+        );
         std::thread::sleep(Duration::from_millis(100));
     };
-    let geometry = conn.get_geometry(window).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
+    let geometry = conn
+        .get_geometry(window)
+        .map_err(|e| e.to_string())?
+        .reply()
+        .map_err(|e| e.to_string())?;
     // A window that hasn't presented a frame yet reads back as all zeros,
     // which no theme paints; a loaded machine (lavapipe on CI) can get there.
     let deadline = Instant::now() + Duration::from_secs(3);
     let image = loop {
         let image = conn
-            .get_image(ImageFormat::Z_PIXMAP, window, 0, 0, geometry.width, geometry.height, !0)
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                window,
+                0,
+                0,
+                geometry.width,
+                geometry.height,
+                !0,
+            )
             .map_err(|e| e.to_string())?
             .reply()
             .map_err(|e| format!("GetImage: {e}"))?;
-        if image.data.as_chunks::<4>().0.iter().any(|px| px[..3] != [0, 0, 0]) || Instant::now() >= deadline {
+        if image
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|px| px[..3] != [0, 0, 0])
+            || Instant::now() >= deadline
+        {
             break image;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -339,7 +432,11 @@ pub fn grab(display: &str, pid: u32, slow: f64) -> Result<Image> {
     for px in image.data.as_chunks::<4>().0 {
         data.extend_from_slice(&[px[2], px[1], px[0]]);
     }
-    Ok(Image { width: geometry.width.into(), height: geometry.height.into(), data })
+    Ok(Image {
+        width: geometry.width.into(),
+        height: geometry.height.into(),
+        data,
+    })
 }
 
 /// Asks the window of `pid` to close, as a window manager's close button
@@ -354,14 +451,30 @@ pub fn grab(display: &str, pid: u32, slow: f64) -> Result<Image> {
 #[cfg(target_os = "linux")]
 pub fn request_close(display: &str, pid: u32) -> Result {
     use x11rb::protocol::xproto::{ClientMessageEvent, EventMask};
-    let (conn, screen) = x11rb::connect(Some(display)).map_err(|e| format!("X display {display}: {e}"))?;
+    let (conn, screen) =
+        x11rb::connect(Some(display)).map_err(|e| format!("X display {display}: {e}"))?;
     let root = conn.setup().roots[screen].root;
     let atom = |name: &[u8]| -> Result<Atom> {
-        Ok(conn.intern_atom(false, name).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?.atom)
+        Ok(conn
+            .intern_atom(false, name)
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?
+            .atom)
     };
-    let (pid_atom, protocols, delete) = (atom(b"_NET_WM_PID")?, atom(b"WM_PROTOCOLS")?, atom(b"WM_DELETE_WINDOW")?);
-    let window = find_window(&conn, root, pid_atom, pid).ok_or_else(|| format!("no viewable window for pid {pid}"))?;
-    let event = ClientMessageEvent::new(32, window, protocols, [delete, x11rb::CURRENT_TIME, 0, 0, 0]);
+    let (pid_atom, protocols, delete) = (
+        atom(b"_NET_WM_PID")?,
+        atom(b"WM_PROTOCOLS")?,
+        atom(b"WM_DELETE_WINDOW")?,
+    );
+    let window = find_window(&conn, root, pid_atom, pid)
+        .ok_or_else(|| format!("no viewable window for pid {pid}"))?;
+    let event = ClientMessageEvent::new(
+        32,
+        window,
+        protocols,
+        [delete, x11rb::CURRENT_TIME, 0, 0, 0],
+    );
     // `check` adds a round trip and waits for it; requests are handled in
     // order, so the client message has been delivered when it returns.
     conn.send_event(false, window, EventMask::NO_EVENT, event)
@@ -375,7 +488,8 @@ pub fn request_close(display: &str, pid: u32) -> Result {
 /// `WM_CLOSE` message to that window, not input.
 #[cfg(windows)]
 pub fn request_close(_display: &str, pid: u32) -> Result {
-    let window = crate::winproc::window_of(pid).ok_or_else(|| format!("no visible window for pid {pid}"))?;
+    let window =
+        crate::winproc::window_of(pid).ok_or_else(|| format!("no visible window for pid {pid}"))?;
     crate::winproc::post_close(window)
 }
 
@@ -400,16 +514,50 @@ fn find_window(conn: &impl Connection, window: Window, atom: Atom, pid: u32) -> 
         }
     }
     let tree = conn.query_tree(window).ok()?.reply().ok()?;
-    tree.children.iter().find_map(|&child| find_window(conn, child, atom, pid))
+    tree.children
+        .iter()
+        .find_map(|&child| find_window(conn, child, atom, pid))
 }
 
 pub fn self_test() -> Result {
-    let grid = Grid { x: 6.0 + 8.5 * 51.0, y: 51.0 + 18.0, cell_width: 8.5, line_height: 18.0, scale: 2.0 };
+    let grid = Grid {
+        x: 6.0 + 8.5 * 51.0,
+        y: 51.0 + 18.0,
+        cell_width: 8.5,
+        line_height: 18.0,
+        scale: 2.0,
+    };
     let cells = Cells::from_pane(grid, 51, 1);
-    ensure!(cells.rect(0, 0, 1, 1) == PxRect { x0: 12, y0: 102, x1: 29, y1: 138 }, "{:?}", cells.rect(0, 0, 1, 1));
-    ensure!(cells.rect(51, 1, 2, 1) == PxRect { x0: 879, y0: 138, x1: 913, y1: 174 }, "{:?}", cells.rect(51, 1, 2, 1));
-    ensure!(Rgb(0x10, 0x20, 0x30).report() == "rgb:1010/2020/3030", "report");
-    ensure!(Rgb(100, 100, 100).near(Rgb(120, 90, 100), 24) && !Rgb(0, 0, 0).near(Rgb(30, 0, 0), 24), "near");
+    ensure!(
+        cells.rect(0, 0, 1, 1)
+            == PxRect {
+                x0: 12,
+                y0: 102,
+                x1: 29,
+                y1: 138
+            },
+        "{:?}",
+        cells.rect(0, 0, 1, 1)
+    );
+    ensure!(
+        cells.rect(51, 1, 2, 1)
+            == PxRect {
+                x0: 879,
+                y0: 138,
+                x1: 913,
+                y1: 174
+            },
+        "{:?}",
+        cells.rect(51, 1, 2, 1)
+    );
+    ensure!(
+        Rgb(0x10, 0x20, 0x30).report() == "rgb:1010/2020/3030",
+        "report"
+    );
+    ensure!(
+        Rgb(100, 100, 100).near(Rgb(120, 90, 100), 24) && !Rgb(0, 0, 0).near(Rgb(30, 0, 0), 24),
+        "near"
+    );
     Ok(())
 }
 
@@ -426,49 +574,137 @@ pub fn self_test_scan() -> Result {
                 data.extend_from_slice(&[c.0, c.1, c.2]);
             }
         }
-        Image { width: 30, height: 20, data }
+        Image {
+            width: 30,
+            height: 20,
+            data,
+        }
     };
     // Two 1px card borders with a 6px gap between them, at columns 5 and 12.
     let cards = image(&|x, _| [5, 12].contains(&x).then_some(LINE));
     let got = cards.runs_in_row(3, (0, 30), LINE, 2);
     ensure!(got == [(5, 6), (12, 13)], "border runs: {got:?}");
     ensure!(cards.runs_in_row(3, (6, 12), BG, 2) == [(6, 12)], "gap run");
-    ensure!(cards.runs_in_row(3, (0, 99), BG, 2) == [(0, 5), (6, 12), (13, 30)], "background runs, to the edge");
-    ensure!(cards.runs_in_column(5, (0, 20), LINE, 2) == [(0, 20)], "a border down a column");
-    ensure!(cards.runs_in_row(25, (0, 30), LINE, 2).is_empty(), "a row past the bottom");
+    ensure!(
+        cards.runs_in_row(3, (0, 99), BG, 2) == [(0, 5), (6, 12), (13, 30)],
+        "background runs, to the edge"
+    );
+    ensure!(
+        cards.runs_in_column(5, (0, 20), LINE, 2) == [(0, 20)],
+        "a border down a column"
+    );
+    ensure!(
+        cards.runs_in_row(25, (0, 30), LINE, 2).is_empty(),
+        "a row past the bottom"
+    );
     // A tight tolerance tells the border from a near colour.
-    ensure!(cards.runs_in_row(3, (0, 30), Rgb(0x25, 0x29, 0x2c), 2).is_empty(), "near colour matched");
+    ensure!(
+        cards
+            .runs_in_row(3, (0, 30), Rgb(0x25, 0x29, 0x2c), 2)
+            .is_empty(),
+        "near colour matched"
+    );
     // A count as tight: the border's two columns, and no background
     // pixel counted as the near window surface.
-    let whole = PxRect { x0: 0, y0: 0, x1: 30, y1: 20 };
-    ensure!(cards.count_near(whole, LINE, 3) == 40, "border pixels: {}", cards.count_near(whole, LINE, 3));
-    ensure!(cards.count_near(whole, Rgb(0x11, 0x14, 0x17), 3) == 0, "a near colour counted");
-    ensure!(cards.count(whole, Rgb(0x11, 0x14, 0x17)) > 0, "the loose count takes it");
+    let whole = PxRect {
+        x0: 0,
+        y0: 0,
+        x1: 30,
+        y1: 20,
+    };
+    ensure!(
+        cards.count_near(whole, LINE, 3) == 40,
+        "border pixels: {}",
+        cards.count_near(whole, LINE, 3)
+    );
+    ensure!(
+        cards.count_near(whole, Rgb(0x11, 0x14, 0x17), 3) == 0,
+        "a near colour counted"
+    );
+    ensure!(
+        cards.count(whole, Rgb(0x11, 0x14, 0x17)) > 0,
+        "the loose count takes it"
+    );
 
     // A ring 1px wide round columns 3..=8, rows 2..=6, added to `cards`.
     let ringed = image(&|x, y| {
-        let band = ((3..=8).contains(&x) && [2, 6].contains(&y)) || ((2..=6).contains(&y) && [3, 8].contains(&x));
-        if band { Some(RING) } else { [5, 12].contains(&x).then_some(LINE) }
+        let band = ((3..=8).contains(&x) && [2, 6].contains(&y))
+            || ((2..=6).contains(&y) && [3, 8].contains(&x));
+        if band {
+            Some(RING)
+        } else {
+            [5, 12].contains(&x).then_some(LINE)
+        }
     });
     let all = ringed.all();
     let got = ringed.changes(&cards, all, 16)?;
-    ensure!(got.bbox == Some(PxRect { x0: 3, y0: 2, x1: 9, y1: 7 }), "ring box: {got:?}");
+    ensure!(
+        got.bbox
+            == Some(PxRect {
+                x0: 3,
+                y0: 2,
+                x1: 9,
+                y1: 7
+            }),
+        "ring box: {got:?}"
+    );
     ensure!(got.count == 2 * 6 + 2 * 3, "ring pixels: {got:?}");
     ensure!(got.color == Some(RING), "ring colour: {got:?}");
     let none = cards.changes(&cards, all, 16)?;
-    ensure!(none == Changes { count: 0, bbox: None, color: None }, "no change: {none:?}");
-    let outside = ringed.changes(&cards, PxRect { x0: 10, y0: 0, x1: 30, y1: 20 }, 16)?;
-    ensure!(outside.count == 0, "a change outside the region: {outside:?}");
+    ensure!(
+        none == Changes {
+            count: 0,
+            bbox: None,
+            color: None
+        },
+        "no change: {none:?}"
+    );
+    let outside = ringed.changes(
+        &cards,
+        PxRect {
+            x0: 10,
+            y0: 0,
+            x1: 30,
+            y1: 20,
+        },
+        16,
+    )?;
+    ensure!(
+        outside.count == 0,
+        "a change outside the region: {outside:?}"
+    );
 
     // A face's 1px top border over its fill: two rows from the edge tie,
     // which has no dominant colour (it used to follow the map's order), and
     // a third row of fill decides it.
     let face = image(&|_, y| (y == 9).then_some(LINE));
-    let band = |rows: u32| PxRect { x0: 4, y0: 9, x1: 26, y1: 9 + rows };
+    let band = |rows: u32| PxRect {
+        x0: 4,
+        y0: 9,
+        x1: 26,
+        y1: 9 + rows,
+    };
     for _ in 0..20 {
-        ensure!(face.dominant(band(2)).is_none(), "a tie gave {:?}", face.dominant(band(2)));
+        ensure!(
+            face.dominant(band(2)).is_none(),
+            "a tie gave {:?}",
+            face.dominant(band(2))
+        );
     }
-    ensure!(face.dominant(band(3)) == Some(BG), "two rows of fill in three: {:?}", face.dominant(band(3)));
-    ensure!(face.dominant(PxRect { x0: 4, y0: 9, x1: 4, y1: 12 }).is_none(), "an empty rectangle");
+    ensure!(
+        face.dominant(band(3)) == Some(BG),
+        "two rows of fill in three: {:?}",
+        face.dominant(band(3))
+    );
+    ensure!(
+        face.dominant(PxRect {
+            x0: 4,
+            y0: 9,
+            x1: 4,
+            y1: 12
+        })
+        .is_none(),
+        "an empty rectangle"
+    );
     Ok(())
 }

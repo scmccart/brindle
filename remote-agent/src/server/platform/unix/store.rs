@@ -179,18 +179,34 @@ mod tests {
         let temp = TempDir::new("store-upload");
         let file = temp.0.join("1");
         create(&file).unwrap();
-        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(create(&file).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            create(&file).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         append(&file, b"\x89PNG").unwrap();
         append(&file, b"\r\n").unwrap();
         seal(&file).unwrap();
-        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o400);
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
         assert_eq!(read(&file, 100).unwrap(), b"\x89PNG\r\n");
-        assert!(OpenOptions::new().write(true).open(&file).is_err(), "a sealed file refuses writes");
+        assert!(
+            OpenOptions::new().write(true).open(&file).is_err(),
+            "a sealed file refuses writes"
+        );
         assert!(append(&temp.0.join("missing"), b"x").is_err());
         let link = temp.0.join("link");
         std::os::unix::fs::symlink(&file, &link).unwrap();
-        assert!(append(&link, b"x").is_err() && seal(&link).is_err() && read_range(&link, 0, 1).is_err());
+        assert!(
+            append(&link, b"x").is_err()
+                && seal(&link).is_err()
+                && read_range(&link, 0, 1).is_err()
+        );
     }
 
     /// Task 1.4: a range read at the start, in the middle, at the end and
@@ -213,14 +229,26 @@ mod tests {
         let temp = TempDir::new("store-dir");
         let dir = temp.0.join("cache/attachments/s");
         make_private(&dir).unwrap();
-        for made in [&temp.0.join("cache"), &temp.0.join("cache/attachments"), &dir] {
-            assert_eq!(fs::metadata(made).unwrap().permissions().mode() & 0o777, 0o700);
+        for made in [
+            &temp.0.join("cache"),
+            &temp.0.join("cache/attachments"),
+            &dir,
+        ] {
+            assert_eq!(
+                fs::metadata(made).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
         }
         make_private(&dir).unwrap();
         let open = temp.0.join("open");
         fs::create_dir(&open).unwrap();
         fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(make_private(&open).unwrap_err().to_string().contains("0755"));
+        assert!(
+            make_private(&open)
+                .unwrap_err()
+                .to_string()
+                .contains("0755")
+        );
         assert!(
             make_private_for(&dir, own_uid() + 1)
                 .unwrap_err()
@@ -229,7 +257,12 @@ mod tests {
         );
         let link = temp.0.join("link");
         std::os::unix::fs::symlink(&dir, &link).unwrap();
-        assert!(make_private(&link).unwrap_err().to_string().contains("not a directory"));
+        assert!(
+            make_private(&link)
+                .unwrap_err()
+                .to_string()
+                .contains("not a directory")
+        );
     }
 
     #[test]
@@ -237,8 +270,14 @@ mod tests {
         let temp = TempDir::new("store-file");
         let file = temp.0.join("1");
         write_once(&file, b"ok\n").unwrap();
-        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o400);
-        assert_eq!(write_once(&file, b"again").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+        assert_eq!(
+            write_once(&file, b"again").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         assert_eq!(read(&file, 100).unwrap(), b"ok\n");
         assert_eq!(read(&file, 2).unwrap(), b"ok");
         let link = temp.0.join("2");

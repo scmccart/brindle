@@ -20,13 +20,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, Styled,
-    Window, div, prelude::FluentBuilder, rems,
+    App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
+    SharedString, Styled, Window, div, prelude::FluentBuilder, rems,
 };
 
-use crate::components::{Button, trigger_label};
 use crate::components::response::Code;
 use crate::components::tooltip::TooltipFor;
+use crate::components::{Button, trigger_label};
 use crate::icon::Icon;
 use crate::style::{ButtonSize, ButtonVariant};
 use crate::theme::ActiveTheme;
@@ -50,7 +50,13 @@ pub struct CodeBlock {
 impl CodeBlock {
     /// `id` is unique among its siblings.
     pub fn new(id: impl Into<ElementId>, code: Code) -> Self {
-        Self { id: id.into(), code, font: None, on_copy: None, joined: (false, false) }
+        Self {
+            id: id.into(),
+            code,
+            font: None,
+            on_copy: None,
+            joined: (false, false),
+        }
     }
 
     /// Whether the block continues another above it and below it, as a
@@ -70,7 +76,10 @@ impl CodeBlock {
     }
 
     /// Called with the code's text on a press on the copy button.
-    pub fn on_copy(mut self, on_copy: impl Fn(SharedString, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_copy(
+        mut self,
+        on_copy: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_copy = Some(Rc::new(on_copy));
         self
     }
@@ -163,7 +172,12 @@ mod tests {
 
     #[test]
     fn code_shows_its_text_without_the_last_line_break_and_copies_it_whole() {
-        for (text, shown) in [("fn main() {}\n", "fn main() {}"), ("a\n\n", "a\n"), ("unclosed", "unclosed"), ("", "")] {
+        for (text, shown) in [
+            ("fn main() {}\n", "fn main() {}"),
+            ("a\n\n", "a\n"),
+            ("unclosed", "unclosed"),
+            ("", ""),
+        ] {
             let code = Code::new(Some("rust".into()), text.to_string());
             assert_eq!(code.shown().as_ref(), shown, "{text:?}");
             assert_eq!(code.copy_text(), text, "{text:?}");
@@ -181,8 +195,16 @@ mod tests {
                 .w(px(400.))
                 .flex()
                 .flex_col()
-                .child(div().debug_selector(|| "first".into()).child(CodeBlock::new("a", code("1\n2\n")).joined(false, true)))
-                .child(div().debug_selector(|| "second".into()).child(CodeBlock::new("b", code("3\n4\n")).joined(true, false)))
+                .child(
+                    div()
+                        .debug_selector(|| "first".into())
+                        .child(CodeBlock::new("a", code("1\n2\n")).joined(false, true)),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "second".into())
+                        .child(CodeBlock::new("b", code("3\n4\n")).joined(true, false)),
+                )
         }
     }
 
@@ -193,12 +215,20 @@ mod tests {
         let mut app = test_support::app();
         let (_, cx) = app.add_window_view(|_, _| Joined);
         cx.run_until_parked();
-        let (first, second) = (cx.debug_bounds("first").expect("drawn"), cx.debug_bounds("second").expect("drawn"));
+        let (first, second) = (
+            cx.debug_bounds("first").expect("drawn"),
+            cx.debug_bounds("second").expect("drawn"),
+        );
         assert_eq!(first.bottom(), second.top());
         // The same two lines, less the header's height.
-        let label = cx.debug_bounds("code-block-label").expect("the first block's header");
+        let label = cx
+            .debug_bounds("code-block-label")
+            .expect("the first block's header");
         assert!(label.bottom() <= second.top());
-        assert!(second.size.height + label.size.height <= first.size.height, "{first:?} {second:?}");
+        assert!(
+            second.size.height + label.size.height <= first.size.height,
+            "{first:?} {second:?}"
+        );
     }
 
     struct Host {
@@ -219,9 +249,12 @@ mod tests {
                 .flex_col()
                 .child(div().track_focus(&self.elsewhere).h(px(20.)))
                 .child(
-                    CodeBlock::new("code", Code::new(Some("rust".into()), "fn main() {}\n".into()))
-                        .font("Mono")
-                        .on_copy(move |text, _, _| copied.borrow_mut().push(text)),
+                    CodeBlock::new(
+                        "code",
+                        Code::new(Some("rust".into()), "fn main() {}\n".into()),
+                    )
+                    .font("Mono")
+                    .on_copy(move |text, _, _| copied.borrow_mut().push(text)),
                 )
         }
     }
@@ -244,8 +277,14 @@ mod tests {
         let button = cx.debug_bounds("code-block-copy").expect("drawn");
         cx.simulate_click(button.center(), Modifiers::none());
         cx.run_until_parked();
-        assert_eq!(copied.borrow().as_slice(), &[SharedString::from("fn main() {}\n")]);
-        assert!(cx.update(|window, _| elsewhere.is_focused(window)), "the press moved focus");
+        assert_eq!(
+            copied.borrow().as_slice(),
+            &[SharedString::from("fn main() {}\n")]
+        );
+        assert!(
+            cx.update(|window, _| elsewhere.is_focused(window)),
+            "the press moved focus"
+        );
         // The code sits under the header, inside the frame.
         let code = cx.debug_bounds("code-block-code").expect("drawn");
         assert!(code.top() >= button.bottom(), "{code:?} {button:?}");
@@ -261,26 +300,56 @@ mod tests {
     impl Render for InMessage {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let code = Code::new(Some(self.label.into()), "x".into());
-            let response =
-                crate::components::Response::new("r", [std::sync::Arc::new(crate::components::RichBlock::Code(code))])
-                    .code_font("Mono");
+            let response = crate::components::Response::new(
+                "r",
+                [std::sync::Arc::new(crate::components::RichBlock::Code(
+                    code,
+                ))],
+            )
+            .code_font("Mono");
             div()
                 .w(px(600.))
                 .flex()
                 .flex_col()
-                .child(div().debug_selector(|| "one-line".into()).text_size(rems(0.75)).child("x"))
-                .child(div().px_3().w_full().child(
-                    crate::components::Message::new("m", crate::components::MessageFrom::Assistant).child(response),
-                ))
+                .child(
+                    div()
+                        .debug_selector(|| "one-line".into())
+                        .text_size(rems(0.75))
+                        .child("x"),
+                )
+                .child(
+                    div().px_3().w_full().child(
+                        crate::components::Message::new(
+                            "m",
+                            crate::components::MessageFrom::Assistant,
+                        )
+                        .child(response),
+                    ),
+                )
         }
     }
 
-    fn label_in_message(label: &'static str) -> (Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>) {
+    fn label_in_message(
+        label: &'static str,
+    ) -> (
+        Bounds<Pixels>,
+        Bounds<Pixels>,
+        Bounds<Pixels>,
+        Bounds<Pixels>,
+    ) {
         let mut app = test_support::app();
         let (_, cx) = app.add_window_view(move |_, _| InMessage { label });
         cx.run_until_parked();
-        let mut bounds = |selector: &'static str| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} drawn"));
-        (bounds("one-line"), bounds("code-block-label"), bounds("code-block-copy"), bounds("code-block-code"))
+        let mut bounds = |selector: &'static str| {
+            cx.debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} drawn"))
+        };
+        (
+            bounds("one-line"),
+            bounds("code-block-label"),
+            bounds("code-block-copy"),
+            bounds("code-block-code"),
+        )
     }
 
     /// The spec's "A short label inside a message": `rust` is one line, at
@@ -291,7 +360,10 @@ mod tests {
         let (line, label, copy, code) = label_in_message("rust");
         assert_eq!(label.size.height, line.size.height, "{label:?}");
         assert!(label.size.width >= px(4. * 0.6 * 12. - 0.5), "{label:?}");
-        assert!(copy.left() >= label.right() && copy.right() <= code.right(), "{copy:?} beside {label:?} in {code:?}");
+        assert!(
+            copy.left() >= label.right() && copy.right() <= code.right(),
+            "{copy:?} beside {label:?} in {code:?}"
+        );
     }
 
     /// The spec's "A label too long for its row": one line, cut, and the
@@ -302,6 +374,9 @@ mod tests {
         let (line, label, copy, code) = label_in_message(long);
         assert_eq!(label.size.height, line.size.height, "{label:?}");
         assert_eq!(copy.size.width, px(24.), "{copy:?}");
-        assert!(copy.left() >= label.right() && copy.right() <= code.right(), "{copy:?} beside {label:?} in {code:?}");
+        assert!(
+            copy.left() >= label.right() && copy.right() <= code.right(),
+            "{copy:?} beside {label:?} in {code:?}"
+        );
     }
 }

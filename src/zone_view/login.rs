@@ -16,13 +16,23 @@ use super::{ZoneSpec, ZoneStart, ZoneTreeView};
 /// Where a terminal login's zone goes beside its agent zone: to the right
 /// when the agent zone is wide enough to split that way, else below.
 pub fn login_axis(fits_right: bool) -> SplitAxis {
-    if fits_right { SplitAxis::Horizontal } else { SplitAxis::Vertical }
+    if fits_right {
+        SplitAxis::Horizontal
+    } else {
+        SplitAxis::Vertical
+    }
 }
 
 impl ZoneTreeView {
     /// Agent zone `agent_zone` asks for its terminal login's zone, or for
     /// it to close (Cancel login).
-    pub(super) fn on_login_zone(&mut self, agent_zone: ZoneId, event: &LoginZone, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_login_zone(
+        &mut self,
+        agent_zone: ZoneId,
+        event: &LoginZone,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.shutting_down {
             return;
         }
@@ -38,12 +48,19 @@ impl ZoneTreeView {
 
     /// The terminal login's zone of agent zone `agent_zone`, while open.
     pub(super) fn login_zone_of(&self, agent_zone: ZoneId) -> Option<ZoneId> {
-        self.zones.iter().find(|(_, zone)| zone.login_for == Some(agent_zone)).map(|(id, _)| *id)
+        self.zones
+            .iter()
+            .find(|(_, zone)| zone.login_for == Some(agent_zone))
+            .map(|(id, _)| *id)
     }
 
     /// The zones running terminal logins.
     pub(super) fn login_zones(&self) -> Vec<ZoneId> {
-        self.zones.iter().filter(|(_, zone)| zone.login_for.is_some()).map(|(id, _)| *id).collect()
+        self.zones
+            .iter()
+            .filter(|(_, zone)| zone.login_for.is_some())
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// Opens a terminal zone beside agent zone `agent_zone` running `plan`
@@ -53,11 +70,19 @@ impl ZoneTreeView {
     /// it, its program ends with the tab or Brindle (a command's terminal,
     /// `Closing::Ends`), and it takes focus, since the login asks for
     /// typing. One per agent zone.
-    pub(super) fn open_login_zone(&mut self, agent_zone: ZoneId, plan: TerminalLogin, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_login_zone(
+        &mut self,
+        agent_zone: ZoneId,
+        plan: TerminalLogin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.login_zone_of(agent_zone).is_some() {
             return;
         }
-        let Some(zone) = self.zones.get(&agent_zone) else { return };
+        let Some(zone) = self.zones.get(&agent_zone) else {
+            return;
+        };
         let spec = ZoneSpec {
             profile: zone.profile.clone(),
             host: zone.host.clone(),
@@ -94,8 +119,20 @@ impl ZoneTreeView {
     /// Zone `id`'s terminal login ended as `end`: its agent zone hears it,
     /// once.
     pub(super) fn end_login(&mut self, id: ZoneId, end: LoginZoneEnd, cx: &mut Context<Self>) {
-        let Some(agent_zone) = self.zones.get_mut(&id).and_then(|zone| zone.login_for.take()) else { return };
-        let Some(view) = self.zones.get(&agent_zone).and_then(|zone| zone.content.agent_view()) else { return };
+        let Some(agent_zone) = self
+            .zones
+            .get_mut(&id)
+            .and_then(|zone| zone.login_for.take())
+        else {
+            return;
+        };
+        let Some(view) = self
+            .zones
+            .get(&agent_zone)
+            .and_then(|zone| zone.content.agent_view())
+        else {
+            return;
+        };
         let agent = view.read(cx).agent().clone();
         agent.update(cx, |agent, cx| agent.login_zone_ended(end, cx));
     }
@@ -114,7 +151,10 @@ mod tests {
         assert_eq!(login_axis(false), SplitAxis::Vertical);
         let leaves = vec![ZoneId(1), ZoneId(2), ZoneId(3)];
         assert_eq!(recorded_leaves(leaves.clone(), &[]), leaves);
-        assert_eq!(recorded_leaves(leaves, &[ZoneId(2)]), [ZoneId(1), ZoneId(3)]);
+        assert_eq!(
+            recorded_leaves(leaves, &[ZoneId(2)]),
+            [ZoneId(1), ZoneId(3)]
+        );
         // The tree without the login zone is the layout a restore rebuilds.
         let mut tree = ZoneTree::Leaf(ZoneId(1));
         assert!(tree.split(ZoneId(1), login_axis(true), ZoneId(2)));

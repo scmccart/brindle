@@ -32,7 +32,11 @@ pub fn agent_home(env: &BTreeMap<String, String>) -> Option<String> {
     ["USERPROFILE", "HOME"]
         .iter()
         .find_map(|name| env.get(*name).filter(|home| !home.is_empty()).cloned())
-        .or_else(|| std::env::var("USERPROFILE").ok().filter(|home| !home.is_empty()))
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|home| !home.is_empty())
+        })
 }
 
 /// Creates `dir` and each missing parent with the private DACL, or
@@ -44,7 +48,9 @@ pub fn make_private(dir: &Path) -> io::Result<()> {
     while let Some(path) = next.filter(|path| !path.as_os_str().is_empty()) {
         match fs::symlink_metadata(path) {
             Ok(_) => break,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => missing.push(path.to_path_buf()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                missing.push(path.to_path_buf())
+            }
             Err(error) => return Err(error),
         }
         next = path.parent();
@@ -73,7 +79,11 @@ pub fn make_private(dir: &Path) -> io::Result<()> {
 /// task 1.4), which must not exist yet: empty, with the store
 /// directory's private DACL.
 pub fn create(file: &Path) -> io::Result<()> {
-    OpenOptions::new().write(true).create_new(true).open(file).map(drop)
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file)
+        .map(drop)
 }
 
 /// Appends `bytes` to an upload's `file`, refusing a link or a file that
@@ -153,7 +163,10 @@ pub fn remove(file: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
         Ok(metadata) if metadata.permissions().readonly() => {
             let mut permissions = metadata.permissions();
-            #[allow(clippy::permissions_set_readonly_false, reason = "Windows: clears the read-only attribute")]
+            #[allow(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows: clears the read-only attribute"
+            )]
             permissions.set_readonly(false);
             fs::set_permissions(file, permissions)?;
         }
@@ -263,7 +276,10 @@ mod tests {
         write_once(&file, b"ok\r\n").unwrap();
         assert!(fs::metadata(&file).unwrap().permissions().readonly());
         assert!(inherits_private(&file));
-        assert_eq!(write_once(&file, b"again").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            write_once(&file, b"again").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         assert_eq!(read(&file, 100).unwrap(), b"ok\r\n");
         assert_eq!(read(&file, 2).unwrap(), b"ok");
         assert_eq!(list(&dir).unwrap().len(), 1);
@@ -287,12 +303,18 @@ mod tests {
         let file = dir.join("1");
         create(&file).unwrap();
         assert!(inherits_private(&file));
-        assert_eq!(create(&file).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            create(&file).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         append(&file, b"01234").unwrap();
         append(&file, b"56789").unwrap();
         seal(&file).unwrap();
         assert!(fs::metadata(&file).unwrap().permissions().readonly());
-        assert!(OpenOptions::new().write(true).open(&file).is_err(), "a sealed file refuses writes");
+        assert!(
+            OpenOptions::new().write(true).open(&file).is_err(),
+            "a sealed file refuses writes"
+        );
         assert_eq!(read_range(&file, 0, 4).unwrap(), (b"0123".to_vec(), 10));
         assert_eq!(read_range(&file, 4, 4).unwrap(), (b"4567".to_vec(), 10));
         assert_eq!(read_range(&file, 8, 4).unwrap(), (b"89".to_vec(), 10));

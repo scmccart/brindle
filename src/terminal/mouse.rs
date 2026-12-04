@@ -154,7 +154,8 @@ pub fn report(
 
 /// Focus in/out report (mode 1004).
 pub fn focus_report(focused: bool, mode: TermMode) -> Option<&'static [u8]> {
-    mode.contains(TermMode::FOCUS_IN_OUT).then_some(if focused { b"\x1b[I" } else { b"\x1b[O" })
+    mode.contains(TermMode::FOCUS_IN_OUT)
+        .then_some(if focused { b"\x1b[I" } else { b"\x1b[O" })
 }
 
 /// Arrow keys sent for wheel scrolling in the alternate screen when the app
@@ -190,7 +191,10 @@ mod tests {
 
     #[test]
     fn nothing_without_mouse_mode() {
-        assert_eq!(report(0, 0, Button::Left, Action::Press, &NONE, TermMode::NONE), None);
+        assert_eq!(
+            report(0, 0, Button::Left, Action::Press, &NONE, TermMode::NONE),
+            None
+        );
     }
 
     #[test]
@@ -209,8 +213,14 @@ mod tests {
             b"\x1b[<32;6;10M"
         );
         // Plain motion needs any-event mode (1003).
-        assert_eq!(report(5, 9, Button::None, Action::Motion, &NONE, mode), None);
-        let ctrl = Modifiers { control: true, ..NONE };
+        assert_eq!(
+            report(5, 9, Button::None, Action::Motion, &NONE, mode),
+            None
+        );
+        let ctrl = Modifiers {
+            control: true,
+            ..NONE
+        };
         assert_eq!(
             report(0, 0, Button::WheelUp, Action::Press, &ctrl, mode).unwrap(),
             b"\x1b[<80;1;1M"
@@ -237,19 +247,31 @@ mod tests {
             report(0, 0, Button::Middle, Action::Release, &NONE, mode).unwrap(),
             vec![0x1b, b'[', b'M', 35, 33, 33]
         );
-        assert_eq!(report(300, 0, Button::Left, Action::Press, &NONE, mode), None);
+        assert_eq!(
+            report(300, 0, Button::Left, Action::Press, &NONE, mode),
+            None
+        );
         let utf8 = mode | TermMode::UTF8_MOUSE;
         let out = report(300, 0, Button::Left, Action::Press, &NONE, utf8).unwrap();
         assert_eq!(&out[..4], &[0x1b, b'[', b'M', 32]);
-        assert_eq!(std::str::from_utf8(&out[4..]).unwrap().chars().next(), char::from_u32(333));
+        assert_eq!(
+            std::str::from_utf8(&out[4..]).unwrap().chars().next(),
+            char::from_u32(333)
+        );
     }
 
     #[test]
     fn alternate_scroll_in_less() {
         let mode = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
         assert_eq!(alternate_scroll(2, mode).unwrap(), b"\x1b[A\x1b[A");
-        assert_eq!(alternate_scroll(-1, mode | TermMode::APP_CURSOR).unwrap(), b"\x1bOB");
-        assert_eq!(alternate_scroll(1, mode | TermMode::MOUSE_REPORT_CLICK), None);
+        assert_eq!(
+            alternate_scroll(-1, mode | TermMode::APP_CURSOR).unwrap(),
+            b"\x1bOB"
+        );
+        assert_eq!(
+            alternate_scroll(1, mode | TermMode::MOUSE_REPORT_CLICK),
+            None
+        );
         assert_eq!(alternate_scroll(1, TermMode::ALTERNATE_SCROLL), None);
     }
 
@@ -257,7 +279,11 @@ mod tests {
 
     #[test]
     fn reporting_needs_a_mouse_mode_and_no_shift() {
-        for mode in [TermMode::MOUSE_REPORT_CLICK, TermMode::MOUSE_DRAG, TermMode::MOUSE_MOTION] {
+        for mode in [
+            TermMode::MOUSE_REPORT_CLICK,
+            TermMode::MOUSE_DRAG,
+            TermMode::MOUSE_MOTION,
+        ] {
             assert!(reports(mode, false), "{mode:?}");
             assert!(!reports(mode, true), "{mode:?} with shift");
         }
@@ -268,7 +294,11 @@ mod tests {
     #[test]
     fn a_right_press_is_reported_while_the_program_reports() {
         for setting in SETTINGS {
-            assert_eq!(right_press(true, setting), RightPress::Report, "{setting:?}");
+            assert_eq!(
+                right_press(true, setting),
+                RightPress::Report,
+                "{setting:?}"
+            );
         }
     }
 
@@ -283,14 +313,26 @@ mod tests {
         // Reporting on, shift held: `reports` is false, so the press is an
         // unreported one.
         let mode = TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
-        assert_eq!(right_press(reports(mode, true), RightClick::Paste), RightPress::Paste);
-        assert_eq!(right_press(reports(mode, true), RightClick::Nothing), RightPress::Nothing);
-        assert_eq!(right_press(reports(mode, false), RightClick::Paste), RightPress::Report);
+        assert_eq!(
+            right_press(reports(mode, true), RightClick::Paste),
+            RightPress::Paste
+        );
+        assert_eq!(
+            right_press(reports(mode, true), RightClick::Nothing),
+            RightPress::Nothing
+        );
+        assert_eq!(
+            right_press(reports(mode, false), RightClick::Paste),
+            RightPress::Report
+        );
     }
 
     #[test]
     fn focus_reports() {
-        assert_eq!(focus_report(true, TermMode::FOCUS_IN_OUT), Some(&b"\x1b[I"[..]));
+        assert_eq!(
+            focus_report(true, TermMode::FOCUS_IN_OUT),
+            Some(&b"\x1b[I"[..])
+        );
         assert_eq!(focus_report(false, TermMode::NONE), None);
     }
 }

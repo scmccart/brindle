@@ -18,8 +18,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, StyleRefinement, Styled,
-    Window, div,
+    App, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
+    StyleRefinement, Styled, Window, div,
 };
 
 use crate::actions::{FocusNext, FocusPrev};
@@ -75,12 +75,19 @@ type OnStep = dyn Fn(&FocusHandle, &mut Window, &mut App);
 
 impl<V: FocusStops + Focusable + 'static> FocusScope<V> {
     pub fn new(view: &Entity<V>) -> Self {
-        Self { view: view.clone(), base: div(), on_step: None }
+        Self {
+            view: view.clone(),
+            base: div(),
+            on_step: None,
+        }
     }
 
     /// Calls `on_step` with the stop Tab or shift-Tab just focused (not a
     /// focus moved any other way), so the owner can bring it into view.
-    pub fn on_step(mut self, on_step: impl Fn(&FocusHandle, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_step(
+        mut self,
+        on_step: impl Fn(&FocusHandle, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_step = Some(Rc::new(on_step));
         self
     }
@@ -88,15 +95,25 @@ impl<V: FocusStops + Focusable + 'static> FocusScope<V> {
     /// Moves focus one stop along. In a debug build, a focused handle that
     /// is neither a stop nor the view's own is a stop the view forgot to
     /// list, which Tab could never reach.
-    fn step(view: &Entity<V>, direction: TabDirection, on_step: Option<&OnStep>, window: &mut Window, cx: &mut App) {
+    fn step(
+        view: &Entity<V>,
+        direction: TabDirection,
+        on_step: Option<&OnStep>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let (stops, own) = {
             let view = view.read(cx);
             (view.stops(cx), view.focus_handle(cx))
         };
         let focused = window.focused(cx);
-        let current = focused.as_ref().and_then(|focused| stops.iter().position(|stop| stop == focused));
+        let current = focused
+            .as_ref()
+            .and_then(|focused| stops.iter().position(|stop| stop == focused));
         debug_assert!(
-            current.is_some() || stops.is_empty() || focused.as_ref().is_none_or(|focused| *focused == own),
+            current.is_some()
+                || stops.is_empty()
+                || focused.as_ref().is_none_or(|focused| *focused == own),
             "the focused handle {focused:?} in a focus scope isn't one of its stops: list it in FocusStops::stops",
         );
         if let Some(ix) = cycle(stops.len(), current, direction) {
@@ -124,14 +141,26 @@ impl<V: FocusStops + Focusable + 'static> IntoElement for FocusScope<V> {
     type Element = Div;
 
     fn into_element(self) -> Div {
-        let Self { view, base, on_step } = self;
+        let Self {
+            view,
+            base,
+            on_step,
+        } = self;
         base.key_context("UiFocusScope")
             .on_action({
                 let (view, on_step) = (view.clone(), on_step.clone());
-                move |_: &FocusNext, window, cx| Self::step(&view, TabDirection::Forward, on_step.as_deref(), window, cx)
+                move |_: &FocusNext, window, cx| {
+                    Self::step(&view, TabDirection::Forward, on_step.as_deref(), window, cx)
+                }
             })
             .on_action(move |_: &FocusPrev, window, cx| {
-                Self::step(&view, TabDirection::Backward, on_step.as_deref(), window, cx)
+                Self::step(
+                    &view,
+                    TabDirection::Backward,
+                    on_step.as_deref(),
+                    window,
+                    cx,
+                )
             })
     }
 }
@@ -197,7 +226,11 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let seen = self.seen.clone();
             let stop = |handle: &FocusHandle, name: &'static str| {
-                div().debug_selector(move || name.into()).track_focus(handle).w(px(100.)).h(px(40.))
+                div()
+                    .debug_selector(move || name.into())
+                    .track_focus(handle)
+                    .w(px(100.))
+                    .h(px(40.))
             };
             FocusScope::new(&cx.entity())
                 .on_step(move |handle, _, _| seen.borrow_mut().push(handle.clone()))
@@ -214,7 +247,11 @@ mod tests {
         let mut app = crate::test_support::app();
         let seen: Rc<RefCell<Vec<FocusHandle>>> = Rc::default();
         let told = seen.clone();
-        let (view, cx) = app.add_window_view(move |_, cx| Stops { a: cx.focus_handle(), b: cx.focus_handle(), seen: told });
+        let (view, cx) = app.add_window_view(move |_, cx| Stops {
+            a: cx.focus_handle(),
+            b: cx.focus_handle(),
+            seen: told,
+        });
         let cx: &mut VisualTestContext = cx;
         let (a, b) = view.read_with(cx, |view, _| (view.a.clone(), view.b.clone()));
         cx.update(|window, _| window.focus(&a));
@@ -225,7 +262,10 @@ mod tests {
         assert_eq!(*seen.borrow(), [b.clone(), a.clone()]);
         let at = cx.debug_bounds("stop-b").expect("drawn").center();
         cx.simulate_click(at, Modifiers::none());
-        assert!(cx.update(|window, _| b.is_focused(window)), "the press focused it");
+        assert!(
+            cx.update(|window, _| b.is_focused(window)),
+            "the press focused it"
+        );
         assert_eq!(seen.borrow().len(), 2, "a press isn't a step");
     }
 }

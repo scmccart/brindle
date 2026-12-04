@@ -251,7 +251,11 @@ pub fn listed_sessions(ctx: &Ctx) -> Result<Vec<(String, bool)>> {
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("running {}: {e}", ctx.helper.display()))?;
-    parse_listing(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+    parse_listing(
+        out.status.success(),
+        &String::from_utf8_lossy(&out.stdout),
+        &String::from_utf8_lossy(&out.stderr),
+    )
 }
 
 /// What `brindle-remote list` printed as `(id, attached)`: an error naming
@@ -281,7 +285,11 @@ pub fn hang_up_detached(ctx: &Ctx) -> Result {
         return Ok(());
     }
     let detached = || -> Result<Vec<String>> {
-        Ok(listed_sessions(ctx)?.into_iter().filter(|(_, attached)| !attached).map(|(id, _)| id).collect())
+        Ok(listed_sessions(ctx)?
+            .into_iter()
+            .filter(|(_, attached)| !attached)
+            .map(|(id, _)| id)
+            .collect())
     };
     let hung_up = detached()?;
     // A kill that failed matters only for a session that is still there
@@ -295,20 +303,34 @@ pub fn hang_up_detached(ctx: &Ctx) -> Result {
             .output()
             .map_err(|e| format!("running {} kill {id}: {e}", ctx.helper.display()))?;
         if !out.status.success() {
-            refused.push(format!("kill {id}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            refused.push(format!(
+                "kill {id}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
     }
     if hung_up.is_empty() {
         return Ok(());
     }
-    ctx.scale().poll(10.0, &format!("detached sessions {hung_up:?} ending"), || {
-        let left = detached()?;
-        if left.iter().any(|id| hung_up.contains(id)) {
-            Err(format!("still listed: {left:?}; {}", if refused.is_empty() { "no kill failed".into() } else { refused.join("; ") }))
-        } else {
-            Ok(Some(()))
-        }
-    })
+    ctx.scale().poll(
+        10.0,
+        &format!("detached sessions {hung_up:?} ending"),
+        || {
+            let left = detached()?;
+            if left.iter().any(|id| hung_up.contains(id)) {
+                Err(format!(
+                    "still listed: {left:?}; {}",
+                    if refused.is_empty() {
+                        "no kill failed".into()
+                    } else {
+                        refused.join("; ")
+                    }
+                ))
+            } else {
+                Ok(Some(()))
+            }
+        },
+    )
 }
 
 /// A thread's panic payload as text, for the error that reports it.
@@ -478,7 +500,8 @@ impl<'a> Run<'a> {
     /// Right-clicks a cell of the active terminal, e.g. `shift-3,0`
     /// (`--right-click`).
     pub fn right_click(mut self, pos: &str) -> Self {
-        self.steps.extend(["--right-click".to_string(), pos.to_string()]);
+        self.steps
+            .extend(["--right-click".to_string(), pos.to_string()]);
         self
     }
 
@@ -492,7 +515,8 @@ impl<'a> Run<'a> {
     /// Releases the held left button over a cell of the active terminal,
     /// with no move first (`--release`).
     pub fn release(mut self, pos: &str) -> Self {
-        self.steps.extend(["--release".to_string(), pos.to_string()]);
+        self.steps
+            .extend(["--release".to_string(), pos.to_string()]);
         self
     }
 
@@ -552,14 +576,19 @@ impl<'a> Run<'a> {
     /// step (`--wait-for`, at most 30 step intervals). It takes a step's interval even
     /// when the text is already there, so it also spaces steps out.
     pub fn wait_for(mut self, text: &str) -> Self {
-        self.steps.extend(["--wait-for".to_string(), text.to_string()]);
+        self.steps
+            .extend(["--wait-for".to_string(), text.to_string()]);
         self
     }
 
     /// Waits for the `Shell` profile's prompt on Windows, whose PowerShell
     /// takes a while to start; bash needs no wait.
     pub fn prompt(self) -> Self {
-        if cfg!(windows) { self.wait_for(PROMPT) } else { self }
+        if cfg!(windows) {
+            self.wait_for(PROMPT)
+        } else {
+            self
+        }
     }
 
     /// Calls `call` with Brindle's pid `secs` after Brindle starts (stretched
@@ -577,7 +606,8 @@ impl<'a> Run<'a> {
     }
 
     pub fn action(mut self, name: &str) -> Self {
-        self.steps.extend(["--action".to_string(), name.to_string()]);
+        self.steps
+            .extend(["--action".to_string(), name.to_string()]);
         self
     }
 
@@ -585,21 +615,24 @@ impl<'a> Run<'a> {
     /// dispatch: its bindings, key listeners and keystroke observers, as a
     /// real key press reaches them. In-process, not OS input.
     pub fn key(mut self, keystroke: &str) -> Self {
-        self.steps.extend(["--key".to_string(), keystroke.to_string()]);
+        self.steps
+            .extend(["--key".to_string(), keystroke.to_string()]);
         self
     }
 
     /// Counts focus as moved by `pointer` or `keyboard` from this step on,
     /// as a pointer press on a control or a key press would.
     pub fn modality(mut self, modality: &str) -> Self {
-        self.steps.extend(["--modality".to_string(), modality.to_string()]);
+        self.steps
+            .extend(["--modality".to_string(), modality.to_string()]);
         self
     }
 
     /// The active agent zone takes `path` as if it were dropped on it
     /// (`--attach-file`, OpenSpec change `agents-prompt-images`).
     pub fn attach_file(mut self, path: &std::path::Path) -> Self {
-        self.steps.extend(["--attach-file".to_string(), path.display().to_string()]);
+        self.steps
+            .extend(["--attach-file".to_string(), path.display().to_string()]);
         self
     }
 
@@ -652,7 +685,11 @@ impl<'a> Run<'a> {
         let ctx = self.ctx;
         // A fault switch the case didn't declare would fail confusingly on a
         // build without it, instead of skipping (`testing R18`).
-        if let Some(why) = self.env.iter().find_map(|(key, _)| crate::switches::undeclared(key, ctx.needs)) {
+        if let Some(why) = self
+            .env
+            .iter()
+            .find_map(|(key, _)| crate::switches::undeclared(key, ctx.needs))
+        {
             return Err(why);
         }
         let dump_secs = self.dump_secs();
@@ -666,7 +703,8 @@ impl<'a> Run<'a> {
             text.clone_from(whole);
         }
         std::fs::write(&config_path, text).map_err(|e| e.to_string())?;
-        let log = std::fs::File::create(ctx.dir.join(format!("{}.log", self.label))).map_err(|e| e.to_string())?;
+        let log = std::fs::File::create(ctx.dir.join(format!("{}.log", self.label)))
+            .map_err(|e| e.to_string())?;
 
         let mut command = Command::new(self.bin.as_ref().unwrap_or(&ctx.bin));
         // Every run has its own config, state and server directories (every
@@ -675,7 +713,12 @@ impl<'a> Run<'a> {
         let state = state_dir(ctx);
         isolate(
             &mut command,
-            &Isolation { config: &config_path, state_dir: &state, server_dir: &ctx.server_dir, display: &ctx.display },
+            &Isolation {
+                config: &config_path,
+                state_dir: &state,
+                server_dir: &ctx.server_dir,
+                display: &ctx.display,
+            },
         );
         if !self.restore {
             // `brindle terminal PROFILE` alone restores too; these runs
@@ -690,16 +733,25 @@ impl<'a> Run<'a> {
         }
         // A restoring run with a command still needs the subcommand, which
         // `-e` belongs to.
-        let subcommand = if self.restore && !self.command.is_empty() { &["terminal"][..] } else { &[][..] };
+        let subcommand = if self.restore && !self.command.is_empty() {
+            &["terminal"][..]
+        } else {
+            &[][..]
+        };
         for key in &self.env_remove {
             command.env_remove(key);
         }
         if self.no_state_dir {
-            command.env_remove("BRINDLE_STATE_DIR").env_remove("HOME").env_remove("XDG_STATE_HOME").current_dir(&ctx.dir);
+            command
+                .env_remove("BRINDLE_STATE_DIR")
+                .env_remove("HOME")
+                .env_remove("XDG_STATE_HOME")
+                .current_dir(&ctx.dir);
         }
         match &self.stdin {
             Some(Stdin::File(path)) => {
-                let file = std::fs::File::open(path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+                let file = std::fs::File::open(path)
+                    .map_err(|e| format!("opening {}: {e}", path.display()))?;
                 command.stdin(file);
             }
             Some(Stdin::Pipe(_)) => {
@@ -716,7 +768,11 @@ impl<'a> Run<'a> {
             })
             .args(["--dump-screen-after", &dump_secs.to_string()])
             .args(subcommand)
-            .args(if self.command.is_empty() { &[][..] } else { &["-e"][..] })
+            .args(if self.command.is_empty() {
+                &[][..]
+            } else {
+                &["-e"][..]
+            })
             .args(&self.command)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::piped())
@@ -727,7 +783,8 @@ impl<'a> Run<'a> {
         if let (Some(Stdin::Pipe(bytes)), Some(mut pipe)) = (&self.stdin, child.stdin.take()) {
             // Brindle reads it before it opens a window; the pipe closes
             // when `pipe` drops.
-            std::io::Write::write_all(&mut pipe, bytes).map_err(|e| format!("writing Brindle's stdin: {e}"))?;
+            std::io::Write::write_all(&mut pipe, bytes)
+                .map_err(|e| format!("writing Brindle's stdin: {e}"))?;
         }
         // Read while it runs: a dump longer than the pipe's buffer (a long
         // conversation's) would otherwise hold Brindle in its write.
@@ -741,7 +798,9 @@ impl<'a> Run<'a> {
         let started = Instant::now();
         // Captures count from the window's first appearance, as Brindle's
         // steps and dump do; the rest of the timeline counts from the spawn.
-        let window_seen = self.capture_at.map(|_| capture::watch_window(&ctx.display, child.id(), ctx.secs(1.0)));
+        let window_seen = self
+            .capture_at
+            .map(|_| capture::watch_window(&ctx.display, child.id(), ctx.secs(1.0)));
 
         // The timeline runs on its own thread, so captures can happen meanwhile.
         self.timeline.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -784,7 +843,9 @@ impl<'a> Run<'a> {
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
             let captured = capture::grab(&ctx.display, child.id(), ctx.secs(1.0))?;
             let path = ctx.dir.join(format!("{}.ppm", self.label));
-            captured.save_ppm(&path).map_err(|e| format!("saving {}: {e}", path.display()))?;
+            captured
+                .save_ppm(&path)
+                .map_err(|e| format!("saving {}: {e}", path.display()))?;
             image = Some(captured);
         }
 
@@ -800,18 +861,26 @@ impl<'a> Run<'a> {
             std::thread::sleep(Duration::from_millis(100));
         };
         let stdout = match reader {
-            Some(reader) => reader.join().map_err(|payload| format!("the stdout reader panicked: {}", panic_message(&*payload)))?,
+            Some(reader) => reader.join().map_err(|payload| {
+                format!("the stdout reader panicked: {}", panic_message(&*payload))
+            })?,
             None => String::new(),
         };
         ctx.save(&format!("{}.dump", self.label), &stdout);
-        let errors = events.join().map_err(|payload| format!("the timeline thread panicked: {}", panic_message(&*payload)))?;
+        let errors = events.join().map_err(|payload| {
+            format!("the timeline thread panicked: {}", panic_message(&*payload))
+        })?;
         ensure!(errors.is_empty(), "timeline: {}", errors.join("; "));
         if !self.keep_detached {
             hang_up_detached(ctx)?;
         }
         let dump = Dump::parse(&stdout);
         if self.expect_killed {
-            ensure!(!status.success(), "Brindle exited by itself ({status}); see {}.log", self.label);
+            ensure!(
+                !status.success(),
+                "Brindle exited by itself ({status}); see {}.log",
+                self.label
+            );
             return Ok(Output { dump, image });
         }
         if self.expect_exit {
@@ -820,10 +889,18 @@ impl<'a> Run<'a> {
                 "Brindle was still open at the dump; see {}.dump",
                 self.label
             );
-            ensure!(status.success(), "Brindle exited with {status}; see {}.log", self.label);
+            ensure!(
+                status.success(),
+                "Brindle exited with {status}; see {}.log",
+                self.label
+            );
             return Ok(Output { dump, image });
         }
-        ensure!(dump.size.is_some() || !dump.agent.is_empty(), "no screen or agent zone in the dump; see {}.log", self.label);
+        ensure!(
+            dump.size.is_some() || !dump.agent.is_empty(),
+            "no screen or agent zone in the dump; see {}.log",
+            self.label
+        );
         Ok(Output { dump, image })
     }
 }
@@ -1002,7 +1079,10 @@ pub struct Fonts {
 
 fn parse_fonts(rest: &str) -> Option<Fonts> {
     let (terminal, ui) = rest.strip_prefix("terminal=")?.rsplit_once(" ui=")?;
-    Some(Fonts { terminal: unquote(terminal)?, ui: unquote(ui)? })
+    Some(Fonts {
+        terminal: unquote(terminal)?,
+        ui: unquote(ui)?,
+    })
 }
 
 /// `--- input text="split" cursor=4 selection=4..4`
@@ -1019,7 +1099,11 @@ fn parse_input(rest: &str) -> Option<Input> {
     let (start, end) = selection.split_once("..")?;
     // The text is Rust-debug quoted (an agent's prompt can hold line breaks).
     let text = unquote(text)?;
-    Some(Input { text, cursor: cursor.parse().ok()?, selection: (start.parse().ok()?, end.parse().ok()?) })
+    Some(Input {
+        text,
+        cursor: cursor.parse().ok()?,
+        selection: (start.parse().ok()?, end.parse().ok()?),
+    })
 }
 
 impl Dump {
@@ -1038,12 +1122,20 @@ impl Dump {
             if let Some(rest) = line.strip_prefix("--- tab ") {
                 let title = rest.split_once(' ').map(|(_, t)| t).unwrap_or("");
                 let active = title.ends_with(" (active)");
-                let title = title.trim_end_matches(" (active)").trim_matches('"').to_string();
+                let title = title
+                    .trim_end_matches(" (active)")
+                    .trim_matches('"')
+                    .to_string();
                 dump.tabs.push((title, active));
             } else if let Some(rest) = line.strip_prefix("--- screen ") {
                 let size = rest.split(' ').next().unwrap_or("");
-                dump.mode = rest.split_once(" mode ").map(|(_, m)| m.to_string()).unwrap_or_default();
-                dump.size = size.split_once('x').and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?)));
+                dump.mode = rest
+                    .split_once(" mode ")
+                    .map(|(_, m)| m.to_string())
+                    .unwrap_or_default();
+                dump.size = size
+                    .split_once('x')
+                    .and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?)));
                 in_screen = true;
             } else if let Some(rest) = line.strip_prefix("--- grid ") {
                 dump.grid = parse_grid(rest);
@@ -1051,7 +1143,10 @@ impl Dump {
                 dump.fonts = parse_fonts(rest);
             } else if let Some(rest) = line.strip_prefix("--- config ") {
                 dump.config = unquote(rest);
-            } else if let Some(rest) = line.strip_prefix("--- link ").filter(|rest| !rest.starts_with("entry=")) {
+            } else if let Some(rest) = line
+                .strip_prefix("--- link ")
+                .filter(|rest| !rest.starts_with("entry="))
+            {
                 // A terminal's hovered link; an agent zone's links name
                 // their entry and are agent lines.
                 dump.link = Some(rest.to_string());
@@ -1082,8 +1177,9 @@ impl Dump {
                 dump.pointer = Some(rest.to_string());
             } else if let Some(rest) = line.strip_prefix("--- grid-pointer ") {
                 dump.grid_pointer = Some(rest.to_string());
-            } else if let Some(rest) =
-                line.strip_prefix("--- ").filter(|rest| AGENT_LINES.iter().any(|word| rest.starts_with(word)))
+            } else if let Some(rest) = line
+                .strip_prefix("--- ")
+                .filter(|rest| AGENT_LINES.iter().any(|word| rest.starts_with(word)))
             {
                 dump.agent.push(rest.to_string());
                 in_screen = false;
@@ -1110,18 +1206,25 @@ impl Dump {
                 dump.confirm = Some(rest.to_string());
                 in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- focus ") {
-                let (rest, modality) = rest.rsplit_once(" modality=").map_or((rest, None), |(r, m)| (r, Some(m)));
+                let (rest, modality) = rest
+                    .rsplit_once(" modality=")
+                    .map_or((rest, None), |(r, m)| (r, Some(m)));
                 // The settings dialog quotes its stop (a label); an agent
                 // zone's and the close confirmation's are bare words.
-                let (place, stop) =
-                    rest.split_once(" stop=").map_or((rest, None), |(p, s)| (p, unquote(s).or_else(|| Some(s.to_string()))));
+                let (place, stop) = rest.split_once(" stop=").map_or((rest, None), |(p, s)| {
+                    (p, unquote(s).or_else(|| Some(s.to_string())))
+                });
                 dump.focus = Some(place.to_string());
                 dump.focus_stop = stop;
                 dump.modality = modality.map(str::to_string);
                 in_screen = false;
             } else if !dump.palette.is_empty() && dump.input.is_none() && !in_screen {
                 dump.palette.push(line.to_string());
-            } else if !dump.menu.is_empty() && dump.input.is_none() && dump.focus.is_none() && !in_screen {
+            } else if !dump.menu.is_empty()
+                && dump.input.is_none()
+                && dump.focus.is_none()
+                && !in_screen
+            {
                 dump.menu.push(line.to_string());
             } else if in_screen {
                 screen.push(line);
@@ -1134,14 +1237,21 @@ impl Dump {
     /// A `key=value` field of the agent zone's `--- agent` line (values
     /// without spaces: `state`, `turn`, `session`, …).
     pub fn agent_field(&self, key: &str) -> Option<&str> {
-        let line = self.agent.iter().find_map(|line| line.strip_prefix("agent "))?;
-        line.split(' ').find_map(|f| f.strip_prefix(key)?.strip_prefix('='))
+        let line = self
+            .agent
+            .iter()
+            .find_map(|line| line.strip_prefix("agent "))?;
+        line.split(' ')
+            .find_map(|f| f.strip_prefix(key)?.strip_prefix('='))
     }
 
     /// The agent zone's login row (`--- login choice …` or `--- login
     /// running …`), each line without `login `.
     pub fn agent_logins(&self) -> Vec<&str> {
-        self.agent.iter().filter_map(|line| line.strip_prefix("login ")).collect()
+        self.agent
+            .iter()
+            .filter_map(|line| line.strip_prefix("login "))
+            .collect()
     }
 
     /// The agent zone's entries (`--- entry N KIND …`), each as `KIND …`
@@ -1149,13 +1259,19 @@ impl Dump {
     pub fn agent_entries(&self) -> Vec<&str> {
         self.agent
             .iter()
-            .filter_map(|line| line.strip_prefix("entry ")?.split_once(' ').map(|(_, rest)| rest))
+            .filter_map(|line| {
+                line.strip_prefix("entry ")?
+                    .split_once(' ')
+                    .map(|(_, rest)| rest)
+            })
             .collect()
     }
 
     /// The working row's text (`--- working "TEXT"`), while it shows.
     pub fn agent_working(&self) -> Option<String> {
-        self.agent.iter().find_map(|line| unquote(line.strip_prefix("working ")?))
+        self.agent
+            .iter()
+            .find_map(|line| unquote(line.strip_prefix("working ")?))
     }
 
     /// Entry `entry`'s parts (`--- block entry=N part=P kind=K "TEXT"`),
@@ -1199,24 +1315,33 @@ impl Dump {
     /// The prompt input's draft (`--- draft index=I kind=K …`), each
     /// without `draft `.
     pub fn agent_draft(&self) -> Vec<&str> {
-        self.agent.iter().filter_map(|line| line.strip_prefix("draft ")).collect()
+        self.agent
+            .iter()
+            .filter_map(|line| line.strip_prefix("draft "))
+            .collect()
     }
 
     /// Entry `entry`'s line (`--- entry N KIND …`), without `entry N `.
     pub fn agent_entry(&self, entry: u64) -> Option<&str> {
         let prefix = format!("entry {entry} ");
-        self.agent.iter().find_map(|line| line.strip_prefix(prefix.as_str()))
+        self.agent
+            .iter()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
     }
 
     fn entry_lines(&self, word: &str, entry: u64) -> Vec<&str> {
         let prefix = format!("entry={entry} ");
-        self.agent.iter().filter_map(|line| line.strip_prefix(word)?.strip_prefix(prefix.as_str())).collect()
+        self.agent
+            .iter()
+            .filter_map(|line| line.strip_prefix(word)?.strip_prefix(prefix.as_str()))
+            .collect()
     }
 
     /// A `key=value` field of the find line (values without spaces).
     pub fn find_field(&self, key: &str) -> Option<&str> {
         let line = self.find.as_deref()?;
-        line.split(' ').find_map(|f| f.strip_prefix(key)?.strip_prefix('='))
+        line.split(' ')
+            .find_map(|f| f.strip_prefix(key)?.strip_prefix('='))
     }
 
     /// The open palette list's highlighted row (`highlighted=N|none` on its
@@ -1224,21 +1349,34 @@ impl Dump {
     /// `None` when nothing is highlighted.
     pub fn palette_highlighted(&self) -> Result<Option<usize>> {
         // The conversations palette's own line may come first.
-        let header = self.palette.iter().find(|line| line.starts_with("list ")).ok_or("no palette list in the dump")?;
+        let header = self
+            .palette
+            .iter()
+            .find(|line| line.starts_with("list "))
+            .ok_or("no palette list in the dump")?;
         // The query is quoted and may hold spaces, so the field is the last one.
-        let field = header.rsplit_once(" highlighted=").ok_or_else(|| format!("no highlighted= on {header:?}"))?.1;
+        let field = header
+            .rsplit_once(" highlighted=")
+            .ok_or_else(|| format!("no highlighted= on {header:?}"))?
+            .1;
         match field {
             "none" => Ok(None),
-            at => at.parse().map(Some).map_err(|_| format!("highlighted={at:?} on {header:?}")),
+            at => at
+                .parse()
+                .map(Some)
+                .map_err(|_| format!("highlighted={at:?} on {header:?}")),
         }
     }
 
     pub fn grid(&self) -> Result<Grid> {
-        self.grid.ok_or_else(|| "no grid line in the dump".to_string())
+        self.grid
+            .ok_or_else(|| "no grid line in the dump".to_string())
     }
 
     pub fn fonts(&self) -> Result<&Fonts> {
-        self.fonts.as_ref().ok_or_else(|| "no fonts line in the dump".to_string())
+        self.fonts
+            .as_ref()
+            .ok_or_else(|| "no fonts line in the dump".to_string())
     }
 }
 
@@ -1290,12 +1428,23 @@ fn last_step_secs(steps: usize, interval: f64) -> f64 {
 }
 
 pub fn self_test_dump_after_last_step() -> Result {
-    ensure!(last_step_secs(0, 1.0) == 0.5, "no steps: {}", last_step_secs(0, 1.0));
-    ensure!(last_step_secs(3, 1.0) == 3.5, "3 steps, 1 s apart: {}", last_step_secs(3, 1.0));
+    ensure!(
+        last_step_secs(0, 1.0) == 0.5,
+        "no steps: {}",
+        last_step_secs(0, 1.0)
+    );
+    ensure!(
+        last_step_secs(3, 1.0) == 3.5,
+        "3 steps, 1 s apart: {}",
+        last_step_secs(3, 1.0)
+    );
     // At `BRINDLE_E2E_SLOW=3` the interval is 3 s; the offset after it isn't
     // scaled.
     let dump = last_step_secs(4, 3.0) + 0.7;
-    ensure!((dump - 14.2).abs() < 1e-9, "4 steps, 3 s apart, then 0.7 s: {dump}");
+    ensure!(
+        (dump - 14.2).abs() < 1e-9,
+        "4 steps, 3 s apart, then 0.7 s: {dump}"
+    );
 
     // A run's own steps, at factor 3.
     let ctx = Ctx {
@@ -1309,15 +1458,30 @@ pub fn self_test_dump_after_last_step() -> Result {
         fake_agent: std::path::PathBuf::new(),
         scale: crate::Scale::new(3.0),
     };
-    let run = Run::new(&ctx, "self-test").action("new_tab").key("enter").dump_after_last_step(0.7);
+    let run = Run::new(&ctx, "self-test")
+        .action("new_tab")
+        .key("enter")
+        .dump_after_last_step(0.7);
     let dump = run.dump_secs();
-    ensure!((dump - 8.2).abs() < 1e-9, "2 steps, 3 s apart, then 0.7 s: {dump}");
-    let run = run.dump_at(4.0);
-    ensure!(run.dump_secs() == 12.0, "dump_at(4) at factor 3: {}", run.dump_secs());
-    // A fault switch the case didn't declare refuses the run before it launches.
-    let refused = Run::new(&ctx, "self-test").env("BRINDLE_TEST_SINK_PANIC", "x").run();
     ensure!(
-        refused.as_ref().err().is_some_and(|why| why.contains("BRINDLE_TEST_SINK_PANIC") && why.contains("needs")),
+        (dump - 8.2).abs() < 1e-9,
+        "2 steps, 3 s apart, then 0.7 s: {dump}"
+    );
+    let run = run.dump_at(4.0);
+    ensure!(
+        run.dump_secs() == 12.0,
+        "dump_at(4) at factor 3: {}",
+        run.dump_secs()
+    );
+    // A fault switch the case didn't declare refuses the run before it launches.
+    let refused = Run::new(&ctx, "self-test")
+        .env("BRINDLE_TEST_SINK_PANIC", "x")
+        .run();
+    ensure!(
+        refused
+            .as_ref()
+            .err()
+            .is_some_and(|why| why.contains("BRINDLE_TEST_SINK_PANIC") && why.contains("needs")),
         "an undeclared switch gave {:?}",
         refused.map(|_| ())
     );
@@ -1331,15 +1495,33 @@ pub fn self_test_list() -> Result {
         "listing {:?}",
         parse_listing(true, listing, "")
     );
-    ensure!(parse_listing(true, "", "") == Ok(Vec::new()), "no core is no sessions");
-    let failed = parse_listing(false, "", "can't read the server directory: Not a directory\n");
     ensure!(
-        failed.as_ref().is_err_and(|why| why.contains("failed") && why.contains("can't read the server directory")),
+        parse_listing(true, "", "") == Ok(Vec::new()),
+        "no core is no sessions"
+    );
+    let failed = parse_listing(
+        false,
+        "",
+        "can't read the server directory: Not a directory\n",
+    );
+    ensure!(
+        failed.as_ref().is_err_and(
+            |why| why.contains("failed") && why.contains("can't read the server directory")
+        ),
         "a failed list is an error with its stderr: {failed:?}"
     );
-    ensure!(panic_message(&*Box::new("boom") as &(dyn std::any::Any + Send)) == "boom", "a str payload");
-    ensure!(panic_message(&*Box::new(String::from("bang")) as &(dyn std::any::Any + Send)) == "bang", "a String payload");
-    ensure!(panic_message(&*Box::new(7_u8) as &(dyn std::any::Any + Send)).contains("isn't text"), "another payload");
+    ensure!(
+        panic_message(&*Box::new("boom") as &(dyn std::any::Any + Send)) == "boom",
+        "a str payload"
+    );
+    ensure!(
+        panic_message(&*Box::new(String::from("bang")) as &(dyn std::any::Any + Send)) == "bang",
+        "a String payload"
+    );
+    ensure!(
+        panic_message(&*Box::new(7_u8) as &(dyn std::any::Any + Send)).contains("isn't text"),
+        "another payload"
+    );
     Ok(())
 }
 
@@ -1349,27 +1531,62 @@ pub fn self_test_dump() -> Result {
          --- grid origin=6,51.5 cell=8.4x18 scale=2\n--- fonts terminal=\"DejaVu Sans Mono\" ui=\".SystemUIFont\"\n\
          hello   \n\nworld\n\n\n",
     );
-    let fonts = Fonts { terminal: "DejaVu Sans Mono".into(), ui: ".SystemUIFont".into() };
+    let fonts = Fonts {
+        terminal: "DejaVu Sans Mono".into(),
+        ui: ".SystemUIFont".into(),
+    };
     ensure!(dump.fonts == Some(fonts), "fonts {:?}", dump.fonts);
-    ensure!(dump.tabs == [("bash".into(), true), ("vi".into(), false)], "tabs {:?}", dump.tabs);
+    ensure!(
+        dump.tabs == [("bash".into(), true), ("vi".into(), false)],
+        "tabs {:?}",
+        dump.tabs
+    );
     ensure!(dump.size == Some((56, 32)), "size {:?}", dump.size);
     ensure!(dump.mode == "TermMode(SHOW_CURSOR)", "mode {:?}", dump.mode);
-    let grid = Grid { x: 6.0, y: 51.5, cell_width: 8.4, line_height: 18.0, scale: 2.0 };
+    let grid = Grid {
+        x: 6.0,
+        y: 51.5,
+        cell_width: 8.4,
+        line_height: 18.0,
+        scale: 2.0,
+    };
     ensure!(dump.grid == Some(grid), "grid {:?}", dump.grid);
-    ensure!(dump.screen == ["hello", "", "world"], "screen {:?}", dump.screen);
+    ensure!(
+        dump.screen == ["hello", "", "world"],
+        "screen {:?}",
+        dump.screen
+    );
     ensure!(dump.settings.is_none(), "settings {:?}", dump.settings);
     ensure!(dump.link.is_none(), "link {:?}", dump.link);
     let dump = Dump::parse(
         "--- screen 20x2 mode TermMode(SHOW_CURSOR)\n--- grid origin=0,0 cell=8x16 scale=1\n\
          --- link https://example.com/a\nsee https://example.com/a\n",
     );
-    ensure!(dump.link.as_deref() == Some("https://example.com/a"), "link {:?}", dump.link);
-    ensure!(dump.screen == ["see https://example.com/a"], "screen with a link {:?}", dump.screen);
+    ensure!(
+        dump.link.as_deref() == Some("https://example.com/a"),
+        "link {:?}",
+        dump.link
+    );
+    ensure!(
+        dump.screen == ["see https://example.com/a"],
+        "screen with a link {:?}",
+        dump.screen
+    );
     ensure!(dump.fonts.is_none(), "fonts {:?}", dump.fonts);
     // With no terminal, the fonts line follows the tabs.
-    let dump = Dump::parse("--- tab 1 \"x\" (active)\n--- fonts terminal=\"Cascadia Mono\" ui=\"Segoe UI\"\n");
-    ensure!(dump.fonts().map(|f| f.ui.as_str()) == Ok("Segoe UI"), "fonts without a terminal {:?}", dump.fonts);
-    ensure!(dump.screen.is_empty(), "screen without a terminal {:?}", dump.screen);
+    let dump = Dump::parse(
+        "--- tab 1 \"x\" (active)\n--- fonts terminal=\"Cascadia Mono\" ui=\"Segoe UI\"\n",
+    );
+    ensure!(
+        dump.fonts().map(|f| f.ui.as_str()) == Ok("Segoe UI"),
+        "fonts without a terminal {:?}",
+        dump.fonts
+    );
+    ensure!(
+        dump.screen.is_empty(),
+        "screen without a terminal {:?}",
+        dump.screen
+    );
     ensure!(dump.selection.is_none(), "selection {:?}", dump.selection);
     ensure!(dump.config.is_none(), "config {:?}", dump.config);
     // The config line follows the fonts line, and is not screen text.
@@ -1382,72 +1599,160 @@ pub fn self_test_dump() -> Result {
         "config {:?}",
         dump.config
     );
-    ensure!(dump.screen == ["hi"], "screen after config {:?}", dump.screen);
+    ensure!(
+        dump.screen == ["hi"],
+        "screen after config {:?}",
+        dump.screen
+    );
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\n--- selection \"one\\ntwo \\\"q\\\" \\u{1b}\"\nhi\n",
     );
-    ensure!(dump.selection.as_deref() == Some("one\ntwo \"q\" \x1b"), "selection {:?}", dump.selection);
-    ensure!(dump.screen == ["hi"], "screen after selection {:?}", dump.screen);
+    ensure!(
+        dump.selection.as_deref() == Some("one\ntwo \"q\" \x1b"),
+        "selection {:?}",
+        dump.selection
+    );
+    ensure!(
+        dump.screen == ["hi"],
+        "screen after selection {:?}",
+        dump.screen
+    );
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\n--- status state=done app=\"brew\"\n\
          --- status state=blocked id=\"b\" kind=auth\nhi\n",
     );
-    ensure!(dump.status == ["state=done app=\"brew\"", "state=blocked id=\"b\" kind=auth"], "status {:?}", dump.status);
-    ensure!(dump.screen == ["hi"], "screen after status {:?}", dump.screen);
+    ensure!(
+        dump.status
+            == [
+                "state=done app=\"brew\"",
+                "state=blocked id=\"b\" kind=auth"
+            ],
+        "status {:?}",
+        dump.status
+    );
+    ensure!(
+        dump.screen == ["hi"],
+        "screen after status {:?}",
+        dump.screen
+    );
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\n--- progress tab=1 state=paused percent=70\n\
          --- progress zone=2 state=paused percent=70\n--- progress zone=1 state=normal percent=30\nhi\n",
     );
     ensure!(
         dump.progress
-            == ["tab=1 state=paused percent=70", "zone=2 state=paused percent=70", "zone=1 state=normal percent=30"],
+            == [
+                "tab=1 state=paused percent=70",
+                "zone=2 state=paused percent=70",
+                "zone=1 state=normal percent=30"
+            ],
         "progress {:?}",
         dump.progress
     );
-    ensure!(dump.screen == ["hi"], "screen after progress {:?}", dump.screen);
+    ensure!(
+        dump.screen == ["hi"],
+        "screen after progress {:?}",
+        dump.screen
+    );
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\n--- context id=\"s\" type=session\n\
          --- context id=\"e\" type=elevate label=\"root\"\n--- badge tab=1 kind=privileged label=\"root\" draw=icon\n\
          --- badge zone=1 kind=privileged label=\"root\" draw=icon\nhi\n",
     );
     ensure!(
-        dump.contexts == ["id=\"s\" type=session", "id=\"e\" type=elevate label=\"root\""],
+        dump.contexts
+            == [
+                "id=\"s\" type=session",
+                "id=\"e\" type=elevate label=\"root\""
+            ],
         "contexts {:?}",
         dump.contexts
     );
     ensure!(
-        dump.badges == ["tab=1 kind=privileged label=\"root\" draw=icon", "zone=1 kind=privileged label=\"root\" draw=icon"],
+        dump.badges
+            == [
+                "tab=1 kind=privileged label=\"root\" draw=icon",
+                "zone=1 kind=privileged label=\"root\" draw=icon"
+            ],
         "badges {:?}",
         dump.badges
     );
-    ensure!(dump.screen == ["hi"], "screen after contexts {:?}", dump.screen);
+    ensure!(
+        dump.screen == ["hi"],
+        "screen after contexts {:?}",
+        dump.screen
+    );
     // Spinners after the badges, before the screen's text; the motion line
     // after it, before the focus line, ends the screen.
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\n--- spinner tab=2\n--- spinner zone=3\nhi\n\
          --- motion running\n--- focus terminal modality=keyboard\n",
     );
-    ensure!(dump.spinners == ["tab=2", "zone=3"], "spinners {:?}", dump.spinners);
-    ensure!(dump.motion.as_deref() == Some("running"), "motion {:?}", dump.motion);
-    ensure!(dump.screen == ["hi"], "screen beside the spinners and motion {:?}", dump.screen);
-    ensure!(dump.pointer.is_none(), "no pointer line: {:?}", dump.pointer);
-    ensure!(dump.feedback.is_none(), "no feedback line: {:?}", dump.feedback);
+    ensure!(
+        dump.spinners == ["tab=2", "zone=3"],
+        "spinners {:?}",
+        dump.spinners
+    );
+    ensure!(
+        dump.motion.as_deref() == Some("running"),
+        "motion {:?}",
+        dump.motion
+    );
+    ensure!(
+        dump.screen == ["hi"],
+        "screen beside the spinners and motion {:?}",
+        dump.screen
+    );
+    ensure!(
+        dump.pointer.is_none(),
+        "no pointer line: {:?}",
+        dump.pointer
+    );
+    ensure!(
+        dump.feedback.is_none(),
+        "no feedback line: {:?}",
+        dump.feedback
+    );
     for kind in ["copied", "pasted", "nothing-to-paste"] {
         let dump = Dump::parse(&format!(
             "--- screen 2x1 mode TermMode(SHOW_CURSOR)\n--- badge tab=1 kind=privileged label=\"root\" draw=icon\n\
              --- feedback kind={kind}\nhi\n"
         ));
-        ensure!(dump.feedback.as_deref() == Some(kind), "feedback {:?}", dump.feedback);
-        ensure!(dump.badges.len() == 1, "badges beside the feedback {:?}", dump.badges);
-        ensure!(dump.screen == ["hi"], "screen after the feedback {:?}", dump.screen);
+        ensure!(
+            dump.feedback.as_deref() == Some(kind),
+            "feedback {:?}",
+            dump.feedback
+        );
+        ensure!(
+            dump.badges.len() == 1,
+            "badges beside the feedback {:?}",
+            dump.badges
+        );
+        ensure!(
+            dump.screen == ["hi"],
+            "screen after the feedback {:?}",
+            dump.screen
+        );
     }
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR | ALT_SCREEN)\n--- pointer shape=crosshair screen=alternate\n\
          --- grid-pointer text\nhi\n",
     );
-    ensure!(dump.pointer.as_deref() == Some("shape=crosshair screen=alternate"), "pointer {:?}", dump.pointer);
-    ensure!(dump.grid_pointer.as_deref() == Some("text"), "grid pointer {:?}", dump.grid_pointer);
-    ensure!(dump.screen == ["hi"], "screen after the pointer {:?}", dump.screen);
+    ensure!(
+        dump.pointer.as_deref() == Some("shape=crosshair screen=alternate"),
+        "pointer {:?}",
+        dump.pointer
+    );
+    ensure!(
+        dump.grid_pointer.as_deref() == Some("text"),
+        "grid pointer {:?}",
+        dump.grid_pointer
+    );
+    ensure!(
+        dump.screen == ["hi"],
+        "screen after the pointer {:?}",
+        dump.screen
+    );
     // An agent zone's block, in place of a screen, before the palette and
     // focus lines.
     let dump = Dump::parse(
@@ -1473,17 +1778,41 @@ pub fn self_test_dump() -> Result {
          /context    Show usage\n--- focus agent stop=prompt modality=keyboard\n",
     );
     ensure!(lists.agent.len() == 9, "agent lines {:?}", lists.agent);
-    ensure!(lists.agent[3].starts_with("usage used=29754 "), "the usage line {:?}", lists.agent);
-    ensure!(lists.agent[4].starts_with("limits level=high "), "the limits line {:?}", lists.agent);
-    ensure!(lists.agent[5].starts_with("limit window=seven_day "), "the limit line {:?}", lists.agent);
-    ensure!(lists.agent[6].starts_with("session-info updated="), "the session-info line {:?}", lists.agent);
-    ensure!(lists.agent[8] == "completion query=\"co\" highlighted=0", "the completion line {:?}", lists.agent);
+    ensure!(
+        lists.agent[3].starts_with("usage used=29754 "),
+        "the usage line {:?}",
+        lists.agent
+    );
+    ensure!(
+        lists.agent[4].starts_with("limits level=high "),
+        "the limits line {:?}",
+        lists.agent
+    );
+    ensure!(
+        lists.agent[5].starts_with("limit window=seven_day "),
+        "the limit line {:?}",
+        lists.agent
+    );
+    ensure!(
+        lists.agent[6].starts_with("session-info updated="),
+        "the session-info line {:?}",
+        lists.agent
+    );
+    ensure!(
+        lists.agent[8] == "completion query=\"co\" highlighted=0",
+        "the completion line {:?}",
+        lists.agent
+    );
     ensure!(
         lists.completion_rows == ["/compact  <how>  Free up context", "/context    Show usage"],
         "rows {:?}",
         lists.completion_rows
     );
-    ensure!(lists.focus.as_deref() == Some("agent"), "focus after the rows {:?}", lists.focus);
+    ensure!(
+        lists.focus.as_deref() == Some("agent"),
+        "focus after the rows {:?}",
+        lists.focus
+    );
     // The plans' lines are agent lines (OpenSpec change `agents-plans`).
     let plans = Dump::parse(
         "--- agent zone=1 state=ready\n--- plan id=\"\" kind=items done=1 total=2 open=no current=\"Fix it\"\n\
@@ -1492,16 +1821,36 @@ pub fn self_test_dump() -> Result {
          --- prompt status=ready\n",
     );
     ensure!(plans.agent.len() == 5, "agent lines {:?}", plans.agent);
-    ensure!(plans.agent[2].starts_with("plan-item plan=\"\" index=0 "), "the item line {:?}", plans.agent);
-    ensure!(dump.agent_working().as_deref() == Some("Working…"), "working {:?}", dump.agent);
-    ensure!(dump.agent_blocks(2) == ["part=0 kind=paragraph \"Hello!\""], "blocks {:?}", dump.agent_blocks(2));
-    ensure!(dump.agent_blocks(1).is_empty() && dump.agent_links(1).is_empty(), "entry 1's {:?}", dump.agent);
+    ensure!(
+        plans.agent[2].starts_with("plan-item plan=\"\" index=0 "),
+        "the item line {:?}",
+        plans.agent
+    );
+    ensure!(
+        dump.agent_working().as_deref() == Some("Working…"),
+        "working {:?}",
+        dump.agent
+    );
+    ensure!(
+        dump.agent_blocks(2) == ["part=0 kind=paragraph \"Hello!\""],
+        "blocks {:?}",
+        dump.agent_blocks(2)
+    );
+    ensure!(
+        dump.agent_blocks(1).is_empty() && dump.agent_links(1).is_empty(),
+        "entry 1's {:?}",
+        dump.agent
+    );
     ensure!(
         dump.agent_links(2) == ["part=0 target=\"https://example.com\" text=\"Hello\" action=open"],
         "links {:?}",
         dump.agent_links(2)
     );
-    ensure!(dump.link.is_none(), "an agent's link isn't the terminal's hovered one: {:?}", dump.link);
+    ensure!(
+        dump.link.is_none(),
+        "an agent's link isn't the terminal's hovered one: {:?}",
+        dump.link
+    );
     // A tool call's content lines (agents-tool-content decision 12).
     let tool = Dump::parse(
         "--- agent zone=1 state=ready turn=working activity=working status=working link=up session=open \
@@ -1512,12 +1861,38 @@ pub fn self_test_dump() -> Result {
          --- raw entry=4 which=input \"{}\"\n--- prompt status=ready\n",
     );
     ensure!(tool.agent.len() == 7, "agent lines {:?}", tool.agent);
-    ensure!(tool.agent_entry(3).is_some_and(|l| l.contains("open=no items=1")), "{:?}", tool.agent);
-    ensure!(tool.agent_items(3) == ["index=0 kind=diff op=modify path=\"/p/a\" added=1 removed=0 omitted=0"], "{:?}", tool.agent);
-    ensure!(tool.agent_hunks(3) == ["index=0 old=1 new=1 \"+x\""], "{:?}", tool.agent);
-    ensure!(tool.agent_raws(4) == ["which=input \"{}\""] && tool.agent_raws(3).is_empty(), "{:?}", tool.agent);
-    ensure!(dump.agent_field("state") == Some("ready") && dump.agent_field("session") == Some("open"), "{:?}", dump.agent);
-    ensure!(dump.agent_field("zone") == Some("1") && dump.agent_field("missing").is_none(), "{:?}", dump.agent);
+    ensure!(
+        tool.agent_entry(3)
+            .is_some_and(|l| l.contains("open=no items=1")),
+        "{:?}",
+        tool.agent
+    );
+    ensure!(
+        tool.agent_items(3)
+            == ["index=0 kind=diff op=modify path=\"/p/a\" added=1 removed=0 omitted=0"],
+        "{:?}",
+        tool.agent
+    );
+    ensure!(
+        tool.agent_hunks(3) == ["index=0 old=1 new=1 \"+x\""],
+        "{:?}",
+        tool.agent
+    );
+    ensure!(
+        tool.agent_raws(4) == ["which=input \"{}\""] && tool.agent_raws(3).is_empty(),
+        "{:?}",
+        tool.agent
+    );
+    ensure!(
+        dump.agent_field("state") == Some("ready") && dump.agent_field("session") == Some("open"),
+        "{:?}",
+        dump.agent
+    );
+    ensure!(
+        dump.agent_field("zone") == Some("1") && dump.agent_field("missing").is_none(),
+        "{:?}",
+        dump.agent
+    );
     // The login row, after the agent line.
     let login = Dump::parse(
         "--- tab 1 \"Fake Agent\" (active)\n\
@@ -1535,99 +1910,266 @@ pub fn self_test_dump() -> Result {
         "logins {:?}",
         login.agent
     );
-    ensure!(login.agent.len() == 5, "agent lines with a login row {:?}", login.agent);
-    ensure!(dump.agent_logins().is_empty(), "no login row {:?}", dump.agent);
-    ensure!(dump.agent_field("continue") == Some("none:not-ended"), "{:?}", dump.agent);
-    ensure!(dump.agent_entries() == ["user \"hi there\"", "agent \"Hello!\""], "entries {:?}", dump.agent_entries());
-    ensure!(dump.size.is_none() && dump.screen.is_empty(), "no screen {:?}", dump.screen);
-    ensure!(dump.focus.as_deref() == Some("other"), "focus after the agent block {:?}", dump.focus);
-    ensure!(Dump::parse("--- palette prompt \"Name\" text=\"\"\n").agent.is_empty(), "a palette prompt isn't an agent line");
+    ensure!(
+        login.agent.len() == 5,
+        "agent lines with a login row {:?}",
+        login.agent
+    );
+    ensure!(
+        dump.agent_logins().is_empty(),
+        "no login row {:?}",
+        dump.agent
+    );
+    ensure!(
+        dump.agent_field("continue") == Some("none:not-ended"),
+        "{:?}",
+        dump.agent
+    );
+    ensure!(
+        dump.agent_entries() == ["user \"hi there\"", "agent \"Hello!\""],
+        "entries {:?}",
+        dump.agent_entries()
+    );
+    ensure!(
+        dump.size.is_none() && dump.screen.is_empty(),
+        "no screen {:?}",
+        dump.screen
+    );
+    ensure!(
+        dump.focus.as_deref() == Some("other"),
+        "focus after the agent block {:?}",
+        dump.focus
+    );
+    ensure!(
+        Dump::parse("--- palette prompt \"Name\" text=\"\"\n")
+            .agent
+            .is_empty(),
+        "a palette prompt isn't an agent line"
+    );
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\n--- zones count=2 active=2\n\
          --- zone id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"\n\
          --- zone id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake\" active\nhi\n",
     );
-    ensure!(dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", dump.zones);
+    ensure!(
+        dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones {:?}",
+        dump.zones
+    );
     ensure!(
         dump.zone_list
-            == ["id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"", "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake\" active"],
+            == [
+                "id=1 rect=0,0,0.5,1 kind=terminal profile=\"Shell\"",
+                "id=2 rect=0.5,0,0.5,1 kind=agent profile=\"Fake\" active"
+            ],
         "zone_list {:?}",
         dump.zone_list
     );
-    ensure!(dump.screen == ["hi"], "screen after zones {:?}", dump.screen);
-    let dump = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- settings section=Theme mode=list\n");
-    ensure!(dump.screen == ["hi"], "screen before settings {:?}", dump.screen);
-    ensure!(dump.settings.as_deref() == Some("section=Theme mode=list"), "settings {:?}", dump.settings);
+    ensure!(
+        dump.screen == ["hi"],
+        "screen after zones {:?}",
+        dump.screen
+    );
+    let dump = Dump::parse(
+        "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- settings section=Theme mode=list\n",
+    );
+    ensure!(
+        dump.screen == ["hi"],
+        "screen before settings {:?}",
+        dump.screen
+    );
+    ensure!(
+        dump.settings.as_deref() == Some("section=Theme mode=list"),
+        "settings {:?}",
+        dump.settings
+    );
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- palette list query=\"splt\"\nSplit Terminal Right  [ctrl-shift-e]\n\
          --- input text=\"split\" cursor=4 selection=1..4\n",
     );
-    ensure!(dump.screen == ["hi"], "screen before the palette {:?}", dump.screen);
-    ensure!(dump.palette == ["list query=\"splt\"", "Split Terminal Right  [ctrl-shift-e]"], "palette {:?}", dump.palette);
-    let input = Input { text: "split".into(), cursor: 4, selection: (1, 4) };
+    ensure!(
+        dump.screen == ["hi"],
+        "screen before the palette {:?}",
+        dump.screen
+    );
+    ensure!(
+        dump.palette
+            == [
+                "list query=\"splt\"",
+                "Split Terminal Right  [ctrl-shift-e]"
+            ],
+        "palette {:?}",
+        dump.palette
+    );
+    let input = Input {
+        text: "split".into(),
+        cursor: 4,
+        selection: (1, 4),
+    };
     ensure!(dump.input == Some(input), "input {:?}", dump.input);
-    ensure!(dump.palette_highlighted().is_err(), "a header with no highlighted= has none to read");
+    ensure!(
+        dump.palette_highlighted().is_err(),
+        "a header with no highlighted= has none to read"
+    );
     let dump = Dump::parse(
         "--- palette list query=\"a highlighted=9\" highlighted=2\nbuild  /tmp · 5m ago\nlogs\nvim\n\
          --- input text=\"\" cursor=0 selection=0..0\n",
     );
-    ensure!(dump.palette_highlighted() == Ok(Some(2)), "highlighted {:?}", dump.palette_highlighted());
-    ensure!(dump.palette.len() == 4, "the rows after the header {:?}", dump.palette);
+    ensure!(
+        dump.palette_highlighted() == Ok(Some(2)),
+        "highlighted {:?}",
+        dump.palette_highlighted()
+    );
+    ensure!(
+        dump.palette.len() == 4,
+        "the rows after the header {:?}",
+        dump.palette
+    );
     let dump = Dump::parse("--- palette list query=\"\" highlighted=none\nA8  listing sessions…\n");
-    ensure!(dump.palette_highlighted() == Ok(None), "highlighted {:?}", dump.palette_highlighted());
+    ensure!(
+        dump.palette_highlighted() == Ok(None),
+        "highlighted {:?}",
+        dump.palette_highlighted()
+    );
     // The conversations palette's line comes before its list (`agents-session-list`).
     let dump = Dump::parse(
         "--- palette conversations profile=\"Fake\" dir=\"~/src\" state=listed more=no\n\
          --- palette list query=\"\" highlighted=1\nFirst\nUntitled c2\n",
     );
-    ensure!(dump.palette_highlighted() == Ok(Some(1)), "highlighted {:?}", dump.palette_highlighted());
-    ensure!(dump.palette.len() == 4 && dump.palette[3] == "Untitled c2", "palette {:?}", dump.palette);
-    ensure!(Dump::parse("--- palette prompt \"Name\" text=\"\"\n").palette_highlighted().is_err(), "a prompt has no list");
-    ensure!(Dump::parse("nothing").palette_highlighted().is_err(), "no palette, no highlight");
+    ensure!(
+        dump.palette_highlighted() == Ok(Some(1)),
+        "highlighted {:?}",
+        dump.palette_highlighted()
+    );
+    ensure!(
+        dump.palette.len() == 4 && dump.palette[3] == "Untitled c2",
+        "palette {:?}",
+        dump.palette
+    );
+    ensure!(
+        Dump::parse("--- palette prompt \"Name\" text=\"\"\n")
+            .palette_highlighted()
+            .is_err(),
+        "a prompt has no list"
+    );
+    ensure!(
+        Dump::parse("nothing").palette_highlighted().is_err(),
+        "no palette, no highlight"
+    );
     let line = "--- settings section=Profiles mode=editor name=\"Shell\" field=\"Theme\" theme=\"e2e-alt\" default=true invalid=[] can_save=true error=None\n";
     let dump = Dump::parse(line);
     let settings = dump.settings.as_deref().unwrap_or("");
-    ensure!(settings.starts_with("section=Profiles mode=editor") && settings.contains("theme=\"e2e-alt\""), "settings {settings:?}");
+    ensure!(
+        settings.starts_with("section=Profiles mode=editor")
+            && settings.contains("theme=\"e2e-alt\""),
+        "settings {settings:?}"
+    );
     ensure!(Dump::parse("nothing").size.is_none(), "size from nothing");
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n\
          --- find query=\"x\" case=false regex=false count=11 index=1 focused=10,0 invalid=false\n",
     );
-    ensure!(dump.screen == ["hi"], "screen before find {:?}", dump.screen);
-    ensure!(dump.find_field("count") == Some("11"), "count {:?}", dump.find_field("count"));
-    ensure!(dump.find_field("focused") == Some("10,0"), "focused {:?}", dump.find_field("focused"));
+    ensure!(
+        dump.screen == ["hi"],
+        "screen before find {:?}",
+        dump.screen
+    );
+    ensure!(
+        dump.find_field("count") == Some("11"),
+        "count {:?}",
+        dump.find_field("count")
+    );
+    ensure!(
+        dump.find_field("focused") == Some("10,0"),
+        "focused {:?}",
+        dump.find_field("focused")
+    );
     ensure!(dump.find_field("nope").is_none(), "missing field");
-    let dump = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- focus terminal modality=keyboard\n");
-    ensure!(dump.screen == ["hi"], "screen before focus {:?}", dump.screen);
-    ensure!(dump.focus.as_deref() == Some("terminal"), "focus {:?}", dump.focus);
+    let dump = Dump::parse(
+        "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- focus terminal modality=keyboard\n",
+    );
+    ensure!(
+        dump.screen == ["hi"],
+        "screen before focus {:?}",
+        dump.screen
+    );
+    ensure!(
+        dump.focus.as_deref() == Some("terminal"),
+        "focus {:?}",
+        dump.focus
+    );
     ensure!(dump.focus_stop.is_none(), "stop {:?}", dump.focus_stop);
-    ensure!(dump.modality.as_deref() == Some("keyboard"), "modality {:?}", dump.modality);
+    ensure!(
+        dump.modality.as_deref() == Some("keyboard"),
+        "modality {:?}",
+        dump.modality
+    );
     let dump = Dump::parse(
         "--- palette list query=\"\"\nrow\n--- input text=\"\" cursor=0 selection=0..0\n--- focus palette modality=pointer\n",
     );
-    ensure!(dump.palette == ["list query=\"\"", "row"], "palette before focus {:?}", dump.palette);
-    ensure!(dump.focus.as_deref() == Some("palette"), "focus after the palette {:?}", dump.focus);
+    ensure!(
+        dump.palette == ["list query=\"\"", "row"],
+        "palette before focus {:?}",
+        dump.palette
+    );
+    ensure!(
+        dump.focus.as_deref() == Some("palette"),
+        "focus after the palette {:?}",
+        dump.focus
+    );
     ensure!(dump.focus_stop.is_none(), "stop {:?}", dump.focus_stop);
-    ensure!(dump.modality.as_deref() == Some("pointer"), "modality {:?}", dump.modality);
+    ensure!(
+        dump.modality.as_deref() == Some("pointer"),
+        "modality {:?}",
+        dump.modality
+    );
     let dump = Dump::parse("--- focus settings stop=\"Font size\" modality=keyboard\n");
-    ensure!(dump.focus.as_deref() == Some("settings"), "focus {:?}", dump.focus);
-    ensure!(dump.focus_stop.as_deref() == Some("Font size"), "stop {:?}", dump.focus_stop);
+    ensure!(
+        dump.focus.as_deref() == Some("settings"),
+        "focus {:?}",
+        dump.focus
+    );
+    ensure!(
+        dump.focus_stop.as_deref() == Some("Font size"),
+        "stop {:?}",
+        dump.focus_stop
+    );
     ensure!(dump.confirm.is_none(), "no confirmation {:?}", dump.confirm);
     // The close confirmation's line and its bare-word stop.
     let dump = Dump::parse(
         "--- tab 1 \"Fake Agent\" (active)\n--- prompt status=streaming\n\
          --- confirm close target=zone:1 busy=1:working\n--- focus confirm stop=cancel modality=keyboard\n",
     );
-    ensure!(dump.confirm.as_deref() == Some("close target=zone:1 busy=1:working"), "confirm {:?}", dump.confirm);
-    ensure!(dump.focus.as_deref() == Some("confirm") && dump.focus_stop.as_deref() == Some("cancel"), "{:?}", dump.focus_stop);
+    ensure!(
+        dump.confirm.as_deref() == Some("close target=zone:1 busy=1:working"),
+        "confirm {:?}",
+        dump.confirm
+    );
+    ensure!(
+        dump.focus.as_deref() == Some("confirm") && dump.focus_stop.as_deref() == Some("cancel"),
+        "{:?}",
+        dump.focus_stop
+    );
     let dump = Dump::parse("--- focus agent stop=permission:5:allow-once modality=keyboard\n");
-    ensure!(dump.focus.as_deref() == Some("agent"), "focus {:?}", dump.focus);
-    ensure!(dump.focus_stop.as_deref() == Some("permission:5:allow-once"), "stop {:?}", dump.focus_stop);
+    ensure!(
+        dump.focus.as_deref() == Some("agent"),
+        "focus {:?}",
+        dump.focus
+    );
+    ensure!(
+        dump.focus_stop.as_deref() == Some("permission:5:allow-once"),
+        "stop {:?}",
+        dump.focus_stop
+    );
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- menu items=Shell|[Off]|Other highlighted=0\n\
          Shell  bash  [ctrl-alt-1]\nOff\nOther  sh · /tmp  [ctrl-alt-3]\n--- focus menu modality=keyboard\n",
     );
-    ensure!(dump.screen == ["hi"], "screen before the menu {:?}", dump.screen);
+    ensure!(
+        dump.screen == ["hi"],
+        "screen before the menu {:?}",
+        dump.screen
+    );
     ensure!(
         dump.menu
             == [
@@ -1640,17 +2182,44 @@ pub fn self_test_dump() -> Result {
         dump.menu
     );
     ensure!(dump.palette.is_empty(), "palette {:?}", dump.palette);
-    ensure!(dump.focus.as_deref() == Some("menu"), "focus after the menu {:?}", dump.focus);
-    let dump = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- focus terminal modality=keyboard\n");
-    ensure!(dump.wait_timeouts.is_empty() && dump.wait_pending.is_empty(), "waits from a dump without any");
+    ensure!(
+        dump.focus.as_deref() == Some("menu"),
+        "focus after the menu {:?}",
+        dump.focus
+    );
+    let dump = Dump::parse(
+        "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- focus terminal modality=keyboard\n",
+    );
+    ensure!(
+        dump.wait_timeouts.is_empty() && dump.wait_pending.is_empty(),
+        "waits from a dump without any"
+    );
     let dump = Dump::parse(
         "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- focus terminal modality=keyboard\n\
          --- wait-for timeout \"NEVER\"\n--- wait-for pending \"a\\nb \\\"q\\\"\"\n--- wait-for timeout \"two\"\n",
     );
-    ensure!(dump.wait_timeouts == ["NEVER", "two"], "timeouts {:?}", dump.wait_timeouts);
-    ensure!(dump.wait_pending == ["a\nb \"q\""], "pending {:?}", dump.wait_pending);
-    ensure!(dump.screen == ["hi"], "screen before the wait lines {:?}", dump.screen);
-    let dump = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- wait-for pending \"x\"\nlate\n");
-    ensure!(dump.screen == ["hi"], "a wait line ends the screen {:?}", dump.screen);
+    ensure!(
+        dump.wait_timeouts == ["NEVER", "two"],
+        "timeouts {:?}",
+        dump.wait_timeouts
+    );
+    ensure!(
+        dump.wait_pending == ["a\nb \"q\""],
+        "pending {:?}",
+        dump.wait_pending
+    );
+    ensure!(
+        dump.screen == ["hi"],
+        "screen before the wait lines {:?}",
+        dump.screen
+    );
+    let dump = Dump::parse(
+        "--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- wait-for pending \"x\"\nlate\n",
+    );
+    ensure!(
+        dump.screen == ["hi"],
+        "a wait line ends the screen {:?}",
+        dump.screen
+    );
     Ok(())
 }

@@ -91,7 +91,11 @@ mod tests {
     }
 
     fn listed(session: SessionId, key: &str) -> ListedSession {
-        ListedSession::of(&SessionInfo { session, key: key.into(), ..Default::default() })
+        ListedSession::of(&SessionInfo {
+            session,
+            key: key.into(),
+            ..Default::default()
+        })
     }
 
     #[test]
@@ -104,16 +108,44 @@ mod tests {
 
     #[test]
     fn a_listed_session_decodes_its_key_and_size_once() {
-        let info = SessionInfo { session: 4, key: "k4".into(), attached: true, cols: 132, rows: 43, ..Default::default() };
+        let info = SessionInfo {
+            session: 4,
+            key: "k4".into(),
+            attached: true,
+            cols: 132,
+            rows: 43,
+            ..Default::default()
+        };
         assert_eq!(
             ListedSession::of(&info),
-            ListedSession { session: 4, key: Some(key("k4")), attached: true, size: Some((132, 43)) }
+            ListedSession {
+                session: 4,
+                key: Some(key("k4")),
+                attached: true,
+                size: Some((132, 43))
+            }
         );
         // A core that predates keys and sizes.
-        let old = SessionInfo { session: 4, ..Default::default() };
-        assert_eq!(ListedSession::of(&old), ListedSession { session: 4, key: None, attached: false, size: None });
+        let old = SessionInfo {
+            session: 4,
+            ..Default::default()
+        };
+        assert_eq!(
+            ListedSession::of(&old),
+            ListedSession {
+                session: 4,
+                key: None,
+                attached: false,
+                size: None
+            }
+        );
         for (cols, rows) in [(0, 0), (80, 0), (0, 24)] {
-            let info = SessionInfo { session: 4, cols, rows, ..Default::default() };
+            let info = SessionInfo {
+                session: 4,
+                cols,
+                rows,
+                ..Default::default()
+            };
             assert_eq!(ListedSession::of(&info).size, None, "{cols}x{rows}");
         }
     }
@@ -123,11 +155,35 @@ mod tests {
     /// as a core that lists none does.
     #[test]
     fn a_listed_size_outside_the_grid_limits_is_no_size() {
-        let size = |cols, rows| ListedSession::of(&SessionInfo { session: 4, cols, rows, ..Default::default() }).size;
-        for inside in [(10, 1), (80, 24), (120, 40), (2048, 1024), (10, 1024), (2048, 1)] {
+        let size = |cols, rows| {
+            ListedSession::of(&SessionInfo {
+                session: 4,
+                cols,
+                rows,
+                ..Default::default()
+            })
+            .size
+        };
+        for inside in [
+            (10, 1),
+            (80, 24),
+            (120, 40),
+            (2048, 1024),
+            (10, 1024),
+            (2048, 1),
+        ] {
             assert_eq!(size(inside.0, inside.1), Some(inside), "{inside:?}");
         }
-        for (cols, rows) in [(65535, 65535), (2049, 24), (80, 1025), (2049, 1025), (9, 24), (1, 5), (65535, 1), (10, 65535)] {
+        for (cols, rows) in [
+            (65535, 65535),
+            (2049, 24),
+            (80, 1025),
+            (2049, 1025),
+            (9, 24),
+            (1, 5),
+            (65535, 1),
+            (10, 65535),
+        ] {
             assert_eq!(size(cols, rows), None, "{cols}x{rows}");
         }
     }

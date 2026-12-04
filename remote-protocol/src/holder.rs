@@ -715,7 +715,12 @@ pub fn checkpoint_frames(
                 .chunks(CHUNK_LEN)
                 .map(move |chunk| sliced(MSG_CHECKPOINT_CHUNK, session, None, chunk)),
         )
-        .chain(std::iter::once(sliced(MSG_CHECKPOINT_END, session, Some(covers), &[])))
+        .chain(std::iter::once(sliced(
+            MSG_CHECKPOINT_END,
+            session,
+            Some(covers),
+            &[],
+        )))
 }
 
 /// Cuts a blob into its begin marker, chunks of at most `chunk_len` bytes
@@ -946,7 +951,10 @@ impl SessionMeta {
             command: meta_field(object, "command", &mut malformed),
             cwd: meta_field(object, "cwd", &mut malformed),
             key: meta_field(object, "key", &mut malformed),
-            layout: object.get("layout").filter(|value| !value.is_null()).cloned(),
+            layout: object
+                .get("layout")
+                .filter(|value| !value.is_null())
+                .cloned(),
             owner: meta_field(object, "owner", &mut malformed),
             policy: meta_field(object, "policy", &mut malformed),
             profile: meta_field(object, "profile", &mut malformed),
@@ -1202,8 +1210,14 @@ mod tests {
         for len in [0, 1, CHUNK_LEN, 3 * CHUNK_LEN + 7] {
             let bytes: Vec<u8> = (0..len).map(|at| (at * 31 % 251) as u8).collect();
             for (form, messages) in [
-                (BlobForm::Whole, ToHolder::checkpoint(0x0102_0304, &bytes, 77)),
-                (BlobForm::Append, ToHolder::checkpoint_append(0x0102_0304, &bytes, 77)),
+                (
+                    BlobForm::Whole,
+                    ToHolder::checkpoint(0x0102_0304, &bytes, 77),
+                ),
+                (
+                    BlobForm::Append,
+                    ToHolder::checkpoint_append(0x0102_0304, &bytes, 77),
+                ),
             ] {
                 let sliced: Vec<SlicedFrame<'_>> =
                     checkpoint_frames(0x0102_0304, &bytes, 77, form).collect();
@@ -1323,7 +1337,10 @@ mod tests {
             SessionMeta::from_value(&wrong).map_err(|fault| fault.malformed),
             Err(vec!["agent"])
         );
-        assert_eq!(SessionMeta::from_value(&samples::meta()).unwrap().owner, "4f1c9a");
+        assert_eq!(
+            SessionMeta::from_value(&samples::meta()).unwrap().owner,
+            "4f1c9a"
+        );
     }
 
     #[test]
@@ -1496,7 +1513,15 @@ mod tests {
 
     #[test]
     fn unknown_and_wrong_direction_types_are_invalid_data() {
-        for msg_type in [0, MSG_WELCOME, MSG_OUTPUT, MSG_TAIL_BEGIN, MSG_STDERR_TAIL, 16, 255] {
+        for msg_type in [
+            0,
+            MSG_WELCOME,
+            MSG_OUTPUT,
+            MSG_TAIL_BEGIN,
+            MSG_STDERR_TAIL,
+            16,
+            255,
+        ] {
             let frame = Frame::new(msg_type, vec![0, 0, 0, 1]).unwrap();
             let error = ToHolder::decode(&frame).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -1774,9 +1799,8 @@ mod tests {
             serde_json::to_string(&held(SpawnMode::Pipes)).unwrap(),
             r#"{"session":1,"pid":2,"cols":0,"rows":0,"exit":null,"meta":null,"truncated":false,"mode":"pipes"}"#
         );
-        let later: Result<HeldSession, _> = serde_json::from_str(
-            r#"{"session":1,"pid":2,"cols":0,"rows":0,"mode":"socket"}"#,
-        );
+        let later: Result<HeldSession, _> =
+            serde_json::from_str(r#"{"session":1,"pid":2,"cols":0,"rows":0,"mode":"socket"}"#);
         assert!(later.is_err(), "an unknown mode");
     }
 
@@ -1806,8 +1830,11 @@ mod tests {
 
     #[test]
     fn spawn_pipes_needs_a_command_and_no_grid() {
-        let frame = Frame::new(MSG_SPAWN_PIPES, br#"{"session":1,"command":"agent"}"#.to_vec())
-            .unwrap();
+        let frame = Frame::new(
+            MSG_SPAWN_PIPES,
+            br#"{"session":1,"command":"agent"}"#.to_vec(),
+        )
+        .unwrap();
         assert_eq!(
             ToHolder::decode(&frame).unwrap(),
             ToHolder::SpawnPipes(SpawnPipes {

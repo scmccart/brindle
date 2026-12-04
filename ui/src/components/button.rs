@@ -15,13 +15,15 @@
 //! shows only while the button is enabled.
 
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Refineable, Rems, RenderOnce, SharedString, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder,
+    App, ClickEvent, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Refineable, Rems, RenderOnce, SharedString,
+    StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use crate::components::tooltip::{Tooltip, TooltipFor, TooltipHandler, attach};
-use crate::components::{ACTIVATION_KEYS, ClickHandler, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction};
+use crate::components::{
+    ACTIVATION_KEYS, ClickHandler, DISABLED_OPACITY, FocusRing, activates, inert_press, interaction,
+};
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::style::{ButtonSize, ButtonVariant, button_style};
@@ -71,7 +73,12 @@ impl Button {
 
     /// A button showing only `icon`, in the square `ButtonSize::Icon`.
     pub fn icon_only(id: impl Into<ElementId>, icon: Icon) -> Self {
-        Self { label: None, icon: Some(icon), size: ButtonSize::Icon, ..Self::new(id, "") }
+        Self {
+            label: None,
+            icon: Some(icon),
+            size: ButtonSize::Icon,
+            ..Self::new(id, "")
+        }
     }
 
     /// A leading icon before the label.
@@ -128,7 +135,10 @@ impl Button {
 
     /// Runs on a primary click, and on the enter or space key-down while
     /// focused (as a `ClickEvent::Keyboard`).
-    pub fn on_click(mut self, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Box::new(on_click));
         self
     }
@@ -152,10 +162,16 @@ impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style = button_style(self.variant, self.size, &cx.ui_theme());
         let (focus, on_click) = interaction(self.disabled, self.focus, self.on_click);
-        let focused = focus.as_ref().is_some_and(|handle| handle.is_focused(window));
+        let focused = focus
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window));
         let ring_shown = shows_ring(focused, modality(window, cx), false);
         // shadcn's `has-[>svg]:px-*`: tighter padding beside an icon.
-        let padding_x = if self.icon.is_some() { style.padding_x_with_icon } else { style.padding_x };
+        let padding_x = if self.icon.is_some() {
+            style.padding_x_with_icon
+        } else {
+            style.padding_x
+        };
         let mut button = div()
             .id(self.id)
             .flex()
@@ -175,7 +191,9 @@ impl RenderOnce for Button {
             .when_some(style.border, |d, border| d.border_1().border_color(border))
             // `focus-visible:border-ring` recolours the border a variant
             // has; the ring goes outside it.
-            .when(ring_shown, |d| d.when_some(style.focus_border, |d, border| d.border_color(border)))
+            .when(ring_shown, |d| {
+                d.when_some(style.focus_border, |d, border| d.border_color(border))
+            })
             .when(self.disabled, |d| inert_press(d.opacity(DISABLED_OPACITY)))
             .when(!self.disabled, |d| {
                 d.cursor_pointer().hover(move |mut s| {
@@ -193,18 +211,28 @@ impl RenderOnce for Button {
             // and space reach it through the tracked handle.
             .when_some(focus, |d, handle| {
                 d.track_focus(&handle)
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_from_pointer(&handle, window, cx))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        focus_from_pointer(&handle, window, cx)
+                    })
             })
-            .when_some(on_click, |d, on_click| activates(d, &ACTIVATION_KEYS, on_click))
+            .when_some(on_click, |d, on_click| {
+                activates(d, &ACTIVATION_KEYS, on_click)
+            })
             .children(self.icon.map(|icon| {
-                let icon = icon.size(self.icon_size.unwrap_or(style.icon_size)).turn(self.icon_turn);
+                let icon = icon
+                    .size(self.icon_size.unwrap_or(style.icon_size))
+                    .turn(self.icon_turn);
                 match self.icon_min_stroke {
                     Some(width) => icon.min_stroke(width),
                     None => icon,
                 }
             }))
             .children(self.label);
-        button = attach(button, self.tooltip.filter(|_| !self.disabled), cx.scoped_theme());
+        button = attach(
+            button,
+            self.tooltip.filter(|_| !self.disabled),
+            cx.scoped_theme(),
+        );
         // The owner's layout refinements win over the component's. The ring
         // follows the corners they leave.
         button.style().refine(&self.style);
@@ -220,13 +248,25 @@ mod tests {
     /// so a press on it runs nothing and moves focus nowhere.
     #[test]
     fn a_disabled_button_has_no_click_handler_and_tracks_no_focus() {
-        assert_eq!(interaction(true, Some("handle"), Some("on_click")), (None, None));
+        assert_eq!(
+            interaction(true, Some("handle"), Some("on_click")),
+            (None, None)
+        );
         // Enabled, it keeps both.
-        assert_eq!(interaction(false, Some("handle"), Some("on_click")), (Some("handle"), Some("on_click")));
+        assert_eq!(
+            interaction(false, Some("handle"), Some("on_click")),
+            (Some("handle"), Some("on_click"))
+        );
         // Without a handle it still clicks, with the pointer only.
-        assert_eq!(interaction(false, None::<&str>, Some("on_click")), (None, Some("on_click")));
+        assert_eq!(
+            interaction(false, None::<&str>, Some("on_click")),
+            (None, Some("on_click"))
+        );
         // Without a handler it still takes focus.
-        assert_eq!(interaction(false, Some("handle"), None::<&str>), (Some("handle"), None));
+        assert_eq!(
+            interaction(false, Some("handle"), None::<&str>),
+            (Some("handle"), None)
+        );
     }
 
     #[test]
@@ -236,11 +276,19 @@ mod tests {
         assert_eq!(button.icon, Some(Icon::X));
         assert_eq!(button.label, None);
         assert_eq!((button.icon_size, button.icon_min_stroke), (None, None));
-        let button = button.icon_size(gpui::rems(1.)).icon_min_stroke(gpui::px(2.));
-        assert_eq!((button.icon_size, button.icon_min_stroke), (Some(gpui::rems(1.)), Some(gpui::px(2.))));
+        let button = button
+            .icon_size(gpui::rems(1.))
+            .icon_min_stroke(gpui::px(2.));
+        assert_eq!(
+            (button.icon_size, button.icon_min_stroke),
+            (Some(gpui::rems(1.)), Some(gpui::px(2.)))
+        );
         // A labelled button keeps the default size with an icon added.
         let button = Button::new("save", "Save").icon(Icon::Check);
         assert_eq!(button.size, ButtonSize::Default);
-        assert_eq!(button.label.as_ref().map(|label| label.as_ref()), Some("Save"));
+        assert_eq!(
+            button.label.as_ref().map(|label| label.as_ref()),
+            Some("Save")
+        );
     }
 }

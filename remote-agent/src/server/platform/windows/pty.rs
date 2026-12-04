@@ -492,7 +492,10 @@ pub(super) fn pipe(
     let name = server_dir::pty_pipe(std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let failed = |what: &str, error: io::Error| {
-        io::Error::new(error.kind(), format!("can't {what} the pipe {name}: {error}"))
+        io::Error::new(
+            error.kind(),
+            format!("can't {what} the pipe {name}: {error}"),
+        )
     };
     let security = win::Security::for_pipe()?;
     // The name's first and only instance: nobody else serves it, and only
@@ -577,13 +580,15 @@ pub fn spawn(request: &PtyCommand) -> io::Result<(Pty, Program)> {
     #[cfg(test)]
     let packaged = pseudoconsole.is_packaged();
 
-    let process = pseudoconsole.start(
-        &application,
-        &line,
-        request.cwd.map(Path::new),
-        env.iter().map(|(name, value)| (name.as_str(), value.as_str())),
-    )
-    .map_err(plain)?;
+    let process = pseudoconsole
+        .start(
+            &application,
+            &line,
+            request.cwd.map(Path::new),
+            env.iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
+        .map_err(plain)?;
     let console = Arc::new(Mutex::new(Some(pseudoconsole)));
     Ok((
         Pty {
@@ -624,12 +629,22 @@ mod tests {
         std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
             .filter(|(name, _)| !set(name))
-            .chain(extra.iter().map(|(name, value)| (name.to_string(), value.to_string())))
+            .chain(
+                extra
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string())),
+            )
             .collect()
     }
 
     /// Starts `command` on a new pseudoconsole, in the temporary directory.
-    fn run(command: &str, args: &[&str], extra: &[(&str, &str)], cols: u16, rows: u16) -> (Pty, Program) {
+    fn run(
+        command: &str,
+        args: &[&str],
+        extra: &[(&str, &str)],
+        cols: u16,
+        rows: u16,
+    ) -> (Pty, Program) {
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
         let env = env(extra);
         let temp = std::env::temp_dir();
@@ -784,10 +799,17 @@ mod tests {
             Self::sized(command, args, extra, 80, 24)
         }
 
-        fn sized(command: &str, args: &[&str], extra: &[(&str, &str)], cols: u16, rows: u16) -> Self {
+        fn sized(
+            command: &str,
+            args: &[&str],
+            extra: &[(&str, &str)],
+            cols: u16,
+            rows: u16,
+        ) -> Self {
             let (pty, mut program) = run(command, args, extra, cols, rows);
             let mut ev = Loop::new().unwrap();
-            ev.register(&pty.source(), TOKEN, Interest::READABLE).unwrap();
+            ev.register(&pty.source(), TOKEN, Interest::READABLE)
+                .unwrap();
             program.watch(&ev.waker()).unwrap();
             Self {
                 ev,
@@ -803,7 +825,10 @@ mod tests {
         /// reaps. Says whether the loop was woken.
         fn turn(&mut self) -> bool {
             let mut events: Vec<Event> = Vec::new();
-            let woken = self.ev.wait(&mut events, Some(Duration::from_millis(100))).unwrap();
+            let woken = self
+                .ev
+                .wait(&mut events, Some(Duration::from_millis(100)))
+                .unwrap();
             if !events.is_empty() {
                 self.read();
             }
@@ -913,7 +938,9 @@ mod tests {
             // The typed line's echo has no digit after `size=`.
             let text = session.text();
             let digit = |at: usize| text[at + 5..].starts_with(|next: char| next.is_ascii_digit());
-            text.match_indices("size=").filter(|(at, _)| digit(*at)).count()
+            text.match_indices("size=")
+                .filter(|(at, _)| digit(*at))
+                .count()
         };
         let deadline = Instant::now() + LIMIT;
         while !session.text().contains("size=101x33;") {
@@ -935,7 +962,10 @@ mod tests {
         // Nothing is read, so only the exit can end a wait.
         session.ev.modify(TOKEN, Interest::NONE).unwrap();
         let mut events = Vec::new();
-        assert!(session.ev.wait(&mut events, Some(LIMIT)).unwrap(), "not woken");
+        assert!(
+            session.ev.wait(&mut events, Some(LIMIT)).unwrap(),
+            "not woken"
+        );
         let exit = session.program.try_wait().unwrap().expect("it has exited");
         assert_eq!((exit.code, exit.signal), (Some(3), None));
         session.exit = exit.code;
@@ -948,23 +978,38 @@ mod tests {
     #[test]
     fn a_flood_followed_by_exit_loses_no_output() {
         const LINES: usize = 40_000;
-        let path = std::env::temp_dir().join(format!("brindle-pty-flood-{}.txt", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("brindle-pty-flood-{}.txt", std::process::id()));
         let mut file = String::new();
         for line in 0..LINES {
             file.push_str(&format!("#{line:07}# {}\r\n", "x".repeat(60)));
         }
         std::fs::write(&path, &file).unwrap();
-        let session = Session::sized("cmd.exe", &["/c", "type", path.to_str().unwrap()], &[], 100, 30);
+        let session = Session::sized(
+            "cmd.exe",
+            &["/c", "type", path.to_str().unwrap()],
+            &[],
+            100,
+            30,
+        );
         let (output, code) = session.finish();
         std::fs::remove_file(&path).ok();
         assert_eq!(code, 0);
-        assert!(output.len() >= file.len(), "{} of {} bytes", output.len(), file.len());
+        assert!(
+            output.len() >= file.len(),
+            "{} of {} bytes",
+            output.len(),
+            file.len()
+        );
         let mut from = 0;
         for line in 0..LINES {
             let marker = format!("#{line:07}# {}", "x".repeat(60));
             match output[from..].find(&marker) {
                 Some(at) => from += at + marker.len(),
-                None => panic!("line {line} is missing after byte {from} of {}", output.len()),
+                None => panic!(
+                    "line {line} is missing after byte {from} of {}",
+                    output.len()
+                ),
             }
         }
     }
@@ -977,10 +1022,15 @@ mod tests {
     fn the_powershell_script_marks_commands() {
         const PROMPT_END: &str = "\x1b]133;B\x07";
         let script = std::env::temp_dir().join(format!("brindle-si-{}.ps1", std::process::id()));
-        std::fs::write(&script, include_str!("../../../../../shell-integration/brindle.ps1")).unwrap();
+        std::fs::write(
+            &script,
+            include_str!("../../../../../shell-integration/brindle.ps1"),
+        )
+        .unwrap();
         let on_path = |exe: &str| {
-            std::env::var_os("PATH")
-                .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(exe).is_file()))
+            std::env::var_os("PATH").is_some_and(|paths| {
+                std::env::split_paths(&paths).any(|dir| dir.join(exe).is_file())
+            })
         };
         let mut ran = 0;
         for shell in ["pwsh.exe", "powershell.exe"] {
@@ -993,17 +1043,30 @@ mod tests {
             let args = ["-NoLogo", "-NoProfile", "-NoExit", "-Command", &load];
             let mut session = Session::sized(shell, &args, &[], 120, 30);
             // Each line is typed at the next prompt.
-            for (prompts, line) in ["cmd /c exit 3\r", "\"code=$LASTEXITCODE\"\r"].iter().enumerate() {
+            for (prompts, line) in ["cmd /c exit 3\r", "\"code=$LASTEXITCODE\"\r"]
+                .iter()
+                .enumerate()
+            {
                 let deadline = Instant::now() + LIMIT;
                 while session.text().matches(PROMPT_END).count() <= prompts {
-                    assert!(Instant::now() < deadline, "{shell}: no prompt in {:?}", session.text());
+                    assert!(
+                        Instant::now() < deadline,
+                        "{shell}: no prompt in {:?}",
+                        session.text()
+                    );
                     session.turn();
                 }
                 session.send(line);
             }
             session.until("code=3");
             let out = session.text();
-            for mark in ["\x1b]133;A\x07", PROMPT_END, "\x1b]133;C\x07", "\x1b]133;D;3\x07", "\x1b]7;file://"] {
+            for mark in [
+                "\x1b]133;A\x07",
+                PROMPT_END,
+                "\x1b]133;C\x07",
+                "\x1b]133;D;3\x07",
+                "\x1b]7;file://",
+            ] {
                 assert!(out.contains(mark), "{shell}: no {mark:?} in {out:?}");
             }
             session.send("exit\r");
@@ -1015,14 +1078,22 @@ mod tests {
 
     #[test]
     fn the_sessions_environment_picks_the_host() {
-        let inbox = Session::start("cmd.exe", &["/c", "echo %BRINDLE_CONPTY%"], &[("BRINDLE_CONPTY", "inbox")]);
+        let inbox = Session::start(
+            "cmd.exe",
+            &["/c", "echo %BRINDLE_CONPTY%"],
+            &[("BRINDLE_CONPTY", "inbox")],
+        );
         assert!(!inbox.pty.packaged);
         let (output, code) = inbox.finish();
         assert!(output.contains("inbox"), "output: {output:?}");
         assert_eq!(code, 0);
 
         // Another value, and the holder's own environment, don't count.
-        let packaged = Session::start("cmd.exe", &["/c", "echo hello"], &[("BRINDLE_CONPTY", "other")]);
+        let packaged = Session::start(
+            "cmd.exe",
+            &["/c", "echo hello"],
+            &[("BRINDLE_CONPTY", "other")],
+        );
         assert_eq!(packaged.pty.packaged, crate::conpty::has_embedded());
         assert_eq!(packaged.finish().1, 0);
     }
@@ -1041,20 +1112,28 @@ mod tests {
             cell_height: 0,
             exact_env: true,
         });
-        assert_eq!(spawned.err().map(|error| error.kind()), Some(io::ErrorKind::NotFound));
+        assert_eq!(
+            spawned.err().map(|error| error.kind()),
+            Some(io::ErrorKind::NotFound)
+        );
     }
 
     #[test]
     fn dropping_the_pty_ends_the_program_on_its_console() {
         let mut session = Session::start("cmd.exe", &["/D"], &[("PROMPT", "ready$G")]);
         session.until("ready>");
-        let Session { pty, mut program, .. } = session;
+        let Session {
+            pty, mut program, ..
+        } = session;
         // A hang-up: the pseudoconsole closes, and the console's programs
         // end with it.
         drop(pty);
         let deadline = Instant::now() + LIMIT;
         while program.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the program outlived its console");
+            assert!(
+                Instant::now() < deadline,
+                "the program outlived its console"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -1083,26 +1162,42 @@ mod tests {
         let mut session = Session::start("cmd.exe", &["/c", "ping -t localhost"], &[]);
         session.until("Reply from");
         let running = children(&session.program.process);
-        let ping = running.iter().find(|(_, _, name)| name.eq_ignore_ascii_case("PING.EXE"));
+        let ping = running
+            .iter()
+            .find(|(_, _, name)| name.eq_ignore_ascii_case("PING.EXE"));
         let (_, ping, _) = ping.expect("ping is the shell's child");
 
         // As the holder's `HANGUP` does: the PTY goes, the group is hung
         // up, and after the grace what remains is killed.
-        let Session { mut ev, pty, mut program, .. } = session;
+        let Session {
+            mut ev,
+            pty,
+            mut program,
+            ..
+        } = session;
         let group = program.group();
         let hung_up = Instant::now();
         ev.deregister(TOKEN).unwrap();
         drop(pty);
         group.hang_up();
-        assert!(hung_up.elapsed() < Duration::from_millis(500), "the hang-up waited");
+        assert!(
+            hung_up.elapsed() < Duration::from_millis(500),
+            "the hang-up waited"
+        );
         let grace = hung_up + crate::pty::GRACEFUL_SHUTDOWN;
         while !(has_exited(ping) && program.try_wait().unwrap().is_some()) {
-            assert!(Instant::now() < grace, "the console's programs outlived the grace");
+            assert!(
+                Instant::now() < grace,
+                "the console's programs outlived the grace"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
         // Nothing remains, and the pid may be another process's by now.
         group.kill_remaining().unwrap();
-        assert_ne!(program.try_wait().unwrap().unwrap().code, Some(KILLED as i32));
+        assert_ne!(
+            program.try_wait().unwrap().unwrap().code,
+            Some(KILLED as i32)
+        );
     }
 
     /// Learns the console host of `program` while it is on its console, on
@@ -1149,7 +1244,10 @@ mod tests {
         }
 
         fn pings(&self) -> Vec<u32> {
-            self.ping_processes().into_iter().map(|(pid, _)| pid).collect()
+            self.ping_processes()
+                .into_iter()
+                .map(|(pid, _)| pid)
+                .collect()
         }
 
         fn host_runs(&self) -> bool {
@@ -1162,7 +1260,10 @@ mod tests {
             // A test's cleanup: what it can't end, the next round's checks
             // find.
             let _ = self.group.kill();
-            let pings = self.ping_processes().into_iter().map(|(_, process)| process);
+            let pings = self
+                .ping_processes()
+                .into_iter()
+                .map(|(_, process)| process);
             for process in pings.chain(self.host.take()) {
                 // SAFETY: the handle is open and may terminate the process.
                 let _ = unsafe { TerminateProcess(raw(process.as_handle()), KILLED) };
@@ -1194,7 +1295,10 @@ mod tests {
         let hung_up = Instant::now();
         drop(pty);
         left.group.hang_up();
-        assert!(hung_up.elapsed() < Duration::from_millis(500), "the hang-up waited");
+        assert!(
+            hung_up.elapsed() < Duration::from_millis(500),
+            "the hang-up waited"
+        );
         // The holder lets go of a program it has reaped; the group holds it.
         drop(program);
         let root = Arc::clone(&left.group.root);
@@ -1220,13 +1324,21 @@ mod tests {
                 "round {round}: ping {:?} and the console host ({}) outlived the grace; \
                  the program's exit: {:#x?}",
                 left.pings(),
-                if left.host_runs() { "running" } else { "gone or unknown" },
+                if left.host_runs() {
+                    "running"
+                } else {
+                    "gone or unknown"
+                },
                 root.exit_code().unwrap(),
             );
             std::thread::sleep(Duration::from_millis(10));
         }
         let code = root.exit_code().unwrap();
-        assert_ne!(code, Some(KILLED), "round {round}: the close never reached the program");
+        assert_ne!(
+            code,
+            Some(KILLED),
+            "round {round}: the close never reached the program"
+        );
     }
 
     #[test]
@@ -1284,15 +1396,24 @@ mod tests {
         const OTHER: usize = 8;
         // A session whose output nobody reads: a host that closes only
         // once its output is read (older ones) can't finish closing.
-        let flood = ["/c", "for /l %i in () do @echo brindle brindle brindle brindle"];
+        let flood = [
+            "/c",
+            "for /l %i in () do @echo brindle brindle brindle brindle",
+        ];
         let (stuck, mut stuck_program) = run("cmd.exe", &flood, &[], 80, 24);
         let mut session = Session::start("cmd.exe", &["/D"], &[("PROMPT", "ready$G")]);
-        session.ev.register(&stuck.source(), OTHER, Interest::NONE).unwrap();
+        session
+            .ev
+            .register(&stuck.source(), OTHER, Interest::NONE)
+            .unwrap();
         session.until("ready>");
 
         let hung_up = Instant::now();
         stuck_program.group().hang_up();
-        assert!(hung_up.elapsed() < Duration::from_millis(500), "the hang-up waited");
+        assert!(
+            hung_up.elapsed() < Duration::from_millis(500),
+            "the hang-up waited"
+        );
         // The close is in flight, or blocked, and the loop goes on.
         for round in 0..3 {
             session.send(&format!("echo round^{round}\r"));
@@ -1304,7 +1425,10 @@ mod tests {
         drop(stuck);
         let deadline = Instant::now() + LIMIT;
         while stuck_program.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the program outlived its console");
+            assert!(
+                Instant::now() < deadline,
+                "the program outlived its console"
+            );
             if Instant::now() > hung_up + crate::pty::GRACEFUL_SHUTDOWN {
                 stuck_program.group().kill_remaining().unwrap();
             }
@@ -1347,7 +1471,10 @@ mod tests {
         reparent(Some(&session.program), first.id()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while owner(console_window) != first.id() {
-            assert!(Instant::now() < deadline, "no owner after the first one went");
+            assert!(
+                Instant::now() < deadline,
+                "no owner after the first one went"
+            );
             Window::pump();
             session.turn();
         }

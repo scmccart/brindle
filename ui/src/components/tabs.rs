@@ -56,21 +56,22 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels, Refineable, Render, RenderOnce,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Bounds, Context, ElementId, FocusHandle, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Refineable, Render, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 
+use crate::components::badge::{Badge, TitleText, title_and_badge};
 use crate::components::button::Button;
 use crate::components::tooltip::{Tooltip, TooltipFor, TooltipHandler, attach};
-use crate::components::badge::{Badge, TitleText, title_and_badge};
 use crate::components::{DISABLED_OPACITY, EdgeBar, FocusRing};
 use crate::icon::{Icon, LEGIBLE_ICON_STROKE};
 use crate::primitives::focus_visible::{Modality, modality, set_modality, shows_ring};
 use crate::primitives::nav::ListNav;
 use crate::style::{
-    ButtonSize, ButtonVariant, TAB_DRAG_MAX_WIDTH, TAB_LINE_WIDTH, TabColors, TabWidth, tab_drag_style, tab_list_style,
-    tab_style,
+    ButtonSize, ButtonVariant, TAB_DRAG_MAX_WIDTH, TAB_LINE_WIDTH, TabColors, TabWidth,
+    tab_drag_style, tab_list_style, tab_style,
 };
 use crate::theme::{ActiveFont, ActiveTheme};
 
@@ -107,9 +108,18 @@ pub fn tab_key(key: &str, modifiers: Modifiers) -> Option<TabKey> {
 /// or last enabled one. `None` when no trigger is enabled, and when the
 /// move ends on `current` itself (it is the only one, or already the
 /// first or last): there is nothing to activate.
-pub fn tab_target(key: TabKey, current: Option<usize>, count: usize, enabled: impl Fn(usize) -> bool) -> Option<usize> {
+pub fn tab_target(
+    key: TabKey,
+    current: Option<usize>,
+    count: usize,
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
     let from = current.filter(|ix| *ix < count);
-    let mut nav = ListNav { highlight: from, count, wrap: true };
+    let mut nav = ListNav {
+        highlight: from,
+        count,
+        wrap: true,
+    };
     let target = match key {
         TabKey::Prev => nav.prev(&enabled),
         TabKey::Next => nav.next(&enabled),
@@ -203,7 +213,11 @@ impl Closes {
     /// (`has_handler`, its `on_close`), the trigger is `closable`, and it
     /// isn't `disabled`.
     pub fn new(has_handler: bool, closable: bool, disabled: bool) -> Self {
-        if has_handler && closable && !disabled { Closes::Yes } else { Closes::No }
+        if has_handler && closable && !disabled {
+            Closes::Yes
+        } else {
+            Closes::No
+        }
     }
 }
 
@@ -216,7 +230,12 @@ impl Closes {
     clippy::wildcard_enum_match_arm,
     reason = "foreign enum: gpui::MouseButton, of which three buttons act"
 )]
-pub fn trigger_press(button: MouseButton, disabled: bool, closes: Closes, has_menu: bool) -> Option<TriggerPress> {
+pub fn trigger_press(
+    button: MouseButton,
+    disabled: bool,
+    closes: Closes,
+    has_menu: bool,
+) -> Option<TriggerPress> {
     match button {
         MouseButton::Left if !disabled => Some(TriggerPress::Activate),
         MouseButton::Middle if closes == Closes::Yes => Some(TriggerPress::Close),
@@ -356,7 +375,10 @@ impl TabTrigger {
 
     /// The close button's tooltip, worked out when it is shown (a shortcut
     /// from the keymap then).
-    pub fn close_tooltip(mut self, build: impl Fn(&mut Window, &mut App) -> Tooltip + 'static) -> Self {
+    pub fn close_tooltip(
+        mut self,
+        build: impl Fn(&mut Window, &mut App) -> Tooltip + 'static,
+    ) -> Self {
         self.close_tooltip = Some(Box::new(build));
         self
     }
@@ -450,7 +472,10 @@ impl TabList {
 
     /// Asked to activate a trigger: on a primary press on it, and on the
     /// keys while the list has focus.
-    pub fn on_activate(mut self, handler: impl Fn(&TabActivate, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_activate(
+        mut self,
+        handler: impl Fn(&TabActivate, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_activate = Some(Rc::new(handler));
         self
     }
@@ -477,7 +502,10 @@ impl TabList {
     /// first. Without a handler a secondary press bubbles on.
     ///
     /// [`ContextMenu`]: crate::components::context_menu::ContextMenu
-    pub fn on_context_menu(mut self, handler: impl Fn(&TabContextMenu, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_context_menu(
+        mut self,
+        handler: impl Fn(&TabContextMenu, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_context_menu = Some(Rc::new(handler));
         self
     }
@@ -485,7 +513,10 @@ impl TabList {
     /// Told where each trigger was laid out, in window coordinates and in
     /// trigger order, on every frame (during prepaint, so it must not
     /// notify): for placing something beside a trigger, a menu say.
-    pub fn on_trigger_bounds(mut self, handler: impl Fn(&[Bounds<Pixels>], &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_trigger_bounds(
+        mut self,
+        handler: impl Fn(&[Bounds<Pixels>], &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_bounds = Some(Box::new(handler));
         self
     }
@@ -521,10 +552,17 @@ impl RenderOnce for TabList {
         let list_style = tab_list_style(&tokens);
         let count = self.triggers.len();
         let active = self.active.filter(|ix| *ix < count);
-        let focused = self.focus.as_ref().is_some_and(|handle| handle.is_focused(window));
+        let focused = self
+            .focus
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window));
         let context = ListContext {
             id: self.id.clone(),
-            triggers: self.triggers.iter().map(|trigger| trigger.id.clone()).collect(),
+            triggers: self
+                .triggers
+                .iter()
+                .map(|trigger| trigger.id.clone())
+                .collect(),
             active,
             ring_shown: shows_ring(focused, modality(window, cx), false),
             width: self.width,
@@ -534,7 +572,11 @@ impl RenderOnce for TabList {
             on_move: self.on_move,
             on_context_menu: self.on_context_menu,
         };
-        let enabled: Rc<[bool]> = self.triggers.iter().map(|trigger| !trigger.disabled).collect();
+        let enabled: Rc<[bool]> = self
+            .triggers
+            .iter()
+            .map(|trigger| !trigger.disabled)
+            .collect();
         let triggers: Vec<AnyElement> = self
             .triggers
             .into_iter()
@@ -563,17 +605,28 @@ impl RenderOnce for TabList {
             // a tab strip keeps acting as the title bar.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .when_some(self.focus, |d, handle| {
-                d.track_focus(&handle).on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    let Some(key) = tab_key(&event.keystroke.key, event.keystroke.modifiers) else { return };
-                    // The observer that records keyboard input doesn't run
-                    // for a stopped key.
-                    set_modality(window, Modality::Keyboard, cx);
-                    cx.stop_propagation();
-                    let target = tab_target(key, active, enabled.len(), |ix| enabled[ix]);
-                    if let (Some(index), Some(on_activate)) = (target, on_activate.as_ref()) {
-                        on_activate(&TabActivate { index, by: Modality::Keyboard }, window, cx);
-                    }
-                })
+                d.track_focus(&handle)
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        let Some(key) = tab_key(&event.keystroke.key, event.keystroke.modifiers)
+                        else {
+                            return;
+                        };
+                        // The observer that records keyboard input doesn't run
+                        // for a stopped key.
+                        set_modality(window, Modality::Keyboard, cx);
+                        cx.stop_propagation();
+                        let target = tab_target(key, active, enabled.len(), |ix| enabled[ix]);
+                        if let (Some(index), Some(on_activate)) = (target, on_activate.as_ref()) {
+                            on_activate(
+                                &TabActivate {
+                                    index,
+                                    by: Modality::Keyboard,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    })
             })
             .children(triggers);
         // The owner's layout refinements win over the component's.
@@ -583,7 +636,13 @@ impl RenderOnce for TabList {
 }
 
 /// One trigger, as the list draws it at `ix`.
-fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &mut Window, cx: &mut App) -> AnyElement {
+fn render_trigger(
+    trigger: TabTrigger,
+    ix: usize,
+    list: &ListContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let tokens = cx.ui_theme();
     let is_active = list.active == Some(ix);
     let style = tab_style(is_active, trigger.colors, &tokens);
@@ -598,7 +657,10 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
     let on_move = list.on_move.clone().filter(|_| !disabled);
     let on_context_menu = list.on_context_menu.clone().filter(|_| !disabled);
 
-    let text = TitleText { size: style.text_size, weight: style.font_weight };
+    let text = TitleText {
+        size: style.text_size,
+        weight: style.font_weight,
+    };
     let (label, badge) = title_and_badge(trigger.label.clone(), trigger.badge, text, window, cx);
     let close = on_close.clone().map(|on_close| {
         // An `IconXs` button (it fits the 30px face) with a 16px icon at a
@@ -621,7 +683,9 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
             .flex_none()
             // Shown on the active trigger and on a hovered one; hidden, it
             // keeps its room and takes no press (the trigger gets it).
-            .when(!is_active, |d| d.invisible().group_hover(TRIGGER_GROUP, |s| s.visible()))
+            .when(!is_active, |d| {
+                d.invisible().group_hover(TRIGGER_GROUP, |s| s.visible())
+            })
             // The press stops here: it doesn't activate the trigger or
             // start a drag, and moves focus nowhere (the button has no
             // handle, and the list around it tracks focus).
@@ -650,15 +714,20 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
         .whitespace_nowrap()
         .text_color(style.foreground)
         .h_full()
-        .when_some(list.width, |d, width| d.flex_shrink().min_w(width.min()).max_w(width.max()))
+        .when_some(list.width, |d, width| {
+            d.flex_shrink().min_w(width.min()).max_w(width.max())
+        })
         .when(list.width.is_none(), |d| d.flex_none())
         .when_some(style.background, |d, background| d.bg(background))
         .when_some(style.border, |d, border| d.border_1().border_color(border))
-        .when(ring_shown, |d| d.when_some(style.focus_border, |d, border| d.border_color(border)))
+        .when(ring_shown, |d| {
+            d.when_some(style.focus_border, |d, border| d.border_color(border))
+        })
         .when(style.shadow, |d| d.shadow_sm())
         .when(disabled, |d| d.opacity(DISABLED_OPACITY))
         .when(!disabled && !is_active, |d| {
-            let (hover_background, hover_foreground) = (style.hover_background, style.hover_foreground);
+            let (hover_background, hover_foreground) =
+                (style.hover_background, style.hover_foreground);
             d.hover(move |mut s| {
                 s = s.text_color(hover_foreground);
                 if let Some(background) = hover_background {
@@ -677,7 +746,14 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
                     cx.stop_propagation();
                     set_modality(window, Modality::Pointer, cx);
                     if let Some(on_activate) = &on_activate {
-                        on_activate(&TabActivate { index: ix, by: Modality::Pointer }, window, cx);
+                        on_activate(
+                            &TabActivate {
+                                index: ix,
+                                by: Modality::Pointer,
+                            },
+                            window,
+                            cx,
+                        );
                     }
                 }
                 Some(TriggerPress::Close) => {
@@ -692,7 +768,14 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
                     cx.stop_propagation();
                     set_modality(window, Modality::Pointer, cx);
                     if let Some(on_context_menu) = &on_context_menu {
-                        on_context_menu(&TabContextMenu { index: ix, event: event.clone() }, window, cx);
+                        on_context_menu(
+                            &TabContextMenu {
+                                index: ix,
+                                event: event.clone(),
+                            },
+                            window,
+                            cx,
+                        );
                     }
                 }
                 None => {}
@@ -706,7 +789,11 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
         .children(trigger.edge_bar.map(|bar| bar.element(style.radius)));
     element = element.rounded(style.radius);
     if let Some(on_move) = on_move {
-        let value = DraggedTab { list: list.id.clone(), trigger: id.clone(), label: trigger.label };
+        let value = DraggedTab {
+            list: list.id.clone(),
+            trigger: id.clone(),
+            label: trigger.label,
+        };
         let (over_list, drop_list, primary) = (list.id.clone(), list.id.clone(), list.primary);
         let triggers = list.triggers.clone();
         element = element
@@ -723,11 +810,24 @@ fn render_trigger(trigger: TabTrigger, ix: usize, list: &ListContext, window: &m
                     .is_some_and(|dragged| dragged.list == drop_list && dragged.trigger != id)
             })
             .on_drop(move |dragged: &DraggedTab, window, cx| {
-                on_move(&TabMove { from: dragged.trigger.clone(), to: ix }, window, cx);
+                on_move(
+                    &TabMove {
+                        from: dragged.trigger.clone(),
+                        to: ix,
+                    },
+                    window,
+                    cx,
+                );
             });
     }
-    let element = attach(element, trigger.tooltip.filter(|_| !disabled), cx.scoped_theme());
-    element.focus_ring(ring_shown, style.ring, window).into_any_element()
+    let element = attach(
+        element,
+        trigger.tooltip.filter(|_| !disabled),
+        cx.scoped_theme(),
+    );
+    element
+        .focus_ring(ring_shown, style.ring, window)
+        .into_any_element()
 }
 
 /// The drag-over style that marks where a dropped trigger lands: a primary
@@ -803,7 +903,13 @@ pub fn trigger_label(text: SharedString) -> gpui::Div {
         .min_w_0()
         .overflow_hidden()
         .child(div().invisible().whitespace_nowrap().child(text.clone()))
-        .child(div().absolute().inset_0().child(text).map(one_line_ellipsis))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .child(text)
+                .map(one_line_ellipsis),
+        )
 }
 
 #[cfg(test)]
@@ -820,7 +926,10 @@ mod tests {
         assert_eq!(read("\nlead and trail\n"), " lead and trail ");
         let plain = SharedString::from(String::from("no breaks"));
         let kept = one_line(plain.clone());
-        assert!(std::ptr::eq(kept.as_ref().as_ptr(), plain.as_ref().as_ptr()), "not copied");
+        assert!(
+            std::ptr::eq(kept.as_ref().as_ptr(), plain.as_ref().as_ptr()),
+            "not copied"
+        );
     }
 
     #[test]
@@ -845,7 +954,15 @@ mod tests {
         ] {
             assert_eq!(tab_key(key, none), expected, "{key}");
         }
-        for modifiers in [Modifiers::shift(), Modifiers::control(), Modifiers::alt(), Modifiers { platform: true, ..none }] {
+        for modifiers in [
+            Modifiers::shift(),
+            Modifiers::control(),
+            Modifiers::alt(),
+            Modifiers {
+                platform: true,
+                ..none
+            },
+        ] {
             assert_eq!(tab_key("right", modifiers), None, "{modifiers:?}");
             assert_eq!(tab_key("home", modifiers), None, "{modifiers:?}");
         }
@@ -861,8 +978,14 @@ mod tests {
         assert_eq!(tab_target(TabKey::Prev, Some(0), 4, ALL), Some(3));
         assert_eq!(tab_target(TabKey::Prev, Some(2), 4, ALL), Some(1));
         let third_disabled = |ix| ix != 2;
-        assert_eq!(tab_target(TabKey::Next, Some(1), 4, third_disabled), Some(3));
-        assert_eq!(tab_target(TabKey::Prev, Some(3), 4, third_disabled), Some(1));
+        assert_eq!(
+            tab_target(TabKey::Next, Some(1), 4, third_disabled),
+            Some(3)
+        );
+        assert_eq!(
+            tab_target(TabKey::Prev, Some(3), 4, third_disabled),
+            Some(1)
+        );
         // Round the end, past a disabled first trigger.
         assert_eq!(tab_target(TabKey::Next, Some(3), 4, |ix| ix != 0), Some(1));
     }
@@ -872,7 +995,10 @@ mod tests {
         assert_eq!(tab_target(TabKey::First, Some(2), 4, ALL), Some(0));
         assert_eq!(tab_target(TabKey::Last, Some(1), 4, ALL), Some(3));
         let ends_disabled = |ix| ix != 0 && ix != 3;
-        assert_eq!(tab_target(TabKey::First, Some(2), 4, ends_disabled), Some(1));
+        assert_eq!(
+            tab_target(TabKey::First, Some(2), 4, ends_disabled),
+            Some(1)
+        );
         assert_eq!(tab_target(TabKey::Last, Some(1), 4, ends_disabled), Some(2));
     }
 
@@ -907,11 +1033,18 @@ mod tests {
         assert_eq!(drop_side(0, 2), Some(DropSide::Right));
         assert_eq!(drop_side(3, 1), Some(DropSide::Left));
         assert_eq!(drop_side(2, 2), None);
-        let bar = drop_bar(StyleRefinement::default(), Some(DropSide::Right), gpui::red());
+        let bar = drop_bar(
+            StyleRefinement::default(),
+            Some(DropSide::Right),
+            gpui::red(),
+        );
         assert_eq!(bar.border_widths.right, Some(TAB_LINE_WIDTH.into()));
         assert_eq!(bar.border_widths.left, Some(px(0.).into()));
         assert_eq!(bar.border_color, Some(gpui::red()));
-        assert_eq!(drop_bar(StyleRefinement::default(), None, gpui::red()), StyleRefinement::default());
+        assert_eq!(
+            drop_bar(StyleRefinement::default(), None, gpui::red()),
+            StyleRefinement::default()
+        );
     }
 
     /// What a key on a focused list does, the way gpui gets there: none of
@@ -923,11 +1056,21 @@ mod tests {
         use gpui::{KeyContext, Keymap, Keystroke};
         let keymap = Keymap::new(default_bindings());
         for contexts in [&[][..], &["UiFocusScope"], &["UiLayer", "UiFocusScope"]] {
-            let contexts: Vec<KeyContext> = contexts.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
+            let contexts: Vec<KeyContext> = contexts
+                .iter()
+                .map(|c| KeyContext::parse(c).unwrap())
+                .collect();
             for key in ["left", "right", "home", "end", "pageup", "pagedown"] {
-                let press = Keystroke { modifiers: Modifiers::default(), key: key.into(), key_char: None };
+                let press = Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: key.into(),
+                    key_char: None,
+                };
                 let (bindings, pending) = keymap.bindings_for_input(&[press], &contexts);
-                assert!(!pending && bindings.is_empty(), "{key} is bound around the list in {contexts:?}");
+                assert!(
+                    !pending && bindings.is_empty(),
+                    "{key} is bound around the list in {contexts:?}"
+                );
                 assert!(tab_key(key, Modifiers::default()).is_some());
             }
         }
@@ -942,14 +1085,26 @@ mod tests {
     fn presses_by_button() {
         use Closes::{No, Yes};
         use MouseButton::*;
-        assert_eq!(trigger_press(Left, false, No, false), Some(TriggerPress::Activate));
+        assert_eq!(
+            trigger_press(Left, false, No, false),
+            Some(TriggerPress::Activate)
+        );
         assert_eq!(trigger_press(Left, true, No, true), None);
-        assert_eq!(trigger_press(Middle, false, Yes, true), Some(TriggerPress::Close));
+        assert_eq!(
+            trigger_press(Middle, false, Yes, true),
+            Some(TriggerPress::Close)
+        );
         assert_eq!(trigger_press(Middle, false, No, true), None);
-        assert_eq!(trigger_press(Right, false, Yes, true), Some(TriggerPress::ContextMenu));
+        assert_eq!(
+            trigger_press(Right, false, Yes, true),
+            Some(TriggerPress::ContextMenu)
+        );
         assert_eq!(trigger_press(Right, false, Yes, false), None);
         assert_eq!(trigger_press(Right, true, No, true), None);
-        assert_eq!(trigger_press(Navigate(gpui::NavigationDirection::Back), false, Yes, true), None);
+        assert_eq!(
+            trigger_press(Navigate(gpui::NavigationDirection::Back), false, Yes, true),
+            None
+        );
     }
 
     /// b41 #6: a trigger closes only when the list has a close handler,
@@ -963,10 +1118,22 @@ mod tests {
             (false, true, false, Closes::No),
             (false, false, true, Closes::No),
         ] {
-            assert_eq!(Closes::new(has_handler, closable, disabled), closes, "{has_handler} {closable} {disabled}");
+            assert_eq!(
+                Closes::new(has_handler, closable, disabled),
+                closes,
+                "{has_handler} {closable} {disabled}"
+            );
         }
         // A disabled trigger never closes, so a middle press on it bubbles.
-        assert_eq!(trigger_press(MouseButton::Middle, true, Closes::new(true, true, true), true), None);
+        assert_eq!(
+            trigger_press(
+                MouseButton::Middle,
+                true,
+                Closes::new(true, true, true),
+                true
+            ),
+            None
+        );
     }
 
     /// b41 #1: the dragged trigger is found by its id where it is now, not

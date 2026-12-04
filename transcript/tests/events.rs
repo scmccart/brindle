@@ -25,10 +25,12 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use brindle_transcript::{
-    AgentState, Attachment, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
-    FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, OptionCategory,
-    ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
-    PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
+    AgentState, Attachment, AttachmentId, ContextUsage, Continuation, Conversation, DiffLine,
+    Entry, EntryId, Event, Exit, FileChange, FileOp, HoldReason, Hunk, ImageType, ItemStatus,
+    Location, LoginKind, LoginMethod, NoticeLevel, OptionCategory, OptionChoice, OptionControl,
+    Output, PermissionKind, PermissionOption, PermissionOutcome, Plan, PlanBody, PlanItem,
+    Priority, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus,
+    TurnState,
 };
 use brindle_transcript::{Cost, SessionDetails};
 use serde_json::{Map, Value, json};
@@ -185,7 +187,9 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             forms.extend(outcome.iter().map(outcome_form));
         }
         Entry::Notice { level, .. } => forms.push(notice_level_form(level)),
-        Entry::User { attachments, .. } => forms.extend(attachments.iter().flat_map(attachment_forms)),
+        Entry::User { attachments, .. } => {
+            forms.extend(attachments.iter().flat_map(attachment_forms))
+        }
         Entry::Agent { .. } | Entry::Thought { .. } => {}
     }
 }
@@ -392,10 +396,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
     vec![
         (
             "added-user",
-            added(
-                1,
-                Entry::user("Write notes.md\nwith a \"title\"\tand é"),
-            ),
+            added(1, Entry::user("Write notes.md\nwith a \"title\"\tand é")),
         ),
         ("added-agent", added(2, Entry::Agent { text: "Hel".into() })),
         (
@@ -709,7 +710,10 @@ fn fixtures() -> Vec<(&'static str, Event)> {
         ),
         // Added by `agents-session-list`, within protocol 4 before it
         // shipped (its design decision 9).
-        ("agent-choosing", agent(AgentState::Choosing { message: None })),
+        (
+            "agent-choosing",
+            agent(AgentState::Choosing { message: None }),
+        ),
         (
             "agent-choosing-refused",
             agent(AgentState::Choosing {
@@ -829,7 +833,9 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                             amount: serde_json::Number::from_f64(0.1044066).expect("finite"),
                             currency: "USD".into(),
                         }),
-                        info: object(json!({"_meta": {"codex": {"threadStatus": {"type": "idle"}}}})),
+                        info: object(
+                            json!({"_meta": {"codex": {"threadStatus": {"type": "idle"}}}}),
+                        ),
                         usage: object(json!({"_meta": {
                             "_claude/model": "claude-sonnet-5-5",
                             "_claude/origin": {"kind": "human"},
@@ -1029,7 +1035,10 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                         "Mode",
                         OptionCategory::Mode,
                         "default",
-                        vec![choice("default", "Default", None), choice("plan", "Plan", None)],
+                        vec![
+                            choice("default", "Default", None),
+                            choice("plan", "Plan", None),
+                        ],
                     ),
                     select_option(
                         "model",
@@ -1083,8 +1092,12 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                             plan_item("Ask first", ItemStatus::Cancelled, Priority::Medium),
                             plan_item(
                                 "Later",
-                                ItemStatus::Other { name: "blocked".into() },
-                                Priority::Other { name: "urgent".into() },
+                                ItemStatus::Other {
+                                    name: "blocked".into(),
+                                },
+                                Priority::Other {
+                                    name: "urgent".into(),
+                                },
                             ),
                         ],
                         omitted: 0,
@@ -1130,7 +1143,12 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 },
             },
         ),
-        ("plan-removed", Event::PlanRemoved { id: "design".into() }),
+        (
+            "plan-removed",
+            Event::PlanRemoved {
+                id: "design".into(),
+            },
+        ),
     ]
 }
 
@@ -1588,5 +1606,8 @@ fn the_protocols_transcript_fixtures_carry_v4_events_that_fold() {
         events > 0,
         "no TRANSCRIPT frame in remote-protocol's fixtures"
     );
-    assert!(prepended > 0, "no fetch's page in remote-protocol's fixtures");
+    assert!(
+        prepended > 0,
+        "no fetch's page in remote-protocol's fixtures"
+    );
 }

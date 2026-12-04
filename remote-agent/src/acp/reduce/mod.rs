@@ -64,8 +64,8 @@ use brindle_transcript::{HoldReason, MAX_EVENT};
 
 use super::envelope::{self, Malformed, Message, RpcError};
 use super::forms::{
-    self, Content, NotificationKind, OptionKey, PromptSupport, Refusal, Request,
-    RequestKind, Update,
+    self, Content, NotificationKind, OptionKey, PromptSupport, Refusal, Request, RequestKind,
+    Update,
 };
 use super::limits::{ENTRY_LIMIT, LOG_LIMIT, LOG_TRIM_TO, MAX_PROMPT};
 use super::lines::{Lines, Piece};
@@ -96,9 +96,9 @@ mod turn;
 mod harness;
 
 pub use lifecycle::{Applied, Greeting, Log, Phase, Replay, Start};
-pub use restore::KeptValue;
 pub use list::ListAnswer;
 pub use login::{AfterLogin, Login};
+pub use restore::KeptValue;
 pub use terminals::{COMMAND_COLS, COMMAND_ROWS, CommandEvent, TerminalOp};
 pub(in crate::acp) use terminals::{Offer, Terminal, Terminals, env_len};
 pub use tools::{MAX_OPEN_OUTPUTS, OpenOutput};
@@ -566,12 +566,20 @@ pub enum Refused {
     ListBusy,
     /// An `AGENT_LIST` or `AGENT_CHOOSE` naming a cursor or conversation
     /// past its bound, in bytes.
-    TooLongToList { what: &'static str, len: usize },
+    TooLongToList {
+        what: &'static str,
+        len: usize,
+    },
     /// An `AGENT_SET_OPTION` naming no option the agent offers.
-    NoSuchSessionOption { id: String },
+    NoSuchSessionOption {
+        id: String,
+    },
     /// An `AGENT_SET_OPTION` with a choice the option doesn't list, or the
     /// wrong kind of value (`value` as text).
-    ChoiceNotOffered { id: String, value: String },
+    ChoiceNotOffered {
+        id: String,
+        value: String,
+    },
     /// An `AGENT_SET_OPTION` while an earlier set awaits its answer.
     OptionBusy,
     /// An `AGENT_SET_TITLE` for an agent that takes no title.
@@ -586,15 +594,23 @@ pub enum Refused {
     Restarted,
     /// A prompt with more than `MAX_ATTACHMENTS` attachments (OpenSpec
     /// change `agents-prompt-context`).
-    TooManyAttachments { count: usize },
+    TooManyAttachments {
+        count: usize,
+    },
     /// A prompt linking a path past `MAX_PATH` bytes, which can't be cut.
-    PathTooLong { len: usize },
+    PathTooLong {
+        len: usize,
+    },
     /// A prompt whose images together pass `PROMPT_IMAGES` (OpenSpec
     /// change `agents-prompt-images`, decision 4).
-    TooManyImageBytes { bytes: u64 },
+    TooManyImageBytes {
+        bytes: u64,
+    },
     /// An `AGENT_DISMISS_PLAN` naming a plan the session doesn't hold, or,
     /// with none named, while it holds none (`agents-plans`).
-    NoSuchPlan { id: Option<String> },
+    NoSuchPlan {
+        id: Option<String>,
+    },
 }
 
 impl fmt::Display for Refused {
@@ -640,7 +656,9 @@ impl fmt::Display for Refused {
             Self::NotChoosing => f.write_str("the agent isn't choosing"),
             Self::NotOffered => f.write_str(brindle_remote_protocol::client::LIST_NOT_OFFERED),
             Self::ListBusy => f.write_str("a list of conversations is already being answered"),
-            Self::TooLongToList { what, len } => write!(f, "the {what} is {len} bytes, over the limit"),
+            Self::TooLongToList { what, len } => {
+                write!(f, "the {what} is {len} bytes, over the limit")
+            }
             Self::NoSuchSessionOption { id } => write!(f, "the agent offers no option {id:?}"),
             Self::ChoiceNotOffered { id, value } => {
                 write!(f, "option {id:?} offers no choice {value:?}")
@@ -1390,7 +1408,11 @@ impl Step<'_> {
                 unreadable,
             } => return self.offer_commands(commands, unreadable),
             Update::Options(offered) => {
-                let merged = self.s.rpc.dialect().merge_options(&self.held_options(), offered);
+                let merged = self
+                    .s
+                    .rpc
+                    .dialect()
+                    .merge_options(&self.held_options(), offered);
                 return self.offer_options(merged, self.comparing());
             }
             Update::Current { key, value } => return self.set_current(&key, value),
@@ -1571,8 +1593,14 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
     let rest = format!("is {len} bytes; one transcript event may be at most {limit}");
     match entry {
         Some((id, entry_kind)) => {
-            let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
-            let entry_kind = entry_kind.map(|kind| format!(" ({kind})")).unwrap_or_default();
+            let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                "an"
+            } else {
+                "a"
+            };
+            let entry_kind = entry_kind
+                .map(|kind| format!(" ({kind})"))
+                .unwrap_or_default();
             format!("{article} {kind}{entry_kind} event for entry {id} {rest}")
         }
         None => format!("the session's {kind} event {rest}"),
@@ -1583,7 +1611,9 @@ fn oversized(event: &Event, len: usize, limit: usize) -> String {
 /// other entry.
 fn text_len(entry: &Entry) -> Option<usize> {
     match entry {
-        Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } => Some(text.len()),
+        Entry::User { text, .. } | Entry::Agent { text } | Entry::Thought { text } => {
+            Some(text.len())
+        }
         Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => None,
     }
 }
@@ -1607,10 +1637,10 @@ fn within_room(text: &str, room: usize) -> (&str, &str) {
 mod tests {
     use brindle_remote_protocol::serde_json::{self, json};
     use brindle_transcript::{
-        Activity, CALL_LIMIT, ContextUsage, Continuation, DiffLine, Exit, FileChange, FileOp, ItemStatus,
-        MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, OptionCategory, OptionControl, Output as ToolOutputItem,
-        PermissionOption, PermissionOutcome, PlanBody, RAW_LIMIT, SessionOption, StopReason, TEXT_CHUNK,
-        ToolItem, ToolKind, ToolStatus,
+        Activity, CALL_LIMIT, ContextUsage, Continuation, DiffLine, Exit, FileChange, FileOp,
+        ItemStatus, MAX_ITEMS, MAX_LOCATIONS, MAX_PATH, OptionCategory, OptionControl,
+        Output as ToolOutputItem, PermissionOption, PermissionOutcome, PlanBody, RAW_LIMIT,
+        SessionOption, StopReason, TEXT_CHUNK, ToolItem, ToolKind, ToolStatus,
     };
 
     use super::super::envelope::Id;
@@ -1728,7 +1758,6 @@ mod tests {
         assert_eq!(agent.last_entry().1, Entry::Agent { text: "hi".into() });
         assert!(agent.notices().is_empty());
     }
-
 
     // --- bad lines ------------------------------------------------------
 
@@ -1881,16 +1910,12 @@ mod tests {
     fn a_users_prompt_is_cleaned_before_it_is_logged_and_sent() {
         let mut agent = Agent::ready();
         agent.prompt("a\u{1b}b");
-        assert_eq!(
-            agent.entries()[0],
-            Entry::user("a\u{fffd}b")
-        );
+        assert_eq!(agent.entries()[0], Entry::user("a\u{fffd}b"));
         assert_eq!(
             agent.last("session/prompt")["params"]["prompt"][0]["text"],
             "a\u{fffd}b"
         );
     }
-
 
     // --- the log's bound (decision 14) ----------------------------------
 
@@ -2003,7 +2028,10 @@ mod tests {
         let id = agent.turn("one");
         agent.prompt("two");
         agent.feed(&error(id, AUTH_REQUIRED, "Authentication required"));
-        assert!(matches!(agent.agent_state(), AgentState::LoginRequired { .. }));
+        assert!(matches!(
+            agent.agent_state(),
+            AgentState::LoginRequired { .. }
+        ));
         agent.exit();
         let id = agent.restart();
         agent.feed(&initialized(id, load_only()));
@@ -2337,20 +2365,26 @@ mod tests {
     const PLAN_CAPTURES: [(&str, &[u8], &[&str], usize); 9] = [
         (
             "antigravity-1.5.17-plan-multistep-advertised",
-            include_bytes!("../../../tests/fixtures/acp/antigravity-1.5.17-plan-multistep-advertised.log"),
+            include_bytes!(
+                "../../../tests/fixtures/acp/antigravity-1.5.17-plan-multistep-advertised.log"
+            ),
             &[],
             0,
         ),
         (
             "claude-agent-acp-0.113.0-plan-multistep",
-            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-plan-multistep.log"),
+            include_bytes!(
+                "../../../tests/fixtures/acp/claude-agent-acp-0.113.0-plan-multistep.log"
+            ),
             &[],
             0,
         ),
         // 20 updates of the whole list, 8 the same as the one before.
         (
             "claude-agent-acp-0.113.0-plan-tasklist",
-            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-plan-tasklist.log"),
+            include_bytes!(
+                "../../../tests/fixtures/acp/claude-agent-acp-0.113.0-plan-tasklist.log"
+            ),
             &[" 4/4"],
             12,
         ),
@@ -2358,7 +2392,9 @@ mod tests {
         // never the unnamed one too.
         (
             "claude-agent-acp-0.113.0-plan-tasklist-advertised",
-            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-plan-tasklist-advertised.log"),
+            include_bytes!(
+                "../../../tests/fixtures/acp/claude-agent-acp-0.113.0-plan-tasklist-advertised.log"
+            ),
             &["plan 4/4"],
             12,
         ),
@@ -2370,7 +2406,9 @@ mod tests {
         ),
         (
             "codex-acp-2.12.1-plan-tasklist-advertised",
-            include_bytes!("../../../tests/fixtures/acp/codex-acp-2.12.1-plan-tasklist-advertised.log"),
+            include_bytes!(
+                "../../../tests/fixtures/acp/codex-acp-2.12.1-plan-tasklist-advertised.log"
+            ),
             &[],
             0,
         ),
@@ -2389,7 +2427,9 @@ mod tests {
         // Advertised or not, Copilot sends the unnamed plan.
         (
             "copilot-1.0.117-plan-tasklist-advertised",
-            include_bytes!("../../../tests/fixtures/acp/copilot-1.0.117-plan-tasklist-advertised.log"),
+            include_bytes!(
+                "../../../tests/fixtures/acp/copilot-1.0.117-plan-tasklist-advertised.log"
+            ),
             &[" 4/4"],
             5,
         ),
@@ -2419,8 +2459,16 @@ mod tests {
             let mut agent = Agent::in_dir(&captured_cwd(log));
             agent.step(Input::Spawned);
             let agent = replay_into(agent, log, |_| {});
-            assert!(matches!(agent.s.phase(), Phase::Ready { .. }), "{name}: {:?}", agent.s.phase());
-            assert!(matches!(agent.turn_state(), TurnState::Ended { .. }), "{name}: {:?}", agent.turn_state());
+            assert!(
+                matches!(agent.s.phase(), Phase::Ready { .. }),
+                "{name}: {:?}",
+                agent.s.phase()
+            );
+            assert!(
+                matches!(agent.turn_state(), TurnState::Ended { .. }),
+                "{name}: {:?}",
+                agent.turn_state()
+            );
             let plans: Vec<String> = agent
                 .s
                 .transcript
@@ -2428,17 +2476,27 @@ mod tests {
                 .iter()
                 .map(|plan| match &plan.body {
                     PlanBody::Items { items, .. } => {
-                        let done = items.iter().filter(|item| item.status == ItemStatus::Completed).count();
+                        let done = items
+                            .iter()
+                            .filter(|item| item.status == ItemStatus::Completed)
+                            .count();
                         format!("{} {done}/{}", plan.id, items.len())
                     }
                     PlanBody::Markdown { .. } => format!("{} markdown", plan.id),
                 })
                 .collect();
             assert_eq!(plans, expected, "{name}");
-            let sent = agent.events.iter().filter(|event| matches!(event, Event::Plan { .. })).count();
+            let sent = agent
+                .events
+                .iter()
+                .filter(|event| matches!(event, Event::Plan { .. }))
+                .count();
             assert_eq!(sent, events, "{name}: one event per plan that changed");
             assert!(
-                !agent.events.iter().any(|event| matches!(event, Event::PlanRemoved { .. })),
+                !agent
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, Event::PlanRemoved { .. })),
                 "{name}: no agent removed a plan"
             );
             assert!(
@@ -2473,12 +2531,16 @@ mod tests {
                 .iter()
                 .map(|option| (option.id.clone(), category(option)))
                 .collect();
-            let options: Vec<(&str, &str)> =
-                options.iter().map(|(id, category)| (id.as_str(), category.as_str())).collect();
+            let options: Vec<(&str, &str)> = options
+                .iter()
+                .map(|(id, category)| (id.as_str(), category.as_str()))
+                .collect();
             let expected: &[(&str, &str)] = match name.split('-').next() {
-                Some("antigravity") => {
-                    &[("model", "model"), ("thought_level", "thought_level"), ("mode", "mode")]
-                }
+                Some("antigravity") => &[
+                    ("model", "model"),
+                    ("thought_level", "thought_level"),
+                    ("mode", "mode"),
+                ],
                 Some("claude") if name.starts_with("claude-agent") => &[
                     ("model", "model"),
                     ("effort", "thought_level"),
@@ -2492,9 +2554,11 @@ mod tests {
                     ("mode", "mode"),
                     ("collaboration_mode", "other:collaboration_mode"),
                 ],
-                Some("copilot") => {
-                    &[("mode", "mode"), ("model", "model"), ("allow_all", "other:permissions")]
-                }
+                Some("copilot") => &[
+                    ("mode", "mode"),
+                    ("model", "model"),
+                    ("allow_all", "other:permissions"),
+                ],
                 other => panic!("{name}: {other:?}"),
             };
             assert_eq!(options, expected, "{name}");
@@ -2530,8 +2594,17 @@ mod tests {
             // Every agent offered commands, all typeable.
             let commands = agent.s.transcript.commands();
             assert!(!commands.is_empty(), "{name}");
-            assert!(commands.iter().all(|command| typeable(&command.name)), "{name}");
-            assert!(agent.notices().iter().all(|text| !text.contains("are kept")), "{name}");
+            assert!(
+                commands.iter().all(|command| typeable(&command.name)),
+                "{name}"
+            );
+            assert!(
+                agent
+                    .notices()
+                    .iter()
+                    .all(|text| !text.contains("are kept")),
+                "{name}"
+            );
         }
     }
 
@@ -2544,10 +2617,13 @@ mod tests {
             let agent = replay(log, |_| {});
             let edit_run = name.contains("-edit-run");
             let (readable, title) = match name.split('-').next() {
-                Some("antigravity") if edit_run => {
-                    ("Antigravity ACP Server", Some("Edit Notes File And Run Seq"))
+                Some("antigravity") if edit_run => (
+                    "Antigravity ACP Server",
+                    Some("Edit Notes File And Run Seq"),
+                ),
+                Some("claude") if edit_run => {
+                    ("Claude Agent", Some("Notes.txt apple to banana edit"))
                 }
-                Some("claude") if edit_run => ("Claude Agent", Some("Notes.txt apple to banana edit")),
                 Some("codex") if edit_run => (
                     "Codex",
                     Some("In the current working directory there is a file named notes.txt."),
@@ -2601,7 +2677,8 @@ mod tests {
             let conversation = agent.s.transcript.conversation().expect("a conversation");
             assert_eq!(conversation.usage, sent, "{name}");
             with_usage += usize::from(sent.is_some());
-            let retitle = name.starts_with("claude-agent-acp-0.112.0") || name.starts_with("codex-acp-2.12.0");
+            let retitle = name.starts_with("claude-agent-acp-0.112.0")
+                || name.starts_with("codex-acp-2.12.0");
             assert_eq!(conversation.retitle, retitle, "{name}");
         }
         assert!(with_usage >= 10, "{with_usage}");
@@ -2696,7 +2773,11 @@ mod tests {
     }
 
     fn title(agent: &Agent) -> Option<&str> {
-        agent.s.transcript.conversation().and_then(|c| c.title.as_deref())
+        agent
+            .s
+            .transcript
+            .conversation()
+            .and_then(|c| c.title.as_deref())
     }
 
     /// Claude 0.113 and Codex 2.12.1 answer `session/set_title` with the
@@ -2705,7 +2786,10 @@ mod tests {
     /// `session_info_update`s after the rename left out.
     #[test]
     fn the_captured_renames_take_the_answers_normalised_title() {
-        for name in ["claude-agent-acp-0.113.0-set-title", "codex-acp-2.12.1-set-title"] {
+        for name in [
+            "claude-agent-acp-0.113.0-set-title",
+            "codex-acp-2.12.1-set-title",
+        ] {
             let log = info_capture(name);
             let agent = replay_info(log);
             let conversation = agent.s.transcript.conversation().expect("a conversation");
@@ -2724,17 +2808,27 @@ mod tests {
                 .map(|(_, line)| line)
                 .collect();
             let agent = replay_info(answers_only.join("\n").as_bytes());
-            assert_eq!(title(&agent), Some("padded title"), "{name}: the answer alone");
+            assert_eq!(
+                title(&agent),
+                Some("padded title"),
+                "{name}: the answer alone"
+            );
             // The answer to the first rename named it before the second.
             let upto_first_answer = upto(log, 0, |line| line["result"]["title"].is_string());
             let filtered: Vec<&[u8]> = upto_first_answer
                 .split(|b| *b == b'\n')
                 .enumerate()
-                .filter(|(at, line)| *at < first || !line.windows(21).any(|w| w == b"\"session_info_update\""))
+                .filter(|(at, line)| {
+                    *at < first || !line.windows(21).any(|w| w == b"\"session_info_update\"")
+                })
                 .map(|(_, line)| line)
                 .collect();
             let agent = replay_info(&filtered.join(&b'\n'));
-            assert_eq!(title(&agent), Some("Renamed by Brindle"), "{name}: the first answer");
+            assert_eq!(
+                title(&agent),
+                Some("Renamed by Brindle"),
+                "{name}: the first answer"
+            );
         }
     }
 
@@ -2750,7 +2844,10 @@ mod tests {
         };
         // The third is the first after the title.
         let agent = replay_info(&upto(log, 2, status_only));
-        assert_eq!(title(&agent), Some("Turn 1: reply with the single word OK."));
+        assert_eq!(
+            title(&agent),
+            Some("Turn 1: reply with the single word OK.")
+        );
         assert_eq!(
             Value::Object(details(&agent).info),
             json!({"_meta": {"codex": {"threadStatus": {"type": "active", "activeFlags": []}}}})
@@ -2793,7 +2890,10 @@ mod tests {
         assert_eq!(usage.len(), 1, "only _meta is untyped: {usage:?}");
         let agent = replay_info(log);
         assert_eq!(usd(&agent), Some((204_092.0, "USD".to_owned())));
-        assert_eq!(details(&agent).updated_at.as_deref(), Some("2026-11-28T19:06:34.589Z"));
+        assert_eq!(
+            details(&agent).updated_at.as_deref(),
+            Some("2026-11-28T19:06:34.589Z")
+        );
         let agent = replay_info(info_capture("claude-agent-acp-0.113.0-set-title"));
         assert_eq!(
             details(&agent).updated_at.as_deref(),
@@ -2962,7 +3062,8 @@ mod tests {
         );
         let result = result.as_deref().expect("a raw result");
         assert!(
-            result.contains("\"status\": \"approved\"") && result.contains("\"riskLevel\": \"low\""),
+            result.contains("\"status\": \"approved\"")
+                && result.contains("\"riskLevel\": \"low\""),
             "{result}"
         );
 
@@ -2989,8 +3090,16 @@ mod tests {
             panic!("{:?}", diff.hunks)
         };
         assert_eq!(hunk.lines.len(), 13);
-        assert!(hunk.lines.iter().all(|line| matches!(line, DiffLine::Added(_))));
-        let longest = hunk.lines.iter().map(|line| line.text().chars().count()).max();
+        assert!(
+            hunk.lines
+                .iter()
+                .all(|line| matches!(line, DiffLine::Added(_)))
+        );
+        let longest = hunk
+            .lines
+            .iter()
+            .map(|line| line.text().chars().count())
+            .max();
         assert_eq!(longest, Some(258), "the line that wraps");
 
         // A review a cancel aborted (`codex-acp-2.12.1-guardian-aborted.log`,
@@ -3024,7 +3133,10 @@ mod tests {
         let [ToolItem::Text { text, .. }] = content.as_slice() else {
             panic!("{content:?}")
         };
-        assert!(text.starts_with("Status: Aborted\nAction: exec "), "{text:?}");
+        assert!(
+            text.starts_with("Status: Aborted\nAction: exec "),
+            "{text:?}"
+        );
     }
 
     /// What each captured agent's tool content becomes
@@ -3256,7 +3368,9 @@ mod tests {
         ),
         (
             "claude-agent-acp-0.113.0-client-terminal",
-            include_bytes!("../../../tests/fixtures/acp/claude-agent-acp-0.113.0-client-terminal.log"),
+            include_bytes!(
+                "../../../tests/fixtures/acp/claude-agent-acp-0.113.0-client-terminal.log"
+            ),
         ),
         (
             "codex-acp-2.12.1-client-terminal",
@@ -3290,11 +3404,21 @@ mod tests {
                 "{name}: an agent called a terminal method"
             );
             let agent = offered();
-            assert_eq!(agent.last("initialize")["params"]["clientCapabilities"]["terminal"], json!(true), "{name}");
+            assert_eq!(
+                agent.last("initialize")["params"]["clientCapabilities"]["terminal"],
+                json!(true),
+                "{name}"
+            );
             let agent = replay_into(agent, log, |_| {});
-            assert!(agent.s.terminals.live.is_empty(), "{name}: a terminal was created");
             assert!(
-                agent.sent.iter().all(|line| line["error"]["code"] != -32601),
+                agent.s.terminals.live.is_empty(),
+                "{name}: a terminal was created"
+            );
+            assert!(
+                agent
+                    .sent
+                    .iter()
+                    .all(|line| line["error"]["code"] != -32601),
                 "{name}: a request went unanswered as unknown"
             );
         }
@@ -3316,7 +3440,11 @@ mod tests {
                 })
                 .collect()
         };
-        assert!(shown(first).contains("The term 'seq' is not recognized"), "{:?}", content_of(first));
+        assert!(
+            shown(first).contains("The term 'seq' is not recognized"),
+            "{:?}",
+            content_of(first)
+        );
         assert_eq!(shown(second), "1 2 3 4\n", "{:?}", content_of(second));
     }
 
@@ -3468,7 +3596,11 @@ mod tests {
             }
             let texts = replies(&agent);
             assert_eq!(texts.len(), 3, "{size}");
-            assert!(agent.entries()[1..].iter().all(|entry| matches!(entry, Entry::Agent { .. })));
+            assert!(
+                agent.entries()[1..]
+                    .iter()
+                    .all(|entry| matches!(entry, Entry::Agent { .. }))
+            );
             assert!(texts.iter().all(|text| text.len() <= ENTRY_LIMIT), "{size}");
             assert_eq!(texts.concat(), reply, "{size}");
             if size == 30_000 {
@@ -3531,15 +3663,22 @@ mod tests {
         let mut agent = Agent::ready();
         agent.turn("ask");
         let name = "n".repeat(64 * 1024);
-        let options: Vec<(String, String, &str)> =
-            (0..20).map(|n| (format!("o{n}"), name.clone(), "allow_once")).collect();
+        let options: Vec<(String, String, &str)> = (0..20)
+            .map(|n| (format!("o{n}"), name.clone(), "allow_once"))
+            .collect();
         agent.feed(&asking(&options));
         let kept = permission_options(&agent);
         assert_eq!(kept.len(), MAX_PERMISSION_OPTIONS);
         assert_eq!(kept[15].id, "o15");
-        assert!(kept.iter().all(|option| option.name.len() == MAX_PERMISSION_NAME));
         assert!(
-            agent.notices().iter().any(|text| text.contains("4 of its options were left out")),
+            kept.iter()
+                .all(|option| option.name.len() == MAX_PERMISSION_NAME)
+        );
+        assert!(
+            agent
+                .notices()
+                .iter()
+                .any(|text| text.contains("4 of its options were left out")),
             "{:?}",
             agent.notices()
         );
@@ -3559,7 +3698,12 @@ mod tests {
             bad("ok".into()),
         ]));
         let kept = permission_options(&agent);
-        assert_eq!(kept.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(), ["ok"]);
+        assert_eq!(
+            kept.iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ok"]
+        );
         let mut agent = Agent::ready();
         agent.turn("ask");
         agent.feed(&asking(&[bad("i".repeat(2048)), bad(String::new())]));
@@ -3600,14 +3744,20 @@ mod tests {
         agent.turn("read");
         let path = format!("/{}", "p".repeat(64 * 1024));
         let locations: Vec<Value> = (0..40).map(|_| json!({"path": path})).collect();
-        let out = agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
-            "title": "Read", "locations": locations})));
+        let out = agent.feed(&update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
+            "title": "Read", "locations": locations}),
+        ));
         assert_events_fit(&out);
         let Entry::Tool { locations, .. } = tool_entry(&agent, "c1") else {
             panic!("a tool entry");
         };
         assert_eq!(locations.len(), MAX_LOCATIONS);
-        assert!(locations.iter().all(|location| location.path.len() == MAX_PATH));
+        assert!(
+            locations
+                .iter()
+                .all(|location| location.path.len() == MAX_PATH)
+        );
     }
 
     /// A fourth full output in one call is counted in `more`, not opened:
@@ -3616,11 +3766,14 @@ mod tests {
     fn a_fourth_output_in_one_call_is_counted_in_more() {
         let mut agent = Agent::ready();
         agent.turn("run");
-        let content: Vec<Value> =
-            (0..4).map(|n| json!({"type": "terminal", "terminalId": format!("t{n}")})).collect();
-        agent.feed(&update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "run",
+        let content: Vec<Value> = (0..4)
+            .map(|n| json!({"type": "terminal", "terminalId": format!("t{n}")}))
+            .collect();
+        agent.feed(&update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "run",
             "kind": "execute", "status": "in_progress", "content": content,
-            "_meta": {"terminal_info": {"terminal_id": "t0", "cwd": "/w"}}})));
+            "_meta": {"terminal_info": {"terminal_id": "t0", "cwd": "/w"}}}),
+        ));
         let Entry::Tool { content, more, .. } = tool_entry(&agent, "c1") else {
             panic!("a tool entry");
         };
@@ -3748,7 +3901,12 @@ mod tests {
         let title = "T".repeat(1000);
         let event = Event::Added {
             id: EntryId(2),
-            entry: Entry::tool("c1".into(), title.clone(), ToolKind::Edit, ToolStatus::Pending),
+            entry: Entry::tool(
+                "c1".into(),
+                title.clone(),
+                ToolKind::Edit,
+                ToolStatus::Pending,
+            ),
         };
         let len = event.encoded_len();
         let out = agent.feed(&tool_call("c1", &title, "pending"));
@@ -3759,7 +3917,10 @@ mod tests {
                 "ACP handling failed: an added (tool) event for entry 2 is {len} bytes; one transcript event may be at most {LOW_LIMIT}"
             )
         );
-        assert!(agent.s.transcript.entry(EntryId(2)).is_none(), "not applied");
+        assert!(
+            agent.s.transcript.entry(EntryId(2)).is_none(),
+            "not applied"
+        );
     }
 
     /// An `Appended` past the limit fails the session naming `appended`,
@@ -3820,11 +3981,18 @@ mod tests {
         agent.feed(&initialized(1, both()));
         let message = lined(3 * 512 * 1024);
         for piece in message.as_bytes().chunks(32 * 1024) {
-            agent.feed(&chunk("user_message_chunk", std::str::from_utf8(piece).expect("ASCII")));
+            agent.feed(&chunk(
+                "user_message_chunk",
+                std::str::from_utf8(piece).expect("ASCII"),
+            ));
         }
         let texts = replies(&agent);
         assert_eq!(texts.len(), 2);
-        assert!(agent.entries()[1..].iter().all(|entry| matches!(entry, Entry::User { .. })));
+        assert!(
+            agent.entries()[1..]
+                .iter()
+                .all(|entry| matches!(entry, Entry::User { .. }))
+        );
         assert_eq!(texts.concat(), message);
     }
 
@@ -3880,13 +4048,20 @@ mod tests {
         };
         let both = earlier.clone().then(later);
         assert_eq!(both.events.len(), 2);
-        assert_eq!(both.terminals.len(), 2, "both outputs' terminal ops, in order");
+        assert_eq!(
+            both.terminals.len(),
+            2,
+            "both outputs' terminal ops, in order"
+        );
         assert_eq!(both.stdin, b"one\ntwo\n");
         assert_eq!(both.reply, Some(Ok(())));
         assert_eq!(both.checkpoint, Some(Moment::BeforeRequest));
         assert!(both.hang_up);
         assert_eq!(both.wake, None, "the later wake, even none");
-        assert_eq!(both.listed, earlier.listed, "the earlier answer, the later having none");
+        assert_eq!(
+            both.listed, earlier.listed,
+            "the earlier answer, the later having none"
+        );
         // A later without a reply keeps the earlier's.
         let kept = earlier.clone().then(Output::default());
         assert_eq!(kept.reply, earlier.reply);

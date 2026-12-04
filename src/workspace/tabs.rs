@@ -73,7 +73,10 @@ impl Tabs {
     /// How recently `tab` was the active one: larger is more recent, the
     /// active tab the largest, and 0 for one never active.
     pub fn recency(&self, tab: TabId) -> u64 {
-        self.shown.iter().position(|shown| *shown == tab).map_or(0, |at| at as u64 + 1)
+        self.shown
+            .iter()
+            .position(|shown| *shown == tab)
+            .map_or(0, |at| at as u64 + 1)
     }
 
     /// The active tab's place in `order`; `None` with no tabs.
@@ -98,8 +101,15 @@ impl Tabs {
     /// unless it is the one removed: then the tab after it takes over, else
     /// (it was the last) the one before. `Removed::Last` when no tab is left.
     pub fn removed(&mut self, order_before: &[TabId], removed: TabId) -> Removed {
-        let at = order_before.iter().position(|id| *id == removed).unwrap_or(0);
-        let after: Vec<TabId> = order_before.iter().copied().filter(|id| *id != removed).collect();
+        let at = order_before
+            .iter()
+            .position(|id| *id == removed)
+            .unwrap_or(0);
+        let after: Vec<TabId> = order_before
+            .iter()
+            .copied()
+            .filter(|id| *id != removed)
+            .collect();
         self.shown.retain(|shown| *shown != removed);
         let Some(last) = after.len().checked_sub(1) else {
             self.set_active(None);
@@ -123,7 +133,9 @@ impl Tabs {
             Pick::Target(TabTarget::Nth(n)) => Some(n),
             Pick::Target(TabTarget::Last) => len.checked_sub(1),
             Pick::Next => (len > 0).then(|| self.active_in(order).map_or(0, |at| (at + 1) % len)),
-            Pick::Prev => (len > 0).then(|| self.active_in(order).map_or(0, |at| (at + len - 1) % len)),
+            Pick::Prev => {
+                (len > 0).then(|| self.active_in(order).map_or(0, |at| (at + len - 1) % len))
+            }
         }?;
         let tab = *order.get(at)?;
         self.set_active(Some(tab));
@@ -163,7 +175,13 @@ mod tests {
     impl Before {
         /// `insert_tab_inactive`.
         fn insert_inactive(&mut self, id: u64, index: Option<usize>) -> usize {
-            let index = index.unwrap_or(if self.ids.is_empty() { 0 } else { self.active + 1 }).min(self.ids.len());
+            let index = index
+                .unwrap_or(if self.ids.is_empty() {
+                    0
+                } else {
+                    self.active + 1
+                })
+                .min(self.ids.len());
             if !self.ids.is_empty() && index <= self.active {
                 self.active += 1;
             }
@@ -208,7 +226,11 @@ mod tests {
 
         /// `activate_tab`, `usize::MAX` standing for the last tab.
         fn activate_tab(&mut self, n: usize) {
-            let ix = if n == usize::MAX { self.ids.len().saturating_sub(1) } else { n };
+            let ix = if n == usize::MAX {
+                self.ids.len().saturating_sub(1)
+            } else {
+                n
+            };
             if ix < self.ids.len() {
                 self.select(ix);
             }
@@ -228,8 +250,12 @@ mod tests {
 
         /// `move_tab_at`, through `reorder_keeping`.
         fn move_tab_at(&mut self, ix: usize, delta: isize) {
-            let Some(to) = ix.checked_add_signed(delta) else { return };
-            let Some(&active_id) = self.ids.get(self.active) else { return };
+            let Some(to) = ix.checked_add_signed(delta) else {
+                return;
+            };
+            let Some(&active_id) = self.ids.get(self.active) else {
+                return;
+            };
             if to == ix || ix >= self.ids.len() || to >= self.ids.len() {
                 return;
             }
@@ -254,7 +280,10 @@ mod tests {
         for len in 0..=4u64 {
             let ids: Vec<u64> = (10..10 + len).collect();
             for active in 0..(len as usize).max(1) {
-                let before = Before { ids: ids.clone(), active };
+                let before = Before {
+                    ids: ids.clone(),
+                    active,
+                };
                 let tabs = Tabs::with(before.active_id());
                 strips.push((before, tabs));
             }
@@ -272,8 +301,16 @@ mod tests {
                 let (mut was, mut now, new) = (before.clone(), Tabs::with(tabs.active), TabId(99));
                 let order = was.order();
                 let at = now.insert_at(&order, new, requested);
-                assert_eq!(at, was.insert_inactive(99, requested), "{before:?} at {requested:?}");
-                assert_eq!(now.active(), was.active_id(), "{before:?} at {requested:?}, inactive");
+                assert_eq!(
+                    at,
+                    was.insert_inactive(99, requested),
+                    "{before:?} at {requested:?}"
+                );
+                assert_eq!(
+                    now.active(),
+                    was.active_id(),
+                    "{before:?} at {requested:?}, inactive"
+                );
                 let mut order = order;
                 order.insert(at, new);
                 // `insert_tab`: then activated.
@@ -284,9 +321,17 @@ mod tests {
         // The table's rows, spelled out.
         let order = [TabId(10), TabId(11), TabId(12)];
         let mut tabs = Tabs::with(Some(TabId(11)));
-        assert_eq!(tabs.insert_at(&order, TabId(99), None), 2, "after the active tab");
+        assert_eq!(
+            tabs.insert_at(&order, TabId(99), None),
+            2,
+            "after the active tab"
+        );
         assert_eq!(tabs.insert_at(&order, TabId(99), Some(3)), 3, "at the end");
-        assert_eq!(tabs.insert_at(&order, TabId(99), Some(7)), 3, "clamped to the end");
+        assert_eq!(
+            tabs.insert_at(&order, TabId(99), Some(7)),
+            3,
+            "clamped to the end"
+        );
         assert_eq!(tabs.active(), Some(TabId(11)));
         let mut empty = Tabs::default();
         assert_eq!(empty.insert_at(&[], TabId(5), Some(3)), 0);
@@ -311,10 +356,24 @@ mod tests {
             }
         }
         let order = [TabId(10), TabId(11), TabId(12)];
-        let removing = |active: u64, removed: u64| Tabs::with(Some(TabId(active))).removed(&order, TabId(removed));
-        assert_eq!(removing(11, 11), Removed::Active(TabId(12)), "the one after");
-        assert_eq!(removing(12, 12), Removed::Active(TabId(11)), "the last: the one before");
-        assert_eq!(removing(10, 12), Removed::Active(TabId(10)), "another's removal leaves it");
+        let removing = |active: u64, removed: u64| {
+            Tabs::with(Some(TabId(active))).removed(&order, TabId(removed))
+        };
+        assert_eq!(
+            removing(11, 11),
+            Removed::Active(TabId(12)),
+            "the one after"
+        );
+        assert_eq!(
+            removing(12, 12),
+            Removed::Active(TabId(11)),
+            "the last: the one before"
+        );
+        assert_eq!(
+            removing(10, 12),
+            Removed::Active(TabId(10)),
+            "another's removal leaves it"
+        );
         assert_eq!(removing(12, 10), Removed::Active(TabId(12)));
         let mut lone = Tabs::with(Some(TabId(10)));
         assert_eq!(lone.removed(&[TabId(10)], TabId(10)), Removed::Last);
@@ -339,9 +398,13 @@ mod tests {
             };
             check(Pick::Next, &Before::next);
             check(Pick::Prev, &Before::prev);
-            check(Pick::Target(TabTarget::Last), &|was: &mut Before| was.activate_tab(usize::MAX));
+            check(Pick::Target(TabTarget::Last), &|was: &mut Before| {
+                was.activate_tab(usize::MAX)
+            });
             for n in 0..6 {
-                check(Pick::Target(TabTarget::Nth(n)), &|was: &mut Before| was.activate_tab(n));
+                check(Pick::Target(TabTarget::Nth(n)), &|was: &mut Before| {
+                    was.activate_tab(n)
+                });
             }
             for (ix, id) in order.iter().enumerate() {
                 check(Pick::Tab(*id), &|was: &mut Before| {
@@ -351,15 +414,40 @@ mod tests {
         }
         let order = [TabId(10), TabId(11), TabId(12)];
         let mut tabs = Tabs::with(Some(TabId(12)));
-        assert_eq!(tabs.pick(&order, Pick::Next), Some(TabId(10)), "wraps to the first");
-        assert_eq!(tabs.pick(&order, Pick::Prev), Some(TabId(12)), "wraps to the last");
-        assert_eq!(tabs.pick(&order, Pick::Target(TabTarget::Nth(3))), None, "no fourth tab");
+        assert_eq!(
+            tabs.pick(&order, Pick::Next),
+            Some(TabId(10)),
+            "wraps to the first"
+        );
+        assert_eq!(
+            tabs.pick(&order, Pick::Prev),
+            Some(TabId(12)),
+            "wraps to the last"
+        );
+        assert_eq!(
+            tabs.pick(&order, Pick::Target(TabTarget::Nth(3))),
+            None,
+            "no fourth tab"
+        );
         assert_eq!(tabs.active(), Some(TabId(12)));
-        assert_eq!(tabs.pick(&order, Pick::Target(TabTarget::Nth(0))), Some(TabId(10)));
-        assert_eq!(tabs.pick(&order, Pick::Target(TabTarget::Last)), Some(TabId(12)));
-        assert_eq!(tabs.pick(&order, Pick::Tab(TabId(77))), None, "a tab gone meanwhile");
+        assert_eq!(
+            tabs.pick(&order, Pick::Target(TabTarget::Nth(0))),
+            Some(TabId(10))
+        );
+        assert_eq!(
+            tabs.pick(&order, Pick::Target(TabTarget::Last)),
+            Some(TabId(12))
+        );
+        assert_eq!(
+            tabs.pick(&order, Pick::Tab(TabId(77))),
+            None,
+            "a tab gone meanwhile"
+        );
         assert_eq!(Tabs::default().pick(&[], Pick::Next), None);
-        assert_eq!(Tabs::default().pick(&[], Pick::Target(TabTarget::Last)), None);
+        assert_eq!(
+            Tabs::default().pick(&[], Pick::Target(TabTarget::Last)),
+            None
+        );
     }
 
     /// A move of the active tab wraps; a tab menu's move of any tab
@@ -378,7 +466,9 @@ mod tests {
                 // `move_tab`: the active tab, wrapping.
                 let mut was = before.clone();
                 was.move_tab(delta);
-                let shifted = tabs.active().and_then(|active| tabs.shift(&order, active, Shift::Wrapping(delta)));
+                let shifted = tabs
+                    .active()
+                    .and_then(|active| tabs.shift(&order, active, Shift::Wrapping(delta)));
                 let after = shifted.map_or_else(|| order.clone(), |places| moved(&order, places));
                 assert_eq!(after, was.order(), "{before:?} by {delta}");
                 assert_eq!(tabs.active_in(&after).map(|at| after[at]), was.active_id());
@@ -387,7 +477,8 @@ mod tests {
                     let mut was = before.clone();
                     was.move_tab_at(ix, delta);
                     let shifted = tabs.shift(&order, order[ix], Shift::Within(delta));
-                    let after = shifted.map_or_else(|| order.clone(), |places| moved(&order, places));
+                    let after =
+                        shifted.map_or_else(|| order.clone(), |places| moved(&order, places));
                     assert_eq!(after, was.order(), "{before:?}: {ix} by {delta}");
                     assert_eq!(tabs.active_in(&after).map(|at| after[at]), was.active_id());
                 }
@@ -395,13 +486,35 @@ mod tests {
         }
         let order = [TabId(10), TabId(11), TabId(12)];
         let tabs = Tabs::with(Some(TabId(12)));
-        assert_eq!(tabs.shift(&order, TabId(12), Shift::Wrapping(1)), Some((2, 0)), "the last comes in first");
-        assert_eq!(tabs.shift(&order, TabId(10), Shift::Wrapping(-1)), Some((0, 2)));
-        assert_eq!(tabs.shift(&order, TabId(12), Shift::Within(1)), None, "not past the end");
+        assert_eq!(
+            tabs.shift(&order, TabId(12), Shift::Wrapping(1)),
+            Some((2, 0)),
+            "the last comes in first"
+        );
+        assert_eq!(
+            tabs.shift(&order, TabId(10), Shift::Wrapping(-1)),
+            Some((0, 2))
+        );
+        assert_eq!(
+            tabs.shift(&order, TabId(12), Shift::Within(1)),
+            None,
+            "not past the end"
+        );
         assert_eq!(tabs.shift(&order, TabId(10), Shift::Within(-1)), None);
-        assert_eq!(tabs.shift(&order, TabId(11), Shift::Within(1)), Some((1, 2)));
-        assert_eq!(tabs.shift(&[TabId(10)], TabId(10), Shift::Wrapping(1)), None, "a lone tab");
-        assert_eq!(tabs.shift(&order, TabId(77), Shift::Within(1)), None, "a tab gone meanwhile");
+        assert_eq!(
+            tabs.shift(&order, TabId(11), Shift::Within(1)),
+            Some((1, 2))
+        );
+        assert_eq!(
+            tabs.shift(&[TabId(10)], TabId(10), Shift::Wrapping(1)),
+            None,
+            "a lone tab"
+        );
+        assert_eq!(
+            tabs.shift(&order, TabId(77), Shift::Within(1)),
+            None,
+            "a tab gone meanwhile"
+        );
     }
 
     /// Recency follows activation: the active tab the most recent, a tab
@@ -420,7 +533,11 @@ mod tests {
         assert_eq!(ranked(&tabs), [3, 2, 1]);
         tabs.pick(&order, Pick::Tab(TabId(12)));
         assert_eq!(ranked(&tabs), [2, 1, 3]);
-        assert_eq!(tabs.removed(&order, TabId(12)), Removed::Active(TabId(11)), "the one before the last");
+        assert_eq!(
+            tabs.removed(&order, TabId(12)),
+            Removed::Active(TabId(11)),
+            "the one before the last"
+        );
         assert_eq!(ranked(&tabs), [1, 2, 0]);
     }
 

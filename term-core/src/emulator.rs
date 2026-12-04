@@ -117,8 +117,15 @@ impl Emulator {
     /// `C:\src`, and its replays carry it.
     pub fn new(cols: u16, rows: u16, scrollback: usize, style: PathStyle) -> Self {
         let titles = Titles::default();
-        let scrolling_history = if scrollback == 0 { DEFAULT_SCROLLBACK } else { scrollback };
-        let config = term::Config { scrolling_history, ..Default::default() };
+        let scrolling_history = if scrollback == 0 {
+            DEFAULT_SCROLLBACK
+        } else {
+            scrollback
+        };
+        let config = term::Config {
+            scrolling_history,
+            ..Default::default()
+        };
         Self {
             term: Term::new(config, &size(cols, rows), titles.clone()),
             parser: Parser::new(style),
@@ -142,7 +149,8 @@ impl Emulator {
                 Found::Reset => {
                     self.records.reset();
                     // `ESC c` clears the term's title without an event.
-                    self.parser.advance(&mut self.term, &self.marks, &bytes[fed..at]);
+                    self.parser
+                        .advance(&mut self.term, &self.marks, &bytes[fed..at]);
                     fed = at;
                     *self.titles.0.lock() = None;
                 }
@@ -162,7 +170,8 @@ impl Emulator {
                 Found::Progress(_) | Found::Notice(_) | Found::Kitty(_) | Found::Pointer(_) => {}
             }
         }
-        self.parser.advance(&mut self.term, &self.marks, &bytes[fed..]);
+        self.parser
+            .advance(&mut self.term, &self.marks, &bytes[fed..]);
     }
 
     /// The session's program exited: as in the client, its contexts end
@@ -193,7 +202,14 @@ impl Emulator {
         }
         let title = self.titles.0.lock().clone();
         let marks = self.marks.lock();
-        replay::render(&mut self.term, &marks, &self.records, self.progress, &self.contexts, title.as_deref())
+        replay::render(
+            &mut self.term,
+            &marks,
+            &self.records,
+            self.progress,
+            &self.contexts,
+            title.as_deref(),
+        )
     }
 
     pub fn term(&self) -> &Term<Titles> {
@@ -226,7 +242,10 @@ impl Emulator {
 /// The grid size an emulator asked for `cols` × `rows` has ([`clamped`]).
 fn size(cols: u16, rows: u16) -> Size {
     let (cols, rows) = clamped(cols, rows);
-    Size { cols: usize::from(cols), rows: usize::from(rows) }
+    Size {
+        cols: usize::from(cols),
+        rows: usize::from(rows),
+    }
 }
 
 #[cfg(test)]
@@ -255,9 +274,15 @@ mod tests {
         assert_eq!(text(&copy, 0), "$ ls");
         assert_eq!(text(&copy, 1), "a b c");
         assert_eq!(copy.title().as_deref(), Some("my title"));
-        assert_eq!(copy.records().get("").map(|r| r.state), Some(State::Working));
+        assert_eq!(
+            copy.records().get("").map(|r| r.state),
+            Some(State::Working)
+        );
         assert_eq!(copy.marks().commands().len(), 1);
-        assert_eq!(copy.term().grid().cursor.point, emulator.term().grid().cursor.point);
+        assert_eq!(
+            copy.term().grid().cursor.point,
+            emulator.term().grid().cursor.point
+        );
     }
 
     #[test]
@@ -274,7 +299,10 @@ mod tests {
     #[test]
     fn a_zero_by_zero_emulator_is_min_cols_by_one_row() {
         let emulator = Emulator::new(0, 0, 0, PathStyle::Posix);
-        assert_eq!((emulator.term().columns(), emulator.term().screen_lines()), (usize::from(MIN_COLS), 1));
+        assert_eq!(
+            (emulator.term().columns(), emulator.term().screen_lines()),
+            (usize::from(MIN_COLS), 1)
+        );
     }
 
     #[test]
@@ -295,19 +323,35 @@ mod tests {
     #[test]
     fn an_emulator_asked_for_65535_by_65535_is_2048_by_1024() {
         let emulator = Emulator::new(65535, 65535, 0, PathStyle::Posix);
-        assert_eq!((emulator.term().columns(), emulator.term().screen_lines()), (2048, 1024));
+        assert_eq!(
+            (emulator.term().columns(), emulator.term().screen_lines()),
+            (2048, 1024)
+        );
     }
 
     #[test]
     fn a_resize_past_the_limits_stops_at_them() {
         let mut emulator = Emulator::new(132, 43, 0, PathStyle::Posix);
-        assert_eq!((emulator.term().columns(), emulator.term().screen_lines()), (132, 43), "within them: kept");
+        assert_eq!(
+            (emulator.term().columns(), emulator.term().screen_lines()),
+            (132, 43),
+            "within them: kept"
+        );
         emulator.resize(65535, 2);
-        assert_eq!((emulator.term().columns(), emulator.term().screen_lines()), (2048, 2));
+        assert_eq!(
+            (emulator.term().columns(), emulator.term().screen_lines()),
+            (2048, 2)
+        );
         emulator.resize(20, 65535);
-        assert_eq!((emulator.term().columns(), emulator.term().screen_lines()), (20, 1024));
+        assert_eq!(
+            (emulator.term().columns(), emulator.term().screen_lines()),
+            (20, 1024)
+        );
         emulator.resize(120, 40);
-        assert_eq!((emulator.term().columns(), emulator.term().screen_lines()), (120, 40));
+        assert_eq!(
+            (emulator.term().columns(), emulator.term().screen_lines()),
+            (120, 40)
+        );
     }
 
     #[test]
@@ -324,7 +368,9 @@ mod tests {
     #[test]
     fn pointer_shapes_are_ignored_and_never_replayed() {
         let mut emulator = Emulator::new(20, 4, 0, PathStyle::Posix);
-        emulator.feed(b"a\x1b]22;>pointer\x07\x1b[?1049h\x1b]22;crosshair\x1b\\b\x1b]22;?__current__\x07");
+        emulator.feed(
+            b"a\x1b]22;>pointer\x07\x1b[?1049h\x1b]22;crosshair\x1b\\b\x1b]22;?__current__\x07",
+        );
         assert_eq!(text(&emulator, 0).trim(), "b");
         assert!(!replays(&emulator.render(), b"\x1b]22"));
     }
@@ -346,7 +392,10 @@ mod tests {
         emulator.input_seen();
         assert!(emulator.records().get("").is_none());
         emulator.resize(30, 5);
-        assert_eq!((emulator.term().columns(), emulator.term().screen_lines()), (30, 5));
+        assert_eq!(
+            (emulator.term().columns(), emulator.term().screen_lines()),
+            (30, 5)
+        );
     }
 
     /// Whether `render` holds `needle`.
@@ -360,7 +409,11 @@ mod tests {
         emulator.feed(b"\x1b]9;9;C:\\src\x1b\\");
         assert_eq!(emulator.marks().reported_dir(), Some(Path::new(r"C:\src")));
         let render = emulator.render();
-        assert!(replays(&render, b"\x1b]7;file:///C:/src\x1b\\"), "{:?}", String::from_utf8_lossy(&render));
+        assert!(
+            replays(&render, b"\x1b]7;file:///C:/src\x1b\\"),
+            "{:?}",
+            String::from_utf8_lossy(&render)
+        );
     }
 
     #[test]
@@ -370,8 +423,16 @@ mod tests {
         emulator.feed(b"\x1b]9;9;C:\\src\x1b\\");
         assert_eq!(emulator.marks().reported_dir(), Some(Path::new("/home/me")));
         let render = emulator.render();
-        assert!(replays(&render, b"\x1b]7;file:///home/me\x1b\\"), "{:?}", String::from_utf8_lossy(&render));
-        assert!(!replays(&render, b"C:"), "{:?}", String::from_utf8_lossy(&render));
+        assert!(
+            replays(&render, b"\x1b]7;file:///home/me\x1b\\"),
+            "{:?}",
+            String::from_utf8_lossy(&render)
+        );
+        assert!(
+            !replays(&render, b"C:"),
+            "{:?}",
+            String::from_utf8_lossy(&render)
+        );
     }
 
     /// A reported command line survives a render into a new emulator and
@@ -380,7 +441,9 @@ mod tests {
     fn a_reported_command_line_survives_two_emulators() {
         let mut first = Emulator::new(30, 4, 50, PathStyle::Posix);
         first.feed(b"\x1b]633;A\x07$ \x1b]633;B\x07echo 'a;b' \\\\\r\n");
-        first.feed(b"\x1b]633;E;echo 'a\\x3bb' \\\\\\\\;f00d\x07\x1b]633;C\x07a;b \\\r\n\x1b]633;D;0\x07");
+        first.feed(
+            b"\x1b]633;E;echo 'a\\x3bb' \\\\\\\\;f00d\x07\x1b]633;C\x07a;b \\\r\n\x1b]633;D;0\x07",
+        );
         let line = |e: &Emulator| e.marks().commands().front().and_then(|c| c.line.clone());
         assert_eq!(line(&first).as_deref(), Some("echo 'a;b' \\\\"));
         let mut second = Emulator::new(30, 4, 50, PathStyle::Posix);
@@ -402,14 +465,25 @@ mod tests {
         emulator.feed(b"0\x07");
         assert_eq!(emulator.progress(), normal(30), "split across feeds");
         emulator.feed(b"\x1b]9;4;7;50\x07working");
-        assert_eq!(emulator.progress(), normal(30), "an unknown state changes nothing");
+        assert_eq!(
+            emulator.progress(),
+            normal(30),
+            "an unknown state changes nothing"
+        );
         emulator.input_seen();
         emulator.feed(b"\x1b[?1049hfull screen\x1b[?1049l");
-        assert_eq!(emulator.progress(), normal(30), "typing and the alternate screen leave it");
+        assert_eq!(
+            emulator.progress(),
+            normal(30),
+            "typing and the alternate screen leave it"
+        );
         emulator.feed(b"\x1b]133;A\x07$ ");
         assert_eq!(emulator.progress(), None, "a new prompt drops it");
         emulator.feed(b"\x1b]9;4;4;20\x07");
-        assert_eq!(emulator.progress().map(|p| p.describe()).as_deref(), Some("state=paused percent=20"));
+        assert_eq!(
+            emulator.progress().map(|p| p.describe()).as_deref(),
+            Some("state=paused percent=20")
+        );
         emulator.feed(b"\x1bc");
         assert_eq!(emulator.progress(), None, "a reset drops it");
     }
@@ -418,7 +492,11 @@ mod tests {
     /// `A` doesn't drop it, and it survives a second emulator (a core
     /// restart from a checkpoint).
     fn context_ids(emulator: &Emulator) -> Vec<String> {
-        emulator.contexts().iter().map(|(id, _)| id.as_str().to_owned()).collect()
+        emulator
+            .contexts()
+            .iter()
+            .map(|(id, _)| id.as_str().to_owned())
+            .collect()
     }
 
     #[test]
@@ -429,8 +507,19 @@ mod tests {
         assert_eq!(context_ids(&emulator), ["a"], "split across feeds");
         emulator.feed(b"\x1bc\x1b[!p\x1b]133;A\x07$ \x1b[?1049hfull\x1b[?1049l");
         emulator.input_seen();
-        assert_eq!(context_ids(&emulator), ["a"], "a reset, a soft reset, a prompt and the alternate screen leave it");
-        assert_eq!(emulator.contexts().notable().map(|b| b.label().to_owned()).as_deref(), Some("root"));
+        assert_eq!(
+            context_ids(&emulator),
+            ["a"],
+            "a reset, a soft reset, a prompt and the alternate screen leave it"
+        );
+        assert_eq!(
+            emulator
+                .contexts()
+                .notable()
+                .map(|b| b.label().to_owned())
+                .as_deref(),
+            Some("root")
+        );
         emulator.process_exited();
         assert!(emulator.contexts().is_empty());
     }
@@ -447,14 +536,24 @@ mod tests {
         );
         assert_eq!(context_ids(&first), ["s", "e;1", "c"]);
         let render = first.render();
-        assert!(replays(&render, b"\x1b]3008;start=e\\x3b1;type=elevate;targetuser=root\x1b\\"));
+        assert!(replays(
+            &render,
+            b"\x1b]3008;start=e\\x3b1;type=elevate;targetuser=root\x1b\\"
+        ));
         let mut second = Emulator::new(30, 4, 50, PathStyle::Posix);
         second.feed(&render);
         assert_eq!(second.contexts(), first.contexts());
         let mut third = Emulator::new(30, 4, 50, PathStyle::Posix);
         third.feed(&second.render());
         assert_eq!(third.contexts(), first.contexts());
-        assert_eq!(third.contexts().notable().map(|b| b.label().to_owned()).as_deref(), Some("web;db"));
+        assert_eq!(
+            third
+                .contexts()
+                .notable()
+                .map(|b| b.label().to_owned())
+                .as_deref(),
+            Some("web;db")
+        );
         // An exited program's replay has none.
         first.process_exited();
         assert!(!replays(&first.render(), b"\x1b]3008"));
@@ -463,11 +562,17 @@ mod tests {
     #[test]
     fn progress_survives_a_render_with_prompt_marks_and_two_emulators() {
         let mut first = Emulator::new(30, 4, 50, PathStyle::Posix);
-        first.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07\x1b]9;4;1;60\x07\x1b]9;4;2\x07");
+        first.feed(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07\x1b]9;4;1;60\x07\x1b]9;4;2\x07",
+        );
         let error = Some(Progress::Error(Some(crate::progress::Percent::clamped(60))));
         assert_eq!(first.progress(), error);
         let render = first.render();
-        assert!(replays(&render, b"\x1b]133;A"), "{:?}", String::from_utf8_lossy(&render));
+        assert!(
+            replays(&render, b"\x1b]133;A"),
+            "{:?}",
+            String::from_utf8_lossy(&render)
+        );
         let mut second = Emulator::new(30, 4, 50, PathStyle::Posix);
         second.feed(&render);
         assert_eq!(second.progress(), error);
@@ -489,6 +594,10 @@ mod tests {
         second.feed(&first.render());
         assert_eq!(second.marks().reported_dir(), Some(Path::new(r"C:\src")));
         let render = second.render();
-        assert!(replays(&render, b"\x1b]7;file:///C:/src\x1b\\"), "{:?}", String::from_utf8_lossy(&render));
+        assert!(
+            replays(&render, b"\x1b]7;file:///C:/src\x1b\\"),
+            "{:?}",
+            String::from_utf8_lossy(&render)
+        );
     }
 }

@@ -35,9 +35,22 @@ pub(super) const RUN0_SESSION: &str = "start=bdb3ea70355040c9979877f40a12ac0a;us
     pid=2947629;pidfdid=2963364;comm=(bash);targetuser=root;sessionid=c6;type=session";
 
 fn expect(out: &Output, contexts: &[&str], badges: &[&str], what: &str) -> Result {
-    ensure!(out.dump.wait_timeouts.is_empty(), "{what}: a wait gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
-    ensure!(out.dump.contexts == contexts, "{what}: contexts {:?}, expected {contexts:?}", out.dump.contexts);
-    ensure!(out.dump.badges == badges, "{what}: badges {:?}, expected {badges:?}", out.dump.badges);
+    ensure!(
+        out.dump.wait_timeouts.is_empty(),
+        "{what}: a wait gave up: {:?}; screen {:?}",
+        out.dump.wait_timeouts,
+        out.dump.screen
+    );
+    ensure!(
+        out.dump.contexts == contexts,
+        "{what}: contexts {:?}, expected {contexts:?}",
+        out.dump.contexts
+    );
+    ensure!(
+        out.dump.badges == badges,
+        "{what}: badges {:?}, expected {badges:?}",
+        out.dump.badges
+    );
     Ok(())
 }
 
@@ -45,7 +58,12 @@ fn expect(out: &Output, contexts: &[&str], badges: &[&str], what: &str) -> Resul
 /// device pixels.
 fn window_rect(scale: f32, x: f32, y: f32, w: f32, h: f32) -> PxRect {
     let px = |v: f32| (v * scale).round().max(0.0) as u32;
-    PxRect { x0: px(x), y0: px(y), x1: px(x + w), y1: px(y + h) }
+    PxRect {
+        x0: px(x),
+        y0: px(y),
+        x1: px(x + w),
+        y1: px(y + h),
+    }
 }
 
 /// `run0`'s start, then `ESC c`: the context stays, the tab's face shows a
@@ -57,7 +75,11 @@ pub fn badge(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "run0")
         .profile("Shell")
         .send(PLAIN)
-        .send(&format!("{}; printf '\\033c'; {}\\r", context(RUN0), echo("elevated-now", 4)))
+        .send(&format!(
+            "{}; printf '\\033c'; {}\\r",
+            context(RUN0),
+            echo("elevated-now", 4)
+        ))
         .wait_for("elevated-now")
         .capture_at(5.0)
         .dump_at(5.5)
@@ -76,8 +98,17 @@ pub fn badge(ctx: &Ctx) -> Result<Outcome> {
     // padding), within the face's height; nothing before the title is
     // yellow, and nothing is red, as the badge was before.
     let face = strip.rect(FACE_LEFT + 30.0, FACE_TOP + 4.0, 80.0, FACE_HEIGHT - 8.0);
-    image.expect("the yellow warning icon on the face", face, yellow, (6.0 * scale * scale) as usize)?;
-    image.expect_none("yellow before the title", strip.rect(FACE_LEFT + 2.0, FACE_TOP + 4.0, 10.0, FACE_HEIGHT - 8.0), yellow)?;
+    image.expect(
+        "the yellow warning icon on the face",
+        face,
+        yellow,
+        (6.0 * scale * scale) as usize,
+    )?;
+    image.expect_none(
+        "yellow before the title",
+        strip.rect(FACE_LEFT + 2.0, FACE_TOP + 4.0, 10.0, FACE_HEIGHT - 8.0),
+        yellow,
+    )?;
     image.expect_none("red on the face", face, theme::RED)?;
     image.expect_none("yellow under the face", strip.under_face(0), yellow)?;
     Ok(Outcome::Pass)
@@ -89,7 +120,11 @@ pub fn run0_session(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "run0-session")
         .profile("Shell")
         .send(PLAIN)
-        .send(&format!("{}; {}\\r", context(RUN0_SESSION), echo("session-set", 4)))
+        .send(&format!(
+            "{}; {}\\r",
+            context(RUN0_SESSION),
+            echo("session-set", 4)
+        ))
         .wait_for("session-set")
         .dump_at(4.5)
         .run()?;
@@ -103,11 +138,20 @@ pub fn run0_session(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "other-session")
         .profile("Shell")
         .send(PLAIN)
-        .send(&format!("{}; {}\\r", context(&other), echo("session-set", 4)))
+        .send(&format!(
+            "{}; {}\\r",
+            context(&other),
+            echo("session-set", 4)
+        ))
         .wait_for("session-set")
         .dump_at(4.5)
         .run()?;
-    expect(&out, &["id=\"bdb3ea70355040c9979877f40a12ac0a\" type=session"], &[], "inside another user's session")?;
+    expect(
+        &out,
+        &["id=\"bdb3ea70355040c9979877f40a12ac0a\" type=session"],
+        &[],
+        "inside another user's session",
+    )?;
     Ok(Outcome::Pass)
 }
 
@@ -167,8 +211,17 @@ pub fn zones(ctx: &Ctx) -> Result<Outcome> {
         .capture_at(6.0)
         .dump_at(6.5)
         .run()?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
-    expect(&out, &[], &["zone=1 kind=privileged label=\"root\" draw=icon"], "two zones, the left elevated")?;
+    ensure!(
+        out.dump.zones.as_deref() == Some("count=2 active=2"),
+        "zones {:?}",
+        out.dump.zones
+    );
+    expect(
+        &out,
+        &[],
+        &["zone=1 kind=privileged label=\"root\" draw=icon"],
+        "two zones, the left elevated",
+    )?;
     let image = out.image.as_ref().ok_or("no capture")?;
     let grid = out.dump.grid()?;
     let yellow = theme::YELLOW;
@@ -177,7 +230,12 @@ pub fn zones(ctx: &Ctx) -> Result<Outcome> {
     // follows its header's title.
     let header_top = grid.y - PADDING - 26.0;
     let left = window_rect(grid.scale, 16.0, header_top, grid.x - 40.0, 24.0);
-    image.expect("the left zone's yellow warning icon", left, yellow, (6.0 * grid.scale * grid.scale) as usize)?;
+    image.expect(
+        "the left zone's yellow warning icon",
+        left,
+        yellow,
+        (6.0 * grid.scale * grid.scale) as usize,
+    )?;
     let right = window_rect(grid.scale, grid.x, header_top, 160.0, 24.0);
     image.expect_none("yellow in the right zone's header", right, yellow)?;
     Ok(Outcome::Pass)

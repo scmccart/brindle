@@ -149,9 +149,20 @@ mod tests {
         notices.push("couldn't open a".into(), start);
         assert_eq!(texts(&notices), ["couldn't open a"]);
         assert_eq!(notices.expire(start), Some(start + NOTICE_LIFETIME));
-        assert_eq!(notices.expire(start + NOTICE_LIFETIME - Duration::from_millis(1)), Some(start + NOTICE_LIFETIME));
-        assert_eq!(texts(&notices), ["couldn't open a"], "still within its lifetime");
-        assert_eq!(notices.expire(start + NOTICE_LIFETIME), None, "gone at its deadline");
+        assert_eq!(
+            notices.expire(start + NOTICE_LIFETIME - Duration::from_millis(1)),
+            Some(start + NOTICE_LIFETIME)
+        );
+        assert_eq!(
+            texts(&notices),
+            ["couldn't open a"],
+            "still within its lifetime"
+        );
+        assert_eq!(
+            notices.expire(start + NOTICE_LIFETIME),
+            None,
+            "gone at its deadline"
+        );
         assert!(notices.is_empty());
     }
 
@@ -164,10 +175,19 @@ mod tests {
         notices.push("a".into(), start);
         notices.push("b".into(), start + secs(3));
         notices.push("c".into(), start + secs(6));
-        assert_eq!(notices.expire(start + secs(1)), Some(start + NOTICE_LIFETIME));
-        assert_eq!(notices.expire(start + NOTICE_LIFETIME), Some(start + secs(3) + NOTICE_LIFETIME));
+        assert_eq!(
+            notices.expire(start + secs(1)),
+            Some(start + NOTICE_LIFETIME)
+        );
+        assert_eq!(
+            notices.expire(start + NOTICE_LIFETIME),
+            Some(start + secs(3) + NOTICE_LIFETIME)
+        );
         assert_eq!(texts(&notices), ["b", "c"]);
-        assert_eq!(notices.expire(start + secs(3) + NOTICE_LIFETIME), Some(start + secs(6) + NOTICE_LIFETIME));
+        assert_eq!(
+            notices.expire(start + secs(3) + NOTICE_LIFETIME),
+            Some(start + secs(6) + NOTICE_LIFETIME)
+        );
         assert_eq!(texts(&notices), ["c"]);
         assert_eq!(notices.expire(start + secs(60)), None);
         assert_eq!(texts(&notices), Vec::<&str>::new());
@@ -186,7 +206,10 @@ mod tests {
         assert_eq!(again, a, "the same notice");
         assert_eq!(texts(&notices), ["b", "a"], "once, and now the newest");
         // `b` goes at its deadline; `a` lives on from its second showing.
-        assert_eq!(notices.expire(start + secs(1) + NOTICE_LIFETIME), Some(start + secs(5) + NOTICE_LIFETIME));
+        assert_eq!(
+            notices.expire(start + secs(1) + NOTICE_LIFETIME),
+            Some(start + secs(5) + NOTICE_LIFETIME)
+        );
         assert_eq!(texts(&notices), ["a"]);
         let c = notices.push("c".into(), start + secs(12));
         assert!(c != a && c != b, "a new text gets a new id");
@@ -198,14 +221,20 @@ mod tests {
     fn at_most_three_show_and_the_oldest_goes() {
         let start = Instant::now();
         let mut notices = Notices::default();
-        for (n, text) in ["first", "first", "second", "third"].into_iter().enumerate() {
+        for (n, text) in ["first", "first", "second", "third"]
+            .into_iter()
+            .enumerate()
+        {
             notices.push(text.into(), start + secs(n as u64));
         }
         assert_eq!(texts(&notices), ["first", "second", "third"]);
         notices.push("fourth".into(), start + secs(4));
         assert_eq!(texts(&notices), ["second", "third", "fourth"]);
         // The dropped notice's deadline is gone with it.
-        assert_eq!(notices.expire(start + secs(4)), Some(start + secs(2) + NOTICE_LIFETIME));
+        assert_eq!(
+            notices.expire(start + secs(4)),
+            Some(start + secs(2) + NOTICE_LIFETIME)
+        );
     }
 
     #[test]

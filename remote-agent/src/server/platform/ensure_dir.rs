@@ -97,9 +97,15 @@ mod tests {
     #[test]
     fn only_the_elevated_default_directory_is_the_elevated_one() {
         assert_eq!(protection(true, true), Protection::Elevated);
-        assert_eq!(protection(true, false), Protection::Private(Protect::Existing));
+        assert_eq!(
+            protection(true, false),
+            Protection::Private(Protect::Existing)
+        );
         for elevated in [false, true] {
-            assert_eq!(protection(false, elevated), Protection::Private(Protect::AsFound));
+            assert_eq!(
+                protection(false, elevated),
+                Protection::Private(Protect::AsFound)
+            );
         }
     }
 

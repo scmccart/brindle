@@ -6,9 +6,11 @@ use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{AgentState, Slot, TurnState};
 
 use super::facts::Rows;
-use super::{Absorbed, ChatModel, Due, RequestId, SessionHandle, StartFailure, running, too_old_text};
 use super::ledger::{Sent, Taken};
 use super::queue::{CHOOSING, EXITED, LOGGING_IN, NEEDS_LOGIN};
+use super::{
+    Absorbed, ChatModel, Due, RequestId, SessionHandle, StartFailure, running, too_old_text,
+};
 
 /// Where the zone's agent is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +80,12 @@ fn batch_form(cause: &str) -> Option<String> {
 /// never worded as an exit. A login is done from the zone when `logins`
 /// (a method Brindle can run is offered, OpenSpec change `agents-login`
 /// decision 6), else through the agent's own command line.
-pub fn failure_text(phase: &AgentPhase, life: SessionLife, names: Names<'_>, logins: bool) -> Option<Alert> {
+pub fn failure_text(
+    phase: &AgentPhase,
+    life: SessionLife,
+    names: Names<'_>,
+    logins: bool,
+) -> Option<Alert> {
     let alert = |text: String, destructive, detail: Option<&str>| Alert {
         text,
         destructive,
@@ -88,26 +95,44 @@ pub fn failure_text(phase: &AgentPhase, life: SessionLife, names: Names<'_>, log
     let agent = names.agent;
     match phase {
         AgentPhase::Connecting => None,
-        AgentPhase::NotStarted(StartFailure::NoServer(cause)) => {
-            Some(alert(format!("Brindle could not start the agent {}: {cause}", names.command), true, None))
-        }
+        AgentPhase::NotStarted(StartFailure::NoServer(cause)) => Some(alert(
+            format!(
+                "Brindle could not start the agent {}: {cause}",
+                names.command
+            ),
+            true,
+            None,
+        )),
         AgentPhase::NotStarted(StartFailure::Refused { command, cause }) => Some(Alert {
             mono: batch_form(cause),
-            ..alert(format!("Brindle could not start the agent {command}: {cause}"), true, None)
+            ..alert(
+                format!("Brindle could not start the agent {command}: {cause}"),
+                true,
+                None,
+            )
         }),
-        AgentPhase::NotStarted(StartFailure::TooOld { endpoint }) => Some(alert(too_old_text(endpoint), true, None)),
+        AgentPhase::NotStarted(StartFailure::TooOld { endpoint }) => {
+            Some(alert(too_old_text(endpoint), true, None))
+        }
         // A login running says so on its row, not in an alert.
         AgentPhase::Live(
-            AgentState::Starting | AgentState::Ready { .. } | AgentState::LoggingIn { .. } | AgentState::Choosing { .. },
+            AgentState::Starting
+            | AgentState::Ready { .. }
+            | AgentState::LoggingIn { .. }
+            | AgentState::Choosing { .. },
         ) => match life {
             SessionLife::Open => None,
-            SessionLife::Ended => {
-                Some(alert(format!("the agent session on {} has ended", names.endpoint), true, None))
-            }
+            SessionLife::Ended => Some(alert(
+                format!("the agent session on {} has ended", names.endpoint),
+                true,
+                None,
+            )),
         },
-        AgentPhase::Live(AgentState::LoginRequired { message, .. }) if logins => {
-            Some(alert(format!("{agent} needs you to log in."), false, Some(message)))
-        }
+        AgentPhase::Live(AgentState::LoginRequired { message, .. }) if logins => Some(alert(
+            format!("{agent} needs you to log in."),
+            false,
+            Some(message),
+        )),
         AgentPhase::Live(AgentState::LoginRequired { message, .. }) => Some(alert(
             format!(
                 "{agent} needs you to log in. Log in through the agent's own command line, then open the profile again."
@@ -116,10 +141,16 @@ pub fn failure_text(phase: &AgentPhase, life: SessionLife, names: Names<'_>, log
             Some(message),
         )),
         AgentPhase::Live(AgentState::Failed { message }) => match life {
-            SessionLife::Open => {
-                Some(alert(format!("Brindle's terminal server failed handling {agent}: {message}"), true, None))
-            }
-            SessionLife::Ended => Some(alert(format!("{agent} can't be used: {message}"), true, None)),
+            SessionLife::Open => Some(alert(
+                format!("Brindle's terminal server failed handling {agent}: {message}"),
+                true,
+                None,
+            )),
+            SessionLife::Ended => Some(alert(
+                format!("{agent} can't be used: {message}"),
+                true,
+                None,
+            )),
         },
         AgentPhase::Live(AgentState::Exited { code, stderr }) => {
             let text = match code {
@@ -128,14 +159,19 @@ pub fn failure_text(phase: &AgentPhase, life: SessionLife, names: Names<'_>, log
             };
             Some(alert(text, true, Some(stderr)))
         }
-        AgentPhase::Live(AgentState::Lost { message }) => {
-            Some(alert(format!("{agent} was lost with its terminal server's holder"), true, Some(message)))
-        }
-        AgentPhase::Lost { reason } => {
-            Some(alert(format!("the agent session on {} was lost: {reason}", names.endpoint), true, None))
-        }
+        AgentPhase::Live(AgentState::Lost { message }) => Some(alert(
+            format!("{agent} was lost with its terminal server's holder"),
+            true,
+            Some(message),
+        )),
+        AgentPhase::Lost { reason } => Some(alert(
+            format!("the agent session on {} was lost: {reason}", names.endpoint),
+            true,
+            None,
+        )),
         AgentPhase::Broken { reason } => Some(alert(
-            "Brindle can't show this agent session any more; attach it again from Attach Session…".into(),
+            "Brindle can't show this agent session any more; attach it again from Attach Session…"
+                .into(),
             true,
             Some(reason),
         )),
@@ -203,7 +239,10 @@ pub enum PromptStatus {
     /// A prompt's attachments are on their way to the server (OpenSpec
     /// change `agents-prompt-images`, decision 6): `sent` bytes of
     /// `total`; the button stops the send. The turn is still idle.
-    Sending { sent: u64, total: u64 },
+    Sending {
+        sent: u64,
+        total: u64,
+    },
     Disabled(DisabledWhy),
 }
 
@@ -229,8 +268,14 @@ impl ChatModel {
     /// Nothing will replay the session now: a prompt whose answer was lost
     /// with the link can't be told taken or not.
     fn nothing_will_replay(&mut self, absorbed: Absorbed) -> Absorbed {
-        let replied = self.uncertain.take().map(|uncertain| self.settle_uncertain(uncertain, Some(Taken::CantTell)));
-        Absorbed { replied, ..absorbed }
+        let replied = self
+            .uncertain
+            .take()
+            .map(|uncertain| self.settle_uncertain(uncertain, Some(Taken::CantTell)));
+        Absorbed {
+            replied,
+            ..absorbed
+        }
     }
 
     /// The session ended on its server (`EXIT`): the agent state shown
@@ -259,7 +304,10 @@ impl ChatModel {
     pub fn restarting(&mut self, request: RequestId) -> Absorbed {
         let was = match &self.phase {
             AgentPhase::Live(state) => state.clone(),
-            AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => {
+            AgentPhase::Connecting
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. } => {
                 return Absorbed::default();
             }
         };
@@ -329,7 +377,9 @@ impl ChatModel {
             AgentPhase::Live(AgentState::LoginRequired { .. }) if self.logins_usable() => {
                 disabled(DisabledWhy::LoginRequired)
             }
-            AgentPhase::Live(AgentState::LoginRequired { .. }) => disabled(DisabledWhy::LoginElsewhere),
+            AgentPhase::Live(AgentState::LoginRequired { .. }) => {
+                disabled(DisabledWhy::LoginElsewhere)
+            }
             AgentPhase::Live(AgentState::Failed { .. }) => disabled(DisabledWhy::Failed),
             AgentPhase::Live(AgentState::Exited { .. }) => disabled(DisabledWhy::Exited),
             AgentPhase::Live(AgentState::Lost { .. }) => disabled(DisabledWhy::HolderLost),
@@ -353,7 +403,16 @@ impl ChatModel {
     /// The alert for the zone's phase, if any ([`failure_text`]).
     pub fn alert(&self, command: &str, endpoint: &str) -> Option<Alert> {
         let agent = self.agent_label();
-        failure_text(&self.phase, self.life, Names { agent: &agent, command, endpoint }, self.logins_usable())
+        failure_text(
+            &self.phase,
+            self.life,
+            Names {
+                agent: &agent,
+                command,
+                endpoint,
+            },
+            self.logins_usable(),
+        )
     }
 }
 
@@ -372,55 +431,134 @@ mod tests {
         let mut zone = Zone::new(None);
         let message = "the agent supports ACP versions 2; Brindle speaks 1";
         zone.feed(&[
-            agent_state(AgentState::Failed { message: message.into() }),
-            added(1, Entry::Notice { level: NoticeLevel::Warning, text: "stderr tail".into() }),
+            agent_state(AgentState::Failed {
+                message: message.into(),
+            }),
+            added(
+                1,
+                Entry::Notice {
+                    level: NoticeLevel::Warning,
+                    text: "stderr tail".into(),
+                },
+            ),
         ]);
         zone.model.ended();
-        assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::Failed { message: message.into() }));
+        assert_eq!(
+            zone.model.phase(),
+            &AgentPhase::Live(AgentState::Failed {
+                message: message.into()
+            })
+        );
         assert_eq!(zone.model.life(), SessionLife::Ended);
         let alert = zone.model.alert("fake-acp", "this machine").unwrap();
         assert_eq!(alert.text, format!("Fake can't be used: {message}"));
         assert!(!alert.text.contains("exit"));
-        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
-        assert!(dump.starts_with(&format!("--- agent zone=1 state=failed message={message:?} turn=idle")), "{dump}");
-        assert!(dump.contains(" session=ended continue=none:not-ended\n"), "{dump}");
-        assert_eq!(zone.model.prompt_status(), PromptStatus::Disabled(DisabledWhy::Failed));
+        let dump = zone
+            .model
+            .describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        assert!(
+            dump.starts_with(&format!(
+                "--- agent zone=1 state=failed message={message:?} turn=idle"
+            )),
+            "{dump}"
+        );
+        assert!(
+            dump.contains(" session=ended continue=none:not-ended\n"),
+            "{dump}"
+        );
+        assert_eq!(
+            zone.model.prompt_status(),
+            PromptStatus::Disabled(DisabledWhy::Failed)
+        );
     }
 
     /// Decision 13: each failure's alert, the action then the cause.
     #[test]
     fn each_failure_has_its_alert() {
-        let names = Names { agent: "Fake Agent", command: "fake-acp", endpoint: "A8" };
-        let text = |phase: AgentPhase, life| failure_text(&phase, life, names, false).map(|alert| alert.text);
+        let names = Names {
+            agent: "Fake Agent",
+            command: "fake-acp",
+            endpoint: "A8",
+        };
+        let text = |phase: AgentPhase, life| {
+            failure_text(&phase, life, names, false).map(|alert| alert.text)
+        };
         assert_eq!(text(AgentPhase::Connecting, SessionLife::Open), None);
-        assert_eq!(text(AgentPhase::Live(AgentState::Ready { name: None, version: None }), SessionLife::Open), None);
-        assert_eq!(text(AgentPhase::Live(AgentState::Starting), SessionLife::Open), None);
         assert_eq!(
-            text(AgentPhase::NotStarted(StartFailure::NoServer("no helper".into())), SessionLife::Open).unwrap(),
+            text(
+                AgentPhase::Live(AgentState::Ready {
+                    name: None,
+                    version: None
+                }),
+                SessionLife::Open
+            ),
+            None
+        );
+        assert_eq!(
+            text(AgentPhase::Live(AgentState::Starting), SessionLife::Open),
+            None
+        );
+        assert_eq!(
+            text(
+                AgentPhase::NotStarted(StartFailure::NoServer("no helper".into())),
+                SessionLife::Open
+            )
+            .unwrap(),
             "Brindle could not start the agent fake-acp: no helper"
         );
         assert_eq!(
-            text(AgentPhase::NotStarted(StartFailure::TooOld { endpoint: "A8".into() }), SessionLife::Open).unwrap(),
+            text(
+                AgentPhase::NotStarted(StartFailure::TooOld {
+                    endpoint: "A8".into()
+                }),
+                SessionLife::Open
+            )
+            .unwrap(),
             too_old_text("A8")
         );
         assert_eq!(
-            text(AgentPhase::Live(AgentState::Failed { message: "bad".into() }), SessionLife::Open).unwrap(),
+            text(
+                AgentPhase::Live(AgentState::Failed {
+                    message: "bad".into()
+                }),
+                SessionLife::Open
+            )
+            .unwrap(),
             "Brindle's terminal server failed handling Fake Agent: bad"
         );
         let exited = failure_text(
-            &AgentPhase::Live(AgentState::Exited { code: Some(3), stderr: "boom".into() }),
+            &AgentPhase::Live(AgentState::Exited {
+                code: Some(3),
+                stderr: "boom".into(),
+            }),
             SessionLife::Ended,
             names,
             false,
         )
         .unwrap();
-        assert_eq!((exited.text.as_str(), exited.detail.as_deref()), ("Fake Agent exited with status 3", Some("boom")));
         assert_eq!(
-            text(AgentPhase::Live(AgentState::Exited { code: None, stderr: String::new() }), SessionLife::Ended).unwrap(),
+            (exited.text.as_str(), exited.detail.as_deref()),
+            ("Fake Agent exited with status 3", Some("boom"))
+        );
+        assert_eq!(
+            text(
+                AgentPhase::Live(AgentState::Exited {
+                    code: None,
+                    stderr: String::new()
+                }),
+                SessionLife::Ended
+            )
+            .unwrap(),
             "Fake Agent was ended by a signal"
         );
         assert_eq!(
-            text(AgentPhase::Lost { reason: "the holder crashed".into() }, SessionLife::Open).unwrap(),
+            text(
+                AgentPhase::Lost {
+                    reason: "the holder crashed".into()
+                },
+                SessionLife::Open
+            )
+            .unwrap(),
             "the agent session on A8 was lost: the holder crashed"
         );
         assert_eq!(
@@ -428,21 +566,56 @@ mod tests {
             "Brindle can't show this agent session any more; attach it again from Attach Session…"
         );
         assert_eq!(
-            text(AgentPhase::Live(AgentState::Ready { name: None, version: None }), SessionLife::Ended).unwrap(),
+            text(
+                AgentPhase::Live(AgentState::Ready {
+                    name: None,
+                    version: None
+                }),
+                SessionLife::Ended
+            )
+            .unwrap(),
             "the agent session on A8 has ended"
         );
 
         let cause = "npx is a batch file (C:/npx.cmd); run it as `cmd /c npx acp`";
-        let refused = StartFailure::Refused { command: "npx".into(), cause: cause.into() };
-        let alert = failure_text(&AgentPhase::NotStarted(refused), SessionLife::Open, names, false).unwrap();
-        assert_eq!(alert.text, format!("Brindle could not start the agent npx: {cause}"));
+        let refused = StartFailure::Refused {
+            command: "npx".into(),
+            cause: cause.into(),
+        };
+        let alert = failure_text(
+            &AgentPhase::NotStarted(refused),
+            SessionLife::Open,
+            names,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            alert.text,
+            format!("Brindle could not start the agent npx: {cause}")
+        );
         assert_eq!(alert.mono.as_deref(), Some("cmd /c npx acp"));
         assert!(alert.destructive);
-        let plain = StartFailure::Refused { command: "fake".into(), cause: "not found".into() };
-        assert_eq!(failure_text(&AgentPhase::NotStarted(plain), SessionLife::Open, names, false).unwrap().mono, None);
+        let plain = StartFailure::Refused {
+            command: "fake".into(),
+            cause: "not found".into(),
+        };
+        assert_eq!(
+            failure_text(
+                &AgentPhase::NotStarted(plain),
+                SessionLife::Open,
+                names,
+                false
+            )
+            .unwrap()
+            .mono,
+            None
+        );
 
         // `agents-login` decision 6: the two login texts.
-        let login = AgentPhase::Live(AgentState::LoginRequired { message: "run agent login".into(), methods: Vec::new() });
+        let login = AgentPhase::Live(AgentState::LoginRequired {
+            message: "run agent login".into(),
+            methods: Vec::new(),
+        });
         let elsewhere = failure_text(&login, SessionLife::Open, names, false).unwrap();
         assert_eq!(
             elsewhere.text,
@@ -451,8 +624,17 @@ mod tests {
         assert_eq!(elsewhere.detail.as_deref(), Some("run agent login"));
         assert!(!elsewhere.destructive);
         let here = failure_text(&login, SessionLife::Open, names, true).unwrap();
-        assert_eq!((here.text.as_str(), here.detail.as_deref()), ("Fake Agent needs you to log in.", Some("run agent login")));
-        let logging_in = AgentPhase::Live(AgentState::LoggingIn { method: "g".into(), name: "Google".into() });
-        assert_eq!(failure_text(&logging_in, SessionLife::Open, names, true), None);
+        assert_eq!(
+            (here.text.as_str(), here.detail.as_deref()),
+            ("Fake Agent needs you to log in.", Some("run agent login"))
+        );
+        let logging_in = AgentPhase::Live(AgentState::LoggingIn {
+            method: "g".into(),
+            name: "Google".into(),
+        });
+        assert_eq!(
+            failure_text(&logging_in, SessionLife::Open, names, true),
+            None
+        );
     }
 }

@@ -31,8 +31,9 @@
 //! [`Toggle`]: crate::components::Toggle
 
 use gpui::{
-    AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder,
 };
 
 use crate::components::Kbd;
@@ -56,7 +57,11 @@ pub struct Tooltip {
 
 impl Tooltip {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        Self { label: label.into(), shortcut: None, tokens: None }
+        Self {
+            label: label.into(),
+            shortcut: None,
+            tokens: None,
+        }
     }
 
     /// Draws the tooltip in `tokens` rather than the window's set.
@@ -105,7 +110,9 @@ impl Tooltip {
         cx.new(|cx: &mut Context<TooltipView>| {
             let view = cx.weak_entity();
             let escape = cx.intercept_keystrokes(move |event, window, cx| {
-                if event.keystroke.key == "escape" && window.window_handle().window_id() == window_id {
+                if event.keystroke.key == "escape"
+                    && window.window_handle().window_id() == window_id
+                {
                     let hid = view
                         .update(cx, |view, cx| {
                             let was_shown = !view.dismissed;
@@ -119,7 +126,11 @@ impl Tooltip {
                     }
                 }
             });
-            TooltipView { tooltip: self, dismissed: false, _escape: escape }
+            TooltipView {
+                tooltip: self,
+                dismissed: false,
+                _escape: escape,
+            }
         })
         .into()
     }
@@ -138,7 +149,9 @@ pub(crate) fn attach<E: StatefulInteractiveElement>(
     scope: Option<Tokens>,
 ) -> E {
     match build {
-        Some(build) => element.tooltip(move |window, cx| build(window, cx).in_scope(scope).build(window, cx)),
+        Some(build) => {
+            element.tooltip(move |window, cx| build(window, cx).in_scope(scope).build(window, cx))
+        }
         None => element,
     }
 }
@@ -197,7 +210,10 @@ impl RenderOnce for Tooltip {
         if let Some(tokens) = self.tokens {
             // The panel again, inside the scope. The wrapper's selector
             // names the set, for the tests (a no-op in release builds).
-            let panel = Tooltip { tokens: None, ..self };
+            let panel = Tooltip {
+                tokens: None,
+                ..self
+            };
             return div()
                 .debug_selector(move || format!("tooltip-in {:?}", tokens.background))
                 .child(ThemeScope::new(tokens, panel))
@@ -214,7 +230,9 @@ impl RenderOnce for Tooltip {
             .gap(style.gap)
             .px(style.padding_x)
             .py(style.padding_y)
-            .when(shortcut.is_some(), |d| d.pr(style.padding_right_with_shortcut))
+            .when(shortcut.is_some(), |d| {
+                d.pr(style.padding_right_with_shortcut)
+            })
             .rounded(style.radius)
             .bg(style.background)
             .text_color(style.foreground)
@@ -225,7 +243,10 @@ impl RenderOnce for Tooltip {
             .font_weight(FontWeight::NORMAL)
             .whitespace_nowrap()
             .child(self.label)
-            .children(shortcut.map(|keys| Kbd::new(keys).colors(style.kbd_background, style.kbd_foreground)))
+            .children(
+                shortcut
+                    .map(|keys| Kbd::new(keys).colors(style.kbd_background, style.kbd_foreground)),
+            )
             .into_any_element()
     }
 }
@@ -253,10 +274,16 @@ mod tests {
                 .flex()
                 .items_start()
                 .justify_between()
-                .child(div().debug_selector(|| "outside".into()).child(Button::new("out", "Out").tooltip_for("Out", None)))
+                .child(
+                    div()
+                        .debug_selector(|| "outside".into())
+                        .child(Button::new("out", "Out").tooltip_for("Out", None)),
+                )
                 .child(ThemeScope::new(
                     self.scope,
-                    div().debug_selector(|| "inside".into()).child(Button::new("in", "In").tooltip_for("In", None)),
+                    div()
+                        .debug_selector(|| "inside".into())
+                        .child(Button::new("in", "In").tooltip_for("In", None)),
                 ))
         }
     }
@@ -279,19 +306,34 @@ mod tests {
     #[test]
     fn a_buttons_tooltip_takes_the_scope_it_was_drawn_in() {
         let mut app: TestAppContext = test_support::app();
-        let dark = Tokens { background: gpui::red(), ..Tokens::neutral_dark() };
+        let dark = Tokens {
+            background: gpui::red(),
+            ..Tokens::neutral_dark()
+        };
         let (_, cx) = app.add_window_view(move |_, _| Host { scope: dark });
         cx.run_until_parked();
         let window = cx.update(|_, cx| cx.window_theme());
 
         rest_on(cx, "outside");
-        assert!(cx.debug_bounds("tooltip").is_some(), "the outside button's tooltip didn't show");
+        assert!(
+            cx.debug_bounds("tooltip").is_some(),
+            "the outside button's tooltip didn't show"
+        );
         assert!(cx.debug_bounds(test_support::tooltip_in(&dark)).is_none());
-        assert!(cx.debug_bounds(test_support::tooltip_in(&window)).is_none(), "it holds no set of its own");
+        assert!(
+            cx.debug_bounds(test_support::tooltip_in(&window)).is_none(),
+            "it holds no set of its own"
+        );
 
         rest_on(cx, "inside");
-        assert!(cx.debug_bounds("tooltip").is_some(), "the inside button's tooltip didn't show");
-        assert!(cx.debug_bounds(test_support::tooltip_in(&dark)).is_some(), "not drawn in the scope's set");
+        assert!(
+            cx.debug_bounds("tooltip").is_some(),
+            "the inside button's tooltip didn't show"
+        );
+        assert!(
+            cx.debug_bounds(test_support::tooltip_in(&dark)).is_some(),
+            "not drawn in the scope's set"
+        );
     }
 
     #[test]
@@ -299,17 +341,26 @@ mod tests {
         let (a, b) = (Tokens::neutral_dark(), Tokens::neutral_light());
         assert_eq!(Tooltip::new("x").in_scope(Some(a)).token_set(), Some(&a));
         assert_eq!(Tooltip::new("x").in_scope(None).token_set(), None);
-        assert_eq!(Tooltip::new("x").tokens(b).in_scope(Some(a)).token_set(), Some(&b));
+        assert_eq!(
+            Tooltip::new("x").tokens(b).in_scope(Some(a)).token_set(),
+            Some(&b)
+        );
     }
 
     #[test]
     fn a_tooltip_keeps_its_label_and_shortcut() {
         let tooltip = Tooltip::new("New tab").shortcut("ctrl-shift-t");
         assert_eq!(tooltip.label().as_ref(), "New tab");
-        assert_eq!(tooltip.keys().map(|keys| keys.as_ref()), Some("ctrl-shift-t"));
+        assert_eq!(
+            tooltip.keys().map(|keys| keys.as_ref()),
+            Some("ctrl-shift-t")
+        );
         let plain = Tooltip::new("Close");
         assert_eq!(plain.keys(), None);
         assert_eq!(Tooltip::new("Close").shortcut_opt(None), plain);
-        assert_eq!(Tooltip::new("New tab").shortcut_opt(Some("ctrl-shift-t".into())), tooltip);
+        assert_eq!(
+            Tooltip::new("New tab").shortcut_opt(Some("ctrl-shift-t".into())),
+            tooltip
+        );
     }
 }

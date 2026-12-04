@@ -19,9 +19,7 @@
 use std::time::Instant;
 
 use brindle_remote_protocol::RequestId;
-use brindle_remote_protocol::client::{
-    self, HolderStatus, ServerStatus, Sessions, ToClient,
-};
+use brindle_remote_protocol::client::{self, HolderStatus, ServerStatus, Sessions, ToClient};
 use brindle_remote_protocol::holder::{self as h1, ToHolder};
 
 use super::clients::error;

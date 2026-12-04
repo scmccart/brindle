@@ -28,14 +28,17 @@ mod toast;
 pub mod activation {
     use gpui::{App, Window};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+        FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, IsIconic, SW_RESTORE,
+        SetForegroundWindow, ShowWindow,
     };
 
     /// Nothing to prepare: Windows raises with no token.
     pub fn prepare(_window: &Window, _cx: &mut App) {}
 
     pub fn raise(window: &mut Window, _token: Option<&str>, _cx: &mut App) {
-        let Some(hwnd) = crate::win::hwnd(window) else { return };
+        let Some(hwnd) = crate::win::hwnd(window) else {
+            return;
+        };
         // SAFETY: plain window-manager calls on Brindle's own window.
         unsafe {
             if IsIconic(hwnd).as_bool() {
@@ -80,7 +83,9 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedSender;
 #[cfg(any(target_os = "linux", windows))]
 use futures::channel::mpsc::unbounded;
-use gpui::{App, AppContext as _, BorrowAppContext as _, Entity, EntityId, EventEmitter, Global, WindowId};
+use gpui::{
+    App, AppContext as _, BorrowAppContext as _, Entity, EntityId, EventEmitter, Global, WindowId,
+};
 
 use self::kitty::{Arrival, Caps, Closing, Expiry, KittyId, Program, Replace, Sound, Urgency};
 use self::osc::Source;
@@ -101,7 +106,10 @@ const PLATFORM_CAPS: Caps = dbus::CAPS;
 #[cfg(windows)]
 const PLATFORM_CAPS: Caps = toast::CAPS;
 #[cfg(not(any(target_os = "linux", windows)))]
-const PLATFORM_CAPS: Caps = Caps { hints: false, buttons: false };
+const PLATFORM_CAPS: Caps = Caps {
+    hints: false,
+    buttons: false,
+};
 
 /// A notification to show for a tab.
 pub struct Request {
@@ -128,10 +136,18 @@ pub struct ProgramNotice {
 pub enum Outcome {
     /// A notification was clicked: show `tab` in `window` and raise it
     /// with `token`.
-    Show { window: WindowId, tab: TabId, token: Option<String> },
+    Show {
+        window: WindowId,
+        tab: TabId,
+        token: Option<String>,
+    },
     /// An OSC 99 report to write back to the terminal identified by
     /// `source` in `window`.
-    Report { window: WindowId, source: EntityId, text: String },
+    Report {
+        window: WindowId,
+        source: EntityId,
+        text: String,
+    },
 }
 
 /// Event emitter entity for [`Notifier`] outcomes (`Outcome`).
@@ -162,7 +178,11 @@ pub(crate) struct Hints {
 
 impl Default for Hints {
     fn default() -> Self {
-        Self { urgency: Urgency::Normal, expiry: Expiry::Default, silent: false }
+        Self {
+            urgency: Urgency::Normal,
+            expiry: Expiry::Default,
+            silent: false,
+        }
     }
 }
 
@@ -242,16 +262,18 @@ impl LogWriter {
     fn start(path: PathBuf) -> Self {
         let (commands, queued) = std::sync::mpsc::channel();
         let shown = path.display().to_string();
-        let spawned = std::thread::Builder::new().name("notify-log".into()).spawn(move || {
-            for command in queued {
-                match command {
-                    LogCommand::Line(line) => append(&path, &line),
-                    LogCommand::Flush(done) => {
-                        done.send(()).ok();
+        let spawned = std::thread::Builder::new()
+            .name("notify-log".into())
+            .spawn(move || {
+                for command in queued {
+                    match command {
+                        LogCommand::Line(line) => append(&path, &line),
+                        LogCommand::Flush(done) => {
+                            done.send(()).ok();
+                        }
                     }
                 }
-            }
-        });
+            });
         // A thread that didn't start dropped the receiving end with it, so
         // sends fail and lines are dropped.
         if let Err(err) = spawned {
@@ -289,7 +311,10 @@ fn append(path: &std::path::Path, line: &str) {
 }
 
 enum Sink {
-    Log { writer: LogWriter, next_id: u32 },
+    Log {
+        writer: LogWriter,
+        next_id: u32,
+    },
     #[cfg(target_os = "linux")]
     Bus(UnboundedSender<Command>),
     #[cfg(windows)]
@@ -297,7 +322,9 @@ enum Sink {
     /// No desktop sink on this platform: requests are dropped, with one
     /// warning.
     #[cfg(not(any(target_os = "linux", windows)))]
-    Off { warned: bool },
+    Off {
+        warned: bool,
+    },
 }
 
 pub struct Notifier {
@@ -359,7 +386,8 @@ impl Notifier {
                 let (commands, command_rx) = unbounded();
                 let (reply_tx, mut replies) = unbounded();
                 let executor = cx.background_executor().clone();
-                cx.background_spawn(dbus::run(command_rx, reply_tx, executor)).detach();
+                cx.background_spawn(dbus::run(command_rx, reply_tx, executor))
+                    .detach();
                 cx.spawn(async move |cx| {
                     while let Some(reply) = replies.next().await {
                         if cx.update(|cx| Self::on_reply(reply, cx)).is_err() {
@@ -396,13 +424,16 @@ impl Notifier {
     /// What OSC 99 can do here, for the query's reply: the sink's latest
     /// word on it.
     pub fn caps(cx: &App) -> Caps {
-        cx.try_global::<Notifier>().map_or(PLATFORM_CAPS, |this| this.caps)
+        cx.try_global::<Notifier>()
+            .map_or(PLATFORM_CAPS, |this| this.caps)
     }
 
     /// The program in `source` asks for the ids of its open OSC 99
     /// notifications: returns the reply, oldest first.
     pub fn answer_alive(source: EntityId, id: &KittyId, cx: &App) -> String {
-        let open = cx.try_global::<Notifier>().map_or_else(Vec::new, |this| this.open.alive(source));
+        let open = cx
+            .try_global::<Notifier>()
+            .map_or_else(Vec::new, |this| this.open.alive(source));
         kitty::reply_alive(id, &open)
     }
 
@@ -425,7 +456,10 @@ impl Notifier {
 
     fn send_request(&mut self, request: Request, now: Instant) {
         if !self.limiter.allow(request.tab.0, request.source, now) {
-            log::debug!("rate limit: dropping a {} notification", request.source.name());
+            log::debug!(
+                "rate limit: dropping a {} notification",
+                request.source.name()
+            );
             return;
         }
         let key = self.next_key;
@@ -433,13 +467,17 @@ impl Notifier {
         // An OSC 99 update replaces its open notification; one sent before
         // the first had an id closes the first once it has.
         let replace = match (&request.program, request.source) {
-            (Some(notice), _) => {
-                notice.program.id.as_ref().map_or(Replace::Nothing, |id| self.open.send(notice.source, id, key))
-            }
-            (None, Source::Bell) => self.bell_ids.get(&request.tab).map_or(Replace::Nothing, |&id| Replace::Id(id)),
-            (None, Source::Osc9 | Source::Osc777 | Source::Osc99 | Source::Osc7501 | Source::Agent) => {
-                Replace::Nothing
-            }
+            (Some(notice), _) => notice.program.id.as_ref().map_or(Replace::Nothing, |id| {
+                self.open.send(notice.source, id, key)
+            }),
+            (None, Source::Bell) => self
+                .bell_ids
+                .get(&request.tab)
+                .map_or(Replace::Nothing, |&id| Replace::Id(id)),
+            (
+                None,
+                Source::Osc9 | Source::Osc777 | Source::Osc99 | Source::Osc7501 | Source::Agent,
+            ) => Replace::Nothing,
         };
         let replaces = match replace {
             Replace::Id(id) => id,
@@ -448,9 +486,17 @@ impl Notifier {
         let (hints, buttons) = match &request.program {
             Some(notice) => {
                 let program = &notice.program;
-                let hints = Hints { urgency: program.urgency, expiry: program.expiry, silent: program.sound == Sound::Silent };
+                let hints = Hints {
+                    urgency: program.urgency,
+                    expiry: program.expiry,
+                    silent: program.sound == Sound::Silent,
+                };
                 let buttons = if self.caps.buttons {
-                    program.buttons.iter().map(|label| label.as_str().to_string()).collect()
+                    program
+                        .buttons
+                        .iter()
+                        .map(|label| label.as_str().to_string())
+                        .collect()
                 } else {
                     Vec::new()
                 };
@@ -458,30 +504,56 @@ impl Notifier {
             }
             None => (Hints::default(), Vec::new()),
         };
-        let target = Target { window: request.window, tab: request.tab, source: request.source, program: request.program };
+        let target = Target {
+            window: request.window,
+            tab: request.tab,
+            source: request.source,
+            program: request.program,
+        };
         self.pending.insert(key, target);
         match &mut self.sink {
             Sink::Log { writer, next_id } => {
                 let line = match &self.pending[&key].program {
                     Some(notice) => {
-                        let flags = LogFlags { replaces: replaces != 0, caps: self.caps };
+                        let flags = LogFlags {
+                            replaces: replaces != 0,
+                            caps: self.caps,
+                        };
                         log_line_99(&request.summary, &request.body, &notice.program, flags)
                     }
                     None => log_line(request.source, &request.summary, &request.body),
                 };
                 writer.write(line);
-                let id = if replaces != 0 { replaces } else { std::mem::replace(next_id, *next_id + 1) };
+                let id = if replaces != 0 {
+                    replaces
+                } else {
+                    std::mem::replace(next_id, *next_id + 1)
+                };
                 // The log shows at once, so nothing waits for an id.
                 self.on_shown(key, id);
             }
             #[cfg(target_os = "linux")]
             Sink::Bus(commands) => {
-                let command = Command::Notify { key, replaces, summary: request.summary, body: request.body, hints, buttons };
+                let command = Command::Notify {
+                    key,
+                    replaces,
+                    summary: request.summary,
+                    body: request.body,
+                    hints,
+                    buttons,
+                };
                 commands.unbounded_send(command).ok();
             }
             #[cfg(windows)]
             Sink::Toast(commands) => {
-                let command = Command::Notify { key, replaces, summary: request.summary, body: request.body, hints, buttons };
+                let command = Command::Notify {
+                    key,
+                    replaces,
+                    summary: request.summary,
+                    body: request.body,
+                    hints,
+                    buttons,
+                };
                 commands.send(command).ok();
             }
             #[cfg(not(any(target_os = "linux", windows)))]
@@ -489,7 +561,9 @@ impl Notifier {
                 let _ = (hints, buttons);
                 self.pending.remove(&key);
                 if !std::mem::replace(warned, true) {
-                    log::warn!("desktop notifications aren't supported on this platform yet; dropping them");
+                    log::warn!(
+                        "desktop notifications aren't supported on this platform yet; dropping them"
+                    );
                 }
             }
         }
@@ -544,7 +618,12 @@ impl Notifier {
         if let Sink::Log { writer, .. } = &self.sink {
             writer.write(log_close_line(id));
         }
-        kitty::on_close(target.as_ref().and_then(|t| t.program.as_ref()).map(|n| &n.program))
+        kitty::on_close(
+            target
+                .as_ref()
+                .and_then(|t| t.program.as_ref())
+                .map(|n| &n.program),
+        )
     }
 
     fn remember(&mut self, id: u32, target: Target) {
@@ -577,7 +656,10 @@ impl Notifier {
         let (tx, _rx) = std::sync::mpsc::channel();
         let events = cx.new(|_| NotifyEvents);
         cx.set_global(Notifier {
-            sink: Sink::Log { writer: LogWriter(tx), next_id: 1 },
+            sink: Sink::Log {
+                writer: LogWriter(tx),
+                next_id: 1,
+            },
             limiter: RateLimiter::new(),
             next_key: 1,
             pending: HashMap::new(),
@@ -593,9 +675,16 @@ impl Notifier {
     }
 
     fn on_reply(reply: Reply, cx: &mut App) {
-        let (events, effects) = cx.update_global::<Notifier, _>(|this, _| (this.events.clone(), this.apply_reply(reply)));
+        let (events, effects) = cx
+            .update_global::<Notifier, _>(|this, _| (this.events.clone(), this.apply_reply(reply)));
         if let Some((window, source, text)) = effects.write {
-            events.update(cx, |_, cx| cx.emit(Outcome::Report { window, source, text }));
+            events.update(cx, |_, cx| {
+                cx.emit(Outcome::Report {
+                    window,
+                    source,
+                    text,
+                })
+            });
         }
         if let Some((window, tab, token)) = effects.show {
             events.update(cx, |_, cx| cx.emit(Outcome::Show { window, tab, token }));
@@ -616,11 +705,18 @@ impl Notifier {
             }
             Reply::Action { id, action } => {
                 let token = self.tokens.remove(&id);
-                let Some(target) = self.shown.get(&id).cloned() else { return Effects::default() };
+                let Some(target) = self.shown.get(&id).cloned() else {
+                    return Effects::default();
+                };
                 let notice = target.program.as_ref();
                 let activation = kitty::activation(notice.map(|n| &n.program), &action);
-                let write = activation.write.zip(notice).map(|(text, n)| (target.window, n.source, text));
-                let show = activation.raise.then_some((target.window, target.tab, token));
+                let write = activation
+                    .write
+                    .zip(notice)
+                    .map(|(text, n)| (target.window, n.source, text));
+                let show = activation
+                    .raise
+                    .then_some((target.window, target.tab, token));
                 Effects { show, write }
             }
             Reply::Closed { id } => {
@@ -630,7 +726,9 @@ impl Notifier {
                 self.open.closed(id);
                 let write = target.and_then(|t| {
                     let window = t.window;
-                    t.program.and_then(|n| kitty::on_close(Some(&n.program)).map(|text| (window, n.source, text)))
+                    t.program.and_then(|n| {
+                        kitty::on_close(Some(&n.program)).map(|text| (window, n.source, text))
+                    })
                 });
                 Effects { show: None, write }
             }
@@ -646,7 +744,9 @@ impl Notifier {
 /// it as a small subset of HTML (the D-Bus sink, `dbus`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn escape_markup(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// The PNG toasts show for Brindle (the AUMID's `IconUri`), written to
@@ -675,7 +775,12 @@ fn log_field(text: &str) -> String {
 
 /// One line of the test log: source, title and body, separated by tabs.
 pub fn log_line(source: Source, summary: &str, body: &str) -> String {
-    format!("{}\t{}\t{}\n", source.name(), log_field(summary), log_field(body))
+    format!(
+        "{}\t{}\t{}\n",
+        source.name(),
+        log_field(summary),
+        log_field(body)
+    )
 }
 
 /// What an OSC 99 log line says beyond the notification itself.
@@ -693,7 +798,12 @@ struct LogFlags {
 /// `replaces`, `buttons=A|B`, `silent`, `urgency=low|critical`,
 /// `expiry=never|MS`.
 fn log_line_99(summary: &str, body: &str, program: &Program, flags: LogFlags) -> String {
-    let mut line = format!("{}\t{}\t{}", Source::Osc99.name(), log_field(summary), log_field(body));
+    let mut line = format!(
+        "{}\t{}\t{}",
+        Source::Osc99.name(),
+        log_field(summary),
+        log_field(body)
+    );
     if let Some(id) = &program.id {
         line.push_str(&format!("\ti={}", id.as_str()));
     }
@@ -701,7 +811,11 @@ fn log_line_99(summary: &str, body: &str, program: &Program, flags: LogFlags) ->
         line.push_str("\treplaces");
     }
     if flags.caps.buttons && !program.buttons.is_empty() {
-        let labels: Vec<String> = program.buttons.iter().map(|label| log_field(label.as_str())).collect();
+        let labels: Vec<String> = program
+            .buttons
+            .iter()
+            .map(|label| log_field(label.as_str()))
+            .collect();
         line.push_str(&format!("\tbuttons={}", labels.join("|")));
     }
     if program.sound == Sound::Silent {
@@ -748,15 +862,35 @@ mod tests {
 
     #[test]
     fn osc99_log_lines() {
-        const ALL: Caps = Caps { hints: true, buttons: true };
-        let plain = LogFlags { replaces: false, caps: ALL };
-        assert_eq!(log_line_99("Hi — sh", "", &program(None), plain), "osc99\tHi — sh\t\n");
+        const ALL: Caps = Caps {
+            hints: true,
+            buttons: true,
+        };
+        let plain = LogFlags {
+            replaces: false,
+            caps: ALL,
+        };
         assert_eq!(
-            log_line_99("Failed — sh", "b", &program(Some("job")), LogFlags { replaces: true, caps: ALL }),
+            log_line_99("Hi — sh", "", &program(None), plain),
+            "osc99\tHi — sh\t\n"
+        );
+        assert_eq!(
+            log_line_99(
+                "Failed — sh",
+                "b",
+                &program(Some("job")),
+                LogFlags {
+                    replaces: true,
+                    caps: ALL
+                }
+            ),
             "osc99\tFailed — sh\tb\ti=job\treplaces\n"
         );
         let full = Program {
-            buttons: ["Allow", "Deny"].iter().map(|l| kitty::Label::new(l).unwrap()).collect(),
+            buttons: ["Allow", "Deny"]
+                .iter()
+                .map(|l| kitty::Label::new(l).unwrap())
+                .collect(),
             sound: Sound::Silent,
             urgency: Urgency::Critical,
             expiry: Expiry::After(Duration::from_millis(1500)),
@@ -767,12 +901,37 @@ mod tests {
             "osc99\tt\tb\ti=p\tbuttons=Allow|Deny\tsilent\turgency=critical\texpiry=1500\n"
         );
         // What the sink wouldn't send isn't logged.
-        let toast = LogFlags { replaces: false, caps: Caps { hints: false, buttons: true } };
-        assert_eq!(log_line_99("t", "b", &full, toast), "osc99\tt\tb\ti=p\tbuttons=Allow|Deny\tsilent\n");
-        let no_actions = LogFlags { replaces: false, caps: Caps { hints: true, buttons: false } };
-        let quiet = Program { urgency: Urgency::Low, expiry: Expiry::Never, ..full };
-        assert_eq!(log_line_99("t", "b", &quiet, no_actions), "osc99\tt\tb\ti=p\tsilent\turgency=low\texpiry=never\n");
-        assert_eq!(log_close_line(&KittyId::parse(b"n1").unwrap()), "close\tosc99\ti=n1\n");
+        let toast = LogFlags {
+            replaces: false,
+            caps: Caps {
+                hints: false,
+                buttons: true,
+            },
+        };
+        assert_eq!(
+            log_line_99("t", "b", &full, toast),
+            "osc99\tt\tb\ti=p\tbuttons=Allow|Deny\tsilent\n"
+        );
+        let no_actions = LogFlags {
+            replaces: false,
+            caps: Caps {
+                hints: true,
+                buttons: false,
+            },
+        };
+        let quiet = Program {
+            urgency: Urgency::Low,
+            expiry: Expiry::Never,
+            ..full
+        };
+        assert_eq!(
+            log_line_99("t", "b", &quiet, no_actions),
+            "osc99\tt\tb\ti=p\tsilent\turgency=low\texpiry=never\n"
+        );
+        assert_eq!(
+            log_close_line(&KittyId::parse(b"n1").unwrap()),
+            "close\tosc99\ti=n1\n"
+        );
     }
 
     #[test]
@@ -792,7 +951,10 @@ mod tests {
         writer.write(log_line(Source::Osc9, "sh", "one"));
         writer.write(log_line(Source::Osc777, "t — sh", "two"));
         futures::executor::block_on(writer.flush());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "osc9\tsh\tone\nosc777\tt — sh\ttwo\n");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "osc9\tsh\tone\nosc777\tt — sh\ttwo\n"
+        );
     }
 
     #[test]
@@ -804,14 +966,20 @@ mod tests {
 
     #[test]
     fn markup_is_escaped() {
-        assert_eq!(escape_markup("a < b && c > d"), "a &lt; b &amp;&amp; c &gt; d");
+        assert_eq!(
+            escape_markup("a < b && c > d"),
+            "a &lt; b &amp;&amp; c &gt; d"
+        );
         assert_eq!(escape_markup("<b>x</b>"), "&lt;b&gt;x&lt;/b&gt;");
     }
 
     #[test]
     fn log_lines() {
         assert_eq!(log_line(Source::Osc9, "make", "done"), "osc9\tmake\tdone\n");
-        assert_eq!(log_line(Source::Osc777, "a\tb", "c\nd"), "osc777\ta b\tc d\n");
+        assert_eq!(
+            log_line(Source::Osc777, "a\tb", "c\nd"),
+            "osc777\ta b\tc d\n"
+        );
         assert_eq!(log_line(Source::Bell, "bash", "Bell"), "bell\tbash\tBell\n");
     }
 
@@ -834,7 +1002,12 @@ mod tests {
         let tab = TabId(11);
         let source = EntityId::from(42u64);
         let job = KittyId::parse(b"job").unwrap();
-        let notice = Program { id: Some(job.clone()), report: true, close_report: true, ..program(None) };
+        let notice = Program {
+            id: Some(job.clone()),
+            report: true,
+            close_report: true,
+            ..program(None)
+        };
 
         cx.update(|cx| {
             Notifier::send(
@@ -844,21 +1017,47 @@ mod tests {
                     body: "Done".into(),
                     window,
                     tab,
-                    program: Some(ProgramNotice { source, program: notice.clone() }),
+                    program: Some(ProgramNotice {
+                        source,
+                        program: notice.clone(),
+                    }),
                 },
                 cx,
             );
-            assert_eq!(Notifier::answer_alive(source, &job, cx), "\x1b]99;i=job:p=alive;job\x1b\\");
+            assert_eq!(
+                Notifier::answer_alive(source, &job, cx),
+                "\x1b]99;i=job:p=alive;job\x1b\\"
+            );
 
-            Notifier::on_reply(Reply::Token { id: 1, token: "tok-1".into() }, cx);
-            Notifier::on_reply(Reply::Action { id: 1, action: "default".into() }, cx);
+            Notifier::on_reply(
+                Reply::Token {
+                    id: 1,
+                    token: "tok-1".into(),
+                },
+                cx,
+            );
+            Notifier::on_reply(
+                Reply::Action {
+                    id: 1,
+                    action: "default".into(),
+                },
+                cx,
+            );
         });
         cx.run_until_parked();
         assert_eq!(
             received.borrow().as_slice(),
             &[
-                Outcome::Report { window, source, text: "\x1b]99;i=job;\x1b\\".into() },
-                Outcome::Show { window, tab, token: Some("tok-1".into()) },
+                Outcome::Report {
+                    window,
+                    source,
+                    text: "\x1b]99;i=job;\x1b\\".into()
+                },
+                Outcome::Show {
+                    window,
+                    tab,
+                    token: Some("tok-1".into())
+                },
             ]
         );
 
@@ -869,12 +1068,20 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             received.borrow().as_slice(),
-            &[Outcome::Report { window, source, text: "\x1b]99;i=job:p=close;\x1b\\".into() }]
+            &[Outcome::Report {
+                window,
+                source,
+                text: "\x1b]99;i=job:p=close;\x1b\\".into()
+            }]
         );
 
         cx.update(|cx| {
             let job2 = KittyId::parse(b"job2").unwrap();
-            let notice2 = Program { id: Some(job2.clone()), close_report: true, ..program(None) };
+            let notice2 = Program {
+                id: Some(job2.clone()),
+                close_report: true,
+                ..program(None)
+            };
             Notifier::send(
                 Request {
                     source: Source::Osc99,
@@ -882,11 +1089,17 @@ mod tests {
                     body: String::new(),
                     window,
                     tab,
-                    program: Some(ProgramNotice { source, program: notice2 }),
+                    program: Some(ProgramNotice {
+                        source,
+                        program: notice2,
+                    }),
                 },
                 cx,
             );
-            assert_eq!(Notifier::close_program(source, &job2, cx), Some("\x1b]99;i=job2:p=close;\x1b\\".into()));
+            assert_eq!(
+                Notifier::close_program(source, &job2, cx),
+                Some("\x1b]99;i=job2:p=close;\x1b\\".into())
+            );
             assert_eq!(Notifier::close_program(source, &job2, cx), None);
         });
     }

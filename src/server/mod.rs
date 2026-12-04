@@ -8,9 +8,9 @@
 //! ([`Host`]) through it.
 
 // Only `client`, built on Linux and Windows, counts input against it.
+pub mod agent;
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub mod budget;
-pub mod agent;
 #[cfg(any(target_os = "linux", windows))]
 pub mod client;
 mod host;
@@ -54,7 +54,11 @@ pub enum AgentStart {
     /// A detached agent session, listed now (`recorded: false`: attached at
     /// once) or recorded by a restored zone (`recorded: true`: attached
     /// once the core's listing still has it).
-    Attach { session: brindle_remote_protocol::SessionId, key: Option<SessionKey>, recorded: bool },
+    Attach {
+        session: brindle_remote_protocol::SessionId,
+        key: Option<SessionKey>,
+        recorded: bool,
+    },
 }
 
 /// An agent zone's session in a terminal server, as [`agent_link`] starts
@@ -101,7 +105,11 @@ impl AgentLink {
     /// Reads a piece of the kept attachment `id` from `offset`
     /// (`AGENT_READ_ATTACHMENT`), as [`AgentLink::prompt`]: it comes as
     /// `AgentEvent::Attachment` in place of a reply.
-    pub fn read_attachment(&self, id: u64, offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn read_attachment(
+        &self,
+        id: u64,
+        offset: u64,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.read_attachment(id, offset)
     }
 
@@ -125,13 +133,20 @@ impl AgentLink {
 
     /// Answers the permission request in entry `entry` (`None`: cancelled),
     /// as [`AgentLink::prompt`].
-    pub fn answer(&self, entry: u64, option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn answer(
+        &self,
+        entry: u64,
+        option: Option<String>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.answer(entry, option)
     }
 
     /// Runs the session's ended agent again to continue its conversation
     /// (`AGENT_RESTART`), as [`AgentLink::prompt`].
-    pub fn restart(&self, request: AgentRestartRequest) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn restart(
+        &self,
+        request: AgentRestartRequest,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.restart(request)
     }
 
@@ -146,7 +161,11 @@ impl AgentLink {
     /// [`AgentLink::prompt`]: the sink folds the page in front before the
     /// reply comes; while the link is down it isn't sent
     /// ([`NotSent::LinkDown`]).
-    pub fn fetch(&self, before: u64, max_bytes: u32) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn fetch(
+        &self,
+        before: u64,
+        max_bytes: u32,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.fetch(before, max_bytes)
     }
 
@@ -154,20 +173,30 @@ impl AgentLink {
     /// (`AGENT_LIST`, OpenSpec change `agents-session-list`), as
     /// [`AgentLink::prompt`]: the page comes as `AgentEvent::Conversations`,
     /// a refusal as the reply.
-    pub fn list(&self, cursor: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn list(
+        &self,
+        cursor: Option<String>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.list(cursor)
     }
 
     /// Ends a choosing agent's wait (`AGENT_CHOOSE`): continues
     /// `conversation`, or starts a new one; as [`AgentLink::prompt`].
-    pub fn choose(&self, conversation: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn choose(
+        &self,
+        conversation: Option<String>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.choose(conversation)
     }
 
     /// Sets session option `option` to `value` (`AGENT_SET_OPTION`,
     /// OpenSpec change `agents-commands`), as [`AgentLink::prompt`]: the
     /// new value comes as an `Options` event once the agent answers.
-    pub fn set_option(&self, option: &str, value: brindle_remote_protocol::client::OptionValue) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn set_option(
+        &self,
+        option: &str,
+        value: brindle_remote_protocol::client::OptionValue,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.set_option(option, value)
     }
 
@@ -181,7 +210,10 @@ impl AgentLink {
     /// Puts away the session's plan `plan`, or every plan with `None`
     /// (`AGENT_DISMISS_PLAN`, OpenSpec change `agents-plans`), as
     /// [`AgentLink::prompt`]: the plan goes with the change removing it.
-    pub fn dismiss_plan(&self, plan: Option<&str>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn dismiss_plan(
+        &self,
+        plan: Option<&str>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         self.0.dismiss_plan(plan)
     }
 
@@ -236,7 +268,11 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn read_attachment(&self, _id: u64, _offset: u64) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn read_attachment(
+        &self,
+        _id: u64,
+        _offset: u64,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
@@ -252,11 +288,18 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn answer(&self, _entry: u64, _option: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn answer(
+        &self,
+        _entry: u64,
+        _option: Option<String>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn restart(&self, _request: AgentRestartRequest) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn restart(
+        &self,
+        _request: AgentRestartRequest,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
@@ -264,19 +307,33 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn fetch(&self, _before: u64, _max_bytes: u32) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn fetch(
+        &self,
+        _before: u64,
+        _max_bytes: u32,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn list(&self, _cursor: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn list(
+        &self,
+        _cursor: Option<String>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn choose(&self, _conversation: Option<String>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn choose(
+        &self,
+        _conversation: Option<String>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
-    pub fn set_option(&self, _option: &str, _value: brindle_remote_protocol::client::OptionValue) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn set_option(
+        &self,
+        _option: &str,
+        _value: brindle_remote_protocol::client::OptionValue,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
@@ -284,7 +341,10 @@ impl AgentLink {
         match *self {}
     }
 
-    pub fn dismiss_plan(&self, _plan: Option<&str>) -> Result<brindle_remote_protocol::RequestId, NotSent> {
+    pub fn dismiss_plan(
+        &self,
+        _plan: Option<&str>,
+    ) -> Result<brindle_remote_protocol::RequestId, NotSent> {
         match *self {}
     }
 
@@ -325,8 +385,9 @@ impl std::error::Error for Unsupported {}
 
 /// What [`agent_link`] answers where the terminal server can't run.
 #[cfg_attr(any(target_os = "linux", windows), allow(dead_code))]
-const NEEDS_THE_SERVER: Unsupported =
-    Unsupported { reason: "agent sessions run in the terminal server, which needs Linux or Windows" };
+const NEEDS_THE_SERVER: Unsupported = Unsupported {
+    reason: "agent sessions run in the terminal server, which needs Linux or Windows",
+};
 
 /// Starts (or attaches) an agent zone's session on `host`'s terminal
 /// server: the platform-neutral entry point `src/agent/` uses, so it names
@@ -336,13 +397,25 @@ const NEEDS_THE_SERVER: Unsupported =
 /// the spawn or attach happen on the session's own thread, and a failure
 /// reaches the sink (`AgentEvent::Failed`).
 #[cfg(any(target_os = "linux", windows))]
-pub fn agent_link(host: Host, start: AgentStart, sink: Box<dyn SessionSink>) -> Result<AgentLink, Unsupported> {
+pub fn agent_link(
+    host: Host,
+    start: AgentStart,
+    sink: Box<dyn SessionSink>,
+) -> Result<AgentLink, Unsupported> {
     let session = match start {
         AgentStart::Spawn(request) => client::Session::start_agent(host, request, sink),
-        AgentStart::Attach { session, key, recorded } => {
+        AgentStart::Attach {
+            session,
+            key,
+            recorded,
+        } => {
             // An agent session has no size: the listed 0×0 goes back, and
             // the core ignores it.
-            let when = if recorded { client::Attaching::Recorded } else { client::Attaching::Now { cols: 0, rows: 0 } };
+            let when = if recorded {
+                client::Attaching::Recorded
+            } else {
+                client::Attaching::Now { cols: 0, rows: 0 }
+            };
             client::Session::attach(host, client::AttachRequest { session, key, when }, sink)
         }
     };
@@ -351,7 +424,11 @@ pub fn agent_link(host: Host, start: AgentStart, sink: Box<dyn SessionSink>) -> 
 
 /// [`agent_link`] where there is no terminal server: always refused.
 #[cfg(not(any(target_os = "linux", windows)))]
-pub fn agent_link(host: Host, start: AgentStart, sink: Box<dyn SessionSink>) -> Result<AgentLink, Unsupported> {
+pub fn agent_link(
+    host: Host,
+    start: AgentStart,
+    sink: Box<dyn SessionSink>,
+) -> Result<AgentLink, Unsupported> {
     let _ = (host, start, sink);
     Err(NEEDS_THE_SERVER)
 }
@@ -579,8 +656,15 @@ mod tests {
                 fn failed(&mut self, _: &anyhow::Error) {}
                 fn broken(&mut self, _: &str) {}
             }
-            let start = AgentStart::Attach { session: 1, key: None, recorded: false };
-            assert_eq!(agent_link(Host::Local, start, Box::new(NoSink)).err(), Some(NEEDS_THE_SERVER));
+            let start = AgentStart::Attach {
+                session: 1,
+                key: None,
+                recorded: false,
+            };
+            assert_eq!(
+                agent_link(Host::Local, start, Box::new(NoSink)).err(),
+                Some(NEEDS_THE_SERVER)
+            );
         }
     }
 
@@ -592,7 +676,8 @@ mod tests {
             port: Some(2222),
             identity_file: Some("key file".into()),
             ssh_args: vec!["-o".into(), "BatchMode=yes".into()],
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         };
         let command = remote_command(
             &target,
@@ -633,7 +718,8 @@ mod tests {
             engine: "docker".into(),
             container: "devbox".into(),
             user: Some("1000".into()),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         };
         let command =
             remote_command(&target, "/bin/sh", &["-lc".into(), "echo hi".into()]).unwrap();
@@ -666,7 +752,10 @@ mod tests {
             dir.join("brindle-remote-linux-x86_64"),
         );
         assert_eq!(find(None, &[]).unwrap(), None);
-        assert_eq!(find(None, std::slice::from_ref(&helper)).unwrap(), Some(helper.clone()));
+        assert_eq!(
+            find(None, std::slice::from_ref(&helper)).unwrap(),
+            Some(helper.clone())
+        );
         // An empty variable counts as unset.
         assert_eq!(
             find(Some(""), std::slice::from_ref(&helper)).unwrap(),
@@ -719,7 +808,10 @@ mod tests {
             find(None, None, false, std::slice::from_ref(&helper)).unwrap(),
             Some(helper.clone())
         );
-        assert_eq!(find(None, None, true, std::slice::from_ref(&helper)).unwrap(), None);
+        assert_eq!(
+            find(None, None, true, std::slice::from_ref(&helper)).unwrap(),
+            None
+        );
         let beside = [helper.clone(), exe_helper.clone()];
         assert_eq!(
             find(None, None, true, &beside).unwrap(),

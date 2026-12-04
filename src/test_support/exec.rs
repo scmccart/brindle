@@ -97,6 +97,9 @@ fn an_executable_is_ready_only_once_its_writers_are_gone() {
         let returned = Instant::now();
         assert!(returned >= closer.join().unwrap());
     } else {
-        eprintln!("not checked: no read leases in {} ({refused})", dir.display());
+        eprintln!(
+            "not checked: no read leases in {} ({refused})",
+            dir.display()
+        );
     }
 }

@@ -10,20 +10,21 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ContentMask, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InteractiveElement, IntoElement,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point,
-    Render, ShapedLine, SharedString, Style, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
-    point, px, relative, size,
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Render, ShapedLine,
+    SharedString, Style, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, point,
+    px, relative, size,
 };
 
-use crate::primitives::focus_visible::focus_from_pointer;
 use crate::actions::{
-    TextInputBackspace, TextInputCopy, TextInputCut, TextInputDelete, TextInputDeleteWordBack, TextInputEnd,
-    TextInputHome, TextInputLeft, TextInputPaste, TextInputRight, TextInputSelectAll, TextInputSelectEnd, TextInputSelectHome,
-    TextInputSelectLeft, TextInputSelectRight, TextInputSelectWordLeft, TextInputSelectWordRight, TextInputWordLeft,
-    TextInputWordRight,
+    TextInputBackspace, TextInputCopy, TextInputCut, TextInputDelete, TextInputDeleteWordBack,
+    TextInputEnd, TextInputHome, TextInputLeft, TextInputPaste, TextInputRight, TextInputSelectAll,
+    TextInputSelectEnd, TextInputSelectHome, TextInputSelectLeft, TextInputSelectRight,
+    TextInputSelectWordLeft, TextInputSelectWordRight, TextInputWordLeft, TextInputWordRight,
 };
+use crate::primitives::focus_visible::focus_from_pointer;
 
 // ---- editing core -----------------------------------------------------------
 
@@ -149,7 +150,13 @@ impl EditState {
     pub fn with_lines(text: &str, lines: Lines) -> Self {
         let text = lines.normalize(text);
         let end = text.len();
-        Self { text, anchor: end, head: end, marked: None, lines }
+        Self {
+            text,
+            anchor: end,
+            head: end,
+            marked: None,
+            lines,
+        }
     }
 
     pub fn lines(&self) -> Lines {
@@ -215,11 +222,17 @@ impl EditState {
     }
 
     fn prev_char(&self, offset: usize) -> usize {
-        self.text[..offset].char_indices().next_back().map_or(0, |(ix, _)| ix)
+        self.text[..offset]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(ix, _)| ix)
     }
 
     fn next_char(&self, offset: usize) -> usize {
-        self.text[offset..].chars().next().map_or(offset, |c| offset + c.len_utf8())
+        self.text[offset..]
+            .chars()
+            .next()
+            .map_or(offset, |c| offset + c.len_utf8())
     }
 
     /// The start of the word before `offset` (skipping separators first).
@@ -278,8 +291,15 @@ impl EditState {
     /// An input method's composition: replaces `range` (the current
     /// composition or selection when `None`) with `new`, marks it, and
     /// selects `selected` within it (the cursor after it when `None`).
-    pub fn replace_and_mark(&mut self, range: Option<Range<usize>>, new: &str, selected: Option<Range<usize>>) {
-        let range = range.or_else(|| self.marked.clone()).unwrap_or_else(|| self.selection());
+    pub fn replace_and_mark(
+        &mut self,
+        range: Option<Range<usize>>,
+        new: &str,
+        selected: Option<Range<usize>>,
+    ) {
+        let range = range
+            .or_else(|| self.marked.clone())
+            .unwrap_or_else(|| self.selection());
         let new = self.lines.normalize(new);
         let start = self.clamp(range.start);
         self.replace(start..range.end, &new);
@@ -359,7 +379,10 @@ impl EditState {
     pub fn select_word_at(&mut self, offset: usize) {
         let offset = self.clamp(offset);
         let word = |c: char| is_word_char(c);
-        let kind = self.text[offset..].chars().next().or_else(|| self.text[..offset].chars().next_back());
+        let kind = self.text[offset..]
+            .chars()
+            .next()
+            .or_else(|| self.text[..offset].chars().next_back());
         let Some(kind) = kind.map(word) else { return };
         let start = self.text[..offset]
             .char_indices()
@@ -368,7 +391,10 @@ impl EditState {
             .last()
             .map_or(offset, |(ix, _)| ix);
         let end = offset
-            + self.text[offset..].char_indices().find(|(_, c)| word(*c) != kind).map_or(self.text.len() - offset, |(ix, _)| ix);
+            + self.text[offset..]
+                .char_indices()
+                .find(|(_, c)| word(*c) != kind)
+                .map_or(self.text.len() - offset, |(ix, _)| ix);
         self.select(start..end, false);
     }
 
@@ -401,7 +427,10 @@ impl EditState {
     /// Debug description for `--dump-screen-after`.
     pub fn describe(&self) -> String {
         let sel = self.selection();
-        format!("text={:?} cursor={} selection={}..{}", self.text, self.head, sel.start, sel.end)
+        format!(
+            "text={:?} cursor={} selection={}..{}",
+            self.text, self.head, sel.start, sel.end
+        )
     }
 }
 
@@ -472,19 +501,28 @@ impl WrapMap {
 
     /// The row `offset` is shown on: the last one starting at or before it.
     pub fn row_of(&self, offset: usize) -> usize {
-        self.rows.partition_point(|row| row.start <= offset).saturating_sub(1)
+        self.rows
+            .partition_point(|row| row.start <= offset)
+            .saturating_sub(1)
     }
 
     /// How far right of its row's start `offset` is shown.
     pub fn x_of(&self, offset: usize) -> f32 {
-        let Some(row) = self.rows.get(self.row_of(offset)) else { return 0. };
+        let Some(row) = self.rows.get(self.row_of(offset)) else {
+            return 0.;
+        };
         let ix = row.stops.partition_point(|(stop, _)| *stop < offset);
-        row.stops.get(ix).or(row.stops.last()).map_or(0., |(_, x)| *x)
+        row.stops
+            .get(ix)
+            .or(row.stops.last())
+            .map_or(0., |(_, x)| *x)
     }
 
     /// The offset on `row` nearest to `x` (from the row's start).
     pub fn offset_at(&self, row: usize, x: f32) -> usize {
-        let Some(row) = self.rows.get(row) else { return 0 };
+        let Some(row) = self.rows.get(row) else {
+            return 0;
+        };
         row.cursor_stops()
             .iter()
             .min_by(|(_, a), (_, b)| (a - x).abs().total_cmp(&(b - x).abs()))
@@ -493,7 +531,9 @@ impl WrapMap {
 
     /// The start of the row `offset` is shown on.
     pub fn row_start(&self, offset: usize) -> usize {
-        self.rows.get(self.row_of(offset)).map_or(0, |row| row.start)
+        self.rows
+            .get(self.row_of(offset))
+            .map_or(0, |row| row.start)
     }
 
     /// The end of the row `offset` is shown on: its line break or the end
@@ -541,7 +581,9 @@ pub fn motion_vertical(
         Vertical::Up => row.checked_sub(1),
         Vertical::Down => (row + 1 < wrap.rows().len()).then_some(row + 1),
     };
-    let Some(target) = target else { return VerticalMotion::AtEdge };
+    let Some(target) = target else {
+        return VerticalMotion::AtEdge;
+    };
     let goal_x = goal_x.unwrap_or_else(|| wrap.x_of(state.cursor()));
     state.move_to(wrap.offset_at(target, goal_x), extend);
     VerticalMotion::Moved { goal_x }
@@ -550,7 +592,12 @@ pub fn motion_vertical(
 /// The first shown row of an area `visible` rows tall over `total` rows,
 /// from the one shown first now: unchanged while `cursor_row` is in view,
 /// else just enough to bring it in, and never past the last row.
-pub fn first_row_for_cursor(first: usize, cursor_row: usize, visible: usize, total: usize) -> usize {
+pub fn first_row_for_cursor(
+    first: usize,
+    cursor_row: usize,
+    visible: usize,
+    total: usize,
+) -> usize {
     let visible = visible.max(1);
     let first = if cursor_row < first {
         cursor_row
@@ -613,7 +660,11 @@ impl TextInput {
 
     /// Replaces the placeholder, for an owner that gets it after creating
     /// the entity.
-    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.placeholder = placeholder.into();
         cx.notify();
     }
@@ -693,10 +744,20 @@ impl TextInput {
     fn select_right(&mut self, _: &TextInputSelectRight, _: &mut Window, cx: &mut Context<Self>) {
         self.motion(Motion::Right, true, cx);
     }
-    fn select_word_left(&mut self, _: &TextInputSelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_word_left(
+        &mut self,
+        _: &TextInputSelectWordLeft,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.motion(Motion::WordLeft, true, cx);
     }
-    fn select_word_right(&mut self, _: &TextInputSelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_word_right(
+        &mut self,
+        _: &TextInputSelectWordRight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.motion(Motion::WordRight, true, cx);
     }
     fn select_home(&mut self, _: &TextInputSelectHome, _: &mut Window, cx: &mut Context<Self>) {
@@ -705,7 +766,12 @@ impl TextInput {
     fn select_end(&mut self, _: &TextInputSelectEnd, _: &mut Window, cx: &mut Context<Self>) {
         self.motion(Motion::End, true, cx);
     }
-    fn select_all_action(&mut self, _: &TextInputSelectAll, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_all_action(
+        &mut self,
+        _: &TextInputSelectAll,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.select_all(cx);
     }
 
@@ -715,7 +781,12 @@ impl TextInput {
     fn delete(&mut self, _: &TextInputDelete, _: &mut Window, cx: &mut Context<Self>) {
         self.edit(cx, EditState::delete);
     }
-    fn delete_word_back(&mut self, _: &TextInputDeleteWordBack, _: &mut Window, cx: &mut Context<Self>) {
+    fn delete_word_back(
+        &mut self,
+        _: &TextInputDeleteWordBack,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.edit(cx, EditState::delete_word_back);
     }
 
@@ -740,7 +811,9 @@ impl TextInput {
 
     /// The text offset under a window position.
     fn offset_for_position(&self, position: Point<Pixels>) -> usize {
-        let (Some(line), Some(bounds)) = (&self.last_line, self.last_bounds) else { return 0 };
+        let (Some(line), Some(bounds)) = (&self.last_line, self.last_bounds) else {
+            return 0;
+        };
         if self.state.text().is_empty() {
             return 0;
         }
@@ -766,7 +839,8 @@ impl TextInput {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.selecting && e.pressed_button == Some(MouseButton::Left) {
-            self.state.move_to(self.offset_for_position(e.position), true);
+            self.state
+                .move_to(self.offset_for_position(e.position), true);
             cx.notify();
         }
     }
@@ -785,12 +859,22 @@ impl EntityInputHandler for TextInput {
         Some(self.state.text()[range].to_string())
     }
 
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        Some(UTF16Selection { range: self.state.range_to_utf16(&self.state.selection()), reversed: self.state.reversed() })
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.state.range_to_utf16(&self.state.selection()),
+            reversed: self.state.reversed(),
+        })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.state.marked().map(|range| self.state.range_to_utf16(&range))
+        self.state
+            .marked()
+            .map(|range| self.state.range_to_utf16(&range))
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -982,19 +1066,32 @@ impl Element for TextInputElement {
                     len,
                     underline: match underline {
                         Underline::None => None,
-                        Underline::Composition => {
-                            Some(UnderlineStyle { color: Some(color), thickness: px(1.0), wavy: false })
-                        }
+                        Underline::Composition => Some(UnderlineStyle {
+                            color: Some(color),
+                            thickness: px(1.0),
+                            wavy: false,
+                        }),
                     },
                     ..run.clone()
                 })
                 .collect()
         };
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window.text_system().shape_line(text, font_size, &runs, None);
+        let line = window
+            .text_system()
+            .shape_line(text, font_size, &runs, None);
 
-        let caret_x = if placeholder { px(0.0) } else { line.x_for_index(state.cursor()) };
-        let scroll = scroll_for_caret(input.scroll_x, caret_x.into(), bounds.size.width.into(), line.width.into());
+        let caret_x = if placeholder {
+            px(0.0)
+        } else {
+            line.x_for_index(state.cursor())
+        };
+        let scroll = scroll_for_caret(
+            input.scroll_x,
+            caret_x.into(),
+            bounds.size.width.into(),
+            line.width.into(),
+        );
         let origin_x = bounds.left() - px(scroll);
 
         let selection = state.selection();
@@ -1007,9 +1104,20 @@ impl Element for TextInputElement {
                 color.opacity(0.28),
             )
         });
-        let caret = fill(Bounds::new(point(origin_x + caret_x, bounds.top()), size(px(1.5), bounds.size.height)), color);
+        let caret = fill(
+            Bounds::new(
+                point(origin_x + caret_x, bounds.top()),
+                size(px(1.5), bounds.size.height),
+            ),
+            color,
+        );
         self.input.update(cx, |input, _| input.scroll_x = scroll);
-        Prepainted { line: Some(line), origin_x, selection, caret: Some(caret) }
+        Prepainted {
+            line: Some(line),
+            origin_x,
+            selection,
+            caret: Some(caret),
+        }
     }
 
     fn paint(
@@ -1023,14 +1131,26 @@ impl Element for TextInputElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.input.clone()),
+            cx,
+        );
         let focused = focus_handle.is_focused(window);
-        let Some(line) = prepainted.line.take() else { return };
+        let Some(line) = prepainted.line.take() else {
+            return;
+        };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             if let Some(selection) = prepainted.selection.take() {
                 window.paint_quad(selection);
             }
-            line.paint(point(prepainted.origin_x, bounds.top()), window.line_height(), window, cx).ok();
+            line.paint(
+                point(prepainted.origin_x, bounds.top()),
+                window.line_height(),
+                window,
+                cx,
+            )
+            .ok();
             if focused && let Some(caret) = prepainted.caret.take() {
                 window.paint_quad(caret);
             }
@@ -1252,7 +1372,10 @@ mod tests {
             for b in 0..=8 {
                 let range = s.range_from_utf16(&Range { start: a, end: b });
                 assert!(range.start <= range.end, "{a}..{b} gave {range:?}");
-                assert!(s.text().get(range.clone()).is_some(), "{a}..{b} gave {range:?}");
+                assert!(
+                    s.text().get(range.clone()).is_some(),
+                    "{a}..{b} gave {range:?}"
+                );
             }
         }
     }
@@ -1322,14 +1445,25 @@ mod tests {
             (EditState::new(""), true, &[]),
             (EditState::new("ls"), false, &[(2, Plain)]),
             (marked("", 0, "か"), false, &[(3, Composition)]),
-            (marked("ab", 1, "x"), false, &[(1, Plain), (1, Composition), (1, Plain)]),
+            (
+                marked("ab", 1, "x"),
+                false,
+                &[(1, Plain), (1, Composition), (1, Plain)],
+            ),
             (marked("ab", 0, "x"), false, &[(1, Composition), (2, Plain)]),
-            (marked("ab", 2, "xy"), false, &[(2, Plain), (2, Composition)]),
+            (
+                marked("ab", 2, "xy"),
+                false,
+                &[(2, Plain), (2, Composition)],
+            ),
         ];
         for (state, placeholder, runs) in cases {
             assert_eq!(state.shows_placeholder(), placeholder, "{state:?}");
             assert_eq!(state.run_lens(), runs, "{state:?}");
-            assert_eq!(state.run_lens().iter().map(|(len, _)| len).sum::<usize>(), state.text().len());
+            assert_eq!(
+                state.run_lens().iter().map(|(len, _)| len).sum::<usize>(),
+                state.text().len()
+            );
         }
     }
 
@@ -1355,7 +1489,10 @@ mod tests {
     /// become `\n`, other controls go. A one-line state is unchanged.
     #[test]
     fn many_lines_keep_their_breaks() {
-        assert_eq!(many_lines("one\r\ntwo\rthree\nfour\tfive\u{7}\u{1b}"), "one\ntwo\nthree\nfour\tfive");
+        assert_eq!(
+            many_lines("one\r\ntwo\rthree\nfour\tfive\u{7}\u{1b}"),
+            "one\ntwo\nthree\nfour\tfive"
+        );
         let mut s = EditState::multiline("");
         assert_eq!(s.lines(), Lines::Many);
         s.insert("one\r\ntwo");
@@ -1381,15 +1518,25 @@ mod tests {
         let mut rows = Vec::new();
         let mut line_start = 0;
         for line in text.split('\n') {
-            let bounds: Vec<usize> =
-                line.char_indices().map(|(ix, _)| line_start + ix).chain([line_start + line.len()]).collect();
+            let bounds: Vec<usize> = line
+                .char_indices()
+                .map(|(ix, _)| line_start + ix)
+                .chain([line_start + line.len()])
+                .collect();
             let chars = bounds.len() - 1;
             let mut first = 0;
             loop {
                 let last = (first + cols).min(chars);
                 let wraps = last < chars;
-                let stops = (first..=last).map(|ix| (bounds[ix], (ix - first) as f32)).collect();
-                rows.push(WrapRow { start: bounds[first], end: bounds[last], wraps, stops });
+                let stops = (first..=last)
+                    .map(|ix| (bounds[ix], (ix - first) as f32))
+                    .collect();
+                rows.push(WrapRow {
+                    start: bounds[first],
+                    end: bounds[last],
+                    wraps,
+                    stops,
+                });
                 if !wraps {
                     break;
                 }
@@ -1403,8 +1550,22 @@ mod tests {
     #[test]
     fn rows_and_their_offsets() {
         let wrap = monospace("abcdef\nxy\nabcdefghij", 4);
-        let starts: Vec<(usize, usize, bool)> = wrap.rows().iter().map(|r| (r.start, r.end, r.wraps)).collect();
-        assert_eq!(starts, [(0, 4, true), (4, 6, false), (7, 9, false), (10, 14, true), (14, 18, true), (18, 20, false)]);
+        let starts: Vec<(usize, usize, bool)> = wrap
+            .rows()
+            .iter()
+            .map(|r| (r.start, r.end, r.wraps))
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                (0, 4, true),
+                (4, 6, false),
+                (7, 9, false),
+                (10, 14, true),
+                (14, 18, true),
+                (18, 20, false)
+            ]
+        );
         // An offset at a wrap shows on the next row; at a line break, on
         // its own line.
         assert_eq!(wrap.row_of(3), 0);
@@ -1426,7 +1587,10 @@ mod tests {
         // An empty text is one empty row.
         let empty = monospace("", 4);
         assert_eq!(empty.rows().len(), 1);
-        assert_eq!((empty.row_of(0), empty.offset_at(0, 3.), empty.row_end(0)), (0, 0, 0));
+        assert_eq!(
+            (empty.row_of(0), empty.offset_at(0, 3.), empty.row_end(0)),
+            (0, 0, 0)
+        );
     }
 
     /// The spec's "Down keeps the column": down twice from after `abcd`
@@ -1436,22 +1600,35 @@ mod tests {
         let mut s = EditState::multiline("abcdef\nxy\nabcdef");
         s.move_to(4, false);
         let wrap = monospace(s.text(), 20);
-        let VerticalMotion::Moved { goal_x } = motion_vertical(&mut s, &wrap, Vertical::Down, None, false) else {
+        let VerticalMotion::Moved { goal_x } =
+            motion_vertical(&mut s, &wrap, Vertical::Down, None, false)
+        else {
             panic!("moved down");
         };
         assert_eq!((show(&s), goal_x), ("abcdef\nxy|\nabcdef".to_string(), 4.));
-        assert_eq!(motion_vertical(&mut s, &wrap, Vertical::Down, Some(goal_x), false), VerticalMotion::Moved { goal_x });
+        assert_eq!(
+            motion_vertical(&mut s, &wrap, Vertical::Down, Some(goal_x), false),
+            VerticalMotion::Moved { goal_x }
+        );
         assert_eq!(show(&s), "abcdef\nxy\nabcd|ef");
         // On the last row down is the owner's; so is up on the first.
-        assert_eq!(motion_vertical(&mut s, &wrap, Vertical::Down, Some(goal_x), false), VerticalMotion::AtEdge);
+        assert_eq!(
+            motion_vertical(&mut s, &wrap, Vertical::Down, Some(goal_x), false),
+            VerticalMotion::AtEdge
+        );
         assert_eq!(show(&s), "abcdef\nxy\nabcd|ef");
         let mut top = EditState::multiline("ab\ncd");
         top.move_to(1, false);
         let top_wrap = monospace(top.text(), 20);
-        assert_eq!(motion_vertical(&mut top, &top_wrap, Vertical::Up, None, false), VerticalMotion::AtEdge);
+        assert_eq!(
+            motion_vertical(&mut top, &top_wrap, Vertical::Up, None, false),
+            VerticalMotion::AtEdge
+        );
         assert_eq!(show(&top), "a|b\ncd");
         // A fresh run aims at the cursor's own column.
-        assert!(matches!(motion_vertical(&mut s, &wrap, Vertical::Up, None, false), VerticalMotion::Moved { goal_x } if goal_x == 4.));
+        assert!(
+            matches!(motion_vertical(&mut s, &wrap, Vertical::Up, None, false), VerticalMotion::Moved { goal_x } if goal_x == 4.)
+        );
         assert_eq!(show(&s), "abcdef\nxy|\nabcdef");
     }
 

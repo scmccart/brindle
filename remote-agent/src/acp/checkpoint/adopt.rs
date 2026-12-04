@@ -24,7 +24,10 @@ pub fn not_restored(why: &Unreadable, cwd: &str, version: &str) -> AgentSession 
             id: EntryId::FIRST,
             entry: Entry::Notice {
                 level: NoticeLevel::Error,
-                text: format!("{NOT_RESTORED}: {}", brindle_transcript::clean(&why.to_string())),
+                text: format!(
+                    "{NOT_RESTORED}: {}",
+                    brindle_transcript::clean(&why.to_string())
+                ),
             },
         },
         Event::Agent {
@@ -186,7 +189,10 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::Queue { .. }))
         );
-        assert!(matches!(session.process.lines.partial(), Partial::Resyncing { .. }));
+        assert!(matches!(
+            session.process.lines.partial(),
+            Partial::Resyncing { .. }
+        ));
     }
 
     #[test]
@@ -218,7 +224,10 @@ mod tests {
     fn a_session_never_checkpointed_is_adopted_new_and_started() {
         let adopted = adopt(&[], false, "/home/u/src", "0.3.0", Instant::now());
         assert_eq!(adopted.restored, Ok(()));
-        assert_eq!(adopted.session.phase, Phase::Initializing { start: Start::New });
+        assert_eq!(
+            adopted.session.phase,
+            Phase::Initializing { start: Start::New }
+        );
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "initialize");
         assert_eq!(
             adopted.output.checkpoint,
@@ -247,8 +256,15 @@ mod tests {
         assert_eq!(adopted.restored, Ok(()));
         assert!(matches!(adopted.session.phase, Phase::Initializing { .. }));
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "initialize");
-        assert_eq!(adopted.output.checkpoint, Some(reduce::Moment::BeforeRequest));
-        assert_eq!(adopted.session.transcript.entries().count(), entries, "the log is kept");
+        assert_eq!(
+            adopted.output.checkpoint,
+            Some(reduce::Moment::BeforeRequest)
+        );
+        assert_eq!(
+            adopted.session.transcript.entries().count(),
+            entries,
+            "the log is kept"
+        );
         let out = step(
             &mut adopted.session,
             Input::Stdout(&result(
@@ -276,11 +292,17 @@ mod tests {
         assert_eq!(sent(&adopted.output.stdin)[0]["method"], "initialize");
         let out = step(
             &mut adopted.session,
-            Input::Stdout(&result(1, json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}))),
+            Input::Stdout(&result(
+                1,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            )),
             agent.now,
         );
         let load = &sent(&out.stdin)[0];
-        assert_eq!((load["method"].as_str(), load["params"]["cwd"].as_str()), (Some("session/load"), Some("/w")));
+        assert_eq!(
+            (load["method"].as_str(), load["params"]["cwd"].as_str()),
+            (Some("session/load"), Some("/w"))
+        );
     }
 
     #[test]

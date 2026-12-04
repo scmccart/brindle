@@ -53,7 +53,8 @@ impl AgentScript {
     /// [`prompt_summaries`] reads (OpenSpec change `agents-prompt-images`).
     pub fn record_prompts(&mut self) -> PathBuf {
         let path = self.dir.join(format!("{}.prompts.jsonl", self.name));
-        self.lines.push(format!("record-prompts {}", path.display()));
+        self.lines
+            .push(format!("record-prompts {}", path.display()));
         path
     }
 
@@ -63,7 +64,9 @@ impl AgentScript {
     /// a `record` step on the file, then one back on the record, if any.
     pub fn reached(&mut self) -> PathBuf {
         self.marks += 1;
-        let path = self.dir.join(format!("{}.reached-{}", self.name, self.marks));
+        let path = self
+            .dir
+            .join(format!("{}.reached-{}", self.name, self.marks));
         let _ = fs::remove_file(&path);
         self.lines.push(format!("record {}", path.display()));
         if let Some(record) = &self.recording {
@@ -88,7 +91,8 @@ impl AgentScript {
         let path = self.dir.join(format!("{}.script", self.name));
         let mut text = self.lines.join("\n");
         text.push('\n');
-        fs::write(&path, text).unwrap_or_else(|error| panic!("writing {}: {error}", path.display()));
+        fs::write(&path, text)
+            .unwrap_or_else(|error| panic!("writing {}: {error}", path.display()));
         path
     }
 }
@@ -100,7 +104,8 @@ pub struct Gate {
 
 impl Gate {
     pub fn open(&self) {
-        fs::write(&self.path, b"").unwrap_or_else(|error| panic!("opening gate {}: {error}", self.path.display()));
+        fs::write(&self.path, b"")
+            .unwrap_or_else(|error| panic!("opening gate {}: {error}", self.path.display()));
     }
 }
 
@@ -112,7 +117,9 @@ pub fn recorded(path: &Path) -> Vec<Value> {
     };
     text.split_inclusive('\n')
         .filter(|line| line.ends_with('\n'))
-        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("recorded {line:?}: {error}")))
+        .map(|line| {
+            serde_json::from_str(line).unwrap_or_else(|error| panic!("recorded {line:?}: {error}"))
+        })
         .collect()
 }
 
@@ -166,14 +173,22 @@ pub fn prompts(path: &Path) -> Vec<String> {
     recorded(path)
         .iter()
         .filter(|value| value["method"] == "session/prompt")
-        .map(|value| value["params"]["prompt"][0]["text"].as_str().unwrap_or_default().to_owned())
+        .map(|value| {
+            value["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
         .collect()
 }
 
 /// The responses to the agent's own requests recorded so far
 /// (`expect-response`).
 pub fn responses(path: &Path) -> Vec<Value> {
-    recorded(path).into_iter().filter(|value| value.get("method").is_none()).collect()
+    recorded(path)
+        .into_iter()
+        .filter(|value| value.get("method").is_none())
+        .collect()
 }
 
 /// A script that starts as `fake` 1.0 and takes ACP session `s1`, its
@@ -229,7 +244,12 @@ pub const TERMINAL_LOGIN: &str = r#"[{"id":"oauth-personal","name":"Log in with 
 /// `capabilities` (as [`initialized`]) and the login methods `methods` (a
 /// JSON array such as [`TWO_LOGINS`]), its record kept; the test adds the
 /// rest. Gives it and the record's path.
-pub fn offering_logins(dir: &Path, name: &str, capabilities: &str, methods: &str) -> (AgentScript, PathBuf) {
+pub fn offering_logins(
+    dir: &Path,
+    name: &str,
+    capabilities: &str,
+    methods: &str,
+) -> (AgentScript, PathBuf) {
     let mut script = AgentScript::new(dir, name);
     let record = script.record();
     script.step("expect initialize").step(format!(
@@ -242,7 +262,9 @@ pub fn offering_logins(dir: &Path, name: &str, capabilities: &str, methods: &str
 /// conversation `s1` can be continued, unless it offers [`NEITHER`].
 pub fn continuable(dir: &Path, name: &str, capabilities: &str) -> (AgentScript, PathBuf) {
     let (mut script, record) = initialized(dir, name, capabilities);
-    script.step("expect session/new").step(r#"respond {"sessionId":"s1"}"#);
+    script
+        .step("expect session/new")
+        .step(r#"respond {"sessionId":"s1"}"#);
     (script, record)
 }
 
@@ -254,7 +276,9 @@ pub fn update(update: Value) -> String {
 
 /// A `send` step of an agent message chunk.
 pub fn said(text: &str) -> String {
-    update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}))
+    update(
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+    )
 }
 
 /// A `send` step of a `session_info_update` naming the conversation
@@ -267,15 +291,19 @@ pub fn title(title: Option<&str>) -> String {
 /// A `send` step of a `usage_update` saying `used` of `size` tokens, with
 /// a cost the core doesn't read (OpenSpec change `agents-session-info`).
 pub fn usage(used: u64, size: u64) -> String {
-    update(json!({"sessionUpdate": "usage_update", "used": used, "size": size,
-                  "cost": {"amount": 0.0052, "currency": "USD"}}))
+    update(
+        json!({"sessionUpdate": "usage_update", "used": used, "size": size,
+                  "cost": {"amount": 0.0052, "currency": "USD"}}),
+    )
 }
 
 /// A plan's entries, each `(content, status)` at priority `medium`.
 fn plan_entries(entries: &[(&str, &str)]) -> Value {
     entries
         .iter()
-        .map(|(content, status)| json!({"content": content, "status": status, "priority": "medium"}))
+        .map(
+            |(content, status)| json!({"content": content, "status": status, "priority": "medium"}),
+        )
         .collect()
 }
 
@@ -305,7 +333,9 @@ pub fn plan_removed(id: &str) -> String {
 /// A `send` step of a user message chunk, as an agent's `session/load`
 /// replays one.
 pub fn user_said(text: &str) -> String {
-    update(json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}))
+    update(
+        json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}}),
+    )
 }
 
 /// A `send` step of a permission request with the JSON-RPC id `id` about

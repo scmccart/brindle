@@ -320,7 +320,10 @@ pub(crate) fn lines_diff(lines: &[&str], hunks: usize) -> ToolItem {
             .map(|n| Hunk {
                 old_start: 1 + n as u32 * 100,
                 new_start: 1 + n as u32 * 100,
-                lines: lines.iter().map(|line| DiffLine::Added((*line).into())).collect(),
+                lines: lines
+                    .iter()
+                    .map(|line| DiffLine::Added((*line).into()))
+                    .collect(),
             })
             .collect(),
         omitted: 0,

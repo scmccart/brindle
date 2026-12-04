@@ -1,0 +1,523 @@
+//! Follows: https://ui.shadcn.com/docs/components/trace
+//!
+//! `Trace`: shadcn/ui's trace, the line the Reasoning, Tool, Terminal and
+//! Plan patterns draw an agent's step on.
+//!
+//! A [`TraceLine`] is an icon (or a [`Spinner`] while running), a title on
+//! one line cut with an ellipsis, and an optional muted description, never
+//! cut. Its [`TraceStatus`] is `Plain`, `Running` (the title shimmers at the
+//! owner's position, [`TraceLine::shimmer`]), `Pending` (drawn at half
+//! strength) or `Error` (icon, title and description in the destructive
+//! colour). Status is never colour alone: a running line has its spinner or
+//! shimmer, a pending one its dimming, and an error one its description
+//! (`exit 1`) or the owner's icon.
+//!
+//! A line the owner gives an open state ([`TraceLine::open`]) is a
+//! collapsible's trigger (`TraceCollapsibleTrigger`): it ends in a chevron
+//! that turns over while open, and a primary press asks the owner to flip
+//! it (`on_toggle`); the owner holds the state and draws the content, a
+//! [`TraceContent`] below the line: indented, muted, after a border line at
+//! its start. Actions (a dismiss button) sit beside the trigger, never
+//! inside it ([`TraceLine::action`]), so their press flips nothing.
+//!
+//! Nothing takes focus: a conversation holds many lines, and the owner
+//! gives the keyboard its own path (a toggle action), an approved gap (G9
+//! of `agents-ui-ai-elements`).
+//!
+//! Brindle addition (G14): `TraceLine::struck`, a cancelled plan step's text struck through.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
+    prelude::FluentBuilder, rems,
+};
+
+use crate::components::shimmer::Shimmer;
+use crate::components::spinner::Spinner;
+use crate::components::{DISABLED_OPACITY, accepts_click, trigger_label};
+use crate::icon::{Icon, IconElement};
+use crate::theme::{ActiveTheme, Tokens};
+
+/// A trace line's status (shadcn's `status`: none, `running`, `pending`,
+/// `error`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TraceStatus {
+    /// No status: done, or a line that has none.
+    #[default]
+    Plain,
+    Running,
+    Pending,
+    Error,
+}
+
+/// The colours a line at `status` draws its icon, title and description
+/// in, and its opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TraceColors {
+    pub icon: Hsla,
+    pub title: Hsla,
+    pub description: Hsla,
+    pub opacity: f32,
+}
+
+/// The colours of a line at `status`: muted icon and description and the
+/// foreground title, all destructive for an error, at half strength while
+/// pending.
+pub fn trace_colors(status: TraceStatus, t: &Tokens) -> TraceColors {
+    let plain = TraceColors {
+        icon: t.muted_foreground,
+        title: t.foreground,
+        description: t.muted_foreground,
+        opacity: 1.,
+    };
+    match status {
+        TraceStatus::Plain | TraceStatus::Running => plain,
+        TraceStatus::Pending => TraceColors {
+            opacity: DISABLED_OPACITY,
+            ..plain
+        },
+        TraceStatus::Error => TraceColors {
+            icon: t.destructive,
+            title: t.destructive,
+            description: t.destructive,
+            opacity: 1.,
+        },
+    }
+}
+
+/// What a line shows before its title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraceIcon {
+    Icon(Icon),
+    /// A spinner at the owner's step.
+    Spinner(u32),
+}
+
+type OnToggle = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+/// One trace line.
+#[derive(IntoElement)]
+pub struct TraceLine {
+    id: Option<ElementId>,
+    icon: TraceIcon,
+    title: SharedString,
+    description: Option<SharedString>,
+    description_icon: Option<Icon>,
+    status: TraceStatus,
+    shimmer: Option<f32>,
+    struck: bool,
+    font: Option<SharedString>,
+    open: Option<bool>,
+    on_toggle: Option<OnToggle>,
+    actions: Vec<AnyElement>,
+}
+
+impl TraceLine {
+    pub fn new(icon: TraceIcon, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: None,
+            icon,
+            title: title.into(),
+            description: None,
+            description_icon: None,
+            status: TraceStatus::Plain,
+            shimmer: None,
+            struck: false,
+            font: None,
+            open: None,
+            on_toggle: None,
+            actions: Vec::new(),
+        }
+    }
+
+    /// The line's id, unique among its siblings: a line that opens needs
+    /// one to take presses.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// The muted words after the title (`+12 −3`, `3 of 7 done`), kept whole.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// An icon after the title, as its description (a high-priority plan
+    /// step's `arrow-up`).
+    pub fn description_icon(mut self, icon: Icon) -> Self {
+        self.description_icon = Some(icon);
+        self
+    }
+
+    pub fn status(mut self, status: TraceStatus) -> Self {
+        self.status = status;
+        self
+    }
+
+    /// A running line's band position, in characters (the owner's clock):
+    /// without one a running line's title is still.
+    pub fn shimmer(mut self, position: f32) -> Self {
+        self.shimmer = Some(position);
+        self
+    }
+
+    /// The title struck through: a cancelled plan step (G14).
+    pub fn struck(mut self, struck: bool) -> Self {
+        self.struck = struck;
+        self
+    }
+
+    /// The family the title is drawn in (a path's code family).
+    pub fn font(mut self, family: impl Into<SharedString>) -> Self {
+        self.font = Some(family.into());
+        self
+    }
+
+    /// Whether the owner's content is open: `None`, the line doesn't open.
+    pub fn open(mut self, open: Option<bool>) -> Self {
+        self.open = open;
+        self
+    }
+
+    /// Called on a primary press on a line that opens, with the state
+    /// asked for: `true` to open.
+    pub fn on_toggle(mut self, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(on_toggle));
+        self
+    }
+
+    /// An action beside the line, outside the part a press flips.
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for TraceLine {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.ui_theme();
+        let colors = trace_colors(self.status, &t);
+        let icon = match self.icon {
+            TraceIcon::Icon(icon) => IconElement::new(icon)
+                .size(rems(1.))
+                .color(colors.icon)
+                .into_any_element(),
+            TraceIcon::Spinner(step) => Spinner::new()
+                .step(step)
+                .size(rems(1.))
+                .color(colors.icon)
+                .into_any_element(),
+        };
+        let title = match (self.status, self.shimmer) {
+            (TraceStatus::Running, Some(position)) => div()
+                .flex_1()
+                .min_w_0()
+                .child(Shimmer::new(crate::one_line(self.title)).position(position))
+                .into_any_element(),
+            _ if self.struck => div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .line_through()
+                .text_color(colors.title)
+                .child(StyledText::new(crate::one_line(self.title)))
+                .into_any_element(),
+            _ => trigger_label(self.title)
+                .text_color(colors.title)
+                .into_any_element(),
+        };
+        let title = div()
+            .debug_selector(|| "trace-title".into())
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .when_some(self.font, |d, family| d.font_family(family))
+            .child(title);
+        let description = self.description.map(|description| {
+            div()
+                .debug_selector(|| "trace-description".into())
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(colors.description)
+                .child(description)
+        });
+        let description_icon = self.description_icon.map(|icon| {
+            div()
+                .debug_selector(|| "trace-description-icon".into())
+                .flex_none()
+                .child(
+                    IconElement::new(icon)
+                        .size(rems(0.875))
+                        .color(colors.description),
+                )
+        });
+        let open = self.open;
+        let chevron = open.map(|open| {
+            div()
+                .debug_selector(|| "trace-chevron".into())
+                .flex_none()
+                .child(
+                    IconElement::new(Icon::ChevronDown)
+                        .size(rems(1.))
+                        .color(colors.icon)
+                        .turn(if open { 0.5 } else { 0. }),
+                )
+        });
+        let foreground = t.foreground;
+        // flex items-center gap-2 py-1 text-sm.
+        let trigger = div()
+            .debug_selector(|| "trace-line".into())
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .py_1()
+            .text_size(rems(0.875))
+            .opacity(colors.opacity)
+            .child(div().flex_none().child(icon))
+            .child(title)
+            .children(description)
+            .children(description_icon)
+            .children(chevron);
+        let trigger = match (open, self.on_toggle) {
+            (Some(open), Some(on_toggle)) => trigger
+                .id(self.id.unwrap_or_else(|| "trace-line".into()))
+                .cursor_pointer()
+                .hover(move |s| s.text_color(foreground))
+                // A press flips the line and moves no focus: the owner's
+                // keyboard stays where it was.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |event, window, cx| {
+                    if accepts_click(event) {
+                        on_toggle(!open, window, cx);
+                    }
+                })
+                .into_any_element(),
+            (_, _) => trigger.into_any_element(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .min_w_0()
+            .child(trigger)
+            .children(
+                self.actions
+                    .into_iter()
+                    .map(|action| div().flex_none().child(action)),
+            )
+    }
+}
+
+/// A line's open content: indented under the line, muted, after a border
+/// line at its start (`TraceCollapsibleContent`).
+#[derive(IntoElement, Default)]
+pub struct TraceContent {
+    children: Vec<AnyElement>,
+}
+
+impl TraceContent {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl ParentElement for TraceContent {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for TraceContent {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.ui_theme();
+        // ml-2 border-l pl-4 text-sm text-muted-foreground.
+        div()
+            .debug_selector(|| "trace-content".into())
+            .ml_2()
+            .pl_4()
+            .border_l_1()
+            .border_color(t.border)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .text_size(rems(0.875))
+            .text_color(t.muted_foreground)
+            .children(self.children)
+    }
+}
+
+/// One muted line of small text in a trace's content (a plan's path, a
+/// count of what was left out), optionally in a code family.
+#[derive(IntoElement)]
+pub struct TraceText {
+    text: SharedString,
+    font: Option<SharedString>,
+}
+
+impl TraceText {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            font: None,
+        }
+    }
+
+    pub fn font(mut self, family: impl Into<SharedString>) -> Self {
+        self.font = Some(family.into());
+        self
+    }
+}
+
+impl RenderOnce for TraceText {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.ui_theme();
+        div()
+            .debug_selector(|| "trace-text".into())
+            .text_size(rems(0.75))
+            .text_color(t.muted_foreground)
+            .whitespace_normal()
+            .when_some(self.font, |d, family| d.font_family(family))
+            .child(self.text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{Context, Modifiers, Pixels, Render, px};
+
+    use super::*;
+    use crate::test_support;
+
+    #[test]
+    fn status_colours() {
+        let t = Tokens::neutral_light();
+        let plain = trace_colors(TraceStatus::Plain, &t);
+        assert_eq!(
+            (plain.icon, plain.title, plain.description, plain.opacity),
+            (t.muted_foreground, t.foreground, t.muted_foreground, 1.)
+        );
+        assert_eq!(trace_colors(TraceStatus::Running, &t), plain);
+        assert_eq!(
+            trace_colors(TraceStatus::Pending, &t).opacity,
+            DISABLED_OPACITY
+        );
+        let error = trace_colors(TraceStatus::Error, &t);
+        assert_eq!(
+            (error.icon, error.title, error.description),
+            (t.destructive, t.destructive, t.destructive)
+        );
+    }
+
+    struct Host(Pixels, &'static str);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(self.0).child(
+                TraceLine::new(TraceIcon::Icon(Icon::Terminal), self.1)
+                    .description("exit 1")
+                    .status(TraceStatus::Running)
+                    .shimmer(2.)
+                    .open(Some(false)),
+            )
+        }
+    }
+
+    fn measure(width: f32, title: &'static str) -> (gpui::Bounds<Pixels>, gpui::Bounds<Pixels>) {
+        let mut app = test_support::app();
+        let (_, cx) = app.add_window_view(move |_, _| Host(px(width), title));
+        cx.run_until_parked();
+        (
+            cx.debug_bounds("trace-title").expect("drawn"),
+            cx.debug_bounds("trace-description").expect("drawn"),
+        )
+    }
+
+    /// The spec's "Running": the title (shimmering) is cut to the room
+    /// left, and the description stays whole.
+    #[test]
+    fn a_long_title_is_cut_and_the_description_kept() {
+        let long = "cargo test --workspace --locked -- --include-ignored and then some more words";
+        let (wide_title, wide_description) = measure(1000., long);
+        let (title, description) = measure(220., long);
+        assert_eq!(
+            description.size, wide_description.size,
+            "the description stays whole"
+        );
+        assert!(title.size.width < wide_title.size.width);
+        assert!(title.right() <= description.left());
+    }
+
+    /// The spec's "A title of several lines": one line high.
+    #[test]
+    fn a_multi_line_title_is_one_line_high() {
+        let (one, _) = measure(800., "cargo test");
+        let (many, _) = measure(
+            800.,
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven",
+        );
+        assert_eq!(many.size.height, one.size.height);
+    }
+
+    struct Toggled {
+        open: Option<bool>,
+        asked: Rc<Cell<Option<bool>>>,
+        dismissed: Rc<Cell<bool>>,
+    }
+
+    impl Render for Toggled {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let (asked, dismissed) = (self.asked.clone(), self.dismissed.clone());
+            div().w(px(300.)).child(
+                TraceLine::new(TraceIcon::Icon(Icon::Route), "Plan: Run the tests")
+                    .id("line")
+                    .open(self.open)
+                    .on_toggle(move |open, _, _| asked.set(Some(open)))
+                    .action(
+                        div()
+                            .id("dismiss")
+                            .debug_selector(|| "dismiss".into())
+                            .size(px(12.))
+                            .on_click(move |_, _, _| dismissed.set(true)),
+                    ),
+            )
+        }
+    }
+
+    /// The spec's "Asked to open" and "Dismiss doesn't open": a press on
+    /// the line asks for the other state; one on an action beside it
+    /// doesn't; a line with no open state has no chevron.
+    #[test]
+    fn a_press_asks_the_owner_and_actions_flip_nothing() {
+        let run = |open: Option<bool>, target: &'static str| {
+            let mut app = test_support::app();
+            let (asked, dismissed) = (Rc::new(Cell::new(None)), Rc::new(Cell::new(false)));
+            let (a, d) = (asked.clone(), dismissed.clone());
+            let (_, cx) = app.add_window_view(move |_, _| Toggled {
+                open,
+                asked: a,
+                dismissed: d,
+            });
+            cx.run_until_parked();
+            let chevron = cx.debug_bounds("trace-chevron").is_some();
+            let at = cx.debug_bounds(target).expect("drawn");
+            cx.simulate_click(at.center(), Modifiers::none());
+            cx.run_until_parked();
+            (asked.get(), dismissed.get(), chevron)
+        };
+        assert_eq!(run(Some(false), "trace-title"), (Some(true), false, true));
+        assert_eq!(run(Some(true), "trace-title"), (Some(false), false, true));
+        assert_eq!(run(Some(false), "dismiss"), (None, true, true));
+        assert_eq!(run(None, "trace-title"), (None, false, false));
+    }
+}

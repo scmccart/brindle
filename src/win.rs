@@ -5,7 +5,8 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::Console::{
-    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE,
+    STD_OUTPUT_HANDLE, SetStdHandle,
 };
 use windows::core::w;
 
@@ -49,7 +50,9 @@ pub fn write_replacing(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<
 pub fn set_app_id() {
     use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
     // SAFETY: sets a process-wide string; nothing else is borrowed.
-    if let Err(err) = unsafe { SetCurrentProcessExplicitAppUserModelID(&windows::core::HSTRING::from(APP_ID)) } {
+    if let Err(err) =
+        unsafe { SetCurrentProcessExplicitAppUserModelID(&windows::core::HSTRING::from(APP_ID)) }
+    {
         log::warn!("setting the AppUserModelID: {err}");
     }
 }
@@ -58,17 +61,32 @@ pub fn set_app_id() {
 /// Start Menu shortcut: `DisplayName` Brindle, and `IconUri` when given.
 pub fn register_app_id(icon: Option<&std::path::Path>) -> windows::core::Result<()> {
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+        RegCreateKeyExW, RegSetValueExW,
     };
     use windows::core::HSTRING;
     let mut key = HKEY::default();
     // SAFETY: creates or opens a key under HKCU; closed below.
     unsafe {
-        RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(APP_ID_KEY), None, None, REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None)
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(APP_ID_KEY),
+            None,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut key,
+            None,
+        )
     }
     .ok()?;
     let set = |name: &str, value: &str| {
-        let data: Vec<u8> = value.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
+        let data: Vec<u8> = value
+            .encode_utf16()
+            .chain(Some(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
         // SAFETY: `key` is open; `data` is a NUL-terminated UTF-16 string.
         unsafe { RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(&data)) }.ok()
     };
@@ -96,16 +114,24 @@ pub fn unregister_app_id() -> windows::core::Result<()> {
 /// family named `family`, in any of its localized names. An `Err` is
 /// DirectWrite failing to answer, not a family that isn't there.
 pub fn has_font_family(family: &str) -> std::io::Result<bool> {
-    use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory};
+    use windows::Win32::Graphics::DirectWrite::{
+        DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
+    };
     let found = || -> windows::core::Result<bool> {
         // SAFETY: plain DirectWrite calls with valid out-pointers.
         unsafe {
             let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut collection = None;
             factory.GetSystemFontCollection(&mut collection, false)?;
-            let Some(collection) = collection else { return Ok(false) };
+            let Some(collection) = collection else {
+                return Ok(false);
+            };
             let (mut index, mut exists) = (0, windows::core::BOOL::default());
-            collection.FindFamilyName(&windows::core::HSTRING::from(family), &mut index, &mut exists)?;
+            collection.FindFamilyName(
+                &windows::core::HSTRING::from(family),
+                &mut index,
+                &mut exists,
+            )?;
             Ok(exists.as_bool())
         }
     };
@@ -129,7 +155,9 @@ pub fn hwnd(window: &gpui::Window) -> Option<windows::Win32::Foundation::HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     // GPUI's own `window_handle` is another thing.
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        RawWindowHandle::Win32(win32) => Some(windows::Win32::Foundation::HWND(win32.hwnd.get() as *mut std::ffi::c_void)),
+        RawWindowHandle::Win32(win32) => Some(windows::Win32::Foundation::HWND(
+            win32.hwnd.get() as *mut std::ffi::c_void
+        )),
         _ => None,
     }
 }
@@ -137,7 +165,8 @@ pub fn hwnd(window: &gpui::Window) -> Option<windows::Win32::Foundation::HWND> {
 /// Whether this process runs elevated (high integrity or above), which
 /// decides its default state directory.
 pub fn elevated() -> Result<bool, String> {
-    brindle_remote_protocol::win::is_elevated().map_err(|error| format!("reading this process's token: {error}"))
+    brindle_remote_protocol::win::is_elevated()
+        .map_err(|error| format!("reading this process's token: {error}"))
 }
 
 /// What [`protect_state_dir`] makes the directory as; it says why.
@@ -173,7 +202,9 @@ pub fn protect_state_dir(dir: &std::path::Path) -> Result<(), String> {
 /// stderr redirected, has printed it already and shows nothing.
 pub fn show_unprinted(text: &str) {
     use windows::Win32::System::Console::GetConsoleWindow;
-    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+    };
     // SAFETY: reads the process's console window; no argument.
     let console = !unsafe { GetConsoleWindow() }.is_invalid();
     // SAFETY: GetStdHandle only reads the process's standard handles.
@@ -184,7 +215,12 @@ pub fn show_unprinted(text: &str) {
     // SAFETY: both strings are NUL-terminated and outlive the call; the box
     // has no owner window.
     unsafe {
-        MessageBoxW(None, &windows::core::HSTRING::from(text), w!("Brindle"), MB_OK | MB_ICONERROR | MB_SETFOREGROUND)
+        MessageBoxW(
+            None,
+            &windows::core::HSTRING::from(text),
+            w!("Brindle"),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        )
     };
 }
 
@@ -244,8 +280,15 @@ mod tests {
     #[test]
     fn a_state_directory_found_unprotected_is_set_aside() {
         for found in [Found::Other, Found::Link, Found::NotDir] {
-            assert_eq!(protected_step(found, super::STATE_DIR_CONTENTS, false), Step::SetAside, "{found:?}");
+            assert_eq!(
+                protected_step(found, super::STATE_DIR_CONTENTS, false),
+                Step::SetAside,
+                "{found:?}"
+            );
         }
-        assert_eq!(protected_step(Found::Matches, super::STATE_DIR_CONTENTS, false), Step::Use);
+        assert_eq!(
+            protected_step(Found::Matches, super::STATE_DIR_CONTENTS, false),
+            Step::Use
+        );
     }
 }

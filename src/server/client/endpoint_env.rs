@@ -38,7 +38,9 @@ pub enum Start {
 pub fn start_of(message: &ToCore) -> Option<Start> {
     match message {
         ToCore::Spawn(Spawn { command: None, .. }) => Some(Start::LoginShell),
-        ToCore::Spawn(Spawn { command: Some(_), .. }) => Some(Start::Program),
+        ToCore::Spawn(Spawn {
+            command: Some(_), ..
+        }) => Some(Start::Program),
         ToCore::SpawnAgent(_) | ToCore::AgentRestart(_) => Some(Start::Program),
         ToCore::Hello(_)
         | ToCore::Data(_)
@@ -99,7 +101,10 @@ impl EndpointEnv {
             Some(LoginEnv::Captured(env)) => Login::Captured(env.clone()),
             Some(LoginEnv::Failed(reason)) => Login::Failed(reason.clone()),
         };
-        Self { exec: host.env.clone(), login }
+        Self {
+            exec: host.env.clone(),
+            login,
+        }
     }
 }
 
@@ -142,33 +147,64 @@ pub struct Merged {
 /// | `NotAsked` | `exec` | `exec` |
 pub fn merged(endpoint: &EndpointEnv, start: Start, own: &BTreeMap<String, String>) -> Merged {
     let (base, fallback) = match (start, &endpoint.login) {
-        (Start::LoginShell, Login::NotAsked | Login::Captured(_) | Login::Failed(_)) => (&endpoint.exec, None),
+        (Start::LoginShell, Login::NotAsked | Login::Captured(_) | Login::Failed(_)) => {
+            (&endpoint.exec, None)
+        }
         (Start::Program, Login::Captured(env)) => (env, None),
-        (Start::Program, Login::Failed(reason)) => (&endpoint.exec, Some(Fallback { reason: reason.clone() })),
+        (Start::Program, Login::Failed(reason)) => (
+            &endpoint.exec,
+            Some(Fallback {
+                reason: reason.clone(),
+            }),
+        ),
         (Start::Program, Login::NotAsked) => (&endpoint.exec, None),
     };
     let mut env = base.clone();
-    env.extend(own.iter().map(|(name, value)| (name.clone(), value.clone())));
+    env.extend(
+        own.iter()
+            .map(|(name, value)| (name.clone(), value.clone())),
+    );
     Merged { env, fallback }
 }
 
 /// `message` with its environment merged for `endpoint`, and the fallback
 /// to show, when it starts a program ([`start_of`]); `None` for every other
 /// message, which goes out as it is.
-pub fn over_endpoint(message: &ToCore, endpoint: &EndpointEnv) -> Option<(ToCore, Option<Fallback>)> {
+pub fn over_endpoint(
+    message: &ToCore,
+    endpoint: &EndpointEnv,
+) -> Option<(ToCore, Option<Fallback>)> {
     let start = start_of(message)?;
     let (message, fallback) = match message {
         ToCore::Spawn(spawn) => {
             let Merged { env, fallback } = merged(endpoint, start, &spawn.env);
-            (ToCore::Spawn(Spawn { env, ..spawn.clone() }), fallback)
+            (
+                ToCore::Spawn(Spawn {
+                    env,
+                    ..spawn.clone()
+                }),
+                fallback,
+            )
         }
         ToCore::SpawnAgent(spawn) => {
             let Merged { env, fallback } = merged(endpoint, start, &spawn.env);
-            (ToCore::SpawnAgent(SpawnAgent { env, ..spawn.clone() }), fallback)
+            (
+                ToCore::SpawnAgent(SpawnAgent {
+                    env,
+                    ..spawn.clone()
+                }),
+                fallback,
+            )
         }
         ToCore::AgentRestart(restart) => {
             let Merged { env, fallback } = merged(endpoint, start, &restart.env);
-            (ToCore::AgentRestart(AgentRestart { env, ..restart.clone() }), fallback)
+            (
+                ToCore::AgentRestart(AgentRestart {
+                    env,
+                    ..restart.clone()
+                }),
+                fallback,
+            )
         }
         ToCore::Hello(_)
         | ToCore::Data(_)
@@ -212,12 +248,15 @@ mod tests {
     use crate::server::Host;
     use brindle_remote_protocol::client;
     use brindle_remote_protocol::client::{
-        AgentFetch, AgentLogin, AgentPermission, AgentPrompt, AgentRequest, Attach, Data, Detach, Hello, Kill, KillTarget, Policy,
-        Reparent, Request, Resize, SessionRef, SetLayout,
+        AgentFetch, AgentLogin, AgentPermission, AgentPrompt, AgentRequest, Attach, Data, Detach,
+        Hello, Kill, KillTarget, Policy, Reparent, Request, Resize, SessionRef, SetLayout,
     };
 
     fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
     }
 
     fn endpoint(login: Login) -> EndpointEnv {
@@ -267,7 +306,14 @@ mod tests {
     }
 
     fn restart(env: BTreeMap<String, String>) -> AgentRestart {
-        AgentRestart { req: 3, session: 7, command: "agy".into(), args: vec!["acp".into()], env, terminals: true }
+        AgentRestart {
+            req: 3,
+            session: 7,
+            command: "agy".into(),
+            args: vec!["acp".into()],
+            env,
+            terminals: true,
+        }
     }
 
     /// Every `ToCore` variant, one each.
@@ -279,19 +325,64 @@ mod tests {
             (ToCore::Hello(Hello::default()), None),
             (ToCore::Spawn(spawn(None)), Some(Start::LoginShell)),
             (ToCore::Spawn(spawn(Some("htop"))), Some(Start::Program)),
-            (ToCore::Data(Data { session: 1, bytes: b"x".to_vec() }), None),
-            (ToCore::Resize(Resize { session: 1, cols: 80, rows: 24, cell_w: 8, cell_h: 16 }), None),
+            (
+                ToCore::Data(Data {
+                    session: 1,
+                    bytes: b"x".to_vec(),
+                }),
+                None,
+            ),
+            (
+                ToCore::Resize(Resize {
+                    session: 1,
+                    cols: 80,
+                    rows: 24,
+                    cell_w: 8,
+                    cell_h: 16,
+                }),
+                None,
+            ),
             (ToCore::Close(session()), None),
-            (ToCore::Attach(Attach { req: 1, session: 1, cols: 80, rows: 24, page: None }), None),
-            (ToCore::Detach(Detach { session: 1, layout: None }), None),
+            (
+                ToCore::Attach(Attach {
+                    req: 1,
+                    session: 1,
+                    cols: 80,
+                    rows: 24,
+                    page: None,
+                }),
+                None,
+            ),
+            (
+                ToCore::Detach(Detach {
+                    session: 1,
+                    layout: None,
+                }),
+                None,
+            ),
             (ToCore::List(request()), None),
-            (ToCore::Kill(Kill { req: 1, target: KillTarget::All }), None),
+            (
+                ToCore::Kill(Kill {
+                    req: 1,
+                    target: KillTarget::All,
+                }),
+                None,
+            ),
             (ToCore::Status(request()), None),
             (ToCore::Stop(request()), None),
             (ToCore::StepDown(request()), None),
-            (ToCore::Reparent(Reparent { session: 1, hwnd: 0 }), None),
+            (
+                ToCore::Reparent(Reparent {
+                    session: 1,
+                    hwnd: 0,
+                }),
+                None,
+            ),
             (ToCore::SetLayout(SetLayout::default()), None),
-            (ToCore::SpawnAgent(spawn_agent(BTreeMap::new())), Some(Start::Program)),
+            (
+                ToCore::SpawnAgent(spawn_agent(BTreeMap::new())),
+                Some(Start::Program),
+            ),
             (ToCore::AgentPrompt(AgentPrompt::text(1, 1, "hi")), None),
             (
                 ToCore::AgentUploadBegin(client::AgentUploadBegin {
@@ -304,20 +395,78 @@ mod tests {
                 }),
                 None,
             ),
-            (ToCore::AgentUploadChunk(client::AgentUploadChunk { session: 1, upload: 1, data: b"t".to_vec() }), None),
-            (ToCore::AgentUploadEnd(client::AgentUploadEnd { req: 1, session: 1, upload: 1 }), None),
             (
-                ToCore::AgentReadAttachment(client::AgentReadAttachment { req: 1, session: 1, id: 1, offset: 0 }),
+                ToCore::AgentUploadChunk(client::AgentUploadChunk {
+                    session: 1,
+                    upload: 1,
+                    data: b"t".to_vec(),
+                }),
                 None,
             ),
-            (ToCore::AgentFindFiles(client::AgentFindFiles { req: 1, session: 1, query: "ma".into() }), None),
+            (
+                ToCore::AgentUploadEnd(client::AgentUploadEnd {
+                    req: 1,
+                    session: 1,
+                    upload: 1,
+                }),
+                None,
+            ),
+            (
+                ToCore::AgentReadAttachment(client::AgentReadAttachment {
+                    req: 1,
+                    session: 1,
+                    id: 1,
+                    offset: 0,
+                }),
+                None,
+            ),
+            (
+                ToCore::AgentFindFiles(client::AgentFindFiles {
+                    req: 1,
+                    session: 1,
+                    query: "ma".into(),
+                }),
+                None,
+            ),
             (ToCore::AgentCancel(session()), None),
-            (ToCore::AgentPermission(AgentPermission { req: 1, session: 1, entry: 1, option: None }), None),
-            (ToCore::AgentUnqueue(AgentRequest { req: 1, session: 1 }), None),
-            (ToCore::AgentResend(AgentRequest { req: 1, session: 1 }), None),
-            (ToCore::AgentRestart(restart(BTreeMap::new())), Some(Start::Program)),
-            (ToCore::AgentLogin(AgentLogin { req: 1, session: 1, method: "m".into() }), None),
-            (ToCore::AgentFetch(AgentFetch { req: 1, session: 1, before: 9, max_bytes: 1024 }), None),
+            (
+                ToCore::AgentPermission(AgentPermission {
+                    req: 1,
+                    session: 1,
+                    entry: 1,
+                    option: None,
+                }),
+                None,
+            ),
+            (
+                ToCore::AgentUnqueue(AgentRequest { req: 1, session: 1 }),
+                None,
+            ),
+            (
+                ToCore::AgentResend(AgentRequest { req: 1, session: 1 }),
+                None,
+            ),
+            (
+                ToCore::AgentRestart(restart(BTreeMap::new())),
+                Some(Start::Program),
+            ),
+            (
+                ToCore::AgentLogin(AgentLogin {
+                    req: 1,
+                    session: 1,
+                    method: "m".into(),
+                }),
+                None,
+            ),
+            (
+                ToCore::AgentFetch(AgentFetch {
+                    req: 1,
+                    session: 1,
+                    before: 9,
+                    max_bytes: 1024,
+                }),
+                None,
+            ),
         ]
     }
 
@@ -327,7 +476,11 @@ mod tests {
         for (message, start) in every_message() {
             assert_eq!(start_of(&message), start, "{message:?}");
             // Exactly the starts are re-encoded.
-            assert_eq!(over_endpoint(&message, &endpoint).is_some(), start.is_some(), "{message:?}");
+            assert_eq!(
+                over_endpoint(&message, &endpoint).is_some(),
+                start.is_some(),
+                "{message:?}"
+            );
         }
     }
 
@@ -337,7 +490,10 @@ mod tests {
         let login = |start| merged(&endpoint(captured()), start, &own);
         // Captured: a program gets the login environment; a login shell the
         // SSH session's, which its own startup files build on.
-        assert_eq!(login(Start::Program).env.get("EDITOR").map(String::as_str), Some("vim"));
+        assert_eq!(
+            login(Start::Program).env.get("EDITOR").map(String::as_str),
+            Some("vim")
+        );
         assert!(!login(Start::Program).env.contains_key("SSH_ONLY"));
         assert_eq!(login(Start::LoginShell).env, endpoint(captured()).exec);
         assert_eq!(login(Start::Program).fallback, None);
@@ -347,14 +503,25 @@ mod tests {
         let failed = endpoint(Login::Failed("it took longer than 10 s".into()));
         let program = merged(&failed, Start::Program, &own);
         assert_eq!(program.env, failed.exec);
-        assert_eq!(program.fallback, Some(Fallback { reason: "it took longer than 10 s".into() }));
+        assert_eq!(
+            program.fallback,
+            Some(Fallback {
+                reason: "it took longer than 10 s".into()
+            })
+        );
         let shell = merged(&failed, Start::LoginShell, &own);
         assert_eq!((shell.env, shell.fallback), (failed.exec.clone(), None));
 
         // Not asked (a container): both get the exec environment, silently.
         let container = endpoint(Login::NotAsked);
         for start in [Start::Program, Start::LoginShell] {
-            assert_eq!(merged(&container, start, &own), Merged { env: container.exec.clone(), fallback: None });
+            assert_eq!(
+                merged(&container, start, &own),
+                Merged {
+                    env: container.exec.clone(),
+                    fallback: None
+                }
+            );
         }
     }
 
@@ -365,7 +532,9 @@ mod tests {
             env: vars(&[("MODEL", "small"), ("PATH", "/opt/bin")]),
             ..Default::default()
         };
-        let own: BTreeMap<String, String> = crate::session_env::child_env(&profile).into_iter().collect();
+        let own: BTreeMap<String, String> = crate::session_env::child_env(&profile)
+            .into_iter()
+            .collect();
         let mut endpoint = endpoint(captured());
         if let Login::Captured(env) = &mut endpoint.login {
             env.insert("TERM".into(), "dumb".into());
@@ -386,7 +555,12 @@ mod tests {
     #[test]
     fn the_endpoints_environment_is_under_the_profiles() {
         let endpoint = EndpointEnv {
-            exec: vars(&[("LANG", "en_GB.UTF-8"), ("HOME", "/home/ubuntu"), ("TERM", "dumb"), ("path", "/lower")]),
+            exec: vars(&[
+                ("LANG", "en_GB.UTF-8"),
+                ("HOME", "/home/ubuntu"),
+                ("TERM", "dumb"),
+                ("path", "/lower"),
+            ]),
             login: Login::NotAsked,
         };
         let profile = Profile {
@@ -394,7 +568,9 @@ mod tests {
             env: vars(&[("FOO", "1"), ("PATH", "/usr/bin")]),
             ..Default::default()
         };
-        let own: BTreeMap<String, String> = crate::session_env::child_env(&profile).into_iter().collect();
+        let own: BTreeMap<String, String> = crate::session_env::child_env(&profile)
+            .into_iter()
+            .collect();
         let env = merged(&endpoint, Start::LoginShell, &own).env;
         assert_eq!(env["LANG"], "en_GB.UTF-8");
         assert_eq!(env["HOME"], "/home/ubuntu");
@@ -404,62 +580,119 @@ mod tests {
         assert_eq!(env["COLORTERM"], "truecolor");
         assert_eq!(env["TERM_PROGRAM"], "Brindle");
         // Linux names: `PATH` doesn't replace `path`, even on Windows.
-        assert_eq!((env["PATH"].as_str(), env["path"].as_str()), ("/usr/bin", "/lower"));
+        assert_eq!(
+            (env["PATH"].as_str(), env["path"].as_str()),
+            ("/usr/bin", "/lower")
+        );
         // Nothing of Brindle's own environment.
         let keys: Vec<&str> = env.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["COLORTERM", "FOO", "HOME", "LANG", "PATH", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "path"]);
+        assert_eq!(
+            keys,
+            [
+                "COLORTERM",
+                "FOO",
+                "HOME",
+                "LANG",
+                "PATH",
+                "TERM",
+                "TERM_PROGRAM",
+                "TERM_PROGRAM_VERSION",
+                "path"
+            ]
+        );
     }
 
     #[test]
     fn the_messages_are_re_encoded_with_the_merged_environment() {
         let endpoint = endpoint(captured());
-        let Some((ToCore::Spawn(merged_spawn), None)) = over_endpoint(&ToCore::Spawn(spawn(Some("htop"))), &endpoint)
+        let Some((ToCore::Spawn(merged_spawn), None)) =
+            over_endpoint(&ToCore::Spawn(spawn(Some("htop"))), &endpoint)
         else {
             panic!("a spawn with a command is re-encoded");
         };
         assert_eq!(merged_spawn.env["EDITOR"], "vim");
         assert_eq!(merged_spawn.env["FOO"], "1");
         assert_eq!(merged_spawn.command.as_deref(), Some("htop"));
-        let Some((ToCore::Spawn(shell), None)) = over_endpoint(&ToCore::Spawn(spawn(None)), &endpoint) else {
+        let Some((ToCore::Spawn(shell), None)) =
+            over_endpoint(&ToCore::Spawn(spawn(None)), &endpoint)
+        else {
             panic!("a spawn with no command is re-encoded");
         };
         assert_eq!(shell.env["SSH_ONLY"], "1");
         assert!(!shell.env.contains_key("EDITOR"));
-        let Some((ToCore::AgentRestart(again), None)) =
-            over_endpoint(&ToCore::AgentRestart(restart(vars(&[("MODEL", "small")]))), &endpoint)
-        else {
+        let Some((ToCore::AgentRestart(again), None)) = over_endpoint(
+            &ToCore::AgentRestart(restart(vars(&[("MODEL", "small")]))),
+            &endpoint,
+        ) else {
             panic!("a restart is re-encoded");
         };
-        assert_eq!((again.env["HOME"].as_str(), again.env["MODEL"].as_str()), ("/home/u", "small"));
-        assert_eq!((again.req, again.session, again.command.as_str()), (3, 7, "agy"));
+        assert_eq!(
+            (again.env["HOME"].as_str(), again.env["MODEL"].as_str()),
+            ("/home/u", "small")
+        );
+        assert_eq!(
+            (again.req, again.session, again.command.as_str()),
+            (3, 7, "agy")
+        );
 
-        let failed = EndpointEnv { login: Login::Failed("why".into()), ..endpoint.clone() };
-        let (_, fallback) = over_endpoint(&ToCore::SpawnAgent(spawn_agent(BTreeMap::new())), &failed).unwrap();
-        assert_eq!(fallback, Some(Fallback { reason: "why".into() }));
+        let failed = EndpointEnv {
+            login: Login::Failed("why".into()),
+            ..endpoint.clone()
+        };
+        let (_, fallback) =
+            over_endpoint(&ToCore::SpawnAgent(spawn_agent(BTreeMap::new())), &failed).unwrap();
+        assert_eq!(
+            fallback,
+            Some(Fallback {
+                reason: "why".into()
+            })
+        );
     }
 
     #[test]
     fn the_host_frame_becomes_the_endpoints_environments() {
-        let host = |login| RelayHost { env: vars(&[("HOME", "/root")]), login, ..Default::default() };
-        assert_eq!(EndpointEnv::from_host(&host(None)), EndpointEnv { exec: vars(&[("HOME", "/root")]), login: Login::NotAsked });
+        let host = |login| RelayHost {
+            env: vars(&[("HOME", "/root")]),
+            login,
+            ..Default::default()
+        };
+        assert_eq!(
+            EndpointEnv::from_host(&host(None)),
+            EndpointEnv {
+                exec: vars(&[("HOME", "/root")]),
+                login: Login::NotAsked
+            }
+        );
         assert_eq!(
             EndpointEnv::from_host(&host(Some(LoginEnv::Captured(vars(&[("A", "1")]))))).login,
             Login::Captured(vars(&[("A", "1")]))
         );
-        assert_eq!(EndpointEnv::from_host(&host(Some(LoginEnv::Failed("x".into())))).login, Login::Failed("x".into()));
+        assert_eq!(
+            EndpointEnv::from_host(&host(Some(LoginEnv::Failed("x".into())))).login,
+            Login::Failed("x".into())
+        );
     }
 
     #[test]
     fn a_fallback_names_the_endpoint_and_why_and_stays_one_line() {
-        let fallback = Fallback { reason: "it took longer than 10 s".into() };
+        let fallback = Fallback {
+            reason: "it took longer than 10 s".into(),
+        };
         assert_eq!(
             fallback.text("A8"),
             "the login shell's environment on A8 wasn't read (it took longer than 10 s), so this program has the SSH session's environment"
         );
         // A reason quoting a startup file's output can't steer the terminal.
-        let hostile = Fallback { reason: "the login shell exited with status 1 before printing it: \x1b]0;pwned\x07x\r\ny".into() };
+        let hostile = Fallback {
+            reason:
+                "the login shell exited with status 1 before printing it: \x1b]0;pwned\x07x\r\ny"
+                    .into(),
+        };
         let line = crate::tab_note::line(&hostile.text("A8"));
-        assert!(!line.contains("\x1b]0") && !line.contains('\x07'), "{line:?}");
+        assert!(
+            !line.contains("\x1b]0") && !line.contains('\x07'),
+            "{line:?}"
+        );
         assert!(line.contains("x; y"), "{line:?}");
     }
 
@@ -472,13 +705,28 @@ mod tests {
                     env = { MODEL = \"small\" }\nremote = { type = \"ssh\", host = \"A8\" }\n";
         let profile = Config::parse(text).unwrap().config.profiles.remove(0);
         let host = Host::Remote(profile.remote.clone().expect("a remote profile"));
-        let request = agent_spawn_request(&profile, &host, None, &OpenedBy::Window, Vec::new(), None, false);
+        let request = agent_spawn_request(
+            &profile,
+            &host,
+            None,
+            &OpenedBy::Window,
+            Vec::new(),
+            None,
+            false,
+        );
         let again = request.clone().restart();
         for login in [captured(), Login::Failed("why".into()), Login::NotAsked] {
             let endpoint = endpoint(login);
-            let spawned = over_endpoint(&ToCore::SpawnAgent(spawn_agent(request.env.clone())), &endpoint).unwrap();
-            let restarted = over_endpoint(&ToCore::AgentRestart(restart(again.env.clone())), &endpoint).unwrap();
-            let (ToCore::SpawnAgent(spawned_message), ToCore::AgentRestart(restarted_message)) = (&spawned.0, &restarted.0)
+            let spawned = over_endpoint(
+                &ToCore::SpawnAgent(spawn_agent(request.env.clone())),
+                &endpoint,
+            )
+            .unwrap();
+            let restarted =
+                over_endpoint(&ToCore::AgentRestart(restart(again.env.clone())), &endpoint)
+                    .unwrap();
+            let (ToCore::SpawnAgent(spawned_message), ToCore::AgentRestart(restarted_message)) =
+                (&spawned.0, &restarted.0)
             else {
                 panic!("both are re-encoded as themselves");
             };

@@ -48,7 +48,11 @@ mod tests {
     }
 
     fn profile(name: &str, theme: Option<&str>) -> Profile {
-        Profile { name: name.into(), theme: theme.map(Into::into), ..Default::default() }
+        Profile {
+            name: name.into(),
+            theme: theme.map(Into::into),
+            ..Default::default()
+        }
     }
 
     fn config() -> Config {
@@ -61,12 +65,21 @@ mod tests {
     /// profile's own theme stands, preview or not.
     #[test]
     fn a_previewed_theme_shows_on_tabs_that_follow_the_global_one() {
-        let (follows, own) = (profile("Shell", None), profile("Logs", Some("gruvbox-dark")));
+        let (follows, own) = (
+            profile("Shell", None),
+            profile("Logs", Some("gruvbox-dark")),
+        );
         let none = Previews::default();
         assert_eq!(none.theme_for(&follows, &config()), theme("brindle-dark"));
         assert_eq!(none.theme_for(&own, &config()), theme("gruvbox-dark"));
-        let previewing = Previews { theme: Some(theme("tokyo-night")), profile: None };
-        assert_eq!(previewing.theme_for(&follows, &config()), theme("tokyo-night"));
+        let previewing = Previews {
+            theme: Some(theme("tokyo-night")),
+            profile: None,
+        };
+        assert_eq!(
+            previewing.theme_for(&follows, &config()),
+            theme("tokyo-night")
+        );
         assert_eq!(previewing.theme_for(&own, &config()), theme("gruvbox-dark"));
     }
 
@@ -74,22 +87,47 @@ mod tests {
     /// name ignoring case; other tabs keep their own.
     #[test]
     fn the_edited_profile_shows_on_its_tabs() {
-        let edited = Profile { font_size: Some(18.0), ..profile("Work", Some("solarized-dark")) };
-        let previews = Previews { theme: None, profile: Some(("work".into(), edited)) };
+        let edited = Profile {
+            font_size: Some(18.0),
+            ..profile("Work", Some("solarized-dark"))
+        };
+        let previews = Previews {
+            theme: None,
+            profile: Some(("work".into(), edited)),
+        };
         let (work, shell) = (profile("Work", None), profile("Shell", None));
-        let preview = previews.profile.as_ref().map(|(_, preview)| preview).expect("a preview");
+        let preview = previews
+            .profile
+            .as_ref()
+            .map(|(_, preview)| preview)
+            .expect("a preview");
         assert!(std::ptr::eq(previews.profile_for(&work), preview));
         assert_eq!(previews.profile_for(&work).font_size, Some(18.0));
         assert!(std::ptr::eq(previews.profile_for(&shell), &shell));
         assert!(std::ptr::eq(Previews::default().profile_for(&work), &work));
         // Its theme then comes from the preview too.
-        assert_eq!(previews.theme_for(previews.profile_for(&work), &config()), theme("solarized-dark"));
+        assert_eq!(
+            previews.theme_for(previews.profile_for(&work), &config()),
+            theme("solarized-dark")
+        );
     }
 
     #[test]
     fn any_preview_counts() {
         assert!(!Previews::default().any());
-        assert!(Previews { theme: Some(theme("brindle-light")), profile: None }.any());
-        assert!(Previews { theme: None, profile: Some(("Shell".into(), profile("Shell", None))) }.any());
+        assert!(
+            Previews {
+                theme: Some(theme("brindle-light")),
+                profile: None
+            }
+            .any()
+        );
+        assert!(
+            Previews {
+                theme: None,
+                profile: Some(("Shell".into(), profile("Shell", None)))
+            }
+            .any()
+        );
     }
 }

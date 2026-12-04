@@ -61,16 +61,17 @@
 //! [`FocusStops`]: crate::primitives::focus_scope::FocusStops
 
 use gpui::{
-    AnyElement, App, ClickEvent, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Refineable, RenderOnce, SharedString, Size, StyleRefinement, Styled,
-    Window, div, prelude::FluentBuilder, px, relative, rems, size,
+    AnyElement, App, ClickEvent, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Refineable, RenderOnce, SharedString, Size,
+    StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px, relative, rems, size,
 };
 
 use crate::components::{ACTIVATION_KEYS, ClickHandler, FocusRing, activates};
 use crate::icon::Icon;
 use crate::primitives::focus_visible::{focus_from_pointer, modality, shows_ring};
 use crate::style::{
-    DIALOG_CLOSE_OPACITY, DIALOG_CLOSE_RADIUS, DIALOG_EDGE_GAP, DIALOG_MAX_WIDTH, dialog_style, focus_ring,
+    DIALOG_CLOSE_OPACITY, DIALOG_CLOSE_RADIUS, DIALOG_EDGE_GAP, DIALOG_MAX_WIDTH, dialog_style,
+    focus_ring,
 };
 use crate::theme::ActiveTheme;
 
@@ -113,7 +114,10 @@ impl Dialog {
 
     /// Shows the close `X`, which runs `on_close` on a primary click, and
     /// on the enter or space key-down while it has focus.
-    pub fn on_close(mut self, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_close(
+        mut self,
+        on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_close = Some(Box::new(on_close));
         self
     }
@@ -188,19 +192,30 @@ impl RenderOnce for Dialog {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title)
                 }))
-                .children(
-                    self.description
-                        .map(|description| div().text_size(rems(0.875)).text_color(style.description).child(description)),
-                )
+                .children(self.description.map(|description| {
+                    div()
+                        .text_size(rems(0.875))
+                        .text_color(style.description)
+                        .child(description)
+                }))
         });
         // DialogFooter: sm:flex-row sm:justify-end gap-2.
-        let footer = (!self.footer.is_empty())
-            .then(|| div().flex().flex_row().justify_end().gap_2().children(self.footer));
+        let footer = (!self.footer.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .children(self.footer)
+        });
 
         // The close button: absolute top-4 right-4 rounded-xs opacity-70
         // hover:opacity-100, a size-4 X. Last, as in shadcn's markup.
         let close = self.on_close.map(|on_close| {
-            let focused = self.close_focus.as_ref().is_some_and(|handle| handle.is_focused(window));
+            let focused = self
+                .close_focus
+                .as_ref()
+                .is_some_and(|handle| handle.is_focused(window));
             let ring_shown = shows_ring(focused, modality(window, cx), false);
             let close = div()
                 .id("ui-dialog-close")
@@ -217,7 +232,9 @@ impl RenderOnce for Dialog {
                 .focus_ring(ring_shown, ring_color, window)
                 .when_some(self.close_focus, |d, handle| {
                     d.track_focus(&handle)
-                        .on_mouse_down(MouseButton::Left, move |_, window, cx| focus_from_pointer(&handle, window, cx))
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            focus_from_pointer(&handle, window, cx)
+                        })
                 });
             activates(close, &ACTIVATION_KEYS, on_close).child(Icon::X.size(rems(1.)))
         });
@@ -246,7 +263,10 @@ impl RenderOnce for Dialog {
         dialog.style().refine(&self.style);
         let viewport = window.viewport_size();
         let rem = window.rem_size();
-        let room = size(dialog_room(viewport.width, rem), dialog_room(viewport.height, rem));
+        let room = size(
+            dialog_room(viewport.width, rem),
+            dialog_room(viewport.height, rem),
+        );
         fit_to_window(dialog.style(), &self.style, room);
         dialog
     }
@@ -309,10 +329,17 @@ mod tests {
     fn builders_fill_the_parts() {
         let dialog = Dialog::new().title("Rename").description("Pick a name");
         assert_eq!(dialog.title.as_ref().map(|s| s.as_ref()), Some("Rename"));
-        assert_eq!(dialog.description.as_ref().map(|s| s.as_ref()), Some("Pick a name"));
+        assert_eq!(
+            dialog.description.as_ref().map(|s| s.as_ref()),
+            Some("Pick a name")
+        );
         // No close handler, no X.
         assert!(dialog.on_close.is_none());
-        let dialog = dialog.on_close(|_, _, _| {}).footer(div()).footer(div()).child(div());
+        let dialog = dialog
+            .on_close(|_, _, _| {})
+            .footer(div())
+            .footer(div())
+            .child(div());
         assert!(dialog.on_close.is_some());
         assert_eq!((dialog.footer.len(), dialog.body.len()), (2, 1));
     }

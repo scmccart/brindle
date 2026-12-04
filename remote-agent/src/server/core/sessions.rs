@@ -90,7 +90,11 @@ const CHECKPOINT_AFTER_BEHIND: u64 = 4 * 1024 * 1024;
 /// [`CHECKPOINT_AFTER_BEHIND`], and the first read that leaves nothing
 /// waiting checkpoints at [`CHECKPOINT_AFTER`] again.
 fn is_due(since: u64, behind: bool) -> bool {
-    let after = if behind { CHECKPOINT_AFTER_BEHIND } else { CHECKPOINT_AFTER };
+    let after = if behind {
+        CHECKPOINT_AFTER_BEHIND
+    } else {
+        CHECKPOINT_AFTER
+    };
     since > after
 }
 
@@ -179,7 +183,10 @@ pub(super) enum Life {
     Starting { spawn: SpawnRequest, hung_up: bool },
     /// An ended agent session started again by `restart`, until its holder
     /// reports the new agent: waiting for a holder, or placed on one.
-    Restarting { restart: Restart, stage: RestartStage },
+    Restarting {
+        restart: Restart,
+        stage: RestartStage,
+    },
     /// Its program runs as `pid`.
     Running { pid: NonZeroU32 },
     /// Its holder was told to hang it up; its `EXITED` follows.
@@ -389,7 +396,9 @@ impl Ownership {
 pub(super) enum Rebuild {
     Ready,
     /// Not until its tail comes, which was `truncated` or not.
-    Pending { truncated: bool },
+    Pending {
+        truncated: bool,
+    },
 }
 
 pub(super) struct Session {
@@ -587,8 +596,11 @@ impl Session {
                 ));
             }
         };
-        let (mut meta, repaired) =
-            adopt_meta(held.session, SessionMeta::from_value(&held.meta), session_key);
+        let (mut meta, repaired) = adopt_meta(
+            held.session,
+            SessionMeta::from_value(&held.meta),
+            session_key,
+        );
         let owner = ClientToken::from_wire(&std::mem::take(&mut meta.owner));
         // An agent session has no grid: it is 0×0 whatever its holder says.
         let (content, (cols, rows)) = match held.mode {
@@ -645,7 +657,11 @@ impl Session {
                     scrollback: spawn.scrollback,
                     started: unix_now(),
                 },
-                Content::Terminal(Box::new(Screen::new(spawn.cols, spawn.rows, spawn.scrollback))),
+                Content::Terminal(Box::new(Screen::new(
+                    spawn.cols,
+                    spawn.rows,
+                    spawn.scrollback,
+                ))),
                 spawn.cols,
                 spawn.rows,
             ),
@@ -717,7 +733,9 @@ pub(super) fn adopt_meta(
         Ok(meta) => return (meta, None),
         Err(fault) => fault,
     };
-    let key_lost = malformed.iter().any(|field| matches!(*field, "key" | "meta"));
+    let key_lost = malformed
+        .iter()
+        .any(|field| matches!(*field, "key" | "meta"));
     let key = if key_lost { fresh_key() } else { read.key };
     let line = format!(
         "session {id}: its stored meta is malformed ({}); adopted detached, with no owner{}",
@@ -760,7 +778,8 @@ pub(super) fn session_key() -> String {
     use std::io::Read as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     let mut bytes = [0u8; 16];
-    let random = std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
+    let random =
+        std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes));
     if random.is_err() {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
@@ -988,7 +1007,8 @@ impl<L: EventLoop> Core<L> {
         let Some(session) = self.sessions.remove(&id) else {
             return;
         };
-        if let (Some(client), Life::Starting { spawn, .. }) = (session.ownership.client(), session.life)
+        if let (Some(client), Life::Starting { spawn, .. }) =
+            (session.ownership.client(), session.life)
         {
             self.send_client(client, error(Some(spawn.answers()), None, message));
         }
@@ -1059,7 +1079,10 @@ impl<L: EventLoop> Core<L> {
     /// answers its `ATTACH`), and an `EXIT` kept for it ends the session
     /// there.
     fn report_lost(&mut self, id: SessionId) {
-        let Some(client) = self.sessions.get(&id).and_then(|session| session.ownership.client())
+        let Some(client) = self
+            .sessions
+            .get(&id)
+            .and_then(|session| session.ownership.client())
         else {
             return;
         };
@@ -1307,7 +1330,14 @@ impl<L: EventLoop> Core<L> {
             return;
         };
         if let Some(client) = session.ownership.client() {
-            self.send_client(client, ToClient::Exit(Exit { session: id, code, lost: None }));
+            self.send_client(
+                client,
+                ToClient::Exit(Exit {
+                    session: id,
+                    code,
+                    lost: None,
+                }),
+            );
         }
     }
 
@@ -1344,7 +1374,14 @@ impl<L: EventLoop> Core<L> {
                 (Life::ExitedAwaitingOwner { code, .. }, SessionKind::Terminal) => {
                     let code = *code;
                     self.sessions.remove(&id);
-                    self.send_client(client, ToClient::Exit(Exit { session: id, code, lost: None }));
+                    self.send_client(
+                        client,
+                        ToClient::Exit(Exit {
+                            session: id,
+                            code,
+                            lost: None,
+                        }),
+                    );
                 }
                 // An agent's log ends with the exit, and its replay with
                 // the session's `EXIT` (decision 7).
@@ -1373,9 +1410,9 @@ impl<L: EventLoop> Core<L> {
             .iter()
             .filter(|(_, session)| match session.ownership {
                 Ownership::AwaitingOwner { .. } => true,
-                Ownership::Attached(_) | Ownership::Lingering { .. } | Ownership::Detached { .. } => {
-                    false
-                }
+                Ownership::Attached(_)
+                | Ownership::Lingering { .. }
+                | Ownership::Detached { .. } => false,
             })
             .map(|(&id, _)| id)
             .collect();
@@ -1527,7 +1564,11 @@ impl<L: EventLoop> Core<L> {
         for waiting in std::mem::take(&mut self.waiting) {
             self.send_client(
                 waiting.client,
-                error(Some(waiting.spawn.answers()), None, "the server is stopping"),
+                error(
+                    Some(waiting.spawn.answers()),
+                    None,
+                    "the server is stopping",
+                ),
             );
         }
         let all: Vec<SessionId> = self.sessions.keys().copied().collect();
@@ -1670,7 +1711,12 @@ impl<L: EventLoop> Core<L> {
 
     /// The session attached to `client` if it is a terminal; an agent
     /// session's `ERROR` says it takes no `what`.
-    fn terminal_session(&mut self, client: Token, id: SessionId, what: &str) -> Option<&mut Session> {
+    fn terminal_session(
+        &mut self,
+        client: Token,
+        id: SessionId,
+        what: &str,
+    ) -> Option<&mut Session> {
         let session = self.client_session(client, id)?;
         match session.kind() {
             SessionKind::Terminal => self.sessions.get_mut(&id),
@@ -1860,7 +1906,11 @@ impl<L: EventLoop> Core<L> {
         };
         let holder = session.holder;
         let meta = session.stored_meta().to_value();
-        match self.holders.get(&holder).and_then(|holder| holder.protocol()) {
+        match self
+            .holders
+            .get(&holder)
+            .and_then(|holder| holder.protocol())
+        {
             Some(protocol) if protocol >= 2 => {
                 // One that couldn't be sent leaves `storing` as it was: no
                 // replay waits on bytes that never went out.
@@ -1872,7 +1922,9 @@ impl<L: EventLoop> Core<L> {
                     session.storing = end;
                 }
             }
-            _ => log!("session {id}: its holder speaks H1 version 1; its owner and policy last only in this core"),
+            _ => log!(
+                "session {id}: its holder speaks H1 version 1; its owner and policy last only in this core"
+            ),
         }
     }
 
@@ -1963,9 +2015,7 @@ impl<L: EventLoop> Core<L> {
         // the client fetches the rest as it needs it.
         let body = match &mut session.content {
             Content::Terminal(screen) => Replay::Screen(screen.render(id)),
-            Content::Agent(agent) => {
-                Replay::Transcript(agent.replay(policy::page_budget(page)))
-            }
+            Content::Agent(agent) => Replay::Transcript(agent.replay(policy::page_budget(page))),
         };
         self.send_client(
             client,
@@ -1999,7 +2049,14 @@ impl<L: EventLoop> Core<L> {
         );
         if let Some(code) = exited {
             self.sessions.remove(&id);
-            return self.send_client(client, ToClient::Exit(Exit { session: id, code, lost: None }));
+            return self.send_client(
+                client,
+                ToClient::Exit(Exit {
+                    session: id,
+                    code,
+                    lost: None,
+                }),
+            );
         }
         // An agent session has no size: an `ATTACH`'s is ignored.
         if resizes
@@ -2069,7 +2126,16 @@ mod tests {
             ..SessionMeta::default()
         };
         let meta = meta.to_value();
-        HeldSession { session: 3, pid: 42, cols: 80, rows: 24, exit: None, meta, truncated, mode: h1::SpawnMode::Pty }
+        HeldSession {
+            session: 3,
+            pid: 42,
+            cols: 80,
+            rows: 24,
+            exit: None,
+            meta,
+            truncated,
+            mode: h1::SpawnMode::Pty,
+        }
     }
 
     #[test]
@@ -2096,7 +2162,10 @@ mod tests {
             scrollback: 100,
             ..SessionMeta::default()
         };
-        let fault = MetaFault { malformed: vec!["owner"], read: read.clone() };
+        let fault = MetaFault {
+            malformed: vec!["owner"],
+            read: read.clone(),
+        };
         let fresh = || -> String { panic!("the key was well formed") };
         let (meta, line) = adopt_meta(3, Err(fault), fresh);
         assert_eq!(
@@ -2109,7 +2178,9 @@ mod tests {
         );
         assert_eq!(
             line.as_deref(),
-            Some("session 3: its stored meta is malformed (owner); adopted detached, with no owner")
+            Some(
+                "session 3: its stored meta is malformed (owner); adopted detached, with no owner"
+            )
         );
     }
 
@@ -2120,16 +2191,25 @@ mod tests {
             scrollback: 100,
             ..SessionMeta::default()
         };
-        let fault = MetaFault { malformed: vec!["key", "started"], read };
+        let fault = MetaFault {
+            malformed: vec!["key", "started"],
+            read,
+        };
         let (meta, line) = adopt_meta(4, Err(fault), || "fresh".to_string());
         assert_eq!((meta.key.as_str(), meta.owner.as_str()), ("fresh", ""));
         assert_eq!((meta.policy, meta.scrollback), (Policy::Detach, 100));
         let line = line.unwrap();
         assert!(line.starts_with("session 4: "), "{line}");
-        assert!(line.contains("(key, started)") && line.ends_with("and a new key"), "{line}");
+        assert!(
+            line.contains("(key, started)") && line.ends_with("and a new key"),
+            "{line}"
+        );
 
         // A meta that isn't an object has no key to keep either.
-        let fault = MetaFault { malformed: vec!["meta"], read: SessionMeta::default() };
+        let fault = MetaFault {
+            malformed: vec!["meta"],
+            read: SessionMeta::default(),
+        };
         let (meta, _) = adopt_meta(5, Err(fault), || "other".to_string());
         assert_eq!(meta.key, "other");
     }
@@ -2152,7 +2232,10 @@ mod tests {
         assert_eq!(session.life, Life::Running { pid: pid(42) });
         // Its owner is taken out of its meta, and put back for its holder.
         assert_eq!(session.owner.as_ref().map(ClientToken::as_str), Some("tok"));
-        assert_eq!((session.meta.key.as_str(), session.meta.owner.as_str()), ("k1", ""));
+        assert_eq!(
+            (session.meta.key.as_str(), session.meta.owner.as_str()),
+            ("k1", "")
+        );
         assert_eq!(session.stored_meta().owner, "tok");
         // No client until its owner comes back, and detached since now.
         assert_eq!(session.ownership, Ownership::AwaitingOwner { since: now });
@@ -2171,11 +2254,25 @@ mod tests {
     #[test]
     fn an_adopted_session_past_the_grid_limits_is_taken_at_them() {
         let now = Instant::now();
-        let huge = adopted(HeldSession { cols: 65535, rows: 65535, ..held(false) }, now);
+        let huge = adopted(
+            HeldSession {
+                cols: 65535,
+                rows: 65535,
+                ..held(false)
+            },
+            now,
+        );
         assert_eq!((huge.cols, huge.rows), (2048, 1024));
         let info = huge.info(3, now);
         assert_eq!((info.cols, info.rows), (2048, 1024));
-        let narrow = adopted(HeldSession { cols: 1, rows: 0, ..held(false) }, now);
+        let narrow = adopted(
+            HeldSession {
+                cols: 1,
+                rows: 0,
+                ..held(false)
+            },
+            now,
+        );
         assert_eq!((narrow.cols, narrow.rows), (10, 1));
     }
 
@@ -2189,24 +2286,51 @@ mod tests {
         let session = adopted(exited, now);
         assert_eq!(
             session.life,
-            Life::ExitedAwaitingOwner { code: Some(3), pid: Some(pid(42)) }
+            Life::ExitedAwaitingOwner {
+                code: Some(3),
+                pid: Some(pid(42))
+            }
         );
         assert!(!session.life.is_listed());
 
-        let refused = Session::adopted(7, HeldSession { pid: 0, ..held(false) }, now);
+        let refused = Session::adopted(
+            7,
+            HeldSession {
+                pid: 0,
+                ..held(false)
+            },
+            now,
+        );
         assert_eq!(
             refused.err().as_deref(),
             Some("session 3: its holder reports it running with no pid; not adopted")
         );
         // An exited one needs none.
-        let exited = HeldSession { pid: 0, exit: Some(h1::ExitStatus { code: None }), ..held(false) };
-        assert_eq!(adopted(exited, now).life, Life::ExitedAwaitingOwner { code: None, pid: None });
+        let exited = HeldSession {
+            pid: 0,
+            exit: Some(h1::ExitStatus { code: None }),
+            ..held(false)
+        };
+        assert_eq!(
+            adopted(exited, now).life,
+            Life::ExitedAwaitingOwner {
+                code: None,
+                pid: None
+            }
+        );
     }
 
     #[test]
     fn a_meta_with_no_owner_adopts_a_session_no_reconnect_gets_back() {
-        let meta = SessionMeta { key: "k1".into(), scrollback: 100, ..SessionMeta::default() };
-        let held = HeldSession { meta: meta.to_value(), ..held(false) };
+        let meta = SessionMeta {
+            key: "k1".into(),
+            scrollback: 100,
+            ..SessionMeta::default()
+        };
+        let held = HeldSession {
+            meta: meta.to_value(),
+            ..held(false)
+        };
         let session = adopted(held, Instant::now());
         assert_eq!(session.owner, None);
         assert_eq!(session.stored_meta().owner, "");
@@ -2237,9 +2361,20 @@ mod tests {
     fn each_life_answers_its_questions() {
         // (life, pid, starting, listed, hung up, live, held)
         let cases = [
-            (Life::starting(terminal(Policy::Kill)), None, true, false, false, false, true),
             (
-                Life::Starting { spawn: terminal(Policy::Kill), hung_up: true },
+                Life::starting(terminal(Policy::Kill)),
+                None,
+                true,
+                false,
+                false,
+                false,
+                true,
+            ),
+            (
+                Life::Starting {
+                    spawn: terminal(Policy::Kill),
+                    hung_up: true,
+                },
                 None,
                 true,
                 false,
@@ -2247,10 +2382,29 @@ mod tests {
                 false,
                 true,
             ),
-            (Life::Running { pid: pid(9) }, Some(pid(9)), false, true, false, true, true),
-            (Life::HungUp { pid: pid(9) }, Some(pid(9)), false, true, true, false, true),
             (
-                Life::ExitedAwaitingOwner { code: Some(0), pid: Some(pid(9)) },
+                Life::Running { pid: pid(9) },
+                Some(pid(9)),
+                false,
+                true,
+                false,
+                true,
+                true,
+            ),
+            (
+                Life::HungUp { pid: pid(9) },
+                Some(pid(9)),
+                false,
+                true,
+                true,
+                false,
+                true,
+            ),
+            (
+                Life::ExitedAwaitingOwner {
+                    code: Some(0),
+                    pid: Some(pid(9)),
+                },
                 Some(pid(9)),
                 false,
                 false,
@@ -2259,12 +2413,44 @@ mod tests {
                 true,
             ),
             // Kept for its conversation: listed, with no program.
-            (Life::AgentEnded { code: Some(1) }, None, false, true, false, false, false),
+            (
+                Life::AgentEnded { code: Some(1) },
+                None,
+                false,
+                true,
+                false,
+                false,
+                false,
+            ),
             // A restart waiting for a holder is in none; a placed one is
             // in its holder (`agents-process-lifecycle` decision 4).
-            (restarting(RestartStage::Waiting), None, true, false, false, false, false),
-            (restarting(RestartStage::Placed { hung_up: false }), None, true, false, false, false, true),
-            (restarting(RestartStage::Placed { hung_up: true }), None, true, false, true, false, true),
+            (
+                restarting(RestartStage::Waiting),
+                None,
+                true,
+                false,
+                false,
+                false,
+                false,
+            ),
+            (
+                restarting(RestartStage::Placed { hung_up: false }),
+                None,
+                true,
+                false,
+                false,
+                false,
+                true,
+            ),
+            (
+                restarting(RestartStage::Placed { hung_up: true }),
+                None,
+                true,
+                false,
+                true,
+                false,
+                true,
+            ),
         ];
         for (life, pid, starting, listed, hung_up, live, held) in cases {
             let answers = (
@@ -2275,7 +2461,11 @@ mod tests {
                 life.is_live(),
                 life.is_held(),
             );
-            assert_eq!(answers, (pid, starting, listed, hung_up, live, held), "{life:?}");
+            assert_eq!(
+                answers,
+                (pid, starting, listed, hung_up, live, held),
+                "{life:?}"
+            );
         }
     }
 
@@ -2330,15 +2520,30 @@ mod tests {
         assert_eq!(running, Life::HungUp { pid: pid(9) });
         assert!(!running.hang_up());
 
-        let mut exited = Life::ExitedAwaitingOwner { code: None, pid: None };
+        let mut exited = Life::ExitedAwaitingOwner {
+            code: None,
+            pid: None,
+        };
         assert!(!exited.hang_up());
 
         // An exit keeps the pid its program had.
         running.exited(Some(1));
-        assert_eq!(running, Life::ExitedAwaitingOwner { code: Some(1), pid: Some(pid(9)) });
+        assert_eq!(
+            running,
+            Life::ExitedAwaitingOwner {
+                code: Some(1),
+                pid: Some(pid(9))
+            }
+        );
         let mut starting = Life::starting(terminal(Policy::Kill));
         starting.exited(None);
-        assert_eq!(starting, Life::ExitedAwaitingOwner { code: None, pid: None });
+        assert_eq!(
+            starting,
+            Life::ExitedAwaitingOwner {
+                code: None,
+                pid: None
+            }
+        );
     }
 
     #[test]
@@ -2348,12 +2553,24 @@ mod tests {
         // (ownership, client, detached since, owner may return)
         let cases = [
             (Ownership::Attached(4), Some(4), None, false),
-            (Ownership::Lingering { until: t1, since: t0 }, None, Some(t0), true),
+            (
+                Ownership::Lingering {
+                    until: t1,
+                    since: t0,
+                },
+                None,
+                Some(t0),
+                true,
+            ),
             (Ownership::AwaitingOwner { since: t0 }, None, Some(t0), true),
             (Ownership::Detached { since: t0 }, None, Some(t0), false),
         ];
         for (ownership, client, since, may_return) in cases {
-            let answers = (ownership.client(), ownership.detached_since(), ownership.owner_may_return());
+            let answers = (
+                ownership.client(),
+                ownership.detached_since(),
+                ownership.owner_may_return(),
+            );
             assert_eq!(answers, (client, since, may_return), "{ownership:?}");
 
             // Once no owner is waited for, it is detached since the same
@@ -2385,7 +2602,10 @@ mod tests {
             started: 1_700_000_000,
             ..SessionMeta::default()
         };
-        let held = HeldSession { meta: meta.to_value(), ..held(false) };
+        let held = HeldSession {
+            meta: meta.to_value(),
+            ..held(false)
+        };
         let mut session = adopted(held, t0);
         let info = session.info(3, t0 + Duration::from_secs(5));
         assert_eq!(
@@ -2412,14 +2632,20 @@ mod tests {
 
         session.ownership = Ownership::Attached(9);
         let info = session.info(3, t0 + Duration::from_secs(5));
-        assert_eq!((info.attached, info.owned, info.detached_secs), (true, false, 0));
+        assert_eq!(
+            (info.attached, info.owned, info.detached_secs),
+            (true, false, 0)
+        );
         assert_eq!(info.layout, None);
 
         // A session let go has no owner to come back.
         session.ownership = Ownership::Detached { since: t0 };
         session.owner = None;
         let info = session.info(3, t0);
-        assert_eq!((info.attached, info.owned, info.detached_secs), (false, false, 0));
+        assert_eq!(
+            (info.attached, info.owned, info.detached_secs),
+            (false, false, 0)
+        );
     }
 
     #[test]
@@ -2438,7 +2664,10 @@ mod tests {
         assert_eq!(command_line(None, &[]), "");
         // Arguments with no command are the login shell's: not shown.
         assert_eq!(command_line(None, &["-l".into()]), "");
-        assert_eq!(command_line(Some("vim"), &["a b".into(), "-R".into()]), "vim a b -R");
+        assert_eq!(
+            command_line(Some("vim"), &["a b".into(), "-R".into()]),
+            "vim a b -R"
+        );
         assert_eq!(command_line(Some("top"), &[]), "top");
     }
 
@@ -2451,7 +2680,10 @@ mod tests {
         assert_eq!(free_id(SessionId::MAX, none), (SessionId::MAX, 1));
         assert_eq!(free_id(0, none), (1, 2));
         assert_eq!(free_id(SessionId::MAX, |id| id == SessionId::MAX), (1, 2));
-        assert_eq!(free_id(SessionId::MAX, |id| id == SessionId::MAX || id == 1), (2, 3));
+        assert_eq!(
+            free_id(SessionId::MAX, |id| id == SessionId::MAX || id == 1),
+            (2, 3)
+        );
     }
 
     #[test]
@@ -2465,7 +2697,10 @@ mod tests {
 
         // Telling the foreground program again also forgets the one told.
         session.active = false;
-        session.foreground = Some(Foreground { name: Some("vim".into()), cwd: None });
+        session.foreground = Some(Foreground {
+            name: Some("vim".into()),
+            cwd: None,
+        });
         let latest = later + Duration::from_millis(250);
         session.tell_foreground(latest);
         assert!(session.active);

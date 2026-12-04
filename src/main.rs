@@ -28,8 +28,8 @@ mod picker;
 mod primary;
 mod queue_marks;
 mod reattach;
-mod session;
 mod server;
+mod session;
 mod session_env;
 mod settings;
 mod settings_dialog;
@@ -52,8 +52,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    App, AppContext as _, Application, BorrowAppContext as _, Bounds, Global, Keystroke, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowOptions, px, size,
+    App, AppContext as _, Application, BorrowAppContext as _, Bounds, Global, Keystroke,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 
 use crate::actions::{Quit, ReloadConfig};
@@ -61,12 +61,12 @@ use crate::agent::model::LaunchChoice;
 use crate::config::{Config, ConfigReport};
 use crate::latency::Latency;
 use crate::reattach::Listing;
-use brindle_remote_protocol::client::SessionInfo;
 use crate::server::hosts::Hosts;
+use crate::session::{PendingWrite, SessionStore, WindowState};
 use crate::settings::Settings;
 use crate::terminal_view::{PointerAction, PointerButton};
-use crate::session::{PendingWrite, SessionStore, WindowState};
 use crate::workspace::{Launch, LaunchRequest, LaunchWith, Workspace};
+use brindle_remote_protocol::client::SessionInfo;
 
 const HELP: &str = "\
 Brindle — a GPU-accelerated terminal
@@ -197,9 +197,16 @@ enum Step {
 /// file this process can open.
 fn attach_file_refusal(path: &std::path::Path) -> Option<String> {
     match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => Some(format!("--attach-file: {} is a directory", path.display())),
-        Ok(_) => std::fs::File::open(path).err().map(|why| format!("--attach-file: {} can't be read: {why}", path.display())),
-        Err(why) => Some(format!("--attach-file: {} can't be read: {why}", path.display())),
+        Ok(meta) if meta.is_dir() => {
+            Some(format!("--attach-file: {} is a directory", path.display()))
+        }
+        Ok(_) => std::fs::File::open(path)
+            .err()
+            .map(|why| format!("--attach-file: {} can't be read: {why}", path.display())),
+        Err(why) => Some(format!(
+            "--attach-file: {} can't be read: {why}",
+            path.display()
+        )),
     }
 }
 
@@ -250,7 +257,9 @@ impl WaitLog {
         let mut waits = self.lock();
         let id = waits.next;
         waits.next += 1;
-        waits.entries.push((id, text.to_string(), WaitState::Pending));
+        waits
+            .entries
+            .push((id, text.to_string(), WaitState::Pending));
         id
     }
 
@@ -430,12 +439,17 @@ impl Command {
     /// The command from an argument list: `None` when it is empty.
     pub fn from_argv(argv: &[String]) -> Option<Self> {
         let (program, args) = argv.split_first()?;
-        Some(Self { program: program.clone(), args: args.to_vec() })
+        Some(Self {
+            program: program.clone(),
+            args: args.to_vec(),
+        })
     }
 
     /// The program followed by its arguments.
     pub fn argv(&self) -> Vec<String> {
-        std::iter::once(self.program.clone()).chain(self.args.iter().cloned()).collect()
+        std::iter::once(self.program.clone())
+            .chain(self.args.iter().cloned())
+            .collect()
     }
 }
 
@@ -525,7 +539,9 @@ impl Args {
             Asked::Window => None,
             Asked::Terminal(launch) => Some(Opening::Tab(LaunchRequest {
                 profile,
-                with: launch.command.clone().map_or(LaunchWith::Profile, |c| LaunchWith::Command(c.program, c.args)),
+                with: launch.command.clone().map_or(LaunchWith::Profile, |c| {
+                    LaunchWith::Command(c.program, c.args)
+                }),
                 cwd: launch.cwd.clone(),
             })),
             Asked::Agent(launch) => Some(Opening::Tab(LaunchRequest {
@@ -536,7 +552,11 @@ impl Args {
                     Some(here) => here.join(d),
                     None => d.clone(),
                 }),
-                with: LaunchWith::Agent { launched_in: here, first: launch.first_prompt(), choose: launch.choose },
+                with: LaunchWith::Agent {
+                    launched_in: here,
+                    first: launch.first_prompt(),
+                    choose: launch.choose,
+                },
             })),
             Asked::Attach(session) => Some(Opening::Attach(*session)),
         }
@@ -545,13 +565,20 @@ impl Args {
     /// A run driven by debug options, which runs on its own beside a
     /// running Brindle instead of handing it the request.
     fn is_debug_run(&self) -> bool {
-        !self.steps.is_empty() || self.dump_after.is_some() || self.latency_log.is_some() || self.latency_bench.is_some()
+        !self.steps.is_empty()
+            || self.dump_after.is_some()
+            || self.latency_log.is_some()
+            || self.latency_bench.is_some()
     }
 
     /// This launch as a request to the running Brindle, made where the
     /// launch runs (`here`) with the launcher's activation `token`.
     fn instance_request(&self, here: Option<PathBuf>, token: Option<String>) -> instance::Request {
-        let mut request = instance::Request { launch_dir: here, activation_token: token, ..Default::default() };
+        let mut request = instance::Request {
+            launch_dir: here,
+            activation_token: token,
+            ..Default::default()
+        };
         match &self.asked {
             Asked::Window => {}
             Asked::Terminal(launch) => {
@@ -647,13 +674,21 @@ fn shell_words(words: &[String], placeholder: &str) -> String {
     if words.is_empty() {
         placeholder.to_string()
     } else {
-        words.iter().map(|w| shell_word(w)).collect::<Vec<_>>().join(" ")
+        words
+            .iter()
+            .map(|w| shell_word(w))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
 /// The value `option` takes: the next argument, or a usage error naming
 /// the option and `what` it needs.
-fn value_of(it: &mut impl Iterator<Item = String>, option: &str, what: &str) -> Result<String, String> {
+fn value_of(
+    it: &mut impl Iterator<Item = String>,
+    option: &str,
+    what: &str,
+) -> Result<String, String> {
     it.next().ok_or_else(|| format!("{option} needs {what}"))
 }
 
@@ -663,7 +698,9 @@ fn prompt_arg(option: &str, value: String) -> Result<PromptArg, String> {
     if value == "-" {
         return Ok(PromptArg::Stdin);
     }
-    FirstPrompt::new(value).map(PromptArg::Text).map_err(|why| format!("{option}: {why}"))
+    FirstPrompt::new(value)
+        .map(PromptArg::Text)
+        .map_err(|why| format!("{option}: {why}"))
 }
 
 /// The arguments, with a leading `~` in a path expanded to `home`, or the
@@ -677,7 +714,10 @@ fn prompt_arg(option: &str, value: String) -> Result<PromptArg, String> {
 /// after it its PROFILE; `-d`, `-e` and `-p` belong to the subcommand: `-e`
 /// to `terminal`, taking every argument after it, and `-p` (a prompt) to
 /// `agent`.
-fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) -> Result<Parsed, String> {
+fn parse_args_from(
+    mut it: impl Iterator<Item = String>,
+    home: Option<&Path>,
+) -> Result<Parsed, String> {
     let mut args = Args::default();
     let (mut install_desktop, mut uninstall_desktop, mut prefix) = (false, false, None);
     let mut subcommand: Option<TabKind> = None;
@@ -698,7 +738,8 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 match SHELL_SCRIPTS.iter().find(|(name, _)| *name == shell) {
                     Some((_, script)) => return Ok(Parsed::Print(Info::ShellScript(script))),
                     None => {
-                        let names: Vec<&str> = SHELL_SCRIPTS.iter().map(|(name, _)| *name).collect();
+                        let names: Vec<&str> =
+                            SHELL_SCRIPTS.iter().map(|(name, _)| *name).collect();
                         return Err(format!(
                             "--shell-integration needs a shell: {} (got {shell:?})",
                             names.join(", ")
@@ -710,11 +751,21 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
             // option below.
             "-p" | "--prompt" if subcommand == Some(TabKind::Agent) => {
                 if agent.prompt.is_some() {
-                    return Err(format!("{arg} was given twice: brindle agent takes one prompt"));
+                    return Err(format!(
+                        "{arg} was given twice: brindle agent takes one prompt"
+                    ));
                 }
-                agent.prompt = Some(prompt_arg(&arg, value_of(it, &arg, "a prompt (- reads it from standard input)")?)?);
+                agent.prompt = Some(prompt_arg(
+                    &arg,
+                    value_of(it, &arg, "a prompt (- reads it from standard input)")?,
+                )?);
             }
-            "--prompt" => return Err("--prompt belongs to brindle agent: brindle agent [PROFILE] --prompt PROMPT".into()),
+            "--prompt" => {
+                return Err(
+                    "--prompt belongs to brindle agent: brindle agent [PROFILE] --prompt PROMPT"
+                        .into(),
+                );
+            }
             // An earlier conversation (OpenSpec change `agents-session-list`
             // decision 8), only after `agent`.
             "-c" | "--continue" | "-r" | "--resume" if subcommand == Some(TabKind::Agent) => {
@@ -725,7 +776,9 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 agent.choose = Some(match (agent.choose, choose) {
                     (None, choose) => choose,
                     (Some(was), now) if was == now => {
-                        return Err(format!("{arg} was given twice: brindle agent continues one conversation"));
+                        return Err(format!(
+                            "{arg} was given twice: brindle agent continues one conversation"
+                        ));
                     }
                     (Some(_), _) => {
                         return Err("-c and -r can't be given together: -c continues the latest conversation, \
@@ -742,19 +795,31 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
             // The flat launch options, removed (decision 3): each says what
             // to type instead, with the user's own values.
             "-p" | "--profile" => {
-                let name = it.next().map_or_else(|| "NAME".to_string(), |name| shell_word(&name));
-                return Err(format!("{arg} was removed: name the profile after the subcommand, as brindle terminal {name}"));
+                let name = it
+                    .next()
+                    .map_or_else(|| "NAME".to_string(), |name| shell_word(&name));
+                return Err(format!(
+                    "{arg} was removed: name the profile after the subcommand, as brindle terminal {name}"
+                ));
             }
             "-d" | "--working-directory" if subcommand.is_none() => {
-                let dir = it.next().map_or_else(|| "DIR".to_string(), |dir| shell_word(&dir));
-                return Err(format!("{arg} belongs to a subcommand now: brindle terminal {arg} {dir}"));
+                let dir = it
+                    .next()
+                    .map_or_else(|| "DIR".to_string(), |dir| shell_word(&dir));
+                return Err(format!(
+                    "{arg} belongs to a subcommand now: brindle terminal {arg} {dir}"
+                ));
             }
             "-e" | "--command" if subcommand.is_none() => {
                 let command = shell_words(&it.collect::<Vec<_>>(), "COMMAND");
-                return Err(format!("{arg} belongs to a subcommand now: brindle terminal {arg} {command}"));
+                return Err(format!(
+                    "{arg} belongs to a subcommand now: brindle terminal {arg} {command}"
+                ));
             }
             "-e" | "--command" if subcommand == Some(TabKind::Agent) => {
-                return Err(format!("an agent runs its profile's command; {arg} belongs to brindle terminal"));
+                return Err(format!(
+                    "an agent runs its profile's command; {arg} belongs to brindle terminal"
+                ));
             }
             "-e" | "--command" => {
                 let rest: Vec<String> = it.collect();
@@ -764,7 +829,10 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 terminal.command = Some(command);
             }
             "-d" | "--working-directory" => {
-                let dir = Some(config::expand_tilde(&value_of(it, &arg, "a directory")?, home));
+                let dir = Some(config::expand_tilde(
+                    &value_of(it, &arg, "a directory")?,
+                    home,
+                ));
                 match subcommand {
                     Some(TabKind::Agent) => agent.cwd = dir,
                     Some(TabKind::Terminal) | None => terminal.cwd = dir,
@@ -773,17 +841,28 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
             "--config" => args.config = Some(PathBuf::from(value_of(it, &arg, "a file")?)),
             "--no-restore" => args.no_restore = true,
             "--attach" if cfg!(not(any(target_os = "linux", windows))) => {
-                return Err("--attach needs the terminal server, which runs only on Linux and Windows".into());
+                return Err(
+                    "--attach needs the terminal server, which runs only on Linux and Windows"
+                        .into(),
+                );
             }
             "--attach" => match it.next().and_then(|id| id.parse().ok()) {
                 Some(id) => attach = Some(id),
-                None => return Err("--attach needs a session id (brindle-remote list prints them)".into()),
+                None => {
+                    return Err(
+                        "--attach needs a session id (brindle-remote list prints them)".into(),
+                    );
+                }
             },
-            "--send" => args.steps.push(Step::Send(unescape(&value_of(it, &arg, "text to type")?))),
+            "--send" => args
+                .steps
+                .push(Step::Send(unescape(&value_of(it, &arg, "text to type")?))),
             "--action" => {
                 let name = value_of(it, &arg, "an action name (see --list-actions)")?;
                 if actions::action_by_name(&name).is_none() {
-                    return Err(format!("{arg}: no action is named {name:?} (see --list-actions)"));
+                    return Err(format!(
+                        "{arg}: no action is named {name:?} (see --list-actions)"
+                    ));
                 }
                 args.steps.push(Step::Action(name));
             }
@@ -796,11 +875,18 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                     "--release" => PointerAction::Release,
                     _ => PointerAction::Hover,
                 };
-                let step = terminal_view::PointerStep::parse(&pos, action).map_err(|why| format!("{arg}: {why}"))?;
+                let step = terminal_view::PointerStep::parse(&pos, action)
+                    .map_err(|why| format!("{arg}: {why}"))?;
                 args.steps.push(Step::Pointer(step));
             }
-            "--find" => args.steps.push(Step::Find(value_of(it, &arg, "text to find")?)),
-            "--wait-for" => args.steps.push(Step::WaitFor(unescape(&value_of(it, &arg, "text to wait for")?))),
+            "--find" => args
+                .steps
+                .push(Step::Find(value_of(it, &arg, "text to find")?)),
+            "--wait-for" => args.steps.push(Step::WaitFor(unescape(&value_of(
+                it,
+                &arg,
+                "text to wait for",
+            )?))),
             "--key" => {
                 let key = value_of(it, &arg, "a keystroke (e.g. shift-tab)")?;
                 let keystroke = Keystroke::parse(&key).map_err(|why| format!("{arg}: {why}"))?;
@@ -814,8 +900,12 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 args.steps.push(Step::AttachFile(path));
             }
             "--modality" => match it.next().as_deref() {
-                Some("pointer") => args.steps.push(Step::Modality(brindle_ui::Modality::Pointer)),
-                Some("keyboard") => args.steps.push(Step::Modality(brindle_ui::Modality::Keyboard)),
+                Some("pointer") => args
+                    .steps
+                    .push(Step::Modality(brindle_ui::Modality::Pointer)),
+                Some("keyboard") => args
+                    .steps
+                    .push(Step::Modality(brindle_ui::Modality::Keyboard)),
                 _ => return Err("--modality needs pointer or keyboard".into()),
             },
             "--step-interval" => match it.next().and_then(|s| s.parse::<f64>().ok()) {
@@ -826,15 +916,24 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                 Some(secs) if secs >= 0.0 && secs.is_finite() => args.dump_after = Some(secs),
                 _ => return Err("--dump-screen-after needs a number of seconds".into()),
             },
-            "--latency-log" => args.latency_log = Some(config::expand_tilde(&value_of(it, &arg, "a file")?, home)),
+            "--latency-log" => {
+                args.latency_log = Some(config::expand_tilde(&value_of(it, &arg, "a file")?, home))
+            }
             "--latency-bench" => match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) if n > 0 => args.latency_bench = Some(n),
                 _ => return Err("--latency-bench needs a positive number of keystrokes".into()),
             },
             "--install-desktop" => install_desktop = true,
             "--uninstall-desktop" => uninstall_desktop = true,
-            "--prefix" => prefix = Some(config::expand_tilde(&value_of(it, &arg, "a directory")?, home)),
-            option if option.starts_with('-') => return Err(format!("unknown argument {option:?}")),
+            "--prefix" => {
+                prefix = Some(config::expand_tilde(
+                    &value_of(it, &arg, "a directory")?,
+                    home,
+                ))
+            }
+            option if option.starts_with('-') => {
+                return Err(format!("unknown argument {option:?}"));
+            }
             // A bare word: the subcommand, then its profile.
             word => match subcommand {
                 None => match word {
@@ -847,10 +946,17 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
                         ));
                     }
                 },
-                Some(TabKind::Terminal) if terminal.profile.is_none() => terminal.profile = Some(word.to_string()),
-                Some(TabKind::Agent) if agent.profile.is_none() => agent.profile = Some(word.to_string()),
+                Some(TabKind::Terminal) if terminal.profile.is_none() => {
+                    terminal.profile = Some(word.to_string())
+                }
+                Some(TabKind::Agent) if agent.profile.is_none() => {
+                    agent.profile = Some(word.to_string())
+                }
                 Some(kind @ (TabKind::Terminal | TabKind::Agent)) => {
-                    return Err(format!("unexpected argument {word:?}: brindle {} takes one profile", kind.word()));
+                    return Err(format!(
+                        "unexpected argument {word:?}: brindle {} takes one profile",
+                        kind.word()
+                    ));
                 }
             },
         }
@@ -867,7 +973,8 @@ fn parse_args_from(mut it: impl Iterator<Item = String>, home: Option<&Path>) ->
         (None, Some(session)) => Asked::Attach(session),
         (None, None) => Asked::Window,
     };
-    args.desktop = desktop::request(install_desktop, uninstall_desktop, prefix).map_err(str::to_string)?;
+    args.desktop =
+        desktop::request(install_desktop, uninstall_desktop, prefix).map_err(str::to_string)?;
     Ok(Parsed::Run(Box::new(args)))
 }
 
@@ -901,8 +1008,7 @@ fn show_unprinted(text: &str) {
 
 /// What `-p -` says when standard input is a terminal: it would wait for
 /// typing, so it is refused at once.
-const STDIN_IS_A_TERMINAL: &str =
-    "-p - reads the prompt from standard input, which is a terminal; redirect a file or pipe into it";
+const STDIN_IS_A_TERMINAL: &str = "-p - reads the prompt from standard input, which is a terminal; redirect a file or pipe into it";
 
 /// Reads `-p -`'s prompt from standard input, or the usage error: refused
 /// at once when it is a terminal or absent, else at most
@@ -971,7 +1077,9 @@ fn launch_state_dir() -> Result<PathBuf, String> {
     let mut env = session::StateEnv::read();
     match elevation() {
         Ok(elevated) => env.elevated = elevated,
-        Err(why) if session::depends_on_elevation(&env) => return Err(session::unknown_elevation_notice(&why)),
+        Err(why) if session::depends_on_elevation(&env) => {
+            return Err(session::unknown_elevation_notice(&why));
+        }
         // A named directory is used whatever the level.
         Err(_) => {}
     }
@@ -983,12 +1091,19 @@ fn launch_state_dir() -> Result<PathBuf, String> {
 }
 
 fn unescape(s: &str) -> String {
-    s.replace("\\r", "\r").replace("\\n", "\n").replace("\\e", "\x1b").replace("\\t", "\t")
+    s.replace("\\r", "\r")
+        .replace("\\n", "\n")
+        .replace("\\e", "\x1b")
+        .replace("\\t", "\t")
 }
 
 /// Opens Brindle's window on what `launch` asks for. `origin` is this
 /// Brindle's id in its tabs' layouts ([`layout::origin_id`]).
-pub fn open_window(launch: Launch, origin: gpui::SharedString, cx: &mut App) -> Option<gpui::WindowHandle<Workspace>> {
+pub fn open_window(
+    launch: Launch,
+    origin: gpui::SharedString,
+    cx: &mut App,
+) -> Option<gpui::WindowHandle<Workspace>> {
     let (mut width, mut height, mut maximized) = (1000.0, 660.0, false);
     if let Launch::Restore(state) = &launch {
         width = state.width.unwrap_or(width).max(session::MIN_SIZE.0);
@@ -997,7 +1112,11 @@ pub fn open_window(launch: Launch, origin: gpui::SharedString, cx: &mut App) -> 
     }
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
     let options = WindowOptions {
-        window_bounds: Some(if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
+        window_bounds: Some(if maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        }),
         titlebar: Some(gpui::TitlebarOptions {
             title: Some("Brindle".into()),
             appears_transparent: true,
@@ -1009,7 +1128,9 @@ pub fn open_window(launch: Launch, origin: gpui::SharedString, cx: &mut App) -> 
         app_id: Some("brindle".into()),
         ..Default::default()
     };
-    match cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(launch, origin, window, cx))) {
+    match cx.open_window(options, |window, cx| {
+        cx.new(|cx| Workspace::new(launch, origin, window, cx))
+    }) {
         Ok(handle) => {
             cx.activate(true);
             Some(handle)
@@ -1056,8 +1177,14 @@ fn start_config_reloads(cx: &mut App) {
                 batch.push(more);
             }
             let renames = merge_renames(batch);
-            let (config, report) = cx.background_executor().spawn(async { Config::load_or_default() }).await;
-            if cx.update(|cx| apply_config(config, report, &renames, cx)).is_err() {
+            let (config, report) = cx
+                .background_executor()
+                .spawn(async { Config::load_or_default() })
+                .await;
+            if cx
+                .update(|cx| apply_config(config, report, &renames, cx))
+                .is_err()
+            {
                 break;
             }
         }
@@ -1084,7 +1211,9 @@ fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String
     bind_keys(cx);
     for window in cx.windows() {
         if let Some(window) = window.downcast::<Workspace>() {
-            window.update(cx, |workspace, _, cx| workspace.apply_config(renames, cx)).ok();
+            window
+                .update(cx, |workspace, _, cx| workspace.apply_config(renames, cx))
+                .ok();
         }
     }
     keep_hosts_connected(cx);
@@ -1146,27 +1275,42 @@ fn keep_hosts_connected(cx: &mut App) {
 fn hosts_changed(cx: &mut App) {
     for window in cx.windows() {
         if let Some(window) = window.downcast::<Workspace>() {
-            window.update(cx, |workspace, window, cx| workspace.hosts_changed(window, cx)).ok();
+            window
+                .update(cx, |workspace, window, cx| {
+                    workspace.hosts_changed(window, cx)
+                })
+                .ok();
         }
     }
 }
 
 fn config_mtime() -> Option<SystemTime> {
-    std::fs::metadata(Config::path()).and_then(|m| m.modified()).ok()
+    std::fs::metadata(Config::path())
+        .and_then(|m| m.modified())
+        .ok()
 }
 
 /// Reloads the config whenever the file changes on disk: stats it once a
 /// second on the background executor.
 fn watch_config(cx: &mut App) {
     cx.spawn(async move |cx| {
-        let mut last = cx.background_executor().spawn(async { config_mtime() }).await;
+        let mut last = cx
+            .background_executor()
+            .spawn(async { config_mtime() })
+            .await;
         loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let now = cx.background_executor().spawn(async { config_mtime() }).await;
+            let now = cx
+                .background_executor()
+                .spawn(async { config_mtime() })
+                .await;
             if now != last {
                 last = now;
                 log::info!("config changed, reloading");
-                if cx.update(|cx| request_config_reload(Vec::new(), cx)).is_err() {
+                if cx
+                    .update(|cx| request_config_reload(Vec::new(), cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -1211,16 +1355,30 @@ fn take_launches(
 ) {
     use futures::StreamExt as _;
     cx.spawn(async move |cx| {
-        while let Some(Forwarded { request, listing, reply }) = requests.next().await {
+        while let Some(Forwarded {
+            request,
+            listing,
+            reply,
+        }) = requests.next().await
+        {
             let answer = window
                 .update(cx, |ws, window, cx| {
                     let settings = Settings::get(cx);
-                    match forwarded_launch(&request, &listing, &settings.config, settings.has_config_error()) {
+                    match forwarded_launch(
+                        &request,
+                        &listing,
+                        &settings.config,
+                        settings.has_config_error(),
+                    ) {
                         Ok(launch) => {
                             if let Some(launch) = launch {
                                 ws.open(launch, window, cx);
                             }
-                            notify::activation::raise(window, request.activation_token.as_deref(), cx);
+                            notify::activation::raise(
+                                window,
+                                request.activation_token.as_deref(),
+                                cx,
+                            );
                             instance::Answer::Accepted
                         }
                         Err(refusal) => {
@@ -1248,21 +1406,36 @@ fn forwarded_launch(
 ) -> Result<Option<Launch>, Refusal> {
     match request.asked().map_err(Refusal::Other)? {
         instance::Forward::Raise => Ok(None),
-        instance::Forward::Attach(session) => {
-            Ok(Some(Launch::Attach { session, target: Box::new(listing.attach_target(session)) }))
-        }
+        instance::Forward::Attach(session) => Ok(Some(Launch::Attach {
+            session,
+            target: Box::new(listing.attach_target(session)),
+        })),
         instance::Forward::Terminal(launch) => {
-            let profile = workspace::profile_for(config, TabKind::Terminal, launch.profile.as_deref(), config_error)
-                .map_err(Refusal::Usage)?;
+            let profile = workspace::profile_for(
+                config,
+                TabKind::Terminal,
+                launch.profile.as_deref(),
+                config_error,
+            )
+            .map_err(Refusal::Usage)?;
             // A command starts where it was typed, unless `-d` says
             // otherwise.
-            let cwd = launch.cwd.or_else(|| launch.command.as_ref().and(request.launch_dir.clone()));
-            let with = launch.command.map_or(LaunchWith::Profile, |c| LaunchWith::Command(c.program, c.args));
+            let cwd = launch
+                .cwd
+                .or_else(|| launch.command.as_ref().and(request.launch_dir.clone()));
+            let with = launch.command.map_or(LaunchWith::Profile, |c| {
+                LaunchWith::Command(c.program, c.args)
+            });
             Ok(Some(Launch::Request(LaunchRequest { profile, with, cwd })))
         }
         instance::Forward::Agent(launch) => {
-            let profile = workspace::profile_for(config, TabKind::Agent, launch.profile.as_deref(), config_error)
-                .map_err(Refusal::Usage)?;
+            let profile = workspace::profile_for(
+                config,
+                TabKind::Agent,
+                launch.profile.as_deref(),
+                config_error,
+            )
+            .map_err(Refusal::Usage)?;
             // `-d` was made absolute where the launch ran; without it, the
             // profile's `cwd`, else that directory.
             let with = LaunchWith::Agent {
@@ -1270,7 +1443,11 @@ fn forwarded_launch(
                 first: launch.first_prompt(),
                 choose: launch.choose,
             };
-            Ok(Some(Launch::Request(LaunchRequest { profile, with, cwd: launch.cwd })))
+            Ok(Some(Launch::Request(LaunchRequest {
+                profile,
+                with,
+                cwd: launch.cwd,
+            })))
         }
     }
 }
@@ -1278,12 +1455,24 @@ fn forwarded_launch(
 /// The profile a launch that opens its own tab opens with: a terminal
 /// launch's, checked against `config` ([`workspace::profile_for`]), else
 /// the default one.
-fn launch_profile(asked: &Asked, config: &Config, config_error: bool) -> Result<usize, workspace::LaunchRefusal> {
+fn launch_profile(
+    asked: &Asked,
+    config: &Config,
+    config_error: bool,
+) -> Result<usize, workspace::LaunchRefusal> {
     match asked {
-        Asked::Terminal(launch) => {
-            workspace::profile_for(config, TabKind::Terminal, launch.profile.as_deref(), config_error)
-        }
-        Asked::Agent(launch) => workspace::profile_for(config, TabKind::Agent, launch.profile.as_deref(), config_error),
+        Asked::Terminal(launch) => workspace::profile_for(
+            config,
+            TabKind::Terminal,
+            launch.profile.as_deref(),
+            config_error,
+        ),
+        Asked::Agent(launch) => workspace::profile_for(
+            config,
+            TabKind::Agent,
+            launch.profile.as_deref(),
+            config_error,
+        ),
         Asked::Window | Asked::Attach(_) => Ok(config.default_profile_index()),
     }
 }
@@ -1322,9 +1511,11 @@ fn startup_launch(
         Some(Opening::Tab(_)) | None => None,
     };
     let detached: Vec<SessionInfo> = match listing {
-        Listing::Listed(sessions) if restoring => {
-            sessions.iter().filter(|s| !s.attached && Some(s.session) != attach).cloned().collect()
-        }
+        Listing::Listed(sessions) if restoring => sessions
+            .iter()
+            .filter(|s| !s.attached && Some(s.session) != attach)
+            .cloned()
+            .collect(),
         Listing::Listed(_) | Listing::Failed(_) | Listing::Skipped => Vec::new(),
     };
     let restored = if restoring {
@@ -1332,7 +1523,9 @@ fn startup_launch(
             Listing::Listed(_) => {
                 // A local copy: the global is the shell's to set.
                 let alive = reattach::Detached::new(detached.clone());
-                recorded.and_then(|window| session::drop_lost_zones(window, |recorded| alive.has(recorded)))
+                recorded.and_then(|window| {
+                    session::drop_lost_zones(window, |recorded| alive.has(recorded))
+                })
             }
             Listing::Failed(_) | Listing::Skipped => recorded,
         }
@@ -1340,11 +1533,18 @@ fn startup_launch(
         None
     };
     let asked = asked.map(|asked| match asked {
-        Opening::Attach(session) => Launch::Attach { session, target: Box::new(listing.attach_target(session)) },
+        Opening::Attach(session) => Launch::Attach {
+            session,
+            target: Box::new(listing.attach_target(session)),
+        },
         Opening::Tab(request) => Launch::Request(request),
     });
     match restored {
-        Some(window) => Startup { detached, first: Launch::Restore(window), then: asked },
+        Some(window) => Startup {
+            detached,
+            first: Launch::Restore(window),
+            then: asked,
+        },
         None => Startup {
             detached,
             first: asked.unwrap_or_else(|| Launch::Request(LaunchRequest::profile(profile))),
@@ -1361,7 +1561,15 @@ const LAUNCH_LISTING: &str = "BRINDLE_TEST_LAUNCH_LISTING";
 /// `--list-fault-switches` prints them: all three in a debug build, none in a
 /// release build, which never reads them.
 fn fault_switches() -> &'static [&'static str] {
-    if cfg!(debug_assertions) { &[zone_feed::SINK_PANIC, LAUNCH_LISTING, server::SESSION_START_DELAY] } else { &[] }
+    if cfg!(debug_assertions) {
+        &[
+            zone_feed::SINK_PANIC,
+            LAUNCH_LISTING,
+            server::SESSION_START_DELAY,
+        ]
+    } else {
+        &[]
+    }
 }
 
 /// `BRINDLE_TEST_LAUNCH_LISTING` (debug builds only, `process R20`): what
@@ -1381,9 +1589,10 @@ enum TestListing {
 fn test_listing(value: Option<&str>) -> Option<TestListing> {
     match value? {
         "fail" => Some(TestListing::Fail),
-        millis if !millis.is_empty() && millis.bytes().all(|b| b.is_ascii_digit()) => {
-            millis.parse().ok().map(|millis| TestListing::Delay(Duration::from_millis(millis)))
-        }
+        millis if !millis.is_empty() && millis.bytes().all(|b| b.is_ascii_digit()) => millis
+            .parse()
+            .ok()
+            .map(|millis| TestListing::Delay(Duration::from_millis(millis))),
         _ => None,
     }
 }
@@ -1425,7 +1634,11 @@ struct LaunchReads {
 /// sessions when the launch restores or attaches, and the recorded window
 /// when it restores (from the state directory `restore_from` names).
 fn read_launch(restore_from: Option<&Path>, attach: bool) -> LaunchReads {
-    let listing = if restore_from.is_some() || attach { launch_listing() } else { Listing::Skipped };
+    let listing = if restore_from.is_some() || attach {
+        launch_listing()
+    } else {
+        Listing::Skipped
+    };
     let recorded = restore_from.and_then(recorded_window);
     LaunchReads { listing, recorded }
 }
@@ -1464,16 +1677,23 @@ fn recorded_window(state_dir: &Path) -> Option<WindowState> {
 /// returned channel. When no thread can be started, the reads run here, on
 /// the main thread before GPUI starts, where nothing waits on them yet
 /// (design.md decision 1).
-fn start_launch_reads(restore_from: Option<&Path>, attach: bool) -> futures::channel::oneshot::Receiver<LaunchReads> {
+fn start_launch_reads(
+    restore_from: Option<&Path>,
+    attach: bool,
+) -> futures::channel::oneshot::Receiver<LaunchReads> {
     let (answer, answered) = futures::channel::oneshot::channel();
     let dir = restore_from.map(Path::to_path_buf);
-    let spawned = std::thread::Builder::new().name("launch-list".into()).spawn(move || {
-        answer.send(read_launch(dir.as_deref(), attach)).ok();
-    });
+    let spawned = std::thread::Builder::new()
+        .name("launch-list".into())
+        .spawn(move || {
+            answer.send(read_launch(dir.as_deref(), attach)).ok();
+        });
     match spawned {
         Ok(_) => answered,
         Err(error) => {
-            log::warn!("no launch-list thread ({error}): listing sessions before the window can start");
+            log::warn!(
+                "no launch-list thread ({error}): listing sessions before the window can start"
+            );
             let (answer, answered) = futures::channel::oneshot::channel();
             answer.send(read_launch(restore_from, attach)).ok();
             answered
@@ -1492,7 +1712,9 @@ fn sweep_launch_hosts(window: gpui::WindowHandle<Workspace>, cx: &mut App) {
     {
         use futures::StreamExt as _;
 
-        let restored = window.update(cx, |ws, _, _| ws.restored_hosts().to_vec()).unwrap_or_default();
+        let restored = window
+            .update(cx, |ws, _, _| ws.restored_hosts().to_vec())
+            .unwrap_or_default();
         let hosts = reattach::launch_hosts(&restored, &Settings::get(cx).config);
         if hosts.is_empty() {
             return;
@@ -1500,13 +1722,15 @@ fn sweep_launch_hosts(window: gpui::WindowHandle<Workspace>, cx: &mut App) {
         let (listed, mut listings) = futures::channel::mpsc::unbounded();
         for host in hosts {
             let listed = listed.clone();
-            let spawned = std::thread::Builder::new().name("launch-connect".into()).spawn(move || {
-                let named = host.clone();
-                let hook: server::client::ListingHook = Box::new(move |sessions| {
-                    listed.unbounded_send((named, sessions)).ok();
+            let spawned = std::thread::Builder::new()
+                .name("launch-connect".into())
+                .spawn(move || {
+                    let named = host.clone();
+                    let hook: server::client::ListingHook = Box::new(move |sessions| {
+                        listed.unbounded_send((named, sessions)).ok();
+                    });
+                    server::client::when_listed(&host, hook);
                 });
-                server::client::when_listed(&host, hook);
-            });
             if let Err(error) = spawned {
                 log::warn!("not connecting at launch: {error}");
             }
@@ -1515,7 +1739,11 @@ fn sweep_launch_hosts(window: gpui::WindowHandle<Workspace>, cx: &mut App) {
         drop(listed);
         cx.spawn(async move |cx| {
             while let Some((host, sessions)) = listings.next().await {
-                window.update(cx, |ws, window, cx| ws.attach_swept(host, sessions, window, cx)).ok();
+                window
+                    .update(cx, |ws, window, cx| {
+                        ws.attach_swept(host, sessions, window, cx)
+                    })
+                    .ok();
             }
         })
         .detach();
@@ -1532,12 +1760,19 @@ fn sweep_launch_hosts(window: gpui::WindowHandle<Workspace>, cx: &mut App) {
 fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
     fn pending(file: &session::StateFile, cx: &mut App) -> Option<String> {
         let outcome = cx.update_global(|store: &mut SessionStore, _| {
-            if store.is_owner() { store.pending_write() } else { PendingWrite::Nothing }
+            if store.is_owner() {
+                store.pending_write()
+            } else {
+                PendingWrite::Nothing
+            }
         });
         match outcome {
             PendingWrite::Write(text) => Some(text),
             PendingWrite::Unserializable(err) => {
-                log::warn!("not writing session state to {}: it can't be serialized: {err}", file.path().display());
+                log::warn!(
+                    "not writing session state to {}: it can't be serialized: {err}",
+                    file.path().display()
+                );
                 None
             }
             PendingWrite::Nothing | PendingWrite::StillUnserializable => None,
@@ -1545,7 +1780,10 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
     }
     fn write(file: &session::StateFile, text: &str, ticket: u64) {
         if let Err(err) = file.write(text, ticket) {
-            log::warn!("could not write session state to {}: {err}", file.path().display());
+            log::warn!(
+                "could not write session state to {}: {err}",
+                file.path().display()
+            );
         }
     }
     // One ordering for the tick's background writes and the last one. No
@@ -1568,10 +1806,14 @@ fn record_session(state_dir: Option<PathBuf>, cx: &mut App) {
                 break;
             }
             let Some(ticking) = &ticking else { continue };
-            let Ok(text) = cx.update(|cx| pending(ticking, cx)) else { break };
+            let Ok(text) = cx.update(|cx| pending(ticking, cx)) else {
+                break;
+            };
             if let Some(text) = text {
                 let (file, ticket) = (ticking.clone(), ticking.ticket());
-                cx.background_executor().spawn(async move { write(&file, &text, ticket) }).detach();
+                cx.background_executor()
+                    .spawn(async move { write(&file, &text, ticket) })
+                    .detach();
             }
         }
     })
@@ -1655,12 +1897,18 @@ fn session_lock(state_dir: &Path, args: &Args) -> Option<session::Lock> {
 
 fn main() {
     let started = Instant::now();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("brindle=info,warn"))
-        .init();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("brindle=info,warn"),
+    )
+    .init();
     let mut args = parse_args();
     // `-p -`: the prompt is read here, before the config, the hand-off or
     // any window, so a refusal opens nothing.
-    if let Asked::Agent(AgentLaunch { prompt: Some(prompt @ PromptArg::Stdin), .. }) = &mut args.asked {
+    if let Asked::Agent(AgentLaunch {
+        prompt: Some(prompt @ PromptArg::Stdin),
+        ..
+    }) = &mut args.asked
+    {
         match read_stdin_prompt() {
             Ok(text) => *prompt = PromptArg::Text(text),
             Err(why) => usage_error(&why),
@@ -1692,7 +1940,10 @@ fn main() {
     let lock = match &state_dir {
         Some(state_dir) => session_lock(state_dir, &args),
         None => {
-            log::warn!("no state directory: running on its own, without restoring or recording ({})", notices.join("; "));
+            log::warn!(
+                "no state directory: running on its own, without restoring or recording ({})",
+                notices.join("; ")
+            );
             None
         }
     };
@@ -1710,14 +1961,25 @@ fn main() {
     {
         let handler = move |request: instance::Request| {
             // Listed here, off the UI thread.
-            let listing = request.attach.map_or(Listing::Skipped, |_| running_sessions());
+            let listing = request
+                .attach
+                .map_or(Listing::Skipped, |_| running_sessions());
             let (reply, answer) = std::sync::mpsc::channel();
-            if forwarded.unbounded_send(Forwarded { request, listing, reply }).is_err() {
+            if forwarded
+                .unbounded_send(Forwarded {
+                    request,
+                    listing,
+                    reply,
+                })
+                .is_err()
+            {
                 return instance::Answer::Refused("Brindle is quitting".into());
             }
             answer
                 .recv_timeout(instance::FORWARD_LIMIT)
-                .unwrap_or_else(|_| instance::Answer::Refused("Brindle didn't take the request in time".into()))
+                .unwrap_or_else(|_| {
+                    instance::Answer::Refused("Brindle didn't take the request in time".into())
+                })
         };
         match instance::listen(state_dir, Box::new(handler)) {
             Ok(path) => {
@@ -1875,7 +2137,9 @@ fn main() {
     // next launch wouldn't open it as a tab.
     #[cfg(any(target_os = "linux", windows))]
     if !server::client::flush(server::client::QUIT_FLUSH) {
-        log::info!("quitting before every terminal server connection had written what its tabs sent");
+        log::info!(
+            "quitting before every terminal server connection had written what its tabs sent"
+        );
     }
 }
 
@@ -1909,8 +2173,12 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
             if let Step::Action(name) = &step {
                 // Not inside the workspace's update either: the draw
                 // renders the workspace, which that update leases.
-                let action = actions::action_by_name(name).expect("checked when the arguments were parsed");
-                cx.update_window(window.into(), move |_, window, cx| dispatch_step_action(window, action, cx)).ok();
+                let action =
+                    actions::action_by_name(name).expect("checked when the arguments were parsed");
+                cx.update_window(window.into(), move |_, window, cx| {
+                    dispatch_step_action(window, action, cx)
+                })
+                .ok();
                 continue;
             }
             window
@@ -1937,7 +2205,9 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
     .detach();
     if let Some(secs) = args.dump_after {
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(Duration::from_secs_f64(secs)).await;
+            cx.background_executor()
+                .timer(Duration::from_secs_f64(secs))
+                .await;
             console_output();
             window
                 .update(cx, |ws, window, cx| {
@@ -1984,7 +2254,10 @@ async fn wait_for_text(
     let deadline = std::time::Instant::now() + limit;
     let id = waits.begin(text);
     loop {
-        let shown = window.update(cx, |ws, _, cx| ws.active_screen_text(cx).is_some_and(|screen| screen.contains(text)));
+        let shown = window.update(cx, |ws, _, cx| {
+            ws.active_screen_text(cx)
+                .is_some_and(|screen| screen.contains(text))
+        });
         match shown {
             // A closed window has nothing to wait for.
             Ok(true) | Err(_) => {
@@ -1996,7 +2269,11 @@ async fn wait_for_text(
                 waits.set(id, WaitState::TimedOut);
                 return;
             }
-            Ok(false) => cx.background_executor().timer(Duration::from_millis(100)).await,
+            Ok(false) => {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await
+            }
         }
     }
 }
@@ -2005,9 +2282,16 @@ async fn wait_for_text(
 /// active tab through GPUI's own key dispatch, the path real key presses
 /// take, one at a time with a randomized gap so they don't line up with
 /// frames.
-async fn latency_bench_run(window: gpui::WindowHandle<Workspace>, samples: usize, cx: &mut gpui::AsyncApp) {
+async fn latency_bench_run(
+    window: gpui::WindowHandle<Workspace>,
+    samples: usize,
+    cx: &mut gpui::AsyncApp,
+) {
     const WARMUP: usize = 10;
-    let mut seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
+    let mut seed = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64)
+        | 1;
     let mut gap = move || {
         // xorshift64
         seed ^= seed << 13;
@@ -2023,10 +2307,17 @@ async fn latency_bench_run(window: gpui::WindowHandle<Workspace>, samples: usize
         }
         let key = if i % 2 == 0 { "x" } else { "backspace" };
         let keystroke = gpui::Keystroke::parse(key).expect("valid keystroke");
-        let Ok(before) = cx.update(|cx| Latency::started(cx)) else { return };
+        let Ok(before) = cx.update(|cx| Latency::started(cx)) else {
+            return;
+        };
         // Not `window.update`: that holds the Workspace, and a key handled
         // by the Workspace itself would then panic.
-        if cx.update_window(window.into(), |_, window, cx| window.dispatch_keystroke(keystroke, cx)).is_err() {
+        if cx
+            .update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(keystroke, cx)
+            })
+            .is_err()
+        {
             return;
         }
         if cx.update(|cx| Latency::started(cx)).ok() == Some(before) {
@@ -2036,11 +2327,15 @@ async fn latency_bench_run(window: gpui::WindowHandle<Workspace>, samples: usize
                 log::error!("--latency-bench: the active tab doesn't take keystrokes");
                 return;
             }
-            cx.background_executor().timer(Duration::from_millis(200)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
             continue;
         }
         loop {
-            cx.background_executor().timer(Duration::from_millis(1)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
             match cx.update(Latency::poll) {
                 Ok(Some((_, true))) => break,
                 Ok(Some(_)) => {}
@@ -2057,7 +2352,10 @@ mod tests {
     use super::*;
 
     fn parsed(args: &[&str]) -> Result<Parsed, String> {
-        parse_args_from(args.iter().map(|s| s.to_string()), Some(Path::new("/home/u")))
+        parse_args_from(
+            args.iter().map(|s| s.to_string()),
+            Some(Path::new("/home/u")),
+        )
     }
 
     fn parse(args: &[&str]) -> Args {
@@ -2085,14 +2383,20 @@ mod tests {
     }
 
     fn command(program: &str, args: &[&str]) -> Option<Command> {
-        Some(Command { program: program.into(), args: args.iter().map(|s| s.to_string()).collect() })
+        Some(Command {
+            program: program.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+        })
     }
 
     #[test]
     fn an_option_without_its_value_is_a_usage_error() {
         for option in ["-d", "--working-directory"] {
             let why = refused(&["terminal", option]);
-            assert!(why.starts_with(&format!("{option} needs ")), "{option}: {why}");
+            assert!(
+                why.starts_with(&format!("{option} needs ")),
+                "{option}: {why}"
+            );
         }
         for option in [
             "--config",
@@ -2111,40 +2415,82 @@ mod tests {
             "--prefix",
         ] {
             let why = refused(&[option]);
-            assert!(why.starts_with(&format!("{option} needs ")), "{option}: {why}");
+            assert!(
+                why.starts_with(&format!("{option} needs ")),
+                "{option}: {why}"
+            );
         }
-        assert_eq!(refused(&["--dump-screen-after", "soon"]), "--dump-screen-after needs a number of seconds");
-        assert_eq!(refused(&["--dump-screen-after", "-1"]), "--dump-screen-after needs a number of seconds");
+        assert_eq!(
+            refused(&["--dump-screen-after", "soon"]),
+            "--dump-screen-after needs a number of seconds"
+        );
+        assert_eq!(
+            refused(&["--dump-screen-after", "-1"]),
+            "--dump-screen-after needs a number of seconds"
+        );
         assert_eq!(parse(&["--dump-screen-after", "2.5"]).dump_after, Some(2.5));
     }
 
     #[test]
     fn dash_e_without_a_command_is_a_usage_error() {
         assert_eq!(refused(&["terminal", "-e"]), "-e needs a command");
-        assert_eq!(refused(&["terminal", "work", "--command"]), "--command needs a command");
+        assert_eq!(
+            refused(&["terminal", "work", "--command"]),
+            "--command needs a command"
+        );
     }
 
     #[test]
     fn a_terminal_launch_takes_a_profile_a_directory_and_a_command() {
-        assert_eq!(terminal(&["terminal"]), TerminalLaunch::default(), "brindle terminal alone asks for a tab");
-        let expected =
-            TerminalLaunch { profile: Some("Work".into()), cwd: Some("/srv".into()), command: command("htop", &[]) };
-        assert_eq!(terminal(&["terminal", "Work", "-d", "/srv", "-e", "htop"]), expected);
-        assert_eq!(terminal(&["terminal", "-d", "/srv", "Work", "-e", "htop"]), expected, "PROFILE and -d in either order");
         assert_eq!(
-            terminal(&["terminal", "--working-directory", "/srv", "Work", "--command", "htop"]),
+            terminal(&["terminal"]),
+            TerminalLaunch::default(),
+            "brindle terminal alone asks for a tab"
+        );
+        let expected = TerminalLaunch {
+            profile: Some("Work".into()),
+            cwd: Some("/srv".into()),
+            command: command("htop", &[]),
+        };
+        assert_eq!(
+            terminal(&["terminal", "Work", "-d", "/srv", "-e", "htop"]),
+            expected
+        );
+        assert_eq!(
+            terminal(&["terminal", "-d", "/srv", "Work", "-e", "htop"]),
+            expected,
+            "PROFILE and -d in either order"
+        );
+        assert_eq!(
+            terminal(&[
+                "terminal",
+                "--working-directory",
+                "/srv",
+                "Work",
+                "--command",
+                "htop"
+            ]),
             expected,
             "the long forms"
         );
-        assert_eq!(terminal(&["terminal", "-d", "~/src"]).cwd, Some(PathBuf::from("/home/u/src")));
+        assert_eq!(
+            terminal(&["terminal", "-d", "~/src"]).cwd,
+            Some(PathBuf::from("/home/u/src"))
+        );
     }
 
     /// The position decides: the first bare word after the subcommand is
     /// its profile, whatever it is called.
     #[test]
     fn a_profile_may_be_named_like_a_subcommand() {
-        assert_eq!(terminal(&["terminal", "terminal"]).profile.as_deref(), Some("terminal"));
-        assert_eq!(terminal(&["terminal", "agent"]).profile.as_deref(), Some("agent"));
+        assert_eq!(
+            terminal(&["terminal", "terminal"]).profile.as_deref(),
+            Some("terminal")
+        );
+        assert_eq!(
+            terminal(&["terminal", "agent"]).profile.as_deref(),
+            Some("agent")
+        );
     }
 
     #[test]
@@ -2161,17 +2507,44 @@ mod tests {
     fn dash_e_takes_the_rest() {
         let args = parse(&["terminal", "-e", "grep", "--send", "x", "-d", "/srv"]);
         assert!(!args.is_debug_run(), "no step runs");
-        let Asked::Terminal(launch) = args.asked else { panic!("{:?}", args.asked) };
-        assert_eq!(launch.command, command("grep", &["--send", "x", "-d", "/srv"]));
+        let Asked::Terminal(launch) = args.asked else {
+            panic!("{:?}", args.asked)
+        };
+        assert_eq!(
+            launch.command,
+            command("grep", &["--send", "x", "-d", "/srv"])
+        );
         assert_eq!(launch.cwd, None);
     }
 
     #[test]
     fn global_options_work_before_and_after_the_subcommand() {
-        let after = parse(&["terminal", "Shell", "--no-restore", "--send", "echo hi\\r", "--dump-screen-after", "3"]);
-        let before = parse(&["--no-restore", "--send", "echo hi\\r", "--dump-screen-after", "3", "terminal", "Shell"]);
+        let after = parse(&[
+            "terminal",
+            "Shell",
+            "--no-restore",
+            "--send",
+            "echo hi\\r",
+            "--dump-screen-after",
+            "3",
+        ]);
+        let before = parse(&[
+            "--no-restore",
+            "--send",
+            "echo hi\\r",
+            "--dump-screen-after",
+            "3",
+            "terminal",
+            "Shell",
+        ]);
         assert_eq!(format!("{after:?}"), format!("{before:?}"));
-        assert_eq!(after.asked, Asked::Terminal(TerminalLaunch { profile: Some("Shell".into()), ..Default::default() }));
+        assert_eq!(
+            after.asked,
+            Asked::Terminal(TerminalLaunch {
+                profile: Some("Shell".into()),
+                ..Default::default()
+            })
+        );
         assert!(after.no_restore && after.is_debug_run());
     }
 
@@ -2197,22 +2570,64 @@ mod tests {
 
     #[test]
     fn an_agent_launch_takes_a_profile_a_directory_and_a_prompt() {
-        assert_eq!(agent(&["agent"]), AgentLaunch::default(), "brindle agent alone asks for a tab");
-        let expected =
-            AgentLaunch { profile: Some("Fake".into()), cwd: Some("/srv".into()), prompt: text("run the tests"), choose: None };
+        assert_eq!(
+            agent(&["agent"]),
+            AgentLaunch::default(),
+            "brindle agent alone asks for a tab"
+        );
+        let expected = AgentLaunch {
+            profile: Some("Fake".into()),
+            cwd: Some("/srv".into()),
+            prompt: text("run the tests"),
+            choose: None,
+        };
         for args in [
             &["agent", "Fake", "-d", "/srv", "-p", "run the tests"][..],
             &["agent", "-p", "run the tests", "Fake", "-d", "/srv"],
             &["agent", "-d", "/srv", "-p", "run the tests", "Fake"],
-            &["agent", "--working-directory", "/srv", "--prompt", "run the tests", "Fake"],
-            &["--no-restore", "agent", "-d", "/srv", "Fake", "-p", "run the tests"],
+            &[
+                "agent",
+                "--working-directory",
+                "/srv",
+                "--prompt",
+                "run the tests",
+                "Fake",
+            ],
+            &[
+                "--no-restore",
+                "agent",
+                "-d",
+                "/srv",
+                "Fake",
+                "-p",
+                "run the tests",
+            ],
         ] {
-            assert_eq!(agent(args), expected, "{args:?}: in any order, short or long");
+            assert_eq!(
+                agent(args),
+                expected,
+                "{args:?}: in any order, short or long"
+            );
         }
-        assert_eq!(agent(&["agent", "-d", "~/src"]).cwd, Some(PathBuf::from("/home/u/src")));
-        assert_eq!(agent(&["agent", "-p", "-"]).prompt, Some(PromptArg::Stdin), "-p - reads standard input");
-        assert_eq!(agent(&["agent", "-p", " two\nlines "]).prompt, text(" two\nlines "), "a prompt is kept as it is");
-        assert_eq!(agent(&["agent", "agent"]).profile.as_deref(), Some("agent"), "a profile named like a subcommand");
+        assert_eq!(
+            agent(&["agent", "-d", "~/src"]).cwd,
+            Some(PathBuf::from("/home/u/src"))
+        );
+        assert_eq!(
+            agent(&["agent", "-p", "-"]).prompt,
+            Some(PromptArg::Stdin),
+            "-p - reads standard input"
+        );
+        assert_eq!(
+            agent(&["agent", "-p", " two\nlines "]).prompt,
+            text(" two\nlines "),
+            "a prompt is kept as it is"
+        );
+        assert_eq!(
+            agent(&["agent", "agent"]).profile.as_deref(),
+            Some("agent"),
+            "a profile named like a subcommand"
+        );
     }
 
     /// `agents-session-list` 6.1: `-c` and `-r` under `agent`, with the
@@ -2223,61 +2638,120 @@ mod tests {
             (&["agent", "-c"][..], LaunchChoice::Last),
             (&["agent", "--continue", "Fake"], LaunchChoice::Last),
             (&["agent", "-r"], LaunchChoice::List),
-            (&["agent", "-d", "/srv", "--resume", "-p", "hi"], LaunchChoice::List),
+            (
+                &["agent", "-d", "/srv", "--resume", "-p", "hi"],
+                LaunchChoice::List,
+            ),
         ] {
             assert_eq!(agent(args).choose, Some(choose), "{args:?}");
         }
-        let refused = |args: &[&str]| match parse_args_from(args.iter().map(|a| a.to_string()), None) {
-            Err(why) => why,
-            Ok(_) => panic!("{args:?} was taken"),
-        };
+        let refused =
+            |args: &[&str]| match parse_args_from(args.iter().map(|a| a.to_string()), None) {
+                Err(why) => why,
+                Ok(_) => panic!("{args:?} was taken"),
+            };
         assert!(refused(&["agent", "-c", "-r"]).starts_with("-c and -r can't be given together"));
-        assert!(refused(&["agent", "--resume", "--continue"]).starts_with("-c and -r can't be given together"));
-        assert_eq!(refused(&["agent", "-c", "--continue"]), "--continue was given twice: brindle agent continues one conversation");
-        assert_eq!(refused(&["agent", "-r", "-r"]), "-r was given twice: brindle agent continues one conversation");
+        assert!(
+            refused(&["agent", "--resume", "--continue"])
+                .starts_with("-c and -r can't be given together")
+        );
+        assert_eq!(
+            refused(&["agent", "-c", "--continue"]),
+            "--continue was given twice: brindle agent continues one conversation"
+        );
+        assert_eq!(
+            refused(&["agent", "-r", "-r"]),
+            "-r was given twice: brindle agent continues one conversation"
+        );
         for option in ["-c", "--continue", "-r", "--resume"] {
             let why = refused(&["terminal", option]);
-            assert!(why.starts_with(&format!("{option} belongs to brindle agent")), "{why}");
+            assert!(
+                why.starts_with(&format!("{option} belongs to brindle agent")),
+                "{why}"
+            );
             assert!(refused(&[option]).starts_with(&format!("{option} belongs to brindle agent")));
         }
         let request = parse(&["agent", "Fake", "-c"]).instance_request(None, None);
-        assert_eq!(request.encode(), "{\"kind\":\"agent-choose\",\"agent\":{\"profile\":\"Fake\",\"choose\":\"last\"}}\n");
+        assert_eq!(
+            request.encode(),
+            "{\"kind\":\"agent-choose\",\"agent\":{\"profile\":\"Fake\",\"choose\":\"last\"}}\n"
+        );
     }
 
     #[test]
     fn an_agent_launch_refuses_what_it_cant_take() {
         let long = "x".repeat(PROMPT_LIMIT + 1);
         let cases: &[(&[&str], &str)] = &[
-            (&["agent", "Fake", "-e", "other-acp"], "an agent runs its profile's command; -e belongs to brindle terminal"),
-            (&["agent", "--command", "x"], "an agent runs its profile's command; --command belongs to brindle terminal"),
+            (
+                &["agent", "Fake", "-e", "other-acp"],
+                "an agent runs its profile's command; -e belongs to brindle terminal",
+            ),
+            (
+                &["agent", "--command", "x"],
+                "an agent runs its profile's command; --command belongs to brindle terminal",
+            ),
             (&["agent", "-p", ""], "-p: the prompt is blank"),
-            (&["agent", "--prompt", " \n\t"], "--prompt: the prompt is blank"),
-            (&["agent", "-p", &long], "-p: the prompt is over the 256 KiB limit"),
-            (&["agent", "Fake", "Other"], "unexpected argument \"Other\": brindle agent takes one profile"),
-            (&["agent", "-p", "a", "-p", "b"], "-p was given twice: brindle agent takes one prompt"),
-            (&["agent", "-p", "-", "-p", "-"], "-p was given twice: brindle agent takes one prompt"),
-            (&["agent", "-p", "-", "--prompt", "b"], "--prompt was given twice: brindle agent takes one prompt"),
-            (&["agent", "-p", "a", "-p", "-"], "-p was given twice: brindle agent takes one prompt"),
-            (&["agent", "-p"], "-p needs a prompt (- reads it from standard input)"),
+            (
+                &["agent", "--prompt", " \n\t"],
+                "--prompt: the prompt is blank",
+            ),
+            (
+                &["agent", "-p", &long],
+                "-p: the prompt is over the 256 KiB limit",
+            ),
+            (
+                &["agent", "Fake", "Other"],
+                "unexpected argument \"Other\": brindle agent takes one profile",
+            ),
+            (
+                &["agent", "-p", "a", "-p", "b"],
+                "-p was given twice: brindle agent takes one prompt",
+            ),
+            (
+                &["agent", "-p", "-", "-p", "-"],
+                "-p was given twice: brindle agent takes one prompt",
+            ),
+            (
+                &["agent", "-p", "-", "--prompt", "b"],
+                "--prompt was given twice: brindle agent takes one prompt",
+            ),
+            (
+                &["agent", "-p", "a", "-p", "-"],
+                "-p was given twice: brindle agent takes one prompt",
+            ),
+            (
+                &["agent", "-p"],
+                "-p needs a prompt (- reads it from standard input)",
+            ),
         ];
         for (args, why) in cases {
             assert_eq!(refused(args), *why, "{args:?}");
         }
-        assert_eq!(agent(&["agent", "-p", &"x".repeat(PROMPT_LIMIT)]).prompt.map(|_| ()), Some(()), "256 KiB fits");
+        assert_eq!(
+            agent(&["agent", "-p", &"x".repeat(PROMPT_LIMIT)])
+                .prompt
+                .map(|_| ()),
+            Some(()),
+            "256 KiB fits"
+        );
     }
 
     /// `-p` means a prompt only after `agent`: before a subcommand and
     /// under `terminal` it is the removed flat option, as before.
     #[test]
     fn dash_p_outside_agent_keeps_its_removed_option_messages() {
-        let removed = "-p was removed: name the profile after the subcommand, as brindle terminal work";
+        let removed =
+            "-p was removed: name the profile after the subcommand, as brindle terminal work";
         assert_eq!(refused(&["-p", "work", "agent"]), removed);
         assert_eq!(refused(&["terminal", "-p", "work"]), removed);
         assert_eq!(
             refused(&["agent", "--profile", "work"]),
             "--profile was removed: name the profile after the subcommand, as brindle terminal work"
         );
-        assert_eq!(refused(&["--prompt", "hi"]), "--prompt belongs to brindle agent: brindle agent [PROFILE] --prompt PROMPT");
+        assert_eq!(
+            refused(&["--prompt", "hi"]),
+            "--prompt belongs to brindle agent: brindle agent [PROFILE] --prompt PROMPT"
+        );
         assert_eq!(
             refused(&["terminal", "--prompt", "hi"]),
             "--prompt belongs to brindle agent: brindle agent [PROFILE] --prompt PROMPT"
@@ -2297,18 +2771,36 @@ mod tests {
     fn a_prompt_from_standard_input_is_checked() {
         assert_eq!(FirstPrompt::from_stdin(None), Err(PromptError::Absent));
         assert_eq!(FirstPrompt::from_stdin(Some(b"")), Err(PromptError::Blank));
-        assert_eq!(FirstPrompt::from_stdin(Some(b" \n\t\r\n")), Err(PromptError::Blank));
-        assert_eq!(FirstPrompt::from_stdin(Some(b"\xff\xfe hi")), Err(PromptError::NotUtf8));
-        assert_eq!(FirstPrompt::from_stdin(Some(b"task\n")).map(FirstPrompt::into_text), Ok("task".into()));
-        assert_eq!(FirstPrompt::from_stdin(Some(b"task\r\n")).map(FirstPrompt::into_text), Ok("task".into()));
+        assert_eq!(
+            FirstPrompt::from_stdin(Some(b" \n\t\r\n")),
+            Err(PromptError::Blank)
+        );
+        assert_eq!(
+            FirstPrompt::from_stdin(Some(b"\xff\xfe hi")),
+            Err(PromptError::NotUtf8)
+        );
+        assert_eq!(
+            FirstPrompt::from_stdin(Some(b"task\n")).map(FirstPrompt::into_text),
+            Ok("task".into())
+        );
+        assert_eq!(
+            FirstPrompt::from_stdin(Some(b"task\r\n")).map(FirstPrompt::into_text),
+            Ok("task".into())
+        );
         assert_eq!(
             FirstPrompt::from_stdin(Some(b"two\nlines\n\n")).map(FirstPrompt::into_text),
             Ok("two\nlines\n".into()),
             "one line ending is dropped, nothing else"
         );
-        assert_eq!(FirstPrompt::from_stdin(Some(b" task ")).map(FirstPrompt::into_text), Ok(" task ".into()));
+        assert_eq!(
+            FirstPrompt::from_stdin(Some(b" task ")).map(FirstPrompt::into_text),
+            Ok(" task ".into())
+        );
         let words = [
-            (PromptError::Absent, "-p - needs a file or pipe on standard input"),
+            (
+                PromptError::Absent,
+                "-p - needs a file or pipe on standard input",
+            ),
             (PromptError::TooLong, "the prompt is over the 256 KiB limit"),
             (PromptError::NotUtf8, "the prompt isn't UTF-8"),
             (PromptError::Blank, "the prompt is blank"),
@@ -2323,19 +2815,37 @@ mod tests {
     #[test]
     fn a_prompt_from_standard_input_is_at_most_256_kib() {
         let at = "x".repeat(PROMPT_LIMIT);
-        assert_eq!(FirstPrompt::from_stdin(Some(at.as_bytes())).map(|p| p.text().len()), Ok(PROMPT_LIMIT));
+        assert_eq!(
+            FirstPrompt::from_stdin(Some(at.as_bytes())).map(|p| p.text().len()),
+            Ok(PROMPT_LIMIT)
+        );
         for over in [format!("{at}x"), format!("{at}\n")] {
-            assert_eq!(FirstPrompt::from_stdin(Some(over.as_bytes())), Err(PromptError::TooLong));
+            assert_eq!(
+                FirstPrompt::from_stdin(Some(over.as_bytes())),
+                Err(PromptError::TooLong)
+            );
         }
         let under = format!("{}\n", "x".repeat(PROMPT_LIMIT - 1));
-        assert_eq!(FirstPrompt::from_stdin(Some(under.as_bytes())).map(|p| p.text().len()), Ok(PROMPT_LIMIT - 1));
-        assert_eq!(FirstPrompt::new(at), Ok(FirstPrompt("x".repeat(PROMPT_LIMIT))));
-        assert_eq!(FirstPrompt::new("x".repeat(PROMPT_LIMIT + 1)), Err(PromptError::TooLong));
+        assert_eq!(
+            FirstPrompt::from_stdin(Some(under.as_bytes())).map(|p| p.text().len()),
+            Ok(PROMPT_LIMIT - 1)
+        );
+        assert_eq!(
+            FirstPrompt::new(at),
+            Ok(FirstPrompt("x".repeat(PROMPT_LIMIT)))
+        );
+        assert_eq!(
+            FirstPrompt::new("x".repeat(PROMPT_LIMIT + 1)),
+            Err(PromptError::TooLong)
+        );
     }
 
     #[test]
     fn another_bare_word_points_at_the_terminal_subcommand() {
-        assert_eq!(refused(&["work"]), "unknown argument \"work\": to open a profile, run brindle terminal work");
+        assert_eq!(
+            refused(&["work"]),
+            "unknown argument \"work\": to open a profile, run brindle terminal work"
+        );
         assert_eq!(
             refused(&["Terminal"]),
             "unknown argument \"Terminal\": to open a profile, run brindle terminal Terminal",
@@ -2345,23 +2855,59 @@ mod tests {
             refused(&["my work"]),
             "unknown argument \"my work\": to open a profile, run brindle terminal 'my work'"
         );
-        assert_eq!(refused(&["--frobnicate"]), "unknown argument \"--frobnicate\"");
+        assert_eq!(
+            refused(&["--frobnicate"]),
+            "unknown argument \"--frobnicate\""
+        );
     }
 
     #[test]
     fn the_flat_launch_options_say_what_to_type_instead() {
         let cases: &[(&[&str], &str)] = &[
-            (&["-p", "work"], "-p was removed: name the profile after the subcommand, as brindle terminal work"),
-            (&["--profile", "my work"], "--profile was removed: name the profile after the subcommand, as brindle terminal 'my work'"),
-            (&["-p"], "-p was removed: name the profile after the subcommand, as brindle terminal NAME"),
-            (&["terminal", "-p", "work"], "-p was removed: name the profile after the subcommand, as brindle terminal work"),
-            (&["-d", "/srv"], "-d belongs to a subcommand now: brindle terminal -d /srv"),
-            (&["--working-directory", "/srv"], "--working-directory belongs to a subcommand now: brindle terminal --working-directory /srv"),
-            (&["-d"], "-d belongs to a subcommand now: brindle terminal -d DIR"),
-            (&["-e", "htop"], "-e belongs to a subcommand now: brindle terminal -e htop"),
-            (&["--command", "sh", "-c", "echo hi"], "--command belongs to a subcommand now: brindle terminal --command sh -c 'echo hi'"),
-            (&["-e"], "-e belongs to a subcommand now: brindle terminal -e COMMAND"),
-            (&["-d", "/srv", "terminal"], "-d belongs to a subcommand now: brindle terminal -d /srv"),
+            (
+                &["-p", "work"],
+                "-p was removed: name the profile after the subcommand, as brindle terminal work",
+            ),
+            (
+                &["--profile", "my work"],
+                "--profile was removed: name the profile after the subcommand, as brindle terminal 'my work'",
+            ),
+            (
+                &["-p"],
+                "-p was removed: name the profile after the subcommand, as brindle terminal NAME",
+            ),
+            (
+                &["terminal", "-p", "work"],
+                "-p was removed: name the profile after the subcommand, as brindle terminal work",
+            ),
+            (
+                &["-d", "/srv"],
+                "-d belongs to a subcommand now: brindle terminal -d /srv",
+            ),
+            (
+                &["--working-directory", "/srv"],
+                "--working-directory belongs to a subcommand now: brindle terminal --working-directory /srv",
+            ),
+            (
+                &["-d"],
+                "-d belongs to a subcommand now: brindle terminal -d DIR",
+            ),
+            (
+                &["-e", "htop"],
+                "-e belongs to a subcommand now: brindle terminal -e htop",
+            ),
+            (
+                &["--command", "sh", "-c", "echo hi"],
+                "--command belongs to a subcommand now: brindle terminal --command sh -c 'echo hi'",
+            ),
+            (
+                &["-e"],
+                "-e belongs to a subcommand now: brindle terminal -e COMMAND",
+            ),
+            (
+                &["-d", "/srv", "terminal"],
+                "-d belongs to a subcommand now: brindle terminal -d /srv",
+            ),
         ];
         for (args, why) in cases {
             assert_eq!(refused(args), *why, "{args:?}");
@@ -2370,28 +2916,52 @@ mod tests {
 
     #[test]
     fn informational_options_print_wherever_they_are() {
-        assert!(matches!(parsed(&["terminal", "--version"]), Ok(Parsed::Print(Info::Version))));
+        assert!(matches!(
+            parsed(&["terminal", "--version"]),
+            Ok(Parsed::Print(Info::Version))
+        ));
         assert!(matches!(parsed(&["--help"]), Ok(Parsed::Print(Info::Help))));
-        assert!(matches!(parsed(&["terminal", "Work", "--list-actions"]), Ok(Parsed::Print(Info::Actions))));
-        assert!(matches!(parsed(&["--shell-integration", "bash"]), Ok(Parsed::Print(Info::ShellScript(_)))));
-        assert!(refused(&["--shell-integration", "tcsh"]).starts_with("--shell-integration needs a shell: "));
+        assert!(matches!(
+            parsed(&["terminal", "Work", "--list-actions"]),
+            Ok(Parsed::Print(Info::Actions))
+        ));
+        assert!(matches!(
+            parsed(&["--shell-integration", "bash"]),
+            Ok(Parsed::Print(Info::ShellScript(_)))
+        ));
+        assert!(
+            refused(&["--shell-integration", "tcsh"])
+                .starts_with("--shell-integration needs a shell: ")
+        );
     }
 
     /// `--config` is handed back for `main` to set, never set here.
     #[test]
     fn the_config_option_is_returned() {
         let before = std::env::var_os("BRINDLE_CONFIG");
-        assert_eq!(parse(&["--config", "/tmp/x.toml", "terminal"]).config, Some(PathBuf::from("/tmp/x.toml")));
+        assert_eq!(
+            parse(&["--config", "/tmp/x.toml", "terminal"]).config,
+            Some(PathBuf::from("/tmp/x.toml"))
+        );
         assert_eq!(std::env::var_os("BRINDLE_CONFIG"), before);
         assert_eq!(parse(&[]).config, None);
     }
 
     #[test]
     fn the_help_names_the_subcommand_and_not_the_flat_options() {
-        for named in ["brindle terminal", "-d, --working-directory", "-e, --command", "--attach"] {
+        for named in [
+            "brindle terminal",
+            "-d, --working-directory",
+            "-e, --command",
+            "--attach",
+        ] {
             assert!(HELP.contains(named), "{named}");
         }
-        for named in ["brindle agent [PROFILE] [-d DIR] [-p PROMPT] [OPTIONS]", "\nAGENT:\n", "-p, --prompt <PROMPT>"] {
+        for named in [
+            "brindle agent [PROFILE] [-d DIR] [-p PROMPT] [OPTIONS]",
+            "\nAGENT:\n",
+            "-p, --prompt <PROMPT>",
+        ] {
             assert!(HELP.contains(named), "{named}");
         }
         assert!(!HELP.contains("-p, --profile"));
@@ -2403,32 +2973,48 @@ mod tests {
     #[test]
     fn the_readme_quotes_the_agent_help() {
         let readme = include_str!("../README.md");
-        assert!(readme.contains("\nbrindle agent [PROFILE] [-d DIR] [-p PROMPT] "), "the usage block's line");
+        assert!(
+            readme.contains("\nbrindle agent [PROFILE] [-d DIR] [-p PROMPT] "),
+            "the usage block's line"
+        );
         let opening = "From `brindle --help`:\n\n```\n";
         let start = readme.find(opening).expect("the quoted help") + opening.len();
         let quoted = &readme[start..];
         let quoted = &quoted[..quoted.find("```").expect("its end")];
-        assert!(quoted.lines().any(|line| line.contains("brindle agent")), "{quoted}");
-        assert!(HELP.contains(quoted), "README quotes {quoted:?}, which `--help` doesn't print");
+        assert!(
+            quoted.lines().any(|line| line.contains("brindle agent")),
+            "{quoted}"
+        );
+        assert!(
+            HELP.contains(quoted),
+            "README quotes {quoted:?}, which `--help` doesn't print"
+        );
     }
 
     #[test]
     fn an_unknown_action_is_a_usage_error() {
         let why = refused(&["--action", "split_zone_rihgt", "--dump-screen-after", "3"]);
-        assert!(why.contains("--action") && why.contains("\"split_zone_rihgt\""), "{why}");
-        assert!(matches!(&parse(&["--action", "split_zone_right"]).steps[..], [Step::Action(name)] if name == "split_zone_right"));
+        assert!(
+            why.contains("--action") && why.contains("\"split_zone_rihgt\""),
+            "{why}"
+        );
+        assert!(
+            matches!(&parse(&["--action", "split_zone_right"]).steps[..], [Step::Action(name)] if name == "split_zone_right")
+        );
     }
 
     #[test]
     fn a_bad_key_is_a_usage_error() {
         let why = refused(&["--key", "ctrl-a-b"]);
-        assert!(why.starts_with("--key: ") && why.contains("ctrl-a-b"), "{why}");
+        assert!(
+            why.starts_with("--key: ") && why.contains("ctrl-a-b"),
+            "{why}"
+        );
     }
 
     #[test]
     fn a_bad_pointer_position_is_a_usage_error() {
-        for (option, position) in
-            [
+        for (option, position) in [
             ("--hover", "3"),
             ("--click", "hyper-3,0"),
             ("--click", "a,b"),
@@ -2436,29 +3022,66 @@ mod tests {
             ("--right-click", "hyper-3,0"),
             ("--press", "3"),
             ("--release", "a,b"),
-        ]
-        {
+        ] {
             let why = refused(&[option, position]);
-            assert!(why.starts_with(&format!("{option}: ")), "{option} {position}: {why}");
+            assert!(
+                why.starts_with(&format!("{option}: ")),
+                "{option} {position}: {why}"
+            );
         }
         let args = parse(&["--click", "ctrl-3,1"]);
-        let [Step::Pointer(step)] = &args.steps[..] else { panic!("{:?}", args.steps) };
-        assert_eq!((step.col, step.row, step.action, step.modifiers.control), (3, 1, PointerAction::Click(PointerButton::Left), true));
+        let [Step::Pointer(step)] = &args.steps[..] else {
+            panic!("{:?}", args.steps)
+        };
+        assert_eq!(
+            (step.col, step.row, step.action, step.modifiers.control),
+            (3, 1, PointerAction::Click(PointerButton::Left), true)
+        );
         let args = parse(&["--right-click", "shift-5,2"]);
-        let [Step::Pointer(step)] = &args.steps[..] else { panic!("{:?}", args.steps) };
-        assert_eq!((step.col, step.row, step.action, step.modifiers.shift), (5, 2, PointerAction::Click(PointerButton::Right), true));
+        let [Step::Pointer(step)] = &args.steps[..] else {
+            panic!("{:?}", args.steps)
+        };
+        assert_eq!(
+            (step.col, step.row, step.action, step.modifiers.shift),
+            (5, 2, PointerAction::Click(PointerButton::Right), true)
+        );
         let args = parse(&["--press", "0,0", "--release", "alt-4,1"]);
-        let [Step::Pointer(press), Step::Pointer(release)] = &args.steps[..] else { panic!("{:?}", args.steps) };
-        assert_eq!((press.col, press.row, press.action), (0, 0, PointerAction::Press));
-        assert_eq!((release.col, release.row, release.action, release.modifiers.alt), (4, 1, PointerAction::Release, true));
+        let [Step::Pointer(press), Step::Pointer(release)] = &args.steps[..] else {
+            panic!("{:?}", args.steps)
+        };
+        assert_eq!(
+            (press.col, press.row, press.action),
+            (0, 0, PointerAction::Press)
+        );
+        assert_eq!(
+            (
+                release.col,
+                release.row,
+                release.action,
+                release.modifiers.alt
+            ),
+            (4, 1, PointerAction::Release, true)
+        );
     }
 
     #[test]
     fn a_tilde_in_a_path_argument_is_the_home_directory() {
-        assert_eq!(terminal(&["terminal", "-d", "~/src"]).cwd, Some(PathBuf::from("/home/u/src")));
-        assert_eq!(terminal(&["terminal", "-d", "~"]).cwd, Some(PathBuf::from("/home/u")));
-        assert_eq!(parse(&["--latency-log", "~/l.tsv"]).latency_log, Some(PathBuf::from("/home/u/l.tsv")));
-        assert_eq!(terminal(&["terminal", "-d", "/srv"]).cwd, Some(PathBuf::from("/srv")));
+        assert_eq!(
+            terminal(&["terminal", "-d", "~/src"]).cwd,
+            Some(PathBuf::from("/home/u/src"))
+        );
+        assert_eq!(
+            terminal(&["terminal", "-d", "~"]).cwd,
+            Some(PathBuf::from("/home/u"))
+        );
+        assert_eq!(
+            parse(&["--latency-log", "~/l.tsv"]).latency_log,
+            Some(PathBuf::from("/home/u/l.tsv"))
+        );
+        assert_eq!(
+            terminal(&["terminal", "-d", "/srv"]).cwd,
+            Some(PathBuf::from("/srv"))
+        );
     }
 
     /// Bare `brindle` opens nothing of its own; `brindle terminal` and
@@ -2467,38 +3090,73 @@ mod tests {
     #[test]
     fn what_a_launch_opens_as_its_active_tab() {
         let here = || Some(PathBuf::from("/work"));
-        for args in [&[][..], &["--send", "x", "--dump-screen-after", "3"], &["--no-restore"]] {
+        for args in [
+            &[][..],
+            &["--send", "x", "--dump-screen-after", "3"],
+            &["--no-restore"],
+        ] {
             assert!(parse(args).opening(0, here()).is_none(), "{args:?}");
         }
         let Some(Opening::Tab(tab)) = parse(&["terminal"]).opening(3, here()) else {
             panic!("brindle terminal opens a tab")
         };
-        assert_eq!((tab.profile, tab.with, tab.cwd), (3, LaunchWith::Profile, None));
-        let Some(Opening::Tab(tab)) = parse(&["terminal", "-d", "/tmp", "-e", "htop", "-d", "1"]).opening(1, here())
+        assert_eq!(
+            (tab.profile, tab.with, tab.cwd),
+            (3, LaunchWith::Profile, None)
+        );
+        let Some(Opening::Tab(tab)) =
+            parse(&["terminal", "-d", "/tmp", "-e", "htop", "-d", "1"]).opening(1, here())
         else {
             panic!("a command opens a tab")
         };
         assert_eq!(
             (tab.profile, tab.with, tab.cwd),
-            (1, LaunchWith::Command("htop".into(), vec!["-d".into(), "1".into()]), Some("/tmp".into()))
+            (
+                1,
+                LaunchWith::Command("htop".into(), vec!["-d".into(), "1".into()]),
+                Some("/tmp".into())
+            )
         );
         // An agent launch: the directory it runs in, `-d` relative to it,
         // and its first prompt.
-        let Some(Opening::Tab(tab)) = parse(&["agent"]).opening(2, here()) else { panic!("brindle agent opens a tab") };
+        let Some(Opening::Tab(tab)) = parse(&["agent"]).opening(2, here()) else {
+            panic!("brindle agent opens a tab")
+        };
         assert_eq!(
             (tab.profile, tab.with, tab.cwd),
-            (2, LaunchWith::Agent { launched_in: here(), first: None, choose: None }, None)
+            (
+                2,
+                LaunchWith::Agent {
+                    launched_in: here(),
+                    first: None,
+                    choose: None
+                },
+                None
+            )
         );
-        let Some(Opening::Tab(tab)) = parse(&["agent", "Fake", "-d", "src", "-p", "hi"]).opening(1, here()) else {
+        let Some(Opening::Tab(tab)) =
+            parse(&["agent", "Fake", "-d", "src", "-p", "hi"]).opening(1, here())
+        else {
             panic!("brindle agent opens a tab")
         };
         let first = FirstPrompt::new("hi".into()).ok();
         assert_eq!(
             (tab.profile, tab.with, tab.cwd),
-            (1, LaunchWith::Agent { launched_in: here(), first, choose: None }, Some("/work/src".into()))
+            (
+                1,
+                LaunchWith::Agent {
+                    launched_in: here(),
+                    first,
+                    choose: None
+                },
+                Some("/work/src".into())
+            )
         );
         #[cfg(any(target_os = "linux", windows))]
-        assert!(matches!(parse(&["--attach", "7"]).opening(0, here()), Some(Opening::Attach(7))));
+        assert!(matches!(
+            parse(&["--attach", "7"]).opening(0, here()),
+            Some(Opening::Attach(7))
+        ));
     }
 
     #[test]
@@ -2517,11 +3175,26 @@ mod tests {
 
     #[test]
     fn the_wait_limit_is_thirty_step_intervals() {
-        assert_eq!(wait_for_limit(Duration::from_secs(1)), Duration::from_secs(30), "the default interval");
-        assert_eq!(wait_for_limit(Duration::from_secs(2)), Duration::from_secs(60));
-        assert_eq!(wait_for_limit(Duration::from_secs_f64(0.1)), Duration::from_secs(3));
+        assert_eq!(
+            wait_for_limit(Duration::from_secs(1)),
+            Duration::from_secs(30),
+            "the default interval"
+        );
+        assert_eq!(
+            wait_for_limit(Duration::from_secs(2)),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            wait_for_limit(Duration::from_secs_f64(0.1)),
+            Duration::from_secs(3)
+        );
         let stretched = parse(&["--step-interval", "2", "--wait-for", "x"]);
-        assert_eq!(wait_for_limit(Duration::from_secs_f64(stretched.step_interval.unwrap_or(1.0))), Duration::from_secs(60));
+        assert_eq!(
+            wait_for_limit(Duration::from_secs_f64(
+                stretched.step_interval.unwrap_or(1.0)
+            )),
+            Duration::from_secs(60)
+        );
     }
 
     #[test]
@@ -2530,7 +3203,11 @@ mod tests {
         assert_eq!(waits.describe(), "", "no wait step, no line");
         let found = waits.begin("found");
         waits.clear(found);
-        assert_eq!(waits.describe(), "", "a wait that found its text leaves nothing");
+        assert_eq!(
+            waits.describe(),
+            "",
+            "a wait that found its text leaves nothing"
+        );
         let first = waits.begin("NEVER");
         assert_eq!(waits.describe(), "--- wait-for pending \"NEVER\"\n");
         waits.set(first, WaitState::TimedOut);
@@ -2579,8 +3256,16 @@ mod tests {
 
     #[test]
     fn key_and_modality_steps_keep_their_order() {
-        let args =
-            parse(&["--key", "shift-tab", "--modality", "pointer", "--action", "new_tab", "--modality", "keyboard"]);
+        let args = parse(&[
+            "--key",
+            "shift-tab",
+            "--modality",
+            "pointer",
+            "--action",
+            "new_tab",
+            "--modality",
+            "keyboard",
+        ]);
         assert!(args.is_debug_run());
         let steps: Vec<String> = args
             .steps
@@ -2590,7 +3275,15 @@ mod tests {
                 other => format!("{other:?}"),
             })
             .collect();
-        assert_eq!(steps, ["Key(shift-tab)", "Modality(Pointer)", r#"Action("new_tab")"#, "Modality(Keyboard)"]);
+        assert_eq!(
+            steps,
+            [
+                "Key(shift-tab)",
+                "Modality(Pointer)",
+                r#"Action("new_tab")"#,
+                "Modality(Keyboard)"
+            ]
+        );
     }
 
     /// `agents-prompt-images` 6.5: `--attach-file` takes a readable file as
@@ -2602,12 +3295,24 @@ mod tests {
         let args = parse(&["--send", "x", "--attach-file", file]);
         assert!(args.is_debug_run());
         let steps: Vec<String> = args.steps.iter().map(|s| format!("{s:?}")).collect();
-        assert_eq!(steps, [r#"Send("x")"#.to_string(), format!("AttachFile({file:?})")]);
+        assert_eq!(
+            steps,
+            [r#"Send("x")"#.to_string(), format!("AttachFile({file:?})")]
+        );
         let missing = concat!(env!("CARGO_MANIFEST_DIR"), "/no-such-file.png");
-        assert!(refused(&["--attach-file", missing]).starts_with("--attach-file: "), "a missing file");
+        assert!(
+            refused(&["--attach-file", missing]).starts_with("--attach-file: "),
+            "a missing file"
+        );
         let dir = env!("CARGO_MANIFEST_DIR");
-        assert_eq!(refused(&["--attach-file", dir]), format!("--attach-file: {dir} is a directory"));
-        assert!(refused(&["--attach-file"]).contains("--attach-file"), "no value");
+        assert_eq!(
+            refused(&["--attach-file", dir]),
+            format!("--attach-file: {dir} is a directory")
+        );
+        assert!(
+            refused(&["--attach-file"]).contains("--attach-file"),
+            "no value"
+        );
     }
 
     #[test]
@@ -2617,60 +3322,142 @@ mod tests {
             .instance_request(Some(here.clone()), Some("tok".into()));
         assert_eq!(request.kind.as_deref(), Some("terminal"));
         assert_eq!(request.profile.as_deref(), Some("work"));
-        assert_eq!(request.cwd, Some(here.join("rel")), "-d is made absolute here");
-        assert_eq!(request.command, Some(vec!["htop".into(), "-d".into(), "1".into()]));
-        assert_eq!((request.launch_dir, request.activation_token.as_deref()), (Some(here), Some("tok")));
+        assert_eq!(
+            request.cwd,
+            Some(here.join("rel")),
+            "-d is made absolute here"
+        );
+        assert_eq!(
+            request.command,
+            Some(vec!["htop".into(), "-d".into(), "1".into()])
+        );
+        assert_eq!(
+            (request.launch_dir, request.activation_token.as_deref()),
+            (Some(here), Some("tok"))
+        );
         // A bare launch stays as older Brindles read it, and `brindle
         // terminal` alone names only its kind.
         assert_eq!(parse(&[]).instance_request(None, None).encode(), "{}\n");
-        assert_eq!(parse(&["terminal"]).instance_request(None, None).encode(), "{\"kind\":\"terminal\"}\n");
+        assert_eq!(
+            parse(&["terminal"]).instance_request(None, None).encode(),
+            "{\"kind\":\"terminal\"}\n"
+        );
         #[cfg(any(target_os = "linux", windows))]
-        assert_eq!(parse(&["--attach", "7"]).instance_request(None, None).encode(), "{\"attach\":7}\n");
+        assert_eq!(
+            parse(&["--attach", "7"])
+                .instance_request(None, None)
+                .encode(),
+            "{\"attach\":7}\n"
+        );
     }
 
     #[test]
     fn a_launch_that_opens_its_own_tab_checks_its_profile() {
-        let config = Config::parse("default_profile = \"b\"\n[[profiles]]\nname = \"a\"\n[[profiles]]\nname = \"b\"\n").unwrap().config;
+        let config = Config::parse(
+            "default_profile = \"b\"\n[[profiles]]\nname = \"a\"\n[[profiles]]\nname = \"b\"\n",
+        )
+        .unwrap()
+        .config;
         assert_eq!(launch_profile(&parse(&[]).asked, &config, false), Ok(1));
-        assert_eq!(launch_profile(&parse(&["terminal"]).asked, &config, false), Ok(1));
-        assert_eq!(launch_profile(&parse(&["terminal", "A"]).asked, &config, false), Ok(0));
-        let refusal = launch_profile(&parse(&["terminal", "wrk"]).asked, &config, false).unwrap_err();
-        assert_eq!(refusal.to_string(), "no profile is named \"wrk\" (the profiles are: a, b)");
+        assert_eq!(
+            launch_profile(&parse(&["terminal"]).asked, &config, false),
+            Ok(1)
+        );
+        assert_eq!(
+            launch_profile(&parse(&["terminal", "A"]).asked, &config, false),
+            Ok(0)
+        );
+        let refusal =
+            launch_profile(&parse(&["terminal", "wrk"]).asked, &config, false).unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "no profile is named \"wrk\" (the profiles are: a, b)"
+        );
         let refusal = launch_profile(&parse(&["agent"]).asked, &config, false).unwrap_err();
-        assert!(refusal.to_string().starts_with("the config has no agent profile"), "{refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .starts_with("the config has no agent profile"),
+            "{refusal}"
+        );
         let config = Config::parse(
             "default_profile = \"fake\"\n[[profiles]]\nname = \"a\"\n[[profiles]]\nname = \"fake\"\ntype = \"agent\"\ncommand = \"f\"\n",
         )
         .unwrap()
         .config;
-        assert_eq!(launch_profile(&parse(&[]).asked, &config, false), Ok(1), "bare brindle: the default, whatever its kind");
-        assert_eq!(launch_profile(&parse(&["agent"]).asked, &config, false), Ok(1));
-        assert_eq!(launch_profile(&parse(&["terminal"]).asked, &config, false), Ok(0), "the first terminal profile");
+        assert_eq!(
+            launch_profile(&parse(&[]).asked, &config, false),
+            Ok(1),
+            "bare brindle: the default, whatever its kind"
+        );
+        assert_eq!(
+            launch_profile(&parse(&["agent"]).asked, &config, false),
+            Ok(1)
+        );
+        assert_eq!(
+            launch_profile(&parse(&["terminal"]).asked, &config, false),
+            Ok(0),
+            "the first terminal profile"
+        );
         let refusal = launch_profile(&parse(&["agent", "a"]).asked, &config, false).unwrap_err();
-        assert_eq!(refusal.to_string(), "\"a\" is a terminal profile: open it with brindle terminal a");
+        assert_eq!(
+            refusal.to_string(),
+            "\"a\" is a terminal profile: open it with brindle terminal a"
+        );
     }
 
     #[test]
     fn forwarded_requests_open_tabs() {
-        let config = Config::parse("default_profile = \"a\"\n[[profiles]]\nname = \"a\"\n[[profiles]]\nname = \"b\"\n").unwrap().config;
-        let request = |r: instance::Request| forwarded_launch(&r, &Listing::Skipped, &config, false).map(|l| l.map(opens));
-        assert_eq!(request(instance::Request { launch_dir: Some("/x".into()), ..Default::default() }), Ok(None), "a plain launch only raises");
+        let config = Config::parse(
+            "default_profile = \"a\"\n[[profiles]]\nname = \"a\"\n[[profiles]]\nname = \"b\"\n",
+        )
+        .unwrap()
+        .config;
+        let request = |r: instance::Request| {
+            forwarded_launch(&r, &Listing::Skipped, &config, false).map(|l| l.map(opens))
+        };
         assert_eq!(
-            request(instance::Request { command: Some(vec!["htop".into()]), launch_dir: Some("/srv".into()), ..Default::default() }),
-            Ok(Some(Opens::Tab(0, Some(("htop".into(), vec![])), Some("/srv".into())))),
+            request(instance::Request {
+                launch_dir: Some("/x".into()),
+                ..Default::default()
+            }),
+            Ok(None),
+            "a plain launch only raises"
+        );
+        assert_eq!(
+            request(instance::Request {
+                command: Some(vec!["htop".into()]),
+                launch_dir: Some("/srv".into()),
+                ..Default::default()
+            }),
+            Ok(Some(Opens::Tab(
+                0,
+                Some(("htop".into(), vec![])),
+                Some("/srv".into())
+            ))),
             "an older launch's command opens a tab where it was typed"
         );
         assert_eq!(
-            request(instance::Request { profile: Some("b".into()), launch_dir: Some("/srv".into()), ..Default::default() }),
+            request(instance::Request {
+                profile: Some("b".into()),
+                launch_dir: Some("/srv".into()),
+                ..Default::default()
+            }),
             Ok(Some(Opens::Tab(1, None, None))),
             "only a command starts where it was typed"
         );
         assert_eq!(
-            request(instance::Request { kind: Some("terminal".into()), ..Default::default() }),
+            request(instance::Request {
+                kind: Some("terminal".into()),
+                ..Default::default()
+            }),
             Ok(Some(Opens::Tab(0, None, None))),
             "brindle terminal alone opens a default-profile tab"
         );
-        let Ok(Some(Opens::Attach(7, Err(_)))) = request(instance::Request { attach: Some(7), ..Default::default() }) else {
+        let Ok(Some(Opens::Attach(7, Err(_)))) = request(instance::Request {
+            attach: Some(7),
+            ..Default::default()
+        }) else {
             panic!("--attach without a listing says why")
         };
     }
@@ -2686,60 +3473,115 @@ mod tests {
         )
         .unwrap()
         .config;
-        let request = |r: instance::Request| forwarded_launch(&r, &Listing::Skipped, &config, false).map(|l| l.map(opens));
-        let agent = |profile: Option<&str>, cwd: Option<&str>, prompt: Option<&str>| instance::Request {
-            kind: Some("agent".into()),
-            launch_dir: Some("/work".into()),
-            agent: Some(instance::AgentRequest {
-                profile: profile.map(str::to_string),
-                cwd: cwd.map(PathBuf::from),
-                prompt: prompt.map(str::to_string),
-                choose: None,
-            }),
-            ..Default::default()
+        let request = |r: instance::Request| {
+            forwarded_launch(&r, &Listing::Skipped, &config, false).map(|l| l.map(opens))
         };
+        let agent =
+            |profile: Option<&str>, cwd: Option<&str>, prompt: Option<&str>| instance::Request {
+                kind: Some("agent".into()),
+                launch_dir: Some("/work".into()),
+                agent: Some(instance::AgentRequest {
+                    profile: profile.map(str::to_string),
+                    cwd: cwd.map(PathBuf::from),
+                    prompt: prompt.map(str::to_string),
+                    choose: None,
+                }),
+                ..Default::default()
+            };
         assert_eq!(
             request(agent(None, None, Some("hi"))),
-            Ok(Some(Opens::Agent(1, Some("/work".into()), Some("hi".into()), None))),
+            Ok(Some(Opens::Agent(
+                1,
+                Some("/work".into()),
+                Some("hi".into()),
+                None
+            ))),
             "the first agent profile, opened by the command"
         );
         assert_eq!(
             request(agent(Some("Fake"), Some("/srv"), None)),
-            Ok(Some(Opens::Agent(1, Some("/work".into()), None, Some("/srv".into()))))
+            Ok(Some(Opens::Agent(
+                1,
+                Some("/work".into()),
+                None,
+                Some("/srv".into())
+            )))
         );
         for (profile, says) in [
-            ("wrk", "no profile is named \"wrk\" (the profiles are: a, Fake)"),
-            ("a", "\"a\" is a terminal profile: open it with brindle terminal a"),
+            (
+                "wrk",
+                "no profile is named \"wrk\" (the profiles are: a, Fake)",
+            ),
+            (
+                "a",
+                "\"a\" is a terminal profile: open it with brindle terminal a",
+            ),
         ] {
             let Err(Refusal::Usage(refusal)) = request(agent(Some(profile), None, None)) else {
                 panic!("{profile}: a usage error")
             };
             assert_eq!(refusal.to_string(), says);
         }
-        let shells = Config::parse("[[profiles]]\nname = \"a\"\n").unwrap().config;
-        let Err(Refusal::Usage(refusal)) = forwarded_launch(&agent(None, None, None), &Listing::Skipped, &shells, false)
+        let shells = Config::parse("[[profiles]]\nname = \"a\"\n")
+            .unwrap()
+            .config;
+        let Err(Refusal::Usage(refusal)) =
+            forwarded_launch(&agent(None, None, None), &Listing::Skipped, &shells, false)
         else {
             panic!("no agent profile: a usage error")
         };
-        assert!(refusal.to_string().starts_with("the config has no agent profile"), "{refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .starts_with("the config has no agent profile"),
+            "{refusal}"
+        );
     }
 
     #[test]
     fn a_forwarded_unknown_profile_or_kind_is_refused() {
-        let config = Config::parse("[[profiles]]\nname = \"Shell\"\n").unwrap().config;
-        let request = |r: instance::Request, error| forwarded_launch(&r, &Listing::Skipped, &config, error).err();
-        let wrk = || instance::Request { kind: Some("terminal".into()), profile: Some("wrk".into()), ..Default::default() };
-        let Some(Refusal::Usage(refusal)) = request(wrk(), false) else { panic!("an unknown profile is a usage error") };
-        assert_eq!(refusal.to_string(), "no profile is named \"wrk\" (the profiles are: Shell)");
-        let Some(Refusal::Usage(refusal)) = request(wrk(), true) else { panic!("an unknown profile is a usage error") };
-        assert!(refusal.to_string().contains("the config has an error"), "{refusal}");
+        let config = Config::parse("[[profiles]]\nname = \"Shell\"\n")
+            .unwrap()
+            .config;
+        let request = |r: instance::Request, error| {
+            forwarded_launch(&r, &Listing::Skipped, &config, error).err()
+        };
+        let wrk = || instance::Request {
+            kind: Some("terminal".into()),
+            profile: Some("wrk".into()),
+            ..Default::default()
+        };
+        let Some(Refusal::Usage(refusal)) = request(wrk(), false) else {
+            panic!("an unknown profile is a usage error")
+        };
+        assert_eq!(
+            refusal.to_string(),
+            "no profile is named \"wrk\" (the profiles are: Shell)"
+        );
+        let Some(Refusal::Usage(refusal)) = request(wrk(), true) else {
+            panic!("an unknown profile is a usage error")
+        };
+        assert!(
+            refusal.to_string().contains("the config has an error"),
+            "{refusal}"
+        );
         let answer = Refusal::Usage(refusal).answer();
         assert!(matches!(answer, instance::Answer::Usage(_)), "{answer:?}");
-        let agent = instance::Request { kind: Some("agent".into()), ..Default::default() };
-        let Some(Refusal::Other(why)) = request(agent, false) else { panic!("an agent kind without its fields") };
+        let agent = instance::Request {
+            kind: Some("agent".into()),
+            ..Default::default()
+        };
+        let Some(Refusal::Other(why)) = request(agent, false) else {
+            panic!("an agent kind without its fields")
+        };
         assert_eq!(why, "an agent request needs its agent fields");
-        let chat = instance::Request { kind: Some("chat".into()), ..Default::default() };
-        let Some(Refusal::Other(why)) = request(chat, false) else { panic!("an unknown kind is refused") };
+        let chat = instance::Request {
+            kind: Some("chat".into()),
+            ..Default::default()
+        };
+        let Some(Refusal::Other(why)) = request(chat, false) else {
+            panic!("an unknown kind is refused")
+        };
         assert!(why.contains("can't open chat tabs"), "{why}");
     }
 
@@ -2747,19 +3589,35 @@ mod tests {
     /// a `usage:` answer, which the launch prints and exits 2 on.
     #[test]
     fn a_forwarded_agent_launchs_refusals_are_usage_answers() {
-        let config = Config::parse("[[profiles]]\nname = \"Shell\"\n").unwrap().config;
+        let config = Config::parse("[[profiles]]\nname = \"Shell\"\n")
+            .unwrap()
+            .config;
         let agent = |profile: Option<&str>| instance::Request {
             kind: Some("agent".into()),
-            agent: Some(instance::AgentRequest { profile: profile.map(Into::into), ..Default::default() }),
+            agent: Some(instance::AgentRequest {
+                profile: profile.map(Into::into),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let cases = [
-            (agent(Some("wrk")), "usage: no profile is named \"wrk\" (the profiles are: Shell)\n"),
-            (agent(Some("shell")), "usage: \"Shell\" is a terminal profile: open it with brindle terminal Shell\n"),
-            (agent(None), "usage: the config has no agent profile (add one with type = \"agent\"; the profiles are: Shell)\n"),
+            (
+                agent(Some("wrk")),
+                "usage: no profile is named \"wrk\" (the profiles are: Shell)\n",
+            ),
+            (
+                agent(Some("shell")),
+                "usage: \"Shell\" is a terminal profile: open it with brindle terminal Shell\n",
+            ),
+            (
+                agent(None),
+                "usage: the config has no agent profile (add one with type = \"agent\"; the profiles are: Shell)\n",
+            ),
         ];
         for (request, line) in cases {
-            let Err(refusal @ Refusal::Usage(_)) = forwarded_launch(&request, &Listing::Skipped, &config, false) else {
+            let Err(refusal @ Refusal::Usage(_)) =
+                forwarded_launch(&request, &Listing::Skipped, &config, false)
+            else {
                 panic!("{request:?} is a usage error")
             };
             assert_eq!(instance::Answer::line(&refusal.answer()), line);
@@ -2772,7 +3630,8 @@ mod tests {
         let config = Config::parse("[[profiles]]\nname = \"Shell\"\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"f\"\n")
             .unwrap()
             .config;
-        let Err(refusal) = forwarded_launch(&terminal("fake"), &Listing::Skipped, &config, false) else {
+        let Err(refusal) = forwarded_launch(&terminal("fake"), &Listing::Skipped, &config, false)
+        else {
             panic!("a terminal launch naming an agent profile is refused")
         };
         assert_eq!(
@@ -2786,8 +3645,8 @@ mod tests {
     #[test]
     fn an_agent_launch_becomes_a_request_with_its_own_fields() {
         let here = PathBuf::from("/home/u/src");
-        let request =
-            parse(&["agent", "Fake", "-d", "rel", "-p", "hi"]).instance_request(Some(here.clone()), None);
+        let request = parse(&["agent", "Fake", "-d", "rel", "-p", "hi"])
+            .instance_request(Some(here.clone()), None);
         assert_eq!(request.kind.as_deref(), Some("agent"));
         assert_eq!(
             request.agent,
@@ -2799,18 +3658,37 @@ mod tests {
             }),
             "-d is made absolute here"
         );
-        assert_eq!((request.profile, request.cwd, request.command), (None, None, None));
-        assert_eq!(parse(&["agent"]).instance_request(None, None).encode(), "{\"kind\":\"agent\",\"agent\":{}}\n");
+        assert_eq!(
+            (request.profile, request.cwd, request.command),
+            (None, None, None)
+        );
+        assert_eq!(
+            parse(&["agent"]).instance_request(None, None).encode(),
+            "{\"kind\":\"agent\",\"agent\":{}}\n"
+        );
     }
 
     #[test]
     fn forwarded_attach_says_why_listing_failed() {
-        let config = Config::parse("[[profiles]]\nname = \"a\"\n").unwrap().config;
-        let attach = instance::Request { attach: Some(7), ..Default::default() };
-        let opened = |listing: &Listing| forwarded_launch(&attach, listing, &config, false).ok().flatten().map(opens);
+        let config = Config::parse("[[profiles]]\nname = \"a\"\n")
+            .unwrap()
+            .config;
+        let attach = instance::Request {
+            attach: Some(7),
+            ..Default::default()
+        };
+        let opened = |listing: &Listing| {
+            forwarded_launch(&attach, listing, &config, false)
+                .ok()
+                .flatten()
+                .map(opens)
+        };
         assert_eq!(
             opened(&Listing::Failed("timed out".into())),
-            Some(Opens::Attach(7, Err("Brindle could not list the terminal server's sessions: timed out".into())))
+            Some(Opens::Attach(
+                7,
+                Err("Brindle could not list the terminal server's sessions: timed out".into())
+            ))
         );
         assert_eq!(
             opened(&Listing::Listed(vec![listed(7, "g", false)])),
@@ -2818,7 +3696,10 @@ mod tests {
         );
         assert_eq!(
             opened(&Listing::Listed(Vec::new())),
-            Some(Opens::Attach(7, Err("the terminal server has no session 7".into()))),
+            Some(Opens::Attach(
+                7,
+                Err("the terminal server has no session 7".into())
+            )),
             "only a listing that answered says the session doesn't exist"
         );
     }
@@ -2842,10 +3723,19 @@ mod tests {
         match launch {
             Launch::Request(LaunchRequest { profile, with, cwd }) => match with {
                 LaunchWith::Profile => Opens::Tab(profile, None, cwd),
-                LaunchWith::Command(program, args) => Opens::Tab(profile, Some((program, args)), cwd),
-                LaunchWith::Agent { launched_in, first, choose: _ } => {
-                    Opens::Agent(profile, launched_in, first.map(|first| first.text().to_string()), cwd)
+                LaunchWith::Command(program, args) => {
+                    Opens::Tab(profile, Some((program, args)), cwd)
                 }
+                LaunchWith::Agent {
+                    launched_in,
+                    first,
+                    choose: _,
+                } => Opens::Agent(
+                    profile,
+                    launched_in,
+                    first.map(|first| first.text().to_string()),
+                    cwd,
+                ),
             },
             Launch::Restore(window) => Opens::Restore(window),
             Launch::Attach { session, target } => Opens::Attach(session, *target),
@@ -2866,11 +3756,20 @@ mod tests {
             (None, asked) => asked.map(Opening::Tab),
         };
         let startup = startup_launch(listing, recorded, restoring, asked, 2);
-        (startup.detached.iter().map(|s| s.session).collect(), opens(startup.first), startup.then.map(opens))
+        (
+            startup.detached.iter().map(|s| s.session).collect(),
+            opens(startup.first),
+            startup.then.map(opens),
+        )
     }
 
     fn listed(session: u32, key: &str, attached: bool) -> SessionInfo {
-        SessionInfo { session, key: key.into(), attached, ..Default::default() }
+        SessionInfo {
+            session,
+            key: key.into(),
+            attached,
+            ..Default::default()
+        }
     }
 
     /// A local tab that recorded session `id` with `key`.
@@ -2881,16 +3780,29 @@ mod tests {
             cwd: Some(PathBuf::from(format!("/t{id}"))),
             title: None,
             zones: None,
-            session: Some(session::ServerSession { id, key: key.into() }),
+            session: Some(session::ServerSession {
+                id,
+                key: key.into(),
+            }),
         }
     }
 
     fn window(tabs: Vec<session::TabState>) -> WindowState {
-        WindowState { width: Some(800.0), height: Some(600.0), maximized: false, active: 0, tabs }
+        WindowState {
+            width: Some(800.0),
+            height: Some(600.0),
+            maximized: false,
+            active: 0,
+            tabs,
+        }
     }
 
     fn htop() -> LaunchRequest {
-        LaunchRequest { profile: 1, with: LaunchWith::Command("htop".into(), vec![]), cwd: None }
+        LaunchRequest {
+            profile: 1,
+            with: LaunchWith::Command("htop".into(), vec![]),
+            cwd: None,
+        }
     }
 
     #[test]
@@ -2905,8 +3817,16 @@ mod tests {
         // session; zone 3's is shown by another Brindle.
         let recorded = window(vec![tab(1, "a"), tab(2, "old"), tab(3, "c")]);
         let (detached, first, then) = startup(&listing, Some(recorded), true, None, None);
-        assert_eq!(first, Opens::Restore(window(vec![tab(1, "a")])), "only the live zone is restored");
-        assert_eq!(detached, [1, 2, 4], "every detached session, the restored zone's included, and no attached one");
+        assert_eq!(
+            first,
+            Opens::Restore(window(vec![tab(1, "a")])),
+            "only the live zone is restored"
+        );
+        assert_eq!(
+            detached,
+            [1, 2, 4],
+            "every detached session, the restored zone's included, and no attached one"
+        );
         assert_eq!(then, None);
     }
 
@@ -2914,10 +3834,19 @@ mod tests {
     fn a_failed_listing_keeps_every_zone_and_sweeps_nothing() {
         let recorded = window(vec![tab(1, "a"), tab(2, "b")]);
         for listing in [Listing::Failed("refused".into()), Listing::Skipped] {
-            let (detached, first, then) = startup(&listing, Some(recorded.clone()), true, None, Some(htop()));
-            assert_eq!(first, Opens::Restore(recorded.clone()), "{listing:?}: nothing tells a lost zone from a live one");
+            let (detached, first, then) =
+                startup(&listing, Some(recorded.clone()), true, None, Some(htop()));
+            assert_eq!(
+                first,
+                Opens::Restore(recorded.clone()),
+                "{listing:?}: nothing tells a lost zone from a live one"
+            );
             assert!(detached.is_empty(), "{listing:?}");
-            assert_eq!(then, Some(Opens::Tab(1, Some(("htop".into(), vec![])), None)), "{listing:?}");
+            assert_eq!(
+                then,
+                Some(Opens::Tab(1, Some(("htop".into(), vec![])), None)),
+                "{listing:?}"
+            );
         }
     }
 
@@ -2925,32 +3854,79 @@ mod tests {
     fn a_launch_that_restores_nothing_opens_the_asked_tab_or_a_default_one() {
         // `--no-restore`, or a Brindle that doesn't own the state.
         let (detached, first, then) = startup(&Listing::Skipped, None, false, None, Some(htop()));
-        assert_eq!((detached.is_empty(), first, then), (true, Opens::Tab(1, Some(("htop".into(), vec![])), None), None));
+        assert_eq!(
+            (detached.is_empty(), first, then),
+            (
+                true,
+                Opens::Tab(1, Some(("htop".into(), vec![])), None),
+                None
+            )
+        );
         let (_, first, then) = startup(&Listing::Skipped, None, false, None, None);
-        assert_eq!((first, then), (Opens::Tab(2, None, None), None), "the default profile's tab");
+        assert_eq!(
+            (first, then),
+            (Opens::Tab(2, None, None), None),
+            "the default profile's tab"
+        );
         // Not restoring: a recorded window is never opened.
-        let (_, first, _) = startup(&Listing::Skipped, Some(window(vec![tab(1, "a")])), false, None, None);
+        let (_, first, _) = startup(
+            &Listing::Skipped,
+            Some(window(vec![tab(1, "a")])),
+            false,
+            None,
+            None,
+        );
         assert_eq!(first, Opens::Tab(2, None, None));
         // No state file: the asked tab, and the detached sessions still
         // open after it.
         let listing = Listing::Listed(vec![listed(5, "e", false)]);
         let (detached, first, then) = startup(&listing, None, true, None, Some(htop()));
-        assert_eq!((detached, first, then), (vec![5], Opens::Tab(1, Some(("htop".into(), vec![])), None), None));
+        assert_eq!(
+            (detached, first, then),
+            (
+                vec![5],
+                Opens::Tab(1, Some(("htop".into(), vec![])), None),
+                None
+            )
+        );
         // Every recorded zone lost.
-        let (_, first, then) = startup(&Listing::Listed(Vec::new()), Some(window(vec![tab(1, "a")])), true, None, None);
+        let (_, first, then) = startup(
+            &Listing::Listed(Vec::new()),
+            Some(window(vec![tab(1, "a")])),
+            true,
+            None,
+            None,
+        );
         assert_eq!((first, then), (Opens::Tab(2, None, None), None));
     }
 
     #[test]
     fn attach_opens_after_the_restored_tabs_and_is_not_swept() {
-        let listing = Listing::Listed(vec![listed(1, "a", false), listed(7, "g", false), listed(8, "h", false)]);
-        let (detached, first, then) = startup(&listing, Some(window(vec![tab(1, "a")])), true, Some(7), None);
+        let listing = Listing::Listed(vec![
+            listed(1, "a", false),
+            listed(7, "g", false),
+            listed(8, "h", false),
+        ]);
+        let (detached, first, then) = startup(
+            &listing,
+            Some(window(vec![tab(1, "a")])),
+            true,
+            Some(7),
+            None,
+        );
         assert_eq!(first, Opens::Restore(window(vec![tab(1, "a")])));
         assert_eq!(then, Some(Opens::Attach(7, Ok(listed(7, "g", false)))));
-        assert_eq!(detached, [1, 8], "--attach's session isn't swept into a tab of its own");
+        assert_eq!(
+            detached,
+            [1, 8],
+            "--attach's session isn't swept into a tab of its own"
+        );
         // `--no-restore --attach 7`: the attached session is the window's.
         let (detached, first, then) = startup(&listing, None, false, Some(7), None);
-        assert_eq!((detached.is_empty(), first, then), (true, Opens::Attach(7, Ok(listed(7, "g", false))), None));
+        assert_eq!(
+            (detached.is_empty(), first, then),
+            (true, Opens::Attach(7, Ok(listed(7, "g", false))), None)
+        );
     }
 
     #[test]
@@ -2961,14 +3937,28 @@ mod tests {
         assert_eq!((first, then), (Opens::Attach(7, Err(why.into())), None));
         let recorded = window(vec![tab(1, "a")]);
         let (detached, first, then) = startup(&failed, Some(recorded.clone()), true, Some(7), None);
-        assert_eq!((detached.is_empty(), first, then), (true, Opens::Restore(recorded), Some(Opens::Attach(7, Err(why.into())))));
+        assert_eq!(
+            (detached.is_empty(), first, then),
+            (
+                true,
+                Opens::Restore(recorded),
+                Some(Opens::Attach(7, Err(why.into())))
+            )
+        );
     }
 
     #[test]
     fn fault_switches_are_listed_only_in_debug_builds() {
         let listed = fault_switches();
         if cfg!(debug_assertions) {
-            assert_eq!(listed, ["BRINDLE_TEST_SINK_PANIC", "BRINDLE_TEST_LAUNCH_LISTING", "BRINDLE_TEST_SESSION_START_DELAY"]);
+            assert_eq!(
+                listed,
+                [
+                    "BRINDLE_TEST_SINK_PANIC",
+                    "BRINDLE_TEST_LAUNCH_LISTING",
+                    "BRINDLE_TEST_SESSION_START_DELAY"
+                ]
+            );
         } else {
             assert!(listed.is_empty(), "{listed:?}");
         }
@@ -2979,9 +3969,24 @@ mod tests {
     #[test]
     fn the_launch_listing_switch_reads_fail_and_a_delay() {
         assert_eq!(test_listing(Some("fail")), Some(TestListing::Fail));
-        assert_eq!(test_listing(Some("3000")), Some(TestListing::Delay(Duration::from_secs(3))));
-        assert_eq!(test_listing(Some("0")), Some(TestListing::Delay(Duration::ZERO)));
-        for other in ["", "FAIL", "1.5", "-1", "+5", " 300", "3s", "99999999999999999999999"] {
+        assert_eq!(
+            test_listing(Some("3000")),
+            Some(TestListing::Delay(Duration::from_secs(3)))
+        );
+        assert_eq!(
+            test_listing(Some("0")),
+            Some(TestListing::Delay(Duration::ZERO))
+        );
+        for other in [
+            "",
+            "FAIL",
+            "1.5",
+            "-1",
+            "+5",
+            " 300",
+            "3s",
+            "99999999999999999999999",
+        ] {
             assert_eq!(test_listing(Some(other)), None, "{other:?}");
         }
         assert_eq!(test_listing(None), None, "unset");
@@ -2990,8 +3995,16 @@ mod tests {
     #[test]
     fn reload_renames_keep_their_order() {
         let pair = |from: &str, to: &str| (from.to_string(), to.to_string());
-        let merged = merge_renames(vec![vec![pair("a", "b")], Vec::new(), vec![pair("b", "c"), pair("x", "y")]]);
-        assert_eq!(merged, [pair("a", "b"), pair("b", "c"), pair("x", "y")], "two steps, in request order");
+        let merged = merge_renames(vec![
+            vec![pair("a", "b")],
+            Vec::new(),
+            vec![pair("b", "c"), pair("x", "y")],
+        ]);
+        assert_eq!(
+            merged,
+            [pair("a", "b"), pair("b", "c"), pair("x", "y")],
+            "two steps, in request order"
+        );
         assert!(merge_renames(Vec::new()).is_empty());
     }
 
@@ -3014,12 +4027,21 @@ mod tests {
     }
 
     impl gpui::Render for Tabs {
-        fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
             use gpui::{InteractiveElement as _, ParentElement as _};
             gpui::div()
                 .id("workspace")
                 .on_action(cx.listener(|this, _: &Hit, _, _| this.hits += 1))
-                .children(self.tabs.iter().enumerate().map(|(i, tab)| gpui::div().id(i).track_focus(tab)))
+                .children(
+                    self.tabs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, tab)| gpui::div().id(i).track_focus(tab)),
+                )
         }
     }
 
@@ -3029,7 +4051,10 @@ mod tests {
     /// `activate_tab_1`.
     #[gpui::test]
     fn an_action_step_reaches_a_tab_no_frame_has_drawn(cx: &mut gpui::TestAppContext) {
-        let (tabs, cx) = cx.add_window_view(|_, cx| Tabs { tabs: vec![cx.focus_handle()], hits: 0 });
+        let (tabs, cx) = cx.add_window_view(|_, cx| Tabs {
+            tabs: vec![cx.focus_handle()],
+            hits: 0,
+        });
         cx.run_until_parked();
         cx.update(|window, cx| {
             let tab = tabs.update(cx, |tabs, cx| {

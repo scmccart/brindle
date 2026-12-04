@@ -22,7 +22,9 @@ pub fn mark(status: Option<State>, agent_working: bool) -> Mark {
     match status {
         None => Mark::None,
         Some(State::Working) if agent_working => Mark::Spinner,
-        Some(state @ (State::Working | State::Idle | State::Blocked | State::Done | State::Error)) => Mark::Dot(state),
+        Some(
+            state @ (State::Working | State::Idle | State::Blocked | State::Done | State::Error),
+        ) => Mark::Dot(state),
     }
 }
 
@@ -44,7 +46,11 @@ mod tests {
         assert_eq!(mark(None, false), Mark::None);
         assert_eq!(mark(None, true), Mark::None);
         assert_eq!(mark(Some(State::Working), true), Mark::Spinner);
-        assert_eq!(mark(Some(State::Working), false), Mark::Dot(State::Working), "a terminal's working record");
+        assert_eq!(
+            mark(Some(State::Working), false),
+            Mark::Dot(State::Working),
+            "a terminal's working record"
+        );
         for state in [State::Idle, State::Blocked, State::Done, State::Error] {
             assert_eq!(mark(Some(state), true), Mark::Dot(state), "{state:?}");
             assert_eq!(mark(Some(state), false), Mark::Dot(state), "{state:?}");

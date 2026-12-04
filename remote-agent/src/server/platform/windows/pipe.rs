@@ -74,9 +74,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::PCWSTR;
 
-use super::super::pipe_state::{
-    self, MORE_DATA, NO_ERROR, ReadState, Rotation, Sides, WriteState,
-};
+use super::super::pipe_state::{self, MORE_DATA, NO_ERROR, ReadState, Rotation, Sides, WriteState};
 pub(super) use super::super::pipe_state::{Need, WRITE_MARK};
 use super::super::wait::millis;
 use super::event_loop::{Port, Source, Watched, os_error, win32};
@@ -494,7 +492,9 @@ impl State {
         };
         reader.op.in_flight = None;
         let open = side(&reader.handle);
-        reader.state.apply(pipe_state::read_ended(bytes, error), open);
+        reader
+            .state
+            .apply(pipe_state::read_ended(bytes, error), open);
     }
 
     /// Issues writes while there is output and none is in flight. Once a

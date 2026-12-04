@@ -5,8 +5,8 @@ use gpui::SharedString;
 
 use crate::agent::transcript::{AgentState, HoldReason, Slot, StopReason, TurnState};
 
-use super::{ChatModel, SessionHandle};
 use super::phase::{AgentPhase, HOLDER_LOST, Link, SessionLife};
+use super::{ChatModel, SessionHandle};
 
 /// Whether a value may be resent from the queue row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,9 +22,18 @@ pub enum QueueRow {
     None,
     /// Queued: sent when the running turn ends normally. `attachments` is
     /// how many it has (OpenSpec change `agents-prompt-context`).
-    Waiting { text: SharedString, attachments: usize },
+    Waiting {
+        text: SharedString,
+        attachments: usize,
+    },
     /// Not sent, with why in words, and whether send-again works.
-    Held { text: SharedString, attachments: usize, reason: HoldReason, why: SharedString, resend: Resend },
+    Held {
+        text: SharedString,
+        attachments: usize,
+        reason: HoldReason,
+        why: SharedString,
+        resend: Resend,
+    },
 }
 
 /// The queue row's words for a prompt's `count` attachments, when it has
@@ -117,10 +126,15 @@ fn resend_of(phase: &AgentPhase, life: SessionLife) -> Resend {
 pub fn queue_row(slot: &Slot, phase: &AgentPhase, life: SessionLife) -> QueueRow {
     match slot {
         Slot::Empty => QueueRow::None,
-        Slot::Waiting { text, attachments } => {
-            QueueRow::Waiting { text: text.clone().into(), attachments: attachments.len() }
-        }
-        Slot::Held { text, reason, attachments } => QueueRow::Held {
+        Slot::Waiting { text, attachments } => QueueRow::Waiting {
+            text: text.clone().into(),
+            attachments: attachments.len(),
+        },
+        Slot::Held {
+            text,
+            reason,
+            attachments,
+        } => QueueRow::Held {
             text: text.clone().into(),
             attachments: attachments.len(),
             reason: reason.clone(),
@@ -147,9 +161,14 @@ impl ChatModel {
     pub(super) fn can_send(&self) -> bool {
         let live = match &self.phase {
             AgentPhase::Live(_) => true,
-            AgentPhase::Connecting | AgentPhase::NotStarted(_) | AgentPhase::Lost { .. } | AgentPhase::Broken { .. } => false,
+            AgentPhase::Connecting
+            | AgentPhase::NotStarted(_)
+            | AgentPhase::Lost { .. }
+            | AgentPhase::Broken { .. } => false,
         };
-        live && self.life == SessionLife::Open && self.link == Link::Up && self.handle == SessionHandle::Running
+        live && self.life == SessionLife::Open
+            && self.link == Link::Up
+            && self.handle == SessionHandle::Running
     }
 
     /// The queue row's remove, or a held prompt's discard
@@ -174,7 +193,13 @@ impl ChatModel {
 
     /// Whether the held prompt can be sent again now (`agent_resend`).
     pub fn resend(&self) -> bool {
-        matches!(&self.queue, QueueRow::Held { resend: Resend::Available, .. }) && self.can_send()
+        matches!(
+            &self.queue,
+            QueueRow::Held {
+                resend: Resend::Available,
+                ..
+            }
+        ) && self.can_send()
     }
 
     /// Whether a stop (escape, the stop button, `agent_cancel`) has a turn
@@ -182,7 +207,10 @@ impl ChatModel {
     pub fn cancel(&self) -> bool {
         let turn = match &self.turn {
             TurnState::Working | TurnState::Blocked => true,
-            TurnState::Idle | TurnState::Cancelling | TurnState::Ended { .. } | TurnState::Failed { .. } => false,
+            TurnState::Idle
+            | TurnState::Cancelling
+            | TurnState::Ended { .. }
+            | TurnState::Failed { .. } => false,
         };
         turn && self.can_send()
     }
@@ -223,32 +251,71 @@ mod tests {
         for phase in every_phase() {
             for life in [SessionLife::Open, SessionLife::Ended] {
                 assert_eq!(queue_row(&Slot::Empty, &phase, life), QueueRow::None);
-                assert_eq!(queue_row(&waiting(), &phase, life), QueueRow::Waiting { text: "next".into(), attachments: 0 });
+                assert_eq!(
+                    queue_row(&waiting(), &phase, life),
+                    QueueRow::Waiting {
+                        text: "next".into(),
+                        attachments: 0
+                    }
+                );
                 for reason in &EVERY_HOLD {
-                    let QueueRow::Held { text, reason: shown, why, resend, .. } =
-                        queue_row(&held(reason.clone()), &phase, life)
+                    let QueueRow::Held {
+                        text,
+                        reason: shown,
+                        why,
+                        resend,
+                        ..
+                    } = queue_row(&held(reason.clone()), &phase, life)
                     else {
                         panic!("{phase:?} {reason:?}")
                     };
-                    assert_eq!((text.as_ref(), &shown, why.to_string()), ("next", reason, hold_words(reason)));
+                    assert_eq!(
+                        (text.as_ref(), &shown, why.to_string()),
+                        ("next", reason, hold_words(reason))
+                    );
                     let ready = matches!(phase, AgentPhase::Live(AgentState::Ready { .. }));
                     let expected = match (ready, life) {
                         (true, SessionLife::Open) => Resend::Available,
-                        (_, SessionLife::Ended) => Resend::Unavailable("the agent has exited".into()),
+                        (_, SessionLife::Ended) => {
+                            Resend::Unavailable("the agent has exited".into())
+                        }
                         (false, SessionLife::Open) => resend_of(&phase, life),
                     };
                     assert_eq!(resend, expected, "{phase:?} {life:?}");
-                    assert_ne!(resend == Resend::Available, !ready || life == SessionLife::Ended);
+                    assert_ne!(
+                        resend == Resend::Available,
+                        !ready || life == SessionLife::Ended
+                    );
                 }
             }
         }
-        let login = AgentPhase::Live(AgentState::LoginRequired { message: "log in".into(), methods: Vec::new() });
-        assert_eq!(resend_of(&login, SessionLife::Open), Resend::Unavailable("the agent needs a login".into()));
-        let logging_in = AgentPhase::Live(AgentState::LoggingIn { method: "g".into(), name: "Google".into() });
-        assert_eq!(resend_of(&logging_in, SessionLife::Open), Resend::Unavailable("the agent is logging in".into()));
-        assert_eq!(resend_of(&AgentPhase::Live(AgentState::Starting), SessionLife::Open), Resend::Unavailable("the agent is starting".into()));
+        let login = AgentPhase::Live(AgentState::LoginRequired {
+            message: "log in".into(),
+            methods: Vec::new(),
+        });
         assert_eq!(
-            resend_of(&AgentPhase::Live(AgentState::Failed { message: "x".into() }), SessionLife::Open),
+            resend_of(&login, SessionLife::Open),
+            Resend::Unavailable("the agent needs a login".into())
+        );
+        let logging_in = AgentPhase::Live(AgentState::LoggingIn {
+            method: "g".into(),
+            name: "Google".into(),
+        });
+        assert_eq!(
+            resend_of(&logging_in, SessionLife::Open),
+            Resend::Unavailable("the agent is logging in".into())
+        );
+        assert_eq!(
+            resend_of(&AgentPhase::Live(AgentState::Starting), SessionLife::Open),
+            Resend::Unavailable("the agent is starting".into())
+        );
+        assert_eq!(
+            resend_of(
+                &AgentPhase::Live(AgentState::Failed {
+                    message: "x".into()
+                }),
+                SessionLife::Open
+            ),
             Resend::Unavailable("the agent failed".into())
         );
     }
@@ -269,10 +336,19 @@ mod tests {
         assert_eq!(zone.model.unqueue(), Unqueue::Send);
         assert_eq!(zone.model.queued_text(), Some("next"));
 
-        zone.feed(&[agent_state(AgentState::Exited { code: Some(0), stderr: String::new() })]);
+        zone.feed(&[agent_state(AgentState::Exited {
+            code: Some(0),
+            stderr: String::new(),
+        })]);
         zone.model.ended();
-        let QueueRow::Held { resend, .. } = zone.model.queue() else { panic!("{:?}", zone.model.queue()) };
-        assert_eq!(resend, &Resend::Unavailable("the agent has exited".into()), "the zone keeps its copy");
+        let QueueRow::Held { resend, .. } = zone.model.queue() else {
+            panic!("{:?}", zone.model.queue())
+        };
+        assert_eq!(
+            resend,
+            &Resend::Unavailable("the agent has exited".into()),
+            "the zone keeps its copy"
+        );
         assert!(!zone.model.resend());
         assert_eq!(zone.model.unqueue(), Unqueue::Cleared);
         assert_eq!(zone.model.queue(), &QueueRow::None);
@@ -285,7 +361,11 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[queue(waiting())]);
         zone.model.set_link(Link::Reconnecting);
-        assert_eq!(zone.model.unqueue(), Unqueue::Nothing, "nothing is sent while reconnecting");
+        assert_eq!(
+            zone.model.unqueue(),
+            Unqueue::Nothing,
+            "nothing is sent while reconnecting"
+        );
     }
 
     /// `agents-prompt-context` 4.4: the row counts a waiting or held
@@ -293,13 +373,36 @@ mod tests {
     #[test]
     fn the_queue_row_counts_its_prompts_attachments() {
         use crate::agent::transcript::{Attachment, AttachmentId};
-        let kept = |id| Attachment::Text { id: AttachmentId(id), name: "out".into(), bytes: 2 };
-        let phase = AgentPhase::Live(AgentState::Ready { name: None, version: None });
-        let waiting = Slot::Waiting { text: "next".into(), attachments: vec![kept(1), kept(2)] };
+        let kept = |id| Attachment::Text {
+            id: AttachmentId(id),
+            name: "out".into(),
+            bytes: 2,
+        };
+        let phase = AgentPhase::Live(AgentState::Ready {
+            name: None,
+            version: None,
+        });
+        let waiting = Slot::Waiting {
+            text: "next".into(),
+            attachments: vec![kept(1), kept(2)],
+        };
         let row = queue_row(&waiting, &phase, SessionLife::Open);
-        assert_eq!(row, QueueRow::Waiting { text: "next".into(), attachments: 2 });
-        let held = Slot::Held { text: "next".into(), reason: HoldReason::Cancelled, attachments: vec![kept(1)] };
-        assert!(matches!(queue_row(&held, &phase, SessionLife::Open), QueueRow::Held { attachments: 1, .. }));
+        assert_eq!(
+            row,
+            QueueRow::Waiting {
+                text: "next".into(),
+                attachments: 2
+            }
+        );
+        let held = Slot::Held {
+            text: "next".into(),
+            reason: HoldReason::Cancelled,
+            attachments: vec![kept(1)],
+        };
+        assert!(matches!(
+            queue_row(&held, &phase, SessionLife::Open),
+            QueueRow::Held { attachments: 1, .. }
+        ));
         assert_eq!(attachment_count(0), None);
         assert_eq!(attachment_count(1).as_deref(), Some("1 attachment"));
         assert_eq!(attachment_count(2).as_deref(), Some("2 attachments"));

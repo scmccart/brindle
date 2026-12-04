@@ -49,8 +49,16 @@ pub fn pattern(query: &str, options: SearchOptions) -> Option<String> {
     if query.is_empty() {
         return None;
     }
-    let body = if options.regex { query.to_string() } else { escape(query) };
-    let flag = if options.case_sensitive { "(?-i)" } else { "(?i)" };
+    let body = if options.regex {
+        query.to_string()
+    } else {
+        escape(query)
+    };
+    let flag = if options.case_sensitive {
+        "(?-i)"
+    } else {
+        "(?i)"
+    };
     Some(format!("{flag}{body}"))
 }
 
@@ -72,12 +80,22 @@ pub enum Step {
 /// The nearest match starting at or above `origin`, wrapping to the bottom.
 /// With `max_lines`, only that many lines up from `origin` are searched,
 /// with no wrapping.
-pub fn find_from<T>(term: &Term<T>, regex: &mut RegexSearch, origin: Point, max_lines: Option<usize>) -> Option<Match> {
+pub fn find_from<T>(
+    term: &Term<T>,
+    regex: &mut RegexSearch,
+    origin: Point,
+    max_lines: Option<usize>,
+) -> Option<Match> {
     term.search_next(regex, origin, Direction::Left, Side::Left, max_lines)
 }
 
 /// The next match after `current` in direction `step`, wrapping around.
-pub fn step<T>(term: &Term<T>, regex: &mut RegexSearch, current: &Match, step: Step) -> Option<Match> {
+pub fn step<T>(
+    term: &Term<T>,
+    regex: &mut RegexSearch,
+    current: &Match,
+    step: Step,
+) -> Option<Match> {
     match step {
         Step::Up => {
             let origin = current.start().sub(term, Boundary::None, 1);
@@ -93,7 +111,10 @@ pub fn step<T>(term: &Term<T>, regex: &mut RegexSearch, current: &Match, step: S
 /// The bottom-right cell of the view.
 pub fn view_bottom<T>(term: &Term<T>) -> Point {
     let offset = term.grid().display_offset() as i32;
-    Point::new(Line(term.screen_lines() as i32 - 1 - offset), term.last_column())
+    Point::new(
+        Line(term.screen_lines() as i32 - 1 - offset),
+        term.last_column(),
+    )
 }
 
 /// Every match that is at least partly in view, in order.
@@ -123,7 +144,12 @@ pub struct Count {
 }
 
 /// Counts matches from the bottom of the buffer up, stopping at `cap`.
-pub fn count<T>(term: &Term<T>, regex: &mut RegexSearch, focused: Option<&Match>, cap: usize) -> Count {
+pub fn count<T>(
+    term: &Term<T>,
+    regex: &mut RegexSearch,
+    focused: Option<&Match>,
+    cap: usize,
+) -> Count {
     let start = Point::new(term.bottommost_line(), term.last_column());
     let end = Point::new(term.topmost_line(), Column(0));
     let mut out = Count::default();
@@ -149,7 +175,12 @@ pub fn is_visible(m: &Match, display_offset: usize, screen_lines: usize) -> bool
 
 /// The display offset that brings `m` into view with its first line in the
 /// middle row, or `None` if it is already fully visible.
-pub fn scroll_target(m: &Match, display_offset: usize, screen_lines: usize, history: usize) -> Option<usize> {
+pub fn scroll_target(
+    m: &Match,
+    display_offset: usize,
+    screen_lines: usize,
+    history: usize,
+) -> Option<usize> {
     if is_visible(m, display_offset, screen_lines) {
         return None;
     }
@@ -168,7 +199,11 @@ pub fn scroll_to<T: alacritty_terminal::event::EventListener>(term: &mut Term<T>
 }
 
 /// Where `point` is on screen at `display_offset`, as (row, column), if it is.
-pub fn viewport_position(point: Point, display_offset: usize, screen_lines: usize) -> Option<(usize, usize)> {
+pub fn viewport_position(
+    point: Point,
+    display_offset: usize,
+    screen_lines: usize,
+) -> Option<(usize, usize)> {
     let row = point.line.0 + display_offset as i32;
     (row >= 0 && (row as usize) < screen_lines).then_some((row as usize, point.column.0))
 }
@@ -184,7 +219,11 @@ pub struct ViewKey {
 
 /// The view `term` shows now.
 pub fn view_key<T>(term: &Term<T>) -> ViewKey {
-    ViewKey { display_offset: term.grid().display_offset(), cols: term.columns(), rows: term.screen_lines() }
+    ViewKey {
+        display_offset: term.grid().display_offset(),
+        cols: term.columns(),
+        rows: term.screen_lines(),
+    }
 }
 
 /// The matches in view ([`visible_matches`]), with the view they were found
@@ -225,7 +264,11 @@ mod tests {
     use alacritty_terminal::vte::ansi::{Processor, StdSyncHandler};
 
     fn term_with(cols: u16, rows: u16, text: &str) -> Term<VoidListener> {
-        let size = GridSize { cols, rows, ..Default::default() };
+        let size = GridSize {
+            cols,
+            rows,
+            ..Default::default()
+        };
         let mut term = Term::new(term::Config::default(), &size, VoidListener);
         let mut processor: Processor<StdSyncHandler> = Processor::new();
         processor.advance(&mut term, text.replace('\n', "\r\n").as_bytes());
@@ -242,12 +285,23 @@ mod tests {
 
     #[test]
     fn cached_matches_are_fresh_only_for_the_view_they_were_found_in() {
-        let key = ViewKey { display_offset: 0, cols: 80, rows: 24 };
-        let matches: Arc<[Match]> = vec![Point::new(Line(3), Column(0))..=Point::new(Line(3), Column(4))].into();
-        let visible = VisibleMatches { key, matches: matches.clone() };
+        let key = ViewKey {
+            display_offset: 0,
+            cols: 80,
+            rows: 24,
+        };
+        let matches: Arc<[Match]> =
+            vec![Point::new(Line(3), Column(0))..=Point::new(Line(3), Column(4))].into();
+        let visible = VisibleMatches {
+            key,
+            matches: matches.clone(),
+        };
         assert_eq!(cached(Some(&visible), key), Cached::Fresh(matches));
         for moved in [
-            ViewKey { display_offset: 5, ..key },
+            ViewKey {
+                display_offset: 5,
+                ..key
+            },
             ViewKey { cols: 100, ..key },
             ViewKey { rows: 30, ..key },
         ] {
@@ -260,9 +314,23 @@ mod tests {
     fn the_view_key_follows_scrolling_and_the_grid_size() {
         let text: String = (1..=20).map(|i| format!("row {i}\n")).collect();
         let mut t = term_with(30, 5, &text);
-        assert_eq!(view_key(&t), ViewKey { display_offset: 0, cols: 30, rows: 5 });
+        assert_eq!(
+            view_key(&t),
+            ViewKey {
+                display_offset: 0,
+                cols: 30,
+                rows: 5
+            }
+        );
         t.scroll_display(Scroll::Delta(3));
-        assert_eq!(view_key(&t), ViewKey { display_offset: 3, cols: 30, rows: 5 });
+        assert_eq!(
+            view_key(&t),
+            ViewKey {
+                display_offset: 3,
+                cols: 30,
+                rows: 5
+            }
+        );
     }
 
     #[test]
@@ -273,9 +341,18 @@ mod tests {
         assert_eq!(pattern("", plain), None);
         let t = term_with(20, 4, "abc\na.c\n");
         let mut r = regex("a.c", plain);
-        let found: Vec<_> = visible_matches(&t, &mut r).iter().map(|m| text_at(&t, m)).collect();
+        let found: Vec<_> = visible_matches(&t, &mut r)
+            .iter()
+            .map(|m| text_at(&t, m))
+            .collect();
         assert_eq!(found, ["a.c"]);
-        let mut r = regex("a.c", SearchOptions { regex: true, ..plain });
+        let mut r = regex(
+            "a.c",
+            SearchOptions {
+                regex: true,
+                ..plain
+            },
+        );
         assert_eq!(visible_matches(&t, &mut r).len(), 2);
     }
 
@@ -283,18 +360,27 @@ mod tests {
     fn match_case_overrides_smart_case() {
         let t = term_with(20, 4, "Foo\nfoo\n");
         let insensitive = SearchOptions::default();
-        let sensitive = SearchOptions { case_sensitive: true, ..insensitive };
+        let sensitive = SearchOptions {
+            case_sensitive: true,
+            ..insensitive
+        };
         // alacritty would make "Foo" case-sensitive; with match case off it isn't.
         assert_eq!(visible_matches(&t, &mut regex("Foo", insensitive)).len(), 2);
         // alacritty would make "foo" insensitive; with match case on it isn't.
         let mut r = regex("foo", sensitive);
-        let found: Vec<_> = visible_matches(&t, &mut r).iter().map(|m| text_at(&t, m)).collect();
+        let found: Vec<_> = visible_matches(&t, &mut r)
+            .iter()
+            .map(|m| text_at(&t, m))
+            .collect();
         assert_eq!(found, ["foo"]);
     }
 
     #[test]
     fn invalid_regex_is_an_error() {
-        let options = SearchOptions { regex: true, ..Default::default() };
+        let options = SearchOptions {
+            regex: true,
+            ..Default::default()
+        };
         assert!(compile("foo(", options).unwrap().is_err());
         assert!(compile("foo(", SearchOptions::default()).unwrap().is_ok());
         assert!(compile("", options).is_none());
@@ -319,7 +405,15 @@ mod tests {
         // The origin's own line counts as "at or above".
         let at = find_from(&t, &mut r, Point::new(Line(3), Column(10)), None).unwrap();
         assert_eq!(line(&at), 3);
-        assert!(find_from(&t, &mut regex("zzz", SearchOptions::default()), view_bottom(&t), None).is_none());
+        assert!(
+            find_from(
+                &t,
+                &mut regex("zzz", SearchOptions::default()),
+                view_bottom(&t),
+                None
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -341,12 +435,29 @@ mod tests {
         assert_eq!(text_at(&t, &newest), "line-17");
         // line-17 and line-170..=179: 11 matches; the newest is line-179's prefix.
         let c = count(&t, &mut r, Some(&newest), COUNT_CAP);
-        assert_eq!(c, Count { total: 11, capped: false, index: Some(1) });
+        assert_eq!(
+            c,
+            Count {
+                total: 11,
+                capped: false,
+                index: Some(1)
+            }
+        );
         let next = step(&t, &mut r, &newest, Step::Up).unwrap();
         assert_eq!(count(&t, &mut r, Some(&next), COUNT_CAP).index, Some(2));
         let capped = count(&t, &mut regex("line", SearchOptions::default()), None, 50);
-        assert_eq!(capped, Count { total: 50, capped: true, index: None });
-        assert_eq!(count(&t, &mut regex("nope", SearchOptions::default()), None, 50).total, 0);
+        assert_eq!(
+            capped,
+            Count {
+                total: 50,
+                capped: true,
+                index: None
+            }
+        );
+        assert_eq!(
+            count(&t, &mut regex("nope", SearchOptions::default()), None, 50).total,
+            0
+        );
     }
 
     #[test]
@@ -384,8 +495,14 @@ mod tests {
         assert_eq!(scroll_target(&m(-100), 0, 10, 100), Some(100));
         // Below the view while scrolled up: back towards the bottom, clamped at 0.
         assert_eq!(scroll_target(&m(8), 30, 10, 100), Some(0));
-        assert_eq!(viewport_position(Point::new(Line(-40), Column(2)), 45, 10), Some((5, 2)));
-        assert_eq!(viewport_position(Point::new(Line(-40), Column(2)), 0, 10), None);
+        assert_eq!(
+            viewport_position(Point::new(Line(-40), Column(2)), 45, 10),
+            Some((5, 2))
+        );
+        assert_eq!(
+            viewport_position(Point::new(Line(-40), Column(2)), 0, 10),
+            None
+        );
     }
 
     #[test]
@@ -395,7 +512,10 @@ mod tests {
         // Rows 92-100 are on screen; the nearest "row 7" is row 79, in history.
         let mut r = regex("row 7", SearchOptions::default());
         let m = find_from(&t, &mut r, view_bottom(&t), None).unwrap();
-        assert_eq!(t.bounds_to_string(*m.start(), Point::new(m.start().line, Column(5))), "row 79");
+        assert_eq!(
+            t.bounds_to_string(*m.start(), Point::new(m.start().line, Column(5))),
+            "row 79"
+        );
         scroll_to(&mut t, &m);
         let offset = t.grid().display_offset();
         assert_eq!(viewport_position(*m.start(), offset, 10), Some((5, 0)));

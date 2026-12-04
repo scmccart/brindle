@@ -42,7 +42,9 @@ fn resources() {
 fn conpty() {
     // The script and the fetched files are at the workspace root.
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let root = manifest.parent().expect("the crate is in the workspace root");
+    let root = manifest
+        .parent()
+        .expect("the crate is in the workspace root");
     let script = root.join("scripts").join("fetch-conpty.ps1");
     let fetched = root.join(".conpty");
     println!("cargo:rerun-if-changed={}", script.display());

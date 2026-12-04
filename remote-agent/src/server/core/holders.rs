@@ -10,9 +10,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use brindle_remote_protocol::endpoint::{self, Holder as Place};
-use brindle_remote_protocol::{SessionId, client};
 use brindle_remote_protocol::holder::{self as h1, Assembler, Hello, ToCore, ToHolder, Welcome};
 use brindle_remote_protocol::ready::ReadyRead;
+use brindle_remote_protocol::{SessionId, client};
 
 use super::clients::error;
 use super::policy::{self, Adoption, HolderView, Placement, Stage};
@@ -241,7 +241,8 @@ impl<L: EventLoop> Core<L> {
             }),
         )?;
         let token = self.token();
-        self.ev.register(&conn.source(), token, Interest::READABLE)?;
+        self.ev
+            .register(&conn.source(), token, Interest::READABLE)?;
         self.sources.insert(token, Source::Holder);
         self.holders.insert(
             token,
@@ -751,10 +752,7 @@ impl<L: EventLoop> Core<L> {
         log!("started a holder (starter pid {})", child.id());
         self.starters.push(child);
         let token = self.token();
-        if let Err(error) = self
-            .ev
-            .register(&ready.source(), token, Interest::READABLE)
-        {
+        if let Err(error) = self.ev.register(&ready.source(), token, Interest::READABLE) {
             log!("can't watch the holder's ready pipe: {error}");
             return self.fail_waiting("can't start a holder");
         }
@@ -821,7 +819,10 @@ const HOLDER_LOG_TAIL_LINES: usize = 12;
 /// The last `lines` lines of `text`, trailing blank lines dropped.
 fn last_lines(text: &str, lines: usize) -> String {
     let kept: Vec<&str> = text.lines().collect();
-    let end = kept.iter().rposition(|line| !line.trim().is_empty()).map_or(0, |last| last + 1);
+    let end = kept
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(0, |last| last + 1);
     kept[end.saturating_sub(lines)..end].join("\n")
 }
 
@@ -915,7 +916,9 @@ pub(super) fn unsent(message: &ToHolder, error: &io::Error) -> Unsent {
         }
         ToHolder::CheckpointChunk(chunk) => session(chunk.session, "a checkpoint"),
         ToHolder::CheckpointEnd(end) => session(end.session, "a checkpoint"),
-        ToHolder::Reparent(reparent) => session(reparent.session, "the window that owns its console"),
+        ToHolder::Reparent(reparent) => {
+            session(reparent.session, "the window that owns its console")
+        }
         ToHolder::Pause(target) => session(target.session, "a pause"),
         ToHolder::Resume(target) => session(target.session, "a resume"),
         ToHolder::Hello(_) => holder("HELLO"),
@@ -994,7 +997,10 @@ mod tests {
             meta: serde_json::Value::String("x".repeat(MAX_FRAME_PAYLOAD_SIZE)),
         });
         let error = meta.encode().unwrap_err();
-        assert!(matches!(unsent(&meta, &error), Unsent::Meta { session: 5, .. }));
+        assert!(matches!(
+            unsent(&meta, &error),
+            Unsent::Meta { session: 5, .. }
+        ));
     }
 
     fn welcomed(adopting: &[SessionId], adoption: Adoption) -> Welcomed {

@@ -26,10 +26,10 @@ use serde_json::Value;
 
 use crate::agent::conversations::Page;
 use crate::agent::model::{ReplyError, StartFailure};
-use crate::server::agent::{AttachmentChunk, ConversationPage, FoundFiles};
 use crate::agent::shared::AgentShared;
-use brindle_remote_protocol::RequestId;
+use crate::server::agent::{AttachmentChunk, ConversationPage, FoundFiles};
 use crate::zone_feed::events::{Admit, EventGate, Kind, Merge, Recovered};
+use brindle_remote_protocol::RequestId;
 
 /// What an agent session's sink tells its zone, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +59,10 @@ pub enum AgentEvent {
     /// The core answered the zone's request `request`, or it failed:
     /// refused or never sent ([`ReplyError::Failed`]), or lost with the
     /// link after it was written ([`ReplyError::Unanswered`]).
-    Reply { request: RequestId, outcome: Result<(), ReplyError> },
+    Reply {
+        request: RequestId,
+        outcome: Result<(), ReplyError>,
+    },
     /// A page of the agent's conversations answering the list `request`
     /// (`AGENT_CONVERSATIONS`, OpenSpec change `agents-session-list`), in
     /// place of its reply.
@@ -68,7 +71,12 @@ pub enum AgentEvent {
     /// (`ATTACHMENT`, OpenSpec changes `agents-prompt-context` and
     /// `agents-prompt-images`), in place of its reply: `data` from
     /// `offset`, of `total` bytes.
-    Attachment { request: RequestId, offset: u64, total: u64, data: Vec<u8> },
+    Attachment {
+        request: RequestId,
+        offset: u64,
+        total: u64,
+        data: Vec<u8>,
+    },
     /// The connection took `sent` bytes of upload `request`'s pieces
     /// (`agents-prompt-images`, decision 6).
     UploadProgress { request: RequestId, sent: u64 },
@@ -76,7 +84,12 @@ pub enum AgentEvent {
     /// answering the search `request` (`AGENT_FILES`, OpenSpec change
     /// `agents-file-mentions`), in place of its reply; `partial` when a
     /// bound stopped the search.
-    Files { request: RequestId, query: String, paths: Vec<String>, partial: bool },
+    Files {
+        request: RequestId,
+        query: String,
+        paths: Vec<String>,
+        partial: bool,
+    },
     /// The core's word about the session that answers no request (a
     /// refused cancel, a holder's fault report).
     Note(String),
@@ -124,7 +137,13 @@ impl Feed {
 
     /// The shared fold, the gate's end and the events apart, so the zone's
     /// loop can own the receiver while it tells the gate what it took.
-    pub fn split(self) -> (Arc<Mutex<AgentShared>>, Taker, UnboundedReceiver<AgentEvent>) {
+    pub fn split(
+        self,
+    ) -> (
+        Arc<Mutex<AgentShared>>,
+        Taker,
+        UnboundedReceiver<AgentEvent>,
+    ) {
         (self.shared, Taker { gate: self.gate }, self.events)
     }
 }
@@ -180,7 +199,14 @@ impl Sink {
             pages: BTreeMap::new(),
             dropping: BTreeSet::new(),
         };
-        (sink, Feed { shared, events, gate })
+        (
+            sink,
+            Feed {
+                shared,
+                events,
+                gate,
+            },
+        )
     }
 
     /// Queues `event` as the gate says. Under the gate's lock, so the
@@ -211,11 +237,20 @@ impl Sink {
     /// Panics, with the fold's lock held as a real failure would, when the
     /// fault switch is on and an event holds its marker.
     fn inject_fault(&self, events: &[Value]) {
-        let Some(marker) = self.fault.as_deref().filter(|marker| !marker.is_empty()) else { return };
+        let Some(marker) = self.fault.as_deref().filter(|marker| !marker.is_empty()) else {
+            return;
+        };
         for event in events {
             let text = event.to_string();
-            if text.as_bytes().windows(marker.len()).any(|window| window == marker) {
-                panic!("{}: a transcript event held its marker", crate::zone_feed::SINK_PANIC);
+            if text
+                .as_bytes()
+                .windows(marker.len())
+                .any(|window| window == marker)
+            {
+                panic!(
+                    "{}: a transcript event held its marker",
+                    crate::zone_feed::SINK_PANIC
+                );
             }
         }
     }
@@ -224,7 +259,12 @@ impl Sink {
     /// (`last` is `Some(more)`), then the whole page is folded in front
     /// ([`AgentShared::prepend`]) and the zone told. `Err` says why it
     /// couldn't be folded. Frames of a fetch a replay cut off are dropped.
-    pub fn page(&mut self, request: RequestId, events: Vec<Value>, last: Option<bool>) -> Result<(), String> {
+    pub fn page(
+        &mut self,
+        request: RequestId,
+        events: Vec<Value>,
+        last: Option<bool>,
+    ) -> Result<(), String> {
         if self.dropping.contains(&request) {
             if last.is_some() {
                 self.dropping.remove(&request);
@@ -279,14 +319,27 @@ impl Sink {
     /// `AGENT_CONVERSATIONS` answering the list `request`: the page goes to
     /// the zone in place of the request's reply.
     pub fn conversations(&mut self, request: RequestId, listed: ConversationPage) {
-        self.send(AgentEvent::Conversations { request, page: Page::of(listed) });
+        self.send(AgentEvent::Conversations {
+            request,
+            page: Page::of(listed),
+        });
     }
 
     /// `ATTACHMENT` answering the read `request`: the piece goes to the
     /// zone in place of the request's reply.
     pub fn attachment(&mut self, request: RequestId, piece: AttachmentChunk) {
-        let AttachmentChunk { offset, total, data, .. } = piece;
-        self.send(AgentEvent::Attachment { request, offset, total, data });
+        let AttachmentChunk {
+            offset,
+            total,
+            data,
+            ..
+        } = piece;
+        self.send(AgentEvent::Attachment {
+            request,
+            offset,
+            total,
+            data,
+        });
     }
 
     /// The connection took `sent` bytes of upload `request`'s pieces.
@@ -297,8 +350,17 @@ impl Sink {
     /// `AGENT_FILES` answering the search `request`: the files go to the
     /// zone in place of the request's reply.
     pub fn files(&mut self, request: RequestId, found: FoundFiles) {
-        let FoundFiles { query, paths, partial } = found;
-        self.send(AgentEvent::Files { request, query, paths, partial });
+        let FoundFiles {
+            query,
+            paths,
+            partial,
+        } = found;
+        self.send(AgentEvent::Files {
+            request,
+            query,
+            paths,
+            partial,
+        });
     }
 
     pub fn link_down(&mut self) {
@@ -344,7 +406,10 @@ impl Sink {
 /// is logged and dropped.
 impl crate::server::SessionSink for Sink {
     fn output(&mut self, bytes: &[u8]) {
-        log::debug!("agent session: {} bytes of terminal output dropped", bytes.len());
+        log::debug!(
+            "agent session: {} bytes of terminal output dropped",
+            bytes.len()
+        );
     }
 
     fn note(&mut self, text: &str) {
@@ -387,7 +452,12 @@ impl crate::server::SessionSink for Sink {
         Sink::running(self);
     }
 
-    fn page(&mut self, request: RequestId, events: Vec<Value>, last: Option<bool>) -> Result<(), String> {
+    fn page(
+        &mut self,
+        request: RequestId,
+        events: Vec<Value>,
+        last: Option<bool>,
+    ) -> Result<(), String> {
         Sink::page(self, request, events, last)
     }
 
@@ -416,7 +486,9 @@ impl crate::server::SessionSink for Sink {
 /// has the switch.
 #[cfg(debug_assertions)]
 fn fault_marker() -> Option<Vec<u8>> {
-    std::env::var_os(crate::zone_feed::SINK_PANIC).filter(|value| !value.is_empty()).map(|value| value.into_encoded_bytes())
+    std::env::var_os(crate::zone_feed::SINK_PANIC)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.into_encoded_bytes())
 }
 
 /// A release build has no fault switch.
@@ -431,13 +503,18 @@ mod tests {
     use crate::agent::transcript::{Entry, EntryId, Event};
 
     fn taken(feed: &mut Feed) -> Vec<AgentEvent> {
-        let events: Vec<AgentEvent> = std::iter::from_fn(|| feed.events.try_next().ok().flatten()).collect();
+        let events: Vec<AgentEvent> =
+            std::iter::from_fn(|| feed.events.try_next().ok().flatten()).collect();
         feed.took(&events);
         events
     }
 
     fn added(id: u64, text: &str) -> Value {
-        Event::Added { id: EntryId(id), entry: Entry::Agent { text: text.into() } }.to_value()
+        Event::Added {
+            id: EntryId(id),
+            entry: Entry::Agent { text: text.into() },
+        }
+        .to_value()
     }
 
     /// 4.4: a burst of folds leaves one `Changed` queued, whose changes
@@ -455,8 +532,14 @@ mod tests {
             taken(&mut feed),
             [
                 AgentEvent::Changed,
-                AgentEvent::Reply { request: 7, outcome: Ok(()) },
-                AgentEvent::Reply { request: 8, outcome: Err("a prompt is already queued".into()) },
+                AgentEvent::Reply {
+                    request: 7,
+                    outcome: Ok(())
+                },
+                AgentEvent::Reply {
+                    request: 8,
+                    outcome: Err("a prompt is already queued".into())
+                },
             ]
         );
         let changes = feed.shared.lock().take_changes();
@@ -498,7 +581,10 @@ mod tests {
             ]
         );
         let changes = feed.shared.lock().take_changes();
-        assert!(changes.reset && changes.status_from == crate::agent::shared::StatusFrom::Replay, "{changes:?}");
+        assert!(
+            changes.reset && changes.status_from == crate::agent::shared::StatusFrom::Replay,
+            "{changes:?}"
+        );
         let texts: Vec<String> = feed
             .shared
             .lock()
@@ -521,7 +607,12 @@ mod tests {
         sink.transcript(vec![added(1, "ready")]).unwrap();
         sink.running();
         sink.transcript(vec![added(2, "after")]).unwrap();
-        sink.reply(3, Err(ReplyError::Unanswered("the terminal server went away".into())));
+        sink.reply(
+            3,
+            Err(ReplyError::Unanswered(
+                "the terminal server went away".into(),
+            )),
+        );
         sink.reply(4, Err(ReplyError::Failed("refused".into())));
         assert_eq!(
             taken(&mut feed),
@@ -530,9 +621,14 @@ mod tests {
                 AgentEvent::SessionRunning,
                 AgentEvent::Reply {
                     request: 3,
-                    outcome: Err(ReplyError::Unanswered("the terminal server went away".into()))
+                    outcome: Err(ReplyError::Unanswered(
+                        "the terminal server went away".into()
+                    ))
                 },
-                AgentEvent::Reply { request: 4, outcome: Err(ReplyError::Failed("refused".into())) },
+                AgentEvent::Reply {
+                    request: 4,
+                    outcome: Err(ReplyError::Failed("refused".into()))
+                },
             ],
             "the second fold merged into the waiting `Changed`"
         );
@@ -547,20 +643,39 @@ mod tests {
         let (mut sink, mut feed) = Sink::with_fault(None);
         let listed = ConversationPage {
             conversations: vec![
-                ListedConversation { id: "b".into(), title: Some("Fix".into()), updated: None },
-                ListedConversation { id: "a".into(), title: None, updated: Some("2026-11-01T00:00:00Z".into()) },
+                ListedConversation {
+                    id: "b".into(),
+                    title: Some("Fix".into()),
+                    updated: None,
+                },
+                ListedConversation {
+                    id: "a".into(),
+                    title: None,
+                    updated: Some("2026-11-01T00:00:00Z".into()),
+                },
             ],
             next: Some("c2".into()),
         };
         sink.conversations(4, listed);
         let page = Page {
             conversations: vec![
-                Listed { id: "b".into(), title: Some("Fix".into()), updated: None },
-                Listed { id: "a".into(), title: None, updated: Some("2026-11-01T00:00:00Z".into()) },
+                Listed {
+                    id: "b".into(),
+                    title: Some("Fix".into()),
+                    updated: None,
+                },
+                Listed {
+                    id: "a".into(),
+                    title: None,
+                    updated: Some("2026-11-01T00:00:00Z".into()),
+                },
             ],
             next: Some("c2".into()),
         };
-        assert_eq!(taken(&mut feed), [AgentEvent::Conversations { request: 4, page }]);
+        assert_eq!(
+            taken(&mut feed),
+            [AgentEvent::Conversations { request: 4, page }]
+        );
     }
 
     /// `agents-prompt-images` 4.1: a read's answer reaches the zone as its
@@ -568,14 +683,27 @@ mod tests {
     #[test]
     fn a_reads_piece_and_an_uploads_progress_reach_the_zone() {
         let (mut sink, mut feed) = Sink::with_fault(None);
-        let piece = AttachmentChunk { id: 3, offset: 4, total: 7, data: b"ok\n".to_vec() };
+        let piece = AttachmentChunk {
+            id: 3,
+            offset: 4,
+            total: 7,
+            data: b"ok\n".to_vec(),
+        };
         sink.attachment(5, piece);
         sink.upload_progress(6, 1024);
         assert_eq!(
             taken(&mut feed),
             [
-                AgentEvent::Attachment { request: 5, offset: 4, total: 7, data: b"ok\n".to_vec() },
-                AgentEvent::UploadProgress { request: 6, sent: 1024 },
+                AgentEvent::Attachment {
+                    request: 5,
+                    offset: 4,
+                    total: 7,
+                    data: b"ok\n".to_vec()
+                },
+                AgentEvent::UploadProgress {
+                    request: 6,
+                    sent: 1024
+                },
             ]
         );
     }
@@ -585,11 +713,20 @@ mod tests {
     #[test]
     fn a_searchs_answer_reaches_the_zone_as_its_files() {
         let (mut sink, mut feed) = Sink::with_fault(None);
-        let found = FoundFiles { query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true };
+        let found = FoundFiles {
+            query: "ma".into(),
+            paths: vec!["src/main.rs".into()],
+            partial: true,
+        };
         sink.files(6, found);
         assert_eq!(
             taken(&mut feed),
-            [AgentEvent::Files { request: 6, query: "ma".into(), paths: vec!["src/main.rs".into()], partial: true }]
+            [AgentEvent::Files {
+                request: 6,
+                query: "ma".into(),
+                paths: vec!["src/main.rs".into()],
+                partial: true
+            }]
         );
     }
 
@@ -598,9 +735,15 @@ mod tests {
     #[test]
     fn an_event_that_does_not_decode_is_refused_with_why() {
         let (mut sink, mut feed) = Sink::with_fault(None);
-        let refused = sink.transcript(vec![added(1, "kept"), serde_json::json!({"kind": "no such kind"})]);
+        let refused = sink.transcript(vec![
+            added(1, "kept"),
+            serde_json::json!({"kind": "no such kind"}),
+        ]);
         let why = refused.unwrap_err();
-        assert!(why.starts_with("an event from the terminal server couldn't be read"), "{why}");
+        assert!(
+            why.starts_with("an event from the terminal server couldn't be read"),
+            "{why}"
+        );
         assert_eq!(taken(&mut feed), [AgentEvent::Changed]);
         assert_eq!(feed.shared.lock().transcript().entries().count(), 1);
     }
@@ -610,13 +753,19 @@ mod tests {
     #[test]
     fn a_failure_to_start_keeps_its_kind() {
         let (mut sink, mut feed) = Sink::with_fault(None);
-        sink.failed(&anyhow::Error::new(StartFailure::TooOld { endpoint: "A8".into() }));
+        sink.failed(&anyhow::Error::new(StartFailure::TooOld {
+            endpoint: "A8".into(),
+        }));
         sink.failed(&anyhow::anyhow!("terminal server helper not found"));
         assert_eq!(
             taken(&mut feed),
             [
-                AgentEvent::Failed(StartFailure::TooOld { endpoint: "A8".into() }),
-                AgentEvent::Failed(StartFailure::NoServer("terminal server helper not found".into())),
+                AgentEvent::Failed(StartFailure::TooOld {
+                    endpoint: "A8".into()
+                }),
+                AgentEvent::Failed(StartFailure::NoServer(
+                    "terminal server helper not found".into()
+                )),
             ]
         );
     }
@@ -636,14 +785,19 @@ mod tests {
     // agents-log-paging 4.2: a fetch's pages.
 
     fn window(from: u64, earlier: u64) -> Value {
-        Event::Window { from: EntryId(from), earlier }.to_value()
+        Event::Window {
+            from: EntryId(from),
+            earlier,
+        }
+        .to_value()
     }
 
     /// A sink whose fold holds entries 3 and 4 behind a window over 2.
     fn paged() -> (Sink, Feed) {
         let (mut sink, mut feed) = Sink::with_fault(None);
         sink.replay(true);
-        sink.transcript(vec![window(3, 2), added(3, "three"), added(4, "four")]).unwrap();
+        sink.transcript(vec![window(3, 2), added(3, "three"), added(4, "four")])
+            .unwrap();
         sink.replay(false);
         taken(&mut feed);
         feed.shared.lock().take_changes();
@@ -666,21 +820,33 @@ mod tests {
     fn a_two_frame_page_is_folded_once_at_its_last_frame() {
         let (mut sink, mut feed) = paged();
         sink.page(9, vec![added(1, "one")], None).unwrap();
-        assert_eq!(taken(&mut feed), [], "nothing is folded before the last frame");
+        assert_eq!(
+            taken(&mut feed),
+            [],
+            "nothing is folded before the last frame"
+        );
         assert_eq!(texts(&feed), ["3:three", "4:four"]);
         sink.page(9, vec![added(2, "two")], Some(false)).unwrap();
         assert_eq!(taken(&mut feed), [AgentEvent::Changed]);
         assert_eq!(texts(&feed), ["1:one", "2:two", "3:three", "4:four"]);
         let changes = feed.shared.lock().take_changes();
-        assert_eq!((changes.prepended, changes.status_from), (Some(2), crate::agent::shared::StatusFrom::Unchanged));
+        assert_eq!(
+            (changes.prepended, changes.status_from),
+            (Some(2), crate::agent::shared::StatusFrom::Unchanged)
+        );
         assert!(feed.shared.lock().transcript().window().is_none());
     }
 
     #[test]
     fn a_page_with_a_gap_breaks_the_session_and_changes_nothing() {
         let (mut sink, feed) = paged();
-        let refused = sink.page(9, vec![added(1, "one")], Some(false)).unwrap_err();
-        assert!(refused.contains("a page from the terminal server couldn't be applied"), "{refused}");
+        let refused = sink
+            .page(9, vec![added(1, "one")], Some(false))
+            .unwrap_err();
+        assert!(
+            refused.contains("a page from the terminal server couldn't be applied"),
+            "{refused}"
+        );
         assert_eq!(texts(&feed), ["3:three", "4:four"]);
     }
 
@@ -688,7 +854,11 @@ mod tests {
     fn an_empty_page_after_a_trim_took_the_window_folds_as_nothing() {
         let (mut sink, mut feed) = paged();
         // A trim through entry 2 takes the whole window.
-        let trimmed = Event::Trimmed { through: EntryId(2), dropped: 2 }.to_value();
+        let trimmed = Event::Trimmed {
+            through: EntryId(2),
+            dropped: 2,
+        }
+        .to_value();
         sink.transcript(vec![trimmed]).unwrap();
         assert!(feed.shared.lock().transcript().window().is_none());
         taken(&mut feed);
@@ -704,13 +874,19 @@ mod tests {
         sink.page(9, vec![added(1, "one")], None).unwrap();
         // A reconnect replays the newest page again.
         sink.replay(true);
-        sink.transcript(vec![window(3, 2), added(3, "three"), added(4, "four")]).unwrap();
+        sink.transcript(vec![window(3, 2), added(3, "three"), added(4, "four")])
+            .unwrap();
         sink.replay(false);
         taken(&mut feed);
         sink.page(9, vec![added(2, "two")], Some(false)).unwrap();
-        assert_eq!(texts(&feed), ["3:three", "4:four"], "the cut page is dropped");
+        assert_eq!(
+            texts(&feed),
+            ["3:three", "4:four"],
+            "the cut page is dropped"
+        );
         // A later fetch folds as usual.
-        sink.page(10, vec![added(1, "one"), added(2, "two")], Some(false)).unwrap();
+        sink.page(10, vec![added(1, "one"), added(2, "two")], Some(false))
+            .unwrap();
         assert_eq!(texts(&feed), ["1:one", "2:two", "3:three", "4:four"]);
     }
 }

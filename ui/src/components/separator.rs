@@ -6,7 +6,9 @@
 //! no focus and handles no pointer events, so it is never a stop in a list
 //! or menu's navigation; a menu skips it by not listing it as an item.
 
-use gpui::{App, Axis, Hsla, IntoElement, Pixels, RenderOnce, StyleRefinement, Styled, Window, div, px};
+use gpui::{
+    App, Axis, Hsla, IntoElement, Pixels, RenderOnce, StyleRefinement, Styled, Window, div, px,
+};
 use gpui::{Refineable, prelude::FluentBuilder};
 
 use crate::theme::{ActiveTheme, Tokens};
@@ -22,7 +24,10 @@ pub struct SeparatorStyle {
 
 /// shadcn's separator (`bg-border shrink-0`, `h-px w-full` or `h-full w-px`).
 pub fn separator_style(t: &Tokens) -> SeparatorStyle {
-    SeparatorStyle { color: t.border, thickness: px(1.) }
+    SeparatorStyle {
+        color: t.border,
+        thickness: px(1.),
+    }
 }
 
 /// A rule. Build it with [`Separator::horizontal`] or
@@ -36,13 +41,19 @@ pub struct Separator {
 impl Separator {
     /// A rule along the horizontal axis: a line one pixel tall.
     pub fn horizontal() -> Self {
-        Self { axis: Axis::Horizontal, style: StyleRefinement::default() }
+        Self {
+            axis: Axis::Horizontal,
+            style: StyleRefinement::default(),
+        }
     }
 
     /// A rule along the vertical axis: a line one pixel wide, as tall as
     /// its container.
     pub fn vertical() -> Self {
-        Self { axis: Axis::Vertical, style: StyleRefinement::default() }
+        Self {
+            axis: Axis::Vertical,
+            style: StyleRefinement::default(),
+        }
     }
 }
 
@@ -58,8 +69,12 @@ impl RenderOnce for Separator {
         let mut rule = div()
             .flex_none()
             .bg(style.color)
-            .when(self.axis == Axis::Horizontal, |d| d.h(style.thickness).w_full())
-            .when(self.axis == Axis::Vertical, |d| d.w(style.thickness).h_full());
+            .when(self.axis == Axis::Horizontal, |d| {
+                d.h(style.thickness).w_full()
+            })
+            .when(self.axis == Axis::Vertical, |d| {
+                d.w(style.thickness).h_full()
+            });
         rule.style().refine(&self.style);
         rule
     }
@@ -72,7 +87,13 @@ mod tests {
     #[test]
     fn the_rule_is_one_pixel_in_the_border_colour() {
         for t in [Tokens::neutral_light(), Tokens::neutral_dark()] {
-            assert_eq!(separator_style(&t), SeparatorStyle { color: t.border, thickness: px(1.) });
+            assert_eq!(
+                separator_style(&t),
+                SeparatorStyle {
+                    color: t.border,
+                    thickness: px(1.)
+                }
+            );
         }
     }
 

@@ -45,10 +45,7 @@
 //!   `conpty::cmdline`) with the batch-file hint, and its hang-up steps
 //!   (both `piped`s).
 
-#[cfg_attr(
-    windows,
-    allow(dead_code, reason = "parse_fd is the Linux daemon's")
-)]
+#[cfg_attr(windows, allow(dead_code, reason = "parse_fd is the Linux daemon's"))]
 #[cfg_attr(
     unix,
     allow(dead_code, reason = "parse_handle is the Windows daemon's")

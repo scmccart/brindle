@@ -4,17 +4,16 @@
 //! ones: the others need X11.
 #![cfg_attr(windows, allow(dead_code))]
 
-#[cfg(windows)]
-mod win;
 mod agent;
 mod agent_options;
 mod agent_plans;
 mod attach;
 mod cards;
-mod clipboard;
 mod cli;
+mod clipboard;
 mod colors;
 mod commands;
+mod context;
 mod conversations;
 mod dump;
 mod fonts;
@@ -26,21 +25,22 @@ mod links;
 mod local_server;
 mod mixed;
 mod multi_window;
-mod restore;
 mod notify;
 mod palette;
 mod pointer;
 mod profile_menu;
 mod progress;
-mod context;
-mod remote;
 mod reload;
+mod remote;
+mod restore;
 mod search;
 mod settings;
 mod shell;
 mod status;
 mod tab_menu;
 mod tabs;
+#[cfg(windows)]
+mod win;
 mod zone_menu;
 mod zones;
 
@@ -74,11 +74,17 @@ fn unix() -> Vec<Case> {
         display("remote-agent-attach", remote::agent_attach),
         display("remote-ssh-quit", remote::ssh_quit),
         display("remote-ssh-reattach-size", remote::ssh_reattach_size),
-        display("remote-ssh-reattach-background", remote::ssh_reattach_background),
+        display(
+            "remote-ssh-reattach-background",
+            remote::ssh_reattach_background,
+        ),
         display("remote-ssh-split", remote::ssh_split),
         display("remote-mixed-tab", remote::mixed_tab),
         display("remote-ssh-network", remote::ssh_network),
-        display("remote-ssh-connect-at-launch", remote::ssh_connect_at_launch),
+        display(
+            "remote-ssh-connect-at-launch",
+            remote::ssh_connect_at_launch,
+        ),
         display("remote-ssh-restored-closed", remote::ssh_restored_closed),
         display("remote-offline", remote::offline),
         display("remote-palette-slow-host", remote::palette_slow_host),
@@ -99,7 +105,10 @@ fn unix() -> Vec<Case> {
         display("settings-focus-rings", settings::focus_rings),
         display("settings-editor-select-ring", settings::editor_select_ring),
         display("settings-list-stop", settings::list_stop),
-        display("settings-editor-connect-at-launch", settings::editor_connect_at_launch),
+        display(
+            "settings-editor-connect-at-launch",
+            settings::editor_connect_at_launch,
+        ),
         display("settings-enter-on-button", settings::enter_on_button),
         display("settings-close-button", settings::close_button),
         display("settings-builtin-theme", settings::builtin_theme),
@@ -117,17 +126,32 @@ fn unix() -> Vec<Case> {
         display("input-prompt-preselected", input::prompt_preselected),
         display("clipboard-right-click-paste", clipboard::right_click_paste),
         display("clipboard-right-click-off", clipboard::right_click_off),
-        display("clipboard-right-click-selection", clipboard::right_click_selection),
-        display("clipboard-right-click-mouse-mode", clipboard::right_click_mouse_mode),
-        display("clipboard-right-click-reload", clipboard::right_click_reload),
+        display(
+            "clipboard-right-click-selection",
+            clipboard::right_click_selection,
+        ),
+        display(
+            "clipboard-right-click-mouse-mode",
+            clipboard::right_click_mouse_mode,
+        ),
+        display(
+            "clipboard-right-click-reload",
+            clipboard::right_click_reload,
+        ),
         display("clipboard-right-click-empty", clipboard::right_click_empty),
         display("clipboard-select-label", clipboard::select_label),
         display("clipboard-copy-to-app", clipboard::copy_to_app),
         display("clipboard-paste-from-app", clipboard::paste_from_app),
         display("clipboard-osc52-to-app", clipboard::osc52_to_app),
         display("clipboard-primary-both-ways", clipboard::primary_both_ways),
-        display("clipboard-image-pastes-nothing", clipboard::image_pastes_nothing),
-        display("clipboard-multiline-line-ends", clipboard::multiline_line_ends),
+        display(
+            "clipboard-image-pastes-nothing",
+            clipboard::image_pastes_nothing,
+        ),
+        display(
+            "clipboard-multiline-line-ends",
+            clipboard::multiline_line_ends,
+        ),
         display("links-local-click", links::local_click),
         display("links-mouse-mode", links::mouse_mode),
         display("links-opener-fails", links::opener_fails),
@@ -153,7 +177,10 @@ fn unix() -> Vec<Case> {
         display("shell-633-copy-line", shell::copy_line_633),
         display("shell-633-cwd", shell::cwd_633),
         display("shell-633-palette", shell::palette_gating_633),
-        display("palette-output-hidden-without-integration", shell::palette_output_hidden_without_integration),
+        display(
+            "palette-output-hidden-without-integration",
+            shell::palette_output_hidden_without_integration,
+        ),
         display("shell-script-line-bash", shell::script_line_bash),
         display("shell-script-line-zsh", shell::script_line_zsh),
         display("shell-script-line-fish", shell::script_line_fish),
@@ -221,7 +248,10 @@ fn unix() -> Vec<Case> {
         display("profile-menu-items", profile_menu::items),
         display("profile-menu-pick", profile_menu::pick),
         display("profile-menu-settings", profile_menu::settings),
-        display("profile-menu-palette-exclusive", profile_menu::palette_exclusive),
+        display(
+            "profile-menu-palette-exclusive",
+            profile_menu::palette_exclusive,
+        ),
         display("tab-menu-items", tab_menu::items),
         display("tab-menu-choose", tab_menu::choose),
         display("tab-menu-exclusive", tab_menu::exclusive),
@@ -237,21 +267,53 @@ fn unix() -> Vec<Case> {
         display("local-server-close-command", local_server::close_command),
         display("local-server-reattach-quit", local_server::reattach_quit),
         display("local-server-633-attach", local_server::attach_633),
-        display("local-server-progress-attach", local_server::progress_attach),
+        display(
+            "local-server-progress-attach",
+            local_server::progress_attach,
+        ),
         display("local-server-context-attach", local_server::context_attach),
         display("local-server-reattach-crash", local_server::reattach_crash),
-        display("local-server-reattach-killed", local_server::reattach_killed),
-        display("local-server-reattach-inactive", local_server::reattach_inactive),
-        display("local-server-reattach-closed-tab", local_server::reattach_closed_tab),
-        display("local-server-reattach-no-restore", local_server::reattach_no_restore),
-        needing("local-server-reattach-slow-listing", &[TestSwitch::LaunchListing], local_server::reattach_slow_listing),
-        needing("local-server-reattach-failed-listing", &[TestSwitch::LaunchListing], local_server::reattach_failed_listing),
-        display("local-server-reattach-second", local_server::reattach_second),
+        display(
+            "local-server-reattach-killed",
+            local_server::reattach_killed,
+        ),
+        display(
+            "local-server-reattach-inactive",
+            local_server::reattach_inactive,
+        ),
+        display(
+            "local-server-reattach-closed-tab",
+            local_server::reattach_closed_tab,
+        ),
+        display(
+            "local-server-reattach-no-restore",
+            local_server::reattach_no_restore,
+        ),
+        needing(
+            "local-server-reattach-slow-listing",
+            &[TestSwitch::LaunchListing],
+            local_server::reattach_slow_listing,
+        ),
+        needing(
+            "local-server-reattach-failed-listing",
+            &[TestSwitch::LaunchListing],
+            local_server::reattach_failed_listing,
+        ),
+        display(
+            "local-server-reattach-second",
+            local_server::reattach_second,
+        ),
         display("local-server-layout", local_server::layout),
         display("local-server-layout-live", local_server::layout_live),
         display("local-server-palette", local_server::palette),
-        display("local-server-palette-highlight", local_server::palette_highlight),
-        display("local-server-palette-unlisted", local_server::palette_unlisted),
+        display(
+            "local-server-palette-highlight",
+            local_server::palette_highlight,
+        ),
+        display(
+            "local-server-palette-unlisted",
+            local_server::palette_unlisted,
+        ),
         display("local-server-attach-flag", local_server::attach_flag),
         display("instance-second-launch", instance::second_launch),
         display("instance-attach", instance::attach),
@@ -263,8 +325,16 @@ fn unix() -> Vec<Case> {
         display("local-server-replay-quiet", local_server::replay_quiet),
         display("local-server-holder-lost", local_server::holder_lost),
         display("local-server-reused-id", local_server::reused_id),
-        needing("local-server-sink-panic", &[TestSwitch::SinkPanic], local_server::sink_panic),
-        needing("local-server-session-error", &[TestSwitch::HolderPanic], local_server::session_error),
+        needing(
+            "local-server-sink-panic",
+            &[TestSwitch::SinkPanic],
+            local_server::sink_panic,
+        ),
+        needing(
+            "local-server-session-error",
+            &[TestSwitch::HolderPanic],
+            local_server::session_error,
+        ),
         // Unix only: the case makes the server directory unreadable with a mode.
         #[cfg(unix)]
         display("local-server-no-core-back", local_server::no_core_back),
@@ -318,7 +388,11 @@ fn unix() -> Vec<Case> {
         display("agent-login-fails", agent::login_fails).needs_fake_agent(),
         display("agent-login-cancel", agent::login_cancel).needs_fake_agent(),
         display("agent-login-prompt", agent::login_prompt).needs_fake_agent(),
-        display("agent-first-prompt-after-login", agent::first_prompt_after_login).needs_fake_agent(),
+        display(
+            "agent-first-prompt-after-login",
+            agent::first_prompt_after_login,
+        )
+        .needs_fake_agent(),
         display("agent-login-close", agent::login_close).needs_fake_agent(),
         display("agent-login-terminal", agent::login_terminal).needs_fake_agent(),
         display("agent-login-terminal-fails", agent::login_terminal_fails).needs_fake_agent(),
@@ -362,7 +436,11 @@ fn unix() -> Vec<Case> {
         display("agent-conversations-list", conversations::list).needs_fake_agent(),
         display("agent-conversations-open", conversations::open).needs_fake_agent(),
         display("agent-conversations-stopped", conversations::stopped).needs_fake_agent(),
-        display("agent-command-completion", agent_options::command_completion).needs_fake_agent(),
+        display(
+            "agent-command-completion",
+            agent_options::command_completion,
+        )
+        .needs_fake_agent(),
         display("agent-option-command", agent_options::option_command).needs_fake_agent(),
         display("agent-option-set", agent_options::option_set).needs_fake_agent(),
         display("agent-option-modes", agent_options::option_modes).needs_fake_agent(),
@@ -371,7 +449,11 @@ fn unix() -> Vec<Case> {
         display("agent-option-continue", agent_options::option_continue).needs_fake_agent(),
         display("agent-option-set-back", agent_options::option_set_back).needs_fake_agent(),
         display("agent-option-defaults", agent_options::option_defaults).needs_fake_agent(),
-        display("agent-option-defaults-refused", agent_options::option_defaults_refused).needs_fake_agent(),
+        display(
+            "agent-option-defaults-refused",
+            agent_options::option_defaults_refused,
+        )
+        .needs_fake_agent(),
         display("agent-plan-progress", agent_plans::progress).needs_fake_agent(),
         display("agent-plan-markdown", agent_plans::markdown).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
@@ -485,9 +567,20 @@ impl Shots {
 
     /// Runs `check` on captures `a` and `b`, and saves both to the case
     /// directory when it fails.
-    fn compare<T>(&self, ctx: &Ctx, (a, b): (&str, &str), check: impl FnOnce(&Image, &Image) -> Result<T>) -> Result<T> {
+    fn compare<T>(
+        &self,
+        ctx: &Ctx,
+        (a, b): (&str, &str),
+        check: impl FnOnce(&Image, &Image) -> Result<T>,
+    ) -> Result<T> {
         let shots = self.0.lock().unwrap();
-        let find = |name: &str| shots.iter().find(|(n, _)| *n == name).map(|(_, i)| i).ok_or(format!("no capture {name:?}"));
+        let find = |name: &str| {
+            shots
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, i)| i)
+                .ok_or(format!("no capture {name:?}"))
+        };
         let (first, second) = (find(a)?, find(b)?);
         let result = check(first, second);
         if result.is_err() {
@@ -513,14 +606,27 @@ impl Shots {
         width: (f32, f32),
         height: (f32, f32),
     ) -> Result<Changes> {
-        self.compare(ctx, pair, |a, b| ring_between(a, b, scale, width, height)).map_err(|e| format!("{what} ({e})"))
+        self.compare(ctx, pair, |a, b| ring_between(a, b, scale, width, height))
+            .map_err(|e| format!("{what} ({e})"))
     }
 }
 
-fn ring_between(a: &Image, b: &Image, scale: f32, width: (f32, f32), height: (f32, f32)) -> Result<Changes> {
+fn ring_between(
+    a: &Image,
+    b: &Image,
+    scale: f32,
+    width: (f32, f32),
+    height: (f32, f32),
+) -> Result<Changes> {
     let changes = a.changes(b, a.all(), 16)?;
-    let (count, bbox) = (changes.count, changes.bbox.ok_or("no pixel differs: no ring")?);
-    let (w, h) = ((bbox.x1 - bbox.x0) as f32 / scale, (bbox.y1 - bbox.y0) as f32 / scale);
+    let (count, bbox) = (
+        changes.count,
+        changes.bbox.ok_or("no pixel differs: no ring")?,
+    );
+    let (w, h) = (
+        (bbox.x1 - bbox.x0) as f32 / scale,
+        (bbox.y1 - bbox.y0) as f32 / scale,
+    );
     ensure!(
         (width.0..=width.1).contains(&w) && (height.0..=height.1).contains(&h),
         "the change spans {w}x{h} at {bbox:?}, want {width:?} x {height:?}"

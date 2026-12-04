@@ -25,8 +25,8 @@
 //! path (a palette action).
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
-    Window, div, prelude::FluentBuilder, relative, rems,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, Window, div, prelude::FluentBuilder, relative, rems,
 };
 
 use crate::theme::{ActiveTheme, Tokens};
@@ -62,10 +62,22 @@ pub struct BubbleEdges {
 impl BubblePart {
     pub fn edges(self) -> BubbleEdges {
         match self {
-            BubblePart::Whole => BubbleEdges { top: true, bottom: true },
-            BubblePart::First => BubbleEdges { top: true, bottom: false },
-            BubblePart::Middle => BubbleEdges { top: false, bottom: false },
-            BubblePart::Last => BubbleEdges { top: false, bottom: true },
+            BubblePart::Whole => BubbleEdges {
+                top: true,
+                bottom: true,
+            },
+            BubblePart::First => BubbleEdges {
+                top: true,
+                bottom: false,
+            },
+            BubblePart::Middle => BubbleEdges {
+                top: false,
+                bottom: false,
+            },
+            BubblePart::Last => BubbleEdges {
+                top: false,
+                bottom: true,
+            },
         }
     }
 }
@@ -83,8 +95,16 @@ pub struct BubbleStyle {
 /// `bg-card text-card-foreground border`.
 pub fn bubble_style(from: From, t: &Tokens) -> BubbleStyle {
     match from {
-        From::User => BubbleStyle { background: t.muted, foreground: t.foreground, border: None },
-        From::Assistant => BubbleStyle { background: t.card, foreground: t.card_foreground, border: Some(t.border) },
+        From::User => BubbleStyle {
+            background: t.muted,
+            foreground: t.foreground,
+            border: None,
+        },
+        From::Assistant => BubbleStyle {
+            background: t.card,
+            foreground: t.card_foreground,
+            border: Some(t.border),
+        },
     }
 }
 
@@ -98,7 +118,11 @@ pub struct Bubble {
 
 impl Bubble {
     pub fn new(from: From) -> Self {
-        Self { from, part: BubblePart::Whole, children: Vec::new() }
+        Self {
+            from,
+            part: BubblePart::Whole,
+            children: Vec::new(),
+        }
     }
 
     pub fn part(mut self, part: BubblePart) -> Self {
@@ -164,7 +188,13 @@ pub struct Message {
 impl Message {
     /// `id` is unique among the messages of one list.
     pub fn new(id: impl Into<ElementId>, from: From) -> Self {
-        Self { id: id.into(), from, part: BubblePart::Whole, children: Vec::new(), actions: Vec::new() }
+        Self {
+            id: id.into(),
+            from,
+            part: BubblePart::Whole,
+            children: Vec::new(),
+            actions: Vec::new(),
+        }
     }
 
     /// A message of plain text.
@@ -224,8 +254,18 @@ impl RenderOnce for Message {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .map(|d| if user { d.max_w(relative(0.8)).items_end() } else { d.w_full() })
-                    .child(Bubble::new(self.from).part(self.part).children(self.children))
+                    .map(|d| {
+                        if user {
+                            d.max_w(relative(0.8)).items_end()
+                        } else {
+                            d.w_full()
+                        }
+                    })
+                    .child(
+                        Bubble::new(self.from)
+                            .part(self.part)
+                            .children(self.children),
+                    )
                     .children(actions),
             )
     }
@@ -236,23 +276,57 @@ mod tests {
     use gpui::{Context, Render, TestAppContext, px};
 
     use super::*;
-    use crate::theme::Tokens;
     use crate::test_support;
+    use crate::theme::Tokens;
 
     #[test]
     fn parts_draw_only_their_outer_edges() {
-        assert_eq!(BubblePart::Whole.edges(), BubbleEdges { top: true, bottom: true });
-        assert_eq!(BubblePart::First.edges(), BubbleEdges { top: true, bottom: false });
-        assert_eq!(BubblePart::Middle.edges(), BubbleEdges { top: false, bottom: false });
-        assert_eq!(BubblePart::Last.edges(), BubbleEdges { top: false, bottom: true });
+        assert_eq!(
+            BubblePart::Whole.edges(),
+            BubbleEdges {
+                top: true,
+                bottom: true
+            }
+        );
+        assert_eq!(
+            BubblePart::First.edges(),
+            BubbleEdges {
+                top: true,
+                bottom: false
+            }
+        );
+        assert_eq!(
+            BubblePart::Middle.edges(),
+            BubbleEdges {
+                top: false,
+                bottom: false
+            }
+        );
+        assert_eq!(
+            BubblePart::Last.edges(),
+            BubbleEdges {
+                top: false,
+                bottom: true
+            }
+        );
     }
 
     #[test]
     fn the_person_is_muted_and_the_agent_on_the_card() {
         let t = Tokens::neutral_dark();
-        assert_eq!(bubble_style(From::User, &t), BubbleStyle { background: t.muted, foreground: t.foreground, border: None });
+        assert_eq!(
+            bubble_style(From::User, &t),
+            BubbleStyle {
+                background: t.muted,
+                foreground: t.foreground,
+                border: None
+            }
+        );
         let agent = bubble_style(From::Assistant, &t);
-        assert_eq!((agent.background, agent.foreground, agent.border), (t.card, t.card_foreground, Some(t.border)));
+        assert_eq!(
+            (agent.background, agent.foreground, agent.border),
+            (t.card, t.card_foreground, Some(t.border))
+        );
     }
 
     struct Host;
@@ -285,7 +359,10 @@ mod tests {
         assert!(user.left() > px(200.), "{user:?}");
         assert_eq!(agent.left(), px(1. + 16.));
         // Two lines (laid out to the half pixel).
-        assert!((agent.size.height - user.size.height * 2.).abs() <= px(0.5), "{agent:?} {user:?}");
+        assert!(
+            (agent.size.height - user.size.height * 2.).abs() <= px(0.5),
+            "{agent:?} {user:?}"
+        );
     }
 
     /// The row width the width rule's tests use, and what a bubble's text
@@ -299,17 +376,26 @@ mod tests {
 
     impl Render for Rows {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(ROW)).flex().flex_col().children(self.0.iter().enumerate().map(
-                |(ix, &(selector, from, part, text))| {
-                    Message::new(("m", ix), from)
-                        .part(part)
-                        .child(div().debug_selector(move || selector.into()).child(text))
-                },
-            ))
+            div()
+                .w(px(ROW))
+                .flex()
+                .flex_col()
+                .children(
+                    self.0
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, &(selector, from, part, text))| {
+                            Message::new(("m", ix), from)
+                                .part(part)
+                                .child(div().debug_selector(move || selector.into()).child(text))
+                        }),
+                )
         }
     }
 
-    fn draw(rows: Vec<(&'static str, From, BubblePart, &'static str)>) -> &'static mut gpui::VisualTestContext {
+    fn draw(
+        rows: Vec<(&'static str, From, BubblePart, &'static str)>,
+    ) -> &'static mut gpui::VisualTestContext {
         let mut app: TestAppContext = test_support::app();
         let (_, cx) = app.add_window_view(move |_, _| Rows(rows));
         let cx: &'static mut gpui::VisualTestContext = Box::leak(Box::new(cx.clone()));
@@ -331,8 +417,15 @@ mod tests {
         let short = cx.debug_bounds("short").expect("drawn");
         let long = cx.debug_bounds("long").expect("drawn");
         assert_eq!(short.size.width, px(INSIDE), "{short:?}");
-        assert_eq!((short.left(), short.right()), (long.left(), long.right()), "{short:?} {long:?}");
-        assert!(long.size.height > short.size.height, "the paragraph wraps: {long:?}");
+        assert_eq!(
+            (short.left(), short.right()),
+            (long.left(), long.right()),
+            "{short:?} {long:?}"
+        );
+        assert!(
+            long.size.height > short.size.height,
+            "the paragraph wraps: {long:?}"
+        );
     }
 
     /// The spec's "The other side fills the row" and "The person's bubble
@@ -345,7 +438,11 @@ mod tests {
         ]);
         let agent = cx.debug_bounds("agent").expect("drawn");
         let user = cx.debug_bounds("user").expect("drawn");
-        assert_eq!((agent.left(), agent.size.width), (px(17.), px(INSIDE)), "{agent:?}");
+        assert_eq!(
+            (agent.left(), agent.size.width),
+            (px(17.), px(INSIDE)),
+            "{agent:?}"
+        );
         assert!(user.size.width < px(ROW / 2.), "{user:?}");
         assert_eq!(user.right(), px(ROW - 16.), "{user:?}");
     }
@@ -358,10 +455,11 @@ mod tests {
     impl Render for WithAction {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let drawn = self.drawn.clone();
-            div().w(px(400.)).child(
-                Message::text("a", From::Assistant, "hello")
-                    .action(gpui::canvas(|_, _, _| {}, move |_, _, _, _| drawn.set(true)).size(px(12.))),
-            )
+            div()
+                .w(px(400.))
+                .child(Message::text("a", From::Assistant, "hello").action(
+                    gpui::canvas(|_, _, _| {}, move |_, _, _, _| drawn.set(true)).size(px(12.)),
+                ))
         }
     }
 
@@ -372,7 +470,7 @@ mod tests {
         let drawn = std::rc::Rc::new(std::cell::Cell::new(false));
         let flag = drawn.clone();
         let (_, cx) = app.add_window_view(move |_, _| WithAction { drawn: flag });
-        let shown_at =|y: f32, cx: &mut gpui::VisualTestContext| {
+        let shown_at = |y: f32, cx: &mut gpui::VisualTestContext| {
             drawn.set(false);
             cx.simulate_mouse_move(gpui::point(px(20.), px(y)), None, gpui::Modifiers::none());
             cx.update(|window, _| window.refresh());

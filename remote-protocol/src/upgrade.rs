@@ -55,9 +55,15 @@ mod tests {
         let core = build("0.3.0", "aaa", Some(100));
         assert!(is_newer(&build("0.4.0", "bbb", Some(50)), &core));
         assert!(is_newer(&build("0.3.1", "aaa", None), &core));
-        assert!(is_newer(&build("1.0.0", "bbb", Some(100)), &build("0.10.9", "aaa", Some(100))));
+        assert!(is_newer(
+            &build("1.0.0", "bbb", Some(100)),
+            &build("0.10.9", "aaa", Some(100))
+        ));
         assert!(!is_newer(&build("0.2.9", "bbb", Some(200)), &core));
-        assert!(!is_newer(&build("0.3.0", "bbb", Some(200)), &build("0.3.1", "aaa", Some(100))));
+        assert!(!is_newer(
+            &build("0.3.0", "bbb", Some(200)),
+            &build("0.3.1", "aaa", Some(100))
+        ));
     }
 
     #[test]
@@ -71,7 +77,10 @@ mod tests {
         assert!(!is_newer(&build("0.3.0", "bbb", Some(100)), &core));
         // Either time unknown.
         assert!(!is_newer(&build("0.3.0", "bbb", None), &core));
-        assert!(!is_newer(&build("0.3.0", "bbb", Some(101)), &build("0.3.0", "aaa", None)));
+        assert!(!is_newer(
+            &build("0.3.0", "bbb", Some(101)),
+            &build("0.3.0", "aaa", None)
+        ));
         // Pre-release suffixes compare by their numbers.
         assert!(is_newer(&build("0.3.0-rc.1", "bbb", Some(101)), &core));
     }
@@ -81,7 +90,10 @@ mod tests {
         let core = build("0.3.0", "aaa", Some(100));
         assert!(!is_newer(&build("dev", "bbb", Some(200)), &core));
         assert!(!is_newer(&build("0.4", "bbb", Some(200)), &core));
-        assert!(!is_newer(&build("0.4.0", "bbb", Some(200)), &build("", "aaa", Some(1))));
+        assert!(!is_newer(
+            &build("0.4.0", "bbb", Some(200)),
+            &build("", "aaa", Some(1))
+        ));
         assert_eq!(semver(" 1.2.3\n"), Some((1, 2, 3)));
         assert_eq!(semver("1.2.3.4"), None);
     }

@@ -72,7 +72,10 @@ impl Split {
     /// Whether the stream is split before the byte that completed the
     /// sequence (which is then fed on its own) rather than after it.
     fn before(self) -> bool {
-        matches!(self, Split::AltScreen | Split::ClearHistory | Split::Erase { .. })
+        matches!(
+            self,
+            Split::AltScreen | Split::ClearHistory | Split::Erase { .. }
+        )
     }
 }
 
@@ -118,9 +121,13 @@ pub fn is_absolute_path(path: &str, style: PathStyle) -> bool {
         PathStyle::Posix => path.starts_with('/'),
         PathStyle::Windows => match path.as_bytes() {
             // The drive and its separator are ASCII, so `3` is a boundary.
-            [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic() => path
-                .get(3..)
-                .is_some_and(|rest| !rest.chars().any(|c| matches!(c, ':' | '"') || c.is_control())),
+            [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic() => {
+                path.get(3..).is_some_and(|rest| {
+                    !rest
+                        .chars()
+                        .any(|c| matches!(c, ':' | '"') || c.is_control())
+                })
+            }
             _ => false,
         },
     }
@@ -310,7 +317,9 @@ impl Scanner {
         if let Some(mark) = parse_mark(&self.buf) {
             // fish 4 writes its own `C` with the line, before the script's
             // `E` (sent from `fish_preexec`, which runs after it) could.
-            self.line = (mark == Mark::OutputStart && !self.overflow).then(|| output_mark_line(&self.buf)).flatten();
+            self.line = (mark == Mark::OutputStart && !self.overflow)
+                .then(|| output_mark_line(&self.buf))
+                .flatten();
             return Some(Split::Mark(mark));
         }
         // A cut-off path would name the wrong directory, and a cut-off line
@@ -349,7 +358,9 @@ fn reported_dir(body: &[u8], style: PathStyle) -> Option<String> {
             PathStyle::Posix => path,
             PathStyle::Windows => {
                 // `/C:/x`: without the slash before the drive letter.
-                let drive_path = path.strip_prefix('/').filter(|rest| is_absolute_path(rest, style))?;
+                let drive_path = path
+                    .strip_prefix('/')
+                    .filter(|rest| is_absolute_path(rest, style))?;
                 drive_path.replace('/', "\\")
             }
         }
@@ -360,7 +371,10 @@ fn reported_dir(body: &[u8], style: PathStyle) -> Option<String> {
         decode_vscode(value.as_bytes())?
     } else {
         let path = body.strip_prefix("9;9;")?.trim();
-        path.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(path).to_string()
+        path.strip_prefix('"')
+            .and_then(|p| p.strip_suffix('"'))
+            .unwrap_or(path)
+            .to_string()
     };
     is_absolute_path(&path, style).then_some(path)
 }
@@ -382,9 +396,9 @@ pub fn decode_vscode(text: &[u8]) -> Option<String> {
     while let Some((&b, tail)) = rest.split_first() {
         let escape = match (b, tail) {
             (b'\\', [b'\\', after @ ..]) => Some((b'\\', after)),
-            (b'\\', [b'x', high, low, after @ ..]) => {
-                nibble(*high).zip(nibble(*low)).map(|(high, low)| (high << 4 | low, after))
-            }
+            (b'\\', [b'x', high, low, after @ ..]) => nibble(*high)
+                .zip(nibble(*low))
+                .map(|(high, low)| (high << 4 | low, after)),
             _ => None,
         };
         let (byte, after) = escape.unwrap_or((b, tail));
@@ -431,8 +445,12 @@ fn parse_command_line(body: &[u8]) -> Option<String> {
 /// (or `633;C;…`), among the mark's other `;` parameters. `None` for a mark
 /// without one, or a line [`parse_command_line`] would refuse.
 fn output_mark_line(body: &[u8]) -> Option<String> {
-    let rest = body.strip_prefix(b"133;C;").or_else(|| body.strip_prefix(b"633;C;"))?;
-    let encoded = rest.split(|&b| b == b';').find_map(|param| param.strip_prefix(b"cmdline_url="))?;
+    let rest = body
+        .strip_prefix(b"133;C;")
+        .or_else(|| body.strip_prefix(b"633;C;"))?;
+    let encoded = rest
+        .split(|&b| b == b';')
+        .find_map(|param| param.strip_prefix(b"cmdline_url="))?;
     clean_line(percent_decode(std::str::from_utf8(encoded).ok()?)?)
 }
 
@@ -472,7 +490,10 @@ fn parse_mark(body: &[u8]) -> Option<Mark> {
         b"B" => Mark::CommandStart,
         b"C" => Mark::OutputStart,
         b"D" => Mark::CommandEnd(
-            fields.next().and_then(|f| std::str::from_utf8(f).ok()).and_then(|s| s.trim().parse().ok()),
+            fields
+                .next()
+                .and_then(|f| std::str::from_utf8(f).ok())
+                .and_then(|s| s.trim().parse().ok()),
         ),
         _ => return None,
     };
@@ -505,12 +526,24 @@ pub struct Command {
 
 impl Command {
     fn new(prompt: Pos) -> Self {
-        Self { prompt, input: None, output: None, end: None, exit: None, line: None }
+        Self {
+            prompt,
+            input: None,
+            output: None,
+            end: None,
+            exit: None,
+            line: None,
+        }
     }
 
     /// The last line any of its marks is on.
     fn last_line(&self) -> i64 {
-        [Some(self.prompt), self.input, self.output, self.end].into_iter().flatten().map(|p| p.line).max().unwrap_or(0)
+        [Some(self.prompt), self.input, self.output, self.end]
+            .into_iter()
+            .flatten()
+            .map(|p| p.line)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn failed(&self) -> bool {
@@ -518,7 +551,12 @@ impl Command {
     }
 
     fn positions_mut(&mut self) -> [Option<&mut Pos>; 4] {
-        [Some(&mut self.prompt), self.input.as_mut(), self.output.as_mut(), self.end.as_mut()]
+        [
+            Some(&mut self.prompt),
+            self.input.as_mut(),
+            self.output.as_mut(),
+            self.end.as_mut(),
+        ]
     }
 }
 
@@ -590,9 +628,16 @@ impl LogicalMap {
                 starts.push(line);
             }
             rows.push((index, row_in));
-            wrapped = grid[Line(line)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+            wrapped = grid[Line(line)][Column(cols - 1)]
+                .flags
+                .contains(Flags::WRAPLINE);
         }
-        LogicalMap { top, rows, starts, cols }
+        LogicalMap {
+            top,
+            rows,
+            starts,
+            cols,
+        }
     }
 
     fn get(&self, line: i32) -> Option<(i64, usize)> {
@@ -641,7 +686,10 @@ impl Marks {
 
     fn pos<T>(&self, term: &Term<T>) -> Pos {
         let p = term.grid().cursor.point;
-        Pos { line: self.base + p.line.0 as i64, col: p.column.0 }
+        Pos {
+            line: self.base + p.line.0 as i64,
+            col: p.column.0,
+        }
     }
 
     pub fn clear(&mut self) {
@@ -677,7 +725,10 @@ impl Marks {
             },
             Mark::CommandStart => match last {
                 Some(c) if c.output.is_none() => c.input = Some(pos),
-                _ => self.push(Command { input: Some(pos), ..Command::new(pos) }),
+                _ => self.push(Command {
+                    input: Some(pos),
+                    ..Command::new(pos)
+                }),
             },
             Mark::OutputStart => {
                 if let Some(c) = last
@@ -735,10 +786,15 @@ impl Marks {
         let grid = term.grid();
         let top = grid.topmost_line().0;
         let bottom = grid.bottommost_line().0;
-        let find = |id: RowId, mut lines: Box<dyn Iterator<Item = i32>>| lines.find(|&l| row_id(term, l) == id);
+        let find = |id: RowId, mut lines: Box<dyn Iterator<Item = i32>>| {
+            lines.find(|&l| row_id(term, l) == id)
+        };
         let moved_up = if let Some(line) = find(probe.top, Box::new((top..=0).rev())) {
             Some(-(line as i64))
-        } else if let Some(line) = find(probe.cursor, Box::new((top..=probe.cursor_line.min(bottom)).rev())) {
+        } else if let Some(line) = find(
+            probe.cursor,
+            Box::new((top..=probe.cursor_line.min(bottom)).rev()),
+        ) {
             Some((probe.cursor_line - line) as i64)
         } else {
             find(probe.top, Box::new(1..=bottom)).map(|line| -(line as i64))
@@ -801,7 +857,10 @@ impl Marks {
             for pos in [Some(c.prompt), c.input, c.output, c.end] {
                 out.push(pos.and_then(|pos| {
                     let (index, row_in) = map.get(self.line(pos) as i32)?;
-                    Some(Logical { above: cursor_index - index, offset: row_in * map.cols + pos.col })
+                    Some(Logical {
+                        above: cursor_index - index,
+                        offset: row_in * map.cols + pos.col,
+                    })
                 }));
             }
         }
@@ -822,13 +881,22 @@ impl Marks {
         let place = |logical: Logical| -> Option<Pos> {
             let index = usize::try_from(cursor_index - logical.above).ok()?;
             let start = *map.starts.get(index)?;
-            let end = map.starts.get(index + 1).map(|s| s - 1).unwrap_or(map.top + map.rows.len() as i32 - 1);
+            let end = map
+                .starts
+                .get(index + 1)
+                .map(|s| s - 1)
+                .unwrap_or(map.top + map.rows.len() as i32 - 1);
             let line = (start + (logical.offset / map.cols) as i32).min(end);
-            Some(Pos { line: base + line as i64, col: (logical.offset % map.cols).min(map.cols - 1) })
+            Some(Pos {
+                line: base + line as i64,
+                col: (logical.offset % map.cols).min(map.cols - 1),
+            })
         };
         let mut kept = VecDeque::with_capacity(self.commands.len());
         for (mut c, chunk) in self.commands.drain(..).zip(snapshot.chunks(4)) {
-            let Some(prompt) = chunk[0].and_then(place) else { continue };
+            let Some(prompt) = chunk[0].and_then(place) else {
+                continue;
+            };
             c.prompt = prompt;
             let mut lost = false;
             for (slot, logical) in c.positions_mut().into_iter().zip(chunk).skip(1) {
@@ -865,7 +933,10 @@ impl Marks {
 
     /// Grid lines of prompts still in the grid, oldest first.
     pub fn prompt_lines(&self) -> impl DoubleEndedIterator<Item = i64> + '_ {
-        self.commands.iter().filter(|c| c.prompt.line >= self.top).map(|c| self.line(c.prompt))
+        self.commands
+            .iter()
+            .filter(|c| c.prompt.line >= self.top)
+            .map(|c| self.line(c.prompt))
     }
 
     /// The prompt line to bring to the top of the view when jumping from a
@@ -916,7 +987,11 @@ impl Marks {
     /// when its `B` mark has left the scrollback (an older command is never
     /// taken instead), or when that text is empty.
     pub fn last_command_line<T>(&self, term: &Term<T>) -> Option<LineSource> {
-        let command = self.commands.iter().rev().find(|c| c.line.is_some() || (c.input.is_some() && c.output.is_some()))?;
+        let command = self
+            .commands
+            .iter()
+            .rev()
+            .find(|c| c.line.is_some() || (c.input.is_some() && c.output.is_some()))?;
         if let Some(line) = &command.line {
             return Some(LineSource::Reported(line.clone()));
         }
@@ -954,7 +1029,13 @@ impl Marks {
                 break;
             }
             if c.failed() && first <= bottom {
-                spans.push((first.max(self.line(Pos { line: self.top, col: 0 })), last));
+                spans.push((
+                    first.max(self.line(Pos {
+                        line: self.top,
+                        col: 0,
+                    })),
+                    last,
+                ));
             }
         }
         spans
@@ -995,7 +1076,10 @@ impl Parser {
     /// A parser whose directory reports are read in `style`, the path style
     /// of the platform the terminal's program runs on.
     pub fn new(style: PathStyle) -> Self {
-        Self { processor: Processor::default(), scanner: Scanner::new(style) }
+        Self {
+            processor: Processor::default(),
+            scanner: Scanner::new(style),
+        }
     }
 
     /// When a synchronized update (mode 2026) that is buffering output
@@ -1005,11 +1089,18 @@ impl Parser {
     }
 
     /// Runs `bytes` through the processor into `term`, recording marks.
-    pub fn advance<T: EventListener>(&mut self, term: &mut Term<T>, marks: &Mutex<Marks>, bytes: &[u8]) {
+    pub fn advance<T: EventListener>(
+        &mut self,
+        term: &mut Term<T>,
+        marks: &Mutex<Marks>,
+        bytes: &[u8],
+    ) {
         let mut fed = 0;
         let mut scanned = 0;
         while scanned < bytes.len() {
-            let Some((offset, split)) = self.scanner.scan(&bytes[scanned..]) else { break };
+            let Some((offset, split)) = self.scanner.scan(&bytes[scanned..]) else {
+                break;
+            };
             let at = scanned + offset;
             scanned = at + 1;
             if split.before() {
@@ -1133,7 +1224,8 @@ mod tests {
 
     #[test]
     fn scanner_finds_each_kind() {
-        let marks = scan_all(&[b"\x1b]133;A\x07$ \x1b]133;B\x1b\\ls\r\n\x1b]133;C\x07out\x1b]133;D;2\x07"]);
+        let marks =
+            scan_all(&[b"\x1b]133;A\x07$ \x1b]133;B\x1b\\ls\r\n\x1b]133;C\x07out\x1b]133;D;2\x07"]);
         assert_eq!(
             marks,
             [
@@ -1150,7 +1242,10 @@ mod tests {
         assert_eq!(parse_mark(b"133;D"), Some(Mark::CommandEnd(None)));
         assert_eq!(parse_mark(b"133;D;x"), Some(Mark::CommandEnd(None)));
         assert_eq!(parse_mark(b"133;D;-1"), Some(Mark::CommandEnd(Some(-1))));
-        assert_eq!(parse_mark(b"133;D;130;aid=7"), Some(Mark::CommandEnd(Some(130))));
+        assert_eq!(
+            parse_mark(b"133;D;130;aid=7"),
+            Some(Mark::CommandEnd(Some(130)))
+        );
         assert_eq!(parse_mark(b"133;A;click_events=1"), Some(Mark::PromptStart));
         assert_eq!(parse_mark(b"133;P;k=i"), None);
         assert_eq!(parse_mark(b"1337;A"), None);
@@ -1161,17 +1256,26 @@ mod tests {
     fn scanner_ignores_lookalikes() {
         // Inside a DCS string, in a title, after CAN, and an over-long OSC
         // whose prefix still parses.
-        assert!(scan_all(&[b"\x1bPq\x1b]133;A\x07"]).len() == 1, "ESC ends the DCS, then the OSC is real");
+        assert!(
+            scan_all(&[b"\x1bPq\x1b]133;A\x07"]).len() == 1,
+            "ESC ends the DCS, then the OSC is real"
+        );
         assert!(scan_all(&[b"\x1b]2;133;A\x07"]).is_empty());
         assert!(scan_all(&[b"\x1b]133\x18;A\x07"]).is_empty());
-        assert!(scan_all(&[b"\x1b_133;A\x07\x1b\\"]).is_empty(), "APC is not an OSC");
+        assert!(
+            scan_all(&[b"\x1b_133;A\x07\x1b\\"]).is_empty(),
+            "APC is not an OSC"
+        );
         let long = [b"\x1b]133;D;1;".as_slice(), &[b'x'; 200], b"\x07"].concat();
         assert_eq!(scan_all(&[&long]), [Split::Mark(Mark::CommandEnd(Some(1)))]);
     }
 
     #[test]
     fn scanner_finds_screen_sequences() {
-        assert_eq!(scan_all(&[b"\x1b[?1049h\x1b[?25;1049l\x1b[?2026h"]), [Split::AltScreen, Split::AltScreen]);
+        assert_eq!(
+            scan_all(&[b"\x1b[?1049h\x1b[?25;1049l\x1b[?2026h"]),
+            [Split::AltScreen, Split::AltScreen]
+        );
         assert_eq!(
             scan_all(&[b"\x1b[2J\x1b[3J\x1b[J\x1b[0J\x1b[1J\x1b[?J\x1b[K"]),
             [
@@ -1189,7 +1293,11 @@ mod tests {
         let input = b"x\x1b]133;D;42\x1b\\y";
         for cut in 0..=input.len() {
             let (a, b) = input.split_at(cut);
-            assert_eq!(scan_all(&[a, b]), [Split::Mark(Mark::CommandEnd(Some(42)))], "cut at {cut}");
+            assert_eq!(
+                scan_all(&[a, b]),
+                [Split::Mark(Mark::CommandEnd(Some(42)))],
+                "cut at {cut}"
+            );
         }
     }
 
@@ -1198,9 +1306,18 @@ mod tests {
     #[test]
     fn osc7_paths_are_percent_decoded() {
         let posix = PathStyle::Posix;
-        assert_eq!(reported_dir(b"7;file://host/home/u/My%20Dir", posix).as_deref(), Some("/home/u/My Dir"));
-        assert_eq!(reported_dir(b"7;file:///srv/www", posix).as_deref(), Some("/srv/www"));
-        assert_eq!(reported_dir(b"7;file://host/caf%C3%A9", posix).as_deref(), Some("/café"));
+        assert_eq!(
+            reported_dir(b"7;file://host/home/u/My%20Dir", posix).as_deref(),
+            Some("/home/u/My Dir")
+        );
+        assert_eq!(
+            reported_dir(b"7;file:///srv/www", posix).as_deref(),
+            Some("/srv/www")
+        );
+        assert_eq!(
+            reported_dir(b"7;file://host/caf%C3%A9", posix).as_deref(),
+            Some("/café")
+        );
         assert_eq!(reported_dir(b"7;file://host/bad%2", posix), None);
         assert_eq!(reported_dir(b"7;http://host/x", posix), None);
     }
@@ -1224,27 +1341,48 @@ mod tests {
                 // And plain: one colon, the drive's, and nothing that
                 // isn't part of a name.
                 assert_eq!(dir.matches(':').count(), 1, "{dir:?} from {body:?}");
-                assert!(!dir.contains('"') && !dir.chars().any(char::is_control), "{dir:?} from {body:?}");
+                assert!(
+                    !dir.contains('"') && !dir.chars().any(char::is_control),
+                    "{dir:?} from {body:?}"
+                );
                 windows += 1;
             }
             // Any body, a mark or not, must come back as a value.
             let _ = parse_mark(&body);
             if let Some(line) = parse_command_line(&body) {
-                assert!(!line.is_empty() && !line.chars().any(|c| c.is_control() && c != '\n'), "{line:?}");
+                assert!(
+                    !line.is_empty() && !line.chars().any(|c| c.is_control() && c != '\n'),
+                    "{line:?}"
+                );
             }
         }
-        assert!(posix > 0 && windows > 0, "the generator never produced a directory ({posix}, {windows})");
+        assert!(
+            posix > 0 && windows > 0,
+            "the generator never produced a directory ({posix}, {windows})"
+        );
     }
 
     #[test]
     fn osc7_drive_paths_on_windows() {
         let windows = PathStyle::Windows;
-        assert_eq!(reported_dir(b"7;file://pc/C:/My%20Files", windows).as_deref(), Some("C:\\My Files"));
-        assert_eq!(reported_dir(b"7;file://pc/d:/src/", windows).as_deref(), Some("d:\\src\\"));
-        assert_eq!(reported_dir(b"7;file:///C:/src", windows).as_deref(), Some("C:\\src"));
+        assert_eq!(
+            reported_dir(b"7;file://pc/C:/My%20Files", windows).as_deref(),
+            Some("C:\\My Files")
+        );
+        assert_eq!(
+            reported_dir(b"7;file://pc/d:/src/", windows).as_deref(),
+            Some("d:\\src\\")
+        );
+        assert_eq!(
+            reported_dir(b"7;file:///C:/src", windows).as_deref(),
+            Some("C:\\src")
+        );
         // A backslash after the drive, as a shell that never converted its
         // path writes it.
-        assert_eq!(reported_dir(br"7;file://pc/C:\src", windows).as_deref(), Some("C:\\src"));
+        assert_eq!(
+            reported_dir(br"7;file://pc/C:\src", windows).as_deref(),
+            Some("C:\\src")
+        );
         // A WSL shell's Linux path means nothing to Windows.
         assert_eq!(reported_dir(b"7;file://pc/home/user", windows), None);
         // A drive alone names no directory, and a digit is no drive.
@@ -1255,10 +1393,22 @@ mod tests {
     #[test]
     fn conemu_osc9_9() {
         let windows = PathStyle::Windows;
-        assert_eq!(reported_dir(br#"9;9;"C:\src""#, windows).as_deref(), Some("C:\\src"));
-        assert_eq!(reported_dir(br"9;9;C:\src", windows).as_deref(), Some("C:\\src"));
-        assert_eq!(reported_dir(b"9;9;C:/src", windows).as_deref(), Some("C:/src"));
-        assert_eq!(reported_dir(b"9;9;/srv/www", PathStyle::Posix).as_deref(), Some("/srv/www"));
+        assert_eq!(
+            reported_dir(br#"9;9;"C:\src""#, windows).as_deref(),
+            Some("C:\\src")
+        );
+        assert_eq!(
+            reported_dir(br"9;9;C:\src", windows).as_deref(),
+            Some("C:\\src")
+        );
+        assert_eq!(
+            reported_dir(b"9;9;C:/src", windows).as_deref(),
+            Some("C:/src")
+        );
+        assert_eq!(
+            reported_dir(b"9;9;/srv/www", PathStyle::Posix).as_deref(),
+            Some("/srv/www")
+        );
         // Relative paths and other ConEmu commands are not reports.
         assert_eq!(reported_dir(b"9;9;src", windows), None);
         assert_eq!(reported_dir(b"9;4;1;50", windows), None);
@@ -1353,10 +1503,18 @@ mod tests {
             b"7;file://pc/C:/a%C2%9Bb",
         ];
         for body in ignored {
-            assert_eq!(reported_dir(body, windows), None, "{:?}", String::from_utf8_lossy(body));
+            assert_eq!(
+                reported_dir(body, windows),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(body)
+            );
         }
         // What the path style doesn't forbid stays a report elsewhere.
-        assert_eq!(reported_dir(b"7;file://h/a:b/c%22d", PathStyle::Posix).as_deref(), Some("/a:b/c\"d"));
+        assert_eq!(
+            reported_dir(b"7;file://h/a:b/c%22d", PathStyle::Posix).as_deref(),
+            Some("/a:b/c\"d")
+        );
     }
 
     /// The Windows style takes a directory only on a drive letter. A UNC
@@ -1386,7 +1544,12 @@ mod tests {
             b"7;file://x/%5C%5Chost%5Cshare",
         ];
         for body in ignored {
-            assert_eq!(reported_dir(body, windows), None, "{:?}", String::from_utf8_lossy(body));
+            assert_eq!(
+                reported_dir(body, windows),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(body)
+            );
         }
     }
 
@@ -1405,7 +1568,11 @@ mod tests {
         h.feed(b"\x1b]9;9;C:\\src\x1b\\");
         for report in ignored {
             h.feed(report.as_bytes());
-            assert_eq!(h.marks.lock().reported_dir(), Some(Path::new("C:\\src")), "{report:?}");
+            assert_eq!(
+                h.marks.lock().reported_dir(),
+                Some(Path::new("C:\\src")),
+                "{report:?}"
+            );
         }
         // The next drive-letter report replaces it, as before.
         h.feed(b"\x1b]7;file://pc/D:/work\x1b\\");
@@ -1417,9 +1584,15 @@ mod tests {
         // A Windows directory is not absolute to a POSIX program, and a
         // drive in an OSC 7 URI is just a directory named `C:`.
         assert_eq!(reported_dir(br"9;9;C:\src", PathStyle::Posix), None);
-        assert_eq!(reported_dir(b"7;file://pc/C:/x", PathStyle::Posix).as_deref(), Some("/C:/x"));
+        assert_eq!(
+            reported_dir(b"7;file://pc/C:/x", PathStyle::Posix).as_deref(),
+            Some("/C:/x")
+        );
         // A Linux path means nothing to a Windows program.
-        assert_eq!(reported_dir(b"7;file://pc/home/user", PathStyle::Windows), None);
+        assert_eq!(
+            reported_dir(b"7;file://pc/home/user", PathStyle::Windows),
+            None
+        );
     }
 
     #[test]
@@ -1427,16 +1600,32 @@ mod tests {
         // (style, OSC 7 path, OSC 9;9 path, the directory each reports)
         let cases = [
             (PathStyle::Posix, "one", "/two", "/one", "/two"),
-            (PathStyle::Windows, "C:/one", "C:\\two", "C:\\one", "C:\\two"),
+            (
+                PathStyle::Windows,
+                "C:/one",
+                "C:\\two",
+                "C:\\one",
+                "C:\\two",
+            ),
         ];
         for (style, osc7, osc9, first, second) in cases {
             let mut h = Harness::new(style, 20, 5, 100);
-            let dir = |h: &Harness| h.marks.lock().reported_dir().and_then(Path::to_str).map(str::to_owned);
+            let dir = |h: &Harness| {
+                h.marks
+                    .lock()
+                    .reported_dir()
+                    .and_then(Path::to_str)
+                    .map(str::to_owned)
+            };
             h.feed(format!("\x1b]7;file://host/{osc7}\x1b\\").as_bytes());
             assert_eq!(dir(&h).as_deref(), Some(first), "{style:?}");
             h.feed(format!("text\x1b]9;9;\"{osc9}\"\x07more").as_bytes());
             assert_eq!(dir(&h).as_deref(), Some(second), "{style:?}");
-            assert_eq!(h.text(0), "textmore", "{style:?}: the reports print nothing");
+            assert_eq!(
+                h.text(0),
+                "textmore",
+                "{style:?}: the reports print nothing"
+            );
             // A reset clears marks, not the directory.
             h.feed(b"\x1bc");
             assert_eq!(dir(&h).as_deref(), Some(second), "{style:?}");
@@ -1451,7 +1640,10 @@ mod tests {
         h.feed(b"\x1b]7;file://remote-host/var/log\x07");
         assert_eq!(h.marks.lock().reported_dir(), Some(Path::new("/var/log")));
         h.feed(b"\x1b]7;file://remote-host/home/u/My%20Dir/caf%C3%A9\x1b\\");
-        assert_eq!(h.marks.lock().reported_dir(), Some(Path::new("/home/u/My Dir/café")));
+        assert_eq!(
+            h.marks.lock().reported_dir(),
+            Some(Path::new("/home/u/My Dir/café"))
+        );
     }
 
     // ---- against a real Term ------------------------------------------------------
@@ -1465,9 +1657,16 @@ mod tests {
     impl Harness {
         fn new(style: PathStyle, cols: u16, rows: u16, history: usize) -> Self {
             let size = GridSize { cols, rows };
-            let config = term::Config { scrolling_history: history, ..Default::default() };
+            let config = term::Config {
+                scrolling_history: history,
+                ..Default::default()
+            };
             let term = Term::new(config, &size, VoidListener);
-            Harness { term, parser: Parser::new(style), marks: Mutex::default() }
+            Harness {
+                term,
+                parser: Parser::new(style),
+                marks: Mutex::default(),
+            }
         }
 
         fn feed(&mut self, bytes: &[u8]) -> &mut Self {
@@ -1507,7 +1706,9 @@ mod tests {
     #[test]
     fn marks_follow_scrolling() {
         let mut h = Harness::new(PathStyle::Posix, 20, 5, 100);
-        h.command("one", 3, 0).command("two", 30, 1).feed(b"\x1b]133;A\x07$ ");
+        h.command("one", 3, 0)
+            .command("two", 30, 1)
+            .feed(b"\x1b]133;A\x07$ ");
         assert_eq!(h.prompts(), ["$ one", "$ two", "$"]);
         let marks = h.marks.lock();
         let two = &marks.commands()[1];
@@ -1526,8 +1727,10 @@ mod tests {
             let prompts = h.prompts();
             assert!(prompts.len() >= 2, "history {history}: {prompts:?}");
             // Whatever is kept is exactly the latest prompts, in order.
-            let expected: Vec<String> =
-                (20 - (prompts.len() - 1)..20).map(|i| format!("$ c{i}")).chain(["$".to_string()]).collect();
+            let expected: Vec<String> = (20 - (prompts.len() - 1)..20)
+                .map(|i| format!("$ c{i}"))
+                .chain(["$".to_string()])
+                .collect();
             assert_eq!(prompts, expected, "history {history}");
         }
     }
@@ -1566,7 +1769,9 @@ mod tests {
         let mut h = Harness::new(PathStyle::Posix, 20, 8, 100);
         h.command("old", 3, 0);
         h.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07clear\r\n\x1b]133;C\x07\x1b[H\x1b[J\x1b[3J\x1b]133;D;0\x07");
-        h.command("seq", 12, 0).command("false", 0, 1).feed(b"\x1b]133;A\x07$ ");
+        h.command("seq", 12, 0)
+            .command("false", 0, 1)
+            .feed(b"\x1b]133;A\x07$ ");
         assert_eq!(h.prompts(), ["$ seq", "$ false", "$"]);
         let marks = h.marks.lock();
         let lines: Vec<i64> = marks.prompt_lines().collect();
@@ -1587,7 +1792,8 @@ mod tests {
         h.feed(b"\r\x1b[J");
         assert!(h.prompts().is_empty());
         // CSI 1 J drops prompts above the cursor.
-        h.command("one", 1, 0).feed(b"\x1b]133;A\x07$ two\r\n\x1b[1J");
+        h.command("one", 1, 0)
+            .feed(b"\x1b]133;A\x07$ two\r\n\x1b[1J");
         assert!(h.prompts().is_empty());
     }
 
@@ -1624,14 +1830,17 @@ mod tests {
     #[test]
     fn marks_ignored_on_alternate_screen() {
         let mut h = Harness::new(PathStyle::Posix, 20, 5, 100);
-        h.command("vim", 0, 0).feed(b"\x1b[?1049h\x1b]133;A\x07x\x1b[?1049l");
+        h.command("vim", 0, 0)
+            .feed(b"\x1b[?1049h\x1b]133;A\x07x\x1b[?1049l");
         assert_eq!(h.prompts(), ["$ vim"]);
     }
 
     #[test]
     fn resize_reflows_marks() {
         let mut h = Harness::new(PathStyle::Posix, 10, 6, 100);
-        h.command("aaaaaaaaaaaaaaa", 2, 1).command("b", 1, 0).feed(b"\x1b]133;A\x07$ ");
+        h.command("aaaaaaaaaaaaaaa", 2, 1)
+            .command("b", 1, 0)
+            .feed(b"\x1b]133;A\x07$ ");
         let before = h.prompts();
         assert_eq!(before, ["$ aaaaaaaa", "$ b", "$"]);
         h.resize(6, 6);
@@ -1640,13 +1849,18 @@ mod tests {
         assert_eq!(h.prompts(), ["$ aaaaaaaaaaaaaaa", "$ b", "$"]);
         let marks = h.marks.lock();
         let first = &marks.commands()[0];
-        assert_eq!(h.text(marks.line(first.output.unwrap())), "aaaaaaaaaaaaaaa-0");
+        assert_eq!(
+            h.text(marks.line(first.output.unwrap())),
+            "aaaaaaaaaaaaaaa-0"
+        );
     }
 
     #[test]
     fn resize_on_alternate_screen() {
         let mut h = Harness::new(PathStyle::Posix, 10, 6, 100);
-        h.command("aaaaaaaaaaaaaaa", 2, 1).command("b", 1, 0).feed(b"\x1b]133;A\x07$ ");
+        h.command("aaaaaaaaaaaaaaa", 2, 1)
+            .command("b", 1, 0)
+            .feed(b"\x1b]133;A\x07$ ");
         h.feed(b"\x1b[?1049hfullscreen");
         h.resize(6, 8);
         h.feed(b"\x1b[?1049l");
@@ -1665,7 +1879,9 @@ mod tests {
     #[test]
     fn queries() {
         let mut h = Harness::new(PathStyle::Posix, 20, 5, 100);
-        h.command("one", 10, 1).feed(b"\x1b]133;A\x07$ \x1b]133;B\x07printf\r\n\x1b]133;C\x07a\r\nb\r\n\x1b]133;D;0\x07");
+        h.command("one", 10, 1).feed(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07printf\r\n\x1b]133;C\x07a\r\nb\r\n\x1b]133;D;0\x07",
+        );
         h.feed(b"\x1b]133;A\x07$ ");
         let marks = h.marks.lock();
         let lines: Vec<i64> = marks.prompt_lines().collect();
@@ -1697,8 +1913,12 @@ mod tests {
     /// truecolor, A right after bracketed paste is turned on, B before
     /// readline's `CSI K`, and C after `CSI ? 2004 l` and a carriage return.
     fn omp_prompt() -> Vec<u8> {
-        let mut p = b"\x1b[?2004h\x1b]133;A\x07\x1b[0m\x1b[38;2;255;255;255;49m\x1b[7m\xee\x82\xb0\x1b[0m".to_vec();
-        p.extend_from_slice(b"\x1b[48;2;255;255;255m\x1b[38;2;16;14;35m user@host \x1b[0m\x1b[48;2;145;221;255m");
+        let mut p =
+            b"\x1b[?2004h\x1b]133;A\x07\x1b[0m\x1b[38;2;255;255;255;49m\x1b[7m\xee\x82\xb0\x1b[0m"
+                .to_vec();
+        p.extend_from_slice(
+            b"\x1b[48;2;255;255;255m\x1b[38;2;16;14;35m user@host \x1b[0m\x1b[48;2;145;221;255m",
+        );
         p.extend_from_slice(b"\x1b[38;2;16;14;35m ~ \xee\x82\xb1 src \x1b[0m\x1b[38;2;149;255;164m\xee\x82\xb0\x1b[0m\r\n");
         p.extend_from_slice(b"\x1b[38;2;0;122;204m\xe2\x9d\xaf \x1b[0m\x1b]133;B\x07");
         p
@@ -1706,7 +1926,10 @@ mod tests {
 
     fn omp_command(cmd: &str, output: &str, exit: i32) -> Vec<u8> {
         let mut out = omp_prompt();
-        out.extend_from_slice(format!("\x1b[K{cmd}\r\n\x1b[?2004l\r\x1b]133;C\x07{output}\x1b]133;D;{exit}\x07").as_bytes());
+        out.extend_from_slice(
+            format!("\x1b[K{cmd}\r\n\x1b[?2004l\r\x1b]133;C\x07{output}\x1b]133;D;{exit}\x07")
+                .as_bytes(),
+        );
         out
     }
 
@@ -1731,7 +1954,9 @@ mod tests {
         assert!(h.text(lines[0]).contains("user@host"));
         assert_eq!(h.text(lines[1] + 1), "\u{276f} false");
         assert!(marks.commands()[1].failed() && !marks.commands()[0].failed());
-        let up = marks.jump_target(0, true).expect("a prompt above the bottom view");
+        let up = marks
+            .jump_target(0, true)
+            .expect("a prompt above the bottom view");
         assert_eq!(up, lines[0]);
         assert_eq!(marks.jump_target(up, false), Some(lines[1]));
     }
@@ -1746,10 +1971,25 @@ mod tests {
         assert_eq!(parse_mark(b"633;D"), Some(Mark::CommandEnd(None)));
         assert_eq!(parse_mark(b"633;D;1"), Some(Mark::CommandEnd(Some(1))));
         // The other kinds are no mark, and neither is a lookalike number.
-        for body in [&b"633;E;ls"[..], b"633;F", b"633;G", b"633;H", b"633;P;IsWindows=True", b"6330;A", b"63;A"] {
-            assert_eq!(parse_mark(body), None, "{:?}", String::from_utf8_lossy(body));
+        for body in [
+            &b"633;E;ls"[..],
+            b"633;F",
+            b"633;G",
+            b"633;H",
+            b"633;P;IsWindows=True",
+            b"6330;A",
+            b"63;A",
+        ] {
+            assert_eq!(
+                parse_mark(body),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(body)
+            );
         }
-        let found = scan_all(&[b"\x1b]633;A\x07$ \x1b]633;B\x07ls\r\n\x1b]633;F\x07\x1b]633;C\x07\x1b]633;D;1\x07"]);
+        let found = scan_all(&[
+            b"\x1b]633;A\x07$ \x1b]633;B\x07ls\r\n\x1b]633;F\x07\x1b]633;C\x07\x1b]633;D;1\x07",
+        ]);
         assert_eq!(
             found,
             [
@@ -1780,7 +2020,9 @@ mod tests {
     fn a_doubled_133_and_633_prompt_is_one_command() {
         let mut h = Harness::new(PathStyle::Posix, 20, 5, 100);
         h.feed(b"\x1b]133;A\x07\x1b]633;A\x07$ \x1b]133;B\x07\x1b]633;B\x07ls\r\n");
-        h.feed(b"\x1b]633;E;ls\x07\x1b]133;C\x07\x1b]633;C\x07out\r\n\x1b]633;D;0\x07\x1b]133;D;0\x07");
+        h.feed(
+            b"\x1b]633;E;ls\x07\x1b]133;C\x07\x1b]633;C\x07out\r\n\x1b]633;D;0\x07\x1b]133;D;0\x07",
+        );
         let marks = h.marks.lock();
         assert_eq!(marks.commands().len(), 1, "{:?}", marks.commands());
         let c = &marks.commands()[0];
@@ -1793,9 +2035,21 @@ mod tests {
         let decode = |s: &[u8]| decode_vscode(s);
         assert_eq!(decode(b"echo a\\x3bb").as_deref(), Some("echo a;b"));
         assert_eq!(decode(b"a\\\\b").as_deref(), Some("a\\b"));
-        assert_eq!(decode(b"\\\\x3b").as_deref(), Some("\\x3b"), "an escaped backslash ends its escape");
-        assert_eq!(decode(b"\\x3B\\x5C\\x0a").as_deref(), Some(";\\\n"), "either case");
-        assert_eq!(decode(b"caf\\xc3\\xa9").as_deref(), Some("café"), "bytes of a UTF-8 character");
+        assert_eq!(
+            decode(b"\\\\x3b").as_deref(),
+            Some("\\x3b"),
+            "an escaped backslash ends its escape"
+        );
+        assert_eq!(
+            decode(b"\\x3B\\x5C\\x0a").as_deref(),
+            Some(";\\\n"),
+            "either case"
+        );
+        assert_eq!(
+            decode(b"caf\\xc3\\xa9").as_deref(),
+            Some("café"),
+            "bytes of a UTF-8 character"
+        );
         // What isn't one of the two escapes stays as it was written.
         for kept in ["\\q", "\\x4", "\\xzz", "\\x+f", "end\\", "\\"] {
             assert_eq!(decode(kept.as_bytes()).as_deref(), Some(kept));
@@ -1806,9 +2060,20 @@ mod tests {
 
     #[test]
     fn encoded_lines_decode_to_themselves() {
-        for line in ["make test", "echo \"a;b\" \\ c", "two\nlines", "a;;b;", "\\x3b", "caf\u{e9} \u{1f600}", "\u{85}"] {
+        for line in [
+            "make test",
+            "echo \"a;b\" \\ c",
+            "two\nlines",
+            "a;;b;",
+            "\\x3b",
+            "caf\u{e9} \u{1f600}",
+            "\u{85}",
+        ] {
             let encoded = encode_vscode(line);
-            assert!(!encoded.contains(';') && !encoded.chars().any(char::is_control), "{encoded:?}");
+            assert!(
+                !encoded.contains(';') && !encoded.chars().any(char::is_control),
+                "{encoded:?}"
+            );
             assert_eq!(decode_vscode(encoded.as_bytes()).as_deref(), Some(line));
         }
         assert_eq!(encode_vscode("a;b\\c\n"), "a\\x3bb\\\\c\\x0a");
@@ -1817,11 +2082,23 @@ mod tests {
     #[test]
     fn command_line_reports() {
         let line = |s: &[u8]| parse_command_line(s);
-        assert_eq!(line(b"633;E;echo a\\x3bb;1f2e").as_deref(), Some("echo a;b"), "the nonce is dropped");
+        assert_eq!(
+            line(b"633;E;echo a\\x3bb;1f2e").as_deref(),
+            Some("echo a;b"),
+            "the nonce is dropped"
+        );
         assert_eq!(line(b"633;E;ls").as_deref(), Some("ls"));
         assert_eq!(line(b"633;E;ls;").as_deref(), Some("ls"));
-        assert_eq!(line(b"633;E;a\\\\;n").as_deref(), Some("a\\"), "a raw `;` after an escaped backslash");
-        assert_eq!(line(b"633;E;one\\x0atwo").as_deref(), Some("one\ntwo"), "a newline is kept");
+        assert_eq!(
+            line(b"633;E;a\\\\;n").as_deref(),
+            Some("a\\"),
+            "a raw `;` after an escaped backslash"
+        );
+        assert_eq!(
+            line(b"633;E;one\\x0atwo").as_deref(),
+            Some("one\ntwo"),
+            "a newline is kept"
+        );
         // Controls other than a newline, text that isn't UTF-8, and nothing.
         for body in [
             &b"633;E;a\\x07b"[..],
@@ -1844,10 +2121,22 @@ mod tests {
     #[test]
     fn vscode_cwd_reports_in_either_path_style() {
         let (posix, windows) = (PathStyle::Posix, PathStyle::Windows);
-        assert_eq!(reported_dir(b"633;P;Cwd=/home/me/a\\x3bb", posix).as_deref(), Some("/home/me/a;b"));
-        assert_eq!(reported_dir(b"633;P;Cwd=/srv/My Dir", posix).as_deref(), Some("/srv/My Dir"));
-        assert_eq!(reported_dir(b"633;P;Cwd=C:\\\\src", windows).as_deref(), Some("C:\\src"));
-        assert_eq!(reported_dir(b"633;P;Cwd=C:/src", windows).as_deref(), Some("C:/src"));
+        assert_eq!(
+            reported_dir(b"633;P;Cwd=/home/me/a\\x3bb", posix).as_deref(),
+            Some("/home/me/a;b")
+        );
+        assert_eq!(
+            reported_dir(b"633;P;Cwd=/srv/My Dir", posix).as_deref(),
+            Some("/srv/My Dir")
+        );
+        assert_eq!(
+            reported_dir(b"633;P;Cwd=C:\\\\src", windows).as_deref(),
+            Some("C:\\src")
+        );
+        assert_eq!(
+            reported_dir(b"633;P;Cwd=C:/src", windows).as_deref(),
+            Some("C:/src")
+        );
         // Not absolute in the style, a raw `;`, or another property.
         let ignored: [(&[u8], PathStyle); 9] = [
             (b"633;P;Cwd=src", posix),
@@ -1862,18 +2151,30 @@ mod tests {
             (b"633;P;Cwd=\\\\\\\\?\\\\C:\\\\src", windows),
         ];
         for (body, style) in ignored {
-            assert_eq!(reported_dir(body, style), None, "{:?} {style:?}", String::from_utf8_lossy(body));
+            assert_eq!(
+                reported_dir(body, style),
+                None,
+                "{:?} {style:?}",
+                String::from_utf8_lossy(body)
+            );
         }
         let mut h = Harness::new(posix, 20, 5, 100);
         h.feed(b"\x1b]633;P;Cwd=/tmp/a\\x3bb\x07");
         assert_eq!(h.marks.lock().reported_dir(), Some(Path::new("/tmp/a;b")));
         h.feed(b"\x1b]633;P;Cwd=relative\x07");
-        assert_eq!(h.marks.lock().reported_dir(), Some(Path::new("/tmp/a;b")), "an ignored report keeps the last");
+        assert_eq!(
+            h.marks.lock().reported_dir(),
+            Some(Path::new("/tmp/a;b")),
+            "an ignored report keeps the last"
+        );
     }
 
     /// `A`, `B`, a `633;E` for `line` (raw bytes after `E;`), then `C`.
     fn reported(h: &mut Harness, typed: &str, line: &str) {
-        h.feed(format!("\x1b]133;A\x07$ \x1b]133;B\x07{typed}\r\n\x1b]633;E;{line}\x07\x1b]133;C\x07").as_bytes());
+        h.feed(
+            format!("\x1b]133;A\x07$ \x1b]133;B\x07{typed}\r\n\x1b]633;E;{line}\x07\x1b]133;C\x07")
+                .as_bytes(),
+        );
     }
 
     #[test]
@@ -1881,9 +2182,15 @@ mod tests {
         let mut h = Harness::new(PathStyle::Posix, 20, 5, 100);
         reported(&mut h, "echo a;b", "echo a\\x3bb ; 1f2e");
         h.feed(b"a\r\n\x1b]133;D;0\x07");
-        assert_eq!(h.marks.lock().commands()[0].line.as_deref(), Some("echo a;b "), "up to the nonce's `;`");
+        assert_eq!(
+            h.marks.lock().commands()[0].line.as_deref(),
+            Some("echo a;b "),
+            "up to the nonce's `;`"
+        );
         // Reported only after `C`: too late.
-        h.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07\x1b]633;E;ls\x07\x1b]133;D;0\x07");
+        h.feed(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07\x1b]633;E;ls\x07\x1b]133;D;0\x07",
+        );
         assert_eq!(h.marks.lock().commands()[1].line, None);
         // With no command at all, there is nothing to set.
         let mut empty = Harness::new(PathStyle::Posix, 20, 5, 100);
@@ -1894,9 +2201,15 @@ mod tests {
     #[test]
     fn output_mark_lines() {
         let line = |s: &[u8]| output_mark_line(s);
-        assert_eq!(line(b"133;C;cmdline_url=echo%20%22a%3Bb%22").as_deref(), Some("echo \"a;b\""));
+        assert_eq!(
+            line(b"133;C;cmdline_url=echo%20%22a%3Bb%22").as_deref(),
+            Some("echo \"a;b\"")
+        );
         assert_eq!(line(b"633;C;cmdline_url=ls").as_deref(), Some("ls"));
-        assert_eq!(line(b"133;C;aid=1;cmdline_url=two%0Alines;x").as_deref(), Some("two\nlines"));
+        assert_eq!(
+            line(b"133;C;aid=1;cmdline_url=two%0Alines;x").as_deref(),
+            Some("two\nlines")
+        );
         for body in [
             &b"133;C"[..],
             b"133;C;",
@@ -1929,7 +2242,14 @@ mod tests {
         assert_eq!(last_line(&h).as_deref(), Some("echo \"a;b\""));
         // On the alternate screen the mark, and so its line, is ignored.
         h.feed(b"\x1b]133;A\x07$ \x1b[?1049h\x1b]133;C;cmdline_url=vim\x07\x1b[?1049l");
-        assert_eq!(h.marks.lock().commands().back().and_then(|c| c.line.as_deref()), None);
+        assert_eq!(
+            h.marks
+                .lock()
+                .commands()
+                .back()
+                .and_then(|c| c.line.as_deref()),
+            None
+        );
     }
 
     #[test]
@@ -1944,11 +2264,19 @@ mod tests {
         let mut h = Harness::new(PathStyle::Posix, 20, 5, 100);
         let long = "x".repeat(OSC_KEEP);
         reported(&mut h, "x", &long);
-        assert_eq!(h.marks.lock().commands()[0].line, None, "{} bytes of body", long.len() + 6);
+        assert_eq!(
+            h.marks.lock().commands()[0].line,
+            None,
+            "{} bytes of body",
+            long.len() + 6
+        );
         // At the limit, the body (`633;E;` included) still fits.
         let fits = "y".repeat(OSC_KEEP - 6);
         reported(&mut h, "y", &fits);
-        assert_eq!(h.marks.lock().commands()[1].line.as_deref(), Some(fits.as_str()));
+        assert_eq!(
+            h.marks.lock().commands()[1].line.as_deref(),
+            Some(fits.as_str())
+        );
     }
 
     #[test]
@@ -1958,12 +2286,19 @@ mod tests {
             let mut h = Harness::new(PathStyle::Posix, 20, 5, 100);
             let (a, b) = input.split_at(cut);
             h.feed(a).feed(b);
-            assert_eq!(h.marks.lock().commands()[0].line.as_deref(), Some("a;b"), "cut at {cut}");
+            assert_eq!(
+                h.marks.lock().commands()[0].line.as_deref(),
+                Some("a;b"),
+                "cut at {cut}"
+            );
         }
     }
 
     fn last_line(h: &Harness) -> Option<String> {
-        h.marks.lock().last_command_line(&h.term).and_then(|source| source.text(&h.term))
+        h.marks
+            .lock()
+            .last_command_line(&h.term)
+            .and_then(|source| source.text(&h.term))
     }
 
     #[test]
@@ -1990,7 +2325,10 @@ mod tests {
         let mut h = Harness::new(PathStyle::Posix, 10, 5, 100);
         reported(&mut h, "git commit -m \"x\"", "git commit -m \"x\"");
         let marks = h.marks.lock();
-        assert_eq!(marks.last_command_line(&h.term), Some(LineSource::Reported("git commit -m \"x\"".into())));
+        assert_eq!(
+            marks.last_command_line(&h.term),
+            Some(LineSource::Reported("git commit -m \"x\"".into()))
+        );
         drop(marks);
         assert_eq!(last_line(&h).as_deref(), Some("git commit -m \"x\""));
     }
@@ -1999,8 +2337,13 @@ mod tests {
     fn the_last_command_line_from_the_marks() {
         let mut h = Harness::new(PathStyle::Posix, 10, 5, 100);
         // `B` before trailing blanks, a line that wraps, and `C` on the next row.
-        h.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07  ls -la /tmp  \r\n\x1b]133;C\x07x\r\n\x1b]133;D;0\x07");
-        assert!(matches!(h.marks.lock().last_command_line(&h.term), Some(LineSource::Span(..))));
+        h.feed(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07  ls -la /tmp  \r\n\x1b]133;C\x07x\r\n\x1b]133;D;0\x07",
+        );
+        assert!(matches!(
+            h.marks.lock().last_command_line(&h.term),
+            Some(LineSource::Span(..))
+        ));
         assert_eq!(last_line(&h).as_deref(), Some("ls -la /tmp"));
         // A newer prompt that hasn't run anything doesn't count.
         h.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
@@ -2011,7 +2354,9 @@ mod tests {
         h.feed(b"\x1b]133;A\x07$ cat\r\n\x1b]133;C\x07");
         assert_eq!(last_line(&h).as_deref(), Some("pwd"));
         // Nothing typed between the marks is no line.
-        h.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07   \r\n\x1b]133;C\x07\x1b]133;D;0\x07");
+        h.feed(
+            b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07   \r\n\x1b]133;C\x07\x1b]133;D;0\x07",
+        );
         assert_eq!(last_line(&h), None);
     }
 
@@ -2033,12 +2378,20 @@ mod tests {
             scrolled += 1;
             let marks = h.marks.lock();
             let top = h.term.grid().topmost_line().0 as i64;
-            let command = marks.commands().back().expect("the command is kept for its `C`");
+            let command = marks
+                .commands()
+                .back()
+                .expect("the command is kept for its `C`");
             if marks.line(command.input.unwrap()) < top {
                 assert!(command.output.is_some_and(|p| marks.line(p) >= top));
                 break;
             }
-            assert_eq!(marks.last_command_line(&h.term).and_then(|s| s.text(&h.term)), Some("x".repeat(60)));
+            assert_eq!(
+                marks
+                    .last_command_line(&h.term)
+                    .and_then(|s| s.text(&h.term)),
+                Some("x".repeat(60))
+            );
             assert!(scrolled < 20, "`B` never left the grid");
         }
         assert_eq!(h.marks.lock().last_command_line(&h.term), None);

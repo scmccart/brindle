@@ -11,16 +11,17 @@ use alacritty_terminal::index::Point;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::search::{Match, RegexSearch};
 use gpui::{
-    Action, AnyElement, AppContext as _, Context, Entity, Focusable as _, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, SharedString, Styled, Subscription, Task, Window, div, px, relative,
+    Action, AnyElement, AppContext as _, Context, Entity, Focusable as _, Hsla, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, SharedString, Styled, Subscription, Task, Window, div,
+    px, relative,
 };
 
 use crate::actions::*;
 use crate::terminal::search::{self, COUNT_CAP, Count, SearchOptions, Step, VisibleMatches};
 use crate::terminal_view::TerminalView;
 use brindle_ui::{
-    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Icon, Input, Separator, TextInput, TextInputEvent, Toggle,
-    ToggleSize, Tooltip, TooltipFor as _,
+    ActiveTheme as _, Button, ButtonSize, ButtonVariant, Icon, Input, Separator, TextInput,
+    TextInputEvent, Toggle, ToggleSize, Tooltip, TooltipFor as _,
 };
 
 /// Delay before counting after the query changes, so fast typing scans once.
@@ -146,7 +147,12 @@ impl TerminalView {
         bar.visible = None;
         if let Some(regex) = &mut bar.regex {
             let mut term = self.terminal.read(cx).term().lock();
-            bar.focused = search::find_from(&term, regex, bar.origin, Some(search::MAX_LINES_WHILE_TYPING));
+            bar.focused = search::find_from(
+                &term,
+                regex,
+                bar.origin,
+                Some(search::MAX_LINES_WHILE_TYPING),
+            );
             match &bar.focused {
                 Some(m) => search::scroll_to(&mut term, m),
                 None => bar.full_search_pending = true,
@@ -247,7 +253,12 @@ impl TerminalView {
         self.toggle_option(|o| o.case_sensitive = !o.case_sensitive, cx);
     }
 
-    pub fn find_toggle_regex(&mut self, _: &FindToggleRegex, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn find_toggle_regex(
+        &mut self,
+        _: &FindToggleRegex,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.toggle_option(|o| o.regex = !o.regex, cx);
     }
 
@@ -266,7 +277,10 @@ impl TerminalView {
     fn close_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = self.find.take() else { return };
         let query = bar.query.read(cx);
-        self.last_find = Some(LastFind { query: query.text().to_string(), options: bar.options });
+        self.last_find = Some(LastFind {
+            query: query.text().to_string(),
+            options: bar.options,
+        });
         let had_focus = query.is_focused(window);
         {
             let mut term = self.terminal.read(cx).term().lock();
@@ -290,7 +304,10 @@ impl TerminalView {
     pub fn find_highlights(&self) -> Option<Highlights> {
         let bar = self.find.as_ref()?;
         bar.regex.as_ref()?;
-        Some(Highlights { visible: bar.visible.clone(), focused: bar.focused.clone() })
+        Some(Highlights {
+            visible: bar.visible.clone(),
+            focused: bar.focused.clone(),
+        })
     }
 
     /// The bar's state for `--dump-screen-after`.
@@ -301,12 +318,19 @@ impl TerminalView {
             (Some(_), None) => "pending".to_string(),
             (Some(_), Some(c)) => format!("{}{}", c.total, if c.capped { "+" } else { "" }),
         };
-        let index = bar.count.and_then(|c| c.index).map_or("-".to_string(), |i| i.to_string());
+        let index = bar
+            .count
+            .and_then(|c| c.index)
+            .map_or("-".to_string(), |i| i.to_string());
         let focused = match &bar.focused {
             None => "none".to_string(),
             Some(m) => {
                 let term = self.terminal.read(cx).term().lock();
-                match search::viewport_position(*m.start(), term.grid().display_offset(), term.screen_lines()) {
+                match search::viewport_position(
+                    *m.start(),
+                    term.grid().display_offset(),
+                    term.screen_lines(),
+                ) {
                     Some((row, col)) => format!("{row},{col}"),
                     None => "offscreen".to_string(),
                 }
@@ -347,7 +371,10 @@ impl TerminalView {
                 (Some(_), Some(c)) if c.total == 0 => ("No results".into(), muted),
                 (Some(_), Some(c)) => {
                     let index = c.index.map_or("–".to_string(), |i| i.to_string());
-                    (format!("{index}/{}{}", c.total, if c.capped { "+" } else { "" }).into(), muted)
+                    (
+                        format!("{index}/{}{}", c.total, if c.capped { "+" } else { "" }).into(),
+                        muted,
+                    )
                 }
             }
         };
@@ -373,7 +400,9 @@ impl TerminalView {
             Toggle::new(id, label).size(ToggleSize::Sm).pressed(on)
         };
         let button = |id: &'static str, icon: Icon| {
-            Button::icon_only(id, icon).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
+            Button::icon_only(id, icon)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconXs)
         };
 
         let case = toggle("find-case", "Aa", bar.options.case_sensitive)
@@ -381,7 +410,9 @@ impl TerminalView {
             .on_click(cx.listener(|this, _, w, cx| this.find_toggle_case(&FindToggleCase, w, cx)));
         let regex = toggle("find-regex", ".*", bar.options.regex)
             .tooltip_with(tip("Regular expression", Box::new(FindToggleRegex)))
-            .on_click(cx.listener(|this, _, w, cx| this.find_toggle_regex(&FindToggleRegex, w, cx)));
+            .on_click(
+                cx.listener(|this, _, w, cx| this.find_toggle_regex(&FindToggleRegex, w, cx)),
+            );
         // Next is up, towards older output (`find_next`), so it is the up
         // arrow; previous is down.
         let next = button("find-up", Icon::ArrowUp)
@@ -431,8 +462,21 @@ impl TerminalView {
                 .cursor(gpui::CursorStyle::Arrow)
                 // The field's ring marks focus; the input clips a long query
                 // and scrolls it to keep the caret in view.
-                .child(Input::new(&bar.query).invalid(bar.invalid).flex_1().min_w_0().h_8().overflow_hidden())
-                .child(div().flex_none().text_xs().text_color(status.1).child(status.0))
+                .child(
+                    Input::new(&bar.query)
+                        .invalid(bar.invalid)
+                        .flex_1()
+                        .min_w_0()
+                        .h_8()
+                        .overflow_hidden(),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(status.1)
+                        .child(status.0),
+                )
                 .child(Separator::vertical().h_4().mx_0p5())
                 .child(inert("find-case-press", case.into_any_element()))
                 .child(inert("find-regex-press", regex.into_any_element()))

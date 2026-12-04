@@ -1,10 +1,10 @@
 use brindle_remote_protocol::serde_json::Value;
+#[cfg(test)]
+use brindle_transcript::Transcript;
 use brindle_transcript::{
     Entry, EntryId, Event, NoticeLevel, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
     TurnState, clean,
 };
-#[cfg(test)]
-use brindle_transcript::Transcript;
 
 use crate::acp::envelope::Id;
 use crate::acp::forms::{OptionKind, Patch, Request, ToolChange, ToolDetail};
@@ -322,7 +322,9 @@ mod tests {
     fn a_tool_calls_id_is_cleaned_and_still_matches_its_updates() {
         let mut agent = Agent::ready();
         agent.turn("one");
-        agent.feed(&update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "c\u{1b}]0;x\u{7}"})));
+        agent.feed(&update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c\u{1b}]0;x\u{7}"}),
+        ));
         assert!(matches!(
             agent.last_entry().1,
             Entry::Tool { call, title, .. } if call == "c\u{fffd}]0;x\u{fffd}" && title == "c\u{fffd}]0;x\u{fffd}"

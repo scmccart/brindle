@@ -55,7 +55,12 @@ impl Step<'_> {
 
     /// `-32000` to a start request (decision 17): the agent waits for a
     /// login, after which `then` goes on.
-    pub(super) fn login_required(&mut self, error: &RpcError, greeting: Greeting, then: AfterLogin) {
+    pub(super) fn login_required(
+        &mut self,
+        error: &RpcError,
+        greeting: Greeting,
+        then: AfterLogin,
+    ) {
         self.needs_login(Login {
             greeting,
             message: bound(clean(&error.message)),
@@ -214,12 +219,10 @@ mod tests {
     use brindle_remote_protocol::serde_json::json;
     use brindle_transcript::{Activity, Continuation};
 
-
     use super::super::harness::*;
     use super::super::lifecycle::RESTARTED_AFTER_LOGIN;
     use super::super::*;
     use super::*;
-
 
     #[test]
     fn the_methods_are_kept_from_initialize_cleaned_in_the_agents_order() {
@@ -243,11 +246,19 @@ mod tests {
         ));
         assert_eq!(
             agent.notices(),
-            ["2 login methods from the agent were left out, and 1 login method's description was cut"]
+            [
+                "2 login methods from the agent were left out, and 1 login method's description was cut"
+            ]
         );
         assert!(matches!(
             out.events.last(),
-            Some(Event::Added { entry: Entry::Notice { level: NoticeLevel::Warning, .. }, .. })
+            Some(Event::Added {
+                entry: Entry::Notice {
+                    level: NoticeLevel::Warning,
+                    ..
+                },
+                ..
+            })
         ));
         assert_eq!(agent.s.methods.len(), 1);
         assert_eq!(methods_notice(0, 0), None);
@@ -267,7 +278,10 @@ mod tests {
         agent.step(Input::Spawned);
         agent.feed(&initialized_with_methods(1, both()));
         let out = agent.feed(&error(2, AUTH_REQUIRED, "Authentication required"));
-        assert_eq!(*agent.agent_state(), login_required("Authentication required"));
+        assert_eq!(
+            *agent.agent_state(),
+            login_required("Authentication required")
+        );
         assert_eq!(out.checkpoint, Some(Moment::Started));
         assert!(!out.hang_up && out.stdin.is_empty());
         assert_eq!(
@@ -406,7 +420,10 @@ mod tests {
         assert_eq!(out.checkpoint, Some(Moment::Started));
         assert!(matches!(
             agent.s.phase(),
-            Phase::LoginRequired(Login { then: AfterLogin::Start(Start::New), .. })
+            Phase::LoginRequired(Login {
+                then: AfterLogin::Start(Start::New),
+                ..
+            })
         ));
         assert_eq!(agent.login("api-key").reply, Some(Ok(())));
     }
@@ -439,7 +456,10 @@ mod tests {
         );
         // The next prompt goes to the same session.
         agent.turn("two");
-        assert_eq!(agent.last("session/prompt")["params"]["sessionId"], json!("s1"));
+        assert_eq!(
+            agent.last("session/prompt")["params"]["sessionId"],
+            json!("s1")
+        );
     }
 
     /// `agents-login` decision 5: neither the failed prompt nor the held
@@ -497,7 +517,10 @@ mod tests {
         let mut agent = Agent::needing_login();
         agent.login("oauth-personal");
         let out = agent.feed(&error(3, -32603, "the browser was closed"));
-        assert_eq!(*agent.agent_state(), login_required("the browser was closed"));
+        assert_eq!(
+            *agent.agent_state(),
+            login_required("the browser was closed")
+        );
         assert_eq!(out.checkpoint, Some(Moment::Login));
         assert!(out.stdin.is_empty() && !out.hang_up);
         // `-32000` from authenticate itself is just an error.
@@ -506,7 +529,10 @@ mod tests {
         assert_eq!(*agent.agent_state(), login_required("bad key"));
         assert!(matches!(
             agent.s.phase(),
-            Phase::LoginRequired(Login { then: AfterLogin::Start(Start::New), .. })
+            Phase::LoginRequired(Login {
+                then: AfterLogin::Start(Start::New),
+                ..
+            })
         ));
     }
 
@@ -520,7 +546,10 @@ mod tests {
             String::from_utf8_lossy(&out.stdin),
             "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancel_request\",\"params\":{\"requestId\":3}}\n"
         );
-        assert_eq!(*agent.agent_state(), login_required("Authentication required"));
+        assert_eq!(
+            *agent.agent_state(),
+            login_required("Authentication required")
+        );
         assert_eq!(out.checkpoint, Some(Moment::Login));
         assert_eq!(agent.s.rpc().awaited(Purpose::Authenticate), None);
         // The agent's late answer, a success or an error, is ignored.
@@ -529,7 +558,11 @@ mod tests {
             assert!(out.events.is_empty() && out.stdin.is_empty(), "{out:?}");
         }
         // No session/new beyond the one answered -32000.
-        let news = agent.sent_methods().iter().filter(|m| **m == "session/new").count();
+        let news = agent
+            .sent_methods()
+            .iter()
+            .filter(|m| **m == "session/new")
+            .count();
         assert_eq!(news, 1);
         // And a new login can be chosen.
         assert_eq!(agent.login("api-key").reply, Some(Ok(())));
@@ -573,32 +606,37 @@ mod tests {
         assert_eq!(agent.s.rpc().awaited(Purpose::Authenticate), None);
         assert!(matches!(
             agent.s.phase(),
-            Phase::LoginRequired(Login { then: AfterLogin::Start(Start::New), .. })
+            Phase::LoginRequired(Login {
+                then: AfterLogin::Start(Start::New),
+                ..
+            })
         ));
         // The answer, should it still come, matches nothing.
         assert!(agent.feed(&result(3, json!({}))).events.is_empty());
         // Lost output while a login is only needed leaves it needed.
         let mut needed = Agent::needing_login();
         needed.step(Input::OutputLost);
-        assert_eq!(*needed.agent_state(), login_required("Authentication required"));
+        assert_eq!(
+            *needed.agent_state(),
+            login_required("Authentication required")
+        );
     }
 
     #[test]
     fn the_login_refusals_say_why() {
         for (refused, text) in [
             (Refused::LoginRequired, "the agent needs a login"),
-            (Refused::NoLoginNeeded, "the agent isn't waiting for a login"),
+            (
+                Refused::NoLoginNeeded,
+                "the agent isn't waiting for a login",
+            ),
             (Refused::AlreadyLoggingIn, "a login is already running"),
             (
-                Refused::NoSuchMethod {
-                    method: "x".into(),
-                },
+                Refused::NoSuchMethod { method: "x".into() },
                 "the agent offers no login method \"x\"",
             ),
             (
-                Refused::RunByClient {
-                    method: "x".into(),
-                },
+                Refused::RunByClient { method: "x".into() },
                 "login method \"x\" runs in a terminal, which Brindle opens",
             ),
             (Refused::LoggingIn, "the agent is logging in"),
@@ -691,7 +729,10 @@ mod tests {
             Slot::held("two", HoldReason::LoginRequired)
         );
         assert_eq!(agent.cmd(Command::Resend).reply, Some(Ok(())));
-        assert_eq!(agent.last("session/prompt")["params"]["sessionId"], json!("s1"));
+        assert_eq!(
+            agent.last("session/prompt")["params"]["sessionId"],
+            json!("s1")
+        );
     }
 
     #[test]

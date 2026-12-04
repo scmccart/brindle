@@ -50,12 +50,14 @@ pub struct Store {
 impl Store {
     /// The session's store directory, once it has one.
     pub fn dir(&self) -> Option<String> {
-        (!self.root.is_empty() && !self.name.is_empty()).then(|| join(&self.root, &self.name, self.windows))
+        (!self.root.is_empty() && !self.name.is_empty())
+            .then(|| join(&self.root, &self.name, self.windows))
     }
 
     /// The file that keeps text `id`.
     pub fn file(&self, id: AttachmentId) -> Option<String> {
-        self.dir().map(|dir| join(&dir, &id.0.to_string(), self.windows))
+        self.dir()
+            .map(|dir| join(&dir, &id.0.to_string(), self.windows))
     }
 
     /// Takes the next id.
@@ -81,7 +83,10 @@ pub fn absolute(path: &str, windows: bool) -> bool {
     let bytes = path.as_bytes();
     path.starts_with("\\\\")
         || path.starts_with("//")
-        || (bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/'))
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
 }
 
 /// A link's path as the agent is given it (decision 5): `~` and `~/…`
@@ -107,11 +112,21 @@ pub fn resolve(path: &str, cwd: &str, home: Option<&str>, windows: bool) -> Stri
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     Text(String),
-    Link { uri: String, name: String },
-    Embedded { uri: String, name: String, text: String },
+    Link {
+        uri: String,
+        name: String,
+    },
+    Embedded {
+        uri: String,
+        name: String,
+        text: String,
+    },
     /// An image given whole, its bytes as base64 (`agents-prompt-images`,
     /// decision 5).
-    Image { kind: ImageType, data: String },
+    Image {
+        kind: ImageType,
+        data: String,
+    },
 }
 
 impl Part {
@@ -172,7 +187,10 @@ pub fn parts(
                         text: clean(kept),
                     }
                 } else {
-                    Part::Link { uri, name: name.clone() }
+                    Part::Link {
+                        uri,
+                        name: name.clone(),
+                    }
                 };
                 parts.push(part);
             }
@@ -225,14 +243,22 @@ pub fn cleaned(attachments: Vec<Attachment>) -> Result<Vec<Attachment>, Refused>
                 if path.len() > MAX_PATH {
                     return Err(Refused::PathTooLong { len: path.len() });
                 }
-                Ok(Attachment::Link { path, name: name_of(&name) })
+                Ok(Attachment::Link {
+                    path,
+                    name: name_of(&name),
+                })
             }
             Attachment::Text { id, name, bytes } => Ok(Attachment::Text {
                 id,
                 name: name_of(&name),
                 bytes,
             }),
-            Attachment::Image { id, name, kind, bytes } => Ok(Attachment::Image {
+            Attachment::Image {
+                id,
+                name,
+                kind,
+                bytes,
+            } => Ok(Attachment::Image {
                 id,
                 name: name_of(&name),
                 kind,
@@ -305,7 +331,10 @@ mod tests {
 
     /// The kept texts `texts`, no images.
     fn read(texts: &BTreeMap<AttachmentId, String>) -> Read<'_> {
-        Read { texts, images: &NONE }
+        Read {
+            texts,
+            images: &NONE,
+        }
     }
 
     fn image(id: u64, kind: ImageType, bytes: u64) -> Attachment {
@@ -323,9 +352,20 @@ mod tests {
     #[test]
     fn an_image_is_image_content_or_a_link_by_what_the_agent_takes() {
         let texts = BTreeMap::from([(AttachmentId(2), "ok".to_owned())]);
-        let images = BTreeMap::from([(AttachmentId(1), "iVBORw0K".to_owned()), (AttachmentId(3), "R0lG".to_owned())]);
-        let read = Read { texts: &texts, images: &images };
-        let attachments = [image(1, ImageType::Png, 6), text(2, "log", 2), link("a"), image(3, ImageType::Gif, 3)];
+        let images = BTreeMap::from([
+            (AttachmentId(1), "iVBORw0K".to_owned()),
+            (AttachmentId(3), "R0lG".to_owned()),
+        ]);
+        let read = Read {
+            texts: &texts,
+            images: &images,
+        };
+        let attachments = [
+            image(1, ImageType::Png, 6),
+            text(2, "log", 2),
+            link("a"),
+            image(3, ImageType::Gif, 3),
+        ];
         let dir = "file:///home/u/.cache/brindle/attachments/20261128-ab12";
         let (parts, missing) = parts("look", &attachments, read, &store(), "/w", BOTH);
         assert_eq!(
@@ -367,8 +407,18 @@ mod tests {
                 name: "shot3".into()
             }
         );
-        let (parts, missing) = super::parts("look", &[image(4, ImageType::Png, 1)], read, &store(), "/w", BOTH);
-        assert_eq!((parts.len(), missing.as_slice()), (1, &["the attached image \"shot4\"".to_owned()][..]));
+        let (parts, missing) = super::parts(
+            "look",
+            &[image(4, ImageType::Png, 1)],
+            read,
+            &store(),
+            "/w",
+            BOTH,
+        );
+        assert_eq!(
+            (parts.len(), missing.as_slice()),
+            (1, &["the attached image \"shot4\"".to_owned()][..])
+        );
     }
 
     /// Task 2.4 (design decision 3): a kept text is kept as sent and
@@ -376,12 +426,22 @@ mod tests {
     #[test]
     fn a_kept_text_is_cleaned_when_it_is_embedded() {
         let texts = BTreeMap::from([(AttachmentId(1), "a\u{1b}[31mb\u{7}\n".to_owned())]);
-        let (parts, _) = parts("t", &[text(1, "log", 9)], read(&texts), &store(), "/w", EMBEDS);
+        let (parts, _) = parts(
+            "t",
+            &[text(1, "log", 9)],
+            read(&texts),
+            &store(),
+            "/w",
+            EMBEDS,
+        );
         let Part::Embedded { text, .. } = &parts[1] else {
             panic!("not embedded: {parts:?}");
         };
         assert_eq!(*text, clean("a\u{1b}[31mb\u{7}\n"));
-        assert!(!text.contains('\u{1b}') && !text.contains('\u{7}'), "{text:?}");
+        assert!(
+            !text.contains('\u{1b}') && !text.contains('\u{7}'),
+            "{text:?}"
+        );
     }
 
     /// Task 2.4: a prompt's images together up to `PROMPT_IMAGES`, and one
@@ -389,10 +449,17 @@ mod tests {
     #[test]
     fn a_prompts_images_are_bounded_together() {
         let half = PROMPT_IMAGES as u64 / 2;
-        let at = [image(1, ImageType::Png, half), text(3, "t", 99), image(2, ImageType::Jpeg, half)];
+        let at = [
+            image(1, ImageType::Png, half),
+            text(3, "t", 99),
+            image(2, ImageType::Jpeg, half),
+        ];
         assert_eq!(image_bytes(&at), PROMPT_IMAGES as u64);
         assert_eq!(within_image_bound(&at), Ok(()));
-        let over = [image(1, ImageType::Png, half), image(2, ImageType::Jpeg, half + 1)];
+        let over = [
+            image(1, ImageType::Png, half),
+            image(2, ImageType::Jpeg, half + 1),
+        ];
         let refused = Refused::TooManyImageBytes {
             bytes: PROMPT_IMAGES as u64 + 1,
         };
@@ -415,12 +482,21 @@ mod tests {
         // `~user` is a relative name here, as the agent would read it.
         assert_eq!(resolve("~bob/a", "/w", home, false), "/w/~bob/a");
         let home = Some("C:\\Users\\u");
-        assert_eq!(resolve("~\\a.rs", "C:\\w", home, true), "C:\\Users\\u\\a.rs");
+        assert_eq!(
+            resolve("~\\a.rs", "C:\\w", home, true),
+            "C:\\Users\\u\\a.rs"
+        );
         assert_eq!(resolve("~/a.rs", "C:\\w", home, true), "C:\\Users\\u\\a.rs");
-        assert_eq!(resolve("src\\a.rs", "C:\\w\\", home, true), "C:\\w\\src\\a.rs");
+        assert_eq!(
+            resolve("src\\a.rs", "C:\\w\\", home, true),
+            "C:\\w\\src\\a.rs"
+        );
         assert_eq!(resolve("D:\\a.rs", "C:\\w", home, true), "D:\\a.rs");
         assert_eq!(resolve("d:/a.rs", "C:\\w", home, true), "d:/a.rs");
-        assert_eq!(resolve("\\\\srv\\s\\a", "C:\\w", home, true), "\\\\srv\\s\\a");
+        assert_eq!(
+            resolve("\\\\srv\\s\\a", "C:\\w", home, true),
+            "\\\\srv\\s\\a"
+        );
         // A drive-relative path isn't absolute.
         assert_eq!(resolve("D:a.rs", "C:\\w", home, true), "C:\\w\\D:a.rs");
     }
@@ -428,10 +504,16 @@ mod tests {
     #[test]
     fn a_stores_files_are_named_by_id_in_its_directory() {
         let mut store = store();
-        assert_eq!(store.dir().as_deref(), Some("/home/u/.cache/brindle/attachments/20261128-ab12"));
+        assert_eq!(
+            store.dir().as_deref(),
+            Some("/home/u/.cache/brindle/attachments/20261128-ab12")
+        );
         assert_eq!(store.take_id(), AttachmentId(1));
         assert_eq!(store.take_id(), AttachmentId(2));
-        assert_eq!(store.file(AttachmentId(2)).as_deref(), Some("/home/u/.cache/brindle/attachments/20261128-ab12/2"));
+        assert_eq!(
+            store.file(AttachmentId(2)).as_deref(),
+            Some("/home/u/.cache/brindle/attachments/20261128-ab12/2")
+        );
         // An id is never 0, even from a store from before ids.
         let mut old = Store::default();
         assert_eq!(old.take_id(), AttachmentId(1));
@@ -450,8 +532,15 @@ mod tests {
 
     #[test]
     fn a_prompts_parts_are_its_text_then_each_attachment_in_order() {
-        let texts = BTreeMap::from([(AttachmentId(1), "ok\n".to_owned()), (AttachmentId(2), "x".repeat(70_000))]);
-        let attachments = [text(1, "cargo test", 3), link("src/a b.rs"), text(2, "big", 70_000)];
+        let texts = BTreeMap::from([
+            (AttachmentId(1), "ok\n".to_owned()),
+            (AttachmentId(2), "x".repeat(70_000)),
+        ]);
+        let attachments = [
+            text(1, "cargo test", 3),
+            link("src/a b.rs"),
+            text(2, "big", 70_000),
+        ];
         let (parts, missing) = parts("why?", &attachments, read(&texts), &store(), "/w", EMBEDS);
         let dir = "file:///home/u/.cache/brindle/attachments/20261128-ab12";
         assert_eq!(
@@ -490,7 +579,14 @@ mod tests {
     #[test]
     fn an_agent_without_embedded_context_gets_a_link_to_each_kept_text() {
         let texts = BTreeMap::from([(AttachmentId(1), "ok".to_owned())]);
-        let (parts, _) = parts("t", &[text(1, "small", 2)], read(&texts), &store(), "/w", PromptSupport::default());
+        let (parts, _) = parts(
+            "t",
+            &[text(1, "small", 2)],
+            read(&texts),
+            &store(),
+            "/w",
+            PromptSupport::default(),
+        );
         assert_eq!(
             parts[1],
             Part::Link {
@@ -508,8 +604,18 @@ mod tests {
         assert_eq!(missing, ["the attached text \"gone\""]);
         // And with no store at all.
         let texts = BTreeMap::from([(AttachmentId(1), "ok".to_owned())]);
-        let (parts, missing) = super::parts("t", &attachments, read(&texts), &Store::default(), "/w", EMBEDS);
-        assert_eq!((parts.len(), missing.as_slice()), (2, &["the attached text \"gone\"".to_owned()][..]));
+        let (parts, missing) = super::parts(
+            "t",
+            &attachments,
+            read(&texts),
+            &Store::default(),
+            "/w",
+            EMBEDS,
+        );
+        assert_eq!(
+            (parts.len(), missing.as_slice()),
+            (2, &["the attached text \"gone\"".to_owned()][..])
+        );
     }
 
     // --- through the reducer -------------------------------------------
@@ -518,8 +624,8 @@ mod tests {
     use brindle_transcript::{Entry, HoldReason, NoticeLevel, Slot, StopReason};
 
     use super::super::harness::{Agent, result};
-    use crate::acp::limits::MAX_PROMPT;
     use super::super::{Command, Input, Refused};
+    use crate::acp::limits::MAX_PROMPT;
 
     /// Ready in `s1` with `capabilities`, its store set at the spawn as the
     /// core's shell sets it.
@@ -527,7 +633,10 @@ mod tests {
         let mut agent = Agent::in_dir("/w");
         agent.s.store = store();
         agent.step(Input::Spawned);
-        agent.feed(&result(1, json!({"protocolVersion": 1, "agentCapabilities": capabilities})));
+        agent.feed(&result(
+            1,
+            json!({"protocolVersion": 1, "agentCapabilities": capabilities}),
+        ));
         agent.feed(&result(2, json!({"sessionId": "s1"})));
         agent
     }
@@ -536,7 +645,11 @@ mod tests {
         ready_with(json!({"promptCapabilities": {"embeddedContext": true}}))
     }
 
-    fn say(agent: &mut Agent, text: &str, attachments: Vec<Attachment>) -> Option<Result<(), Refused>> {
+    fn say(
+        agent: &mut Agent,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) -> Option<Result<(), Refused>> {
         agent
             .cmd(Command::Prompt {
                 text: text.into(),
@@ -554,7 +667,10 @@ mod tests {
     fn a_prompt_is_sent_with_its_parts_and_logged_with_its_references() {
         let mut agent = embeds();
         let small = kept(&mut agent, 1, "ok\n");
-        assert_eq!(say(&mut agent, "why?", vec![small.clone(), link("~/a.rs")]), Some(Ok(())));
+        assert_eq!(
+            say(&mut agent, "why?", vec![small.clone(), link("~/a.rs")]),
+            Some(Ok(()))
+        );
         let prompt = &agent.last("session/prompt")["params"]["prompt"];
         assert_eq!(
             *prompt,
@@ -591,7 +707,10 @@ mod tests {
     fn a_prompts_image_goes_as_an_image_or_a_link() {
         let mut agent = sees();
         let shot = kept_image(&mut agent, 1, ImageType::Png, 3);
-        assert_eq!(say(&mut agent, "what is this?", vec![shot.clone()]), Some(Ok(())));
+        assert_eq!(
+            say(&mut agent, "what is this?", vec![shot.clone()]),
+            Some(Ok(()))
+        );
         assert_eq!(
             agent.last("session/prompt")["params"]["prompt"][1],
             json!({"type": "image", "data": "AAAA", "mimeType": "image/png"})
@@ -623,16 +742,25 @@ mod tests {
         let refused = Refused::TooManyImageBytes {
             bytes: PROMPT_IMAGES as u64 + 1,
         };
-        assert_eq!(say(&mut agent, "t", vec![one.clone(), two.clone()]), Some(Err(refused.clone())));
+        assert_eq!(
+            say(&mut agent, "t", vec![one.clone(), two.clone()]),
+            Some(Err(refused.clone()))
+        );
         assert!(agent.entries().is_empty());
         agent.turn("one");
         let before = agent.entries();
         assert_eq!(say(&mut agent, "two", vec![one, two]), Some(Err(refused)));
-        assert_eq!((*agent.slot() == Slot::Empty, agent.entries()), (true, before));
+        assert_eq!(
+            (*agent.slot() == Slot::Empty, agent.entries()),
+            (true, before)
+        );
         // Refused before readiness: an agent that isn't ready says the bound.
         let mut idle = Agent::new();
         let big = image(1, ImageType::Png, PROMPT_IMAGES as u64 + 1);
-        assert!(matches!(say(&mut idle, "t", vec![big]), Some(Err(Refused::TooManyImageBytes { .. }))));
+        assert!(matches!(
+            say(&mut idle, "t", vec![big]),
+            Some(Err(Refused::TooManyImageBytes { .. }))
+        ));
     }
 
     /// Task 2.4 (design decision 4): a prompt at every bound (its text the
@@ -679,7 +807,10 @@ mod tests {
             text: "t".into(),
             attachments: vec![link("a"); 9],
         });
-        assert_eq!(out.reply, Some(Err(Refused::TooManyAttachments { count: 9 })));
+        assert_eq!(
+            out.reply,
+            Some(Err(Refused::TooManyAttachments { count: 9 }))
+        );
         assert_eq!(
             Refused::TooManyAttachments { count: 9 }.to_string(),
             "a prompt takes at most 8 attachments, not 9"
@@ -703,13 +834,19 @@ mod tests {
             panic!("not a link");
         };
         assert_eq!(path, "a\u{fffd}b");
-        assert!(name.starts_with("x\u{fffd}") && name.len() <= MAX_ATTACHMENT_NAME, "{name}");
+        assert!(
+            name.starts_with("x\u{fffd}") && name.len() <= MAX_ATTACHMENT_NAME,
+            "{name}"
+        );
         let long = Attachment::Link {
             path: "/".repeat(MAX_PATH + 1),
             name: "n".into(),
         };
         let mut agent = embeds();
-        assert_eq!(say(&mut agent, "t", vec![long]), Some(Err(Refused::PathTooLong { len: MAX_PATH + 1 })));
+        assert_eq!(
+            say(&mut agent, "t", vec![long]),
+            Some(Err(Refused::PathTooLong { len: MAX_PATH + 1 }))
+        );
         assert!(agent.entries().is_empty());
     }
 
@@ -718,8 +855,17 @@ mod tests {
         let mut agent = embeds();
         let id = agent.turn("one");
         let small = kept(&mut agent, 1, "ok");
-        assert_eq!(say(&mut agent, "two", vec![small.clone(), link("b")]), Some(Ok(())));
-        assert_eq!(*agent.slot(), Slot::Waiting { text: "two".into(), attachments: vec![small.clone(), link("b")] });
+        assert_eq!(
+            say(&mut agent, "two", vec![small.clone(), link("b")]),
+            Some(Ok(()))
+        );
+        assert_eq!(
+            *agent.slot(),
+            Slot::Waiting {
+                text: "two".into(),
+                attachments: vec![small.clone(), link("b")]
+            }
+        );
         // Cancelled: held with them.
         agent.cmd(Command::Cancel);
         agent.end(id, "cancelled");
@@ -737,7 +883,9 @@ mod tests {
         assert_eq!(prompt[0]["text"], "two");
         assert_eq!(prompt[1]["type"], "resource");
         assert_eq!(prompt[2]["uri"], "file:///w/b");
-        assert!(matches!(agent.entries().last(), Some(Entry::User { attachments, .. }) if attachments.len() == 2));
+        assert!(
+            matches!(agent.entries().last(), Some(Entry::User { attachments, .. }) if attachments.len() == 2)
+        );
     }
 
     #[test]
@@ -749,7 +897,13 @@ mod tests {
         agent.end(id, "end_turn");
         assert_eq!(*agent.slot(), Slot::Empty);
         let prompt = &agent.last("session/prompt")["params"]["prompt"];
-        assert_eq!((prompt[0]["text"].clone(), prompt[1]["resource"]["text"].clone()), (json!("two"), json!("ok")));
+        assert_eq!(
+            (
+                prompt[0]["text"].clone(),
+                prompt[1]["resource"]["text"].clone()
+            ),
+            (json!("two"), json!("ok"))
+        );
         let _ = StopReason::EndTurn;
     }
 
@@ -769,7 +923,12 @@ mod tests {
         let mut agent = embeds();
         let gone = text(4, "cargo test", 10);
         assert_eq!(say(&mut agent, "why?", vec![gone.clone()]), Some(Ok(())));
-        assert_eq!(agent.last("session/prompt")["params"]["prompt"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            agent.last("session/prompt")["params"]["prompt"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
         // The entry keeps its reference; the notice says it went without.
         let entries = agent.entries();
         assert!(matches!(&entries[0], Entry::User { attachments, .. } if *attachments == [gone]));
@@ -783,14 +942,25 @@ mod tests {
     fn a_session_start_names_the_store_to_an_agent_that_takes_more_directories() {
         let dir = "/home/u/.cache/brindle/attachments/20261128-ab12";
         let agent = ready_with(json!({"sessionCapabilities": {"additionalDirectories": {}}}));
-        assert_eq!(agent.last("session/new")["params"]["additionalDirectories"], json!([dir]));
+        assert_eq!(
+            agent.last("session/new")["params"]["additionalDirectories"],
+            json!([dir])
+        );
         // Not to one that doesn't, nor without a store.
         let agent = embeds();
-        assert!(agent.last("session/new")["params"].get("additionalDirectories").is_none());
+        assert!(
+            agent.last("session/new")["params"]
+                .get("additionalDirectories")
+                .is_none()
+        );
         let mut agent = Agent::new();
         agent.step(Input::Spawned);
         agent.feed(&result(1, json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"additionalDirectories": {}}}})));
-        assert!(agent.last("session/new")["params"].get("additionalDirectories").is_none());
+        assert!(
+            agent.last("session/new")["params"]
+                .get("additionalDirectories")
+                .is_none()
+        );
     }
 
     /// Task 2.6: a continued agent's `initialize` says again what its
@@ -798,16 +968,24 @@ mod tests {
     /// the next, with the same store.
     #[test]
     fn a_continued_agents_prompt_support_is_its_own() {
-        let mut agent = ready_with(json!({"promptCapabilities": {"embeddedContext": true}, "sessionCapabilities": {"resume": {}}}));
+        let mut agent = ready_with(
+            json!({"promptCapabilities": {"embeddedContext": true}, "sessionCapabilities": {"resume": {}}}),
+        );
         let first = kept(&mut agent, 1, "ok");
         say(&mut agent, "one", vec![first.clone()]);
-        assert_eq!(agent.last("session/prompt")["params"]["prompt"][1]["type"], "resource");
+        assert_eq!(
+            agent.last("session/prompt")["params"]["prompt"][1]["type"],
+            "resource"
+        );
         let id = agent.last("session/prompt")["id"].as_u64().expect("an id");
         agent.end(id, "end_turn");
         agent.exit();
 
         let id = agent.restart();
-        agent.feed(&super::super::harness::initialized(id, json!({"sessionCapabilities": {"resume": {}}})));
+        agent.feed(&super::super::harness::initialized(
+            id,
+            json!({"sessionCapabilities": {"resume": {}}}),
+        ));
         agent.feed(&result(id + 1, json!({})));
         assert_eq!(say(&mut agent, "two", vec![first]), Some(Ok(())));
         assert_eq!(
@@ -826,7 +1004,14 @@ mod tests {
             ..store()
         };
         let texts = BTreeMap::from([(AttachmentId(1), "ok".to_owned())]);
-        let (parts, _) = parts("t", &[text(1, "o", 2), link("~\\a.rs")], read(&texts), &store, "C:\\w", EMBEDS);
+        let (parts, _) = parts(
+            "t",
+            &[text(1, "o", 2), link("~\\a.rs")],
+            read(&texts),
+            &store,
+            "C:\\w",
+            EMBEDS,
+        );
         assert_eq!(
             parts[1..],
             [

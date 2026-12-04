@@ -9,8 +9,8 @@
 //! emits [`Confirmed`], and the workspace then closes what was asked.
 
 use gpui::{
-    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, div,
+    App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Window, div,
 };
 
 use brindle_ui::{Button, ButtonVariant, Dialog, FocusStops};
@@ -67,7 +67,12 @@ impl FocusStops for CloseConfirm {
 
 impl CloseConfirm {
     pub fn new(text: CloseText, cx: &mut Context<Self>) -> Self {
-        Self { text, focus: cx.focus_handle(), cancel: cx.focus_handle(), close: cx.focus_handle() }
+        Self {
+            text,
+            focus: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            close: cx.focus_handle(),
+        }
     }
 
     /// The button with keyboard focus, if one has it.
@@ -89,7 +94,11 @@ impl CloseConfirm {
 
 impl Render for CloseConfirm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lines = self.text.lines.iter().map(|line| div().text_sm().child(line.clone()));
+        let lines = self
+            .text
+            .lines
+            .iter()
+            .map(|line| div().text_sm().child(line.clone()));
         div().track_focus(&self.focus).child(
             Dialog::new()
                 .title(self.text.title.clone())
@@ -145,26 +154,49 @@ mod tests {
 
     fn open() -> Opened {
         let mut app: TestAppContext = crate::agent::test_support::app();
-        let (host, cx) = app.add_window_view(|_, _| Host { slot: brindle_ui::Overlay::modal() });
+        let (host, cx) = app.add_window_view(|_, _| Host {
+            slot: brindle_ui::Overlay::modal(),
+        });
         let mut cx = cx.clone();
-        let busy = [BusyAgent { zone: ZoneId(1), name: "Fake Agent".into(), busy: AgentBusy::Working }];
+        let busy = [BusyAgent {
+            zone: ZoneId(1),
+            name: "Fake Agent".into(),
+            busy: AgentBusy::Working,
+        }];
         let dialog = cx.update(|_, cx| cx.new(|cx| CloseConfirm::new(close_text(&busy), cx)));
         let (confirmed, dismissed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let subscriptions = cx.update(|_, cx| {
             let (confirmed, dismissed) = (confirmed.clone(), dismissed.clone());
             vec![
-                cx.subscribe(&dialog, move |_, _: &Confirmed, _| confirmed.set(confirmed.get() + 1)),
-                cx.subscribe(&dialog, move |_, _: &DismissEvent, _| dismissed.set(dismissed.get() + 1)),
+                cx.subscribe(&dialog, move |_, _: &Confirmed, _| {
+                    confirmed.set(confirmed.get() + 1)
+                }),
+                cx.subscribe(&dialog, move |_, _: &DismissEvent, _| {
+                    dismissed.set(dismissed.get() + 1)
+                }),
             ]
         });
-        host.update_in(&mut cx, |host, window, cx| host.slot.open(dialog.clone(), |host| &mut host.slot, window, cx));
+        host.update_in(&mut cx, |host, window, cx| {
+            host.slot
+                .open(dialog.clone(), |host| &mut host.slot, window, cx)
+        });
         cx.run_until_parked();
-        Opened { host, dialog, cx, confirmed, dismissed, _subscriptions: subscriptions, _app: app }
+        Opened {
+            host,
+            dialog,
+            cx,
+            confirmed,
+            dismissed,
+            _subscriptions: subscriptions,
+            _app: app,
+        }
     }
 
     fn stop(opened: &mut Opened) -> Option<ConfirmStop> {
         let dialog = opened.dialog.clone();
-        opened.cx.update(|window, cx| dialog.read(cx).focused_stop(window))
+        opened
+            .cx
+            .update(|window, cx| dialog.read(cx).focused_stop(window))
     }
 
     /// Cancel has focus when the dialog opens; enter there cancels, and
@@ -175,7 +207,9 @@ mod tests {
         assert_eq!(stop(&mut opened), Some(ConfirmStop::Cancel));
         opened.cx.simulate_keystrokes("enter");
         assert_eq!((opened.confirmed.get(), opened.dismissed.get()), (0, 1));
-        let open = opened.host.read_with(&opened.cx, |host, _| host.slot.is_open());
+        let open = opened
+            .host
+            .read_with(&opened.cx, |host, _| host.slot.is_open());
         assert!(!open, "the slot closed");
     }
 
@@ -195,7 +229,9 @@ mod tests {
         let mut opened = open();
         opened.cx.simulate_keystrokes("escape");
         assert_eq!(opened.confirmed.get(), 0);
-        let open = opened.host.read_with(&opened.cx, |host, _| host.slot.is_open());
+        let open = opened
+            .host
+            .read_with(&opened.cx, |host, _| host.slot.is_open());
         assert!(!open, "escape closed it");
     }
 }

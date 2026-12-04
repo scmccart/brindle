@@ -169,11 +169,18 @@ pub(super) enum Output {
 /// (since the reap or its `last_output`, whichever is later), or the reap
 /// is [`OUTPUT_DRAIN_LIMIT`] old, so a child that keeps the PTY open and
 /// writing doesn't keep the session.
-pub(super) fn drained(now: Instant, reaped_at: Instant, last_output: Instant, output: Output) -> bool {
+pub(super) fn drained(
+    now: Instant,
+    reaped_at: Instant,
+    last_output: Instant,
+    output: Output,
+) -> bool {
     let quiet_since = reaped_at.max(last_output);
     match output {
         Output::Closed => true,
-        Output::Open => now >= quiet_since + OUTPUT_DRAIN_IDLE || now >= reaped_at + OUTPUT_DRAIN_LIMIT,
+        Output::Open => {
+            now >= quiet_since + OUTPUT_DRAIN_IDLE || now >= reaped_at + OUTPUT_DRAIN_LIMIT
+        }
     }
 }
 
@@ -296,7 +303,10 @@ pub(super) fn stale_logs<'a>(
         .map(|(n, _, name)| (*n, *name))
         .collect();
     gone.sort_unstable_by_key(|&(n, _)| std::cmp::Reverse(n));
-    gone.into_iter().skip(keep.max(1)).map(|(_, name)| name).collect()
+    gone.into_iter()
+        .skip(keep.max(1))
+        .map(|(_, name)| name)
+        .collect()
 }
 
 #[cfg(test)]
@@ -337,8 +347,14 @@ mod tests {
         assert_eq!(first_unused_index("b2", names), Some(41));
         assert_eq!(first_unused_index("b3", names), Some(0));
         // A build with dashes in it is everything before the last one.
-        assert_eq!(first_unused_index("0.3.1-abc", ["holder-0.3.1-abc-2.log"]), Some(3));
-        assert_eq!(first_unused_index("abc", ["holder-0.3.1-abc-2.log"]), Some(0));
+        assert_eq!(
+            first_unused_index("0.3.1-abc", ["holder-0.3.1-abc-2.log"]),
+            Some(3)
+        );
+        assert_eq!(
+            first_unused_index("abc", ["holder-0.3.1-abc-2.log"]),
+            Some(0)
+        );
         // No index past the last.
         assert_eq!(first_unused_index("b1", ["holder-b1-4294967295.log"]), None);
     }
@@ -366,7 +382,10 @@ mod tests {
         // index still goes past it.
         let mut stale = stale_logs("b1", names, 0);
         stale.sort_unstable();
-        assert_eq!(stale, ["holder-b1-0.log", "holder-b1-2.log", "holder-b1-3.log"]);
+        assert_eq!(
+            stale,
+            ["holder-b1-0.log", "holder-b1-2.log", "holder-b1-3.log"]
+        );
         assert_eq!(stale_logs("b2", names, 1), Vec::<&str>::new());
     }
 
@@ -375,7 +394,10 @@ mod tests {
         assert_eq!(append_open_refusal(2), Some(AppendRefusal::NeedsVersion));
         assert_eq!(append_open_refusal(1), Some(AppendRefusal::NeedsVersion));
         assert_eq!(append_open_refusal(3), None);
-        assert_eq!(append_refusal(0, 10), Some(AppendRefusal::NothingToAppendTo));
+        assert_eq!(
+            append_refusal(0, 10),
+            Some(AppendRefusal::NothingToAppendTo)
+        );
         assert_eq!(append_refusal(0, 0), Some(AppendRefusal::NothingToAppendTo));
         assert_eq!(append_refusal(10, 0), None);
         assert_eq!(append_refusal(10, MAX_CHECKPOINT_LEN - 10), None);
@@ -421,14 +443,40 @@ mod tests {
         let cases = [
             (false, false, good.clone(), None),
             (false, false, spawn(None, 80, 24), None),
-            (true, true, spawn(Some(""), 0, 0), Some("the holder is draining and takes no new sessions")),
-            (false, true, spawn(Some(""), 0, 0), Some("session 7 already exists")),
-            (false, false, spawn(Some(""), 0, 0), Some("command must not be empty")),
-            (false, false, spawn(Some("sh"), 0, 24), Some("PTY rows and columns must be non-zero")),
-            (false, false, spawn(None, 80, 0), Some("PTY rows and columns must be non-zero")),
+            (
+                true,
+                true,
+                spawn(Some(""), 0, 0),
+                Some("the holder is draining and takes no new sessions"),
+            ),
+            (
+                false,
+                true,
+                spawn(Some(""), 0, 0),
+                Some("session 7 already exists"),
+            ),
+            (
+                false,
+                false,
+                spawn(Some(""), 0, 0),
+                Some("command must not be empty"),
+            ),
+            (
+                false,
+                false,
+                spawn(Some("sh"), 0, 24),
+                Some("PTY rows and columns must be non-zero"),
+            ),
+            (
+                false,
+                false,
+                spawn(None, 80, 0),
+                Some("PTY rows and columns must be non-zero"),
+            ),
         ];
         for (draining, exists, spawn, refused) in cases {
-            let refusal = spawn_refusal(draining, exists, &spawn).map(|refusal| refusal.to_string());
+            let refusal =
+                spawn_refusal(draining, exists, &spawn).map(|refusal| refusal.to_string());
             assert_eq!(refusal.as_deref(), refused, "{draining} {exists} {spawn:?}");
         }
     }
@@ -445,12 +493,18 @@ mod tests {
         };
         let cases = [
             (false, false, spawn("agent"), None),
-            (true, true, spawn(""), Some("the holder is draining and takes no new sessions")),
+            (
+                true,
+                true,
+                spawn(""),
+                Some("the holder is draining and takes no new sessions"),
+            ),
             (false, true, spawn(""), Some("session 7 already exists")),
             (false, false, spawn(""), Some("command must not be empty")),
         ];
         for (draining, exists, spawn, refused) in cases {
-            let refusal = pipe_spawn_refusal(draining, exists, &spawn).map(|refusal| refusal.to_string());
+            let refusal =
+                pipe_spawn_refusal(draining, exists, &spawn).map(|refusal| refusal.to_string());
             assert_eq!(refusal.as_deref(), refused, "{draining} {exists} {spawn:?}");
         }
     }
@@ -475,16 +529,46 @@ mod tests {
             // Closed: at once.
             (reaped, reaped, Output::Closed, true),
             // Open: quiet for the idle time since the reap...
-            (reaped + OUTPUT_DRAIN_IDLE - ms(1), reaped, Output::Open, false),
+            (
+                reaped + OUTPUT_DRAIN_IDLE - ms(1),
+                reaped,
+                Output::Open,
+                false,
+            ),
             (reaped + OUTPUT_DRAIN_IDLE, reaped, Output::Open, true),
             // ...or since its last output, if later...
-            (reaped + OUTPUT_DRAIN_IDLE, reaped + ms(10), Output::Open, false),
-            (reaped + ms(10) + OUTPUT_DRAIN_IDLE, reaped + ms(10), Output::Open, true),
+            (
+                reaped + OUTPUT_DRAIN_IDLE,
+                reaped + ms(10),
+                Output::Open,
+                false,
+            ),
+            (
+                reaped + ms(10) + OUTPUT_DRAIN_IDLE,
+                reaped + ms(10),
+                Output::Open,
+                true,
+            ),
             // ...output before the reap counts from the reap...
-            (reaped + OUTPUT_DRAIN_IDLE, reaped - ms(10), Output::Open, true),
+            (
+                reaped + OUTPUT_DRAIN_IDLE,
+                reaped - ms(10),
+                Output::Open,
+                true,
+            ),
             // ...and never past the limit.
-            (reaped + OUTPUT_DRAIN_LIMIT - ms(1), reaped + OUTPUT_DRAIN_LIMIT - ms(2), Output::Open, false),
-            (reaped + OUTPUT_DRAIN_LIMIT, reaped + OUTPUT_DRAIN_LIMIT, Output::Open, true),
+            (
+                reaped + OUTPUT_DRAIN_LIMIT - ms(1),
+                reaped + OUTPUT_DRAIN_LIMIT - ms(2),
+                Output::Open,
+                false,
+            ),
+            (
+                reaped + OUTPUT_DRAIN_LIMIT,
+                reaped + OUTPUT_DRAIN_LIMIT,
+                Output::Open,
+                true,
+            ),
         ];
         for (now, last_output, output, finished) in cases {
             assert_eq!(
@@ -537,7 +621,10 @@ mod tests {
         start.lost(t1);
         assert!(!start.step(t1 + CORE_GRACE - Duration::from_millis(1), true));
         assert!(start.step(t1 + CORE_GRACE, true));
-        assert!(!start.step(t1 + CORE_GRACE + CORE_BACKOFF_START - Duration::from_millis(1), true));
+        assert!(!start.step(
+            t1 + CORE_GRACE + CORE_BACKOFF_START - Duration::from_millis(1),
+            true
+        ));
         assert!(start.step(t1 + CORE_GRACE + CORE_BACKOFF_START, true));
     }
 }

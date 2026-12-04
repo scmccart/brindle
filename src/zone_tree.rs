@@ -38,22 +38,47 @@ pub struct UnitRect {
 }
 
 impl UnitRect {
-    pub const FULL: Self = Self { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+    pub const FULL: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+    };
 
     pub fn split(self, axis: SplitAxis) -> (Self, Self) {
         match axis {
             SplitAxis::Horizontal => {
                 let half = self.w * 0.5;
                 (
-                    Self { x: self.x, y: self.y, w: half, h: self.h },
-                    Self { x: self.x + half, y: self.y, w: half, h: self.h },
+                    Self {
+                        x: self.x,
+                        y: self.y,
+                        w: half,
+                        h: self.h,
+                    },
+                    Self {
+                        x: self.x + half,
+                        y: self.y,
+                        w: half,
+                        h: self.h,
+                    },
                 )
             }
             SplitAxis::Vertical => {
                 let half = self.h * 0.5;
                 (
-                    Self { x: self.x, y: self.y, w: self.w, h: half },
-                    Self { x: self.x, y: self.y + half, w: self.w, h: half },
+                    Self {
+                        x: self.x,
+                        y: self.y,
+                        w: self.w,
+                        h: half,
+                    },
+                    Self {
+                        x: self.x,
+                        y: self.y + half,
+                        w: self.w,
+                        h: half,
+                    },
                 )
             }
         }
@@ -152,7 +177,11 @@ impl ZoneTree {
     fn collect_rects(&self, rect: UnitRect, out: &mut Vec<(ZoneId, UnitRect)>) {
         match self {
             Self::Leaf(id) => out.push((*id, rect)),
-            Self::Split { axis, first, second } => {
+            Self::Split {
+                axis,
+                first,
+                second,
+            } => {
                 let (r1, r2) = rect.split(*axis);
                 first.collect_rects(r1, out);
                 second.collect_rects(r2, out);
@@ -226,7 +255,11 @@ impl ZoneTree {
 /// even when the profile's target has moved since; any other profile
 /// where it says.
 pub fn split_host(split: &Profile, split_host: &Host, profile: &Profile) -> Host {
-    if profile.name.eq_ignore_ascii_case(&split.name) { split_host.clone() } else { Host::of(profile) }
+    if profile.name.eq_ignore_ascii_case(&split.name) {
+        split_host.clone()
+    } else {
+        Host::of(profile)
+    }
 }
 
 /// The directory a split's new zone starts in: the split zone's, when both
@@ -243,7 +276,12 @@ pub fn split_cwd(split_dir: Option<PathBuf>, same_host: bool) -> Option<PathBuf>
 /// asks to start in ([`split_cwd`]): the split's rule, which the
 /// conversations palette's directory follows too
 /// (`crate::agent::conversations::list_dir`).
-pub fn split_target(split: &Profile, split_host_now: &Host, split_dir: Option<PathBuf>, profile: &Profile) -> (Host, Option<PathBuf>) {
+pub fn split_target(
+    split: &Profile,
+    split_host_now: &Host,
+    split_dir: Option<PathBuf>,
+    profile: &Profile,
+) -> (Host, Option<PathBuf>) {
     let host = split_host(split, split_host_now, profile);
     let same_host = *split_host_now == host;
     (host, split_cwd(split_dir, same_host))
@@ -259,23 +297,48 @@ mod tests {
     /// directory never crosses endpoints.
     #[test]
     fn a_split_runs_where_its_profile_says_and_keeps_a_directory_on_its_host() {
-        let ssh = |host: &str| Config::parse(&format!(
+        let ssh = |host: &str| {
+            Config::parse(&format!(
             "[[profiles]]\nname = \"Remote\"\n[profiles.remote]\ntype = \"ssh\"\nhost = \"{host}\"\n"
         ))
         .expect("the test config")
         .config
         .profiles
-        .remove(0);
+        .remove(0)
+        };
         let (old, moved) = (ssh("old-host"), ssh("new-host"));
-        let local = Profile { name: "Shell".into(), ..Profile::default() };
+        let local = Profile {
+            name: "Shell".into(),
+            ..Profile::default()
+        };
         let on_old = Host::of(&old);
-        assert_eq!(split_host(&old, &on_old, &moved), on_old, "its own profile stays where the zone runs");
-        assert_eq!(split_host(&old, &on_old, &local), Host::Local, "another profile runs where it says");
+        assert_eq!(
+            split_host(&old, &on_old, &moved),
+            on_old,
+            "its own profile stays where the zone runs"
+        );
+        assert_eq!(
+            split_host(&old, &on_old, &local),
+            Host::Local,
+            "another profile runs where it says"
+        );
         assert_eq!(split_host(&local, &Host::Local, &moved), Host::of(&moved));
         let here = Some(PathBuf::from("/srv/app"));
-        assert_eq!(split_cwd(here.clone(), true), here, "the same host: the split zone's directory");
-        assert_eq!(split_cwd(here.clone(), Host::Local == on_old), None, "remote to local");
-        assert_eq!(split_cwd(here.clone(), on_old == Host::of(&moved)), None, "between two remotes");
+        assert_eq!(
+            split_cwd(here.clone(), true),
+            here,
+            "the same host: the split zone's directory"
+        );
+        assert_eq!(
+            split_cwd(here.clone(), Host::Local == on_old),
+            None,
+            "remote to local"
+        );
+        assert_eq!(
+            split_cwd(here.clone(), on_old == Host::of(&moved)),
+            None,
+            "between two remotes"
+        );
         assert_eq!(split_cwd(None, true), None);
     }
 
@@ -293,8 +356,24 @@ mod tests {
         assert_eq!(
             tree.rects(),
             vec![
-                (z1, UnitRect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 }),
-                (z2, UnitRect { x: 0.5, y: 0.0, w: 0.5, h: 1.0 }),
+                (
+                    z1,
+                    UnitRect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 0.5,
+                        h: 1.0
+                    }
+                ),
+                (
+                    z2,
+                    UnitRect {
+                        x: 0.5,
+                        y: 0.0,
+                        w: 0.5,
+                        h: 1.0
+                    }
+                ),
             ]
         );
 
@@ -303,9 +382,33 @@ mod tests {
         assert_eq!(
             tree.rects(),
             vec![
-                (z1, UnitRect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 }),
-                (z2, UnitRect { x: 0.5, y: 0.0, w: 0.5, h: 0.5 }),
-                (z3, UnitRect { x: 0.5, y: 0.5, w: 0.5, h: 0.5 }),
+                (
+                    z1,
+                    UnitRect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 0.5,
+                        h: 1.0
+                    }
+                ),
+                (
+                    z2,
+                    UnitRect {
+                        x: 0.5,
+                        y: 0.0,
+                        w: 0.5,
+                        h: 0.5
+                    }
+                ),
+                (
+                    z3,
+                    UnitRect {
+                        x: 0.5,
+                        y: 0.5,
+                        w: 0.5,
+                        h: 0.5
+                    }
+                ),
             ]
         );
 
@@ -315,8 +418,24 @@ mod tests {
         assert_eq!(
             tree.rects(),
             vec![
-                (z2, UnitRect { x: 0.0, y: 0.0, w: 1.0, h: 0.5 }),
-                (z3, UnitRect { x: 0.0, y: 0.5, w: 1.0, h: 0.5 }),
+                (
+                    z2,
+                    UnitRect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 1.0,
+                        h: 0.5
+                    }
+                ),
+                (
+                    z3,
+                    UnitRect {
+                        x: 0.0,
+                        y: 0.5,
+                        w: 1.0,
+                        h: 0.5
+                    }
+                ),
             ]
         );
 

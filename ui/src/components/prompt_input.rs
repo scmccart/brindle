@@ -39,13 +39,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, KeyContext, ParentElement, Render, SharedString, Styled, StyledImage, Subscription, Window, div, prelude::FluentBuilder, rems,
+    Animation, AnimationExt, App, AppContext, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, InteractiveElement, IntoElement, KeyContext, ParentElement, Render,
+    SharedString, Styled, StyledImage, Subscription, Window, div, prelude::FluentBuilder, rems,
 };
 
 use crate::actions::{
-    PromptStop, PromptSubmit, PromptSuggestionDown, PromptSuggestionEnter, PromptSuggestionEscape, PromptSuggestionTab,
-    PromptSuggestionUp,
+    PromptStop, PromptSubmit, PromptSuggestionDown, PromptSuggestionEnter, PromptSuggestionEscape,
+    PromptSuggestionTab, PromptSuggestionUp,
 };
 use crate::components::{Button, Textarea, Tooltip, TooltipFor, trigger_label};
 use crate::icon::{Icon, IconElement};
@@ -106,7 +107,11 @@ pub enum Queued {
     /// Waiting to be sent: a remove button.
     Waiting { text: SharedString },
     /// Not sent, for `reason`: send-again and discard buttons.
-    Held { text: SharedString, reason: SharedString, resend: Resend },
+    Held {
+        text: SharedString,
+        reason: SharedString,
+        resend: Resend,
+    },
 }
 
 impl Queued {
@@ -191,7 +196,12 @@ pub struct FooterNote {
 impl FooterNote {
     /// A note of one part.
     pub fn one(label: impl Into<SharedString>, tone: FooterTone) -> Self {
-        Self { parts: vec![FooterPart { label: label.into(), tone }] }
+        Self {
+            parts: vec![FooterPart {
+                label: label.into(),
+                tone,
+            }],
+        }
     }
 }
 
@@ -370,9 +380,14 @@ impl PromptInput {
         cx.notify();
     }
 
-    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         let placeholder = placeholder.into();
-        self.area.update(cx, |area, cx| area.set_placeholder(placeholder, cx));
+        self.area
+            .update(cx, |area, cx| area.set_placeholder(placeholder, cx));
     }
 
     pub fn status(&self) -> PromptStatus {
@@ -383,7 +398,8 @@ impl PromptInput {
         if self.status != status {
             self.status = status;
             let read_only = status == PromptStatus::Disabled;
-            self.area.update(cx, |area, cx| area.set_read_only(read_only, cx));
+            self.area
+                .update(cx, |area, cx| area.set_read_only(read_only, cx));
             cx.notify();
         }
     }
@@ -431,7 +447,13 @@ impl PromptInput {
     /// away, and its focus with it (the owner moves focus back to the text
     /// area).
     pub fn set_action(&mut self, label: Option<SharedString>, cx: &mut Context<Self>) {
-        let actions = label.map(|label| PromptAction { key: label.clone(), label }).into_iter().collect();
+        let actions = label
+            .map(|label| PromptAction {
+                key: label.clone(),
+                label,
+            })
+            .into_iter()
+            .collect();
         self.set_actions(actions, cx);
     }
 
@@ -440,8 +462,13 @@ impl PromptInput {
     /// away.
     pub fn set_actions(&mut self, actions: Vec<PromptAction>, cx: &mut Context<Self>) {
         for action in &actions {
-            if !self.action_handles.iter().any(|(key, _)| *key == action.key) {
-                self.action_handles.push((action.key.clone(), cx.focus_handle()));
+            if !self
+                .action_handles
+                .iter()
+                .any(|(key, _)| *key == action.key)
+            {
+                self.action_handles
+                    .push((action.key.clone(), cx.focus_handle()));
             }
         }
         if self.actions != actions {
@@ -508,7 +535,10 @@ impl PromptInput {
     }
 
     fn action_handle(&self, key: &SharedString) -> Option<&FocusHandle> {
-        self.action_handles.iter().find(|(k, _)| k == key).map(|(_, handle)| handle)
+        self.action_handles
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, handle)| handle)
     }
 
     /// The first action button's handle while it shows.
@@ -518,7 +548,10 @@ impl PromptInput {
 
     /// The action buttons' handles while they show, in order.
     pub fn action_stops(&self) -> Vec<FocusHandle> {
-        self.actions.iter().filter_map(|action| self.action_handle(&action.key).cloned()).collect()
+        self.actions
+            .iter()
+            .filter_map(|action| self.action_handle(&action.key).cloned())
+            .collect()
     }
 
     /// The colour of a held text's `not sent` label (the app's warning
@@ -534,10 +567,16 @@ impl PromptInput {
         match &self.queued {
             None => Vec::new(),
             Some(Queued::Waiting { .. }) => vec![self.remove_handle.clone()],
-            Some(Queued::Held { resend: Resend::Available, .. }) => {
+            Some(Queued::Held {
+                resend: Resend::Available,
+                ..
+            }) => {
                 vec![self.resend_handle.clone(), self.discard_handle.clone()]
             }
-            Some(Queued::Held { resend: Resend::Unavailable(_), .. }) => vec![self.discard_handle.clone()],
+            Some(Queued::Held {
+                resend: Resend::Unavailable(_),
+                ..
+            }) => vec![self.discard_handle.clone()],
         }
     }
 
@@ -556,8 +595,15 @@ impl PromptInput {
             (self.discard_handle.clone(), PromptFocus::Discard),
             (self.stop_handle.clone(), PromptFocus::Stop),
         ];
-        let actions = self.action_handles.iter().map(|(key, handle)| (handle.clone(), PromptFocus::Action(key.clone())));
-        stops.into_iter().chain(actions).find(|(handle, _)| handle.is_focused(window)).map(|(_, stop)| stop)
+        let actions = self
+            .action_handles
+            .iter()
+            .map(|(key, handle)| (handle.clone(), PromptFocus::Action(key.clone())));
+        stops
+            .into_iter()
+            .chain(actions)
+            .find(|(handle, _)| handle.is_focused(window))
+            .map(|(_, stop)| stop)
     }
 
     fn blank(&self, cx: &App) -> bool {
@@ -605,10 +651,19 @@ impl PromptInput {
     /// The suggestions above the text area: a row per suggestion, its
     /// label, hint and description on one line, the highlighted one on the
     /// accent; a press asks the owner. No row takes focus.
-    fn suggestion_list(&self, suggestions: &Suggestions, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn suggestion_list(
+        &self,
+        suggestions: &Suggestions,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = cx.ui_theme();
-        let (muted, accent, accent_fg, border, radius) =
-            (t.muted_foreground, t.accent, t.accent_foreground, t.border, t.radius_md());
+        let (muted, accent, accent_fg, border, radius) = (
+            t.muted_foreground,
+            t.accent,
+            t.accent_foreground,
+            t.border,
+            t.radius_md(),
+        );
         let rows: Vec<gpui::AnyElement> = suggestions
             .rows
             .iter()
@@ -631,16 +686,21 @@ impl PromptInput {
                     .cursor_pointer()
                     .when(highlighted, |d| d.bg(accent).text_color(accent_fg))
                     .child(trigger_label(row.label.clone()).flex_initial())
-                    .when_some(row.hint.clone(), |d, hint| d.child(trigger_label(hint).flex_initial().text_color(muted)))
+                    .when_some(row.hint.clone(), |d, hint| {
+                        d.child(trigger_label(hint).flex_initial().text_color(muted))
+                    })
                     .when_some(row.description.clone(), |d, description| {
                         d.child(trigger_label(description).min_w(rems(3.)).text_color(muted))
                     })
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |_, _, window, cx| {
-                        // The text area keeps focus: the press is the owner's.
-                        window.prevent_default();
-                        cx.emit(PromptInputEvent::SuggestionPressed(key.clone()));
-                        cx.stop_propagation();
-                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |_, _, window, cx| {
+                            // The text area keeps focus: the press is the owner's.
+                            window.prevent_default();
+                            cx.emit(PromptInputEvent::SuggestionPressed(key.clone()));
+                            cx.stop_propagation();
+                        }),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -662,7 +722,8 @@ impl PromptInput {
     /// labels, each a press asking the owner, none a stop.
     fn footer_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = cx.ui_theme();
-        let (muted, fg, hover, radius) = (t.muted_foreground, t.foreground, t.accent, t.radius_md());
+        let (muted, fg, hover, radius) =
+            (t.muted_foreground, t.foreground, t.accent, t.radius_md());
         let mut children: Vec<gpui::AnyElement> = Vec::new();
         for (ix, item) in self.footer.iter().enumerate() {
             if ix > 0 {
@@ -680,11 +741,14 @@ impl PromptInput {
                     .text_color(muted)
                     .hover(move |s| s.bg(hover).text_color(fg))
                     .child(item.label.clone())
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |_, _, window, cx| {
-                        window.prevent_default();
-                        cx.emit(PromptInputEvent::Footer(key.clone()));
-                        cx.stop_propagation();
-                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |_, _, window, cx| {
+                            window.prevent_default();
+                            cx.emit(PromptInputEvent::Footer(key.clone()));
+                            cx.stop_propagation();
+                        }),
+                    )
                     .into_any_element(),
             );
         }
@@ -751,7 +815,11 @@ impl PromptInput {
         let wrapper = div().debug_selector(|| "prompt-submit".into()).flex_none();
         match self.status {
             PromptStatus::Submitted => wrapper
-                .child(button.with_animation("prompt-spinner", Animation::new(SPIN).repeat(), |b, turn| b.icon_turn(turn)))
+                .child(button.with_animation(
+                    "prompt-spinner",
+                    Animation::new(SPIN).repeat(),
+                    |b, turn| b.icon_turn(turn),
+                ))
                 .into_any_element(),
             PromptStatus::Ready | PromptStatus::Streaming | PromptStatus::Disabled => {
                 wrapper.child(button).into_any_element()
@@ -767,7 +835,9 @@ impl PromptInput {
             Queued::Held { .. } => self.held_color.unwrap_or(t.destructive),
         };
         let row_button = |id: &'static str, icon: Icon| {
-            Button::icon_only(id, icon).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
+            Button::icon_only(id, icon)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::IconXs)
         };
         let emit = |event: PromptInputEvent| cx.listener(move |_, _, _, cx| cx.emit(event.clone()));
         let buttons: Vec<gpui::AnyElement> = match queued {
@@ -785,14 +855,12 @@ impl PromptInput {
             Queued::Held { resend, .. } => {
                 let resend_button = row_button("prompt-queue-resend", Icon::Send);
                 let resend = match resend {
-                    Resend::Available => div()
-                        .id("prompt-queue-resend-frame")
-                        .child(
-                            resend_button
-                                .focus(&self.resend_handle)
-                                .tooltip_for("Send again", None)
-                                .on_click(emit(PromptInputEvent::ResendQueued)),
-                        ),
+                    Resend::Available => div().id("prompt-queue-resend-frame").child(
+                        resend_button
+                            .focus(&self.resend_handle)
+                            .tooltip_for("Send again", None)
+                            .on_click(emit(PromptInputEvent::ResendQueued)),
+                    ),
                     // A disabled button shows no tooltip; its frame says
                     // why it is disabled.
                     // On a plain element, so the theme scope's set is
@@ -806,7 +874,9 @@ impl PromptInput {
                     }
                 };
                 vec![
-                    resend.debug_selector(|| "prompt-queue-resend".into()).into_any_element(),
+                    resend
+                        .debug_selector(|| "prompt-queue-resend".into())
+                        .into_any_element(),
                     div()
                         .debug_selector(|| "prompt-queue-discard".into())
                         .child(
@@ -839,7 +909,11 @@ impl PromptInput {
             // row in gpui 0.2.2): the text takes the room left, keeping a
             // little; the label its own width, giving way after.
             .child(trigger_label(first_line(queued.text()).to_string().into()).min_w(rems(3.)))
-            .child(trigger_label(queued.label()).flex_initial().text_color(label_color))
+            .child(
+                trigger_label(queued.label())
+                    .flex_initial()
+                    .text_color(label_color),
+            )
             .children(buttons)
     }
 
@@ -850,11 +924,16 @@ impl PromptInput {
         let (muted, border, radius) = (t.muted_foreground, t.border, t.radius_md());
         let items = self.attachments.iter().enumerate().map(|(ix, item)| {
             let key = item.key.clone();
-            let remove = Button::icon_only(gpui::ElementId::NamedInteger("prompt-attachment-remove".into(), ix as u64), Icon::X)
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::IconXs)
-                .tooltip_for("Remove attachment", None)
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptInputEvent::RemoveAttachment(key.clone()))));
+            let remove = Button::icon_only(
+                gpui::ElementId::NamedInteger("prompt-attachment-remove".into(), ix as u64),
+                Icon::X,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::IconXs)
+            .tooltip_for("Remove attachment", None)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(PromptInputEvent::RemoveAttachment(key.clone()))
+            }));
             let selector: SharedString = format!("prompt-attachment-{ix}").into();
             let remove_selector: SharedString = format!("prompt-attachment-remove-{ix}").into();
             div()
@@ -871,9 +950,19 @@ impl PromptInput {
                 .child(attachment_mark(item, muted))
                 .child(trigger_label(item.name.clone()).min_w(rems(2.)))
                 .when_some(item.detail.clone(), |chip, detail| {
-                    chip.child(div().flex_none().whitespace_nowrap().text_color(muted).child(detail))
+                    chip.child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(muted)
+                            .child(detail),
+                    )
                 })
-                .child(div().debug_selector(move || remove_selector.to_string()).child(remove))
+                .child(
+                    div()
+                        .debug_selector(move || remove_selector.to_string())
+                        .child(remove),
+                )
         });
         div()
             .debug_selector(|| "prompt-attachments".into())
@@ -903,17 +992,33 @@ fn attachment_mark(item: &AttachmentItem, muted: gpui::Hsla) -> gpui::AnyElement
                 gpui::img(picture)
                     .size_full()
                     .object_fit(gpui::ObjectFit::Cover)
-                    .with_fallback(move || IconElement::new(icon).size(rems(0.875)).color(muted).into_any_element())
-                    .with_loading(move || IconElement::new(icon).size(rems(0.875)).color(muted).into_any_element()),
+                    .with_fallback(move || {
+                        IconElement::new(icon)
+                            .size(rems(0.875))
+                            .color(muted)
+                            .into_any_element()
+                    })
+                    .with_loading(move || {
+                        IconElement::new(icon)
+                            .size(rems(0.875))
+                            .color(muted)
+                            .into_any_element()
+                    }),
             )
             .into_any_element(),
-        None => IconElement::new(icon).size(rems(0.875)).color(muted).into_any_element(),
+        None => IconElement::new(icon)
+            .size(rems(0.875))
+            .color(muted)
+            .into_any_element(),
     }
 }
 
 impl Render for PromptInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = self.queued.clone().map(|queued| self.queue_row(&queued, cx));
+        let row = self
+            .queued
+            .clone()
+            .map(|queued| self.queue_row(&queued, cx));
         let attachments = (!self.attachments.is_empty()).then(|| self.attachment_row(cx));
         let button = self.submit_button(cx);
         let muted = cx.ui_theme().muted_foreground;
@@ -926,26 +1031,37 @@ impl Render for PromptInput {
             .enumerate()
             .filter_map(|(ix, action)| {
                 let handle = self.action_handle(&action.key)?.clone();
-                let id: SharedString = if ix == 0 { "prompt-action".into() } else { format!("prompt-action-{ix}").into() };
+                let id: SharedString = if ix == 0 {
+                    "prompt-action".into()
+                } else {
+                    format!("prompt-action-{ix}").into()
+                };
                 let key = action.key.clone();
                 Some(
-                    div().debug_selector({
-                        let id = id.clone();
-                        move || id.to_string()
-                    })
-                    .flex_none()
-                    .child(
-                        Button::new(id, action.label.clone())
-                            .variant(ButtonVariant::Outline)
-                            .size(ButtonSize::Sm)
-                            .focus(&handle)
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptInputEvent::Action(key.clone())))),
-                    ),
+                    div()
+                        .debug_selector({
+                            let id = id.clone();
+                            move || id.to_string()
+                        })
+                        .flex_none()
+                        .child(
+                            Button::new(id, action.label.clone())
+                                .variant(ButtonVariant::Outline)
+                                .size(ButtonSize::Sm)
+                                .focus(&handle)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(PromptInputEvent::Action(key.clone()))
+                                })),
+                        ),
                 )
             })
             .collect();
-        let suggestions = self.suggestions.clone().map(|suggestions| self.suggestion_list(&suggestions, cx));
-        let footer = (!self.footer.is_empty() || self.footer_note.is_some()).then(|| self.footer_row(cx));
+        let suggestions = self
+            .suggestions
+            .clone()
+            .map(|suggestions| self.suggestion_list(&suggestions, cx));
+        let footer =
+            (!self.footer.is_empty() || self.footer_note.is_some()).then(|| self.footer_row(cx));
         // While suggestions show, their keys are bound in this context.
         let mut context = KeyContext::default();
         context.add("PromptInput");
@@ -969,19 +1085,21 @@ impl Render for PromptInput {
                     .key_context(context)
                     .on_action(cx.listener(Self::on_submit))
                     .on_action(cx.listener(Self::on_stop))
-                    .on_action(cx.listener(|this, _: &PromptSuggestionUp, _, cx| this.suggestion_key(SuggestionKey::Up, cx)))
-                    .on_action(
-                        cx.listener(|this, _: &PromptSuggestionDown, _, cx| this.suggestion_key(SuggestionKey::Down, cx)),
-                    )
-                    .on_action(
-                        cx.listener(|this, _: &PromptSuggestionEnter, _, cx| this.suggestion_key(SuggestionKey::Enter, cx)),
-                    )
-                    .on_action(cx.listener(|this, _: &PromptSuggestionTab, _, cx| this.suggestion_key(SuggestionKey::Tab, cx)))
-                    .on_action(
-                        cx.listener(|this, _: &PromptSuggestionEscape, _, cx| {
-                            this.suggestion_key(SuggestionKey::Escape, cx)
-                        }),
-                    )
+                    .on_action(cx.listener(|this, _: &PromptSuggestionUp, _, cx| {
+                        this.suggestion_key(SuggestionKey::Up, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PromptSuggestionDown, _, cx| {
+                        this.suggestion_key(SuggestionKey::Down, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PromptSuggestionEnter, _, cx| {
+                        this.suggestion_key(SuggestionKey::Enter, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PromptSuggestionTab, _, cx| {
+                        this.suggestion_key(SuggestionKey::Tab, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PromptSuggestionEscape, _, cx| {
+                        this.suggestion_key(SuggestionKey::Escape, cx)
+                    }))
                     .child(Textarea::new(&self.area)),
             )
             .children(footer)
@@ -1024,7 +1142,9 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{AppContext, Bounds, EntityInputHandler, Modifiers, Pixels, VisualTestContext, actions, px};
+    use gpui::{
+        AppContext, Bounds, EntityInputHandler, Modifiers, Pixels, VisualTestContext, actions, px,
+    };
 
     use super::*;
     use crate::test_support;
@@ -1055,11 +1175,19 @@ mod tests {
     fn the_row_shows_the_first_line_and_the_label() {
         assert_eq!(first_line("next\nand more"), "next");
         assert_eq!(first_line(""), "");
-        let waiting = Queued::Waiting { text: "next".into() };
+        let waiting = Queued::Waiting {
+            text: "next".into(),
+        };
         assert_eq!(waiting.label(), "queued");
-        let held =
-            Queued::Held { text: "next".into(), reason: "the turn was stopped".into(), resend: Resend::Available };
-        assert_eq!((held.text().as_ref(), held.label().as_ref()), ("next", "not sent: the turn was stopped"));
+        let held = Queued::Held {
+            text: "next".into(),
+            reason: "the turn was stopped".into(),
+            resend: Resend::Available,
+        };
+        assert_eq!(
+            (held.text().as_ref(), held.label().as_ref()),
+            ("next", "not sent: the turn was stopped")
+        );
     }
 
     struct Host {
@@ -1082,9 +1210,16 @@ mod tests {
 
     type Events = Rc<RefCell<Vec<PromptInputEvent>>>;
 
-    fn host() -> (Entity<Host>, Entity<PromptInput>, Events, &'static mut VisualTestContext) {
+    fn host() -> (
+        Entity<Host>,
+        Entity<PromptInput>,
+        Events,
+        &'static mut VisualTestContext,
+    ) {
         let mut app = test_support::app();
-        app.update(|cx| cx.bind_keys([gpui::KeyBinding::new("escape", OwnerEscape, Some("Owner"))]));
+        app.update(|cx| {
+            cx.bind_keys([gpui::KeyBinding::new("escape", OwnerEscape, Some("Owner"))])
+        });
         let (host, cx) = app.add_window_view(|_, cx| {
             let input = cx.new(PromptInput::new);
             let events = Events::default();
@@ -1092,16 +1227,26 @@ mod tests {
             let subscription = cx.subscribe(&input, move |_, _, event: &PromptInputEvent, _| {
                 sink.borrow_mut().push(event.clone());
             });
-            Host { input, events, escapes: 0, _events: subscription }
+            Host {
+                input,
+                events,
+                escapes: 0,
+                _events: subscription,
+            }
         });
-        let (input, events) = host.read_with(cx, |host, _| (host.input.clone(), host.events.clone()));
+        let (input, events) =
+            host.read_with(cx, |host, _| (host.input.clone(), host.events.clone()));
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
         cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
         cx.run_until_parked();
         (host, input, events, cx)
     }
 
-    fn update(input: &Entity<PromptInput>, cx: &mut VisualTestContext, f: impl FnOnce(&mut PromptInput, &mut Context<PromptInput>)) {
+    fn update(
+        input: &Entity<PromptInput>,
+        cx: &mut VisualTestContext,
+        f: impl FnOnce(&mut PromptInput, &mut Context<PromptInput>),
+    ) {
         cx.update(|_, cx| input.update(cx, f));
         cx.run_until_parked();
     }
@@ -1111,7 +1256,9 @@ mod tests {
     }
 
     fn click(selector: &'static str, cx: &mut VisualTestContext) {
-        let at = bounds(selector, cx).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+        let at = bounds(selector, cx)
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+            .center();
         cx.simulate_click(at, Modifiers::none());
         cx.run_until_parked();
     }
@@ -1126,7 +1273,9 @@ mod tests {
     fn stop_while_streaming() {
         let (host, input, events, cx) = host();
         cx.simulate_input("hello");
-        update(&input, cx, |input, cx| input.set_status(PromptStatus::Streaming, cx));
+        update(&input, cx, |input, cx| {
+            input.set_status(PromptStatus::Streaming, cx)
+        });
         click("prompt-submit", cx);
         assert_eq!(take(&events), [PromptInputEvent::Stop]);
         cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
@@ -1136,19 +1285,30 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(take(&events), [PromptInputEvent::Submit("hello".into())]);
         // The stop button is a stop, and takes enter itself.
-        let stop = input.read_with(cx, |input, _| input.stop_button()).expect("streaming");
+        let stop = input
+            .read_with(cx, |input, _| input.stop_button())
+            .expect("streaming");
         cx.update(|window, _| stop.focus(window));
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         assert_eq!(take(&events), [PromptInputEvent::Stop]);
-        update(&input, cx, |input, cx| input.set_status(PromptStatus::Ready, cx));
-        assert!(input.read_with(cx, |input, _| input.stop_button()).is_none());
+        update(&input, cx, |input, cx| {
+            input.set_status(PromptStatus::Ready, cx)
+        });
+        assert!(
+            input
+                .read_with(cx, |input, _| input.stop_button())
+                .is_none()
+        );
         cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
         cx.simulate_keystrokes("escape");
         assert!(take(&events).is_empty());
         assert_eq!(host.read_with(cx, |host, _| host.escapes), 1);
         // The draft is the owner's to clear.
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "hello");
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "hello"
+        );
     }
 
     /// The spec's "Blank text": ready and blank, the button is disabled
@@ -1161,7 +1321,10 @@ mod tests {
         cx.simulate_input("  ");
         cx.simulate_keystrokes("enter");
         assert!(take(&events).is_empty());
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "  ");
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "  "
+        );
         cx.simulate_input("go");
         click("prompt-submit", cx);
         assert_eq!(take(&events), [PromptInputEvent::Submit("  go".into())]);
@@ -1178,7 +1341,10 @@ mod tests {
         // Disabled, the text is read-only.
         cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
         cx.simulate_input("x");
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "  go");
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "  go"
+        );
     }
 
     /// Enter while an input method composes commits the text and asks
@@ -1189,7 +1355,9 @@ mod tests {
         cx.simulate_input("ab");
         let area = input.read_with(cx, |input, _| input.area().clone());
         cx.update(|window, cx| {
-            area.update(cx, |area, cx| area.replace_and_mark_text_in_range(None, "e", None, window, cx));
+            area.update(cx, |area, cx| {
+                area.replace_and_mark_text_in_range(None, "e", None, window, cx)
+            });
         });
         cx.simulate_keystrokes("enter");
         assert!(take(&events).is_empty());
@@ -1202,7 +1370,14 @@ mod tests {
     fn a_queued_row_asks_to_remove() {
         let (_, input, events, cx) = host();
         cx.simulate_input("draft");
-        update(&input, cx, |input, cx| input.set_queued(Some(Queued::Waiting { text: "next".into() }), cx));
+        update(&input, cx, |input, cx| {
+            input.set_queued(
+                Some(Queued::Waiting {
+                    text: "next".into(),
+                }),
+                cx,
+            )
+        });
         let row = bounds("prompt-queue-row", cx).expect("the row shows");
         let area = bounds("prompt-area", cx).expect("drawn");
         assert!(row.bottom() <= area.top(), "{row:?} above {area:?}");
@@ -1214,8 +1389,17 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("space");
         cx.simulate_keystrokes("enter");
-        assert_eq!(take(&events), [PromptInputEvent::RemoveQueued, PromptInputEvent::RemoveQueued]);
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "draft");
+        assert_eq!(
+            take(&events),
+            [
+                PromptInputEvent::RemoveQueued,
+                PromptInputEvent::RemoveQueued
+            ]
+        );
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "draft"
+        );
         // Gone, the text area moves up to the top (gpui keeps a selector's
         // last bounds, so the row's own can't show it is gone).
         update(&input, cx, |input, cx| input.set_queued(None, cx));
@@ -1241,28 +1425,58 @@ mod tests {
     fn the_attachments_row_asks_the_owner_to_remove_and_takes_no_stop() {
         let (_, input, events, cx) = host();
         cx.simulate_input("draft");
-        update(&input, cx, |input, cx| input.set_queued(Some(Queued::Waiting { text: "next".into() }), cx));
+        update(&input, cx, |input, cx| {
+            input.set_queued(
+                Some(Queued::Waiting {
+                    text: "next".into(),
+                }),
+                cx,
+            )
+        });
         let stops = input.read_with(cx, |input, _| input.row_stops()).len();
         let long = "cargo test --workspace --locked -- --nocapture and a great deal more besides";
         let items = vec![item("a", long, Some("12 KiB")), item("b", "main.rs", None)];
-        update(&input, cx, |input, cx| input.set_attachments(items.clone(), cx));
+        update(&input, cx, |input, cx| {
+            input.set_attachments(items.clone(), cx)
+        });
         let (queue, row, area) = (
             bounds("prompt-queue-row", cx).expect("the queue row shows"),
             bounds("prompt-attachments", cx).expect("the row shows"),
             bounds("prompt-area", cx).expect("drawn"),
         );
-        assert!(queue.bottom() <= row.top() && row.bottom() <= area.top(), "{queue:?} {row:?} {area:?}");
+        assert!(
+            queue.bottom() <= row.top() && row.bottom() <= area.top(),
+            "{queue:?} {row:?} {area:?}"
+        );
         let first = bounds("prompt-attachment-0", cx).expect("drawn");
-        assert!(first.right() <= row.right() + px(0.5), "the long name is cut: {first:?} in {row:?}");
+        assert!(
+            first.right() <= row.right() + px(0.5),
+            "the long name is cut: {first:?} in {row:?}"
+        );
         click("prompt-attachment-remove-1", cx);
-        assert_eq!(take(&events), [PromptInputEvent::RemoveAttachment("b".into())]);
-        assert_eq!(input.read_with(cx, |input, _| input.attachments().to_vec()), items, "the owner's to change");
-        assert_eq!(input.read_with(cx, |input, _| input.row_stops()).len(), stops, "no stop added");
+        assert_eq!(
+            take(&events),
+            [PromptInputEvent::RemoveAttachment("b".into())]
+        );
+        assert_eq!(
+            input.read_with(cx, |input, _| input.attachments().to_vec()),
+            items,
+            "the owner's to change"
+        );
+        assert_eq!(
+            input.read_with(cx, |input, _| input.row_stops()).len(),
+            stops,
+            "no stop added"
+        );
         update(&input, cx, |input, cx| {
             input.set_queued(None, cx);
             input.set_attachments(Vec::new(), cx);
         });
-        assert_eq!(bounds("prompt-area", cx).map(|b| b.top()), Some(px(10.)), "no row");
+        assert_eq!(
+            bounds("prompt-area", cx).map(|b| b.top()),
+            Some(px(10.)),
+            "no row"
+        );
     }
 
     /// `agents-prompt-images` 5.1: an item with a picture draws it in its
@@ -1273,16 +1487,40 @@ mod tests {
     fn an_attachment_with_a_picture_draws_it_in_the_icons_place() {
         let (_, input, _, cx) = host();
         let stops = input.read_with(cx, |input, _| input.row_stops()).len();
-        update(&input, cx, |input, cx| input.set_attachments(vec![item("a", "main.rs", None)], cx));
-        assert!(bounds("prompt-attachment-picture", cx).is_none(), "no picture without one");
-        let picture = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, b"not a png".to_vec()));
-        let with = AttachmentItem { picture: Some(picture), icon: Icon::Image, ..item("b", "pasted image", Some("PNG · 9 B")) };
-        update(&input, cx, |input, cx| input.set_attachments(vec![with], cx));
+        update(&input, cx, |input, cx| {
+            input.set_attachments(vec![item("a", "main.rs", None)], cx)
+        });
+        assert!(
+            bounds("prompt-attachment-picture", cx).is_none(),
+            "no picture without one"
+        );
+        let picture = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            b"not a png".to_vec(),
+        ));
+        let with = AttachmentItem {
+            picture: Some(picture),
+            icon: Icon::Image,
+            ..item("b", "pasted image", Some("PNG · 9 B"))
+        };
+        update(&input, cx, |input, cx| {
+            input.set_attachments(vec![with], cx)
+        });
         let drawn = bounds("prompt-attachment-picture", cx).expect("the picture's place is drawn");
         let row = bounds("prompt-attachment-0", cx).expect("drawn");
-        assert!(drawn.left() >= row.left() && drawn.right() <= row.right(), "{drawn:?} in {row:?}");
-        assert!(drawn.size.width > px(0.) && drawn.size.width == drawn.size.height, "a square: {drawn:?}");
-        assert_eq!(input.read_with(cx, |input, _| input.row_stops()).len(), stops, "no stop added");
+        assert!(
+            drawn.left() >= row.left() && drawn.right() <= row.right(),
+            "{drawn:?} in {row:?}"
+        );
+        assert!(
+            drawn.size.width > px(0.) && drawn.size.width == drawn.size.height,
+            "a square: {drawn:?}"
+        );
+        assert_eq!(
+            input.read_with(cx, |input, _| input.row_stops()).len(),
+            stops,
+            "no stop added"
+        );
     }
 
     /// The spec's "Held row": send again and discard each ask the owner,
@@ -1292,11 +1530,23 @@ mod tests {
     fn a_held_row_asks_to_resend_or_discard() {
         let (_, input, events, cx) = host();
         cx.simulate_input("draft");
-        let held = |resend| Queued::Held { text: "next".into(), reason: "the turn was stopped".into(), resend };
-        update(&input, cx, |input, cx| input.set_queued(Some(held(Resend::Available)), cx));
+        let held = |resend| Queued::Held {
+            text: "next".into(),
+            reason: "the turn was stopped".into(),
+            resend,
+        };
+        update(&input, cx, |input, cx| {
+            input.set_queued(Some(held(Resend::Available)), cx)
+        });
         click("prompt-queue-resend", cx);
         click("prompt-queue-discard", cx);
-        assert_eq!(take(&events), [PromptInputEvent::ResendQueued, PromptInputEvent::RemoveQueued]);
+        assert_eq!(
+            take(&events),
+            [
+                PromptInputEvent::ResendQueued,
+                PromptInputEvent::RemoveQueued
+            ]
+        );
         let stops = input.read_with(cx, |input, _| input.row_stops());
         assert_eq!(stops.len(), 2);
         for stop in &stops {
@@ -1304,14 +1554,29 @@ mod tests {
             cx.run_until_parked();
             cx.simulate_keystrokes("space");
         }
-        assert_eq!(take(&events), [PromptInputEvent::ResendQueued, PromptInputEvent::RemoveQueued]);
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "draft");
+        assert_eq!(
+            take(&events),
+            [
+                PromptInputEvent::ResendQueued,
+                PromptInputEvent::RemoveQueued
+            ]
+        );
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "draft"
+        );
         update(&input, cx, |input, cx| {
-            input.set_queued(Some(held(Resend::Unavailable("the agent isn't ready".into()))), cx)
+            input.set_queued(
+                Some(held(Resend::Unavailable("the agent isn't ready".into()))),
+                cx,
+            )
         });
         click("prompt-queue-resend", cx);
         assert!(take(&events).is_empty());
-        assert_eq!(input.read_with(cx, |input, _| input.row_stops()), [stops[1].clone()]);
+        assert_eq!(
+            input.read_with(cx, |input, _| input.row_stops()),
+            [stops[1].clone()]
+        );
     }
 
     /// An action after the reason asks the owner, by pointer and by key,
@@ -1321,7 +1586,11 @@ mod tests {
     fn the_reason_lines_action_asks_the_owner() {
         let (_, input, events, cx) = host();
         cx.simulate_input("draft");
-        assert!(input.read_with(cx, |input, _| input.action_stop()).is_none());
+        assert!(
+            input
+                .read_with(cx, |input, _| input.action_stop())
+                .is_none()
+        );
         update(&input, cx, |input, cx| {
             input.set_status(PromptStatus::Disabled, cx);
             input.set_reason(Some("the agent has exited".into()), cx);
@@ -1333,7 +1602,9 @@ mod tests {
         click("prompt-action", cx);
         let continuing = || PromptInputEvent::Action("Continue conversation".into());
         assert_eq!(take(&events), [continuing()]);
-        let stop = input.read_with(cx, |input, _| input.action_stop()).expect("a stop");
+        let stop = input
+            .read_with(cx, |input, _| input.action_stop())
+            .expect("a stop");
         cx.update(|window, _| stop.focus(window));
         cx.run_until_parked();
         assert_eq!(
@@ -1343,9 +1614,16 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.simulate_keystrokes("space");
         assert_eq!(take(&events), [continuing(), continuing()]);
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "draft");
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "draft"
+        );
         update(&input, cx, |input, cx| input.set_action(None, cx));
-        assert!(input.read_with(cx, |input, _| input.action_stop()).is_none());
+        assert!(
+            input
+                .read_with(cx, |input, _| input.action_stop())
+                .is_none()
+        );
     }
 
     /// Several actions show in order, each a stop that asks with its key;
@@ -1353,24 +1631,45 @@ mod tests {
     #[test]
     fn several_actions_ask_by_key_and_keep_their_stops() {
         let (_, input, events, cx) = host();
-        let action = |key: &'static str, label: &'static str| PromptAction { key: key.into(), label: label.into() };
+        let action = |key: &'static str, label: &'static str| PromptAction {
+            key: key.into(),
+            label: label.into(),
+        };
         update(&input, cx, |input, cx| {
             input.set_status(PromptStatus::Disabled, cx);
-            input.set_actions(vec![action("continue", "Continue"), action("list", "List…"), action("new", "New")], cx);
+            input.set_actions(
+                vec![
+                    action("continue", "Continue"),
+                    action("list", "List…"),
+                    action("new", "New"),
+                ],
+                cx,
+            );
         });
         let first = bounds("prompt-action", cx).expect("the first shows");
         let second = bounds("prompt-action-1", cx).expect("the second shows");
         let third = bounds("prompt-action-2", cx).expect("the third shows");
-        assert!(first.right() <= second.left() && second.right() <= third.left(), "in order");
+        assert!(
+            first.right() <= second.left() && second.right() <= third.left(),
+            "in order"
+        );
         click("prompt-action-2", cx);
         assert_eq!(take(&events), [PromptInputEvent::Action("new".into())]);
         let stops = input.read_with(cx, |input, _| input.action_stops());
         assert_eq!(stops.len(), 3);
         cx.update(|window, _| stops[1].focus(window));
         cx.run_until_parked();
-        update(&input, cx, |input, cx| input.set_actions(vec![action("list", "List…"), action("new", "New")], cx));
-        assert_eq!(input.read_with(cx, |input, _| input.action_stops()), stops[1..].to_vec());
-        assert_eq!(cx.update(|window, cx| input.read(cx).focused(window, cx)), Some(PromptFocus::Action("list".into())));
+        update(&input, cx, |input, cx| {
+            input.set_actions(vec![action("list", "List…"), action("new", "New")], cx)
+        });
+        assert_eq!(
+            input.read_with(cx, |input, _| input.action_stops()),
+            stops[1..].to_vec()
+        );
+        assert_eq!(
+            cx.update(|window, cx| input.read(cx).focused(window, cx)),
+            Some(PromptFocus::Action("list".into()))
+        );
         cx.simulate_keystrokes("enter");
         assert_eq!(take(&events), [PromptInputEvent::Action("list".into())]);
     }
@@ -1389,8 +1688,19 @@ mod tests {
             div()
                 .flex()
                 .flex_col()
-                .child(div().debug_selector(|| "one-line".into()).text_size(rems(0.75)).child("x"))
-                .child(div().w(px(self.width)).flex().flex_col().child(self.input.clone()))
+                .child(
+                    div()
+                        .debug_selector(|| "one-line".into())
+                        .text_size(rems(0.75))
+                        .child("x"),
+                )
+                .child(
+                    div()
+                        .w(px(self.width))
+                        .flex()
+                        .flex_col()
+                        .child(self.input.clone()),
+                )
         }
     }
 
@@ -1419,8 +1729,14 @@ mod tests {
         let (_, cx) = sized(240.);
         let line = bounds("one-line", cx).expect("drawn");
         let reason = bounds("prompt-reason", cx).expect("drawn");
-        assert!(reason.size.width >= px("connecting".len() as f32 * 0.6 * 12.), "{reason:?}");
-        assert!(reason.size.height <= line.size.height * 2., "{reason:?} on more than two lines of {line:?}");
+        assert!(
+            reason.size.width >= px("connecting".len() as f32 * 0.6 * 12.),
+            "{reason:?}"
+        );
+        assert!(
+            reason.size.height <= line.size.height * 2.,
+            "{reason:?} on more than two lines of {line:?}"
+        );
     }
 
     /// The spec's "After the width changes": drawn at 600px and then at
@@ -1449,7 +1765,14 @@ mod tests {
             hint: hint.map(Into::into),
             description: Some(format!("about {key}").into()),
         };
-        Suggestions { rows: vec![row("compact", Some("<how>")), row("context", None), row("review", None)], highlighted }
+        Suggestions {
+            rows: vec![
+                row("compact", Some("<how>")),
+                row("context", None),
+                row("review", None),
+            ],
+            highlighted,
+        }
     }
 
     /// The spec's "Prompt input suggestions": rows above the text area,
@@ -1459,26 +1782,59 @@ mod tests {
     fn suggestions_show_above_and_a_press_asks_the_owner() {
         let (_, input, events, cx) = host();
         cx.simulate_input("/co");
-        update(&input, cx, |input, cx| input.set_suggestions(Some(suggestions(1)), cx));
+        update(&input, cx, |input, cx| {
+            input.set_suggestions(Some(suggestions(1)), cx)
+        });
         let list = bounds("prompt-suggestions", cx).expect("the list shows");
         let area = bounds("prompt-area", cx).expect("drawn");
         assert!(list.bottom() <= area.top(), "{list:?} above {area:?}");
         for ix in 0..3 {
-            assert!(cx.debug_bounds(["prompt-suggestion-0", "prompt-suggestion-1", "prompt-suggestion-2"][ix]).is_some());
+            assert!(
+                cx.debug_bounds(
+                    [
+                        "prompt-suggestion-0",
+                        "prompt-suggestion-1",
+                        "prompt-suggestion-2"
+                    ][ix]
+                )
+                .is_some()
+            );
         }
         click("prompt-suggestion-2", cx);
-        assert_eq!(take(&events), [PromptInputEvent::SuggestionPressed("review".into())]);
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "/co", "the owner's to change");
+        assert_eq!(
+            take(&events),
+            [PromptInputEvent::SuggestionPressed("review".into())]
+        );
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "/co",
+            "the owner's to change"
+        );
         let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
-        assert_eq!(focused, Some(PromptFocus::Text), "the text area keeps focus");
+        assert_eq!(
+            focused,
+            Some(PromptFocus::Text),
+            "the text area keeps focus"
+        );
         // Typing goes on in the text area.
         cx.simulate_input("m");
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "/com");
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "/com"
+        );
         update(&input, cx, |input, cx| input.set_suggestions(None, cx));
         assert!(input.read_with(cx, |input, _| input.suggestions().is_none()));
-        let empty = Suggestions { rows: Vec::new(), highlighted: 0 };
-        update(&input, cx, |input, cx| input.set_suggestions(Some(empty), cx));
-        assert!(input.read_with(cx, |input, _| input.suggestions().is_none()), "no rows, no list");
+        let empty = Suggestions {
+            rows: Vec::new(),
+            highlighted: 0,
+        };
+        update(&input, cx, |input, cx| {
+            input.set_suggestions(Some(empty), cx)
+        });
+        assert!(
+            input.read_with(cx, |input, _| input.suggestions().is_none()),
+            "no rows, no list"
+        );
     }
 
     /// While suggestions show, up, down, enter, tab and escape ask the
@@ -1502,20 +1858,33 @@ mod tests {
             ("escape", SuggestionKey::Escape),
         ] {
             cx.simulate_keystrokes(key);
-            assert_eq!(take(&events), [PromptInputEvent::SuggestionKey(asked)], "{key}");
+            assert_eq!(
+                take(&events),
+                [PromptInputEvent::SuggestionKey(asked)],
+                "{key}"
+            );
         }
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "/co");
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "/co"
+        );
         assert_eq!(host.read_with(cx, |host, _| host.escapes), 0);
         let area = input.read_with(cx, |input, _| input.area().clone());
         cx.update(|window, cx| {
-            area.update(cx, |area, cx| area.replace_and_mark_text_in_range(None, "e", None, window, cx));
+            area.update(cx, |area, cx| {
+                area.replace_and_mark_text_in_range(None, "e", None, window, cx)
+            });
         });
         cx.simulate_keystrokes("enter");
         assert!(take(&events).is_empty(), "the composition's");
         update(&input, cx, |input, cx| input.set_suggestions(None, cx));
         cx.update(|window, cx| input.read(cx).focus_handle(cx).focus(window));
         cx.simulate_keystrokes("escape");
-        assert_eq!(take(&events), [PromptInputEvent::Stop], "escape stops again");
+        assert_eq!(
+            take(&events),
+            [PromptInputEvent::Stop],
+            "escape stops again"
+        );
     }
 
     /// The spec's "Prompt input footer items": the items show under the
@@ -1525,9 +1894,19 @@ mod tests {
     fn footer_items_ask_the_owner_and_are_no_stops() {
         let (_, input, events, cx) = host();
         let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
-        let item = |key: &'static str, label: &'static str| FooterItem { key: key.into(), label: label.into() };
+        let item = |key: &'static str, label: &'static str| FooterItem {
+            key: key.into(),
+            label: label.into(),
+        };
         update(&input, cx, |input, cx| {
-            input.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), item("effort", "Medium")], cx)
+            input.set_footer(
+                vec![
+                    item("mode", "Auto"),
+                    item("model", "Opus"),
+                    item("effort", "Medium"),
+                ],
+                cx,
+            )
         });
         let footer = bounds("prompt-footer", cx).expect("the footer shows");
         let area = bounds("prompt-area", cx).expect("drawn");
@@ -1536,7 +1915,11 @@ mod tests {
         assert_eq!(take(&events), [PromptInputEvent::Footer("model".into())]);
         let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
         assert_eq!(focused, Some(PromptFocus::Text), "the press takes no focus");
-        assert_eq!(input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())), stops, "no new stops");
+        assert_eq!(
+            input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())),
+            stops,
+            "no new stops"
+        );
         assert_eq!(input.read_with(cx, |input, _| input.footer().len()), 3);
         update(&input, cx, |input, cx| input.set_footer(Vec::new(), cx));
         assert!(input.read_with(cx, |input, _| input.footer().is_empty()));
@@ -1549,7 +1932,10 @@ mod tests {
     fn a_footer_note_ends_the_row_and_asks_nothing() {
         let (_, input, events, cx) = host();
         let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
-        let item = |key: &'static str, label: &'static str| FooterItem { key: key.into(), label: label.into() };
+        let item = |key: &'static str, label: &'static str| FooterItem {
+            key: key.into(),
+            label: label.into(),
+        };
         let note = |tone| Some(FooterNote::one("Context 7% · 29.8k/400k", tone));
         update(&input, cx, |input, cx| {
             input.set_footer(vec![item("mode", "Auto"), item("model", "Opus")], cx);
@@ -1562,7 +1948,11 @@ mod tests {
         assert!(take(&events).is_empty(), "a press asks nothing");
         let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
         assert_eq!(focused, Some(PromptFocus::Text), "the press takes no focus");
-        assert_eq!(input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())), stops, "no new stops");
+        assert_eq!(
+            input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())),
+            stops,
+            "no new stops"
+        );
         // Alone, the note is the row.
         update(&input, cx, |input, cx| {
             input.set_footer(Vec::new(), cx);
@@ -1571,10 +1961,18 @@ mod tests {
         let area = bounds("prompt-area", cx).expect("drawn");
         assert!(bounds("prompt-footer", cx).expect("the row shows").top() >= area.bottom());
         assert!(bounds("prompt-footer-note", cx).is_some());
-        let tones = |input: &PromptInput| input.footer_note().map(|note| note.parts.iter().map(|part| part.tone).collect::<Vec<_>>());
-        assert_eq!(input.read_with(cx, |input, _| tones(input)), Some(vec![FooterTone::Warning]));
+        let tones = |input: &PromptInput| {
+            input
+                .footer_note()
+                .map(|note| note.parts.iter().map(|part| part.tone).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            input.read_with(cx, |input, _| tones(input)),
+            Some(vec![FooterTone::Warning])
+        );
         update(&input, cx, |input, cx| input.set_footer_note(None, cx));
-        assert!(input.read_with(cx, |input, _| input.footer_note().is_none() && input.footer().is_empty()));
+        assert!(input.read_with(cx, |input, _| input.footer_note().is_none()
+            && input.footer().is_empty()));
     }
 
     /// The spec's "Parts in their own tones" (OpenSpec change
@@ -1585,17 +1983,28 @@ mod tests {
         let (_, input, events, cx) = host();
         let note = FooterNote {
             parts: vec![
-                FooterPart { label: "Context 7% · 29.8k/400k".into(), tone: FooterTone::Muted },
-                FooterPart { label: "Week 81% · resets 2d".into(), tone: FooterTone::Warning },
+                FooterPart {
+                    label: "Context 7% · 29.8k/400k".into(),
+                    tone: FooterTone::Muted,
+                },
+                FooterPart {
+                    label: "Week 81% · resets 2d".into(),
+                    tone: FooterTone::Warning,
+                },
             ],
         };
-        update(&input, cx, |input, cx| input.set_footer_note(Some(note.clone()), cx));
+        update(&input, cx, |input, cx| {
+            input.set_footer_note(Some(note.clone()), cx)
+        });
         let first = bounds("prompt-footer-note-0", cx).expect("the first part shows");
         let second = bounds("prompt-footer-note-1", cx).expect("the second part shows");
         assert!(second.left() >= first.right(), "{second:?} after {first:?}");
         let whole = bounds("prompt-footer-note", cx).expect("the note shows");
         assert!(whole.left() <= first.left() && whole.right() >= second.right());
-        assert_eq!(input.read_with(cx, |input, _| input.footer_note().cloned()), Some(note));
+        assert_eq!(
+            input.read_with(cx, |input, _| input.footer_note().cloned()),
+            Some(note)
+        );
         click("prompt-footer-note-1", cx);
         assert!(take(&events).is_empty(), "a press on a part asks nothing");
         let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
@@ -1612,7 +2021,13 @@ mod tests {
             input.set_reason(Some("a prompt is already queued".into()), cx);
         });
         assert!(bounds("prompt-submit", cx).is_some());
-        assert_eq!(input.read_with(cx, |input, cx| input.text(cx).to_string()), "again");
-        assert_eq!(input.read_with(cx, |input, _| input.reason().cloned()), Some("a prompt is already queued".into()));
+        assert_eq!(
+            input.read_with(cx, |input, cx| input.text(cx).to_string()),
+            "again"
+        );
+        assert_eq!(
+            input.read_with(cx, |input, _| input.reason().cloned()),
+            Some("a prompt is already queued".into())
+        );
     }
 }

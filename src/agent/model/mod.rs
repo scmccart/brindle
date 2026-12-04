@@ -18,19 +18,20 @@ use crate::agent::markdown::Part;
 use crate::agent::shared::StatusFrom;
 use crate::agent::tool::{Shown, ToolPolicy};
 use crate::agent::transcript::{
-    Activity, AgentState, Conversation, Entry, EntryId, SessionOption, Slot, SlashCommand, TurnState, Window,
+    Activity, AgentState, Conversation, Entry, EntryId, SessionOption, SlashCommand, Slot,
+    TurnState, Window,
 };
 use brindle_term_core::status::State;
 
+#[cfg(test)]
+use crate::agent::transcript::Transcript;
 use attention::AgentNotice;
 use blocks::Rich;
+#[cfg(test)]
+use blocks::render_entry;
 use change::Undrawn;
 use choosing::Choosing;
 use facts::{Facts, Rows};
-#[cfg(test)]
-use crate::agent::transcript::Transcript;
-#[cfg(test)]
-use blocks::render_entry;
 use ledger::Uncertain;
 use paging::Paging;
 use phase::SessionLife;
@@ -44,6 +45,8 @@ mod change;
 mod choosing;
 mod dump;
 mod facts;
+#[cfg(test)]
+mod harness;
 mod ledger;
 mod limits;
 mod login;
@@ -56,35 +59,35 @@ mod prompt;
 mod queue;
 mod recovery;
 mod usage;
-#[cfg(test)]
-mod harness;
 
+pub use crate::server::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
 pub use attach::{
-    Attached, Bytes, Clipboard, Draft, DraftKey, DropRefusal, DropStep, Dropped, PASTED_IMAGE, Paste,
-    AttachedState, RowPress, SendStep, Upload, drop_plan, drop_read, dropped_file, paste_plan,
-    UNDRAWABLE, image_size, loading_text, long_text_line, sending_text, size,
+    Attached, AttachedState, Bytes, Clipboard, Draft, DraftKey, DropRefusal, DropStep, Dropped,
+    PASTED_IMAGE, Paste, RowPress, SendStep, UNDRAWABLE, Upload, drop_plan, drop_read,
+    dropped_file, image_size, loading_text, long_text_line, paste_plan, sending_text, size,
 };
 pub use attention::WorkingRow;
 pub use blocks::{Block, BlockBody, ShownPart, Splice};
 pub use change::Due;
 #[cfg(test)]
 pub(crate) use change::RENDER_PROBE;
-pub use choosing::{Choose, LaunchChoice, Leaving, ListDone, ListFor, ListerState, OnChoosing, ZoneChoice};
-pub use crate::server::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
+pub use choosing::{
+    Choose, LaunchChoice, Leaving, ListDone, ListFor, ListerState, OnChoosing, ZoneChoice,
+};
 pub use ledger::{Replied, Sent};
+pub use limits::{EpochSeconds, ShownLimit};
 pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, MethodChoice};
 pub use options::KeyOutcome;
 pub use paging::{Earlier, Fetch};
-pub use phase::{AgentPhase, Link, PromptStatus};
-pub use plan::{PlanParts, Plans, Summary, left_out, plan_status};
-pub use prompt::{First, Submit};
 #[cfg(test)]
 pub use phase::DisabledWhy;
+pub use phase::{AgentPhase, Link, PromptStatus};
+pub use plan::{PlanParts, Plans, Summary, left_out, plan_status};
 #[cfg(test)]
 pub use prompt::{ALREADY_QUEUED, UNSENT};
+pub use prompt::{First, Submit};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
-pub use limits::{EpochSeconds, ShownLimit};
 pub use usage::{UsageLevel, UsageNote};
 
 /// A request's id on the session's connection (the client protocol's
@@ -146,7 +149,10 @@ impl RenderStats {
     fn rendered_entry(&mut self, entry: &Entry) {
         match entry {
             Entry::Agent { text } | Entry::Thought { text } => self.rendered(text),
-            Entry::User { .. } | Entry::Tool { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {}
+            Entry::User { .. }
+            | Entry::Tool { .. }
+            | Entry::Permission { .. }
+            | Entry::Notice { .. } => {}
         }
     }
 }
@@ -403,7 +409,10 @@ impl ChatModel {
     /// The notes shown above the conversation, one line each: a restore's,
     /// then the endpoint's.
     pub fn notes(&self) -> impl Iterator<Item = &str> {
-        self.note.as_deref().into_iter().chain(self.endpoint_note.as_deref())
+        self.note
+            .as_deref()
+            .into_iter()
+            .chain(self.endpoint_note.as_deref())
     }
 
     /// The refusal shown beside the prompt input.
@@ -442,15 +451,21 @@ impl ChatModel {
             | AgentPhase::Lost { .. }
             | AgentPhase::Broken { .. } => false,
         };
-        let Some(conversation) = self.conversation.as_ref().filter(|_| ready) else { return false };
-        conversation.retitle && !title.trim().is_empty() && conversation.title.as_deref() != Some(title)
+        let Some(conversation) = self.conversation.as_ref().filter(|_| ready) else {
+            return false;
+        };
+        conversation.retitle
+            && !title.trim().is_empty()
+            && conversation.title.as_deref() != Some(title)
     }
 
     /// The agent's name for the failure texts' `{agent}`: its name from the
     /// last `Ready` that gave one (kept after it exits or fails), else the
     /// profile's.
     pub fn agent_label(&self) -> String {
-        self.agent_name.clone().unwrap_or_else(|| self.profile.clone())
+        self.agent_name
+            .clone()
+            .unwrap_or_else(|| self.profile.clone())
     }
 
     /// How much the zone has rendered so far.
@@ -459,7 +474,11 @@ impl ChatModel {
     }
 
     fn before(&self) -> Before {
-        Before { status: self.shown_status(), title: self.title(), queue: self.queue.clone() }
+        Before {
+            status: self.shown_status(),
+            title: self.title(),
+            queue: self.queue.clone(),
+        }
     }
 
     /// The session's thread handed over the running session
@@ -502,7 +521,12 @@ impl ChatModel {
     /// turn or agent-state event of the change was folded (decision 8): one
     /// from a replay raises nothing, sends no first prompt and starts no
     /// launch's choice.
-    fn finish(&mut self, before: Before, splices: Vec<Splice>, status_from: StatusFrom) -> Absorbed {
+    fn finish(
+        &mut self,
+        before: Before,
+        splices: Vec<Splice>,
+        status_from: StatusFrom,
+    ) -> Absorbed {
         let replayed = status_from == StatusFrom::Replay;
         let running = self.handle == SessionHandle::Running;
         self.queue = queue_row(&self.slot, &self.phase, self.life);
@@ -536,7 +560,11 @@ impl ChatModel {
             choosing,
             splices,
             status: changed.then_some(status),
-            notice: if changed { self.notice(before.status, status, replayed) } else { None },
+            notice: if changed {
+                self.notice(before.status, status, replayed)
+            } else {
+                None
+            },
             title_changed: self.title() != before.title,
             queue_changed: self.queue != before.queue,
             first: self.settle_first(status_from),
@@ -562,22 +590,39 @@ mod tests {
         assert!(!zone.model.retitle("Build"), "starting");
         zone.feed(&[ready()]);
         assert!(zone.model.retitle("Build"));
-        assert!(!zone.model.retitle("Old"), "the conversation's title already");
+        assert!(
+            !zone.model.retitle("Old"),
+            "the conversation's title already"
+        );
         assert!(!zone.model.retitle("  "), "a blank title");
         zone.feed(&[session_info(Some("Old"), None, false)]);
-        assert!(!zone.model.retitle("Build"), "an agent that doesn't take a title");
+        assert!(
+            !zone.model.retitle("Build"),
+            "an agent that doesn't take a title"
+        );
         zone.feed(&[session_info(None, None, true)]);
         assert!(zone.model.retitle("Build"), "an untitled conversation");
         for state in [
             AgentState::Starting,
-            AgentState::LoginRequired { message: "log in".into(), methods: Vec::new() },
-            AgentState::Exited { code: Some(0), stderr: String::new() },
-            AgentState::Lost { message: "gone".into() },
+            AgentState::LoginRequired {
+                message: "log in".into(),
+                methods: Vec::new(),
+            },
+            AgentState::Exited {
+                code: Some(0),
+                stderr: String::new(),
+            },
+            AgentState::Lost {
+                message: "gone".into(),
+            },
         ] {
             zone.feed(&[agent_state(state.clone())]);
             assert!(!zone.model.retitle("Build"), "{state:?}");
         }
-        assert!(!Zone::ready().model.retitle("Build"), "a ready agent with no conversation");
+        assert!(
+            !Zone::ready().model.retitle("Build"),
+            "a ready agent with no conversation"
+        );
     }
 
     /// A rename's answer: an OK changes nothing until the conversation
@@ -590,12 +635,19 @@ mod tests {
         assert_eq!(zone.model.replied(3, Ok(())), Replied::Nothing);
         zone.model.sent(4, Sent::SetTitle);
         assert_eq!(
-            zone.model.replied(4, Err("session 2: the agent can't take a title".into())),
-            Replied::TitleRefused("the conversation wasn't renamed: the agent can't take a title".into())
+            zone.model
+                .replied(4, Err("session 2: the agent can't take a title".into())),
+            Replied::TitleRefused(
+                "the conversation wasn't renamed: the agent can't take a title".into()
+            )
         );
         assert_eq!(zone.model.refusal(), None, "not beside the input");
         for why in [NotSent::Gone, NotSent::LinkDown, NotSent::Starting] {
-            assert_eq!(zone.model.not_sent(Sent::SetTitle, why), Replied::Nothing, "{why:?}");
+            assert_eq!(
+                zone.model.not_sent(Sent::SetTitle, why),
+                Replied::Nothing,
+                "{why:?}"
+            );
             assert_eq!(zone.model.refusal(), None, "{why:?}");
         }
     }
@@ -612,16 +664,28 @@ mod tests {
         assert_eq!(zone.model.replied(3, Ok(())), Replied::Nothing);
         zone.model.sent(4, Sent::DismissPlan);
         assert_eq!(
-            zone.model.replied(4, Err("session 2: the session has no plan \"design\"".into())),
-            Replied::PlanRefused("the plan wasn't dismissed: the session has no plan \"design\"".into())
+            zone.model.replied(
+                4,
+                Err("session 2: the session has no plan \"design\"".into())
+            ),
+            Replied::PlanRefused(
+                "the plan wasn't dismissed: the session has no plan \"design\"".into()
+            )
         );
         assert_eq!(zone.model.refusal(), None, "not beside the input");
         for (why, text) in [(NotSent::Gone, UNSENT), (NotSent::LinkDown, LINK_DOWN)] {
             let refused = Replied::PlanRefused(format!("the plan wasn't dismissed: {text}"));
-            assert_eq!(zone.model.not_sent(Sent::DismissPlan, why), refused, "{why:?}");
+            assert_eq!(
+                zone.model.not_sent(Sent::DismissPlan, why),
+                refused,
+                "{why:?}"
+            );
             assert_eq!(zone.model.refusal(), None, "{why:?}");
         }
-        assert_eq!(zone.model.not_sent(Sent::DismissPlan, NotSent::Starting), Replied::Nothing);
+        assert_eq!(
+            zone.model.not_sent(Sent::DismissPlan, NotSent::Starting),
+            Replied::Nothing
+        );
     }
 
     /// `agents-session-info` decision 5: the zone's note follows the
@@ -634,9 +698,19 @@ mod tests {
         assert_eq!(zone.model.usage_note(), None, "no usage yet");
         zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
         let note = zone.model.usage_note().unwrap();
-        assert_eq!((note.label.as_str(), note.level), ("Context 7% · 29.8k/400k", UsageLevel::Normal));
-        zone.feed(&[agent_state(AgentState::Exited { code: Some(0), stderr: String::new() })]);
-        assert_eq!(zone.model.usage_note().map(|note| note.percent), Some(Some(7)), "kept once the agent exits");
+        assert_eq!(
+            (note.label.as_str(), note.level),
+            ("Context 7% · 29.8k/400k", UsageLevel::Normal)
+        );
+        zone.feed(&[agent_state(AgentState::Exited {
+            code: Some(0),
+            stderr: String::new(),
+        })]);
+        assert_eq!(
+            zone.model.usage_note().map(|note| note.percent),
+            Some(Some(7)),
+            "kept once the agent exits"
+        );
     }
 
     /// OpenSpec change `agents-usage-claude` task 2.4: the limits follow
@@ -644,7 +718,12 @@ mod tests {
     #[test]
     fn the_limits_note_follows_the_conversation() {
         let now = EpochSeconds(1_800_000_000);
-        let label = |zone: &Zone| zone.model.limits_note(now).and_then(|view| view.shown).map(|shown| shown.label);
+        let label = |zone: &Zone| {
+            zone.model
+                .limits_note(now)
+                .and_then(|view| view.shown)
+                .map(|shown| shown.label)
+        };
         let mut zone = Zone::ready();
         assert_eq!(zone.model.limits_note(now), None);
         zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
@@ -659,9 +738,20 @@ mod tests {
         zone.feed(&[rate_limited(&limits(0.17, 0.81))]);
         assert_eq!(label(&zone).as_deref(), Some("Week 81% · resets 2d"));
         zone.feed(&[rate_limited(&limits(0.92, 0.85))]);
-        assert_eq!(label(&zone).as_deref(), Some("5h 92% · resets 40m"), "the second update");
-        zone.feed(&[agent_state(AgentState::Exited { code: Some(0), stderr: String::new() })]);
-        assert_eq!(label(&zone).as_deref(), Some("5h 92% · resets 40m"), "kept once the agent exits");
+        assert_eq!(
+            label(&zone).as_deref(),
+            Some("5h 92% · resets 40m"),
+            "the second update"
+        );
+        zone.feed(&[agent_state(AgentState::Exited {
+            code: Some(0),
+            stderr: String::new(),
+        })]);
+        assert_eq!(
+            label(&zone).as_deref(),
+            Some("5h 92% · resets 40m"),
+            "kept once the agent exits"
+        );
     }
 
     /// `agents-session-title` decision 5: the title is the conversation's
@@ -672,20 +762,40 @@ mod tests {
         use crate::agent::transcript::Continuation;
         let mut zone = Zone::new(None);
         assert_eq!(zone.model.title(), "Fake");
-        assert!(!zone.feed(&[conversation_event(Continuation::Resume), ready()]).title_changed);
-        assert_eq!(zone.model.title(), "Fake", "the agent's own name doesn't title the zone");
+        assert!(
+            !zone
+                .feed(&[conversation_event(Continuation::Resume), ready()])
+                .title_changed
+        );
+        assert_eq!(
+            zone.model.title(),
+            "Fake",
+            "the agent's own name doesn't title the zone"
+        );
         assert_eq!(zone.model.agent_label(), "Fake Agent");
         let absorbed = zone.feed(&[titled(Some("Hello.txt file creation"))]);
         assert!(absorbed.title_changed);
         assert_eq!(zone.model.title(), "Hello.txt file creation");
-        assert!(!zone.feed(&[titled(Some("Hello.txt file creation"))]).title_changed, "the same title");
+        assert!(
+            !zone
+                .feed(&[titled(Some("Hello.txt file creation"))])
+                .title_changed,
+            "the same title"
+        );
         // An exit keeps the conversation, and with it the title.
-        zone.feed(&[agent_state(AgentState::Exited { code: Some(0), stderr: String::new() })]);
+        zone.feed(&[agent_state(AgentState::Exited {
+            code: Some(0),
+            stderr: String::new(),
+        })]);
         assert_eq!(zone.model.title(), "Hello.txt file creation");
         assert_eq!(zone.model.agent_label(), "Fake Agent");
         let absorbed = zone.feed(&[titled(None)]);
         assert!(absorbed.title_changed);
-        assert_eq!(zone.model.title(), "Fake", "a cleared title brings the profile's name back");
+        assert_eq!(
+            zone.model.title(),
+            "Fake",
+            "a cleared title brings the profile's name back"
+        );
 
         // A profile rename retitles an untitled zone, and not a titled one.
         let mut renamed = Zone::ready();
@@ -696,7 +806,11 @@ mod tests {
         renamed.model.set_profile_name("Again");
         assert_eq!(renamed.model.title(), "Named");
         let unnamed = Zone::new(None);
-        assert_eq!(unnamed.model.agent_label(), "Fake", "no Ready yet: the profile's");
+        assert_eq!(
+            unnamed.model.agent_label(),
+            "Fake",
+            "no Ready yet: the profile's"
+        );
     }
 
     /// Decision 5: a respawn into a new server session shows the old
@@ -708,11 +822,18 @@ mod tests {
         let mut zone = Zone::new(None);
         zone.feed(&[conversation_event(Continuation::Resume), ready()]);
         zone.feed(&[titled(Some("Old"))]);
-        zone.feed(&[agent_state(AgentState::Exited { code: Some(1), stderr: String::new() })]);
+        zone.feed(&[agent_state(AgentState::Exited {
+            code: Some(1),
+            stderr: String::new(),
+        })]);
         // The new session's log, replayed from the start: no conversation yet.
         let absorbed = zone.replay(&[agent_state(AgentState::Starting)]);
         assert!(!absorbed.title_changed);
-        assert_eq!(zone.model.title(), "Old", "kept while the new log has no conversation");
+        assert_eq!(
+            zone.model.title(),
+            "Old",
+            "kept while the new log has no conversation"
+        );
         let absorbed = zone.feed(&[conversation_event(Continuation::Resume), ready()]);
         assert!(absorbed.title_changed);
         assert_eq!(zone.model.title(), "Fake");
@@ -727,7 +848,12 @@ mod tests {
         let mut zone = Zone::ready();
         zone.feed(&[added(1, user("hi")), added(2, agent("Hel"))]);
         let before = zone.model.render_stats().renders;
-        let append = |text: &str| [Event::Appended { id: EntryId(2), text: text.into() }];
+        let append = |text: &str| {
+            [Event::Appended {
+                id: EntryId(2),
+                text: text.into(),
+            }]
+        };
         zone.feed_batch(&[&append("lo"), &append(" the"), &append("re")]);
         assert_eq!(zone.model.render_stats().renders - before, 1);
         assert_eq!(zone.model.message_text(EntryId(2)), Some("Hello there"));
@@ -741,7 +867,13 @@ mod tests {
         use crate::agent::tool::RowState;
         use crate::agent::transcript::ToolItem;
         let mut zone = Zone::ready().open_while_running();
-        let tool = in_progress("c1", vec![ToolItem::Text { text: "abcdefgh".repeat(512), cut: false }]);
+        let tool = in_progress(
+            "c1",
+            vec![ToolItem::Text {
+                text: "abcdefgh".repeat(512),
+                cut: false,
+            }],
+        );
         zone.feed(&[
             added(1, user(&"u".repeat(2048))),
             turn(TurnState::Working),
@@ -754,7 +886,11 @@ mod tests {
         // The tool text is held once beside its entry, and once rendered:
         // the renders' cache and the drawn part keep no source (their types
         // hold none since 4.3 and 5.7).
-        assert_eq!((held.user_parts, held.rendered, held.text_renders), (2048, 10 * 1024, 4096), "{held:?}");
+        assert_eq!(
+            (held.user_parts, held.rendered, held.text_renders),
+            (2048, 10 * 1024, 4096),
+            "{held:?}"
+        );
     }
 
     /// The end of a replay brings a reconnecting link back up, and does

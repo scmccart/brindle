@@ -39,13 +39,13 @@ use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{self, ClipboardType, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, NamedColor, Rgb};
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{ClipboardItem, Context, EventEmitter, Task, WeakEntity};
 use parking_lot::Mutex;
 
-use self::events::{EventGate, Merge, Recovered};
 use self::context::{Badge, Contexts, Elevation};
+use self::events::{EventGate, Merge, Recovered};
 use self::progress::Progress;
 use self::shell_integration::{Marks, Parser};
 
@@ -118,7 +118,11 @@ impl Listener {
     /// A listener, and the channel its events arrive on.
     fn channel() -> (Self, UnboundedReceiver<ChannelEvent>) {
         let (tx, rx) = unbounded();
-        let listener = Self { tx, output: Arc::default(), gate: Arc::default() };
+        let listener = Self {
+            tx,
+            output: Arc::default(),
+            gate: Arc::default(),
+        };
         (listener, rx)
     }
 
@@ -243,7 +247,11 @@ pub enum Closing {
 
 impl Closing {
     pub fn new(command_override: bool) -> Self {
-        if command_override { Self::Ends } else { Self::Keeps }
+        if command_override {
+            Self::Ends
+        } else {
+            Self::Keeps
+        }
     }
 
     #[cfg(any(target_os = "linux", windows))]
@@ -363,7 +371,11 @@ impl Terminal {
                 pace.wait(cx).await;
                 let alive = this.update(cx, |this, cx| {
                     pace::drain(&mut rx, chunk, |chunk| {
-                        let recovered = this.listener.gate.lock().took(chunk.iter().map(events::kind_of));
+                        let recovered = this
+                            .listener
+                            .gate
+                            .lock()
+                            .took(chunk.iter().map(events::kind_of));
                         for event in chunk {
                             this.apply(event, cx);
                         }
@@ -452,7 +464,11 @@ impl Terminal {
         let Recovered { dropped, statuses } = recovered;
         log::warn!(
             "a terminal's events came faster than the window took them: {dropped} were dropped{}",
-            if statuses { ", status reports among them, so its status starts over" } else { "" }
+            if statuses {
+                ", status reports among them, so its status starts over"
+            } else {
+                ""
+            }
         );
         if statuses {
             self.status.reset();
@@ -530,14 +546,22 @@ impl Terminal {
             // Brindle. Everything else keeps running when Brindle goes away
             // without closing it.
             let closing = Closing::new(command_override.is_some());
-            let (request, doing) =
-                spawn_request(profile, host, command_override, cwd_override, config, dirs::home_dir());
+            let (request, doing) = spawn_request(
+                profile,
+                host,
+                command_override,
+                cwd_override,
+                config,
+                dirs::home_dir(),
+            );
             Self::start_session(host, request, doing, closing, theme, config, cx)
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (host, command_override, cwd_override);
-            log::error!("failed to start a terminal: terminals run in the terminal server, which needs Linux or Windows");
+            log::error!(
+                "failed to start a terminal: terminals run in the terminal server, which needs Linux or Windows"
+            );
             let text = "\x1b[31mBrindle could not start a terminal:\x1b[0m\r\n\
                         terminals run in the terminal server, which needs Linux or Windows\r\n";
             Self::message(text, theme, config, cx)
@@ -566,24 +590,47 @@ impl Terminal {
     ) -> Self {
         let (listener, rx) = Listener::channel();
         let size = GridSize::default();
-        let term = Arc::new(FairMutex::new(Term::new(term_config(config), &size, listener.clone())));
+        let term = Arc::new(FairMutex::new(Term::new(
+            term_config(config),
+            &size,
+            listener.clone(),
+        )));
         let parser = Arc::new(Mutex::new(parser_for(host)));
         let marks = Arc::new(Mutex::new(Marks::default()));
         let laid_out = Arc::new(AtomicBool::new(false));
-        let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
+        let sink = server::Sink::new(
+            term.clone(),
+            parser.clone(),
+            marks.clone(),
+            listener.clone(),
+            doing,
+            laid_out.clone(),
+        );
         let session = match host {
             Host::Local => crate::server::client::Session::start(
                 host.clone(),
                 move || {
-                    let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
+                    let is_dir = request
+                        .cwd
+                        .as_deref()
+                        .is_some_and(|dir| std::path::Path::new(dir).is_dir());
                     with_checked_dir(request, is_dir)
                 },
                 Box::new(sink),
             ),
-            Host::Remote(_) => crate::server::client::Session::start(host.clone(), move || request, Box::new(sink)),
+            Host::Remote(_) => {
+                crate::server::client::Session::start(host.clone(), move || request, Box::new(sink))
+            }
         };
-        let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
-        Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
+        let backend = Backend::Server {
+            session,
+            closing,
+            host: host.clone(),
+            laid_out,
+        };
+        Self::new(
+            term, listener, rx, backend, parser, marks, size, theme, config, cx,
+        )
     }
 
     /// Attaches a detached session of `host`'s terminal server: its replay,
@@ -605,13 +652,19 @@ impl Terminal {
     ) -> Self {
         let (listener, rx) = Listener::channel();
         let (size, recorded) = attach_size(request.when);
-        let term = Arc::new(FairMutex::new(Term::new(term_config(config), &size, listener.clone())));
+        let term = Arc::new(FairMutex::new(Term::new(
+            term_config(config),
+            &size,
+            listener.clone(),
+        )));
         let parser = Arc::new(Mutex::new(parser_for(host)));
         let marks = Arc::new(Mutex::new(Marks::default()));
         if !host.is_local() {
             // Before the session's thread starts, so before any replay.
             let line = format!("\x1b[2mconnecting to {}…\x1b[22m\r\n", host.name());
-            parser.lock().advance(&mut *term.lock_unfair(), &marks, line.as_bytes());
+            parser
+                .lock()
+                .advance(&mut *term.lock_unfair(), &marks, line.as_bytes());
         }
         let doing = if recorded {
             format!("restore session {} on {}", request.session, host.name())
@@ -619,15 +672,28 @@ impl Terminal {
             format!("attach session {} ({what})", request.session)
         };
         let laid_out = Arc::new(AtomicBool::new(false));
-        let mut sink =
-            server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
+        let mut sink = server::Sink::new(
+            term.clone(),
+            parser.clone(),
+            marks.clone(),
+            listener.clone(),
+            doing,
+            laid_out.clone(),
+        );
         if !recorded {
             sink = sink.replayed_at(size);
         }
         let session = crate::server::client::Session::attach(host.clone(), request, Box::new(sink));
-        let backend = Backend::Server { session, closing: Closing::Keeps, host: host.clone(), laid_out };
+        let backend = Backend::Server {
+            session,
+            closing: Closing::Keeps,
+            host: host.clone(),
+            laid_out,
+        };
         let theme = config.profile_theme(profile);
-        let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
+        let mut this = Self::new(
+            term, listener, rx, backend, parser, marks, size, theme, config, cx,
+        );
         this.origin = Origin::Attached;
         this.held_notes = Some(Vec::new());
         this
@@ -637,10 +703,25 @@ impl Terminal {
     pub fn message(text: &str, theme: Theme, config: &Config, cx: &mut Context<Self>) -> Self {
         let (listener, rx) = Listener::channel();
         let size = GridSize::default();
-        let term = Arc::new(FairMutex::new(Term::new(term_config(config), &size, listener.clone())));
+        let term = Arc::new(FairMutex::new(Term::new(
+            term_config(config),
+            &size,
+            listener.clone(),
+        )));
         let parser = Arc::new(Mutex::new(Parser::new(process::LOCAL_PATH_STYLE)));
         let marks = Arc::new(Mutex::new(Marks::default()));
-        let mut this = Self::new(term, listener, rx, Backend::Remote, parser, marks, size, theme, config, cx);
+        let mut this = Self::new(
+            term,
+            listener,
+            rx,
+            Backend::Remote,
+            parser,
+            marks,
+            size,
+            theme,
+            config,
+            cx,
+        );
         this.feed(text.as_bytes(), cx);
         this
     }
@@ -660,7 +741,12 @@ impl Terminal {
             self.output.advance(Instant::now());
         }
         self.last_activity = Instant::now();
-        Latency::output(cx.entity_id(), self.output.generation(), self.output.at(), cx);
+        Latency::output(
+            cx.entity_id(),
+            self.output.generation(),
+            self.output.at(),
+            cx,
+        );
         self.schedule_sync_flush(cx);
         cx.notify();
     }
@@ -671,7 +757,9 @@ impl Terminal {
         if self.sync_flush.is_some() {
             return;
         }
-        let Some(deadline) = self.parser.lock().sync_deadline() else { return };
+        let Some(deadline) = self.parser.lock().sync_deadline() else {
+            return;
+        };
         let wait = deadline.saturating_duration_since(Instant::now());
         self.sync_flush = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
@@ -822,7 +910,11 @@ impl Terminal {
 
     /// Emits an event the output caused, quietly during a replay.
     fn emit_from_output(&mut self, event: TerminalEvent, cx: &mut Context<Self>) {
-        let event = if self.replaying { quiet(event) } else { Some(event) };
+        let event = if self.replaying {
+            quiet(event)
+        } else {
+            Some(event)
+        };
         if let Some(event) = event {
             cx.emit(event);
         }
@@ -881,7 +973,9 @@ impl Terminal {
     /// program's requests, so its chunks are dropped, and with `osc99` off
     /// Brindle answers nothing, as a terminal without OSC 99.
     fn handle_kitty(&mut self, chunk: kitty::Chunk, cx: &mut Context<Self>) {
-        let enabled = cx.try_global::<Settings>().is_none_or(|s| s.config.notifications.osc99);
+        let enabled = cx
+            .try_global::<Settings>()
+            .is_none_or(|s| s.config.notifications.osc99);
         if self.replaying || !enabled {
             return;
         }
@@ -896,7 +990,10 @@ impl Terminal {
             kitty::Step::Alive(id) => Request99::Alive(id),
         };
         let terminal = cx.entity().downgrade();
-        self.emit_from_output(TerminalEvent::Notify99(Box::new(Notify99 { request, terminal })), cx);
+        self.emit_from_output(
+            TerminalEvent::Notify99(Box::new(Notify99 { request, terminal })),
+            cx,
+        );
     }
 
     #[allow(
@@ -907,7 +1004,12 @@ impl Terminal {
         match event {
             AlacEvent::Wakeup => {
                 self.last_activity = Instant::now();
-                Latency::output(cx.entity_id(), self.output.generation(), self.output.at(), cx);
+                Latency::output(
+                    cx.entity_id(),
+                    self.output.generation(),
+                    self.output.at(),
+                    cx,
+                );
                 self.schedule_sync_flush(cx);
                 // Output is what brings a directory report.
                 self.follow_reported_dir(cx);
@@ -929,7 +1031,9 @@ impl Terminal {
                 self.write(format(set.unwrap_or_else(|| self.default_color(index))).into_bytes());
             }
             AlacEvent::PtyWrite(text) => self.write(text.into_bytes()),
-            AlacEvent::TextAreaSizeRequest(format) => self.write(format(self.size.into()).into_bytes()),
+            AlacEvent::TextAreaSizeRequest(format) => {
+                self.write(format(self.size.into()).into_bytes())
+            }
             AlacEvent::Bell => self.emit_from_output(TerminalEvent::Bell, cx),
             AlacEvent::Exit | AlacEvent::ChildExit(_) => self.mark_exited(cx),
             // Never queued: the gate ignores them (`events::kind_of`).
@@ -984,8 +1088,10 @@ impl Terminal {
     /// and counts as ended: nothing records it, and closing it sends
     /// nothing.
     fn broken(&mut self, reason: &str, cx: &mut Context<Self>) {
-        let (fresh_parser, fresh_term) =
-            (self.fresh_parser(), Term::new(self.term_config.clone(), &self.size, self.listener.clone()));
+        let (fresh_parser, fresh_term) = (
+            self.fresh_parser(),
+            Term::new(self.term_config.clone(), &self.size, self.listener.clone()),
+        );
         {
             let mut parser = self.parser.lock();
             let mut term = self.term.lock_unfair();
@@ -1032,7 +1138,9 @@ impl Terminal {
             Backend::Server { session, .. } => {
                 use crate::server::budget::{Delivery, Refusal};
                 match session.input(&bytes) {
-                    Delivery::Refused(Refusal::First) => self.listener.send(ChannelEvent::InputRefused),
+                    Delivery::Refused(Refusal::First) => {
+                        self.listener.send(ChannelEvent::InputRefused)
+                    }
                     Delivery::Queued | Delivery::Refused(Refusal::Again) | Delivery::Discarded => {}
                 }
             }
@@ -1151,7 +1259,9 @@ impl Terminal {
     /// and until a prompt mark has been seen ([`Self::has_prompt_marks`]).
     pub fn select_last_output(&mut self, to_clipboard: bool, cx: &mut Context<Self>) -> bool {
         let mut term = self.term.lock();
-        let Some((start, end)) = last_output_span(&term, &self.marks.lock()) else { return false };
+        let Some((start, end)) = last_output_span(&term, &self.marks.lock()) else {
+            return false;
+        };
         let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
         selection.update(end, Side::Right);
         term.selection = Some(selection);
@@ -1166,7 +1276,8 @@ impl Terminal {
     /// ([`Self::has_prompt_marks`]).
     pub fn last_output_text(&self) -> Option<String> {
         let term = self.term.lock();
-        last_output_string(&term, &self.marks.lock()).map(|text| copied_text(&text, process::LOCAL_LINE_END))
+        last_output_string(&term, &self.marks.lock())
+            .map(|text| copied_text(&text, process::LOCAL_LINE_END))
     }
 
     /// The last command's output for an agent's prompt (OpenSpec change
@@ -1179,7 +1290,10 @@ impl Terminal {
             let term = self.term.lock();
             output_to_send(&term, &self.marks.lock())?
         };
-        let command = self.last_command_line_text().map(|line| line.trim().to_string()).filter(|line| !line.is_empty());
+        let command = self
+            .last_command_line_text()
+            .map(|line| line.trim().to_string())
+            .filter(|line| !line.is_empty());
         Ok((text, command))
     }
 
@@ -1195,7 +1309,9 @@ impl Terminal {
             return None;
         }
         let source = marks.last_command_line(&term)?;
-        source.text(&term).map(|text| copied_text(&text, process::LOCAL_LINE_END))
+        source
+            .text(&term)
+            .map(|text| copied_text(&text, process::LOCAL_LINE_END))
     }
 
     /// Whether the program has sent a prompt mark (OSC 133/633 `A`): a shell
@@ -1215,11 +1331,21 @@ impl Terminal {
     /// The link at a viewport cell, if any (see [`link_at`]).
     pub fn link_at_viewport(&self, col: usize, line: usize) -> Option<Link> {
         let term = self.term.lock();
-        let point = term::viewport_to_point(term.grid().display_offset(), GridPoint::new(line, Column(col)));
+        let point = term::viewport_to_point(
+            term.grid().display_offset(),
+            GridPoint::new(line, Column(col)),
+        );
         link_at(&*term, point)
     }
 
-    pub fn start_selection(&mut self, col: usize, line: usize, side: Side, ty: SelectionType, cx: &mut Context<Self>) {
+    pub fn start_selection(
+        &mut self,
+        col: usize,
+        line: usize,
+        side: Side,
+        ty: SelectionType,
+        cx: &mut Context<Self>,
+    ) {
         let point = self.viewport_to_grid(col, line);
         let mut term = self.term.lock();
         let mut selection = Selection::new(ty, point, side);
@@ -1232,7 +1358,13 @@ impl Terminal {
         cx.notify();
     }
 
-    pub fn update_selection(&mut self, col: usize, line: usize, side: Side, cx: &mut Context<Self>) {
+    pub fn update_selection(
+        &mut self,
+        col: usize,
+        line: usize,
+        side: Side,
+        cx: &mut Context<Self>,
+    ) {
         let point = self.viewport_to_grid(col, line);
         let mut term = self.term.lock();
         if let Some(selection) = term.selection.as_mut() {
@@ -1246,7 +1378,11 @@ impl Terminal {
         let top = term.grid().topmost_line();
         let bottom = term.grid().bottommost_line();
         let last_col = term.grid().last_column();
-        let mut selection = Selection::new(SelectionType::Simple, GridPoint::new(top, Column(0)), Side::Left);
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            GridPoint::new(top, Column(0)),
+            Side::Left,
+        );
         selection.update(GridPoint::new(bottom, last_col), Side::Right);
         term.selection = Some(selection);
         drop(term);
@@ -1255,13 +1391,17 @@ impl Terminal {
 
     /// The selected text as the grid holds it: rows joined with `\n`.
     pub fn selection_text(&self) -> Option<String> {
-        self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+        self.term
+            .lock()
+            .selection_to_string()
+            .filter(|s| !s.is_empty())
     }
 
     /// The selected text as it is copied: its lines joined with this
     /// machine's line end ([`copied_text`]).
     pub fn selection_copy_text(&self) -> Option<String> {
-        self.selection_text().map(|text| copied_text(&text, process::LOCAL_LINE_END))
+        self.selection_text()
+            .map(|text| copied_text(&text, process::LOCAL_LINE_END))
     }
 
     /// Called when a mouse selection is finished: the text goes to the
@@ -1270,7 +1410,9 @@ impl Terminal {
     /// text, as a copy would. Returns whether it wrote the clipboard, which
     /// the view's "Copied" label shows.
     pub fn finish_selection(&mut self, to_clipboard: bool, cx: &mut Context<Self>) -> bool {
-        let Some(text) = self.selection_copy_text() else { return false };
+        let Some(text) = self.selection_copy_text() else {
+            return false;
+        };
         crate::primary::write_primary(cx, ClipboardItem::new_string(text.clone()));
         if to_clipboard {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -1284,7 +1426,11 @@ impl Terminal {
     fn program(&self) -> Program {
         match &self.backend {
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { session, host: Host::Local, .. } => Program::Here(session.pid()),
+            Backend::Server {
+                session,
+                host: Host::Local,
+                ..
+            } => Program::Here(session.pid()),
             #[cfg(any(target_os = "linux", windows))]
             Backend::Server { session, .. } => {
                 Program::Elsewhere(session.foreground().and_then(|foreground| foreground.name))
@@ -1338,7 +1484,12 @@ impl Terminal {
     /// since it was gathered, is dropped. The tick refreshes the titles
     /// next; a changed badge is told as a status change, which the zone
     /// header and the tab face copy.
-    pub fn set_detected(&mut self, root: u32, detected: Option<process::Detected>, cx: &mut Context<Self>) {
+    pub fn set_detected(
+        &mut self,
+        root: u32,
+        detected: Option<process::Detected>,
+        cx: &mut Context<Self>,
+    ) {
         if self.detection_root() != Some(root) {
             return;
         }
@@ -1361,8 +1512,17 @@ impl Terminal {
     /// one's host is Linux, whose core refuses `REPARENT`.
     #[cfg(windows)]
     pub fn parent_console_to(&self, window: &gpui::Window) {
-        let Backend::Server { session, host: Host::Local, .. } = &self.backend else { return };
-        let Some(hwnd) = crate::win::hwnd(window) else { return };
+        let Backend::Server {
+            session,
+            host: Host::Local,
+            ..
+        } = &self.backend
+        else {
+            return;
+        };
+        let Some(hwnd) = crate::win::hwnd(window) else {
+            return;
+        };
         session.reparent(hwnd.0 as usize as u64);
     }
 
@@ -1377,14 +1537,22 @@ impl Terminal {
     pub fn working_directory(&self) -> Option<std::path::PathBuf> {
         match &self.backend {
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { session, host: Host::Local, .. } => match process::LOCAL_DIRECTORY {
+            Backend::Server {
+                session,
+                host: Host::Local,
+                ..
+            } => match process::LOCAL_DIRECTORY {
                 process::LocalDirectory::Reported => self.dir_check.existing().map(Into::into),
-                process::LocalDirectory::Process => {
-                    session.pid().and_then(|pid| process::PtyProcess::new(pid).working_directory())
-                }
+                process::LocalDirectory::Process => session
+                    .pid()
+                    .and_then(|pid| process::PtyProcess::new(pid).working_directory()),
             },
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { session, host: Host::Remote(_), .. } => self
+            Backend::Server {
+                session,
+                host: Host::Remote(_),
+                ..
+            } => self
                 .marks
                 .lock()
                 .reported_dir()
@@ -1402,11 +1570,14 @@ impl Terminal {
     fn follows_reported_dir(&self) -> bool {
         match &self.backend {
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { host: Host::Local, .. } => {
-                process::LOCAL_DIRECTORY == process::LocalDirectory::Reported
-            }
+            Backend::Server {
+                host: Host::Local, ..
+            } => process::LOCAL_DIRECTORY == process::LocalDirectory::Reported,
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { host: Host::Remote(_), .. } => false,
+            Backend::Server {
+                host: Host::Remote(_),
+                ..
+            } => false,
             Backend::Remote => false,
         }
     }
@@ -1428,7 +1599,9 @@ impl Terminal {
     /// the directory check the answer; it may then ask for the next one.
     fn check_dir(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
         let probed = dir.clone();
-        let is_dir = cx.background_executor().spawn(async move { probed.is_dir() });
+        let is_dir = cx
+            .background_executor()
+            .spawn(async move { probed.is_dir() });
         cx.spawn(async move |this, cx| {
             let is_dir = is_dir.await;
             this.update(cx, |this, cx| {
@@ -1469,12 +1642,17 @@ impl Terminal {
     pub fn set_layout(&self, layout: Option<serde_json::Value>) {
         match &self.backend {
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { session, closing: Closing::Keeps, .. } if self.life == Life::Running => {
-                session.set_layout(layout)
-            }
+            Backend::Server {
+                session,
+                closing: Closing::Keeps,
+                ..
+            } if self.life == Life::Running => session.set_layout(layout),
             // Its program ended, or ends with Brindle: nothing restores it.
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { closing: Closing::Keeps | Closing::Ends, .. } => {}
+            Backend::Server {
+                closing: Closing::Keeps | Closing::Ends,
+                ..
+            } => {}
             Backend::Remote => drop(layout),
         }
     }
@@ -1485,7 +1663,9 @@ impl Terminal {
     fn leave(&mut self, close: bool, layout: Option<serde_json::Value>) {
         match &self.backend {
             #[cfg(any(target_os = "linux", windows))]
-            Backend::Server { session, closing, .. } => match (close, closing) {
+            Backend::Server {
+                session, closing, ..
+            } => match (close, closing) {
                 (false, Closing::Keeps) => session.detach_with(layout),
                 _ => session.close(),
             },
@@ -1503,7 +1683,10 @@ impl Terminal {
     #[cfg(any(target_os = "linux", windows))]
     pub fn server_session(
         &self,
-    ) -> Option<(brindle_remote_protocol::SessionId, Option<crate::server::SessionKey>)> {
+    ) -> Option<(
+        brindle_remote_protocol::SessionId,
+        Option<crate::server::SessionKey>,
+    )> {
         match &self.backend {
             Backend::Server { session, .. } if self.life == Life::Running => session.id_and_key(),
             Backend::Server { .. } | Backend::Remote => None,
@@ -1573,7 +1756,10 @@ impl Origin {
 
 /// Where a terminal's program runs, for what the system says of it
 /// ([`Terminal::program`]).
-#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code, reason = "only Linux and Windows have sessions"))]
+#[cfg_attr(
+    not(any(target_os = "linux", windows)),
+    allow(dead_code, reason = "only Linux and Windows have sessions")
+)]
 enum Program {
     /// A session on this machine: its program's pid, once it has started.
     Here(Option<u32>),
@@ -1597,7 +1783,11 @@ struct Notable {
 
 impl Default for Notable {
     fn default() -> Self {
-        Self { contexts: Contexts::default(), elevation: Elevation::Unknown, badge: None }
+        Self {
+            contexts: Contexts::default(),
+            elevation: Elevation::Unknown,
+            badge: None,
+        }
     }
 }
 
@@ -1664,7 +1854,9 @@ pub fn screen_text<T>(term: &Term<T>) -> String {
         let row = &grid[Line(line as i32 - grid.display_offset() as i32)];
         let mut text: String = (0..grid.columns())
             .filter(|&c| {
-                !row[Column(c)].flags.contains(term::cell::Flags::WIDE_CHAR_SPACER)
+                !row[Column(c)]
+                    .flags
+                    .contains(term::cell::Flags::WIDE_CHAR_SPACER)
             })
             .map(|c| row[Column(c)].c)
             .collect();
@@ -1686,7 +1878,9 @@ pub struct Link {
 
 impl Link {
     pub fn contains(&self, point: GridPoint) -> bool {
-        self.spans.iter().any(|&(line, first, last)| line == point.line && (first..=last).contains(&point.column))
+        self.spans.iter().any(|&(line, first, last)| {
+            line == point.line && (first..=last).contains(&point.column)
+        })
     }
 }
 
@@ -1701,7 +1895,10 @@ pub fn link_at<T>(term: &Term<T>, point: GridPoint) -> Option<Link> {
     use term::cell::Flags;
     let grid = term.grid();
     let cols = grid.columns();
-    if point.line < grid.topmost_line() || point.line > grid.bottommost_line() || point.column.0 >= cols {
+    if point.line < grid.topmost_line()
+        || point.line > grid.bottommost_line()
+        || point.column.0 >= cols
+    {
         return None;
     }
     let mut point = point;
@@ -1718,7 +1915,8 @@ pub fn link_at<T>(term: &Term<T>, point: GridPoint) -> Option<Link> {
             let line = Line(row - offset);
             let mut first = None;
             for col in 0..=cols {
-                let linked = col < cols && grid[line][Column(col)].hyperlink().as_ref() == Some(&hyperlink);
+                let linked =
+                    col < cols && grid[line][Column(col)].hyperlink().as_ref() == Some(&hyperlink);
                 match (linked, first) {
                     (true, None) => first = Some(col),
                     (false, Some(start)) => {
@@ -1729,17 +1927,26 @@ pub fn link_at<T>(term: &Term<T>, point: GridPoint) -> Option<Link> {
                 }
             }
         }
-        return Some(Link { uri: hyperlink.uri().to_string(), spans });
+        return Some(Link {
+            uri: hyperlink.uri().to_string(),
+            spans,
+        });
     }
 
     // Detection over the logical line around `point`.
     let wraps = |line: Line| grid[line][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
     let mut top = point.line;
-    while top > grid.topmost_line() && point.line.0 - top.0 < MAX_WRAPPED_ROWS && wraps(Line(top.0 - 1)) {
+    while top > grid.topmost_line()
+        && point.line.0 - top.0 < MAX_WRAPPED_ROWS
+        && wraps(Line(top.0 - 1))
+    {
         top = Line(top.0 - 1);
     }
     let mut bottom = point.line;
-    while bottom < grid.bottommost_line() && bottom.0 - point.line.0 < MAX_WRAPPED_ROWS && wraps(bottom) {
+    while bottom < grid.bottommost_line()
+        && bottom.0 - point.line.0 < MAX_WRAPPED_ROWS
+        && wraps(bottom)
+    {
         bottom = Line(bottom.0 + 1);
     }
     let mut chars = Vec::new();
@@ -1749,7 +1956,10 @@ pub fn link_at<T>(term: &Term<T>, point: GridPoint) -> Option<Link> {
         let row = &grid[Line(line)];
         for col in 0..cols {
             let cell = &row[Column(col)];
-            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
                 continue;
             }
             let here = GridPoint::new(Line(line), Column(col));
@@ -1757,7 +1967,11 @@ pub fn link_at<T>(term: &Term<T>, point: GridPoint) -> Option<Link> {
                 at = Some(chars.len());
             }
             chars.push(cell.c);
-            let width = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+            let width = if cell.flags.contains(Flags::WIDE_CHAR) {
+                2
+            } else {
+                1
+            };
             cells.push((here, width));
         }
     }
@@ -1799,7 +2013,10 @@ fn quiet(event: TerminalEvent) -> Option<TerminalEvent> {
     match event {
         TerminalEvent::Bell | TerminalEvent::Notify(_) | TerminalEvent::Notify99(_) => None,
         TerminalEvent::Status(Some(_)) => Some(TerminalEvent::Status(None)),
-        other @ (TerminalEvent::TitleChanged | TerminalEvent::Exited | TerminalEvent::Status(_)) => Some(other),
+        other
+        @ (TerminalEvent::TitleChanged | TerminalEvent::Exited | TerminalEvent::Status(_)) => {
+            Some(other)
+        }
     }
 }
 
@@ -1808,8 +2025,7 @@ pub const DIM_FACTOR: f32 = 0.4;
 
 /// What a tab says, once per crossing of its input budget, when input is
 /// refused ([`crate::server::budget`]).
-const INPUT_REFUSED: &str =
-    "\r\n\x1b[2minput not sent: 4 MiB of earlier input is still waiting to reach this session\x1b[22m\r\n";
+const INPUT_REFUSED: &str = "\r\n\x1b[2minput not sent: 4 MiB of earlier input is still waiting to reach this session\x1b[22m\r\n";
 
 /// What a tab whose emulator failed says in place of its screen.
 fn broken_line(reason: &str) -> String {
@@ -1847,8 +2063,14 @@ pub(crate) fn spawn_request(
     let size = GridSize::default();
     let scrollback = u32::try_from(config.scrollback_lines).unwrap_or(u32::MAX);
     if !host.is_local() {
-        let request =
-            crate::server::client::SpawnRequest::remote(profile, command_override, cwd_override, size, scrollback, policy);
+        let request = crate::server::client::SpawnRequest::remote(
+            profile,
+            command_override,
+            cwd_override,
+            size,
+            scrollback,
+            policy,
+        );
         let doing = match &request.command {
             None => format!("open a shell on {}", host.name()),
             Some(command) => format!("start {command:?} on {}", host.name()),
@@ -1861,7 +2083,9 @@ pub(crate) fn spawn_request(
         Some(program) => (program.clone(), profile.args.clone()),
         None => default_program(&profile.args),
     });
-    let working_directory = cwd_override.or_else(|| profile.working_directory(home.as_deref())).or(home);
+    let working_directory = cwd_override
+        .or_else(|| profile.working_directory(home.as_deref()))
+        .or(home);
     let doing = format!("start {program:?}");
     let request = crate::server::client::SpawnRequest {
         // A profile's empty `command` is none.
@@ -1913,9 +2137,15 @@ fn resize_due(asked: GridSize, last: GridSize, grid: (u16, u16)) -> bool {
 #[cfg(any(target_os = "linux", windows))]
 fn attach_size(when: crate::server::client::Attaching) -> (GridSize, bool) {
     match when {
-        crate::server::client::Attaching::Now { cols, rows } => {
-            (GridSize { cols, rows, ..GridSize::default() }.clamped(), false)
-        }
+        crate::server::client::Attaching::Now { cols, rows } => (
+            GridSize {
+                cols,
+                rows,
+                ..GridSize::default()
+            }
+            .clamped(),
+            false,
+        ),
         crate::server::client::Attaching::Recorded => (GridSize::default(), true),
     }
 }
@@ -2036,7 +2266,9 @@ impl NoOutput {
     /// The notice line's words.
     pub fn notice(self) -> &'static str {
         match self {
-            NoOutput::NoPromptMarks => "no command output to send: the shell sends no prompt marks (no shell integration)",
+            NoOutput::NoPromptMarks => {
+                "no command output to send: the shell sends no prompt marks (no shell integration)"
+            }
             NoOutput::NotInScrollback => {
                 "no command output to send: the last command's output has left the scrollback, or it printed nothing"
             }
@@ -2106,11 +2338,20 @@ mod tests {
     fn a_layout_resizes_when_its_grid_or_the_terms_differs() {
         let last = GridSize::default();
         let wider = GridSize { cols: 120, ..last };
-        let taller_cells = GridSize { cell_height: 20, ..last };
-        assert!(!resize_due(last, last, (80, 24)), "the same layout, the same grid");
+        let taller_cells = GridSize {
+            cell_height: 20,
+            ..last
+        };
+        assert!(
+            !resize_due(last, last, (80, 24)),
+            "the same layout, the same grid"
+        );
         assert!(resize_due(wider, last, (80, 24)), "more columns");
         assert!(resize_due(taller_cells, last, (80, 24)), "other cells");
-        assert!(resize_due(last, last, (120, 30)), "the term's grid at a replay's size");
+        assert!(
+            resize_due(last, last, (120, 30)),
+            "the term's grid at a replay's size"
+        );
     }
 
     /// A session an endpoint lists at 65535×65535 has no usable size: its
@@ -2125,9 +2366,17 @@ mod tests {
 
         // As `Workspace::attached_terminal` asks for the attach.
         let attach = |cols, rows| {
-            let listed = ListedSession::of(&SessionInfo { session: 3, cols, rows, ..Default::default() });
+            let listed = ListedSession::of(&SessionInfo {
+                session: 3,
+                cols,
+                rows,
+                ..Default::default()
+            });
             let size = GridSize::listed(listed.size);
-            attach_size(Attaching::Now { cols: size.cols, rows: size.rows })
+            attach_size(Attaching::Now {
+                cols: size.cols,
+                rows: size.rows,
+            })
         };
         let default = GridSize::default();
         assert_eq!(attach(65535, 65535), (default, false));
@@ -2135,8 +2384,28 @@ mod tests {
         assert_eq!(attach(80, 1025), (default, false));
         // A core that predates sizes lists none.
         assert_eq!(attach(0, 0), (default, false));
-        assert_eq!(attach(120, 40), (GridSize { cols: 120, rows: 40, ..default }, false));
-        assert_eq!(attach(2048, 1024), (GridSize { cols: 2048, rows: 1024, ..default }, false));
+        assert_eq!(
+            attach(120, 40),
+            (
+                GridSize {
+                    cols: 120,
+                    rows: 40,
+                    ..default
+                },
+                false
+            )
+        );
+        assert_eq!(
+            attach(2048, 1024),
+            (
+                GridSize {
+                    cols: 2048,
+                    rows: 1024,
+                    ..default
+                },
+                false
+            )
+        );
     }
 
     /// Whatever size an attach is asked at, its grid stays within the
@@ -2148,10 +2417,30 @@ mod tests {
 
         let default = GridSize::default();
         assert_eq!(
-            attach_size(Attaching::Now { cols: 65535, rows: 65535 }),
-            (GridSize { cols: 2048, rows: 1024, ..default }, false)
+            attach_size(Attaching::Now {
+                cols: 65535,
+                rows: 65535
+            }),
+            (
+                GridSize {
+                    cols: 2048,
+                    rows: 1024,
+                    ..default
+                },
+                false
+            )
         );
-        assert_eq!(attach_size(Attaching::Now { cols: 1, rows: 5 }), (GridSize { cols: MIN_COLS, rows: 5, ..default }, false));
+        assert_eq!(
+            attach_size(Attaching::Now { cols: 1, rows: 5 }),
+            (
+                GridSize {
+                    cols: MIN_COLS,
+                    rows: 5,
+                    ..default
+                },
+                false
+            )
+        );
         assert_eq!(attach_size(Attaching::Recorded), (default, true));
     }
 
@@ -2167,7 +2456,15 @@ mod tests {
 
         use std::path::{Path, PathBuf};
 
-        let a8 = RemoteTarget::Ssh { host: "A8".into(), user: None, port: None, identity_file: None, ssh_args: Vec::new(), connect_at_launch: false, attachments_dir: None };
+        let a8 = RemoteTarget::Ssh {
+            host: "A8".into(),
+            user: None,
+            port: None,
+            identity_file: None,
+            ssh_args: Vec::new(),
+            connect_at_launch: false,
+            attachments_dir: None,
+        };
         let profile = Profile {
             name: "htop".into(),
             command: Some("htop".into()),
@@ -2187,8 +2484,9 @@ mod tests {
             let request = match host {
                 Host::Local => {
                     // As paths: Windows joins with `\`.
-                    let is_dir =
-                        request.cwd.as_deref().is_some_and(|dir| here.iter().any(|here| Path::new(dir) == Path::new(here)));
+                    let is_dir = request.cwd.as_deref().is_some_and(|dir| {
+                        here.iter().any(|here| Path::new(dir) == Path::new(here))
+                    });
                     with_checked_dir(request, is_dir)
                 }
                 Host::Remote(_) => request,
@@ -2197,37 +2495,90 @@ mod tests {
         };
 
         let (remote, doing) = request(&profile, &remote_host, None, None, &[]);
-        assert_eq!((remote.command.as_deref(), doing.as_str()), (Some("htop"), "start \"htop\" on A8"));
+        assert_eq!(
+            (remote.command.as_deref(), doing.as_str()),
+            (Some("htop"), "start \"htop\" on A8")
+        );
         assert_eq!(remote.cwd.as_deref(), Some("/srv/logs"));
         assert_eq!(remote.policy, Policy::Detach);
 
         let (local, doing) = request(&profile, &Host::Local, None, None, &["/home/me"]);
-        assert_eq!((local.command.as_deref(), doing.as_str()), (Some("htop"), "start \"htop\""));
-        assert_eq!(local.cwd, None, "the profile's directory isn't here, and home isn't tried");
+        assert_eq!(
+            (local.command.as_deref(), doing.as_str()),
+            (Some("htop"), "start \"htop\"")
+        );
+        assert_eq!(
+            local.cwd, None,
+            "the profile's directory isn't here, and home isn't tried"
+        );
         assert_eq!(local.policy, Policy::Detach);
         let (local, _) = request(&profile, &Host::Local, None, None, &["/srv/logs"]);
         assert_eq!(local.cwd.as_deref(), Some("/srv/logs"));
-        let (split, _) = request(&profile, &Host::Local, None, Some("/srv/old".into()), &["/srv/old", "/srv/logs"]);
-        assert_eq!(split.cwd.as_deref(), Some("/srv/old"), "the asked directory wins");
+        let (split, _) = request(
+            &profile,
+            &Host::Local,
+            None,
+            Some("/srv/old".into()),
+            &["/srv/old", "/srv/logs"],
+        );
+        assert_eq!(
+            split.cwd.as_deref(),
+            Some("/srv/old"),
+            "the asked directory wins"
+        );
 
         // A local profile's `~` is this machine's home, and with no
         // directory it starts in home, if there is one.
-        let local_profile = Profile { cwd: Some("~/src".into()), remote: None, ..profile.clone() };
+        let local_profile = Profile {
+            cwd: Some("~/src".into()),
+            remote: None,
+            ..profile.clone()
+        };
         let (local, _) = request(&local_profile, &Host::Local, None, None, &["/home/me/src"]);
-        assert_eq!(local.cwd.as_deref().map(Path::new), Some(Path::new("/home/me/src")));
-        let no_dir = Profile { cwd: None, ..local_profile };
-        assert_eq!(request(&no_dir, &Host::Local, None, None, &["/home/me"]).0.cwd.as_deref(), Some("/home/me"));
+        assert_eq!(
+            local.cwd.as_deref().map(Path::new),
+            Some(Path::new("/home/me/src"))
+        );
+        let no_dir = Profile {
+            cwd: None,
+            ..local_profile
+        };
+        assert_eq!(
+            request(&no_dir, &Host::Local, None, None, &["/home/me"])
+                .0
+                .cwd
+                .as_deref(),
+            Some("/home/me")
+        );
         assert_eq!(request(&no_dir, &Host::Local, None, None, &[]).0.cwd, None);
 
-        let shell = Profile { command: None, ..profile.clone() };
+        let shell = Profile {
+            command: None,
+            ..profile.clone()
+        };
         let (_, doing) = request(&shell, &remote_host, None, None, &[]);
         assert_eq!(doing, "open a shell on A8");
-        let empty = Profile { command: Some(String::new()), ..profile.clone() };
+        let empty = Profile {
+            command: Some(String::new()),
+            ..profile.clone()
+        };
         let (empty, doing) = request(&empty, &remote_host, None, None, &[]);
-        assert_eq!((empty.command, doing.as_str()), (None, "open a shell on A8"));
+        assert_eq!(
+            (empty.command, doing.as_str()),
+            (None, "open a shell on A8")
+        );
 
-        let (command, _) = request(&profile, &remote_host, Some(("top".into(), vec!["-b".into()])), None, &[]);
-        assert_eq!((command.command.as_deref(), command.args.as_slice()), (Some("top"), ["-b".to_string()].as_slice()));
+        let (command, _) = request(
+            &profile,
+            &remote_host,
+            Some(("top".into(), vec!["-b".into()])),
+            None,
+            &[],
+        );
+        assert_eq!(
+            (command.command.as_deref(), command.args.as_slice()),
+            (Some("top"), ["-b".to_string()].as_slice())
+        );
         assert_eq!(command.policy, Policy::Kill);
     }
 
@@ -2240,23 +2591,47 @@ mod tests {
     fn a_local_requests_directory_is_named_unchecked_and_sent_only_if_it_is_there() {
         use std::path::PathBuf;
 
-        let profile =
-            Profile { name: "sh".into(), command: Some("sh".into()), cwd: Some("/srv/logs".into()), ..Default::default() };
+        let profile = Profile {
+            name: "sh".into(),
+            command: Some("sh".into()),
+            cwd: Some("/srv/logs".into()),
+            ..Default::default()
+        };
         let request = |cwd: Option<&str>| {
             let home = Some(PathBuf::from("/home/me"));
-            spawn_request(&profile, &Host::Local, None, cwd.map(PathBuf::from), &Config::default(), home).0
+            spawn_request(
+                &profile,
+                &Host::Local,
+                None,
+                cwd.map(PathBuf::from),
+                &Config::default(),
+                home,
+            )
+            .0
         };
         // The asked directory, else the profile's: neither is looked at.
-        assert_eq!(request(Some("/gone/away")).cwd.as_deref(), Some("/gone/away"));
+        assert_eq!(
+            request(Some("/gone/away")).cwd.as_deref(),
+            Some("/gone/away")
+        );
         assert_eq!(request(None).cwd.as_deref(), Some("/srv/logs"));
 
         let there = with_checked_dir(request(Some("/gone/away")), true);
         assert_eq!(there.cwd.as_deref(), Some("/gone/away"));
         let gone = with_checked_dir(request(Some("/gone/away")), false);
-        assert_eq!(gone.cwd, None, "the profile's directory isn't tried in its place");
-        assert_eq!((gone.command, gone.args, gone.profile), (there.command, there.args, there.profile));
+        assert_eq!(
+            gone.cwd, None,
+            "the profile's directory isn't tried in its place"
+        );
+        assert_eq!(
+            (gone.command, gone.args, gone.profile),
+            (there.command, there.args, there.profile)
+        );
         // A request with no directory stays one.
-        let none = Profile { cwd: None, ..profile.clone() };
+        let none = Profile {
+            cwd: None,
+            ..profile.clone()
+        };
         let (bare, _) = spawn_request(&none, &Host::Local, None, None, &Config::default(), None);
         assert_eq!(bare.cwd, None);
         assert_eq!(with_checked_dir(bare, false).cwd, None);
@@ -2273,7 +2648,8 @@ mod tests {
         listener.send_event(AlacEvent::Wakeup);
         listener.send_event(AlacEvent::Title("two".into()));
         listener.send(ChannelEvent::Replay(true));
-        let queued: Vec<ChannelEvent> = std::iter::from_fn(|| rx.try_next().ok().flatten()).collect();
+        let queued: Vec<ChannelEvent> =
+            std::iter::from_fn(|| rx.try_next().ok().flatten()).collect();
         assert!(matches!(
             queued[..],
             [
@@ -2291,8 +2667,14 @@ mod tests {
     #[test]
     fn palette_colors_come_from_the_theme() {
         let t = Theme::default();
-        assert_eq!(palette_color(&t, NamedColor::Foreground as usize), t.foreground);
-        assert_eq!(palette_color(&t, NamedColor::Background as usize), t.background);
+        assert_eq!(
+            palette_color(&t, NamedColor::Foreground as usize),
+            t.foreground
+        );
+        assert_eq!(
+            palette_color(&t, NamedColor::Background as usize),
+            t.background
+        );
         assert_eq!(
             palette_color(&t, NamedColor::DimForeground as usize),
             t.foreground.mix(t.background, DIM_FACTOR)
@@ -2306,15 +2688,31 @@ mod tests {
     #[test]
     fn cell_colors_take_the_programs_palette_then_the_theme() {
         let theme = crate::theme::builtin_theme("tokyo-night").unwrap();
-        let resolve = |color: ansi::Color, colors: &term::color::Colors| resolve_color(color, colors, &theme);
+        let resolve =
+            |color: ansi::Color, colors: &term::color::Colors| resolve_color(color, colors, &theme);
         let mut colors = term::color::Colors::default();
         let spec = Rgb { r: 1, g: 2, b: 3 };
         assert_eq!(resolve(ansi::Color::Spec(spec), &colors), spec);
-        assert_eq!(resolve(ansi::Color::Named(NamedColor::Red), &colors), Rgb::from(theme.ansi[1]));
-        assert_eq!(resolve(ansi::Color::Named(NamedColor::Background), &colors), Rgb::from(theme.background));
-        assert_eq!(resolve(ansi::Color::Named(NamedColor::Cursor), &colors), Rgb::from(theme.cursor));
-        assert_eq!(resolve(ansi::Color::Indexed(4), &colors), Rgb::from(theme.ansi[4]));
-        assert_eq!(resolve(ansi::Color::Indexed(196), &colors), Rgb::from(theme.indexed(196)));
+        assert_eq!(
+            resolve(ansi::Color::Named(NamedColor::Red), &colors),
+            Rgb::from(theme.ansi[1])
+        );
+        assert_eq!(
+            resolve(ansi::Color::Named(NamedColor::Background), &colors),
+            Rgb::from(theme.background)
+        );
+        assert_eq!(
+            resolve(ansi::Color::Named(NamedColor::Cursor), &colors),
+            Rgb::from(theme.cursor)
+        );
+        assert_eq!(
+            resolve(ansi::Color::Indexed(4), &colors),
+            Rgb::from(theme.ansi[4])
+        );
+        assert_eq!(
+            resolve(ansi::Color::Indexed(196), &colors),
+            Rgb::from(theme.indexed(196))
+        );
 
         // What the program set (OSC 4, 11) wins over the theme.
         let (red, background) = (Rgb { r: 9, g: 8, b: 7 }, Rgb { r: 6, g: 5, b: 4 });
@@ -2322,12 +2720,25 @@ mod tests {
         colors[NamedColor::Background] = Some(background);
         colors[196] = Some(red);
         assert_eq!(resolve(ansi::Color::Named(NamedColor::Red), &colors), red);
-        assert_eq!(resolve(ansi::Color::Indexed(1), &colors), red, "index 1 is red");
-        assert_eq!(resolve(ansi::Color::Named(NamedColor::Background), &colors), background);
+        assert_eq!(
+            resolve(ansi::Color::Indexed(1), &colors),
+            red,
+            "index 1 is red"
+        );
+        assert_eq!(
+            resolve(ansi::Color::Named(NamedColor::Background), &colors),
+            background
+        );
         assert_eq!(resolve(ansi::Color::Indexed(196), &colors), red);
         // The entries it didn't set stay the theme's, and RGB stays RGB.
-        assert_eq!(resolve(ansi::Color::Indexed(4), &colors), Rgb::from(theme.ansi[4]));
-        assert_eq!(resolve(ansi::Color::Named(NamedColor::Cursor), &colors), Rgb::from(theme.cursor));
+        assert_eq!(
+            resolve(ansi::Color::Indexed(4), &colors),
+            Rgb::from(theme.ansi[4])
+        );
+        assert_eq!(
+            resolve(ansi::Color::Named(NamedColor::Cursor), &colors),
+            Rgb::from(theme.cursor)
+        );
         assert_eq!(resolve(ansi::Color::Spec(spec), &colors), spec);
     }
 
@@ -2339,13 +2750,19 @@ mod tests {
         let defaults = term_config(&Config::default());
         assert_eq!(defaults.osc52, term::Osc52::OnlyCopy);
         assert_eq!(defaults.scrolling_history, 10_000);
-        assert_eq!(defaults.default_cursor_style.shape, ansi::CursorShape::Block);
+        assert_eq!(
+            defaults.default_cursor_style.shape,
+            ansi::CursorShape::Block
+        );
         assert!(defaults.default_cursor_style.blinking);
 
         let mut config = Config::default();
         config.osc52_paste = true;
         config.scrollback_lines = 0;
-        config.cursor = crate::config::CursorConfig { shape: CursorShapeConfig::Beam, blink: false };
+        config.cursor = crate::config::CursorConfig {
+            shape: CursorShapeConfig::Beam,
+            blink: false,
+        };
         let set = term_config(&config);
         assert_eq!(set.osc52, term::Osc52::CopyPaste);
         assert_eq!(set.scrolling_history, 0);
@@ -2353,7 +2770,10 @@ mod tests {
         assert!(!set.default_cursor_style.blinking);
 
         config.cursor.shape = CursorShapeConfig::Underline;
-        assert_eq!(term_config(&config).default_cursor_style.shape, ansi::CursorShape::Underline);
+        assert_eq!(
+            term_config(&config).default_cursor_style.shape,
+            ansi::CursorShape::Underline
+        );
     }
 
     /// A terminal's parser reads directory reports in its host's path
@@ -2368,11 +2788,22 @@ mod tests {
 
         let reported = |host: &Host, report: &[u8]| {
             let mut parser = parser_for(host);
-            let size = GridSize { cols: 20, rows: 2, ..Default::default() };
-            let mut term = Term::new(term::Config::default(), &size, alacritty_terminal::event::VoidListener);
+            let size = GridSize {
+                cols: 20,
+                rows: 2,
+                ..Default::default()
+            };
+            let mut term = Term::new(
+                term::Config::default(),
+                &size,
+                alacritty_terminal::event::VoidListener,
+            );
             let marks = Mutex::new(Marks::default());
             parser.advance(&mut term, &marks, report);
-            marks.lock().reported_dir().map(|dir| dir.to_string_lossy().into_owned())
+            marks
+                .lock()
+                .reported_dir()
+                .map(|dir| dir.to_string_lossy().into_owned())
         };
         let osc7: &[u8] = b"\x1b]7;file://host/C:/src\x1b\\";
         let osc9: &[u8] = b"\x1b]9;9;C:\\src\x1b\\";
@@ -2383,7 +2814,8 @@ mod tests {
             port: None,
             identity_file: None,
             ssh_args: Vec::new(),
-            connect_at_launch: false, attachments_dir: None,
+            connect_at_launch: false,
+            attachments_dir: None,
         });
         assert_eq!(reported(&remote, osc7).as_deref(), Some("/C:/src"));
         assert_eq!(reported(&remote, osc9), None);
@@ -2465,12 +2897,25 @@ mod tests {
     #[test]
     fn a_replay_raises_no_attention_but_keeps_its_state() {
         use crate::notify::osc::Source;
-        let notice = Notice { source: Source::Osc9, title: "t".into(), body: "b".into() };
+        let notice = Notice {
+            source: Source::Osc9,
+            title: "t".into(),
+            body: "b".into(),
+        };
         assert_eq!(quiet(TerminalEvent::Bell), None);
         assert_eq!(quiet(TerminalEvent::Notify(notice.clone())), None);
-        assert_eq!(quiet(TerminalEvent::Status(Some(notice))), Some(TerminalEvent::Status(None)));
-        assert_eq!(quiet(TerminalEvent::Status(None)), Some(TerminalEvent::Status(None)));
-        assert_eq!(quiet(TerminalEvent::TitleChanged), Some(TerminalEvent::TitleChanged));
+        assert_eq!(
+            quiet(TerminalEvent::Status(Some(notice))),
+            Some(TerminalEvent::Status(None))
+        );
+        assert_eq!(
+            quiet(TerminalEvent::Status(None)),
+            Some(TerminalEvent::Status(None))
+        );
+        assert_eq!(
+            quiet(TerminalEvent::TitleChanged),
+            Some(TerminalEvent::TitleChanged)
+        );
         assert_eq!(quiet(TerminalEvent::Exited), Some(TerminalEvent::Exited));
     }
 
@@ -2480,7 +2925,11 @@ mod tests {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt as _;
         let profile = Profile {
-            env: [("FOO".into(), "profile".into()), ("EXTRA".into(), "1".into())].into(),
+            env: [
+                ("FOO".into(), "profile".into()),
+                ("EXTRA".into(), "1".into()),
+            ]
+            .into(),
             ..Profile::default_shell()
         };
         let own = [
@@ -2499,10 +2948,15 @@ mod tests {
         assert_eq!(env.get("EXTRA").map(String::as_str), Some("1"));
         assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));
         assert_eq!(env.get("TERM_PROGRAM").map(String::as_str), Some("Brindle"));
-        assert!(!env.contains_key("XDG_ACTIVATION_TOKEN") && !env.contains_key("DESKTOP_STARTUP_ID"));
+        assert!(
+            !env.contains_key("XDG_ACTIVATION_TOKEN") && !env.contains_key("DESKTOP_STARTUP_ID")
+        );
         assert!(!env.contains_key("RAW"));
         // Without profile entries, Brindle's own value is what the program sees.
-        let env = server_env([(OsString::from("FOO"), OsString::from("2"))], &Profile::default_shell());
+        let env = server_env(
+            [(OsString::from("FOO"), OsString::from("2"))],
+            &Profile::default_shell(),
+        );
         assert_eq!(env.get("FOO").map(String::as_str), Some("2"));
     }
 
@@ -2520,8 +2974,16 @@ mod tests {
 
     /// A terminal and its marks after `bytes`, as the parser feeds them.
     fn marked(bytes: &[u8]) -> (Term<alacritty_terminal::event::VoidListener>, Marks) {
-        let size = GridSize { cols: 20, rows: 5, ..Default::default() };
-        let mut term = Term::new(term::Config::default(), &size, alacritty_terminal::event::VoidListener);
+        let size = GridSize {
+            cols: 20,
+            rows: 5,
+            ..Default::default()
+        };
+        let mut term = Term::new(
+            term::Config::default(),
+            &size,
+            alacritty_terminal::event::VoidListener,
+        );
         let marks = Mutex::new(Marks::default());
         Parser::new(process::LOCAL_PATH_STYLE).advance(&mut term, &marks, bytes);
         (term, marks.into_inner())
@@ -2532,9 +2994,13 @@ mod tests {
     #[test]
     fn the_last_output_is_inert_until_a_prompt_mark() {
         // Marks a program sent on its own, with no prompt mark among them.
-        let (term, marks) = marked(b"\x1b]133;B\x07ls\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;0\x07");
+        let (term, marks) =
+            marked(b"\x1b]133;B\x07ls\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;0\x07");
         assert!(!marks.prompt_seen());
-        assert!(marks.last_output(&term).is_some(), "the marks themselves record it");
+        assert!(
+            marks.last_output(&term).is_some(),
+            "the marks themselves record it"
+        );
         assert_eq!(last_output_span(&term, &marks), None);
         assert_eq!(last_output_string(&term, &marks), None);
 
@@ -2543,7 +3009,10 @@ mod tests {
             marked(b"\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ ");
         assert!(marks.prompt_seen());
         assert!(last_output_span(&term, &marks).is_some());
-        assert_eq!(last_output_string(&term, &marks).as_deref(), Some("one\ntwo"));
+        assert_eq!(
+            last_output_string(&term, &marks).as_deref(),
+            Some("one\ntwo")
+        );
     }
 
     /// Send Last Command Output to Agent says why it has nothing to send
@@ -2554,8 +3023,15 @@ mod tests {
     #[test]
     fn the_output_to_send_says_why_there_is_none() {
         let fed = |history: usize, bytes: &[u8]| {
-            let size = GridSize { cols: 20, rows: 5, ..Default::default() };
-            let config = term::Config { scrolling_history: history, ..Default::default() };
+            let size = GridSize {
+                cols: 20,
+                rows: 5,
+                ..Default::default()
+            };
+            let config = term::Config {
+                scrolling_history: history,
+                ..Default::default()
+            };
             let mut term = Term::new(config, &size, alacritty_terminal::event::VoidListener);
             let marks = Mutex::new(Marks::default());
             Parser::new(process::LOCAL_PATH_STYLE).advance(&mut term, &marks, bytes);
@@ -2567,18 +3043,29 @@ mod tests {
             bytes.extend_from_slice(b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
             bytes
         };
-        assert_eq!(fed(100, &run(b"one\r\ntwo\r\n")), Ok("one\ntwo".to_string()));
+        assert_eq!(
+            fed(100, &run(b"one\r\ntwo\r\n")),
+            Ok("one\ntwo".to_string())
+        );
         // No prompt mark: a program's own marks aren't a shell's.
         assert_eq!(
-            fed(100, b"\x1b]133;B\x07ls\r\n\x1b]133;C\x07one\r\n\x1b]133;D;0\x07"),
+            fed(
+                100,
+                b"\x1b]133;B\x07ls\r\n\x1b]133;C\x07one\r\n\x1b]133;D;0\x07"
+            ),
             Err(NoOutput::NoPromptMarks)
         );
         assert_eq!(fed(100, b"$ ls\r\none\r\n"), Err(NoOutput::NoPromptMarks));
         // More lines than the scrollback holds, in one burst.
-        let flood: Vec<u8> = (1..=300).flat_map(|n| format!("{n}\r\n").into_bytes()).collect();
+        let flood: Vec<u8> = (1..=300)
+            .flat_map(|n| format!("{n}\r\n").into_bytes())
+            .collect();
         assert_eq!(fed(100, &run(&flood)), Err(NoOutput::NotInScrollback));
         // The same with room for it is sent, its start kept.
-        assert!(fed(1000, &run(&flood)).is_ok_and(|text| text.starts_with("1\n2\n") && text.ends_with("\n300")));
+        assert!(
+            fed(1000, &run(&flood))
+                .is_ok_and(|text| text.starts_with("1\n2\n") && text.ends_with("\n300"))
+        );
         // A command that printed nothing.
         assert_eq!(fed(100, &run(b"")), Err(NoOutput::NotInScrollback));
         // The notice line's words name each reason.
@@ -2593,12 +3080,27 @@ mod tests {
 
     #[test]
     fn bracketed_paste_wraps_and_sanitizes() {
-        assert_eq!(paste_bytes("x\x1b[201~y", true), b"\x1b[200~x[201~y\x1b[201~");
+        assert_eq!(
+            paste_bytes("x\x1b[201~y", true),
+            b"\x1b[200~x[201~y\x1b[201~"
+        );
     }
 
-    fn term_with(cols: usize, rows: usize, bytes: &[u8]) -> Term<alacritty_terminal::event::VoidListener> {
-        let size = GridSize { cols: cols as u16, rows: rows as u16, ..Default::default() };
-        let mut term = Term::new(term::Config::default(), &size, alacritty_terminal::event::VoidListener);
+    fn term_with(
+        cols: usize,
+        rows: usize,
+        bytes: &[u8],
+    ) -> Term<alacritty_terminal::event::VoidListener> {
+        let size = GridSize {
+            cols: cols as u16,
+            rows: rows as u16,
+            ..Default::default()
+        };
+        let mut term = Term::new(
+            term::Config::default(),
+            &size,
+            alacritty_terminal::event::VoidListener,
+        );
         let mut processor: Processor<StdSyncHandler> = Processor::new();
         processor.advance(&mut term, bytes);
         term
@@ -2626,14 +3128,23 @@ mod tests {
         for point in [at(0, 5), at(1, 3)] {
             let link = link_at(&term, point).unwrap();
             assert_eq!(link.uri, "https://example.com/abcdefgh");
-            assert_eq!(link.spans, vec![(Line(0), Column(3), Column(19)), (Line(1), Column(0), Column(10))]);
+            assert_eq!(
+                link.spans,
+                vec![
+                    (Line(0), Column(3), Column(19)),
+                    (Line(1), Column(0), Column(10))
+                ]
+            );
         }
     }
 
     #[test]
     fn hard_line_breaks_are_not_joined() {
         let term = term_with(40, 3, b"https://example.com/a\r\nbc");
-        assert_eq!(link_at(&term, at(0, 3)).unwrap().uri, "https://example.com/a");
+        assert_eq!(
+            link_at(&term, at(0, 3)).unwrap().uri,
+            "https://example.com/a"
+        );
         assert_eq!(link_at(&term, at(1, 0)), None);
     }
 
@@ -2645,7 +3156,10 @@ mod tests {
         // 漢字 and a space take columns 0..=4; the URL's last char is wide.
         assert_eq!(link.spans, vec![(Line(0), Column(5), Column(26))]);
         // The spacer half of the wide char belongs to the link too.
-        assert_eq!(link_at(&term, at(0, 26)).unwrap().uri, "https://example.com/漢");
+        assert_eq!(
+            link_at(&term, at(0, 26)).unwrap().uri,
+            "https://example.com/漢"
+        );
     }
 
     #[test]
@@ -2657,7 +3171,13 @@ mod tests {
         );
         let link = link_at(&term, at(0, 3)).unwrap();
         assert_eq!(link.uri, "https://a.example");
-        assert_eq!(link.spans, vec![(Line(0), Column(0), Column(16)), (Line(1), Column(0), Column(3))]);
+        assert_eq!(
+            link.spans,
+            vec![
+                (Line(0), Column(0), Column(16)),
+                (Line(1), Column(0), Column(3))
+            ]
+        );
         assert_eq!(link_at(&term, at(0, 18)), None);
     }
 
@@ -2674,8 +3194,16 @@ mod tests {
 
     #[test]
     fn screen_text_of_processed_output() {
-        let size = GridSize { cols: 10, rows: 3, ..Default::default() };
-        let mut term = Term::new(term::Config::default(), &size, alacritty_terminal::event::VoidListener);
+        let size = GridSize {
+            cols: 10,
+            rows: 3,
+            ..Default::default()
+        };
+        let mut term = Term::new(
+            term::Config::default(),
+            &size,
+            alacritty_terminal::event::VoidListener,
+        );
         let mut processor: Processor<StdSyncHandler> = Processor::new();
         processor.advance(&mut term, b"hello\r\n\x1b[31mred\x1b[0m");
         assert_eq!(screen_text(&term), "hello\nred\n\n");
@@ -2697,14 +3225,23 @@ mod tests {
     fn a_detected_elevation_badges_a_terminal_over_its_context() {
         use context::BadgeKind::{Elsewhere, Privileged};
         let mut notable = Notable::default();
-        assert!(feed_context(&mut notable, b"start=c1;type=container;container=web"));
+        assert!(feed_context(
+            &mut notable,
+            b"start=c1;type=container;container=web"
+        ));
         assert_eq!(badge_of(&notable), Some((Elsewhere, "web")));
         assert!(notable.set_elevation(Elevation::Elevated));
         assert_eq!(badge_of(&notable), Some((Privileged, "Administrator")));
-        assert!(!notable.set_elevation(Elevation::Elevated), "the same reading changes nothing");
+        assert!(
+            !notable.set_elevation(Elevation::Elevated),
+            "the same reading changes nothing"
+        );
         assert!(notable.set_elevation(Elevation::Standard));
         assert_eq!(badge_of(&notable), Some((Elsewhere, "web")));
-        assert!(!notable.set_elevation(Elevation::Unknown), "unread, the context still decides");
+        assert!(
+            !notable.set_elevation(Elevation::Unknown),
+            "unread, the context still decides"
+        );
     }
 
     /// The reverse: found elevated, then fed contexts, which neither hide
@@ -2716,9 +3253,15 @@ mod tests {
         assert_eq!(badge_of(&notable), None);
         assert!(notable.set_elevation(Elevation::Elevated));
         assert_eq!(badge_of(&notable), Some((Privileged, "Administrator")));
-        assert!(feed_context(&mut notable, b"start=c1;type=container;container=web"), "the stack changed");
+        assert!(
+            feed_context(&mut notable, b"start=c1;type=container;container=web"),
+            "the stack changed"
+        );
         assert_eq!(badge_of(&notable), Some((Privileged, "Administrator")));
-        assert!(feed_context(&mut notable, b"start=e1;type=elevate;targetuser=guest"));
+        assert!(feed_context(
+            &mut notable,
+            b"start=e1;type=elevate;targetuser=guest"
+        ));
         assert_eq!(badge_of(&notable), Some((Privileged, "Administrator")));
         assert!(notable.set_elevation(Elevation::Standard));
         assert_eq!(badge_of(&notable), Some((Privileged, "guest")));

@@ -62,7 +62,10 @@ fn scheme_at(text: &[char], i: usize, run_start: usize) -> Option<usize> {
         if end > text.len() {
             return None;
         }
-        let name_ok = text[i..i + name.len()].iter().zip(name.chars()).all(|(a, b)| a.eq_ignore_ascii_case(&b));
+        let name_ok = text[i..i + name.len()]
+            .iter()
+            .zip(name.chars())
+            .all(|(a, b)| a.eq_ignore_ascii_case(&b));
         let sep_ok = text[i + name.len()..end].iter().copied().eq(sep.chars());
         (name_ok && sep_ok).then_some(end)
     })
@@ -83,7 +86,9 @@ pub fn find_url(text: &[char], at: usize) -> Option<Range<usize>> {
     }
 
     // The last scheme that starts at or before `at`.
-    let (start, body) = (run_start..=at).rev().find_map(|i| Some((i, scheme_at(text, i, run_start)?)))?;
+    let (start, body) = (run_start..=at)
+        .rev()
+        .find_map(|i| Some((i, scheme_at(text, i, run_start)?)))?;
 
     // The brackets in the URL, counted once and kept as its end moves, so
     // trimming is linear in its length (an agent's text can be long).
@@ -146,7 +151,9 @@ pub fn find_urls(text: &[char]) -> Vec<Range<usize>> {
 /// "-" / "." ) ":"`) and has no control characters, so it is safe to hand
 /// to the opener as one argument (it can't look like an option).
 pub fn has_scheme(uri: &str) -> bool {
-    let Some((scheme, _)) = uri.split_once(':') else { return false };
+    let Some((scheme, _)) = uri.split_once(':') else {
+        return false;
+    };
     let mut chars = scheme.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
@@ -206,7 +213,10 @@ pub fn plan(uri: &str, this_host: &str, windows: bool) -> Plan {
     let Some((scheme, rest)) = uri.split_once(':').filter(|_| has_scheme(uri)) else {
         return Plan::Refuse(Refusal::NoScheme);
     };
-    if !SCHEMES.iter().any(|(name, _)| scheme.eq_ignore_ascii_case(name)) {
+    if !SCHEMES
+        .iter()
+        .any(|(name, _)| scheme.eq_ignore_ascii_case(name))
+    {
         return Plan::Refuse(Refusal::Scheme(scheme.to_string()));
     }
     if !scheme.eq_ignore_ascii_case("file") {
@@ -214,10 +224,14 @@ pub fn plan(uri: &str, this_host: &str, windows: bool) -> Plan {
     }
     // `//host/path`; without the slashes there is no host.
     let (host, path) = match rest.strip_prefix("//") {
-        Some(after) => after.find('/').map_or((after, ""), |slash| after.split_at(slash)),
+        Some(after) => after
+            .find('/')
+            .map_or((after, ""), |slash| after.split_at(slash)),
         None => ("", rest),
     };
-    let here = host.is_empty() || host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case(this_host);
+    let here = host.is_empty()
+        || host.eq_ignore_ascii_case("localhost")
+        || host.eq_ignore_ascii_case(this_host);
     if !here {
         return Plan::Refuse(Refusal::OtherHost(host.to_string()));
     }
@@ -302,8 +316,14 @@ fn percent_decoded(text: &str) -> String {
 /// a device path (`\\?\…`, `\\.\…`) included: what follows its two
 /// separators is no host's name.
 fn unc_host(path: &str) -> Option<&str> {
-    let host = path.strip_prefix(r"\\")?.split('\\').find(|part| !part.is_empty())?;
-    let named = host != "." && !host.chars().any(|c| matches!(c, '?' | '*' | ':' | '"' | '<' | '>' | '|') || c.is_control());
+    let host = path
+        .strip_prefix(r"\\")?
+        .split('\\')
+        .find(|part| !part.is_empty())?;
+    let named = host != "."
+        && !host
+            .chars()
+            .any(|c| matches!(c, '?' | '*' | ':' | '"' | '<' | '>' | '|') || c.is_control());
     named.then_some(host)
 }
 
@@ -315,12 +335,21 @@ pub enum OpenError {
     /// The opener thread couldn't start.
     NoThread(std::io::Error),
     /// The opener program couldn't be run.
-    NotStarted { program: String, error: std::io::Error },
+    NotStarted {
+        program: String,
+        error: std::io::Error,
+    },
     /// The opener ran and failed: its exit code, or none when a signal
     /// ended it.
     Failed { program: String, code: Option<i32> },
     /// `ShellExecuteW` returned `code`, which is 32 or less (Windows).
-    #[cfg_attr(not(windows), allow(dead_code, reason = "only the Windows opener makes it; the text is tested everywhere"))]
+    #[cfg_attr(
+        not(windows),
+        allow(
+            dead_code,
+            reason = "only the Windows opener makes it; the text is tested everywhere"
+        )
+    )]
     Shell { code: usize },
 }
 
@@ -329,14 +358,24 @@ pub enum OpenError {
 pub fn failure_text(uri: &str, error: &OpenError) -> String {
     let why = match error {
         OpenError::Refused(Refusal::NoScheme) => "it has no URI scheme".to_string(),
-        OpenError::Refused(Refusal::Scheme(scheme)) => format!("its scheme ({scheme}) isn't one Brindle opens"),
+        OpenError::Refused(Refusal::Scheme(scheme)) => {
+            format!("its scheme ({scheme}) isn't one Brindle opens")
+        }
         OpenError::Refused(Refusal::OtherHost(host)) => format!("it names another host ({host})"),
         OpenError::Refused(Refusal::NoDrive) => "its path isn't on a drive letter".to_string(),
         OpenError::NoThread(error) => format!("the opener's thread couldn't start: {error}"),
         OpenError::NotStarted { program, error } => format!("couldn't run {program}: {error}"),
-        OpenError::Failed { program, code: Some(code) } => format!("{program} exited with status {code}"),
-        OpenError::Failed { program, code: None } => format!("{program} was ended by a signal"),
-        OpenError::Shell { code } => format!("the shell couldn't open it (ShellExecute returned {code})"),
+        OpenError::Failed {
+            program,
+            code: Some(code),
+        } => format!("{program} exited with status {code}"),
+        OpenError::Failed {
+            program,
+            code: None,
+        } => format!("{program} was ended by a signal"),
+        OpenError::Shell { code } => {
+            format!("the shell couldn't open it (ShellExecute returned {code})")
+        }
     };
     format!("couldn't open {uri}: {why}")
 }
@@ -419,7 +458,10 @@ fn read_host() -> String {
         return String::new();
     }
     // A name that fills the buffer may come without its NUL.
-    let len = name.iter().position(|&byte| byte == 0).unwrap_or(name.len());
+    let len = name
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(name.len());
     String::from_utf8_lossy(&name[..len]).into_owned()
 }
 
@@ -480,20 +522,28 @@ fn reveal(path: String) -> Opened {
         // One argument, quoted the way Explorer reads it. `plan` leaves no
         // double quote in the path, so nothing in it ends the quotes.
         command.raw_arg(format!("/select,\"{path}\""));
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         // Explorer hands the request to the running shell and exits with
         // status 1 even when it worked, so only failing to start it counts.
         command
             .status()
             .map(|_| ())
-            .map_err(|error| OpenError::NotStarted { program: explorer.display().to_string(), error })
+            .map_err(|error| OpenError::NotStarted {
+                program: explorer.display().to_string(),
+                error,
+            })
     })
 }
 
 /// `ShellExecuteW` with `verb` on `target`, on the calling thread.
 #[cfg(windows)]
 fn shell_execute(verb: windows::core::PCWSTR, target: &str) -> Result<(), OpenError> {
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+    };
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::HSTRING;
@@ -501,12 +551,25 @@ fn shell_execute(verb: windows::core::PCWSTR, target: &str) -> Result<(), OpenEr
     // SAFETY: COM is initialized once for this short-lived thread, as
     // ShellExecute asks of its callers; the strings outlive the call.
     let result = unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok().ok();
-        ShellExecuteW(None, verb, &HSTRING::from(target), None, None, SW_SHOWNORMAL)
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+            .ok()
+            .ok();
+        ShellExecuteW(
+            None,
+            verb,
+            &HSTRING::from(target),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
     };
     // Values up to 32 are errors.
     let code = result.0 as usize;
-    if code <= 32 { Err(OpenError::Shell { code }) } else { Ok(()) }
+    if code <= 32 {
+        Err(OpenError::Shell { code })
+    } else {
+        Ok(())
+    }
 }
 
 /// Runs `work` on a thread of its own, so the UI never waits for the opener
@@ -518,12 +581,14 @@ fn on_opener_thread(work: impl FnOnce() -> Result<(), OpenError> + Send + 'stati
     let (tx, rx) = futures::channel::oneshot::channel();
     let slot = Arc::new(parking_lot::Mutex::new(Some(tx)));
     let for_thread = slot.clone();
-    let spawned = std::thread::Builder::new().name("link-opener".into()).spawn(move || {
-        let result = work();
-        if let Some(tx) = for_thread.lock().take() {
-            tx.send(result).ok();
-        }
-    });
+    let spawned = std::thread::Builder::new()
+        .name("link-opener".into())
+        .spawn(move || {
+            let result = work();
+            if let Some(tx) = for_thread.lock().take() {
+                tx.send(result).ok();
+            }
+        });
     if let Err(error) = spawned
         && let Some(tx) = slot.lock().take()
     {
@@ -546,18 +611,28 @@ fn open_with(program: String, uri: String) -> Opened {
 fn run_opener(program: &str, uri: &str) -> Result<(), OpenError> {
     log::info!("opening {uri} with {program}");
     let mut command = Command::new(program);
-    command.arg(uri).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+        .arg(uri)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     crate::server::hide_window(&mut command);
     let status = command
         .spawn()
         .and_then(|mut child| child.wait())
-        .map_err(|error| OpenError::NotStarted { program: program.to_string(), error })?;
+        .map_err(|error| OpenError::NotStarted {
+            program: program.to_string(),
+            error,
+        })?;
     if status.success() {
         Ok(())
     } else {
-        Err(OpenError::Failed { program: program.to_string(), code: status.code() })
+        Err(OpenError::Failed {
+            program: program.to_string(),
+            code: status.code(),
+        })
     }
 }
 
@@ -576,54 +651,121 @@ mod tests {
     #[test]
     fn url_in_a_sentence() {
         let text = "see https://example.com/docs for details";
-        assert_eq!(url_at(text, "example").as_deref(), Some("https://example.com/docs"));
-        assert_eq!(url_at(text, "https").as_deref(), Some("https://example.com/docs"));
-        assert_eq!(url_at(text, "docs").as_deref(), Some("https://example.com/docs"));
+        assert_eq!(
+            url_at(text, "example").as_deref(),
+            Some("https://example.com/docs")
+        );
+        assert_eq!(
+            url_at(text, "https").as_deref(),
+            Some("https://example.com/docs")
+        );
+        assert_eq!(
+            url_at(text, "docs").as_deref(),
+            Some("https://example.com/docs")
+        );
         assert_eq!(url_at(text, "see"), None);
         assert_eq!(url_at(text, "details"), None);
     }
 
     #[test]
     fn trailing_punctuation_is_dropped() {
-        assert_eq!(url_at("Visit https://example.com/a.", "ex").as_deref(), Some("https://example.com/a"));
-        assert_eq!(url_at("at https://example.com/a, then", "ex").as_deref(), Some("https://example.com/a"));
-        assert_eq!(url_at("really https://example.com/?!", "ex").as_deref(), Some("https://example.com/"));
-        assert_eq!(url_at("go: https://example.com/a:", "ex").as_deref(), Some("https://example.com/a"));
+        assert_eq!(
+            url_at("Visit https://example.com/a.", "ex").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            url_at("at https://example.com/a, then", "ex").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            url_at("really https://example.com/?!", "ex").as_deref(),
+            Some("https://example.com/")
+        );
+        assert_eq!(
+            url_at("go: https://example.com/a:", "ex").as_deref(),
+            Some("https://example.com/a")
+        );
         // Inner punctuation stays.
-        assert_eq!(url_at("https://example.com/a.b?c=1;d", "ex").as_deref(), Some("https://example.com/a.b?c=1;d"));
+        assert_eq!(
+            url_at("https://example.com/a.b?c=1;d", "ex").as_deref(),
+            Some("https://example.com/a.b?c=1;d")
+        );
     }
 
     #[test]
     fn brackets() {
-        assert_eq!(url_at("(see https://example.com/a)", "ex").as_deref(), Some("https://example.com/a"));
         assert_eq!(
-            url_at("https://en.wikipedia.org/wiki/Rust_(programming_language)", "wiki").as_deref(),
+            url_at("(see https://example.com/a)", "ex").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            url_at(
+                "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                "wiki"
+            )
+            .as_deref(),
             Some("https://en.wikipedia.org/wiki/Rust_(programming_language)")
         );
         assert_eq!(
             url_at("(https://en.wikipedia.org/wiki/Rust_(lang))", "wiki").as_deref(),
             Some("https://en.wikipedia.org/wiki/Rust_(lang)")
         );
-        assert_eq!(url_at("[docs](https://example.com/x)", "ex").as_deref(), Some("https://example.com/x"));
-        assert_eq!(url_at("[https://example.com/x]", "ex").as_deref(), Some("https://example.com/x"));
-        assert_eq!(url_at("<https://example.com/x>", "ex").as_deref(), Some("https://example.com/x"));
-        assert_eq!(url_at("{https://example.com/x}", "ex").as_deref(), Some("https://example.com/x"));
-        assert_eq!(url_at("(https://example.com/x).", "ex").as_deref(), Some("https://example.com/x"));
+        assert_eq!(
+            url_at("[docs](https://example.com/x)", "ex").as_deref(),
+            Some("https://example.com/x")
+        );
+        assert_eq!(
+            url_at("[https://example.com/x]", "ex").as_deref(),
+            Some("https://example.com/x")
+        );
+        assert_eq!(
+            url_at("<https://example.com/x>", "ex").as_deref(),
+            Some("https://example.com/x")
+        );
+        assert_eq!(
+            url_at("{https://example.com/x}", "ex").as_deref(),
+            Some("https://example.com/x")
+        );
+        assert_eq!(
+            url_at("(https://example.com/x).", "ex").as_deref(),
+            Some("https://example.com/x")
+        );
     }
 
     #[test]
     fn quotes() {
-        assert_eq!(url_at("\"https://example.com/x\"", "ex").as_deref(), Some("https://example.com/x"));
-        assert_eq!(url_at("'https://example.com/x'", "ex").as_deref(), Some("https://example.com/x"));
-        assert_eq!(url_at("`https://example.com/x`", "ex").as_deref(), Some("https://example.com/x"));
+        assert_eq!(
+            url_at("\"https://example.com/x\"", "ex").as_deref(),
+            Some("https://example.com/x")
+        );
+        assert_eq!(
+            url_at("'https://example.com/x'", "ex").as_deref(),
+            Some("https://example.com/x")
+        );
+        assert_eq!(
+            url_at("`https://example.com/x`", "ex").as_deref(),
+            Some("https://example.com/x")
+        );
     }
 
     #[test]
     fn schemes() {
-        assert_eq!(url_at("mail mailto:dev@example.com now", "dev").as_deref(), Some("mailto:dev@example.com"));
-        assert_eq!(url_at("file:///etc/hosts", "etc").as_deref(), Some("file:///etc/hosts"));
-        assert_eq!(url_at("HTTP://EXAMPLE.COM", "EX").as_deref(), Some("HTTP://EXAMPLE.COM"));
-        assert_eq!(url_at("ssh://git@host/repo", "host").as_deref(), Some("ssh://git@host/repo"));
+        assert_eq!(
+            url_at("mail mailto:dev@example.com now", "dev").as_deref(),
+            Some("mailto:dev@example.com")
+        );
+        assert_eq!(
+            url_at("file:///etc/hosts", "etc").as_deref(),
+            Some("file:///etc/hosts")
+        );
+        assert_eq!(
+            url_at("HTTP://EXAMPLE.COM", "EX").as_deref(),
+            Some("HTTP://EXAMPLE.COM")
+        );
+        assert_eq!(
+            url_at("ssh://git@host/repo", "host").as_deref(),
+            Some("ssh://git@host/repo")
+        );
         assert_eq!(url_at("foo://bar", "bar"), None);
         assert_eq!(url_at("https://", "https"), None);
         assert_eq!(url_at("https://.", "https"), None);
@@ -636,20 +778,35 @@ mod tests {
     fn scheme_must_start_a_word() {
         assert_eq!(url_at("xhttps://example.com", "example"), None);
         assert_eq!(url_at("git+ssh://example.com", "example"), None);
-        assert_eq!(url_at("url=https://example.com", "example").as_deref(), Some("https://example.com"));
-        assert_eq!(url_at("a:https://example.com", "example").as_deref(), Some("https://example.com"));
+        assert_eq!(
+            url_at("url=https://example.com", "example").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            url_at("a:https://example.com", "example").as_deref(),
+            Some("https://example.com")
+        );
     }
 
     #[test]
     fn ends_at_box_drawing_and_unicode_is_kept() {
-        assert_eq!(url_at("│https://example.com│", "ex").as_deref(), Some("https://example.com"));
-        assert_eq!(url_at("https://example.com/naïve café", "ex").as_deref(), Some("https://example.com/naïve"));
+        assert_eq!(
+            url_at("│https://example.com│", "ex").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            url_at("https://example.com/naïve café", "ex").as_deref(),
+            Some("https://example.com/naïve")
+        );
     }
 
     #[test]
     fn last_scheme_before_the_pointer_wins() {
         let text = "https://a.example/?u=https://b.example";
-        assert_eq!(url_at(text, "b.example").as_deref(), Some("https://b.example"));
+        assert_eq!(
+            url_at(text, "b.example").as_deref(),
+            Some("https://b.example")
+        );
         assert_eq!(url_at(text, "a.example").as_deref(), Some(text));
     }
 
@@ -663,17 +820,32 @@ mod tests {
 
     fn urls_in(text: &str) -> Vec<String> {
         let chars: Vec<char> = text.chars().collect();
-        find_urls(&chars).into_iter().map(|r| chars[r].iter().collect()).collect()
+        find_urls(&chars)
+            .into_iter()
+            .map(|r| chars[r].iter().collect())
+            .collect()
     }
 
     #[test]
     fn every_url_in_a_text_is_found_in_order() {
         assert_eq!(
-            urls_in("see https://example.com/a, and (http://b.example/x_(y)). mailto:dev@example.com!"),
-            ["https://example.com/a", "http://b.example/x_(y)", "mailto:dev@example.com"]
+            urls_in(
+                "see https://example.com/a, and (http://b.example/x_(y)). mailto:dev@example.com!"
+            ),
+            [
+                "https://example.com/a",
+                "http://b.example/x_(y)",
+                "mailto:dev@example.com"
+            ]
         );
-        assert_eq!(urls_in("https://a.example/?u=https://b.example"), ["https://a.example/?u=https://b.example"]);
-        assert_eq!(urls_in("www.example.com a@example.com https:// xhttps://x.example"), Vec::<String>::new());
+        assert_eq!(
+            urls_in("https://a.example/?u=https://b.example"),
+            ["https://a.example/?u=https://b.example"]
+        );
+        assert_eq!(
+            urls_in("www.example.com a@example.com https:// xhttps://x.example"),
+            Vec::<String>::new()
+        );
         assert_eq!(urls_in(""), Vec::<String>::new());
         // Long runs stay linear: a long tail of brackets is trimmed in one pass.
         let long = format!("https://example.com/{}", ")".repeat(100_000));
@@ -700,8 +872,15 @@ mod tests {
         let out = dir.join("opened");
         let script = dir.join("record.cmd");
         // `%1` is the first argument as given (quotes and all), `%2` the second.
-        std::fs::write(&script, format!("@echo %1^|%2> \"{}\"
-", out.display())).unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "@echo %1^|%2> \"{}\"
+",
+                out.display()
+            ),
+        )
+        .unwrap();
 
         let uri = "https://example.com/a b?c=1&d='e'";
         run_opener(&script.display().to_string(), uri).unwrap();
@@ -709,7 +888,10 @@ mod tests {
         assert_eq!(recorded.trim_end(), format!("\"{uri}\"|"));
 
         let mut refused = open_with(script.display().to_string(), "-rf".into());
-        assert!(matches!(refused.try_recv(), Ok(Some(Err(OpenError::Refused(Refusal::NoScheme))))));
+        assert!(matches!(
+            refused.try_recv(),
+            Ok(Some(Err(OpenError::Refused(Refusal::NoScheme))))
+        ));
     }
 
     #[cfg(unix)]
@@ -720,7 +902,10 @@ mod tests {
         let script = dir.join("record");
         crate::test_support::write_executable(
             &script,
-            &format!("#!/bin/sh\nprintf '%s|%s' \"$#\" \"$1\" > '{}'\n", out.display()),
+            &format!(
+                "#!/bin/sh\nprintf '%s|%s' \"$#\" \"$1\" > '{}'\n",
+                out.display()
+            ),
         );
 
         let uri = "https://example.com/a b?c=1&d='e'";
@@ -728,7 +913,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("1|{uri}"));
 
         let mut refused = open_with(script.display().to_string(), "-rf".into());
-        assert!(matches!(refused.try_recv(), Ok(Some(Err(OpenError::Refused(Refusal::NoScheme))))));
+        assert!(matches!(
+            refused.try_recv(),
+            Ok(Some(Err(OpenError::Refused(Refusal::NoScheme))))
+        ));
     }
 
     // ---- what a click does ----------------------------------------------------
@@ -755,8 +943,14 @@ mod tests {
             }
             // The name decides, not what follows it: OSC 8 URIs come as
             // their program wrote them.
-            assert_eq!(plan("MailTo:dev@example.com", HERE, windows), open_plan("MailTo:dev@example.com"));
-            assert_eq!(plan("https:example.com", HERE, windows), open_plan("https:example.com"));
+            assert_eq!(
+                plan("MailTo:dev@example.com", HERE, windows),
+                open_plan("MailTo:dev@example.com")
+            );
+            assert_eq!(
+                plan("https:example.com", HERE, windows),
+                open_plan("https:example.com")
+            );
         }
     }
 
@@ -777,7 +971,11 @@ mod tests {
         ];
         for windows in [false, true] {
             for (link, scheme) in cases {
-                assert_eq!(plan(link, HERE, windows), refused(Refusal::Scheme(scheme.to_string())), "{link}");
+                assert_eq!(
+                    plan(link, HERE, windows),
+                    refused(Refusal::Scheme(scheme.to_string())),
+                    "{link}"
+                );
             }
         }
     }
@@ -785,8 +983,21 @@ mod tests {
     #[test]
     fn a_link_with_no_scheme_or_with_a_control_character_is_refused() {
         for windows in [false, true] {
-            for link in ["example.com/x", "-rf", "/etc/hosts", ":x", "1http://x", "", "https://example.com/\nrm", "file:///a\x1b[31m"] {
-                assert_eq!(plan(link, HERE, windows), refused(Refusal::NoScheme), "{link:?}");
+            for link in [
+                "example.com/x",
+                "-rf",
+                "/etc/hosts",
+                ":x",
+                "1http://x",
+                "",
+                "https://example.com/\nrm",
+                "file:///a\x1b[31m",
+            ] {
+                assert_eq!(
+                    plan(link, HERE, windows),
+                    refused(Refusal::NoScheme),
+                    "{link:?}"
+                );
             }
         }
     }
@@ -807,12 +1018,22 @@ mod tests {
         ];
         for windows in [false, true] {
             for (link, host) in cases {
-                assert_eq!(plan(link, HERE, windows), refused(Refusal::OtherHost(host.to_string())), "{link}");
+                assert_eq!(
+                    plan(link, HERE, windows),
+                    refused(Refusal::OtherHost(host.to_string())),
+                    "{link}"
+                );
             }
         }
         // With no name of its own, this machine is only `localhost`.
-        assert_eq!(plan("file://mybox/etc/hosts", "", false), refused(Refusal::OtherHost("mybox".into())));
-        assert_eq!(plan("file://localhost/etc/hosts", "", false), open_plan("file://localhost/etc/hosts"));
+        assert_eq!(
+            plan("file://mybox/etc/hosts", "", false),
+            refused(Refusal::OtherHost("mybox".into()))
+        );
+        assert_eq!(
+            plan("file://localhost/etc/hosts", "", false),
+            open_plan("file://localhost/etc/hosts")
+        );
     }
 
     #[test]
@@ -840,10 +1061,16 @@ mod tests {
     fn a_windows_file_link_is_revealed_by_its_path() {
         let cases = [
             ("file:///C:/Users/me/tool.exe", r"C:\Users\me\tool.exe"),
-            ("file://localhost/C:/Users/me/tool.exe", r"C:\Users\me\tool.exe"),
+            (
+                "file://localhost/C:/Users/me/tool.exe",
+                r"C:\Users\me\tool.exe",
+            ),
             ("file://MYBOX/c:/Users/me/tool.exe", r"c:\Users\me\tool.exe"),
             ("FILE:///C:/Users/me/tool.exe", r"C:\Users\me\tool.exe"),
-            ("file:///C:/My%20Files/caf%C3%A9.txt", r"C:\My Files\café.txt"),
+            (
+                "file:///C:/My%20Files/caf%C3%A9.txt",
+                r"C:\My Files\café.txt",
+            ),
             ("file:///C:/My Files/a.txt", r"C:\My Files\a.txt"),
             (r"file:///C:\Users\me\tool.exe", r"C:\Users\me\tool.exe"),
             ("file:C:/Users/me/tool.exe", r"C:\Users\me\tool.exe"),
@@ -858,7 +1085,11 @@ mod tests {
             ("file:///C:/%FF%FE", r"C:\%FF%FE"),
         ];
         for (link, path) in cases {
-            assert_eq!(plan(link, HERE, true), Plan::Reveal(path.to_string()), "{link}");
+            assert_eq!(
+                plan(link, HERE, true),
+                Plan::Reveal(path.to_string()),
+                "{link}"
+            );
         }
     }
 
@@ -916,7 +1147,11 @@ mod tests {
             (r"file:///\Device\Mup\h\s", "Device"),
         ];
         for (link, host) in cases {
-            assert_eq!(plan(link, HERE, true), refused(Refusal::OtherHost(host.to_string())), "{link}");
+            assert_eq!(
+                plan(link, HERE, true),
+                refused(Refusal::OtherHost(host.to_string())),
+                "{link}"
+            );
         }
     }
 
@@ -989,7 +1224,10 @@ mod tests {
             assert_eq!(plan(link, HERE, true), refused(Refusal::NoDrive), "{link}");
         }
         // Elsewhere a path needs no drive.
-        assert_eq!(plan("file:///etc/hosts", HERE, false), open_plan("file:///etc/hosts"));
+        assert_eq!(
+            plan("file:///etc/hosts", HERE, false),
+            open_plan("file:///etc/hosts")
+        );
     }
 
     /// A quote or a space in a link would let it end the argument its
@@ -997,13 +1235,28 @@ mod tests {
     #[test]
     fn quotes_and_whitespace_in_a_link_are_percent_encoded() {
         let cases = [
-            (r#"https://example.com/" --flag"#, "https://example.com/%22%20--flag"),
-            ("https://example.com/a b?c=1&d='e'", "https://example.com/a%20b?c=1&d='e'"),
+            (
+                r#"https://example.com/" --flag"#,
+                "https://example.com/%22%20--flag",
+            ),
+            (
+                "https://example.com/a b?c=1&d='e'",
+                "https://example.com/a%20b?c=1&d='e'",
+            ),
             // What is encoded already is left alone, and so is the rest.
-            ("https://example.com/a%20b%22c", "https://example.com/a%20b%22c"),
-            ("https://example.com/naïve/100%", "https://example.com/naïve/100%"),
+            (
+                "https://example.com/a%20b%22c",
+                "https://example.com/a%20b%22c",
+            ),
+            (
+                "https://example.com/naïve/100%",
+                "https://example.com/naïve/100%",
+            ),
             // Any whitespace, not only the ASCII space.
-            ("https://example.com/a\u{a0}b\u{3000}c", "https://example.com/a%C2%A0b%E3%80%80c"),
+            (
+                "https://example.com/a\u{a0}b\u{3000}c",
+                "https://example.com/a%C2%A0b%E3%80%80c",
+            ),
             ("mailto:a b@example.com", "mailto:a%20b@example.com"),
         ];
         for windows in [false, true] {
@@ -1012,14 +1265,20 @@ mod tests {
             }
         }
         // A `file:` link that opens (elsewhere than Windows) is encoded too.
-        assert_eq!(plan("file:///home/me/My Files/a.txt", HERE, false), open_plan("file:///home/me/My%20Files/a.txt"));
+        assert_eq!(
+            plan("file:///home/me/My Files/a.txt", HERE, false),
+            open_plan("file:///home/me/My%20Files/a.txt")
+        );
     }
 
     /// What the tab says of each refusal: the link, then why.
     #[test]
     fn each_refusal_names_the_link_and_its_cause() {
         let says = |uri: &str, refusal: Refusal| failure_text(uri, &OpenError::Refused(refusal));
-        assert_eq!(says("-rf", Refusal::NoScheme), "couldn't open -rf: it has no URI scheme");
+        assert_eq!(
+            says("-rf", Refusal::NoScheme),
+            "couldn't open -rf: it has no URI scheme"
+        );
         assert_eq!(
             says("ms-settings:privacy", Refusal::Scheme("ms-settings".into())),
             "couldn't open ms-settings:privacy: its scheme (ms-settings) isn't one Brindle opens"
@@ -1041,7 +1300,10 @@ mod tests {
             Ok(Some(Err(error))) => failure_text(uri, &error),
             other => panic!("{uri} wasn't refused at once: {other:?}"),
         };
-        assert_eq!(refused("example.com/x"), "couldn't open example.com/x: it has no URI scheme");
+        assert_eq!(
+            refused("example.com/x"),
+            "couldn't open example.com/x: it has no URI scheme"
+        );
         assert_eq!(
             refused("ms-settings:privacy"),
             "couldn't open ms-settings:privacy: its scheme (ms-settings) isn't one Brindle opens"
@@ -1060,13 +1322,25 @@ mod tests {
     #[test]
     fn a_missing_program_names_it_and_the_error() {
         let error = std::io::Error::new(std::io::ErrorKind::NotFound, "no such file or directory");
-        let text = failure_text("https://example.com", &OpenError::NotStarted { program: "xdg-open".into(), error });
-        assert_eq!(text, "couldn't open https://example.com: couldn't run xdg-open: no such file or directory");
+        let text = failure_text(
+            "https://example.com",
+            &OpenError::NotStarted {
+                program: "xdg-open".into(),
+                error,
+            },
+        );
+        assert_eq!(
+            text,
+            "couldn't open https://example.com: couldn't run xdg-open: no such file or directory"
+        );
     }
 
     #[test]
     fn an_exit_status_is_named() {
-        let failed = |code| OpenError::Failed { program: "xdg-open".into(), code };
+        let failed = |code| OpenError::Failed {
+            program: "xdg-open".into(),
+            code,
+        };
         assert_eq!(
             failure_text("https://example.com", &failed(Some(4))),
             "couldn't open https://example.com: xdg-open exited with status 4"
@@ -1088,8 +1362,15 @@ mod tests {
         let script = dir.join("fail");
         crate::test_support::write_executable(&script, "#!/bin/sh\nexit 4\n");
         let error = run_opener(&script.display().to_string(), "https://example.com").unwrap_err();
-        assert!(matches!(error, OpenError::Failed { code: Some(4), .. }), "{error:?}");
-        let error = run_opener(&dir.join("missing").display().to_string(), "https://example.com").unwrap_err();
+        assert!(
+            matches!(error, OpenError::Failed { code: Some(4), .. }),
+            "{error:?}"
+        );
+        let error = run_opener(
+            &dir.join("missing").display().to_string(),
+            "https://example.com",
+        )
+        .unwrap_err();
         assert!(matches!(error, OpenError::NotStarted { .. }), "{error:?}");
     }
 
@@ -1097,13 +1378,29 @@ mod tests {
     /// block selection, and alt alone or no modifier leaves links alone.
     #[test]
     fn links_take_ctrl_without_alt() {
-        let held =
-            |control: bool, alt: bool, shift: bool| gpui::Modifiers { control, alt, shift, ..Default::default() };
+        let held = |control: bool, alt: bool, shift: bool| gpui::Modifiers {
+            control,
+            alt,
+            shift,
+            ..Default::default()
+        };
         for shift in [false, true] {
-            assert!(!wants_links(&held(false, false, shift)), "none, shift {shift}");
-            assert!(wants_links(&held(true, false, shift)), "ctrl, shift {shift}");
-            assert!(!wants_links(&held(false, true, shift)), "alt, shift {shift}");
-            assert!(!wants_links(&held(true, true, shift)), "ctrl-alt, shift {shift}");
+            assert!(
+                !wants_links(&held(false, false, shift)),
+                "none, shift {shift}"
+            );
+            assert!(
+                wants_links(&held(true, false, shift)),
+                "ctrl, shift {shift}"
+            );
+            assert!(
+                !wants_links(&held(false, true, shift)),
+                "alt, shift {shift}"
+            );
+            assert!(
+                !wants_links(&held(true, true, shift)),
+                "ctrl-alt, shift {shift}"
+            );
         }
     }
 
@@ -1113,11 +1410,22 @@ mod tests {
     #[test]
     fn plan_here_plans_for_this_machine() {
         let windows = cfg!(windows);
-        for link in ["https://example.com/a", "mailto:dev@example.com", "javascript:void", "file://otherhost/x"] {
+        for link in [
+            "https://example.com/a",
+            "mailto:dev@example.com",
+            "javascript:void",
+            "file://otherhost/x",
+        ] {
             assert_eq!(plan_here(link), plan(link, this_host(), windows), "{link}");
         }
-        assert_eq!(plan_here("https://example.com/a"), Plan::Open("https://example.com/a".into()));
-        assert_eq!(plan_here("javascript:void"), Plan::Refuse(Refusal::Scheme("javascript".into())));
+        assert_eq!(
+            plan_here("https://example.com/a"),
+            Plan::Open("https://example.com/a".into())
+        );
+        assert_eq!(
+            plan_here("javascript:void"),
+            Plan::Refuse(Refusal::Scheme("javascript".into()))
+        );
         let local = plan_here("file:///etc/hosts");
         match windows {
             true => assert_eq!(local, Plan::Refuse(Refusal::NoDrive)),

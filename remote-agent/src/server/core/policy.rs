@@ -37,15 +37,15 @@ use std::time::{Duration, Instant};
 use brindle_remote_protocol::client::{
     Hello, MAX_STARTING_OPTIONS, MAX_STARTING_TEXT, Policy, StartingOption, StartingValue, ToCore,
 };
-use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_remote_protocol::holder::{MAX_CHECKPOINT_LEN, SpawnMode};
+use brindle_remote_protocol::{RequestId, SessionId};
 use brindle_transcript::PAGE_BYTES;
 
 use super::clients::ClientToken;
 use super::sessions::{CHECKPOINT_AFTER, Life, Ownership, RestartStage};
+use super::{CLIENT_QUEUE_HIGH, CLIENT_QUEUE_LOW, MAX_LINGER, RECONNECT_GRACE, UNUSED_LIMIT};
 use crate::acp::checkpoint::{Written, WrittenChanges};
 use crate::acp::reduce::Moment;
-use super::{CLIENT_QUEUE_HIGH, CLIENT_QUEUE_LOW, MAX_LINGER, RECONNECT_GRACE, UNUSED_LIMIT};
 use crate::pty::Foreground;
 use crate::server::event_loop::Token;
 
@@ -100,7 +100,9 @@ pub(super) struct Tick {
 pub(super) enum Accept {
     No,
     /// From now on; with `grace`, the grace period started too.
-    Now { grace: bool },
+    Now {
+        grace: bool,
+    },
 }
 
 /// What is ending the core, for [`Lifecycle::should_exit`].
@@ -108,7 +110,9 @@ pub(super) enum Accept {
 pub(super) enum Ending {
     No,
     /// A `STOP`: it exits once every session has ended.
-    Stopping { sessions_left: bool },
+    Stopping {
+        sessions_left: bool,
+    },
     /// A `STEP_DOWN`: it exits at once, for the next core.
     SteppingDown,
 }
@@ -178,8 +182,14 @@ impl Lifecycle {
     /// `STOP` has ended every session, or after [`UNUSED_LIMIT`] idle.
     pub(super) fn should_exit(&self, now: Instant, ending: Ending) -> bool {
         match ending {
-            Ending::SteppingDown | Ending::Stopping { sessions_left: false } => true,
-            Ending::Stopping { sessions_left: true } | Ending::No => self
+            Ending::SteppingDown
+            | Ending::Stopping {
+                sessions_left: false,
+            } => true,
+            Ending::Stopping {
+                sessions_left: true,
+            }
+            | Ending::No => self
                 .idle_since
                 .is_some_and(|since| now.duration_since(since) >= UNUSED_LIMIT),
         }
@@ -526,11 +536,17 @@ pub(super) fn grace_fate(policy: Policy, life: &Life) -> GraceFate {
             Policy::Kill | Policy::Detach,
         ) => GraceFate::Forget,
         (
-            Life::Starting { .. } | Life::Restarting { .. } | Life::Running { .. } | Life::HungUp { .. },
+            Life::Starting { .. }
+            | Life::Restarting { .. }
+            | Life::Running { .. }
+            | Life::HungUp { .. },
             Policy::Kill,
         ) => GraceFate::HangUp,
         (
-            Life::Starting { .. } | Life::Restarting { .. } | Life::Running { .. } | Life::HungUp { .. },
+            Life::Starting { .. }
+            | Life::Restarting { .. }
+            | Life::Running { .. }
+            | Life::HungUp { .. },
             Policy::Detach,
         ) => GraceFate::LeaveDetached,
     }
@@ -586,13 +602,11 @@ pub(super) fn lost_fate(life: &Life, kind: SessionKind, attached: bool) -> LostF
         Life::Starting { .. } if attached => LostFate::Requeue,
         Life::Starting { .. } => LostFate::Forget,
         Life::ExitedAwaitingOwner { .. } => LostFate::KeepExit,
-        Life::Running { .. } | Life::HungUp { .. } => {
-            match kind {
-                SessionKind::Agent => LostFate::AgentLost,
-                SessionKind::Terminal if attached => LostFate::ReportLost,
-                SessionKind::Terminal => LostFate::Exited,
-            }
-        }
+        Life::Running { .. } | Life::HungUp { .. } => match kind {
+            SessionKind::Agent => LostFate::AgentLost,
+            SessionKind::Terminal if attached => LostFate::ReportLost,
+            SessionKind::Terminal => LostFate::Exited,
+        },
     }
 }
 
@@ -863,7 +877,9 @@ pub(super) fn agent_fetch_refusal(
     if !session.attached_here {
         return Some(FetchRefusal::NotAttached(id));
     }
-    session.replay_pending.then_some(FetchRefusal::ReplayPending(id))
+    session
+        .replay_pending
+        .then_some(FetchRefusal::ReplayPending(id))
 }
 
 /// Why a `SPAWN_AGENT` of `command` with starting values `options` is
@@ -871,7 +887,10 @@ pub(super) fn agent_fetch_refusal(
 /// default, so it needs a command, and its starting values keep the
 /// protocol's bounds (OpenSpec change `agents-option-defaults`, decision
 /// 11).
-pub(super) fn agent_spawn_refusal(command: &str, options: &[StartingOption]) -> Option<&'static str> {
+pub(super) fn agent_spawn_refusal(
+    command: &str,
+    options: &[StartingOption],
+) -> Option<&'static str> {
     if command.trim().is_empty() {
         return Some("an agent session needs a command");
     }
@@ -963,7 +982,11 @@ pub(super) struct NeedsAgentProtocol(AgentRequest);
 
 impl fmt::Display for NeedsAgentProtocol {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} needs client protocol {AGENT_PROTOCOL}", self.0.name())
+        write!(
+            f,
+            "{} needs client protocol {AGENT_PROTOCOL}",
+            self.0.name()
+        )
     }
 }
 
@@ -1016,18 +1039,26 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
             gated(AgentRequest::Prompt, Some(prompt.req), Some(prompt.session))
         }
         ToCore::AgentCancel(target) => gated(AgentRequest::Cancel, None, Some(target.session)),
-        ToCore::AgentPermission(answer) => {
-            gated(AgentRequest::Permission, Some(answer.req), Some(answer.session))
-        }
-        ToCore::AgentUnqueue(request) => {
-            gated(AgentRequest::Unqueue, Some(request.req), Some(request.session))
-        }
-        ToCore::AgentResend(request) => {
-            gated(AgentRequest::Resend, Some(request.req), Some(request.session))
-        }
-        ToCore::AgentRestart(restart) => {
-            gated(AgentRequest::Restart, Some(restart.req), Some(restart.session))
-        }
+        ToCore::AgentPermission(answer) => gated(
+            AgentRequest::Permission,
+            Some(answer.req),
+            Some(answer.session),
+        ),
+        ToCore::AgentUnqueue(request) => gated(
+            AgentRequest::Unqueue,
+            Some(request.req),
+            Some(request.session),
+        ),
+        ToCore::AgentResend(request) => gated(
+            AgentRequest::Resend,
+            Some(request.req),
+            Some(request.session),
+        ),
+        ToCore::AgentRestart(restart) => gated(
+            AgentRequest::Restart,
+            Some(restart.req),
+            Some(restart.session),
+        ),
         ToCore::AgentLogin(login) => {
             gated(AgentRequest::Login, Some(login.req), Some(login.session))
         }
@@ -1041,23 +1072,33 @@ pub(super) fn agent_request(message: &ToCore) -> Option<Gated> {
         ToCore::AgentSetOption(set) => {
             gated(AgentRequest::SetOption, Some(set.req), Some(set.session))
         }
-        ToCore::AgentUploadBegin(begin) => {
-            gated(AgentRequest::UploadBegin, Some(begin.req), Some(begin.session))
+        ToCore::AgentUploadBegin(begin) => gated(
+            AgentRequest::UploadBegin,
+            Some(begin.req),
+            Some(begin.session),
+        ),
+        ToCore::AgentUploadChunk(chunk) => {
+            gated(AgentRequest::UploadChunk, None, Some(chunk.session))
         }
-        ToCore::AgentUploadChunk(chunk) => gated(AgentRequest::UploadChunk, None, Some(chunk.session)),
-        ToCore::AgentUploadEnd(end) => gated(AgentRequest::UploadEnd, Some(end.req), Some(end.session)),
-        ToCore::AgentReadAttachment(read) => {
-            gated(AgentRequest::ReadAttachment, Some(read.req), Some(read.session))
+        ToCore::AgentUploadEnd(end) => {
+            gated(AgentRequest::UploadEnd, Some(end.req), Some(end.session))
         }
+        ToCore::AgentReadAttachment(read) => gated(
+            AgentRequest::ReadAttachment,
+            Some(read.req),
+            Some(read.session),
+        ),
         ToCore::AgentFindFiles(find) => {
             gated(AgentRequest::FindFiles, Some(find.req), Some(find.session))
         }
         ToCore::AgentSetTitle(set) => {
             gated(AgentRequest::SetTitle, Some(set.req), Some(set.session))
         }
-        ToCore::AgentDismissPlan(dismiss) => {
-            gated(AgentRequest::DismissPlan, Some(dismiss.req), Some(dismiss.session))
-        }
+        ToCore::AgentDismissPlan(dismiss) => gated(
+            AgentRequest::DismissPlan,
+            Some(dismiss.req),
+            Some(dismiss.session),
+        ),
     }
 }
 
@@ -1218,8 +1259,14 @@ mod tests {
         };
         assert_eq!(life.tick(t0, adopting).accept, Accept::No);
         assert!(!life.accepting());
-        let done = Seen { busy: true, ..QUIET };
-        assert_eq!(life.tick(t0 + secs(1), done).accept, Accept::Now { grace: false });
+        let done = Seen {
+            busy: true,
+            ..QUIET
+        };
+        assert_eq!(
+            life.tick(t0 + secs(1), done).accept,
+            Accept::Now { grace: false }
+        );
         assert!(life.accepting());
         // Once.
         assert_eq!(life.tick(t0 + secs(2), done).accept, Accept::No);
@@ -1236,28 +1283,53 @@ mod tests {
             ..QUIET
         };
         let tick = life.tick(t0, awaiting);
-        assert_eq!(tick, Tick { accept: Accept::Now { grace: true }, end_grace: false });
+        assert_eq!(
+            tick,
+            Tick {
+                accept: Accept::Now { grace: true },
+                end_grace: false
+            }
+        );
         let before = t0 + RECONNECT_GRACE - Duration::from_millis(1);
         assert!(!life.tick(before, awaiting).end_grace);
         assert!(life.tick(t0 + RECONNECT_GRACE, awaiting).end_grace);
-        assert!(!life.tick(t0 + RECONNECT_GRACE + secs(1), awaiting).end_grace);
+        assert!(
+            !life
+                .tick(t0 + RECONNECT_GRACE + secs(1), awaiting)
+                .end_grace
+        );
 
         // Without an owner to wait for there is none.
         let mut life = Lifecycle::new();
-        life.tick(t0, Seen { busy: true, ..QUIET });
+        life.tick(
+            t0,
+            Seen {
+                busy: true,
+                ..QUIET
+            },
+        );
         assert!(!life.tick(t0 + secs(60), QUIET).end_grace);
     }
 
     #[test]
     fn a_holder_adopted_later_gives_its_owners_a_grace_period_of_their_own() {
         let t0 = Instant::now();
-        let busy = Seen { busy: true, ..QUIET };
+        let busy = Seen {
+            busy: true,
+            ..QUIET
+        };
 
         // While adopting, the grace period that starts with accepting is
         // theirs.
         let mut life = Lifecycle::new();
         life.holder_adopted(t0);
-        life.tick(t0 + secs(1), Seen { startup_adopted: false, ..busy });
+        life.tick(
+            t0 + secs(1),
+            Seen {
+                startup_adopted: false,
+                ..busy
+            },
+        );
         assert!(!life.tick(t0 + RECONNECT_GRACE + secs(1), busy).end_grace);
         assert!(!life.tick(t0 + secs(60), busy).end_grace);
 
@@ -1270,7 +1342,13 @@ mod tests {
 
         // A later one never shortens one already running.
         let mut life = Lifecycle::new();
-        life.tick(t0, Seen { awaiting_owner: true, ..busy });
+        life.tick(
+            t0,
+            Seen {
+                awaiting_owner: true,
+                ..busy
+            },
+        );
         life.holder_adopted(t0 + secs(5));
         life.holder_adopted(t0 + secs(1));
         assert!(!life.tick(t0 + RECONNECT_GRACE, busy).end_grace);
@@ -1281,7 +1359,13 @@ mod tests {
     fn an_idle_core_exits_after_the_unused_limit() {
         let t0 = Instant::now();
         let mut life = Lifecycle::new();
-        life.tick(t0, Seen { busy: true, ..QUIET });
+        life.tick(
+            t0,
+            Seen {
+                busy: true,
+                ..QUIET
+            },
+        );
         assert!(!life.should_exit(t0 + secs(60), Ending::No), "busy");
         // Idle from its first idle tick.
         life.tick(t0 + secs(1), QUIET);
@@ -1290,7 +1374,13 @@ mod tests {
         assert!(!life.should_exit(limit - Duration::from_millis(1), Ending::No));
         assert!(life.should_exit(limit, Ending::No));
         // Anything busy starts it over.
-        life.tick(t0 + secs(3), Seen { busy: true, ..QUIET });
+        life.tick(
+            t0 + secs(3),
+            Seen {
+                busy: true,
+                ..QUIET
+            },
+        );
         assert!(!life.should_exit(limit, Ending::No));
         life.tick(t0 + secs(4), QUIET);
         assert!(!life.should_exit(limit, Ending::No));
@@ -1298,7 +1388,13 @@ mod tests {
 
         // A core still adopting is idle too.
         let mut life = Lifecycle::new();
-        life.tick(t0, Seen { startup_adopted: false, ..QUIET });
+        life.tick(
+            t0,
+            Seen {
+                startup_adopted: false,
+                ..QUIET
+            },
+        );
         assert!(life.should_exit(t0 + UNUSED_LIMIT, Ending::No));
     }
 
@@ -1306,11 +1402,27 @@ mod tests {
     fn a_stop_exits_once_the_sessions_ended_and_a_step_down_at_once() {
         let t0 = Instant::now();
         let mut life = Lifecycle::new();
-        life.tick(t0, Seen { busy: true, ..QUIET });
+        life.tick(
+            t0,
+            Seen {
+                busy: true,
+                ..QUIET
+            },
+        );
         let cases = [
             (Ending::SteppingDown, true),
-            (Ending::Stopping { sessions_left: false }, true),
-            (Ending::Stopping { sessions_left: true }, false),
+            (
+                Ending::Stopping {
+                    sessions_left: false,
+                },
+                true,
+            ),
+            (
+                Ending::Stopping {
+                    sessions_left: true,
+                },
+                false,
+            ),
             (Ending::No, false),
         ];
         for (ending, exits) in cases {
@@ -1319,7 +1431,9 @@ mod tests {
         // A stopping core with sessions left still exits when idle long
         // enough, as any core does.
         life.tick(t0, QUIET);
-        let stopping = Ending::Stopping { sessions_left: true };
+        let stopping = Ending::Stopping {
+            sessions_left: true,
+        };
         assert!(life.should_exit(t0 + UNUSED_LIMIT, stopping));
     }
 
@@ -1343,7 +1457,10 @@ mod tests {
         for (protocol, hello, linger, process_info) in cases {
             assert_eq!(
                 client_options(protocol, &hello),
-                ClientOptions { linger, process_info },
+                ClientOptions {
+                    linger,
+                    process_info
+                },
                 "{protocol} {hello:?}"
             );
         }
@@ -1368,7 +1485,11 @@ mod tests {
             (false, CLIENT_QUEUE_LOW - 1, None),
         ];
         for (over, queued, mark) in cases {
-            assert_eq!(queue_mark(over, queued), mark, "over {over}, {queued} queued");
+            assert_eq!(
+                queue_mark(over, queued),
+                mark,
+                "over {over}, {queued} queued"
+            );
         }
     }
 
@@ -1381,7 +1502,11 @@ mod tests {
             (true, true, true),
         ];
         for (over, failed, taken) in cases {
-            assert_eq!(takes_frames(over, failed), taken, "over {over}, failed {failed}");
+            assert_eq!(
+                takes_frames(over, failed),
+                taken,
+                "over {over}, failed {failed}"
+            );
         }
     }
 
@@ -1393,7 +1518,11 @@ mod tests {
             Stage::Connected => None,
             Stage::Adopting { .. } | Stage::Adopted { .. } => Some(3),
         };
-        HolderView { named, stage, protocol }
+        HolderView {
+            named,
+            stage,
+            protocol,
+        }
     }
 
     const MODES: [SpawnMode; 2] = [SpawnMode::Pty, SpawnMode::Pipes];
@@ -1406,9 +1535,18 @@ mod tests {
         // Its files may name another build than its WELCOME.
         let renamed = holder(Some("b0"), Stage::Adopted { build: "b1" });
         for mode in MODES {
-            assert_eq!(placement(&[other, own], "b1", false, mode), Placement::Spawn(1));
-            assert_eq!(placement(&[renamed, own], "b1", true, mode), Placement::Spawn(0));
-            assert_eq!(placement(&[adopting, own], "b1", false, mode), Placement::Spawn(1));
+            assert_eq!(
+                placement(&[other, own], "b1", false, mode),
+                Placement::Spawn(1)
+            );
+            assert_eq!(
+                placement(&[renamed, own], "b1", true, mode),
+                Placement::Spawn(0)
+            );
+            assert_eq!(
+                placement(&[adopting, own], "b1", false, mode),
+                Placement::Spawn(1)
+            );
         }
     }
 
@@ -1420,11 +1558,23 @@ mod tests {
             protocol: Some(2),
         };
         let own = holder(Some("b1"), Stage::Adopted { build: "b1" });
-        assert_eq!(placement(&[old, own], "b1", false, SpawnMode::Pipes), Placement::Spawn(1));
-        assert_eq!(placement(&[old], "b1", false, SpawnMode::Pipes), Placement::Start);
-        assert_eq!(placement(&[old], "b1", true, SpawnMode::Pipes), Placement::Wait);
+        assert_eq!(
+            placement(&[old, own], "b1", false, SpawnMode::Pipes),
+            Placement::Spawn(1)
+        );
+        assert_eq!(
+            placement(&[old], "b1", false, SpawnMode::Pipes),
+            Placement::Start
+        );
+        assert_eq!(
+            placement(&[old], "b1", true, SpawnMode::Pipes),
+            Placement::Wait
+        );
         // A terminal's spawn goes to it as before.
-        assert_eq!(placement(&[old, own], "b1", false, SpawnMode::Pty), Placement::Spawn(0));
+        assert_eq!(
+            placement(&[old, own], "b1", false, SpawnMode::Pty),
+            Placement::Spawn(0)
+        );
     }
 
     #[test]
@@ -1464,10 +1614,22 @@ mod tests {
             (vec![holder(Some("b1"), Stage::Connected)], true),
             (vec![holder(Some("b0"), Stage::Connected)], false),
             (vec![holder(None, Stage::Connected)], false),
-            (vec![holder(Some("b0"), Stage::Adopting { build: "b1" })], true),
-            (vec![holder(Some("b1"), Stage::Adopting { build: "b0" })], false),
-            (vec![holder(Some("b1"), Stage::Adopted { build: "b1" })], true),
-            (vec![holder(Some("b1"), Stage::Adopted { build: "b0" })], false),
+            (
+                vec![holder(Some("b0"), Stage::Adopting { build: "b1" })],
+                true,
+            ),
+            (
+                vec![holder(Some("b1"), Stage::Adopting { build: "b0" })],
+                false,
+            ),
+            (
+                vec![holder(Some("b1"), Stage::Adopted { build: "b1" })],
+                true,
+            ),
+            (
+                vec![holder(Some("b1"), Stage::Adopted { build: "b0" })],
+                false,
+            ),
         ];
         for (holders, reached) in cases {
             assert_eq!(holder_reached(&holders, "b1"), reached, "{holders:?}");
@@ -1525,14 +1687,23 @@ mod tests {
     /// One of each kind of life.
     fn lives() -> [Life; 9] {
         [
-            Life::Starting { spawn: spawn(), hung_up: false },
-            Life::Starting { spawn: spawn(), hung_up: true },
+            Life::Starting {
+                spawn: spawn(),
+                hung_up: false,
+            },
+            Life::Starting {
+                spawn: spawn(),
+                hung_up: true,
+            },
             restarting(RestartStage::Waiting),
             restarting(RestartStage::Placed { hung_up: false }),
             restarting(RestartStage::Placed { hung_up: true }),
             Life::Running { pid: pid(9) },
             Life::HungUp { pid: pid(9) },
-            Life::ExitedAwaitingOwner { code: Some(0), pid: Some(pid(9)) },
+            Life::ExitedAwaitingOwner {
+                code: Some(0),
+                pid: Some(pid(9)),
+            },
             Life::AgentEnded { code: Some(1) },
         ]
     }
@@ -1542,33 +1713,54 @@ mod tests {
     #[test]
     fn a_placed_restart_with_its_client_attached_is_placed_again() {
         let placed = restarting(RestartStage::Placed { hung_up: false });
-        assert_eq!(lost_fate(&placed, SessionKind::Agent, true), LostFate::PlaceAgain);
+        assert_eq!(
+            lost_fate(&placed, SessionKind::Agent, true),
+            LostFate::PlaceAgain
+        );
     }
 
     #[test]
     fn a_placed_restart_with_no_client_ends_as_lost() {
         let placed = restarting(RestartStage::Placed { hung_up: false });
-        assert_eq!(lost_fate(&placed, SessionKind::Agent, false), LostFate::EndRestart);
+        assert_eq!(
+            lost_fate(&placed, SessionKind::Agent, false),
+            LostFate::EndRestart
+        );
         // Hung up, it ends even with its client there.
         let hung_up = restarting(RestartStage::Placed { hung_up: true });
-        assert_eq!(lost_fate(&hung_up, SessionKind::Agent, true), LostFate::EndRestart);
-        assert_eq!(lost_fate(&hung_up, SessionKind::Agent, false), LostFate::EndRestart);
+        assert_eq!(
+            lost_fate(&hung_up, SessionKind::Agent, true),
+            LostFate::EndRestart
+        );
+        assert_eq!(
+            lost_fate(&hung_up, SessionKind::Agent, false),
+            LostFate::EndRestart
+        );
     }
 
     #[test]
     fn a_waiting_restart_is_untouched_by_a_holders_loss() {
         for attached in [false, true] {
             let waiting = restarting(RestartStage::Waiting);
-            assert_eq!(lost_fate(&waiting, SessionKind::Agent, attached), LostFate::Unheld);
+            assert_eq!(
+                lost_fate(&waiting, SessionKind::Agent, attached),
+                LostFate::Unheld
+            );
             let ended = Life::AgentEnded { code: None };
-            assert_eq!(lost_fate(&ended, SessionKind::Agent, attached), LostFate::Unheld);
+            assert_eq!(
+                lost_fate(&ended, SessionKind::Agent, attached),
+                LostFate::Unheld
+            );
         }
     }
 
     #[test]
     fn a_starting_spawn_with_its_client_is_requeued_even_hung_up() {
         for hung_up in [false, true] {
-            let starting = Life::Starting { spawn: spawn(), hung_up };
+            let starting = Life::Starting {
+                spawn: spawn(),
+                hung_up,
+            };
             for kind in [SessionKind::Terminal, SessionKind::Agent] {
                 assert_eq!(lost_fate(&starting, kind, true), LostFate::Requeue);
                 assert_eq!(lost_fate(&starting, kind, false), LostFate::Forget);
@@ -1580,7 +1772,10 @@ mod tests {
     fn a_running_agent_is_stepped_lost() {
         for life in [Life::Running { pid: pid(9) }, Life::HungUp { pid: pid(9) }] {
             for attached in [false, true] {
-                assert_eq!(lost_fate(&life, SessionKind::Agent, attached), LostFate::AgentLost);
+                assert_eq!(
+                    lost_fate(&life, SessionKind::Agent, attached),
+                    LostFate::AgentLost
+                );
             }
         }
     }
@@ -1589,7 +1784,10 @@ mod tests {
     /// exit kept for the owner keeps its code.
     #[test]
     fn an_exit_kept_for_its_owner_outlives_its_holder() {
-        let exited = Life::ExitedAwaitingOwner { code: Some(1), pid: Some(pid(9)) };
+        let exited = Life::ExitedAwaitingOwner {
+            code: Some(1),
+            pid: Some(pid(9)),
+        };
         for kind in [SessionKind::Terminal, SessionKind::Agent] {
             for attached in [false, true] {
                 assert_eq!(lost_fate(&exited, kind, attached), LostFate::KeepExit);
@@ -1600,14 +1798,20 @@ mod tests {
     #[test]
     fn a_terminal_with_its_client_is_reported_lost() {
         for life in [Life::Running { pid: pid(9) }, Life::HungUp { pid: pid(9) }] {
-            assert_eq!(lost_fate(&life, SessionKind::Terminal, true), LostFate::ReportLost);
+            assert_eq!(
+                lost_fate(&life, SessionKind::Terminal, true),
+                LostFate::ReportLost
+            );
         }
     }
 
     #[test]
     fn a_terminal_with_no_client_ends_as_its_exit() {
         for life in [Life::Running { pid: pid(9) }, Life::HungUp { pid: pid(9) }] {
-            assert_eq!(lost_fate(&life, SessionKind::Terminal, false), LostFate::Exited);
+            assert_eq!(
+                lost_fate(&life, SessionKind::Terminal, false),
+                LostFate::Exited
+            );
         }
     }
 
@@ -1617,7 +1821,11 @@ mod tests {
         let running = Life::Running { pid: pid(9) };
         let [attached, lingering, awaiting, _] = ownerships(t0);
         for ownership in [attached, lingering, awaiting] {
-            assert_eq!(after_loss(&ownership, &running, true), AfterLoss::Keep, "{ownership:?}");
+            assert_eq!(
+                after_loss(&ownership, &running, true),
+                AfterLoss::Keep,
+                "{ownership:?}"
+            );
         }
     }
 
@@ -1626,7 +1834,10 @@ mod tests {
         let running = Life::Running { pid: pid(9) };
         let hung_up = Life::HungUp { pid: pid(9) };
         let attached = Ownership::Attached(3);
-        assert_eq!(after_loss(&attached, &running, false), AfterLoss::ReportLost);
+        assert_eq!(
+            after_loss(&attached, &running, false),
+            AfterLoss::ReportLost
+        );
         assert_eq!(after_loss(&attached, &hung_up, true), AfterLoss::ReportLost);
     }
 
@@ -1645,7 +1856,10 @@ mod tests {
     fn ownerships(t0: Instant) -> [Ownership; 4] {
         [
             Ownership::Attached(3),
-            Ownership::Lingering { until: t0, since: t0 },
+            Ownership::Lingering {
+                until: t0,
+                since: t0,
+            },
             Ownership::AwaitingOwner { since: t0 },
             Ownership::Detached { since: t0 },
         ]
@@ -1704,7 +1918,11 @@ mod tests {
             (Policy::Detach, secs(300), Fate::HangUp),
         ];
         for (policy, linger, fate) in cases {
-            assert_eq!(ended_gone_fate(policy, linger), fate, "{policy:?} {linger:?}");
+            assert_eq!(
+                ended_gone_fate(policy, linger),
+                fate,
+                "{policy:?} {linger:?}"
+            );
         }
         for life in lives() {
             let ends = matches!(life, Life::AgentEnded { .. });
@@ -1765,7 +1983,11 @@ mod tests {
             (Policy::Detach, false, secs(300), Fate::Keep),
         ];
         for (policy, starting, linger, fate) in cases {
-            assert_eq!(gone_fate(policy, starting, linger), fate, "{policy:?} {starting} {linger:?}");
+            assert_eq!(
+                gone_fate(policy, starting, linger),
+                fate,
+                "{policy:?} {starting} {linger:?}"
+            );
         }
     }
 
@@ -1774,19 +1996,36 @@ mod tests {
         let t0 = Instant::now();
         let ownerships = [
             (Ownership::Attached(3), false),
-            (Ownership::Lingering { until: t0, since: t0 }, true),
+            (
+                Ownership::Lingering {
+                    until: t0,
+                    since: t0,
+                },
+                true,
+            ),
             (Ownership::AwaitingOwner { since: t0 }, true),
             (Ownership::Detached { since: t0 }, false),
         ];
         let running = Life::Running { pid: pid(9) };
         let hung_up = Life::HungUp { pid: pid(9) };
         for (ownership, may_return) in ownerships {
-            let kept = if may_return { ExitFate::KeepForOwner } else { ExitFate::Report };
+            let kept = if may_return {
+                ExitFate::KeepForOwner
+            } else {
+                ExitFate::Report
+            };
             assert_eq!(exit_fate(&ownership, &running), kept, "{ownership:?}");
-            assert_eq!(exit_fate(&ownership, &hung_up), ExitFate::Report, "{ownership:?}");
+            assert_eq!(
+                exit_fate(&ownership, &hung_up),
+                ExitFate::Report,
+                "{ownership:?}"
+            );
         }
         // A session hung up as it started is hung up too.
-        let starting = Life::Starting { spawn: spawn(), hung_up: true };
+        let starting = Life::Starting {
+            spawn: spawn(),
+            hung_up: true,
+        };
         let awaiting = Ownership::AwaitingOwner { since: t0 };
         assert_eq!(exit_fate(&awaiting, &starting), ExitFate::Report);
     }
@@ -1824,9 +2063,18 @@ mod tests {
         let theirs = Ownership::Attached(4);
         let cases = [
             (None, Some("no session 7")),
-            (Some(view(&running, &mine)), Some("session 7 is already attached to this client")),
-            (Some(view(&hung_up, &mine)), Some("session 7 is already attached to this client")),
-            (Some(view(&running, &theirs)), Some("session 7 is attached to another client")),
+            (
+                Some(view(&running, &mine)),
+                Some("session 7 is already attached to this client"),
+            ),
+            (
+                Some(view(&hung_up, &mine)),
+                Some("session 7 is already attached to this client"),
+            ),
+            (
+                Some(view(&running, &theirs)),
+                Some("session 7 is attached to another client"),
+            ),
             (Some(view(&hung_up, &detached)), Some("session 7 is ending")),
             (Some(view(&running, &detached)), None),
         ];
@@ -1879,7 +2127,10 @@ mod tests {
             }
         }
         // On protocol 4 it is attached as a terminal is.
-        assert_eq!(attach_refusal(7, Some(agent(&running, &detached)), 3, 4), None);
+        assert_eq!(
+            attach_refusal(7, Some(agent(&running, &detached)), 3, 4),
+            None
+        );
         assert_eq!(
             attach_refusal(7, Some(agent(&running, &theirs)), 3, 4),
             Some(Refusal::AttachedElsewhere(7))
@@ -1892,7 +2143,11 @@ mod tests {
     fn agent_sessions_are_shown_only_from_protocol_4_and_terminals_always() {
         for protocol in 1..=5 {
             assert!(shown(SessionKind::Terminal, protocol));
-            assert_eq!(shown(SessionKind::Agent, protocol), protocol >= 4, "{protocol}");
+            assert_eq!(
+                shown(SessionKind::Agent, protocol),
+                protocol >= 4,
+                "{protocol}"
+            );
         }
     }
 
@@ -1908,7 +2163,10 @@ mod tests {
             owner: Some(&token),
             kind,
         };
-        let sessions = [(1, view(SessionKind::Terminal)), (2, view(SessionKind::Agent))];
+        let sessions = [
+            (1, view(SessionKind::Terminal)),
+            (2, view(SessionKind::Agent)),
+        ];
         assert_eq!(returning(&sessions, &token, 3), [1]);
         assert_eq!(returning(&sessions, &token, 4), [1, 2]);
     }
@@ -1919,22 +2177,55 @@ mod tests {
             (AgentRequest::Spawn, "SPAWN_AGENT needs client protocol 4"),
             (AgentRequest::Prompt, "AGENT_PROMPT needs client protocol 4"),
             (AgentRequest::Cancel, "AGENT_CANCEL needs client protocol 4"),
-            (AgentRequest::Permission, "AGENT_PERMISSION needs client protocol 4"),
-            (AgentRequest::Unqueue, "AGENT_UNQUEUE needs client protocol 4"),
+            (
+                AgentRequest::Permission,
+                "AGENT_PERMISSION needs client protocol 4",
+            ),
+            (
+                AgentRequest::Unqueue,
+                "AGENT_UNQUEUE needs client protocol 4",
+            ),
             (AgentRequest::Resend, "AGENT_RESEND needs client protocol 4"),
-            (AgentRequest::Restart, "AGENT_RESTART needs client protocol 4"),
+            (
+                AgentRequest::Restart,
+                "AGENT_RESTART needs client protocol 4",
+            ),
             (AgentRequest::Login, "AGENT_LOGIN needs client protocol 4"),
             (AgentRequest::Fetch, "AGENT_FETCH needs client protocol 4"),
             (AgentRequest::List, "AGENT_LIST needs client protocol 4"),
             (AgentRequest::Choose, "AGENT_CHOOSE needs client protocol 4"),
-            (AgentRequest::SetOption, "AGENT_SET_OPTION needs client protocol 4"),
-            (AgentRequest::UploadBegin, "AGENT_UPLOAD_BEGIN needs client protocol 4"),
-            (AgentRequest::UploadChunk, "AGENT_UPLOAD_CHUNK needs client protocol 4"),
-            (AgentRequest::UploadEnd, "AGENT_UPLOAD_END needs client protocol 4"),
-            (AgentRequest::ReadAttachment, "AGENT_READ_ATTACHMENT needs client protocol 4"),
-            (AgentRequest::FindFiles, "AGENT_FIND_FILES needs client protocol 4"),
-            (AgentRequest::SetTitle, "AGENT_SET_TITLE needs client protocol 4"),
-            (AgentRequest::DismissPlan, "AGENT_DISMISS_PLAN needs client protocol 4"),
+            (
+                AgentRequest::SetOption,
+                "AGENT_SET_OPTION needs client protocol 4",
+            ),
+            (
+                AgentRequest::UploadBegin,
+                "AGENT_UPLOAD_BEGIN needs client protocol 4",
+            ),
+            (
+                AgentRequest::UploadChunk,
+                "AGENT_UPLOAD_CHUNK needs client protocol 4",
+            ),
+            (
+                AgentRequest::UploadEnd,
+                "AGENT_UPLOAD_END needs client protocol 4",
+            ),
+            (
+                AgentRequest::ReadAttachment,
+                "AGENT_READ_ATTACHMENT needs client protocol 4",
+            ),
+            (
+                AgentRequest::FindFiles,
+                "AGENT_FIND_FILES needs client protocol 4",
+            ),
+            (
+                AgentRequest::SetTitle,
+                "AGENT_SET_TITLE needs client protocol 4",
+            ),
+            (
+                AgentRequest::DismissPlan,
+                "AGENT_DISMISS_PLAN needs client protocol 4",
+            ),
         ];
         for (request, text) in cases {
             for protocol in 1..AGENT_PROTOCOL {
@@ -1949,7 +2240,10 @@ mod tests {
     /// searches only where they may be sent.
     #[test]
     fn file_searches_are_offered_on_protocol_4_alone() {
-        assert_eq!((1..=4).map(offers_file_search).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!(
+            (1..=4).map(offers_file_search).collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
     }
 
     #[test]
@@ -1969,7 +2263,12 @@ mod tests {
                 Some(5),
                 None,
             ),
-            (ToCore::AgentPrompt(AgentPrompt::text(5, 9, "hi")), AgentRequest::Prompt, Some(5), Some(9)),
+            (
+                ToCore::AgentPrompt(AgentPrompt::text(5, 9, "hi")),
+                AgentRequest::Prompt,
+                Some(5),
+                Some(9),
+            ),
             (
                 ToCore::AgentUploadBegin(client::AgentUploadBegin {
                     req: 5,
@@ -2015,7 +2314,11 @@ mod tests {
                 Some(9),
             ),
             (
-                ToCore::AgentFindFiles(client::AgentFindFiles { req: 5, session: 9, query: "ma".into() }),
+                ToCore::AgentFindFiles(client::AgentFindFiles {
+                    req: 5,
+                    session: 9,
+                    query: "ma".into(),
+                }),
                 AgentRequest::FindFiles,
                 Some(5),
                 Some(9),
@@ -2037,8 +2340,18 @@ mod tests {
                 Some(5),
                 Some(9),
             ),
-            (ToCore::AgentUnqueue(request.clone()), AgentRequest::Unqueue, Some(5), Some(9)),
-            (ToCore::AgentResend(request), AgentRequest::Resend, Some(5), Some(9)),
+            (
+                ToCore::AgentUnqueue(request.clone()),
+                AgentRequest::Unqueue,
+                Some(5),
+                Some(9),
+            ),
+            (
+                ToCore::AgentResend(request),
+                AgentRequest::Resend,
+                Some(5),
+                Some(9),
+            ),
             (
                 ToCore::AgentRestart(AgentRestart {
                     req: 5,
@@ -2190,7 +2503,10 @@ mod tests {
     #[test]
     fn an_agent_spawn_needs_a_command() {
         for command in ["", "  ", "\t"] {
-            assert_eq!(agent_spawn_refusal(command, &[]), Some("an agent session needs a command"));
+            assert_eq!(
+                agent_spawn_refusal(command, &[]),
+                Some("an agent session needs a command")
+            );
         }
         assert_eq!(agent_spawn_refusal("fake-agent", &[]), None);
     }
@@ -2205,25 +2521,53 @@ mod tests {
             option: option.into(),
             value: StartingValue::Flag { on: true },
         };
-        let ok = [text("mode", "plan"), flag("fast"), text(&"m".repeat(MAX_STARTING_TEXT), "é")];
+        let ok = [
+            text("mode", "plan"),
+            flag("fast"),
+            text(&"m".repeat(MAX_STARTING_TEXT), "é"),
+        ];
         assert_eq!(agent_spawn_refusal("agent", &ok), None);
-        let many: Vec<StartingOption> = (0..=MAX_STARTING_OPTIONS).map(|n| flag(&format!("o{n}"))).collect();
+        let many: Vec<StartingOption> = (0..=MAX_STARTING_OPTIONS)
+            .map(|n| flag(&format!("o{n}")))
+            .collect();
         assert_eq!(agent_spawn_refusal("agent", &many[1..]), None);
         let cases = [
             (many, "a session takes at most 32 starting values"),
             (vec![flag("")], "a starting value needs an option"),
             (vec![text("", "plan")], "a starting value needs an option"),
-            (vec![text(&"m".repeat(MAX_STARTING_TEXT + 1), "x")], "a starting value's option or text is over 1 KiB"),
-            (vec![text("mode", &"p".repeat(MAX_STARTING_TEXT + 1))], "a starting value's option or text is over 1 KiB"),
-            (vec![text("mo\nde", "plan")], "a starting value's option or text holds a control character"),
-            (vec![text("mode", "pl\u{1b}an")], "a starting value's option or text holds a control character"),
-            (vec![flag("fa\u{7f}st")], "a starting value's option or text holds a control character"),
+            (
+                vec![text(&"m".repeat(MAX_STARTING_TEXT + 1), "x")],
+                "a starting value's option or text is over 1 KiB",
+            ),
+            (
+                vec![text("mode", &"p".repeat(MAX_STARTING_TEXT + 1))],
+                "a starting value's option or text is over 1 KiB",
+            ),
+            (
+                vec![text("mo\nde", "plan")],
+                "a starting value's option or text holds a control character",
+            ),
+            (
+                vec![text("mode", "pl\u{1b}an")],
+                "a starting value's option or text holds a control character",
+            ),
+            (
+                vec![flag("fa\u{7f}st")],
+                "a starting value's option or text holds a control character",
+            ),
         ];
         for (options, why) in cases {
-            assert_eq!(agent_spawn_refusal("agent", &options), Some(why), "{options:?}");
+            assert_eq!(
+                agent_spawn_refusal("agent", &options),
+                Some(why),
+                "{options:?}"
+            );
         }
         // The command comes first.
-        assert_eq!(agent_spawn_refusal("", &[flag("")]), Some("an agent session needs a command"));
+        assert_eq!(
+            agent_spawn_refusal("", &[flag("")]),
+            Some("an agent session needs a command")
+        );
     }
 
     // agents-sessions 4.6: agent checkpoints.
@@ -2242,7 +2586,10 @@ mod tests {
             Moment::Dismissed,
         ];
         for moment in moments {
-            assert!(agent_checkpoint_due(AgentCheckpoint::Stepped(Some(moment)), 0), "{moment:?}");
+            assert!(
+                agent_checkpoint_due(AgentCheckpoint::Stepped(Some(moment)), 0),
+                "{moment:?}"
+            );
         }
     }
 
@@ -2267,12 +2614,21 @@ mod tests {
         let token = ClientToken::from_wire("tok").unwrap();
         let other = ClientToken::from_wire("other").unwrap();
         let running = Life::Running { pid: pid(9) };
-        let exited = Life::ExitedAwaitingOwner { code: None, pid: Some(pid(9)) };
+        let exited = Life::ExitedAwaitingOwner {
+            code: None,
+            pid: Some(pid(9)),
+        };
         let hung_up = Life::HungUp { pid: pid(9) };
-        let starting = Life::Starting { spawn: spawn(), hung_up: false };
+        let starting = Life::Starting {
+            spawn: spawn(),
+            hung_up: false,
+        };
         let ended = Life::AgentEnded { code: Some(1) };
         let awaiting = Ownership::AwaitingOwner { since: t0 };
-        let lingering = Ownership::Lingering { until: t0, since: t0 };
+        let lingering = Ownership::Lingering {
+            until: t0,
+            since: t0,
+        };
         let detached = Ownership::Detached { since: t0 };
         let attached = Ownership::Attached(3);
         let view = |life, ownership, owner| SessionView {
@@ -2308,21 +2664,37 @@ mod tests {
         let cases = [
             (false, t0, t0 + secs(5), Look::Skip),
             (true, t0, t0, Look::Keep),
-            (true, t0, t0 + ACTIVITY_SETTLE - Duration::from_millis(1), Look::Keep),
+            (
+                true,
+                t0,
+                t0 + ACTIVITY_SETTLE - Duration::from_millis(1),
+                Look::Keep,
+            ),
             (true, t0, t0 + ACTIVITY_SETTLE, Look::Read),
             (true, t0, t0 + secs(5), Look::Read),
             // Activity after the look (a clock read before it) is recent.
             (true, t0 + secs(1), t0, Look::Keep),
         ];
         for (active, active_at, now, expected) in cases {
-            assert_eq!(look(active, active_at, now), expected, "{active} {:?}", now - t0);
+            assert_eq!(
+                look(active, active_at, now),
+                expected,
+                "{active} {:?}",
+                now - t0
+            );
         }
     }
 
     #[test]
     fn a_client_is_told_of_a_foreground_program_only_when_it_changed() {
-        let vim = Foreground { name: Some("vim".into()), cwd: Some("/src".into()) };
-        let moved = Foreground { cwd: Some("/tmp".into()), ..vim.clone() };
+        let vim = Foreground {
+            name: Some("vim".into()),
+            cwd: Some("/src".into()),
+        };
+        let moved = Foreground {
+            cwd: Some("/tmp".into()),
+            ..vim.clone()
+        };
         assert!(foreground_changed(None, &vim));
         assert!(!foreground_changed(Some(&vim), &vim));
         assert!(foreground_changed(Some(&vim), &moved));
@@ -2350,7 +2722,13 @@ mod tests {
             CheckpointForm::Append
         );
         assert_eq!(
-            agent_checkpoint_form(&known(), AgentCheckpoint::Detach, Some(600), false, Adoption::Keep),
+            agent_checkpoint_form(
+                &known(),
+                AgentCheckpoint::Detach,
+                Some(600),
+                false,
+                Adoption::Keep
+            ),
             CheckpointForm::Append,
             "segments as large as the base still append"
         );
@@ -2380,7 +2758,10 @@ mod tests {
             }
         );
         assert_eq!(Stored::Unknown.next_seq(), 1);
-        assert_eq!(Stored::Unknown.appended(5, segment.changes), Stored::Unknown);
+        assert_eq!(
+            Stored::Unknown.appended(5, segment.changes),
+            Stored::Unknown
+        );
     }
 
     #[test]
@@ -2399,7 +2780,13 @@ mod tests {
         // Unknown: new, adopted, restarted, or after a holder's ERROR.
         whole(&Stored::Unknown, STEPPED, Some(1), false, Adoption::Keep);
         // A step-down: the next core adopts one compact base.
-        whole(&known(), AgentCheckpoint::StepDown, Some(1), false, Adoption::Keep);
+        whole(
+            &known(),
+            AgentCheckpoint::StepDown,
+            Some(1),
+            false,
+            Adoption::Keep,
+        );
         // A trim since the last checkpoint compacts it.
         whole(&known(), STEPPED, Some(1), true, Adoption::Keep);
         // The segments would outgrow the base.
@@ -2508,7 +2895,11 @@ mod tests {
             };
             let out = crate::acp::reduce::step(&mut self.session, input, self.now);
             self.since += fed;
-            self.added += out.events.iter().map(|event| event.encoded_len() as u64).sum::<u64>();
+            self.added += out
+                .events
+                .iter()
+                .map(|event| event.encoded_len() as u64)
+                .sum::<u64>();
             self.unsaved.extend(out.events.iter().cloned());
             let at = AgentCheckpoint::Stepped(out.checkpoint);
             if agent_checkpoint_due(at, self.since) {
@@ -2521,7 +2912,9 @@ mod tests {
         /// most what was fed since.
         fn partial_gain(&self) -> u64 {
             match self.session.lines().partial() {
-                crate::acp::lines::Partial::Collecting(bytes) => (bytes.len() as u64).min(self.since),
+                crate::acp::lines::Partial::Collecting(bytes) => {
+                    (bytes.len() as u64).min(self.since)
+                }
                 crate::acp::lines::Partial::TooLong { .. }
                 | crate::acp::lines::Partial::Resyncing { .. } => 0,
             }
@@ -2590,9 +2983,9 @@ mod tests {
     /// whole at every moment would copy the log again each time.
     #[test]
     fn checkpoints_of_a_64_mib_conversation_write_a_small_multiple_of_what_it_added() {
-        use brindle_remote_protocol::serde_json::json;
         use crate::acp::limits::LOG_LIMIT;
         use crate::acp::reduce::{AgentSession, Command, Input};
+        use brindle_remote_protocol::serde_json::json;
         let mut core = Checkpointing::new(AgentSession::new("/w".into(), "0.3.0".into()));
         core.step(Input::Spawned);
         core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": 1,
@@ -2617,11 +3010,16 @@ mod tests {
                 core.step(Input::Stdout(&chunk));
                 added += text.len() as u64;
             }
-            core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": id,
-                "result": {"stopReason": "end_turn"}}))));
+            core.step(Input::Stdout(&json_line(
+                json!({"jsonrpc": "2.0", "id": id,
+                "result": {"stopReason": "end_turn"}}),
+            )));
         }
         assert!(added >= 64 * 1024 * 1024);
-        assert!(core.session.transcript().dropped() > 0, "the log was trimmed");
+        assert!(
+            core.session.transcript().dropped() > 0,
+            "the log was trimmed"
+        );
         assert!(core.wholes_after_trims > 0);
         let bound = 4 * added + core.wholes_after_trims * LOG_LIMIT as u64;
         assert!(
@@ -2639,12 +3037,13 @@ mod tests {
     /// per record and one base per trim, and what the holder stores
     /// decodes to the live session.
     #[test]
-    fn checkpoints_of_a_tool_heavy_conversation_and_a_long_line_write_a_small_multiple_of_what_they_added() {
+    fn checkpoints_of_a_tool_heavy_conversation_and_a_long_line_write_a_small_multiple_of_what_they_added()
+     {
+        use crate::acp::limits::LOG_LIMIT;
+        use crate::acp::lines::MAX_LINE;
+        use crate::acp::reduce::{AgentSession, Command, Input};
         use brindle_remote_protocol::serde_json::{Value, json};
         use brindle_transcript::{Entry, Event};
-        use crate::acp::lines::MAX_LINE;
-        use crate::acp::limits::LOG_LIMIT;
-        use crate::acp::reduce::{AgentSession, Command, Input};
         let update = |update: Value| {
             json_line(json!({"jsonrpc": "2.0", "method": "session/update",
                 "params": {"sessionId": "s1", "update": update}}))
@@ -2683,7 +3082,10 @@ mod tests {
                     .events
                     .iter()
                     .find_map(|event| match event {
-                        Event::Added { id, entry: Entry::Permission { .. } } => Some(*id),
+                        Event::Added {
+                            id,
+                            entry: Entry::Permission { .. },
+                        } => Some(*id),
                         _ => None,
                     })
                     .expect("the request's entry");
@@ -2692,12 +3094,16 @@ mod tests {
                     option: Some("allow".into()),
                 }));
                 assert_eq!(out.reply, Some(Ok(())));
-                core.step(Input::Stdout(&update(json!({"sessionUpdate": "tool_call_update",
+                core.step(Input::Stdout(&update(
+                    json!({"sessionUpdate": "tool_call_update",
                     "toolCallId": id, "status": "completed",
-                    "content": [{"type": "content", "content": {"type": "text", "text": text}}]}))));
+                    "content": [{"type": "content", "content": {"type": "text", "text": text}}]}),
+                )));
             }
-            core.step(Input::Stdout(&json_line(json!({"jsonrpc": "2.0", "id": prompt,
-                "result": {"stopReason": "end_turn"}}))));
+            core.step(Input::Stdout(&json_line(
+                json!({"jsonrpc": "2.0", "id": prompt,
+                "result": {"stopReason": "end_turn"}}),
+            )));
         }
         assert_eq!(call, 5_000);
         // One line of 8 MiB, a diff whose new text fills it, in 64 KiB reads.
@@ -2728,7 +3134,10 @@ mod tests {
             core.wholes_after_trims
         );
         let decoded = crate::acp::checkpoint::decode(&core.blob, core.now).expect("it reads");
-        assert!(decoded == core.session, "what the holder stores decodes to the live session");
+        assert!(
+            decoded == core.session,
+            "what the holder stores decodes to the live session"
+        );
         eprintln!(
             "written={} added={added} records={} wholes_after_trims={}",
             core.written, core.records, core.wholes_after_trims

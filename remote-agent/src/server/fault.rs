@@ -44,7 +44,14 @@ pub const SEARCH_GATE: &str = "BRINDLE_TEST_SEARCH_GATE";
 /// them (`process R20`).
 pub fn honoured() -> &'static [&'static str] {
     if cfg!(debug_assertions) {
-        &[HOLDER_PANIC, FEED_PANIC, ACP_PANIC, ACP_PANIC_LATE, HOLDER_EXIT, SEARCH_GATE]
+        &[
+            HOLDER_PANIC,
+            FEED_PANIC,
+            ACP_PANIC,
+            ACP_PANIC_LATE,
+            HOLDER_EXIT,
+            SEARCH_GATE,
+        ]
     } else {
         &[]
     }
@@ -92,14 +99,24 @@ pub fn marker(_var: &str, _cell: &'static OnceLock<Option<Vec<u8>>>) -> Option<&
 /// The file the switch `var` names, read once into `cell`: `None` when it
 /// is unset or empty.
 #[cfg(debug_assertions)]
-pub fn gate(var: &str, cell: &'static OnceLock<Option<std::path::PathBuf>>) -> Option<&'static std::path::Path> {
-    cell.get_or_init(|| std::env::var_os(var).filter(|value| !value.is_empty()).map(Into::into))
-        .as_deref()
+pub fn gate(
+    var: &str,
+    cell: &'static OnceLock<Option<std::path::PathBuf>>,
+) -> Option<&'static std::path::Path> {
+    cell.get_or_init(|| {
+        std::env::var_os(var)
+            .filter(|value| !value.is_empty())
+            .map(Into::into)
+    })
+    .as_deref()
 }
 
 /// A release build has no fault switches.
 #[cfg(not(debug_assertions))]
-pub fn gate(_var: &str, _cell: &'static OnceLock<Option<std::path::PathBuf>>) -> Option<&'static std::path::Path> {
+pub fn gate(
+    _var: &str,
+    _cell: &'static OnceLock<Option<std::path::PathBuf>>,
+) -> Option<&'static std::path::Path> {
     None
 }
 
