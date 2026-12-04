@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/switch
+//!
 //! `Switch`: shadcn's switch, a toggle drawn as a thumb sliding along a
 //! track, controlled by its owner like a [`Checkbox`].
 //!

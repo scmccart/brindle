@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/message-scroller
+//!
 //! `MessageScroller`: AI Elements' conversation, a scrolled list of
 //! messages of different heights that sticks to its end.
 //!

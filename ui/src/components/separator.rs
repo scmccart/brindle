@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/separator
+//!
 //! `Separator`: shadcn's one-pixel rule in the border colour.
 //!
 //! Horizontal it spans its container's width, vertical its height. It takes

@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/textarea
+//!
 //! `Textarea`: shadcn's textarea, a frame around a [`TextArea`] as
 //! [`Input`](crate::components::Input) is around a text input.
 //!

@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/input
+//!
 //! `Input`: shadcn's input, a frame around a [`TextInput`].
 //!
 //! The owner keeps the `Entity<TextInput>` (its text, placeholder and

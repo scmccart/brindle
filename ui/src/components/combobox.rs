@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/combobox
+//!
 //! `Combobox`: shadcn's combobox, a popover holding a [`Command`]: a trigger
 //! showing the chosen option that opens a searchable list of the options.
 //!

@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/ai-elements/radix/reasoning
+//!
 //! `Reasoning`: AI Elements' reasoning block, a trigger over collapsible
 //! content (an agent's thoughts).
 //!

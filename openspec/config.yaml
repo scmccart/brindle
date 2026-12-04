@@ -42,6 +42,14 @@ rules:
       Cite the docs/architecture rules the design relies on or needs an
       exception to, by short name and number. An exception is written into its
       rule's doc with what ends it, never left as a silent gap.
+    - >-
+      For a change that adds or changes anything a person sees, include a
+      Design system table: each part, the shadcn/ui component or AI Elements
+      pattern it follows at the pinned reference (ui/README.md, "Reference")
+      by name and docs URL, and every difference with its kind (constraint,
+      approved gap, gap to approve). Gaps are listed for the user and not
+      built until answered; a part a component's counterpart lacks is a
+      Brindle addition, marked and listed (design R2, R3, R8).
   tasks:
     - >-
       Order the work pure code first (with its unit tests), then the shared
@@ -55,6 +63,9 @@ rules:
       docs/architecture/testing-architecture.md names: a unit test, a
       transcript, a real-process test or a named e2e case. List what only real
       keys or a pointer can show as a manual check.
+    - >-
+      A task that adds or changes UI names the brindle-ui component it builds
+      or the shadcn/ui component or pattern it follows (design R1).
 
 # Per-operation guidance (optional)
 # Add advisory guidance for how apply and archive work should be conducted.

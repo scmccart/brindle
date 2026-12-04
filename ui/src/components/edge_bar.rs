@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/tabs (the line variant's active indicator)
+//!
 //! `EdgeBar`: a thin bar along the bottom edge of a tab trigger
 //! ([`TabTrigger::edge_bar`](crate::TabTrigger::edge_bar)) or a card's
 //! header ([`CardHeader::edge_bar`](crate::CardHeader::edge_bar)), filling

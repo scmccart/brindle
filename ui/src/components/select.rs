@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/select
+//!
 //! `Select`: shadcn's select, a trigger that opens a menu of options.
 //!
 //! An entity the owner creates with its options and keeps, renders where

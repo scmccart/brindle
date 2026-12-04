@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/popover
+//!
 //! `Popover`: shadcn's popover, a non-modal overlay anchored to its trigger.
 //!
 //! A `RenderOnce` builder that renders the trigger and, while open, the

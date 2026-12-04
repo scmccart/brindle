@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/ai-elements/radix/chat (the Message pattern's Markdown)
+//!
 //! Rich text as plain data: the blocks a response draws, after AI
 //! Elements' Response.
 //!

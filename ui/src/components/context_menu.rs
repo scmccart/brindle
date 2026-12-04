@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/context-menu
+//!
 //! `ContextMenu`: shadcn's ContextMenu, a [`Menu`] opened at the pointer by
 //! a secondary press on its target.
 //!

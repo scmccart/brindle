@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/code-block
+//!
 //! `CodeBlock`: AI Elements' code block, a block of code in the owner's
 //! monospace family with its label and a copy button above it.
 //!

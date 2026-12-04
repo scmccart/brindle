@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/ai-elements/radix/tool
+//!
 //! `Tool`: AI Elements' tool header, one row for a tool call.
 //!
 //! An icon the owner chooses (lucide `file-text` for a read, `terminal`

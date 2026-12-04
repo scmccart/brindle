@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/ai-elements/radix/plan
+//!
 //! `Plan`: an agent's plan of its task, a trigger line over the plan's
 //! items or text.
 //!
