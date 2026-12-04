@@ -353,8 +353,9 @@ fn save_logs(server_dir: &Path, case_dir: &Path) {
 fn roles_left(dir: &Path, limit: Duration) -> std::io::Result<Vec<(u32, String)>> {
     let deadline = Instant::now() + limit;
     let mut left = roles(dir)?;
+    let mut backoff = super::Backoff::default();
     while !left.is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100));
+        backoff.wait();
         left = roles(dir)?;
     }
     Ok(left)
