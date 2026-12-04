@@ -49,6 +49,8 @@ pub mod dialog;
 pub mod diff;
 pub mod dropdown_menu;
 pub mod edge_bar;
+pub mod empty;
+pub mod hover_card;
 pub mod input;
 pub mod item;
 pub mod kbd;
@@ -58,6 +60,7 @@ pub mod message;
 pub mod message_scroller;
 pub mod plan;
 pub mod popover;
+pub mod progress;
 pub mod prompt_input;
 pub mod reasoning;
 pub mod response;
@@ -112,6 +115,8 @@ pub use context_menu::{ContextMenu, ContextMenuTarget};
 pub use dialog::{Dialog, dialog_width};
 pub use diff::{COPY_DIFF, Diff};
 pub use dropdown_menu::{DropdownMenu, trigger_key_opens};
+pub use empty::Empty;
+pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverCardState, Pointer as HoverPointer};
 pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
 pub use item::{Item, ItemMedia, ItemSize, ItemVariant};
@@ -131,6 +136,7 @@ pub use prompt_input::{
     Suggestion, SuggestionKey, Suggestions, button_request, enter_submits,
     escape_stops, first_line, is_blank,
 };
+pub use progress::{Progress, progress_share};
 pub use popover::{Popover, PopoverContent, PopoverTrigger, TriggerAction, follows_trigger, trigger_action};
 pub use select::{
     Activation, DRAG_THRESHOLD, ListKey, MenuRelease, ReleaseOver, Select, SelectEvent, SelectOption, Selection,

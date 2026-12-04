@@ -552,6 +552,18 @@ rule, not a convenience.
     context), the close button and a press on the overlay ask the owner
     through `.on_close`; the owner keeps Tab among the sheet's stops and
     gives focus back on closing (`.focus`, `.close_focus`).
+  - `Empty` (`components/empty.rs`, shadcn's Empty): centred in its area,
+    an optional media icon in a `size-10` square on `muted`, the title
+    (`text-lg font-medium`), an optional muted description, then the
+    owner's content (its buttons). No border.
+  - `Progress` (`components/progress.rs`, shadcn's Progress): a `h-1.5`
+    track on `muted`, its indicator in `primary` filling the owner's share
+    from the start, clamped to the track (`progress_share`).
+  - `HoverCardState` (`components/hover_card.rs`, the Hover Card's
+    timing): a pure model of Radix's open and close delays
+    (`HOVER_OPEN_DELAY`, `HOVER_CLOSE_DELAY`) from the pointer's moves and
+    the times the owner passes in, with `next_change` for the owner's
+    timer. The card itself is not built yet (task 3.7).
 - **Actions** (`actions.rs`): `brindle_ui::TextInput*`, `TextArea*`,
   `PromptSubmit`/`PromptStop`, `Dismiss`, `FocusNext`/`FocusPrev` and
   `ListUp`/`ListDown`/`ListFirst`/`ListLast`/`ListConfirm`, bound by
