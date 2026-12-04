@@ -90,7 +90,8 @@ pub fn run0_session(ctx: &Ctx) -> Result<Outcome> {
         .profile("Shell")
         .send(PLAIN)
         .send(&format!("{}; {}\\r", context(RUN0_SESSION), echo("session-set", 4)))
-        .wait_for("session-set")
+        .dump_when("session-set")
+        .dump_when("--- badge tab=1 kind=privileged")
         .dump_at(4.5)
         .run()?;
     expect(
@@ -126,7 +127,8 @@ pub fn end(ctx: &Ctx) -> Result<Outcome> {
         .profile("Shell")
         .send(PLAIN)
         .send(&format!("{starts}; {}\\r", echo("nested-set", 3)))
-        .wait_for("nested-set")
+        .dump_when("nested-set")
+        .dump_when("--- badge tab=1 kind=elsewhere")
         .dump_at(4.5)
         .run()?;
     expect(

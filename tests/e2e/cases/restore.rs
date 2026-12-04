@@ -282,7 +282,7 @@ pub fn tmux_legacy_config(ctx: &Ctx) -> Result<Outcome> {
         .env_remove("TMUX")
         // `--send` turns `\n` into a newline, so printf gets octal.
         .send("printf 'tmux=[%s] %s\\012' \"$TMUX\" ok\r")
-        .wait_for("tmux=[] ok")
+        .dump_when("tmux=[] ok")
         .dump_at(5.0)
         .run()?;
     ensure!(out.dump.tabs.len() == 1, "tabs {:?}", out.dump.tabs);
