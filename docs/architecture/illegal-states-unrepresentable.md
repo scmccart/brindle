@@ -82,7 +82,7 @@ A removed config key stays as a field that is parsed, warned about and ignored (
 
 - The compiler holds R2 wherever the wildcard is absent, and R1 and R8 once the enum exists. In non-test code `clippy::wildcard_enum_match_arm` (CI, `-D warnings`) also reports every wildcard on an enum; one on a Brindle enum that stays carries `railway R3 exception` in its `reason` (`docs/architecture/README.md`).
 - `openspec/specs/` scenarios and the e2e suite hold several instances (restore by id and key, `RowKey` across a kill).
-- `tests/architecture.rs`: `only_the_server_client_names_wire_envelopes` (`a_wire_envelope_outside_the_server_client_is_found` keeps the scan honest) checks R9's wire-envelope boundary (`ToCore`, `ToClient`, `Frame`, `RelayHost`, `RelayMessage`, and `req`/`session` message structs stay inside `src/server/`). The remaining rules rely on review.
+- `tests/architecture.rs`: `only_the_server_client_names_wire_envelopes` (`a_wire_envelope_outside_the_server_client_is_found` keeps the scan honest) checks R9's wire-envelope boundary (`ToCore`, `ToClient`, `Frame`, `RelayHost`, `RelayMessage`, and `req`/`session` message structs stay inside `src/server/client`). The remaining rules rely on review.
 
 ## PR checklist
 
