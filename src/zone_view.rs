@@ -2841,7 +2841,7 @@ mod tests {
         let mut events = conversation();
         events.push(added(3, Entry::Thought { text: "hmm".into() }));
         let (zone, mut tab, view) = agent_tab(&mut app, &events);
-        click(&mut tab, "reasoning-trigger");
+        click(&mut tab, "trace-title");
         let open = zone.agent.read_with(tab.cx, |agent, _| {
             agent.model().blocks().iter().any(|b| matches!(b.body, crate::agent::model::BlockBody::Thought { open: true, .. }))
         });
@@ -2860,7 +2860,7 @@ mod tests {
         let mut events = conversation();
         events.push(added(3, tool));
         let (zone, mut tab, view) = agent_tab(&mut app, &events);
-        click(&mut tab, "tool-title");
+        click(&mut tab, "trace-title");
         let open = zone.agent.read_with(tab.cx, |agent, _| {
             agent.model().blocks().iter().any(|b| {
                 matches!(&b.body, crate::agent::model::BlockBody::Tool { state, .. } if state.open() == Some(true))

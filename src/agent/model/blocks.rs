@@ -48,6 +48,8 @@ pub enum BlockBody {
         status: ToolStatus,
         summary: Option<SharedString>,
         review: bool,
+        /// Its last command that ended failed (`tool::last_exit_failed`).
+        exit_failed: bool,
         state: RowState,
     },
     /// One part of an open tool call's detail.
@@ -265,6 +267,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 status: *status,
                 summary: review.as_ref().map(tool::review_words).or_else(|| tool::summary(entry)),
                 review: review.is_some(),
+                exit_failed: tool::last_exit_failed(entry),
                 state,
             };
             let count = detail.len() + 1;

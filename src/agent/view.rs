@@ -30,7 +30,8 @@ use brindle_ui::{
     ActiveTheme as _, Alert as UiAlert, AlertVariant, BubblePart, Button, ButtonSize, ButtonVariant, Confirmation, ConfirmationAction,
     ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Message, MessageFrom, MessageScroller,
     PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued, Reasoning,
-    Resend as UiResend, Response, RichBlock, Shimmer, Spinner, TextAreaEvent, Tool, ToolStatus as UiToolStatus, TooltipFor as _,
+    Resend as UiResend, Response, RichBlock, Shimmer, Spinner, TextAreaEvent, Tool, TooltipFor as _, TraceContent, TraceIcon,
+    TraceText,
 };
 use brindle_ui::{
     AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
@@ -49,14 +50,12 @@ use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
 use crate::agent::model::{
-    self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus, Summary,
+    self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
     QueueRow, Resend, ShownPart, AttachedState, UsageLevel, UsageNote, WorkingRow, ZoneChoice, EpochSeconds, ShownLimit,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
-use crate::agent::transcript::{
-    Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome, ToolKind, ToolStatus,
-};
+use crate::agent::transcript::{Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome};
 use crate::agent::{Agent, AgentUpdate, AttachRefused};
 use crate::settings::Settings;
 use crate::links::{self, OpenError, Plan};
@@ -458,36 +457,6 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::ToolDetail(_)
         | BlockBody::Permission { .. }
         | BlockBody::Notice { .. } => PartGap::Block,
-    }
-}
-
-/// The icon a tool call's row shows: a review's shield (OpenSpec change
-/// `agents-zone-review-fixes`), else its kind's.
-pub fn row_icon(kind: ToolKind, review: bool) -> Icon {
-    if review { Icon::ShieldCheck } else { tool_icon(kind) }
-}
-
-/// The icon a tool call's row shows for its kind.
-pub fn tool_icon(kind: ToolKind) -> Icon {
-    match kind {
-        ToolKind::Read => Icon::FileText,
-        ToolKind::Edit => Icon::Pencil,
-        ToolKind::Delete => Icon::Trash,
-        ToolKind::Move => Icon::Move,
-        ToolKind::Search => Icon::Search,
-        ToolKind::Execute => Icon::Terminal,
-        ToolKind::Think => Icon::Brain,
-        ToolKind::Fetch => Icon::Globe,
-        ToolKind::SwitchMode | ToolKind::Other => Icon::Wrench,
-    }
-}
-
-pub fn tool_status(status: ToolStatus) -> UiToolStatus {
-    match status {
-        ToolStatus::Pending => UiToolStatus::Pending,
-        ToolStatus::InProgress => UiToolStatus::Running,
-        ToolStatus::Completed => UiToolStatus::Done,
-        ToolStatus::Failed => UiToolStatus::Failed,
     }
 }
 
@@ -1202,7 +1171,6 @@ impl AgentView {
             return None;
         }
         let open = plans.open();
-        let muted = cx.ui_theme().muted_foreground;
         let code_font = Settings::get(cx).font().family;
         let blocks = plans.plans().iter().map(|shown| {
             let id = shown.id().to_string();
@@ -1217,12 +1185,8 @@ impl AgentView {
                     let plan = Some(plan_id.clone());
                     dismissed.update(cx, |agent, cx| agent.dismiss_plan(plan, cx)).ok();
                 });
-            let block = match &shown.summary {
-                Summary::Items { done, total, current } => {
-                    block.progress(format!("{done} of {total}")).current(current.clone().map(Into::into))
-                }
-                Summary::Markdown { title } => block.current(Some(title.clone().into())),
-            };
+            let (title, progress) = shown.summary.line();
+            let block = block.title(title).when_some(progress, |block, progress| block.progress(progress));
             if !open {
                 return block;
             }
@@ -1241,14 +1205,9 @@ impl AgentView {
                 })),
                 PlanParts::Markdown { parts, path, .. } => block
                     .child(response(view, element("text"), parts.iter().map(|part| part.block.clone()), code_font.clone()))
-                    .children(path.clone().map(|path| {
-                        div().text_size(gpui::rems(0.75)).text_color(muted).font_family(code_font.clone()).child(path)
-                    })),
+                    .children(path.clone().map(|path| TraceText::new(path).font(code_font.clone()))),
             };
-            block.children(
-                model::left_out(&shown.parts)
-                    .map(|line| div().text_size(gpui::rems(0.75)).text_color(muted).child(line)),
-            )
+            block.children(model::left_out(&shown.parts).map(TraceText::new))
         });
         Some(div().debug_selector(|| "agent-plans".into()).flex().flex_col().gap_1().children(blocks))
     }
@@ -1359,9 +1318,41 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
     } else {
         None
     };
-    let body = block_element(view.clone(), &block, &handles, colors, code_font, (below, muted), picture);
+    let body = block_element(
+        view.clone(),
+        &block,
+        &handles,
+        colors,
+        code_font,
+        (below, muted),
+        (
+            picture,
+            LineMotion {
+                working: this.agent.read(cx).model().working_row().is_some(),
+                last: ix + 1 == blocks,
+                step: Motion::step(cx),
+            },
+        ),
+    );
     let (top, bottom) = item_padding(&block);
     div().px_3().when(top, |d| d.pt_1()).when(bottom, |d| d.pb_1()).w_full().child(body).into_any_element()
+}
+
+/// What a block's trace line needs to move: whether the turn works,
+/// whether the block is the conversation's last, and the motion clock's
+/// step.
+#[derive(Clone, Copy)]
+struct LineMotion {
+    working: bool,
+    last: bool,
+    step: u32,
+}
+
+impl LineMotion {
+    /// A running line's spinner step and shimmer position for `title`.
+    fn running(self, title: &str) -> (u32, f32) {
+        (motion::spinner_step(self.step), motion::shimmer_position(self.step, title.chars().count()))
+    }
 }
 
 /// The Earlier row's words.
@@ -1528,7 +1519,7 @@ fn block_element(
     (error, warning): (gpui::Hsla, gpui::Hsla),
     code_font: SharedString,
     (below, muted): (bool, gpui::Hsla),
-    picture: Option<Arc<gpui::Image>>,
+    (picture, motion): (Option<Arc<gpui::Image>>, LineMotion),
 ) -> gpui::AnyElement {
     let entry = block.entry;
     let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
@@ -1568,27 +1559,34 @@ fn block_element(
         }
         BlockBody::Thought { blocks, open } => {
             let content = response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font);
+            // Streaming: the conversation's last block while the turn works.
             Reasoning::new(id("thought"), *open)
-                .label("Thought")
+                .when(motion.working && motion.last, |thought| {
+                    let (step, position) = motion.running(brindle_ui::THINKING);
+                    thought.running(step, position)
+                })
                 .on_toggle(move |_, _, cx| {
                     view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_thought(entry, cx))).ok();
                 })
                 .child(content)
                 .into_any_element()
         }
-        BlockBody::Tool { kind, title, status, summary, review, state } => {
-            Tool::new(row_icon(*kind, *review), title.clone(), tool_status(*status))
-                .id(id("tool"))
-                .when_some(summary.clone(), |tool, summary| tool.summary(summary))
-                .open(state.open())
-                .on_toggle(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_tool(entry, cx))).ok();
-                })
-                .into_any_element()
-        }
-        BlockBody::ToolDetail(shown) => {
-            div().pt_1().child(detail_element(&view, id("detail"), shown, below, &code_font, muted)).into_any_element()
-        }
+        BlockBody::Tool { kind, title, status, summary, review, exit_failed, state } => Tool::new(
+            TraceIcon::Icon(tool::tool_icon(*kind, *review)),
+            title.clone(),
+            tool::trace_status(*status, *exit_failed, motion.working),
+        )
+        .id(id("tool"))
+        .when_some(summary.clone(), |tool, summary| tool.summary(summary))
+        .shimmer(motion.running(title).1)
+        .open(state.open())
+        .on_toggle(move |_, _, cx| {
+            view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_tool(entry, cx))).ok();
+        })
+        .into_any_element(),
+        BlockBody::ToolDetail(shown) => TraceContent::new()
+            .child(detail_element(&view, id("detail"), shown, below, &code_font, muted))
+            .into_any_element(),
         BlockBody::Permission { title, options, outcome, detail, .. } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,

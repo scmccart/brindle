@@ -88,14 +88,14 @@ pub use confirmation::{
 };
 pub use shimmer::Shimmer;
 pub use spinner::{SPINNER_STEPS, Spinner};
-pub use reasoning::Reasoning;
+pub use reasoning::{Reasoning, THINKING, THOUGHT};
 pub use response::{
     Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
     RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
 };
 pub use code_block::{COPY_CODE, CodeBlock};
-pub use tool::{Tool, ToolStatus, tool_status_colors};
-pub use plan::{Plan, PlanItem, PlanStatus};
+pub use tool::Tool;
+pub use plan::{DISMISS_PLAN, Plan, PlanItem, PlanStatus};
 pub use button::Button;
 pub use card::{Card, CardHeader, CornerCutout, corner_cutouts};
 pub use checkbox::{Checkbox, toggle_request, toggles};

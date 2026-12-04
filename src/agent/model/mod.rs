@@ -76,7 +76,7 @@ pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, Me
 pub use options::KeyOutcome;
 pub use paging::{Earlier, Fetch};
 pub use phase::{AgentPhase, Link, PromptStatus};
-pub use plan::{PlanParts, Plans, Summary, left_out, plan_status};
+pub use plan::{PlanParts, Plans, left_out, plan_status};
 pub use prompt::{First, Submit};
 #[cfg(test)]
 pub use phase::DisabledWhy;
