@@ -30,10 +30,10 @@ use gpui::{
 use brindle_ui::{
     ActiveTheme as _, Alert as UiAlert, AlertVariant, BubblePart, Button, ButtonSize,
     ButtonVariant, Confirmation, ConfirmationAction, ConfirmationState, ConfirmationTone,
-    FocusScope, FocusStops, Icon, ItemKey, Message, MessageFrom, MessageScroller, PageDirection,
-    PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued,
-    Reasoning, Resend as UiResend, Response, RichBlock, Shimmer, Spinner, TextAreaEvent, Tool,
-    TooltipFor as _, TraceContent, TraceIcon, TraceText,
+    FocusScope, FocusStops, Icon, ItemKey, Marker, MarkerVariant, Message, MessageFrom,
+    MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent,
+    PromptStatus as UiStatus, Queued, Reasoning, Resend as UiResend, Response, RichBlock,
+    TextAreaEvent, Tool, TooltipFor as _, TraceContent, TraceIcon, TraceText,
 };
 use brindle_ui::{
     AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, Suggestion, SuggestionKey,
@@ -542,6 +542,16 @@ pub fn part_gap(block: &Block) -> PartGap {
         | BlockBody::ToolDetail(_)
         | BlockBody::Permission { .. }
         | BlockBody::Notice { .. } => PartGap::Block,
+    }
+}
+
+/// A notice's marker (gap G4): its icon, and whether it is drawn in the
+/// destructive colour (an error, as an error trace line is).
+pub fn notice_marker(level: NoticeLevel) -> (Icon, bool) {
+    match level {
+        NoticeLevel::Info => (Icon::Info, false),
+        NoticeLevel::Warning => (Icon::TriangleAlert, false),
+        NoticeLevel::Error => (Icon::CircleAlert, true),
     }
 }
 
@@ -1548,7 +1558,6 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         .filter(|((entry, _), _)| *entry == block.entry)
         .map(|((_, option), handle)| (option.clone(), handle.clone()))
         .collect();
-    let colors = (this.theme.ansi[1].hsla(), this.theme.ansi[3].hsla());
     let code_font = Settings::get(cx).font().family;
     // A long diff's or output's runs read as one frame.
     let below = if let BlockBody::ToolDetail(part) = &block.body
@@ -1576,7 +1585,6 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         view.clone(),
         &block,
         &handles,
-        colors,
         code_font,
         (below, muted),
         (
@@ -1632,54 +1640,47 @@ fn earlier_row(view: &WeakEntity<AgentView>, cx: &mut App) -> gpui::AnyElement {
     };
     let this = entity.read(cx);
     let (earlier, agent) = (this.earlier.clone(), this.agent.downgrade());
-    let tokens = cx.ui_theme();
-    let row = div()
-        .debug_selector(|| "agent-earlier".into())
+    let marker = match earlier {
+        Earlier::None => {
+            return div()
+                .debug_selector(|| "agent-earlier".into())
+                .into_any_element();
+        }
+        Earlier::Available { .. } => {
+            Marker::new(EARLIER_MESSAGES).variant(MarkerVariant::Separator)
+        }
+        Earlier::Loading { .. } => Marker::new(EARLIER_MESSAGES)
+            .variant(MarkerVariant::Separator)
+            .spinner(motion::spinner_step(Motion::step(cx))),
+        Earlier::Failed { why, .. } => {
+            Marker::new(format!("Earlier messages couldn't be loaded: {why}"))
+                .variant(MarkerVariant::Separator)
+                .icon(Icon::CircleAlert)
+                .destructive(true)
+                .on_press(move |_, cx| {
+                    agent.update(cx, |agent, cx| agent.retry_fetch(cx)).ok();
+                })
+        }
+    };
+    div()
         .px_3()
-        .py_2()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .text_size(gpui::rems(0.875))
-        .text_color(tokens.muted_foreground);
-    match earlier {
-        Earlier::None => row.into_any_element(),
-        Earlier::Available { .. } => row.child(EARLIER_MESSAGES).into_any_element(),
-        Earlier::Loading { .. } => row
-            .child(
-                Spinner::new()
-                    .step(motion::spinner_step(Motion::step(cx)))
-                    .color(tokens.muted_foreground),
-            )
-            .child(EARLIER_MESSAGES)
-            .into_any_element(),
-        Earlier::Failed { why, .. } => row
-            .id("agent-earlier")
-            .cursor_pointer()
-            .whitespace_normal()
-            .text_color(tokens.destructive)
-            .child(format!("Earlier messages couldn't be loaded: {why}"))
-            .on_click(move |_, _, cx| {
-                agent.update(cx, |agent, cx| agent.retry_fetch(cx)).ok();
-            })
-            .into_any_element(),
-    }
+        .py_1()
+        .child(marker.debug_selector("agent-earlier"))
+        .into_any_element()
 }
 
-/// The working row (decision 2): its words shimmering at the motion
-/// clock's `step`, muted, padded as a list item.
+/// The working row (decision 2): a marker, its words shimmering at the
+/// motion clock's `step`.
 fn working_row(row: &WorkingRow, step: u32) -> gpui::AnyElement {
     let text = row.text();
     let position = motion::shimmer_position(step, text.chars().count());
     div()
-        .debug_selector(|| "agent-working".into())
         .px_3()
-        .py_1()
-        .w_full()
-        .text_size(gpui::rems(0.875))
-        .child(Shimmer::new(text).position(position))
+        .child(
+            Marker::new(text)
+                .shimmer(position)
+                .debug_selector("agent-working"),
+        )
         .into_any_element()
 }
 
@@ -1803,7 +1804,6 @@ fn block_element(
     view: WeakEntity<AgentView>,
     block: &Block,
     handles: &[(SharedString, FocusHandle)],
-    (error, warning): (gpui::Hsla, gpui::Hsla),
     code_font: SharedString,
     (below, muted): (bool, gpui::Hsla),
     (picture, motion): (Option<Arc<gpui::Image>>, LineMotion),
@@ -1987,16 +1987,11 @@ fn block_element(
                 .into_any_element()
         }
         BlockBody::Notice { level, text } => {
-            let color = match level {
-                NoticeLevel::Info => None,
-                NoticeLevel::Warning => Some(warning),
-                NoticeLevel::Error => Some(error),
-            };
-            div()
-                .text_size(gpui::rems(0.75))
-                .opacity(if color.is_some() { 1. } else { 0.7 })
-                .when_some(color, |d, color| d.text_color(color))
-                .child(text.clone())
+            let (icon, destructive) = notice_marker(*level);
+            Marker::new(text.clone())
+                .icon(icon)
+                .destructive(destructive)
+                .debug_selector("agent-notice")
                 .into_any_element()
         }
         BlockBody::Attached {

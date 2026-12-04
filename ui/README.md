@@ -467,6 +467,12 @@ rule, not a convenience.
     `destructive_tint` with a `destructive` border (`confirmation_frame`
     decides). An action may still have a `description` and be `disabled`
     (the login row's, until it is a questionnaire, a defect).
+  - `Marker` (`components/marker.rs`, the Chat pattern's marker): one
+    line of muted `text-xs` in a conversation, with an optional `.spinner`
+    and a `.shimmer`ing text, `MarkerVariant::Default` or `Separator` (the
+    text centred with a border line each side). Its `.icon`,
+    `.destructive` tone and `.on_press` link-style text are Brindle
+    additions (G4). No focus.
   - `Spinner` (`components/spinner.rs`, shadcn's Spinner): a small spinner, lucide
     `loader-circle` turned a twelfth of a turn per `step` (of
     `SPINNER_STEPS`), at `rems(0.5)` by default. It asks for no animation
@@ -1118,6 +1124,12 @@ the additions listed for it.
   cancelled step.
 - `ConfirmationTone::Destructive` (agents-zone-attention): a pending
   request's warning icon, tint and destructive border.
+- `Marker::icon` (G4): an icon before a marker's text (a notice's `info`,
+  `triangle-alert` or `circle-alert`).
+- `Marker::destructive` (G4): a marker's icon and text in the destructive
+  colour (an error notice, a failed fetch).
+- `Marker::on_press` (G4): a marker's text as a link-style button that asks
+  the owner and takes no focus (the failed Earlier row's retry).
 
 ## Notes for component authors
 

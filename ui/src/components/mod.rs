@@ -52,6 +52,7 @@ pub mod edge_bar;
 pub mod input;
 pub mod item;
 pub mod kbd;
+pub mod marker;
 pub mod menu;
 pub mod message;
 pub mod message_scroller;
@@ -108,6 +109,7 @@ pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
 pub use item::{Item, ItemMedia, ItemSize, ItemVariant};
 pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
+pub use marker::{Marker, MarkerVariant};
 pub use menu::{
     Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, chosen,
     entry_keyed, menu_item_release, menu_overlay, page_key, release_over, render_menu,
