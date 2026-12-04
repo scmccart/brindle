@@ -125,5 +125,5 @@ Protocols: client protocol versions 1–4 (4 adds agent sessions: `SPAWN_AGENT`,
 ## References
 
 - The architecture plugin's `process-architecture` skill (its examples are this repo's).
-- `docs/code-map.md`, "Terminal server", "Brindle's client", "Relay"; `CLAUDE.md`, the "Windows" pitfalls.
+- `docs/code-map.md`, "Terminal server", "Brindle's client", "Relay"; `docs/reference/windows.md`, "Pitfalls found on the way".
 - `openspec/changes/archive/` for `terminal-server`, `terminal-server-windows`, `terminal-server-on-close`, `session-layout-in-server` and `agents-sessions`.

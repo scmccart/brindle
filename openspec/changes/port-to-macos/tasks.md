@@ -6,7 +6,7 @@ None of this can run on the Linux dev machine. "CI" means the macOS job from gro
 
 - [ ] 1.1 Add `.github/workflows/macos.yml` (design.md §13) with `macos-14` and `macos-13` jobs running `cargo build --release --locked` and `cargo test --locked`. Fix whatever fails to compile on macOS with the smallest `cfg` gates possible, leaving behaviour changes to later groups. Verify both jobs are green and `git diff Cargo.lock` is empty.
 - [ ] 1.2 On a Mac, run `cargo run --release` from Terminal.app. Verify that a window opens, a shell prompt appears, `echo hi` works, and closing the window quits. Record the macOS version and chip in the PR description.
-- [ ] 1.3 Add a "Building on macOS" subsection to README.md covering Xcode or the Command Line Tools plus the Metal toolchain (`xcrun metal` must work), and note in CLAUDE.md that platform code lives behind `cfg(target_os)`. Verify the README steps match what CI runs.
+- [ ] 1.3 Add a "Building on macOS" subsection to README.md covering Xcode or the Command Line Tools plus the Metal toolchain (`xcrun metal` must work), and note in `docs/reference/windows.md` (or a macOS page beside it) that platform code lives behind `cfg(target_os)`. Verify the README steps match what CI runs.
 
 ## 2. Process info and title bar
 

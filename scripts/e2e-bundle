@@ -1,7 +1,7 @@
 #!/bin/sh
 # Packs the end-to-end suite's Linux build into one tarball, and unpacks it
 # in a job that runs the suite without building it (CI's e2e-build job, and
-# the e2e jobs that need it; see CLAUDE.md):
+# the e2e jobs that need it; see docs/reference/ci.md):
 #
 #   scripts/e2e-bundle pack --suite PATH OUT   # PATH: the compiled e2e test binary
 #   scripts/e2e-bundle unpack FILE
