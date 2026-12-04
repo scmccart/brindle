@@ -39,9 +39,11 @@ Before starting, read design.md's open questions: task 7.2 is where the user ans
 ## 5. The hooks' end-to-end cases
 
 - [x] 5.1 Add to `tests/e2e/cases/dump.rs`: `dump-when-early` ("Dumped when ready", asserting the exit came before the stretched 20 s deadline, and "Every text must show"), `dump-when-after-steps`, `dump-when-timeout` (both timeout scenarios, reading `run.dump` for the lines, since `Run::run` fails the run), `dump-when-pacing` (both pacing scenarios), `dump-when-stale` (the warning in the run's log) and `dump-wait-for-dump` (both of its scenarios); add the two usage errors to `cli-usage-errors`. Verify: on Linux, `scripts/with-xvfb env BRINDLE_E2E=1 cargo test --test e2e -- dump- cli-usage-errors` passes, and again at `BRINDLE_E2E_SLOW=2`.
-- [ ] 5.2 Add `windows-dump-when` to `tests/e2e/cases/win.rs`: the PowerShell prompt waited for, a `--send`, a `--dump-when` on its output, and the window quitting before the deadline. Verify: `BRINDLE_E2E=1 cargo test --test e2e -- windows-dump-when` passes on the Windows desktop (ask first) or in `windows-e2e` on CI, its first Windows run counted as such (`testing R17`).
-  - Added, not yet run: this session ran on Linux only, so the case has neither compiled nor run on Windows; `windows-e2e` on the PR is its first run.
-- [ ] 5.3 Run the whole check set. Verify: `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` on Windows and Linux, and both self-tests pass.
+- [x] 5.2 Add `windows-dump-when` to `tests/e2e/cases/win.rs`: the PowerShell prompt waited for, a `--send`, a `--dump-when` on its output, and the window quitting before the deadline. Verify: `BRINDLE_E2E=1 cargo test --test e2e -- windows-dump-when` passes on the Windows desktop (ask first) or in `windows-e2e` on CI, its first Windows run counted as such (`testing R17`).
+  - Its first Windows run failed: the case ran on win.rs's own config, whose profiles are `cmd` and `pwsh`, so `Shell` was missing (`brindle: no profile is named "Shell"`). It now runs on the shared e2e config (`crate::brindle::config("e2e")`), which defines `Shell` and its `PS>` prompt.
+  - With that fix it passed 5 of 5 on the Windows desktop: 4.6–5.3 s at the default speed and 4.8–5.0 s at `BRINDLE_E2E_SLOW=2`, the log saying `dumped 2.9 s after the window opened (deadline 60.0 s): matched`.
+- [x] 5.3 Run the whole check set. Verify: `cargo test --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` on Windows and Linux, and both self-tests pass.
+  - Clippy exits 0 on Windows (commit 11f92140's tree); the Linux runs are recorded with group 7's commits.
 
 ## 6. Pull request for the mechanism
 
