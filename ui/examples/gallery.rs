@@ -36,8 +36,8 @@ use brindle_ui::{
 };
 use brindle_ui::{
     Alert, AlertVariant, BubblePart, Confirmation, ConfirmationAction, ConfirmationState, ConfirmationTone,
-    Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus, PromptInput, PromptInputEvent,
-    PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool, TraceIcon, TraceStatus,
+    Item, ItemSize, ItemVariant, Marker, MarkerVariant, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus,
+    PromptInput, PromptInputEvent, PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool, TraceIcon, TraceStatus,
 };
 use brindle_ui::{Diff, DiffRowData, DiffSign};
 use brindle_ui::{
@@ -2095,9 +2095,34 @@ impl Gallery {
                             .children(plan)
                             .child(Tool::new(TraceIcon::Icon(Icon::Search), "Search for fxc.exe", TraceStatus::Pending))
                             .child(Tool::new(TraceIcon::Icon(Icon::Globe), "Fetch the Windows SDK release notes", TraceStatus::Running))
-                            .child(Tool::new(TraceIcon::Icon(Icon::Pencil), "Edit .github/workflows/build-windows.yml", TraceStatus::Error))
+                            .child(
+                                Tool::new(TraceIcon::Icon(Icon::Pencil), "Edit .github/workflows/build-windows.yml", TraceStatus::Error)
+                                    .summary("exit 1"),
+                            )
                             .child(edit)
                             .child(motion)
+                            // Markers (the working row, the history's
+                            // separator, notices) and an untitled alert.
+                            .child(Marker::new(working).shimmer(position))
+                            .child(
+                                Marker::new("Earlier messages")
+                                    .variant(MarkerVariant::Separator)
+                                    .spinner(self.motion_step % SPINNER_STEPS),
+                            )
+                            .child(Marker::new("The agent restarted.").icon(Icon::Info))
+                            .child(
+                                Marker::new("The agent's output was lost.").icon(Icon::CircleAlert).destructive(true),
+                            )
+                            .child(
+                                Alert::untitled().icon(Icon::Info).description("Reconnecting to the terminal server…"),
+                            )
+                            .child(
+                                Item::new()
+                                    .variant(ItemVariant::Muted)
+                                    .size(ItemSize::Xs)
+                                    .title("next")
+                                    .description("queued"),
+                            )
                             .child(permission)
                             .child(recorded(answered, "permission-answered", &self.records))
                             .child(login)
