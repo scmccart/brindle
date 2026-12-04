@@ -72,7 +72,7 @@ pub(crate) use change::RENDER_PROBE;
 pub use choosing::{Choose, LaunchChoice, Leaving, ListDone, ListFor, ListerState, OnChoosing, ZoneChoice};
 pub use crate::server::agent::{LINK_DOWN, NotSent, ReplyError, StartFailure, too_old_text};
 pub use ledger::{Replied, Sent};
-pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, MethodChoice};
+pub use login::{AfterLogin, CancelLogin, LoginChoice, LoginRow, LoginZoneEnd, MethodChoice, kept_login_choice};
 pub use options::KeyOutcome;
 pub use paging::{Earlier, Fetch};
 pub use phase::{AgentPhase, Link, PromptStatus};
@@ -84,8 +84,12 @@ pub use phase::DisabledWhy;
 pub use prompt::{ALREADY_QUEUED, UNSENT};
 pub use queue::{QueueRow, Resend, Unqueue, attachment_count};
 pub use recovery::{NoOffer, Offer, ProfileFound};
-pub use limits::{EpochSeconds, ShownLimit};
-pub use usage::{UsageLevel, UsageNote};
+pub use limits::EpochSeconds;
+#[cfg(test)]
+pub use limits::LimitSection;
+#[cfg(test)]
+pub use usage::WindowShown;
+pub use usage::{ContextShown, UsageLevel};
 
 /// A request's id on the session's connection (the client protocol's
 /// `req`), which its `OK` or `ERROR` names.
@@ -624,19 +628,22 @@ mod tests {
         assert_eq!(zone.model.not_sent(Sent::DismissPlan, NotSent::Starting), Replied::Nothing);
     }
 
-    /// `agents-session-info` decision 5: the zone's note follows the
-    /// conversation it last saw, through an exit.
+    /// `agents-session-info` decision 5, as the Context shows it
+    /// (`agents-ui-ai-elements` decision 9): it follows the conversation
+    /// the zone last saw, through an exit.
     #[test]
-    fn the_usage_note_follows_the_conversation() {
+    fn the_context_follows_the_conversation() {
+        let now = EpochSeconds(1_800_000_000);
         let mut zone = Zone::ready();
-        assert_eq!(zone.model.usage_note(), None);
+        assert_eq!(zone.model.context(now), None);
         zone.feed(&[session_info(None, None, false)]);
-        assert_eq!(zone.model.usage_note(), None, "no usage yet");
+        assert_eq!(zone.model.context(now), None, "no usage yet");
         zone.feed(&[session_info(None, Some((29_754, 400_000)), false)]);
-        let note = zone.model.usage_note().unwrap();
-        assert_eq!((note.label.as_str(), note.level), ("Context 7% · 29.8k/400k", UsageLevel::Normal));
+        let shown = zone.model.context(now).unwrap();
+        assert_eq!((shown.trigger.as_str(), shown.level), ("7% context", UsageLevel::Normal));
         zone.feed(&[agent_state(AgentState::Exited { code: Some(0), stderr: String::new() })]);
-        assert_eq!(zone.model.usage_note().map(|note| note.percent), Some(Some(7)), "kept once the agent exits");
+        let percent = zone.model.context(now).and_then(|shown| shown.window).and_then(|window| window.percent);
+        assert_eq!(percent, Some(7), "kept once the agent exits");
     }
 
     /// OpenSpec change `agents-usage-claude` task 2.4: the limits follow

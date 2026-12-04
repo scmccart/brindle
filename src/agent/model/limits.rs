@@ -193,6 +193,24 @@ pub struct ShownLimit {
     pub index: usize,
     /// `Week 81% · resets 2d`, or `5h limit reached · resets 2h`.
     pub label: String,
+    /// The label without its reset: `Week 81%`, `5h limit reached`, what
+    /// the Context trigger reads with neither usage nor cost (G10 of
+    /// `agents-ui-ai-elements`).
+    pub brief: String,
+    pub level: UsageLevel,
+}
+
+/// One limit window as a section of the Context card (G10 of
+/// `agents-ui-ai-elements`): its name, its share for a bar, and what it
+/// reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitSection {
+    /// `5h`, `Week`, else the name as sent.
+    pub name: String,
+    /// The share used, rounded down.
+    pub percent: u64,
+    /// `81% · resets 2d`, or `limit reached · resets 2h`.
+    pub label: String,
     pub level: UsageLevel,
 }
 
@@ -233,32 +251,72 @@ pub fn limits_note(limits: &Limits, now: EpochSeconds) -> LimitsView {
     let Some(&(index, window, used, reset)) = nearest else {
         return LimitsView { shown: None, expired, next_change: None };
     };
-    let left = reset.0 - now.0;
-    let (count, unit, step) = if left < HOUR {
-        ((left / MINUTE).max(1), "m", MINUTE)
-    } else if left < DAY {
-        (left / HOUR, "h", HOUR)
-    } else {
-        (left / DAY, "d", DAY)
-    };
+    let (count, unit, step) = time_left(reset.0 - now.0);
     let short = window.name.short();
-    let label = match window.status {
-        WindowStatus::Rejected => format!("{short} limit reached · resets {count}{unit}"),
+    let (brief, label) = match window.status {
+        WindowStatus::Rejected => (format!("{short} limit reached"), format!("{short} limit reached · resets {count}{unit}")),
         WindowStatus::Allowed | WindowStatus::Warning | WindowStatus::Other(_) => {
-            format!("{short} {}% · resets {count}{unit}", used.percent())
+            (format!("{short} {}%", used.percent()), format!("{short} {}% · resets {count}{unit}", used.percent()))
         }
     };
-    let warns = match window.status {
-        WindowStatus::Allowed => false,
-        WindowStatus::Warning | WindowStatus::Rejected | WindowStatus::Other(_) => true,
-    };
-    let level = if warns || used.percent() >= HIGH_USAGE_PERCENT { UsageLevel::High } else { UsageLevel::Normal };
+    let level = window_level(window, used);
     // The text steps when the time left drops under `count` units; `1m`
     // holds until the reset itself.
     let step_at = if unit == "m" && count <= 1 { reset.0 } else { reset.0 - count * step + 1 };
     let others = candidates.iter().filter(|candidate| candidate.0 != index).map(|candidate| candidate.3.0);
     let next_change = others.chain([step_at, reset.0]).min().map(EpochSeconds);
-    LimitsView { shown: Some(ShownLimit { index, label, level }), expired, next_change }
+    LimitsView { shown: Some(ShownLimit { index, label, brief, level }), expired, next_change }
+}
+
+/// `left` seconds as the reset reads them: whole minutes under an hour (at
+/// least one), whole hours under a day, else whole days; with the unit's
+/// length in seconds.
+fn time_left(left: u64) -> (u64, &'static str, u64) {
+    if left < HOUR {
+        ((left / MINUTE).max(1), "m", MINUTE)
+    } else if left < DAY {
+        (left / HOUR, "h", HOUR)
+    } else {
+        (left / DAY, "d", DAY)
+    }
+}
+
+/// Whether a window warns: its status says so, or it is
+/// [`HIGH_USAGE_PERCENT`] or more used.
+fn window_level(window: &LimitWindow, used: Share) -> UsageLevel {
+    let warns = match window.status {
+        WindowStatus::Allowed => false,
+        WindowStatus::Warning | WindowStatus::Rejected | WindowStatus::Other(_) => true,
+    };
+    if warns || used.percent() >= HIGH_USAGE_PERCENT { UsageLevel::High } else { UsageLevel::Normal }
+}
+
+/// The Context card's limit sections at `now` (G10 of
+/// `agents-ui-ai-elements`): each window that could show in
+/// [`limits_note`] (a share, and a reset after `now`), in the agent's
+/// order.
+pub fn limit_sections(limits: &Limits, now: EpochSeconds) -> Vec<LimitSection> {
+    limits
+        .windows
+        .iter()
+        .filter_map(|window| {
+            let reset = window.resets_at.filter(|reset| *reset > now)?;
+            let used = window.used?;
+            let (count, unit, _) = time_left(reset.0 - now.0);
+            let label = match window.status {
+                WindowStatus::Rejected => format!("limit reached · resets {count}{unit}"),
+                WindowStatus::Allowed | WindowStatus::Warning | WindowStatus::Other(_) => {
+                    format!("{}% · resets {count}{unit}", used.percent())
+                }
+            };
+            Some(LimitSection {
+                name: window.name.short().to_string(),
+                percent: used.percent(),
+                label,
+                level: window_level(window, used),
+            })
+        })
+        .collect()
 }
 
 impl ChatModel {
@@ -513,6 +571,32 @@ mod tests {
             overage: None,
         };
         assert_eq!(shown(&read, NOW), Some((0, "5h limit reached · resets 2h".into(), UsageLevel::High)));
+    }
+
+    /// G10 of `agents-ui-ai-elements`: the Context card's sections, one
+    /// per window that could show, in order; the trigger's brief text.
+    #[test]
+    fn each_window_that_could_show_is_a_section() {
+        let mut read = two((0.17, 3 * HOUR + 20 * MINUTE, WindowStatus::Allowed), (0.81, DAYS_2_HOURS_5, WindowStatus::Warning), None);
+        read.windows.push(window("opus", None, at(DAY), WindowStatus::Allowed));
+        read.windows.push(window("gone", Some(0.5), Some(NOW.0), WindowStatus::Allowed));
+        let sections = limit_sections(&read, NOW);
+        assert_eq!(
+            sections,
+            vec![
+                LimitSection { name: "5h".into(), percent: 17, label: "17% · resets 3h".into(), level: UsageLevel::Normal },
+                LimitSection { name: "Week".into(), percent: 81, label: "81% · resets 2d".into(), level: UsageLevel::High },
+            ],
+            "no share or a passed reset: no section"
+        );
+        assert_eq!(limits_note(&read, NOW).shown.map(|shown| shown.brief).as_deref(), Some("Week 81%"));
+        let reached = Limits {
+            windows: vec![window("five_hour", Some(1.0), at(2 * HOUR + 10 * MINUTE), WindowStatus::Rejected)],
+            nearest_kind: None,
+            overage: None,
+        };
+        assert_eq!(limit_sections(&reached, NOW)[0].label, "limit reached · resets 2h");
+        assert_eq!(limits_note(&reached, NOW).shown.map(|shown| shown.brief).as_deref(), Some("5h limit reached"));
     }
 
     /// The spec's "Claude warns" and "Nearly used", and an unknown status.

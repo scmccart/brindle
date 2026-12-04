@@ -21,16 +21,15 @@
 //! The owner keys each action ([`ItemKey`]), so a press names the action
 //! the person saw even when the list is rebuilt.
 //!
-//! An action may carry a description (what it does, in plain text) and be
-//! disabled (drawn muted, no stop, asking nothing). When any action has a
-//! description, the actions stack, each with its description under it,
-//! instead of sitting in one row.
+//! An action may be disabled (drawn muted, no stop, asking nothing). The
+//! described, stacked actions the login row used are gone: the login is a
+//! questionnaire on [`RadioGroup`](crate::RadioGroup) (G1).
 
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder as _, rems,
+    SharedString, Styled, Window, div,
 };
 
 use crate::components::item::{Item, ItemSize, ItemVariant};
@@ -108,7 +107,6 @@ pub struct ConfirmationAction {
     pub label: SharedString,
     pub variant: ButtonVariant,
     pub focus: Option<FocusHandle>,
-    pub description: Option<SharedString>,
     pub disabled: bool,
 }
 
@@ -121,15 +119,8 @@ impl ConfirmationAction {
             label,
             variant: ButtonVariant::Outline,
             focus: None,
-            description: None,
             disabled: false,
         }
-    }
-
-    /// Plain text shown under the button, saying what it does.
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
-        self
     }
 
     /// A disabled action is drawn muted, is no stop and asks nothing.
@@ -157,12 +148,6 @@ impl ConfirmationAction {
 }
 
 type OnAction = Rc<dyn Fn(&ItemKey, &mut Window, &mut App) + 'static>;
-
-/// Whether the actions stack, each with its description under it: when
-/// any has one. Otherwise they sit in one row at the end.
-pub fn actions_stack(actions: &[ConfirmationAction]) -> bool {
-    actions.iter().any(|action| action.description.is_some())
-}
 
 #[derive(IntoElement)]
 pub struct Confirmation {
@@ -237,8 +222,6 @@ impl RenderOnce for Confirmation {
                 .child(TraceLine::new(TraceIcon::Icon(icon), self.title).description(label))
                 .into_any_element();
         }
-        let stacked = actions_stack(&self.actions);
-        let muted = t.muted_foreground;
         let on_action = self.on_action;
         let buttons = self.actions.into_iter().enumerate().map(|(ix, action)| {
             let id = ElementId::NamedInteger("confirmation-action".into(), ix as u64);
@@ -251,29 +234,10 @@ impl RenderOnce for Confirmation {
                 let key = action.key;
                 button = button.on_click(move |_, window, cx| on_action(&key, window, cx));
             }
-            // Stacked, each action is as wide as the item (a definite
-            // width), its button at the button's own width and its
-            // description wrapping at the action's (the wrapping text
-            // pitfall: never at a measure of its own).
             div()
                 .debug_selector(move || format!("confirmation-action-{ix}"))
-                .flex()
-                .flex_col()
-                .gap_1()
                 .min_w_0()
-                .when(stacked, |d| d.w_full().items_start())
                 .child(div().debug_selector(move || format!("confirmation-button-{ix}")).child(button))
-                .when_some(action.description, |d, description| {
-                    d.child(
-                        div()
-                            .debug_selector(move || format!("confirmation-description-{ix}"))
-                            .w_full()
-                            .text_size(rems(0.75))
-                            .text_color(muted)
-                            .whitespace_normal()
-                            .child(description),
-                    )
-                })
         });
         let (icon, color) =
             if frame.warning { (Icon::TriangleAlert, Some(t.destructive)) } else { (Icon::ShieldCheck, None) };
@@ -289,21 +253,8 @@ impl RenderOnce for Confirmation {
         if let Some(description) = self.description {
             item = item.description(description);
         }
-        // Described actions stack in the footer, each with its words; a
-        // detail puts the actions in the footer under it (G3).
-        let item = if stacked {
-            item.footer(true).action(
-                div()
-                    .debug_selector(|| "confirmation-actions".into())
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .w_full()
-                    .children(buttons),
-            )
-        } else {
-            buttons.fold(item.footer(has_detail), |item, button| item.action(button))
-        };
+        // A detail puts the actions in the footer under it (G3).
+        let item = buttons.fold(item.footer(has_detail), |item, button| item.action(button));
         div().id(self.id).w_full().min_w_0().child(item).into_any_element()
     }
 }
@@ -385,103 +336,6 @@ mod tests {
         assert!(cx.debug_bounds("confirmation-outcome").is_some(), "the outcome shows");
         assert_eq!(cx.debug_bounds("confirmation-destructive"), None, "no icon once answered");
         assert_eq!(cx.debug_bounds("confirmation-destructive"), None, "no tint once answered");
-    }
-
-    #[test]
-    fn a_description_stacks_the_actions() {
-        assert!(!actions_stack(&[ConfirmationAction::new("Allow"), ConfirmationAction::new("Reject")]));
-        assert!(actions_stack(&[ConfirmationAction::new("A"), ConfirmationAction::new("B").description("Use a key")]));
-    }
-
-    struct Described {
-        first: FocusHandle,
-        asked: Rc<RefCell<Vec<ItemKey>>>,
-    }
-
-    impl Focusable for Described {
-        fn focus_handle(&self, _: &App) -> FocusHandle {
-            self.first.clone()
-        }
-    }
-
-    impl Render for Described {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let asked = self.asked.clone();
-            div().w(px(400.)).child(
-                Confirmation::new("login", "Log in to continue", ConfirmationState::Requested)
-                    .action(ConfirmationAction::new("Log in with Google").key("google").focus(&self.first))
-                    .action(ConfirmationAction::new("API Key").key("key").description("Use an API key"))
-                    .action(ConfirmationAction::new("Terminal").key("terminal").description("unavailable").disabled(true))
-                    .on_action(move |key, _, _| asked.borrow_mut().push(key.clone())),
-            )
-        }
-    }
-
-    /// The spec's "Action descriptions": each description sits under its
-    /// button, the actions stack in the owner's order, and a disabled one
-    /// asks nothing when clicked.
-    #[test]
-    fn described_actions_stack_and_a_disabled_one_asks_nothing() {
-        let mut app = test_support::app();
-        let asked = Rc::new(RefCell::new(Vec::new()));
-        let asked2 = asked.clone();
-        let (_, cx) = app.add_window_view(move |_, cx| Described { first: cx.focus_handle(), asked: asked2 });
-        cx.run_until_parked();
-        let first = cx.debug_bounds("confirmation-action-0").expect("the first action");
-        let second = cx.debug_bounds("confirmation-action-1").expect("the second action");
-        let third = cx.debug_bounds("confirmation-action-2").expect("the third action");
-        let description = cx.debug_bounds("confirmation-description-1").expect("its description");
-        assert!(first.bottom() <= second.top() && second.bottom() <= third.top(), "stacked in order");
-        assert!(description.top() >= second.top() && description.bottom() <= second.bottom(), "under its button");
-        cx.simulate_click(second.origin + gpui::point(px(4.), px(4.)), gpui::Modifiers::none());
-        assert_eq!(*asked.borrow(), [ItemKey::from("key")]);
-        cx.simulate_click(third.origin + gpui::point(px(4.), px(4.)), gpui::Modifiers::none());
-        assert_eq!(*asked.borrow(), [ItemKey::from("key")], "a disabled action asks nothing");
-    }
-
-    /// Stacked actions in a 240px confirmation, the second with a
-    /// description much longer than that.
-    struct Narrow;
-
-    const LONG: &str = "the login can't be run through `cmd /c`, so run it in a terminal of your own and come back";
-
-    impl Render for Narrow {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .flex()
-                .flex_col()
-                .child(div().debug_selector(|| "one-line".into()).text_size(rems(0.75)).child("x"))
-                .child(
-                    div().w(px(240.)).child(
-                        Confirmation::new("login", "Log in to continue", ConfirmationState::Requested)
-                            .action(ConfirmationAction::new("Log in with Google").key("google"))
-                            .action(ConfirmationAction::new("Terminal").key("terminal").description(LONG)),
-                    ),
-                )
-        }
-    }
-
-    /// A long description wraps at the confirmation's width (inside its
-    /// border and px-4), over several lines, and each button keeps its own
-    /// width.
-    #[test]
-    fn a_long_description_wraps_at_the_confirmations_width() {
-        let mut app = test_support::app();
-        let (_, cx) = app.add_window_view(|_, _| Narrow);
-        cx.run_until_parked();
-        let line = cx.debug_bounds("one-line").expect("drawn");
-        let description = cx.debug_bounds("confirmation-description-1").expect("drawn");
-        let google = cx.debug_bounds("confirmation-button-0").expect("drawn");
-        let terminal = cx.debug_bounds("confirmation-button-1").expect("drawn");
-        let inside = (px(1. + 16.), px(240. - 1. - 16.));
-        assert_eq!((description.left(), description.right()), inside, "{description:?}");
-        assert!(description.size.height >= line.size.height * 3., "{description:?} isn't wrapped");
-        assert!(description.top() >= terminal.bottom(), "{description:?} under {terminal:?}");
-        // Each button at its own width, from the start: Terminal is
-        // narrower than Log in with Google.
-        assert_eq!((google.left(), terminal.left()), (inside.0, inside.0), "{google:?} {terminal:?}");
-        assert!(google.right() < inside.1, "{google:?} stretched");
-        assert!(terminal.size.width < google.size.width, "{terminal:?} {google:?}");
     }
 
     struct Host {

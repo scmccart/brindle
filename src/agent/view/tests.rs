@@ -1009,29 +1009,39 @@ fn focused_name(f: &mut Fixture) -> String {
     f.cx.update(|window, cx| view.read(cx).focused_stop(window, cx)).unwrap_or_default()
 }
 
-/// The login row arrives with nothing focused; tab walks its methods in
-/// the agent's order after the prompt, each named `login:ID`; enter on one
-/// sends `AGENT_LOGIN` for it; while it runs, Cancel login is the one
-/// stop (`login:cancel`) and sends `AGENT_CANCEL`; once the agent is
-/// ready the row goes and focus returns to the prompt.
+/// The login questionnaire (G1 of `agents-ui-ai-elements`) arrives with
+/// nothing chosen or focused; its group is one stop, named for its
+/// focused row (`login:google`), and `Log in` is no stop until a method
+/// is chosen; the arrows choose (`login:api-key`); tab goes on to `Log
+/// in` (`login:submit`), and enter sends `AGENT_LOGIN` for the chosen
+/// method; while it runs, Cancel login is the one stop (`login:cancel`)
+/// and sends `AGENT_CANCEL`; once the agent is ready the row goes and
+/// focus returns to the prompt.
 #[test]
-fn the_login_row_walks_its_methods_and_cancel_login() {
+fn the_login_questionnaire_chooses_then_logs_in_and_cancel_login() {
     let mut f = Fixture::new();
     f.feed(&[Event::Agent { state: AgentState::LoginRequired { message: "log in".into(), methods: login_methods() } }]);
     let prompt = f.prompt_handle();
     assert_eq!(f.focused(), Some(prompt.clone()), "nothing is chosen for the user");
-    let (google, key) = f.view.read_with(f.cx, |view, _| {
-        (view.login_handle("google").cloned().expect("a stop"), view.login_handle("api-key").cloned().expect("a stop"))
-    });
-    assert_eq!(f.tabs(3), [google.clone(), key, prompt.clone()]);
-    let mut names = Vec::new();
-    for _ in 0..3 {
-        f.cx.simulate_keystrokes("tab");
-        names.push(focused_name(&mut f));
-    }
-    assert_eq!(names, ["login:google", "login:api-key", "prompt"]);
-
-    f.focus(&google);
+    let (group, submit) = f.view.read_with(f.cx, |view, _| view.login_handles());
+    assert_eq!(f.tabs(2), [group.clone(), prompt.clone()], "Log in is no stop with nothing chosen");
+    f.focus(&group);
+    assert_eq!(focused_name(&mut f), "login:google");
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert!(f.calls().is_empty(), "nothing chosen, nothing sent");
+    f.cx.simulate_keystrokes("down");
+    f.settle();
+    assert_eq!(f.view.read_with(f.cx, |view, _| view.login_choice().map(|id| id.to_string())).as_deref(), Some("api-key"));
+    assert_eq!(focused_name(&mut f), "login:api-key");
+    f.cx.simulate_keystrokes("up");
+    f.settle();
+    assert_eq!(focused_name(&mut f), "login:google", "the arrows wrap and choose");
+    f.focus(&prompt);
+    assert_eq!(f.tabs(3), [group.clone(), submit.clone(), prompt.clone()]);
+    f.focus(&group);
+    f.cx.simulate_keystrokes("tab");
+    assert_eq!(focused_name(&mut f), "login:submit");
     f.cx.simulate_keystrokes("enter");
     f.settle();
     assert_eq!(f.calls(), [Call::Login("google".into())]);
@@ -1593,11 +1603,12 @@ fn a_streaming_message_doesnt_rebuild_permission_handles() {
     assert!(f.view.read_with(f.cx, |view, _| view.permission_handle(EntryId(2), "reject-once").is_none()));
 }
 
-/// OpenSpec change `agents-session-info` decision 5: the conversation's
-/// usage is the prompt input's footer note, warning from 80%, and none
-/// without usage.
+/// OpenSpec change `agents-session-info` decision 5, as
+/// `agents-ui-ai-elements` decision 9 draws it: the conversation's usage
+/// is the prompt input's Context, warning from 80%, and none without
+/// usage.
 #[test]
-fn the_contexts_usage_is_the_footer_note() {
+fn the_contexts_usage_is_the_prompt_inputs_context() {
     let mut f = Fixture::new();
     let usage = |used, size| Event::Conversation {
         conversation: Conversation {
@@ -1610,34 +1621,44 @@ fn the_contexts_usage_is_the_footer_note() {
             details: Default::default(),
         },
     };
-    let note = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_note().cloned());
+    let shown = |f: &mut Fixture| {
+        f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).context().map(|c| (c.trigger.to_string(), c.warning)))
+    };
     f.feed(&[ready()]);
-    assert_eq!(note(&mut f), None);
+    assert_eq!(shown(&mut f), None);
     f.feed(&[usage(29_754, 400_000)]);
-    assert_eq!(note(&mut f), Some(FooterNote::one("Context 7% · 29.8k/400k", FooterTone::Muted)));
+    assert_eq!(shown(&mut f), Some(("7% context".into(), false)));
     f.feed(&[usage(340_000, 400_000)]);
-    assert_eq!(note(&mut f), Some(FooterNote::one("Context 85% · 340k/400k", FooterTone::Warning)));
+    assert_eq!(shown(&mut f), Some(("85% context".into(), true)));
 }
 
-/// OpenSpec change `agents-usage-claude`: the usage then the limit, each
-/// in its own tone (the spec's "Apart from the context").
+/// G10: the model's Context as the component's values, its limits as
+/// sections, a share as the bar's.
 #[test]
-fn the_footer_note_is_the_usage_then_the_limit_each_in_its_tone() {
-    let usage = UsageNote { label: "Context 7% · 29.8k/400k".into(), level: UsageLevel::Normal, percent: Some(7) };
-    let limit = ShownLimit { index: 1, label: "Week 81% · resets 2d".into(), level: UsageLevel::High };
-    let part = |label: &str, tone| FooterPart { label: label.to_string().into(), tone };
+fn the_context_values_carry_the_counts_the_cost_and_the_limits() {
+    let shown = ContextShown {
+        trigger: "7% context".into(),
+        level: UsageLevel::High,
+        window: Some(model::WindowShown { counts: "29.8k / 400k".into(), percent: Some(7), level: UsageLevel::Normal }),
+        cost: Some("$0.20".into()),
+        limits: vec![model::LimitSection { name: "Week".into(), percent: 81, label: "81% · resets 2d".into(), level: UsageLevel::High }],
+    };
+    let values = context_values_of(shown);
+    assert_eq!((values.trigger.as_ref(), values.warning), ("7% context", true));
+    let texts = (values.counts.as_ref().map(|s| s.to_string()), values.cost.as_ref().map(|s| s.to_string()));
+    assert_eq!(texts, (Some("29.8k / 400k".into()), Some("$0.20".into())));
+    assert_eq!(values.share, Some(0.07_f32));
     assert_eq!(
-        footer_note_of(Some(usage.clone()), Some(limit.clone())),
-        Some(FooterNote {
-            parts: vec![
-                part("Context 7% · 29.8k/400k", FooterTone::Muted),
-                part("Week 81% · resets 2d", FooterTone::Warning)
-            ]
-        })
+        values.limits,
+        vec![ContextLimit { name: "Week".into(), label: "81% · resets 2d".into(), share: 0.81, warning: true }]
     );
-    assert_eq!(footer_note_of(None, Some(limit)), Some(FooterNote::one("Week 81% · resets 2d", FooterTone::Warning)));
-    assert_eq!(footer_note_of(Some(usage), None), Some(FooterNote::one("Context 7% · 29.8k/400k", FooterTone::Muted)));
-    assert_eq!(footer_note_of(None, None), None);
+}
+
+/// Decision 8: the add button's menu is Attach File… and Paste Image.
+#[test]
+fn the_add_menu_holds_attach_file_and_paste_image() {
+    let labels: Vec<_> = add_items().into_iter().map(|item| item.label.to_string()).collect();
+    assert_eq!(labels, ["Attach File…", "Paste Image"]);
 }
 
 /// Decision 5: the wait runs from the precise clock to the next whole
@@ -1655,7 +1676,7 @@ fn the_limits_timer_waits_for_the_next_change() {
 #[test]
 fn the_limit_follows_the_clock() {
     let mut f = Fixture::new();
-    let note = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_note().cloned());
+    let note = |f: &mut Fixture| f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).context().cloned());
     let timer = |f: &mut Fixture| f.view.read_with(f.cx, |view, _| view.limit_timer.as_ref().map(|(at, _)| *at));
     f.feed(&[ready()]);
     assert_eq!(timer(&mut f), None, "no limit, no timer");
@@ -1678,8 +1699,8 @@ fn the_limit_follows_the_clock() {
         },
     }]);
     let shown = note(&mut f).expect("the limit shows");
-    assert_eq!(shown.parts.len(), 1);
-    assert!(shown.parts[0].label.starts_with("5h 40% · resets "), "{shown:?}");
+    assert_eq!(shown.trigger.as_ref(), "5h 40%", "with neither usage nor cost, the nearest limit");
+    assert!(shown.limits[0].label.starts_with("40% · resets "), "{shown:?}");
     let at = timer(&mut f).expect("a timer for the next step");
     assert!(at.0 > now && at.0 <= reset - 3_600 + 1, "{at:?}");
 }

@@ -2420,7 +2420,8 @@ fn session_info_line(out: &crate::brindle::Output) -> Option<&str> {
 /// How full the agent's context is and what the session has cost (OpenSpec
 /// change `agents-session-info`, decisions 5, 14 and 15), with an agent
 /// that reports usage once ready, as Claude's captured updates do:
-/// - 29,754 of 400,000 at $0.25 reads `Context 7% · 29.8k/400k · $0.25`,
+/// - 29,754 of 400,000 at $0.25 reads `7% context` (OpenSpec change
+///   `agents-ui-ai-elements`: the Context trigger, the cost in its card),
 ///   at `level=normal`;
 /// - behind a gate, a `session_info_update` of `updatedAt` and Codex's
 ///   thread status alone, then 340,000 of 400,000 with no cost and a
@@ -2442,8 +2443,8 @@ pub fn usage_note(ctx: &Ctx) -> Result<Outcome> {
         ))
         .step(update(r#"{"sessionUpdate":"usage_update","used":340000,"size":400000,"_meta":{"_claude/model":"n"}}"#))
         .profile(ctx, "usage")?;
-    let low = "usage used=29754 size=400000 percent=7 cost=0.25 currency=\"USD\" level=normal label=\"Context 7% · 29.8k/400k · $0.25\"";
-    let high = "usage used=340000 size=400000 percent=85 cost=0.25 currency=\"USD\" level=high label=\"Context 85% · 340k/400k · $0.25\"";
+    let low = "usage used=29754 size=400000 percent=7 cost=0.25 currency=\"USD\" level=normal label=\"7% context\"";
+    let high = "usage used=340000 size=400000 percent=85 cost=0.25 currency=\"USD\" level=high label=\"85% context\"";
     let info = "session-info updated=\"2026-11-28T19:05:19.463Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} \
                 usage={\"_meta\":{\"_claude/model\":\"n\",\"_claude/rateLimit\":{\"status\":\"allowed\"}}}";
 
@@ -2512,7 +2513,7 @@ pub fn limits(ctx: &Ctx) -> Result<Outcome> {
     let got = lines_starting(&out, "limit");
     ensure!(got == want, "the limits lines: {got:?}, expected {want:?}");
     let usage = usage_line(&out).unwrap_or_default();
-    ensure!(usage.ends_with("label=\"Context 7% · 29.8k/400k\""), "the usage line: {usage:?}");
+    ensure!(usage.ends_with("label=\"7% context\""), "the usage line: {usage:?}");
     let at = |start: &str| out.dump.agent.iter().position(|line| line.starts_with(start));
     ensure!(at("usage ") < at("limits ") && at("limits ") < at("session-info "), "the order: {:?}", out.dump.agent);
     Ok(Outcome::Pass)
@@ -3229,6 +3230,8 @@ pub fn login_methods(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(NEEDS_LOGIN)
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(LOGGING_IN)
         .wait_for("--- login running method=\"oauth-personal\" \"Log in with Google\"");
@@ -3266,12 +3269,15 @@ pub fn login_fails(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(LOGGING_IN);
     let out = touch_from_shell(run, &go, true)
         .wait_for("browser login timed out")
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("down")
         .key("tab")
         .key("enter")
         .wait_for(READY)
@@ -3298,7 +3304,7 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
         .then_hello()
         .profile(ctx, "cancel")?;
     let started = |label| {
-        Run::new(ctx, label).config(&profile).agent("Fake").wait_for(TWO_CHOICES).key("tab").key("enter").wait_for(LOGGING_IN)
+        Run::new(ctx, label).config(&profile).agent("Fake").wait_for(TWO_CHOICES).key("tab").key("space").key("tab").key("enter").wait_for(LOGGING_IN)
     };
     let out = started("focus").key("tab").dump_at(6.0).run()?;
     waited(&out)?;
@@ -3310,6 +3316,8 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .wait_for(NEEDS_LOGIN)
         .wait_for(TWO_CHOICES)
+        .key("tab")
+        .key("space")
         .key("tab")
         .key("enter")
         .wait_for(READY)
@@ -3323,8 +3331,9 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// A login demanded by a prompt while another waits: the turn fails and
-/// the waiting prompt is held; after the login (shift-tab reaches the last
-/// method from the prompt) the failed turn is kept, nothing is sent on its
+/// the waiting prompt is held; after the login (shift-tab reaches the
+/// questionnaire's group from the prompt, up chooses the last method, tab
+/// reaches `Log in`) the failed turn is kept, nothing is sent on its
 /// own, and `agent_resend` sends the held prompt to the same session.
 pub fn login_prompt(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
@@ -3353,7 +3362,8 @@ pub fn login_prompt(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(NEEDS_LOGIN)
         .wait_for("queued held reason=login-required resend=no \"two\"")
         .key("shift-tab")
-        .key("shift-tab")
+        .key("up")
+        .key("tab")
         .key("enter")
         .wait_for(READY)
         .wait_for("queued held reason=login-required resend=yes \"two\"")
@@ -3387,6 +3397,8 @@ pub fn first_prompt_after_login(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("hi")
         .wait_for("prompt status=disabled first=\"hi\"")
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(LOGGING_IN)
         .wait_for("first=\"hi\"");
@@ -3411,6 +3423,8 @@ pub fn login_close(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .keep_detached()
         .wait_for(TWO_CHOICES)
+        .key("tab")
+        .key("space")
         .key("tab")
         .key("enter")
         .wait_for(LOGGING_IN)
@@ -3491,6 +3505,8 @@ pub fn login_terminal(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(NEEDS_LOGIN)
         .wait_for(TERMINAL_CHOICE)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         // The login zone is active until its program exits.
         .wait_for(READY)
@@ -3523,6 +3539,8 @@ pub fn login_terminal_fails(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .agent("Fake")
         .wait_for(TERMINAL_CHOICE)
+        .key("tab")
+        .key("space")
         .key("tab")
         .key("enter")
         .wait_for("refusal=\"the login program exited with status 1\"")
@@ -3557,6 +3575,8 @@ pub fn login_terminal_env(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .call_at(1.0, move |_| scale.eventually(60.0, "the login program's environment", || recorded_env.exists()))
         .wait_for(TERMINAL_CHOICE)
+        .key("tab")
+        .key("space")
         .key("tab")
         .key("enter")
         .action("focus_zone_left")

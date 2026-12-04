@@ -49,7 +49,7 @@ pub fn stop_word(stop: &StopReason) -> &str {
     }
 }
 
-/// Why a prompt is held, in words ("not sent: …").
+/// Why a prompt is held, in words ("not sent · …").
 pub fn hold_words(reason: &HoldReason) -> String {
     match reason {
         HoldReason::Cancelled => "you stopped the turn".into(),

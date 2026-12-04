@@ -124,21 +124,24 @@ fn tool_lines(id: EntryId, entry: &Entry) -> String {
 
 /// The `--- usage` line (decisions 9 and 15), when the agent gave a usage
 /// or a cost: `used=U size=S percent=P` for the usage, `cost=AMOUNT
-/// currency="C"` for the cost, then the note's level and label.
+/// currency="C"` for the cost, then the level and the Context trigger's
+/// text (OpenSpec change `agents-ui-ai-elements`, decision 13), both of
+/// the usage and cost alone (the limits have their own lines).
 fn usage_line(conversation: &Conversation) -> String {
     let cost = conversation.details.cost.as_ref();
-    let Some(note) = super::usage::session_note(conversation.usage, cost) else {
+    let Some(note) = super::usage::context_of(conversation.usage, cost, Vec::new(), None) else {
         return String::new();
     };
     let mut line = String::from("--- usage");
     if let Some(usage) = conversation.usage {
-        let percent = note.percent.map_or_else(|| "none".to_string(), |percent| percent.to_string());
+        let percent = note.window.as_ref().and_then(|window| window.percent);
+        let percent = percent.map_or_else(|| "none".to_string(), |percent| percent.to_string());
         line.push_str(&format!(" used={} size={} percent={percent}", usage.used, usage.size));
     }
     if let Some(cost) = cost {
         line.push_str(&format!(" cost={} currency={:?}", cost.amount, cost.currency));
     }
-    line.push_str(&format!(" level={} label={:?}\n", note.level.name(), note.label));
+    line.push_str(&format!(" level={} label={:?}\n", note.level.name(), note.trigger));
     line
 }
 
@@ -1153,7 +1156,7 @@ mod tests {
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let lines: Vec<&str> = dump.lines().collect();
         let at = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {dump}"));
-        let line = "--- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"";
+        let line = "--- usage used=29754 size=400000 percent=7 level=normal label=\"7% context\"";
         assert_eq!(lines[at("--- usage")], line);
         assert_eq!(at("--- usage"), at("--- option") + 3, "right after the options: {dump}");
         assert!(at("--- usage") < at("--- entry"), "{dump}");
@@ -1162,10 +1165,10 @@ mod tests {
 
         zone.feed(&[session_info(None, Some((340_000, 400_000)), false)]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains("percent=85 level=high label=\"Context 85% · 340k/400k\"\n"), "{wait}");
+        assert!(wait.contains("percent=85 level=high label=\"85% context\"\n"), "{wait}");
         zone.feed(&[session_info(None, Some((950, 0)), false)]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        assert!(wait.contains("--- usage used=950 size=0 percent=none level=normal label=\"Context 950\"\n"), "{wait}");
+        assert!(wait.contains("--- usage used=950 size=0 percent=none level=normal label=\"950 context\"\n"), "{wait}");
 
         // The session's cost (decision 15) before the level, alone when
         // the agent gave no usage; then everything else it said
@@ -1186,7 +1189,7 @@ mod tests {
         };
         zone.feed(&[with(Some(ContextUsage { used: 43_983, size: 1_000_000 }), &details)]);
         let wait = zone.model.wait_text(&found(&zone.model), &linux, DUMP_NOW);
-        let usage = "--- usage used=43983 size=1000000 percent=4 cost=0.2040919 currency=\"USD\" level=normal label=\"Context 4% · 44k/1M · $0.20\"\n";
+        let usage = "--- usage used=43983 size=1000000 percent=4 cost=0.2040919 currency=\"USD\" level=normal label=\"4% context\"\n";
         let info = "--- session-info updated=\"2026-11-28T19:06:34.589Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} usage={\"_meta\":{\"_claude/model\":\"m\",\"_claude/rateLimit\":{\"status\":\"allowed\",\"utilization\":0.59}}}\n";
         assert!(wait.contains(&format!("{usage}{info}")), "{wait}");
         details.omitted = 2;
@@ -1202,7 +1205,7 @@ mod tests {
         let mut plain = Zone::ready();
         plain.feed(&[session_info(None, Some((1, 1_048_576)), false)]);
         let dump = plain.model.describe(1, true, &found(&plain.model), &linux, DUMP_NOW);
-        assert!(dump.contains("--- usage used=1 size=1048576 percent=0 level=normal label=\"Context 0% · 1/1M\"\n"), "{dump}");
+        assert!(dump.contains("--- usage used=1 size=1048576 percent=0 level=normal label=\"0% context\"\n"), "{dump}");
     }
 
     /// OpenSpec change `agents-usage-claude` decision 6: the `--- limits`
@@ -1233,7 +1236,7 @@ mod tests {
         }]);
         let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
         let expected = format!(
-            "--- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"\n\
+            "--- usage used=29754 size=400000 percent=7 level=normal label=\"7% context\"\n\
              --- limits level=high label=\"Week 81% · resets 2d\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"\n\
              --- limit window=five_hour percent=17 resets={five} status=allowed\n\
              --- limit window=seven_day percent=81 resets={week} status=warning shown\n\

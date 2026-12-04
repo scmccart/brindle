@@ -39,7 +39,8 @@ use brindle_ui::{
     Item, ItemSize, ItemVariant, Marker, MarkerVariant, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus,
     PromptInput, PromptInputEvent, PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool, TraceIcon, TraceStatus,
 };
-use brindle_ui::{CodeLine, CodeLineVariant, Diff};
+use brindle_ui::{CodeLine, CodeLineVariant, ContextLimit, ContextUsage, ContextValues, Diff, Empty, Progress, RadioGroup, RadioItem};
+use brindle_ui::{Attachment, AttachmentSize, AttachmentState, Sheet};
 use brindle_ui::{
     Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece as TablePiece, Response, RichBlock,
     RunStyle, Table, Task,
@@ -574,6 +575,8 @@ pub struct Gallery {
     /// `remove`, `resend`.
     prompt_log: Vec<String>,
     thought_open: bool,
+    /// The login questionnaire's chosen method.
+    login_choice: Option<SharedString>,
     /// The edit tool row's content shows.
     tool_open: bool,
     /// The plan's items show, and whether it was dismissed.
@@ -795,7 +798,7 @@ impl Gallery {
                 "disabled", "icon-label", "behind", "open-dialog", "open-stubborn", "open-sticky", "open-command-dialog",
                 "command-popover", "corner-0", "corner-1", "corner-2", "corner-3", "checkbox", "checkbox-off", "switch",
                 "switch-off", "theme", "toggle", "toggle-off", "dropdown-trigger", "long-dropdown-trigger", "tabs-default",
-                "tabs-plain", "tabs-strip", "confirm-allow", "confirm-reject", "login-google", "login-key",
+                "tabs-plain", "tabs-strip", "confirm-allow", "confirm-reject", "login-group", "login-submit",
             ]
             .map(String::from),
         );
@@ -855,7 +858,7 @@ impl Gallery {
             prompt.set_placeholder("Ask anything…", cx);
             // An agent's options under the input, as an agent zone shows
             // them (OpenSpec change `agents-commands`).
-            let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into() };
+            let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into(), pressed: None };
             prompt.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), item("effort", "Medium")], cx);
             // The next prompt's attachments (OpenSpec change
             // `agents-prompt-context`): a command's output and a file, and
@@ -879,25 +882,40 @@ impl Gallery {
                 ],
                 cx,
             );
-            // How full the agent's context is, at the row's end (OpenSpec
-            // change `agents-session-info`), then the account's nearest limit
-            // in its own tone (`agents-usage-claude`).
-            let note = brindle_ui::FooterNote {
-                parts: vec![
-                    brindle_ui::FooterPart { label: "Context 7% · 29.8k/400k".into(), tone: brindle_ui::FooterTone::Muted },
-                    brindle_ui::FooterPart { label: "Week 81% · resets 2d".into(), tone: brindle_ui::FooterTone::Warning },
-                ],
-            };
-            prompt.set_footer_note(Some(note), cx);
+            // How full the agent's context is, as a Context before the
+            // submit (OpenSpec change `agents-ui-ai-elements`, decision 9),
+            // its card holding the cost and the account's nearest limit
+            // (G10); and the add button's menu.
+            prompt.set_context(
+                Some(ContextValues {
+                    trigger: "7% context".into(),
+                    warning: true,
+                    counts: Some("29.8k / 400k".into()),
+                    share: Some(0.07),
+                    cost: Some("$0.20".into()),
+                    limits: vec![ContextLimit { name: "Week".into(), label: "81% · resets 2d".into(), share: 0.81, warning: true }],
+                }),
+                cx,
+            );
+            prompt.set_add_items(vec![MenuItem::new("Attach File…"), MenuItem::new("Paste Image")], cx);
             prompt
         });
-        // A prompt input whose footer is a warning note alone: a context
-        // nearly full, with no options.
+        // A prompt input whose Context is all its tools: a context nearly
+        // full, with no options.
         let full_prompt = cx.new(|cx| {
             let mut prompt = PromptInput::new(cx);
             prompt.set_placeholder("Ask anything…", cx);
-            let note = brindle_ui::FooterNote::one("Context 85% · 340k/400k", brindle_ui::FooterTone::Warning);
-            prompt.set_footer_note(Some(note), cx);
+            prompt.set_context(
+                Some(ContextValues {
+                    trigger: "85% context".into(),
+                    warning: true,
+                    counts: Some("340k / 400k".into()),
+                    share: Some(0.85),
+                    cost: None,
+                    limits: Vec::new(),
+                }),
+                cx,
+            );
             prompt
         });
         // A narrow disabled prompt input with a reason (the layout section),
@@ -982,6 +1000,7 @@ impl Gallery {
                     PromptInputEvent::SuggestionPressed(key) => format!("suggestion:{key}"),
                     PromptInputEvent::Footer(key) => format!("footer:{key}"),
                     PromptInputEvent::RemoveAttachment(key) => format!("remove-attachment:{key}"),
+                    PromptInputEvent::Add(key) => format!("add:{key}"),
                 };
                 this.prompt_log.push(entry);
                 cx.notify();
@@ -1025,6 +1044,7 @@ impl Gallery {
             narrow_prompts,
             prompt_log: Vec::new(),
             thought_open: false,
+            login_choice: None,
             tool_open: true,
             plan_open: false,
             plan_dismissed: false,
@@ -1936,25 +1956,43 @@ impl Gallery {
                     })
                     .ok();
             });
-        // A choice with descriptions (stacked) and a disabled action, as an
-        // agent zone's login row: a press is logged as `login:KEY`.
+        // A login questionnaire, as an agent zone's (G1): a radio group of
+        // the methods, a disabled one with its reason, then `Log in`, a
+        // press logged as `login:KEY`.
+        let row = |key: &str, label: &str, description: Option<&str>, disabled: bool| RadioItem {
+            key: key.to_string().into(),
+            label: label.to_string().into(),
+            description: description.map(|text| text.to_string().into()),
+            disabled,
+        };
+        let chooser = cx.weak_entity();
+        let group = RadioGroup::new(
+            "demo-login-group",
+            &self.handle("login-group"),
+            vec![
+                row("google", "Log in with Google", None, false),
+                row("key", "API Key", Some("Use an API key"), false),
+                row("terminal", "Log in from the terminal", Some("the login can't be run through `cmd /c`"), true),
+            ],
+        )
+        .chosen(self.login_choice.clone())
+        .on_choose(move |key, _, cx| {
+            let key = key.clone();
+            chooser
+                .update(cx, |gallery, cx| {
+                    gallery.login_choice = Some(key);
+                    cx.notify();
+                })
+                .ok();
+        });
         let logged = cx.weak_entity();
-        let login = Confirmation::new("demo-login", "Log in to continue", ConfirmationState::Requested)
-            .action(ConfirmationAction::new("Log in with Google").key("google").focus(&self.handle("login-google")))
-            .action(
-                ConfirmationAction::new("API Key")
-                    .key("key")
-                    .description("Use an API key")
-                    .focus(&self.handle("login-key")),
-            )
-            .action(
-                ConfirmationAction::new("Log in from the terminal")
-                    .key("terminal")
-                    .description("the login can't be run through `cmd /c`")
-                    .disabled(true),
-            )
-            .on_action(move |key, _, cx| {
-                let key = key.as_str().to_string();
+        let chosen = self.login_choice.clone();
+        let submit = Button::new("demo-login-submit", "Log in")
+            .size(ButtonSize::Sm)
+            .disabled(chosen.is_none())
+            .focus(&self.handle("login-submit"))
+            .on_click(move |_, _, cx| {
+                let Some(key) = chosen.clone() else { return };
                 logged
                     .update(cx, |gallery, cx| {
                         gallery.permission_log.push(format!("login:{key}"));
@@ -1962,6 +2000,9 @@ impl Gallery {
                     })
                     .ok();
             });
+        let login = Confirmation::new("demo-login", "Log in to continue", ConfirmationState::Requested)
+            .child(group)
+            .child(div().flex().child(submit));
         let thought = Reasoning::new("demo-thought", self.thought_open)
             .when(!self.thought_open, |thought| {
                 thought.running(self.motion_step % SPINNER_STEPS, (self.motion_step % 40) as f32)
@@ -2122,6 +2163,76 @@ impl Gallery {
                                     .size(ItemSize::Xs)
                                     .title("next")
                                     .description("queued"),
+                            )
+                            // Progress bars at 0, a third and past full
+                            // (clamped), an empty state, and a Context
+                            // whose card is drawn open.
+                            .child(div().flex().flex_col().gap_2().children([0., 0.33, 1.5].map(Progress::new)))
+                            // Attachments done, uploading and failed, and
+                            // a small one; a sheet over its own box, as an
+                            // agent zone's attachment sheet covers its zone.
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(Attachment::new("att-done", Icon::FileText, "notes.md").description("2 KiB"))
+                                    .child(
+                                        Attachment::new("att-up", Icon::Image, "shot.png")
+                                            .state(AttachmentState::Uploading)
+                                            .shimmer((self.motion_step % 40) as f32 / 40.),
+                                    )
+                                    .child(
+                                        Attachment::new("att-error", Icon::Image, "big.png")
+                                            .state(AttachmentState::Error)
+                                            .description("too large"),
+                                    )
+                                    .child(
+                                        Attachment::new("att-sm", Icon::FileText, "main.rs").size(AttachmentSize::Sm),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .h(px(200.))
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .child("A zone under its sheet")
+                                    .child(
+                                        Sheet::new("demo-sheet", "shot.png")
+                                            .description("PNG · 2 KiB")
+                                            .child("The attachment, whole."),
+                                    ),
+                            )
+                            .child(
+                                div().h(px(160.)).child(
+                                    Empty::new("Choose a conversation")
+                                        .icon(Icon::Brain)
+                                        .description("The agent can resume one of its conversations.")
+                                        .child(Button::new("empty-new", "New conversation").size(ButtonSize::Sm)),
+                                ),
+                            )
+                            .child(
+                                div().pt(px(180.)).flex().justify_end().child(
+                                    ContextUsage::new(
+                                        "demo-context",
+                                        ContextValues {
+                                            trigger: "7% context".into(),
+                                            warning: false,
+                                            counts: Some("29.8k / 400k".into()),
+                                            share: Some(0.07),
+                                            cost: Some("$0.20".into()),
+                                            limits: vec![ContextLimit {
+                                                name: "Week".into(),
+                                                label: "81% · resets 2d".into(),
+                                                share: 0.81,
+                                                warning: true,
+                                            }],
+                                        },
+                                    )
+                                    .open(true),
+                                ),
                             )
                             .child(permission)
                             .child(recorded(answered, "permission-answered", &self.records))
@@ -2403,7 +2514,7 @@ impl FocusStops for Gallery {
         stops.push(prompt.focus_handle(cx));
         stops.extend(prompt.action_stop());
         stops.extend(prompt.row_stops());
-        stops.extend(named(&["login-google", "login-key"]));
+        stops.extend(named(&["login-group"]).into_iter().chain(self.login_choice.is_some().then(|| self.handle("login-submit"))));
         if self.permission == ConfirmationState::Requested {
             stops.extend(named(&["confirm-allow", "confirm-reject"]));
         }
@@ -3625,7 +3736,7 @@ mod check {
         c.run_check("prompt-input-attachments-add-no-stops", check).await;
         let check = confirmation_space_on_reject(&mut c).await;
         c.run_check("confirmation-space-on-reject-asks-for-it-then-shows-the-outcome", check).await;
-        let check = confirmation_described_actions(&mut c).await;
+        let check = radio_group_login(&mut c).await;
         c.run_check("confirmation-described-actions-stack-and-a-disabled-one-is-no-stop", check).await;
         let check = confirmation_destructive_answered(&mut c).await;
         c.run_check("confirmation-destructive-answered-draws-in-the-default-tone", check).await;
@@ -6354,23 +6465,26 @@ mod check {
         }
     }
 
-    /// The spec's "Action descriptions": the login choice's actions stack
-    /// with their descriptions; tab goes from Log in with Google to API
-    /// Key, enter asks for it, and the disabled action is no stop.
-    async fn confirmation_described_actions(c: &mut Checker) -> Check {
-        c.focus("login-google").await?;
+    /// The spec's "Radio groups": the login questionnaire's group is one
+    /// stop; down chooses API Key, up wraps past the disabled row to Log in
+    /// with Google, down again to API Key; tab reaches `Log in`, and enter
+    /// asks for the chosen method.
+    async fn radio_group_login(c: &mut Checker) -> Check {
+        c.focus("login-group").await?;
+        c.key("down").await?;
+        let chosen = c.with(|gallery, _, _| gallery.login_choice.clone())?;
+        ensure!(chosen.as_ref().map(|key| key.as_ref()) == Some("key"), "down chose {chosen:?}");
+        c.key("up").await?;
+        c.key("up").await?;
+        let chosen = c.with(|gallery, _, _| gallery.login_choice.clone())?;
+        ensure!(chosen.as_ref().map(|key| key.as_ref()) == Some("key"), "up twice wrapped past the disabled row to {chosen:?}");
         c.key("tab").await?;
-        let key = c.handle("login-key")?;
-        let focused = c.with(move |_, window, _| key.is_focused(window))?;
-        ensure!(focused, "tab from Log in with Google didn't reach API Key");
+        let submit = c.handle("login-submit")?;
+        let focused = c.with(move |_, window, _| submit.is_focused(window))?;
+        ensure!(focused, "tab from the group didn't reach Log in");
         c.key("enter").await?;
         let log = c.with(|gallery, _, _| gallery.permission_log.clone())?;
-        ensure!(log == ["login:key"], "enter on API Key asked {log:?}");
-        c.key("tab").await?;
-        let key = c.handle("login-key")?;
-        let google = c.handle("login-google")?;
-        let past = c.with(move |_, window, _| !key.is_focused(window) && !google.is_focused(window))?;
-        ensure!(past, "tab from API Key stayed in the login choice: the disabled action took focus");
+        ensure!(log == ["login:key"], "enter on Log in asked {log:?}");
         Ok(())
     }
 

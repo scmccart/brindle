@@ -36,6 +36,7 @@
 //! item by, never a position.
 
 pub mod alert;
+pub mod attachment;
 pub mod badge;
 pub mod button;
 pub mod card;
@@ -44,6 +45,7 @@ pub mod code_block;
 pub mod combobox;
 pub mod command;
 pub mod confirmation;
+pub mod context;
 pub mod context_menu;
 pub mod dialog;
 pub mod diff;
@@ -52,6 +54,7 @@ pub mod edge_bar;
 pub mod empty;
 pub mod hover_card;
 pub mod input;
+pub mod input_group;
 pub mod item;
 pub mod kbd;
 pub mod marker;
@@ -61,6 +64,7 @@ pub mod message_scroller;
 pub mod plan;
 pub mod popover;
 pub mod progress;
+pub mod radio_group;
 pub mod prompt_input;
 pub mod reasoning;
 pub mod response;
@@ -88,6 +92,7 @@ use crate::primitives::focus_visible::{Modality, set_modality};
 use crate::style::ring_geometry;
 
 pub use alert::{Alert, AlertStyle, AlertVariant, alert_style};
+pub use attachment::{Attachment, AttachmentSize, AttachmentState};
 pub use badge::{Badge, BadgeContent, TITLE_KEEPS, kept_title};
 pub use confirmation::{
     Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone, confirmation_frame,
@@ -116,9 +121,11 @@ pub use dialog::{Dialog, dialog_width};
 pub use diff::{COPY_DIFF, Diff};
 pub use dropdown_menu::{DropdownMenu, trigger_key_opens};
 pub use empty::Empty;
-pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverCardState, Pointer as HoverPointer};
+pub use context::{CONTEXT_TITLE, COST, ContextLimit, ContextUsage, ContextValues};
+pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverCard, HoverCardState, Pointer as HoverPointer};
 pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
+pub use input_group::{InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText, InputGroupTextarea, input_group_button};
 pub use item::{Item, ItemMedia, ItemSize, ItemVariant};
 pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
 pub use marker::{Marker, MarkerVariant};
@@ -131,12 +138,13 @@ pub use message::{
 };
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{
-    AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
+    ADD, AttachmentItem, FooterItem, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
     PromptStatus, Queued, Resend,
     Suggestion, SuggestionKey, Suggestions, button_request, enter_submits,
     escape_stops, first_line, is_blank,
 };
 pub use progress::{Progress, progress_share};
+pub use radio_group::{RadioGroup, RadioItem, radio_focused, radio_step};
 pub use popover::{Popover, PopoverContent, PopoverTrigger, TriggerAction, follows_trigger, trigger_action};
 pub use select::{
     Activation, DRAG_THRESHOLD, ListKey, MenuRelease, ReleaseOver, Select, SelectEvent, SelectOption, Selection,

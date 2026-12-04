@@ -380,22 +380,31 @@ rule, not a convenience.
     only its outer edges (`BubblePart::edges`); ghost parts fill the row,
     so they line up. `Message::action(..)` adds a button to the footer
     under a whole message or its last part, always shown.
-  - `PromptInput` (an entity owning its `TextArea`): a queue row, the
-    `Textarea`, and a toolbar with a reason line (`set_reason`, wrapping at
-    the room the toolbar gives it, then an optional small outline action
-    button at the end of that room, `set_action(Some(label))`) and
-    the submit button, which reads the owner's `PromptStatus`: `Ready` an
+  - `PromptInput` (an entity owning its `TextArea`, on an `InputGroup`):
+    the queue row above the frame (a muted `xs` `Item`, G6), the
+    suggestions above it on a popover's panel (G13), then one frame: the
+    attachments in its `block-start` addon, the `InputGroupTextarea`, and
+    the `block-end` addon, wrapping: the reason (`set_reason`, an
+    `InputGroupText`) and its outline `sm` actions (`set_actions`, G2),
+    then the tools: the add button (an outline `icon-sm` round `plus`
+    opening a `DropdownMenu` of the owner's `set_add_items`, each chosen one
+    `PromptInputEvent::Add(key)`), the owner's items (`set_footer`) as
+    outline `sm` buttons, an on/off one (`FooterItem::pressed`) as an
+    outline `sm` `Toggle` (G17), the first `ml-auto`, then the Context
+    (`set_context`, a `ContextUsage` whose `HoverCardState` the input
+    holds, with its timer) and the round
+    submit button, which reads the owner's `PromptStatus`: `Ready` an
     `arrow-up` (disabled while the text is blank), `Submitted` a turning
     `loader-circle` (disabled), `Streaming` a `square` that asks to stop,
     `Disabled` the arrow disabled and the text read-only. It emits
-    `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action}`
+    `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action, Add, Footer}`
     and never changes its own text: the owner clears it
     (`set_text("")`) once a prompt is taken. The pure rules are
     `button_request`, `enter_submits`, `escape_stops` and `is_blank`. The
     queue row (`set_queued(Some(Queued::..))`) shows the text's first line
-    cut with an ellipsis, then `queued` and a ghost `x` (remove) for
-    `Queued::Waiting`, or `not sent: REASON` (in `set_held_color`'s colour,
-    destructive by default) with ghost `send` (send again, disabled with its
+    as its title, then `queued` and a ghost `x` (remove) for
+    `Queued::Waiting`, or `not sent · REASON` with ghost `send` (send
+    again, disabled with its
     `Resend::Unavailable` reason as the tooltip) and `x` (discard) for
     `Queued::Held`. Its focus stops for the owner's scope: the text area
     (`Focusable`), the reason line's action while it shows
@@ -403,11 +412,11 @@ rule, not a convenience.
     button while streaming (`stop_button()`); `focused(window, cx)` says
     which of them has focus (`PromptFocus`), for an owner that reports it.
     `set_attachments(Vec<AttachmentItem>)` shows the owner's attachments
-    in a wrapping row under the queue row and above the text area, each a
-    bordered chip: the owner's icon, the name cut with an ellipsis, an
+    in a wrapping row in the frame's top addon, above the text area, each a
+    `sm` `Attachment`: the owner's icon or picture, the name cut with an ellipsis, an
     optional muted detail (`12 KiB`) and a ghost `x` that asks the owner
     to remove it (`PromptInputEvent::RemoveAttachment(key)`); none hides
-    the row. The chips are no focus stops (`row_stops()` is unchanged):
+    the row. The attachments are no focus stops (`row_stops()` is unchanged):
     the owner removes them by key, with backspace at the text's start or
     a command.
   - `Reasoning`: a collapsible `TraceLine` over a `TraceContent`:
@@ -459,8 +468,17 @@ rule, not a convenience.
     `.tone(ConfirmationTone::Destructive)` marks a request as a risk: while
     `Requested` its media is `triangle-alert` in `destructive`, over the
     `destructive_tint` with a `destructive` border (`confirmation_frame`
-    decides). An action may still have a `description` and be `disabled`
-    (the login row's, until it is a questionnaire, a defect).
+    decides). An action may be `disabled` (muted, no stop, asking nothing).
+  - `RadioGroup` (`components/radio_group.rs`, shadcn's Radio Group): a
+    column of `RadioItem { key, label, description, disabled }` rows, each
+    a round `size-4` radio (a `primary` dot when chosen) beside its label
+    and muted description; a disabled row at half strength. As Radix's,
+    the group is one stop (the owner's handle), its focused row the chosen
+    one or the first enabled; the arrows move to the next or previous
+    enabled row, wrapping, and choose it (`radio_step`, `radio_focused`),
+    space chooses the focused row, and a press chooses its row; every
+    choice asks the owner (`on_choose(key)`). The agent zone's login
+    questionnaire (G1) is a group of the methods and a `Log in` button.
   - `Marker` (`components/marker.rs`, the Chat pattern's marker): one
     line of muted `text-xs` in a conversation, with an optional `.spinner`
     and a `.shimmer`ing text, `MarkerVariant::Default` or `Separator` (the
@@ -559,11 +577,39 @@ rule, not a convenience.
   - `Progress` (`components/progress.rs`, shadcn's Progress): a `h-1.5`
     track on `muted`, its indicator in `primary` filling the owner's share
     from the start, clamped to the track (`progress_share`).
-  - `HoverCardState` (`components/hover_card.rs`, the Hover Card's
-    timing): a pure model of Radix's open and close delays
+  - `HoverCard` and `HoverCardState` (`components/hover_card.rs`,
+    shadcn's Hover Card): the card, drawn above its trigger and
+    end-aligned (`side="top"`, `align="end"`, 4px away) on the popover's
+    colours, `w-64 p-4 shadow-md`, while the owner says it is open, with an
+    `on_hover` callback for the pointer over the trigger or the card; and
+    the timing, a pure model of Radix's open and close delays
     (`HOVER_OPEN_DELAY`, `HOVER_CLOSE_DELAY`) from the pointer's moves and
     the times the owner passes in, with `next_change` for the owner's
-    timer. The card itself is not built yet (task 3.7).
+    timer. Neither part takes focus (G9).
+  - `ContextUsage` (`components/context.rs`, AI Elements' Context): a
+    `HoverCard` whose trigger is an outline `sm` button reading the
+    owner's text (`7% context`), and whose card reads `Context` and the
+    counts (`29.8k / 400k`) over a `Progress` bar of the share (none for a
+    window of no size), then the cost row and a section per limit window
+    (Brindle additions, G10). Plain values in (`ContextValues`,
+    `ContextLimit`); the trigger and a warning section in the owner's
+    warning colour (`warning_color`).
+  - `Attachment` (`components/attachment.rs`, shadcn's Attachment): a
+    `rounded-lg` bordered box of media (an icon in a square on `muted`, or
+    a picture covering it), a title cut with an ellipsis, an optional
+    muted description and the owner's actions; `AttachmentState::{Done,
+    Uploading, Error}` (uploading shimmers the title at the owner's
+    `.shimmer` position, error draws the border and description
+    destructive), `AttachmentSize::{Default, Sm}`, and `.on_press` asking
+    the owner. It takes no focus.
+  - `InputGroup` (`components/input_group.rs`, shadcn's Input Group): a
+    `rounded-md` frame in the input colour (`input/30` in a dark set),
+    the ring and the ring colour while the owner says its control is
+    focused; `InputGroupAddon` rows above (`BlockStart`) or under
+    (`BlockEnd`) the control, wrapping; `InputGroupTextarea`, a text area
+    with no frame of its own, a press in its padding focusing it at the
+    end; `InputGroupText`, muted `text-sm`; `input_group_button`, a ghost
+    `xs` button.
 - **Actions** (`actions.rs`): `brindle_ui::TextInput*`, `TextArea*`,
   `PromptSubmit`/`PromptStop`, `Dismiss`, `FocusNext`/`FocusPrev` and
   `ListUp`/`ListDown`/`ListFirst`/`ListLast`/`ListConfirm`, bound by
@@ -1094,17 +1140,14 @@ forces it), an *approved gap* (naming the change and gap id), or a
 
 *Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
 
-- **The prompt input's toolbar is under the frame**, not inside an Input
-  Group with its addons (3.8); its suggestions are not yet a Popover above
-  it (G13, 3.8), and the footer note stands where the Context hover card
-  goes (3.7).
 - **Enter submits while streaming, and the submit button is a stop only
-  while streaming** (3.8).
-- **The held label's colour is the owner's** (`set_held_color`): the
-  tokens have no warning colour (3.7, with Context's warning look).
-- **The login row is a Confirmation with described, stacked actions**,
-  not a questionnaire of a Radio Group and one `Log in` button
-  (G1, 3.9, 4.6).
+  while streaming** (3.8; kept by G9's stops, listed there).
+- **The warning colour is the owner's** (`set_held_color`,
+  `ContextUsage::warning_color`): the tokens have no warning colour.
+- **The suggestions push the frame down** rather than floating over the
+  conversation: they are drawn on a popover's panel in the input's own
+  column (G13), since a deferred list over the conversation lost its
+  presses in a host whose input is at the top.
 
 Not verified against the upstream source here, so worth a check before
 relying on them:
@@ -1156,6 +1199,12 @@ the additions listed for it.
   button that asks the owner and takes no focus (a capped tool detail).
 - `CodeLine::number` (G11): a line's number, the owner's, in one column
   before its sign (a diff's new line, a removed line's old one).
+- `ContextValues::cost` (G10): a `Cost` row ending the Context card's
+  usage.
+- `ContextValues::limits` (G10): a section per account limit window in
+  the Context card (its name, what it reads, a bar).
+- `ContextValues::warning` (G10): the Context trigger's text in the
+  owner's warning colour.
 
 ## Notes for component authors
 

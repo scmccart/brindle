@@ -31,10 +31,10 @@ use brindle_ui::{
     ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Marker, MarkerVariant, Message, MessageFrom,
     MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued,
     Reasoning, Resend as UiResend, Response, RichBlock, TextAreaEvent, Tool, TooltipFor as _, TraceContent, TraceIcon,
-    TraceText,
+    TraceText, RadioGroup, RadioItem, radio_focused,
 };
 use brindle_ui::{
-    AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
+    AttachmentItem, ContextLimit, ContextValues, FooterItem, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
     TextInputPaste,
 };
 
@@ -51,7 +51,7 @@ use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
 use crate::agent::model::{
     self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
-    QueueRow, Resend, ShownPart, AttachedState, UsageLevel, UsageNote, WorkingRow, ZoneChoice, EpochSeconds, ShownLimit,
+    QueueRow, Resend, ShownPart, AttachedState, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
@@ -139,6 +139,9 @@ pub const CONTINUE: &str = "Continue conversation";
 /// The login row's Cancel login button's label.
 pub const CANCEL_LOGIN: &str = "Cancel login";
 
+/// The login questionnaire's submit button's label (G1).
+pub const LOG_IN: &str = "Log in";
+
 /// The login row's title (OpenSpec change `agents-login`, decision 6).
 pub fn login_title(row: &LoginRow) -> Option<SharedString> {
     match row {
@@ -148,7 +151,30 @@ pub fn login_title(row: &LoginRow) -> Option<SharedString> {
     }
 }
 
-/// What a method's button says under its name: the agent's description
+/// The questionnaire's rows (G1): one per method in the agent's order,
+/// its description under it, a withheld one disabled.
+pub fn login_items(methods: &[MethodChoice]) -> Vec<RadioItem> {
+    methods
+        .iter()
+        .map(|method| RadioItem {
+            key: method.id.clone(),
+            label: method.name.clone(),
+            description: method_description(method),
+            disabled: !method.offer.usable(),
+        })
+        .collect()
+}
+
+/// The method the questionnaire's group has focus on: the chosen one,
+/// else the first usable one (as `RadioGroup` draws it).
+pub fn login_focused(row: &LoginRow, chosen: Option<&SharedString>) -> Option<SharedString> {
+    let LoginRow::Choose { methods, .. } = row else { return None };
+    let enabled: Vec<bool> = methods.iter().map(|method| method.offer.usable()).collect();
+    let chosen = chosen.and_then(|id| methods.iter().position(|method| method.id == *id));
+    radio_focused(&enabled, chosen).map(|at| methods[at].id.clone())
+}
+
+/// What a method's row says under its name: the agent's description
 /// as plain text (backticks kept), then what a terminal login runs and
 /// sets, or why it is withheld.
 pub fn method_description(choice: &MethodChoice) -> Option<SharedString> {
@@ -331,27 +357,59 @@ pub fn draft_key_of(key: &str) -> Option<DraftKey> {
 /// The prompt input's footer for the options under it, each keyed by its
 /// option's id.
 pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
-    items.iter().map(|item| FooterItem { key: item.id.clone().into(), label: item.label.clone().into() }).collect()
+    items
+        .iter()
+        .map(|item| FooterItem { key: item.id.clone().into(), label: item.label.clone().into(), pressed: item.pressed })
+        .collect()
 }
 
-/// The tone a note at `level` is drawn in: a high one warns.
-fn tone_of(level: UsageLevel) -> FooterTone {
+/// Whether a level warns.
+fn warns(level: UsageLevel) -> bool {
     match level {
-        UsageLevel::Normal => FooterTone::Muted,
-        UsageLevel::High => FooterTone::Warning,
+        UsageLevel::Normal => false,
+        UsageLevel::High => true,
     }
 }
 
-/// The prompt input's footer note (OpenSpec changes `agents-session-info`
-/// and `agents-usage-claude`): the usage and cost, then the account's
-/// nearest limit, each part in its own tone; none with neither.
-pub fn footer_note_of(usage: Option<UsageNote>, limit: Option<ShownLimit>) -> Option<FooterNote> {
-    let parts: Vec<FooterPart> = usage
-        .map(|note| FooterPart { label: note.label.into(), tone: tone_of(note.level) })
-        .into_iter()
-        .chain(limit.map(|shown| FooterPart { label: shown.label.into(), tone: tone_of(shown.level) }))
-        .collect();
-    (!parts.is_empty()).then_some(FooterNote { parts })
+/// A share in percent as a bar's, 0 to 1 (the bar clamps it).
+fn share_of(percent: u64) -> f32 {
+    percent as f32 / 100.
+}
+
+/// The prompt input's Context (OpenSpec change `agents-ui-ai-elements`,
+/// decision 9 and G10): the model's [`ContextShown`] as the component's
+/// values.
+pub fn context_values_of(shown: ContextShown) -> ContextValues {
+    let window = shown.window;
+    ContextValues {
+        trigger: shown.trigger.into(),
+        warning: warns(shown.level),
+        counts: window.as_ref().map(|window| window.counts.clone().into()),
+        share: window.and_then(|window| window.percent).map(share_of),
+        cost: shown.cost.map(Into::into),
+        limits: shown
+            .limits
+            .into_iter()
+            .map(|limit| ContextLimit {
+                name: limit.name.into(),
+                label: limit.label.into(),
+                share: share_of(limit.percent),
+                warning: warns(limit.level),
+            })
+            .collect(),
+    }
+}
+
+/// The add button's Attach File… item, as the action is named.
+pub const ATTACH_FILE: &str = "Attach File…";
+
+/// The add button's Paste Image item, as the action is named.
+pub const PASTE_IMAGE: &str = "Paste Image";
+
+/// The add button's menu (decision 8): the zone's Attach File… and Paste
+/// Image, keyed by their names.
+pub fn add_items() -> Vec<MenuItem> {
+    vec![MenuItem::new(ATTACH_FILE).key(ATTACH_FILE), MenuItem::new(PASTE_IMAGE).key(PASTE_IMAGE)]
 }
 
 /// How long the zone waits before drawing its limit again (decision 5):
@@ -520,9 +578,13 @@ pub struct AgentView {
     permission_rebuilds: usize,
     /// The login row as the model last gave it.
     login: LoginRow,
-    /// The login row's enabled method buttons, keyed by method id
-    /// (`types R3`).
-    logins: Vec<(SharedString, FocusHandle)>,
+    /// The login questionnaire's chosen method, by id (`types R3`; G1 of
+    /// `agents-ui-ai-elements`), kept across a refresh while offered.
+    login_choice: Option<SharedString>,
+    /// The questionnaire's radio group, one stop.
+    login_group: FocusHandle,
+    /// `Log in`, a stop once a method is chosen.
+    login_submit: FocusHandle,
     /// Cancel login's handle, a stop while a login runs.
     cancel_login: FocusHandle,
     theme: Theme,
@@ -602,6 +664,7 @@ impl AgentView {
         prompt.update(cx, |prompt, cx| {
             prompt.set_placeholder("Message the agent", cx);
             prompt.set_held_color(theme.ansi[3].hsla(), cx);
+            prompt.set_add_items(add_items(), cx);
         });
         let count = agent.read(cx).model().item_count();
         let view = cx.weak_entity();
@@ -660,7 +723,9 @@ impl AgentView {
             #[cfg(test)]
             permission_rebuilds: 0,
             login: LoginRow::None,
-            logins: Vec::new(),
+            login_choice: None,
+            login_group: cx.focus_handle(),
+            login_submit: cx.focus_handle(),
             cancel_login: cx.focus_handle(),
             theme,
             font_size_override,
@@ -749,8 +814,14 @@ impl AgentView {
                 PromptFocus::Action(key) => key.to_string(),
             });
         }
-        if let Some((id, _)) = self.logins.iter().find(|(_, handle)| handle.is_focused(window)) {
-            return Some(format!("login:{id}"));
+        if self.login_group.is_focused(window) {
+            return Some(match login_focused(&self.login, self.login_choice.as_ref()) {
+                Some(id) => format!("login:{id}"),
+                None => "login:group".into(),
+            });
+        }
+        if self.login_submit.is_focused(window) {
+            return Some("login:submit".into());
         }
         if self.cancel_login.is_focused(window) {
             return Some("login:cancel".into());
@@ -866,20 +937,36 @@ impl AgentView {
         )
     }
 
-    /// The login row's stops: its enabled method buttons in order, or
-    /// Cancel login while a login runs.
+    /// The login row's stops (G1): the questionnaire's group while a
+    /// method is usable, then `Log in` once one is chosen; Cancel login
+    /// while a login runs.
     fn login_stops(&self) -> Vec<FocusHandle> {
         match &self.login {
             LoginRow::None => Vec::new(),
-            LoginRow::Choose { .. } => self.logins.iter().map(|(_, handle)| handle.clone()).collect(),
+            LoginRow::Choose { methods, .. } => {
+                let mut stops = Vec::new();
+                if methods.iter().any(|method| method.offer.usable()) {
+                    stops.push(self.login_group.clone());
+                }
+                if self.login_choice.is_some() {
+                    stops.push(self.login_submit.clone());
+                }
+                stops
+            }
             LoginRow::Running { .. } => vec![self.cancel_login.clone()],
         }
     }
 
-    /// The login row's method `id`'s focus handle, while it is a stop.
+    /// The questionnaire's group and `Log in` handles.
     #[cfg(test)]
-    pub fn login_handle(&self, id: &str) -> Option<&FocusHandle> {
-        self.logins.iter().find(|(own, _)| own.as_ref() == id).map(|(_, handle)| handle)
+    pub fn login_handles(&self) -> (FocusHandle, FocusHandle) {
+        (self.login_group.clone(), self.login_submit.clone())
+    }
+
+    /// The questionnaire's chosen method.
+    #[cfg(test)]
+    pub fn login_choice(&self) -> Option<&SharedString> {
+        self.login_choice.as_ref()
     }
 
     /// Cancel login's handle.
@@ -974,6 +1061,11 @@ impl AgentView {
                     self.agent.update(cx, |agent, cx| agent.remove_attachment(key, cx));
                 }
             }
+            PromptInputEvent::Add(key) => match key.as_ref() {
+                ATTACH_FILE => self.agent.update(cx, |agent, cx| agent.ask_attach_file(cx)),
+                PASTE_IMAGE => self.paste_image_now(cx),
+                _ => {}
+            },
             PromptInputEvent::Action(key) => {
                 let choice = [ZoneChoice::Continue, ZoneChoice::Conversations, ZoneChoice::New]
                     .into_iter()
@@ -1058,25 +1150,16 @@ impl AgentView {
         let state = prompt_state(agent.model(), &agent.offer(cx));
         let pending = agent.model().pending_permissions();
         let login = agent.model().login_row();
-        let mut kept = std::mem::take(&mut self.logins);
-        if let LoginRow::Choose { methods, .. } = &login {
-            for choice in methods.iter().filter(|choice| choice.offer.usable()) {
-                let handle = match kept.iter().position(|(own, _)| *own == choice.id) {
-                    Some(at) => kept.swap_remove(at).1,
-                    None => cx.focus_handle(),
-                };
-                self.logins.push((choice.id.clone(), handle));
-            }
-        }
+        self.login_choice = model::kept_login_choice(self.login_choice.as_ref(), &login);
         self.login = login;
         let suggestions = agent.model().completion().map(suggestions_of);
         let footer = footer_of(&agent.model().option_items());
         // The limits' resets are wall time: the clock is read here, once,
         // and the model's note takes it (`fcis R2`).
         let clock = wall_clock();
-        let limits = agent.model().limits_note(EpochSeconds(clock.as_secs()));
-        let next_change = limits.as_ref().and_then(|view| view.next_change);
-        let note = footer_note_of(agent.model().usage_note(), limits.and_then(|view| view.shown));
+        let now = EpochSeconds(clock.as_secs());
+        let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
+        let context = agent.model().context(now).map(context_values_of);
         let wanted = agent.model().drawn_images();
         let pictures = &self.pictures;
         let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
@@ -1091,7 +1174,7 @@ impl AgentView {
             prompt.set_actions(prompt_actions(&state.actions), cx);
             prompt.set_suggestions(suggestions, cx);
             prompt.set_footer(footer, cx);
-            prompt.set_footer_note(note, cx);
+            prompt.set_context(context, cx);
         });
         self.time_limit(next_change, clock, cx);
         // The set (16 requests at most) as the handles were built from:
@@ -1234,6 +1317,10 @@ impl AgentView {
     /// `agent_paste_image`: the clipboard's image is attached whatever else
     /// it holds, or the notice line says why not.
     fn paste_image(&mut self, _: &AgentPasteImage, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_image_now(cx);
+    }
+
+    fn paste_image_now(&mut self, cx: &mut Context<Self>) {
         match model::paste_plan(clipboard_of(cx.read_from_clipboard()), true) {
             model::Paste::Image(draft) => {
                 self.agent.update(cx, |agent, cx| agent.attach_draft(draft, model::PASTED_IMAGE, cx));
@@ -1361,7 +1448,7 @@ impl AgentView {
         Some(div().debug_selector(|| "agent-plans".into()).flex().flex_col().gap_1().children(blocks))
     }
 
-    fn login_row(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn login_row(&self, view: WeakEntity<AgentView>, cx: &App) -> Option<impl IntoElement + use<>> {
         let title = login_title(&self.login)?;
         let note = self.agent.read(cx).model().login_note().map(str::to_string);
         let error = self.theme.ansi[1].hsla();
@@ -1369,23 +1456,32 @@ impl AgentView {
         match &self.login {
             LoginRow::None => return None,
             LoginRow::Choose { methods, .. } => {
-                for choice in methods {
-                    let mut action = ConfirmationAction::new(choice.name.clone())
-                        .key(ItemKey::new(choice.id.clone()))
-                        .disabled(!choice.offer.usable());
-                    if let Some(description) = method_description(choice) {
-                        action = action.description(description);
-                    }
-                    if let Some((_, handle)) = self.logins.iter().find(|(id, _)| *id == choice.id) {
-                        action = action.focus(handle);
-                    }
-                    row = row.action(action);
-                }
+                // G1: a questionnaire, a radio group of the methods (one
+                // stop), then `Log in`, available once one is chosen.
+                let chosen = self.login_choice.clone();
+                let group = RadioGroup::new("agent-login-methods", &self.login_group, login_items(methods))
+                    .chosen(chosen.clone())
+                    .on_choose(move |id, _, cx| {
+                        let id = id.clone();
+                        view.update(cx, |view, cx| {
+                            view.login_choice = Some(id);
+                            cx.notify();
+                        })
+                        .ok();
+                    });
                 let agent = self.agent.downgrade();
-                row = row.on_action(move |key: &ItemKey, _, cx| {
-                    let method = key.as_str().to_string();
-                    agent.update(cx, |agent, cx| agent.choose_login(&method, cx)).ok();
-                });
+                let submit = Button::new("agent-login-submit", LOG_IN)
+                    .size(ButtonSize::Sm)
+                    .disabled(chosen.is_none())
+                    .focus(&self.login_submit)
+                    .on_click(move |_, _, cx| {
+                        if let Some(method) = chosen.clone() {
+                            agent.update(cx, |agent, cx| agent.choose_login(&method, cx)).ok();
+                        }
+                    });
+                row = row
+                    .child(div().debug_selector(|| "agent-login-methods".into()).child(group))
+                    .child(div().debug_selector(|| "agent-login-submit".into()).flex().child(submit));
             }
             LoginRow::Running { .. } => {
                 row = row.action(ConfirmationAction::new(CANCEL_LOGIN).key("cancel").focus(&self.cancel_login));
@@ -1951,7 +2047,7 @@ impl Render for AgentView {
         let banner = model.banner(&endpoint);
         let notes: Vec<String> = model.notes().map(str::to_string).collect();
         let alert = self.alert(cx);
-        let login = self.login_row(cx);
+        let login = self.login_row(cx.weak_entity(), cx);
         let plans = self.plans(cx.weak_entity(), cx);
         let settings = Settings::get(cx);
         let (size, family) = (self.text_size(cx), settings.ui_font_family());

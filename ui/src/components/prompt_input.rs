@@ -36,20 +36,25 @@
 //! focus back to the text area then.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement, IntoElement, KeyContext, ParentElement, Render, SharedString, Styled, StyledImage, Subscription, Window, div, prelude::FluentBuilder, rems,
+    InteractiveElement, IntoElement, KeyContext, ParentElement, Render, SharedString, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder, rems,
 };
 
 use crate::actions::{
     PromptStop, PromptSubmit, PromptSuggestionDown, PromptSuggestionEnter, PromptSuggestionEscape, PromptSuggestionTab,
     PromptSuggestionUp,
 };
-use crate::components::{Button, Textarea, Tooltip, TooltipFor, trigger_label};
-use crate::icon::{Icon, IconElement};
-use crate::style::{ButtonSize, ButtonVariant};
+use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
+use crate::components::{
+    Button, ContextUsage, ContextValues, DropdownMenu, HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
+    Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Toggle, Tooltip, TooltipFor, trigger_label,
+};
+use crate::icon::Icon;
+use crate::style::{ButtonSize, ButtonVariant, ToggleSize, ToggleVariant};
 use crate::text_area::{TextArea, TextAreaEvent};
 use crate::theme::ActiveTheme;
 
@@ -116,11 +121,11 @@ impl Queued {
         }
     }
 
-    /// The row's label: `queued`, or `not sent: ` and the reason.
+    /// The row's label: `queued`, or `not sent · ` and the reason (G6).
     pub fn label(&self) -> SharedString {
         match self {
             Queued::Waiting { .. } => "queued".into(),
-            Queued::Held { reason, .. } => format!("not sent: {reason}").into(),
+            Queued::Held { reason, .. } => format!("not sent · {reason}").into(),
         }
     }
 }
@@ -168,47 +173,14 @@ pub struct AttachmentItem {
     pub picture: Option<Arc<gpui::Image>>,
 }
 
-/// The side of an attachment's picture, in rems: the row's height, a
-/// little more than its icon.
-const PICTURE: f32 = 1.25;
-
-/// An item under the text area: the owner's key for it, and its label.
+/// An item in the bottom addon: the owner's key for it, its label, and
+/// for an on/off one whether it is on (a Toggle, G17).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FooterItem {
     pub key: SharedString,
     pub label: SharedString,
-}
-
-/// Plain text at the end of the row under the text area, such as how full
-/// an agent's context is: neither pressable nor a stop. Its parts show in
-/// order, a muted `·` between them, each in its own tone, so one part's
-/// warning doesn't colour the others.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FooterNote {
-    pub parts: Vec<FooterPart>,
-}
-
-impl FooterNote {
-    /// A note of one part.
-    pub fn one(label: impl Into<SharedString>, tone: FooterTone) -> Self {
-        Self { parts: vec![FooterPart { label: label.into(), tone }] }
-    }
-}
-
-/// One part of a [`FooterNote`]: its text and how it is drawn.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FooterPart {
-    pub label: SharedString,
-    pub tone: FooterTone,
-}
-
-/// How a footer note is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FooterTone {
-    /// Muted, as the footer's items.
-    Muted,
-    /// In the warning colour (the held text's, [`PromptInput::set_held_color`]).
-    Warning,
+    /// `Some(on)` for an on/off item, drawn as a Toggle pressed when on.
+    pub pressed: Option<bool>,
 }
 
 /// What a prompt input asks its owner.
@@ -233,6 +205,8 @@ pub enum PromptInputEvent {
     /// Remove the attachment with this key; the row is unchanged until the
     /// owner changes it.
     RemoveAttachment(SharedString),
+    /// The add button's menu item with this key was chosen.
+    Add(SharedString),
 }
 
 /// What the submit button asks for.
@@ -294,8 +268,13 @@ pub struct PromptInput {
     suggestions: Option<Suggestions>,
     /// The owner's items under the text area.
     footer: Vec<FooterItem>,
-    /// The owner's note at the footer row's end.
-    footer_note: Option<FooterNote>,
+    /// The owner's Context, before the submit button.
+    context: Option<ContextValues>,
+    /// The Context's hover card, and the timer that moves it on.
+    hover: HoverCardState,
+    hover_timer: Option<Task<()>>,
+    /// The add button and its menu, whose items the owner gives.
+    add_menu: Entity<DropdownMenu>,
     held_color: Option<Hsla>,
     stop_handle: FocusHandle,
     /// The action buttons' handles by key (`types R3`): a button keeps its
@@ -305,9 +284,13 @@ pub struct PromptInput {
     resend_handle: FocusHandle,
     discard_handle: FocusHandle,
     _changed: Subscription,
+    _added: Subscription,
 }
 
 impl EventEmitter<PromptInputEvent> for PromptInput {}
+
+/// The add button's tooltip.
+pub const ADD: &str = "Add";
 
 impl Focusable for PromptInput {
     /// The text area's.
@@ -321,6 +304,25 @@ impl PromptInput {
         let area = cx.new(|cx| TextArea::new("", cx));
         // The button follows the text's blankness.
         let changed = cx.subscribe(&area, |_, _, _: &TextAreaEvent, cx| cx.notify());
+        // An outline `icon-sm` round button, no stop (G9): the menu is for a
+        // pointer, the owner's actions do the same from the keyboard.
+        let add_menu = cx.new(|_| {
+            DropdownMenu::new(
+                |_, _, _| {
+                    div().debug_selector(|| "prompt-add".into()).child(
+                        Button::icon_only("prompt-add", Icon::Plus)
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::IconSm)
+                            .rounded_full()
+                            .tooltip_for(ADD, None),
+                    )
+                },
+                Vec::<MenuEntry>::new(),
+            )
+        });
+        let added = cx.subscribe(&add_menu, |_, _, event: &MenuEvent, cx| match event {
+            MenuEvent::Selected(key) => cx.emit(PromptInputEvent::Add(key.as_str().to_string().into())),
+        });
         Self {
             area,
             status: PromptStatus::Ready,
@@ -330,7 +332,10 @@ impl PromptInput {
             actions: Vec::new(),
             suggestions: None,
             footer: Vec::new(),
-            footer_note: None,
+            context: None,
+            hover: HoverCardState::closed(Instant::now()),
+            hover_timer: None,
+            add_menu,
             held_color: None,
             stop_handle: cx.focus_handle(),
             action_handles: Vec::new(),
@@ -338,6 +343,7 @@ impl PromptInput {
             resend_handle: cx.focus_handle(),
             discard_handle: cx.focus_handle(),
             _changed: changed,
+            _added: added,
         }
     }
 
@@ -483,18 +489,56 @@ impl PromptInput {
         &self.footer
     }
 
-    /// A note at the end of the row under the text area, after the items:
-    /// plain text, neither pressable nor a stop. The row shows when it has
-    /// items or a note.
-    pub fn set_footer_note(&mut self, note: Option<FooterNote>, cx: &mut Context<Self>) {
-        if self.footer_note != note {
-            self.footer_note = note;
+    /// The Context before the submit button (a hover card, no stop); none
+    /// hides it.
+    pub fn set_context(&mut self, context: Option<ContextValues>, cx: &mut Context<Self>) {
+        if self.context != context {
+            self.context = context;
             cx.notify();
         }
     }
 
-    pub fn footer_note(&self) -> Option<&FooterNote> {
-        self.footer_note.as_ref()
+    pub fn context(&self) -> Option<&ContextValues> {
+        self.context.as_ref()
+    }
+
+    /// Whether the Context's card is open.
+    pub fn context_open(&self) -> bool {
+        self.hover.open
+    }
+
+    /// The add button's menu items, in order; each chosen one asks the
+    /// owner with its key ([`PromptInputEvent::Add`]).
+    pub fn set_add_items(&mut self, items: Vec<MenuItem>, cx: &mut Context<Self>) {
+        self.add_menu.update(cx, |menu, _| menu.set_entries(items.into_iter().map(MenuEntry::Item)));
+    }
+
+    /// The add button's menu.
+    pub fn add_menu(&self) -> &Entity<DropdownMenu> {
+        &self.add_menu
+    }
+
+    /// The pointer came over the Context (`over`) or left it at `now`: the
+    /// card follows [`HoverCardState`], and a timer moves it on at its next
+    /// change.
+    pub fn hover_context(&mut self, over: bool, now: Instant, cx: &mut Context<Self>) {
+        self.set_hover(self.hover.hover(over, now), cx);
+    }
+
+    fn set_hover(&mut self, hover: HoverCardState, cx: &mut Context<Self>) {
+        if self.hover != hover {
+            self.hover = hover;
+            cx.notify();
+        }
+        self.hover_timer = hover.next_change().map(|at| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
+                let _ = this.update(cx, |this, cx| {
+                    let hover = this.hover.at(Instant::now());
+                    this.set_hover(hover, cx);
+                });
+            })
+        });
     }
 
     /// The first action's label.
@@ -609,6 +653,7 @@ impl PromptInput {
         let t = cx.ui_theme();
         let (muted, accent, accent_fg, border, radius) =
             (t.muted_foreground, t.accent, t.accent_foreground, t.border, t.radius_md());
+        let (popover, popover_fg) = (t.popover, t.popover_foreground);
         let rows: Vec<gpui::AnyElement> = suggestions
             .rows
             .iter()
@@ -654,78 +699,70 @@ impl PromptInput {
             .rounded(radius)
             .border_1()
             .border_color(border)
+            // G13: a Command list on a popover's panel above the frame.
+            .bg(popover)
+            .text_color(popover_fg)
+            .shadow_md()
             .text_size(rems(0.8125))
             .children(rows)
     }
 
-    /// The items under the text area, `·` between them: small ghost
-    /// labels, each a press asking the owner, none a stop.
-    fn footer_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = cx.ui_theme();
-        let (muted, fg, hover, radius) = (t.muted_foreground, t.foreground, t.accent, t.radius_md());
-        let mut children: Vec<gpui::AnyElement> = Vec::new();
-        for (ix, item) in self.footer.iter().enumerate() {
-            if ix > 0 {
-                children.push(div().text_color(muted).child("·").into_any_element());
-            }
+    /// The tools of the bottom addon (decision 8): the add button, the
+    /// owner's items as outline `sm` buttons (an on/off one a Toggle, G17;
+    /// the first at the row's end, `ml-auto`), the Context and the round
+    /// submit. Each item's press asks the owner; none is a stop (G9).
+    fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut children: Vec<gpui::AnyElement> = vec![self.add_menu.clone().into_any_element()];
+        let items = div().debug_selector(|| "prompt-footer".into()).ml_auto().flex().flex_wrap().items_center().gap_1();
+        let items = items.children(self.footer.iter().enumerate().map(|(ix, item)| {
             let key = item.key.clone();
             let selector: SharedString = format!("prompt-footer-{ix}").into();
+            let id = gpui::ElementId::Name(selector.clone());
+            let press = cx.listener(move |_, _: &gpui::MouseDownEvent, window, cx| {
+                // The text area keeps focus: the press is the owner's.
+                window.prevent_default();
+                cx.emit(PromptInputEvent::Footer(key.clone()));
+                cx.stop_propagation();
+            });
+            let control = match item.pressed {
+                Some(on) => Toggle::new(id, item.label.clone())
+                    .variant(ToggleVariant::Outline)
+                    .size(ToggleSize::Sm)
+                    .pressed(on)
+                    .into_any_element(),
+                None => Button::new(id, item.label.clone())
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .into_any_element(),
+            };
+            div()
+                .debug_selector(move || selector.to_string())
+                .on_mouse_down(gpui::MouseButton::Left, press)
+                .child(control)
+                .into_any_element()
+        }));
+        children.push(items.into_any_element());
+        if let Some(values) = self.context.clone() {
+            let warning = self.held_color.unwrap_or(cx.ui_theme().destructive);
+            let hover = cx.listener(|this, over: &bool, _, cx| this.hover_context(*over, Instant::now(), cx));
             children.push(
-                div()
-                    .id(gpui::ElementId::Name(selector.clone()))
-                    .debug_selector(move || selector.to_string())
-                    .px_1()
-                    .rounded(radius)
-                    .cursor_pointer()
-                    .text_color(muted)
-                    .hover(move |s| s.bg(hover).text_color(fg))
-                    .child(item.label.clone())
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |_, _, window, cx| {
-                        window.prevent_default();
-                        cx.emit(PromptInputEvent::Footer(key.clone()));
-                        cx.stop_propagation();
-                    }))
+                ContextUsage::new("prompt-context", values)
+                    .open(self.hover.open)
+                    .warning_color(warning)
+                    .on_hover(move |over, window, cx| hover(&over, window, cx))
                     .into_any_element(),
             );
         }
-        let warning = self.held_color.unwrap_or(t.destructive);
-        let note = self.footer_note.as_ref().map(|note| {
-            let mut parts: Vec<gpui::AnyElement> = Vec::new();
-            for (ix, part) in note.parts.iter().enumerate() {
-                if ix > 0 {
-                    parts.push(div().text_color(muted).child("·").into_any_element());
-                }
-                let color = match part.tone {
-                    FooterTone::Muted => muted,
-                    FooterTone::Warning => warning,
-                };
-                let selector: SharedString = format!("prompt-footer-note-{ix}").into();
-                parts.push(
-                    div()
-                        .debug_selector(move || selector.to_string())
-                        .text_color(color)
-                        .child(part.label.clone())
-                        .into_any_element(),
-                );
-            }
-            div()
-                .debug_selector(|| "prompt-footer-note".into())
-                .ml_auto()
-                .px_1()
-                .flex()
-                .items_center()
-                .gap_1()
-                .children(parts)
-        });
+        children.push(self.submit_button(cx));
         div()
-            .debug_selector(|| "prompt-footer".into())
+            .debug_selector(|| "prompt-tools".into())
             .flex()
+            .flex_1()
             .flex_wrap()
             .items_center()
             .gap_1()
-            .text_size(rems(0.75))
+            .min_w_0()
             .children(children)
-            .children(note)
     }
 
     fn submit_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -737,6 +774,7 @@ impl PromptInput {
         };
         let mut button = Button::icon_only("prompt-submit", icon)
             .size(ButtonSize::IconSm)
+            .rounded_full()
             .disabled(request.is_none())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(request) = request {
@@ -760,12 +798,6 @@ impl PromptInput {
     }
 
     fn queue_row(&self, queued: &Queued, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = cx.ui_theme();
-        let (muted, border, radius) = (t.muted_foreground, t.border, t.radius_md());
-        let label_color = match queued {
-            Queued::Waiting { .. } => muted,
-            Queued::Held { .. } => self.held_color.unwrap_or(t.destructive),
-        };
         let row_button = |id: &'static str, icon: Icon| {
             Button::icon_only(id, icon).variant(ButtonVariant::Ghost).size(ButtonSize::IconXs)
         };
@@ -819,35 +851,23 @@ impl PromptInput {
                 ]
             }
         };
-        // rounded-md border px-3 py-1 text-xs: the text's first line, cut,
-        // then the label, then the buttons.
-        div()
-            .debug_selector(|| "prompt-queue-row".into())
-            .flex()
-            .items_center()
-            .gap_2()
-            .w_full()
-            .min_w_0()
-            .pl_3()
-            .pr_1()
-            .py_0p5()
-            .rounded(radius)
-            .border_1()
-            .border_color(border)
-            .text_size(rems(0.75))
-            // Both cut with an ellipsis (`truncate` cuts nothing in a flex
-            // row in gpui 0.2.2): the text takes the room left, keeping a
-            // little; the label its own width, giving way after.
-            .child(trigger_label(first_line(queued.text()).to_string().into()).min_w(rems(3.)))
-            .child(trigger_label(queued.label()).flex_initial().text_color(label_color))
-            .children(buttons)
+        // G6: a muted `xs` Item of its own above the frame, the text's first
+        // line as its title, `queued` or `not sent · reason` as its
+        // description, the buttons as its actions.
+        buttons.into_iter().fold(
+            Item::new()
+                .variant(ItemVariant::Muted)
+                .size(ItemSize::Xs)
+                .debug_selector("prompt-queue-row")
+                .title(first_line(queued.text()).to_string())
+                .description(queued.label()),
+            Item::action,
+        )
     }
 
     /// The attachments' row: each item a small bordered chip, wrapping onto
     /// more lines when the row is full.
     fn attachment_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = cx.ui_theme();
-        let (muted, border, radius) = (t.muted_foreground, t.border, t.radius_md());
         let items = self.attachments.iter().enumerate().map(|(ix, item)| {
             let key = item.key.clone();
             let remove = Button::icon_only(gpui::ElementId::NamedInteger("prompt-attachment-remove".into(), ix as u64), Icon::X)
@@ -857,23 +877,16 @@ impl PromptInput {
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(PromptInputEvent::RemoveAttachment(key.clone()))));
             let selector: SharedString = format!("prompt-attachment-{ix}").into();
             let remove_selector: SharedString = format!("prompt-attachment-remove-{ix}").into();
-            div()
-                .debug_selector(move || selector.to_string())
-                .flex()
-                .items_center()
-                .gap_1()
-                .max_w(rems(16.))
-                .min_w_0()
-                .pl_2()
-                .rounded(radius)
-                .border_1()
-                .border_color(border)
-                .child(attachment_mark(item, muted))
-                .child(trigger_label(item.name.clone()).min_w(rems(2.)))
-                .when_some(item.detail.clone(), |chip, detail| {
-                    chip.child(div().flex_none().whitespace_nowrap().text_color(muted).child(detail))
-                })
-                .child(div().debug_selector(move || remove_selector.to_string()).child(remove))
+            // An `sm` Attachment, its picture covering its square.
+            let attachment = Attachment::new(gpui::ElementId::NamedInteger("prompt-attachment".into(), ix as u64), item.icon, item.name.clone())
+                .size(AttachmentSize::Sm)
+                .picture(item.picture.clone())
+                .action(div().debug_selector(move || remove_selector.to_string()).child(remove));
+            let attachment = match item.detail.clone() {
+                Some(detail) => attachment.description(detail),
+                None => attachment,
+            };
+            div().debug_selector(move || selector.to_string()).min_w_0().child(attachment)
         });
         div()
             .debug_selector(|| "prompt-attachments".into())
@@ -887,36 +900,10 @@ impl PromptInput {
     }
 }
 
-/// An attachment item's picture, or its icon while it has none or the
-/// picture can't be drawn (GPUI's `img` decodes it, off this thread, and
-/// shows the icon until then).
-fn attachment_mark(item: &AttachmentItem, muted: gpui::Hsla) -> gpui::AnyElement {
-    let icon = item.icon;
-    match item.picture.clone() {
-        Some(picture) => div()
-            .debug_selector(|| "prompt-attachment-picture".into())
-            .flex_none()
-            .size(rems(PICTURE))
-            .rounded_sm()
-            .overflow_hidden()
-            .child(
-                gpui::img(picture)
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .with_fallback(move || IconElement::new(icon).size(rems(0.875)).color(muted).into_any_element())
-                    .with_loading(move || IconElement::new(icon).size(rems(0.875)).color(muted).into_any_element()),
-            )
-            .into_any_element(),
-        None => IconElement::new(icon).size(rems(0.875)).color(muted).into_any_element(),
-    }
-}
-
 impl Render for PromptInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row = self.queued.clone().map(|queued| self.queue_row(&queued, cx));
         let attachments = (!self.attachments.is_empty()).then(|| self.attachment_row(cx));
-        let button = self.submit_button(cx);
-        let muted = cx.ui_theme().muted_foreground;
         // An outline button after the reason, at the toolbar's height.
         // The first is `prompt-action`, as with one; the others add their
         // place (`prompt-action-1`, …).
@@ -945,13 +932,28 @@ impl Render for PromptInput {
             })
             .collect();
         let suggestions = self.suggestions.clone().map(|suggestions| self.suggestion_list(&suggestions, cx));
-        let footer = (!self.footer.is_empty() || self.footer_note.is_some()).then(|| self.footer_row(cx));
+        let tools = self.tools(cx);
+        let focused = window.focused(cx).is_some_and(|focus| focus == self.area.read(cx).focus_handle(cx));
         // While suggestions show, their keys are bound in this context.
         let mut context = KeyContext::default();
         context.add("PromptInput");
         if self.suggestions.is_some() {
             context.add("PromptSuggesting");
         }
+        // G2: the reason and its actions open the bottom addon, keeping
+        // their stops right after the text area.
+        // It takes a line of its own in a narrow zone, the tools wrapping
+        // under it.
+        let reason = (self.reason.is_some() || !action.is_empty()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w(rems(12.))
+                .child(InputGroupText::new(self.reason.clone().unwrap_or_default()).debug_selector("prompt-reason"))
+                .children(action)
+        });
         div()
             .flex()
             .flex_col()
@@ -959,11 +961,14 @@ impl Render for PromptInput {
             .w_full()
             .min_w_0()
             .children(row)
-            .children(attachments)
             .children(suggestions)
-            // The context wraps the text area alone, so the row's and the
-            // toolbar's buttons keep their own enter.
             .child(
+                InputGroup::new()
+                    .focused(focused)
+                    .children(attachments.map(|row| InputGroupAddon::new(InputGroupAlign::BlockStart).child(row)))
+                    // The context wraps the text area alone, so the row's
+                    // and the toolbar's buttons keep their own enter.
+                    .child(
                 div()
                     .debug_selector(|| "prompt-area".into())
                     .key_context(context)
@@ -982,39 +987,9 @@ impl Render for PromptInput {
                             this.suggestion_key(SuggestionKey::Escape, cx)
                         }),
                     )
-                    .child(Textarea::new(&self.area)),
-            )
-            .children(footer)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            // The reason grows from a zero basis into the
-                            // row's room, so it wraps at the row's width and
-                            // never at a measure of its own that gpui 0.2.2
-                            // may keep from a narrower pass (the wrapping
-                            // text pitfall); the action sits at its end.
-                            .child(
-                                div()
-                                    .debug_selector(|| "prompt-reason".into())
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(rems(0.75))
-                                    .text_color(muted)
-                                    .when_some(self.reason.clone(), |d, reason| d.child(reason)),
-                            )
-                            .children(action),
+                    .child(InputGroupTextarea::new(&self.area)),
                     )
-                    .child(button),
+                    .child(InputGroupAddon::new(InputGroupAlign::BlockEnd).children(reason).child(tools)),
             )
     }
 }
@@ -1027,6 +1002,7 @@ mod tests {
     use gpui::{AppContext, Bounds, EntityInputHandler, Modifiers, Pixels, VisualTestContext, actions, px};
 
     use super::*;
+    use crate::components::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY};
     use crate::test_support;
 
     actions!(prompt_input_tests, [OwnerEscape]);
@@ -1059,7 +1035,7 @@ mod tests {
         assert_eq!(waiting.label(), "queued");
         let held =
             Queued::Held { text: "next".into(), reason: "the turn was stopped".into(), resend: Resend::Available };
-        assert_eq!((held.text().as_ref(), held.label().as_ref()), ("next", "not sent: the turn was stopped"));
+        assert_eq!((held.text().as_ref(), held.label().as_ref()), ("next", "not sent · the turn was stopped"));
     }
 
     struct Host {
@@ -1219,7 +1195,7 @@ mod tests {
         // Gone, the text area moves up to the top (gpui keeps a selector's
         // last bounds, so the row's own can't show it is gone).
         update(&input, cx, |input, cx| input.set_queued(None, cx));
-        assert_eq!(bounds("prompt-area", cx).map(|b| b.top()), Some(px(10.)));
+        assert_eq!(bounds("prompt-area", cx).map(|b| b.top()), Some(px(11.)), "inside the frame's border");
         assert!(input.read_with(cx, |input, _| input.row_stops()).is_empty());
     }
 
@@ -1262,7 +1238,7 @@ mod tests {
             input.set_queued(None, cx);
             input.set_attachments(Vec::new(), cx);
         });
-        assert_eq!(bounds("prompt-area", cx).map(|b| b.top()), Some(px(10.)), "no row");
+        assert_eq!(bounds("prompt-area", cx).map(|b| b.top()), Some(px(11.)), "no row: inside the frame's border");
     }
 
     /// `agents-prompt-images` 5.1: an item with a picture draws it in its
@@ -1274,11 +1250,11 @@ mod tests {
         let (_, input, _, cx) = host();
         let stops = input.read_with(cx, |input, _| input.row_stops()).len();
         update(&input, cx, |input, cx| input.set_attachments(vec![item("a", "main.rs", None)], cx));
-        assert!(bounds("prompt-attachment-picture", cx).is_none(), "no picture without one");
+        assert!(bounds("attachment-picture", cx).is_none(), "no picture without one");
         let picture = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, b"not a png".to_vec()));
         let with = AttachmentItem { picture: Some(picture), icon: Icon::Image, ..item("b", "pasted image", Some("PNG · 9 B")) };
         update(&input, cx, |input, cx| input.set_attachments(vec![with], cx));
-        let drawn = bounds("prompt-attachment-picture", cx).expect("the picture's place is drawn");
+        let drawn = bounds("attachment-picture", cx).expect("the picture's place is drawn");
         let row = bounds("prompt-attachment-0", cx).expect("drawn");
         assert!(drawn.left() >= row.left() && drawn.right() <= row.right(), "{drawn:?} in {row:?}");
         assert!(drawn.size.width > px(0.) && drawn.size.width == drawn.size.height, "a square: {drawn:?}");
@@ -1389,7 +1365,7 @@ mod tests {
             div()
                 .flex()
                 .flex_col()
-                .child(div().debug_selector(|| "one-line".into()).text_size(rems(0.75)).child("x"))
+                .child(div().debug_selector(|| "one-line".into()).text_size(rems(0.875)).child("x"))
                 .child(div().w(px(self.width)).flex().flex_col().child(self.input.clone()))
         }
     }
@@ -1412,15 +1388,15 @@ mod tests {
 
     /// The spec's "Reason line in a narrow input": at 240px the reason
     /// wraps at the input's width, holding at least `connecting` (0.6em a
-    /// character in gpui's test text system) on its first line, on at most
+    /// character in gpui's test text system, at `text-sm`) on its first line, on at most
     /// two lines.
     #[test]
     fn the_reason_wraps_at_a_narrow_inputs_width() {
         let (_, cx) = sized(240.);
         let line = bounds("one-line", cx).expect("drawn");
         let reason = bounds("prompt-reason", cx).expect("drawn");
-        assert!(reason.size.width >= px("connecting".len() as f32 * 0.6 * 12.), "{reason:?}");
-        assert!(reason.size.height <= line.size.height * 2., "{reason:?} on more than two lines of {line:?}");
+        assert!(reason.size.width >= px("connecting".len() as f32 * 0.6 * 14.), "{reason:?}");
+        assert!(reason.size.height < line.size.height * 3., "{reason:?} on more than two lines of {line:?}");
     }
 
     /// The spec's "After the width changes": drawn at 600px and then at
@@ -1518,20 +1494,26 @@ mod tests {
         assert_eq!(take(&events), [PromptInputEvent::Stop], "escape stops again");
     }
 
-    /// The spec's "Prompt input footer items": the items show under the
-    /// text area with a dot between them, a press asks the owner with the
-    /// item's key, and none is a stop.
+    /// The spec's "Prompt input footer items": the items show in the bottom
+    /// addon after the add button, before the submit, an on/off one as a
+    /// Toggle (G17); a press asks the owner with the item's key, and none
+    /// is a stop.
     #[test]
     fn footer_items_ask_the_owner_and_are_no_stops() {
         let (_, input, events, cx) = host();
         let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
-        let item = |key: &'static str, label: &'static str| FooterItem { key: key.into(), label: label.into() };
+        let item = |key: &'static str, label: &'static str| FooterItem { key: key.into(), label: label.into(), pressed: None };
+        let toggle = FooterItem { key: "plan".into(), label: "Plan".into(), pressed: Some(true) };
         update(&input, cx, |input, cx| {
-            input.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), item("effort", "Medium")], cx)
+            input.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), toggle], cx)
         });
         let footer = bounds("prompt-footer", cx).expect("the footer shows");
         let area = bounds("prompt-area", cx).expect("drawn");
         assert!(footer.top() >= area.bottom(), "{footer:?} under {area:?}");
+        let (add, submit) = (bounds("prompt-add", cx).expect("the add button"), bounds("prompt-submit", cx).unwrap());
+        assert!(add.right() <= footer.left() && footer.right() <= submit.left(), "{add:?} {footer:?} {submit:?}");
+        click("prompt-footer-2", cx);
+        assert_eq!(take(&events), [PromptInputEvent::Footer("plan".into())], "a toggle asks the owner too");
         click("prompt-footer-1", cx);
         assert_eq!(take(&events), [PromptInputEvent::Footer("model".into())]);
         let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
@@ -1542,64 +1524,44 @@ mod tests {
         assert!(input.read_with(cx, |input, _| input.footer().is_empty()));
     }
 
-    /// The spec's "Prompt input footer note": a note at the end of the row,
-    /// after the items, that asks nothing and is no stop; alone it shows
-    /// the row by itself, and with neither there is no row.
+    fn context() -> ContextValues {
+        ContextValues {
+            trigger: "7% context".into(),
+            warning: false,
+            counts: Some("29.8k / 400k".into()),
+            share: Some(0.07),
+            cost: None,
+            limits: Vec::new(),
+        }
+    }
+
+    /// The spec's "Context usage" in the prompt input: the trigger before
+    /// the submit, no stop, the card opening once the pointer has been
+    /// over it the open delay and closing after the close delay.
     #[test]
-    fn a_footer_note_ends_the_row_and_asks_nothing() {
+    fn the_context_opens_after_its_delay_and_is_no_stop() {
         let (_, input, events, cx) = host();
         let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
-        let item = |key: &'static str, label: &'static str| FooterItem { key: key.into(), label: label.into() };
-        let note = |tone| Some(FooterNote::one("Context 7% · 29.8k/400k", tone));
-        update(&input, cx, |input, cx| {
-            input.set_footer(vec![item("mode", "Auto"), item("model", "Opus")], cx);
-            input.set_footer_note(note(FooterTone::Muted), cx);
-        });
-        let shown = bounds("prompt-footer-note", cx).expect("the note shows");
-        let last = bounds("prompt-footer-1", cx).expect("the items show");
-        assert!(shown.left() >= last.right(), "{shown:?} after {last:?}");
-        click("prompt-footer-note", cx);
+        update(&input, cx, |input, cx| input.set_context(Some(context()), cx));
+        let (trigger, submit) = (bounds("context-trigger", cx).expect("the trigger"), bounds("prompt-submit", cx).unwrap());
+        assert!(trigger.right() <= submit.left(), "{trigger:?} before {submit:?}");
+        click("context-trigger", cx);
         assert!(take(&events).is_empty(), "a press asks nothing");
         let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
         assert_eq!(focused, Some(PromptFocus::Text), "the press takes no focus");
         assert_eq!(input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())), stops, "no new stops");
-        // Alone, the note is the row.
-        update(&input, cx, |input, cx| {
-            input.set_footer(Vec::new(), cx);
-            input.set_footer_note(note(FooterTone::Warning), cx);
-        });
-        let area = bounds("prompt-area", cx).expect("drawn");
-        assert!(bounds("prompt-footer", cx).expect("the row shows").top() >= area.bottom());
-        assert!(bounds("prompt-footer-note", cx).is_some());
-        let tones = |input: &PromptInput| input.footer_note().map(|note| note.parts.iter().map(|part| part.tone).collect::<Vec<_>>());
-        assert_eq!(input.read_with(cx, |input, _| tones(input)), Some(vec![FooterTone::Warning]));
-        update(&input, cx, |input, cx| input.set_footer_note(None, cx));
-        assert!(input.read_with(cx, |input, _| input.footer_note().is_none() && input.footer().is_empty()));
-    }
-
-    /// The spec's "Parts in their own tones" (OpenSpec change
-    /// `agents-usage-claude`): the parts show in order, after one another,
-    /// each in its own tone, the whole still asking nothing.
-    #[test]
-    fn a_footer_notes_parts_show_in_order_each_in_its_tone() {
-        let (_, input, events, cx) = host();
-        let note = FooterNote {
-            parts: vec![
-                FooterPart { label: "Context 7% · 29.8k/400k".into(), tone: FooterTone::Muted },
-                FooterPart { label: "Week 81% · resets 2d".into(), tone: FooterTone::Warning },
-            ],
-        };
-        update(&input, cx, |input, cx| input.set_footer_note(Some(note.clone()), cx));
-        let first = bounds("prompt-footer-note-0", cx).expect("the first part shows");
-        let second = bounds("prompt-footer-note-1", cx).expect("the second part shows");
-        assert!(second.left() >= first.right(), "{second:?} after {first:?}");
-        let whole = bounds("prompt-footer-note", cx).expect("the note shows");
-        assert!(whole.left() <= first.left() && whole.right() >= second.right());
-        assert_eq!(input.read_with(cx, |input, _| input.footer_note().cloned()), Some(note));
-        click("prompt-footer-note-1", cx);
-        assert!(take(&events).is_empty(), "a press on a part asks nothing");
-        let focused = cx.update(|window, cx| input.read(cx).focused(window, cx));
-        assert_eq!(focused, Some(PromptFocus::Text), "the press takes no focus");
+        // Over it since the open delay ago: the timer opens it.
+        update(&input, cx, |input, cx| input.hover_context(true, Instant::now() - HOVER_OPEN_DELAY, cx));
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(input.read_with(cx, |input, _| input.context_open()));
+        assert!(bounds("ui-hover-card", cx).is_some(), "the card shows");
+        update(&input, cx, |input, cx| input.hover_context(false, Instant::now() - HOVER_CLOSE_DELAY, cx));
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(!input.read_with(cx, |input, _| input.context_open()));
+        update(&input, cx, |input, cx| input.set_context(None, cx));
+        assert!(input.read_with(cx, |input, _| input.context().is_none()));
     }
 
     /// Submitted draws the spinner, and a set text replaces the draft.

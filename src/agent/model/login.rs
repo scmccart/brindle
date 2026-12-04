@@ -62,6 +62,21 @@ pub enum LoginZoneEnd {
     Closed,
 }
 
+/// The login questionnaire's choice once the row is `row` (G1 of
+/// `agents-ui-ai-elements`): the method `chosen` by id while the row
+/// still offers it usable, else none (it went, or is withheld now). `Log
+/// in` is available only with one.
+pub fn kept_login_choice(chosen: Option<&SharedString>, row: &LoginRow) -> Option<SharedString> {
+    let chosen = chosen?;
+    match row {
+        LoginRow::Choose { methods, .. } => methods
+            .iter()
+            .find(|method| method.id == *chosen && method.offer.usable())
+            .map(|method| method.id.clone()),
+        LoginRow::None | LoginRow::Running { .. } => None,
+    }
+}
+
 /// What a terminal login's end asks of the zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterLogin {
@@ -238,6 +253,32 @@ mod tests {
     use super::super::harness::*;
     use super::super::*;
     use super::*;
+
+    fn method(id: &str, offer: MethodOffer) -> MethodChoice {
+        MethodChoice { id: id.to_string().into(), name: id.to_uppercase().into(), description: None, offer }
+    }
+
+    fn choose(methods: Vec<MethodChoice>) -> LoginRow {
+        LoginRow::Choose { message: "Log in".into(), methods }
+    }
+
+    /// Task 2.7 (G1): the questionnaire's choice is kept by id across a
+    /// refresh of the methods, and dropped when it goes or is withheld.
+    #[test]
+    fn the_login_choice_is_kept_by_id_and_dropped_when_it_goes() {
+        let chosen: SharedString = "b".into();
+        let both = choose(vec![method("a", MethodOffer::Agent), method("b", MethodOffer::Agent)]);
+        assert_eq!(kept_login_choice(Some(&chosen), &both), Some(chosen.clone()));
+        let reordered = choose(vec![method("b", MethodOffer::Agent), method("c", MethodOffer::Agent)]);
+        assert_eq!(kept_login_choice(Some(&chosen), &reordered), Some(chosen.clone()), "kept by id, not place");
+        let gone = choose(vec![method("a", MethodOffer::Agent)]);
+        assert_eq!(kept_login_choice(Some(&chosen), &gone), None, "it went");
+        let withheld = choose(vec![method("b", MethodOffer::Withheld(crate::agent::login::Withheld { why: "cmd".into() }))]);
+        assert_eq!(kept_login_choice(Some(&chosen), &withheld), None, "withheld now");
+        assert_eq!(kept_login_choice(None, &both), None, "nothing chosen: Log in unavailable");
+        let running = LoginRow::Running { method: "b".into(), name: "B".into(), terminal: false };
+        assert_eq!(kept_login_choice(Some(&chosen), &running), None);
+    }
 
     /// Decision 9 and `agents-sessions` decision 17: a login demanded by a
     /// prompt.

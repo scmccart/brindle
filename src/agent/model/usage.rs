@@ -1,12 +1,15 @@
 //! How full the agent's context window is, and what the session has cost
-//! (OpenSpec change `agents-session-info`, decisions 5 and 15): the note at
-//! the end of the row under the prompt input, and whether it warns.
+//! (OpenSpec change `agents-session-info`, decisions 5 and 15), as the
+//! Context hover card shows them with the account's limits (OpenSpec
+//! change `agents-ui-ai-elements`, decision 9 and G10): its trigger's text,
+//! whether it warns, and the card's rows.
 //!
-//! Pure: numbers in, a label out.
+//! Pure: numbers in, texts out.
 
 use crate::agent::transcript::{ContextUsage, Cost};
 
 use super::ChatModel;
+use super::limits::{EpochSeconds, LimitSection, ShownLimit, limit_sections, limits_note};
 
 /// The share of the window from which the note warns: agents compact at
 /// about 90–95%, so this leaves a few turns to act.
@@ -32,31 +35,74 @@ impl UsageLevel {
     }
 }
 
-/// The note the zone shows for its conversation's usage.
+/// What the Context card says of the window (OpenSpec change
+/// `agents-ui-ai-elements`, decision 9).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UsageNote {
-    /// `Context 7% · 29.8k/400k`, or `Context 29.8k` with no size.
-    pub label: String,
-    pub level: UsageLevel,
-    /// The share used, rounded down; `None` with a size of 0.
+pub struct WindowShown {
+    /// `29.8k / 400k`, or `29.8k` with no size.
+    pub counts: String,
+    /// The share used, rounded down, for the trigger and the bar; `None`
+    /// with a size of 0.
     pub percent: Option<u64>,
+    pub level: UsageLevel,
 }
 
-/// The note for `usage`: the share used (rounded down, so a window reads
-/// full only when it is), then the tokens used and the window's size.
-pub fn usage_note(usage: ContextUsage) -> UsageNote {
+/// The window's share for `usage`: the share used (rounded down, so a
+/// window reads full only when it is), the tokens used and its size.
+pub fn window_shown(usage: ContextUsage) -> WindowShown {
     let ContextUsage { used, size } = usage;
     if size == 0 {
-        return UsageNote { label: format!("Context {}", tokens(used)), level: UsageLevel::Normal, percent: None };
+        return WindowShown { counts: tokens(used), percent: None, level: UsageLevel::Normal };
     }
     let (used_wide, size_wide) = (u128::from(used), u128::from(size));
     let percent = u64::try_from(used_wide * 100 / size_wide).unwrap_or(u64::MAX);
     let high = used_wide * 100 >= size_wide * u128::from(HIGH_USAGE_PERCENT);
-    UsageNote {
-        label: format!("Context {percent}% · {}/{}", tokens(used), tokens(size)),
-        level: if high { UsageLevel::High } else { UsageLevel::Normal },
+    WindowShown {
+        counts: format!("{} / {}", tokens(used), tokens(size)),
         percent: Some(percent),
+        level: if high { UsageLevel::High } else { UsageLevel::Normal },
     }
+}
+
+/// The Context hover card the prompt input shows (decision 9, G10): its
+/// trigger's text and tone, and the card's window, cost and limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextShown {
+    /// `7% context`, `9.4k context` with no size; `$0.25` with a cost and
+    /// no usage; `Week 50%` with neither.
+    pub trigger: String,
+    /// High when the window or any limit section warns.
+    pub level: UsageLevel,
+    pub window: Option<WindowShown>,
+    /// The card's `Cost` row (a Brindle addition, G10).
+    pub cost: Option<String>,
+    /// The card's limit sections (a Brindle addition, G10).
+    pub limits: Vec<LimitSection>,
+}
+
+/// The Context a conversation shows for its `usage`, `cost` and the
+/// account's `limits` (sections and the nearest one, from
+/// [`super::limits`]); none with none of them.
+pub fn context_of(
+    usage: Option<ContextUsage>,
+    cost: Option<&Cost>,
+    limits: Vec<LimitSection>,
+    nearest: Option<&ShownLimit>,
+) -> Option<ContextShown> {
+    let window = usage.map(window_shown);
+    let cost = cost.map(cost_label);
+    let trigger = match (&window, &cost, nearest) {
+        (Some(window), _, _) => match window.percent {
+            Some(percent) => format!("{percent}% context"),
+            None => format!("{} context", window.counts),
+        },
+        (None, Some(cost), _) => cost.clone(),
+        (None, None, Some(nearest)) => nearest.brief.clone(),
+        (None, None, None) => return None,
+    };
+    let warns = window.iter().map(|window| window.level).chain(limits.iter().map(|limit| limit.level));
+    let level = if warns.into_iter().any(|level| level == UsageLevel::High) { UsageLevel::High } else { UsageLevel::Normal };
+    Some(ContextShown { trigger, level, window, cost, limits })
 }
 
 /// A token count, short: under 1,000 as written; then thousands with one
@@ -102,25 +148,16 @@ pub fn cost_label(cost: &Cost) -> String {
     format!("{sign}{size:.2} {}", cost.currency)
 }
 
-/// The note for a conversation's usage and cost (decisions 5 and 15): the
-/// usage's note with ` · ` and the cost after it, the cost alone when the
-/// agent gave no usage, none when it gave neither. The cost never warns.
-pub fn session_note(usage: Option<ContextUsage>, cost: Option<&Cost>) -> Option<UsageNote> {
-    match (usage.map(usage_note), cost) {
-        (None, None) => None,
-        (Some(note), None) => Some(note),
-        (None, Some(cost)) => Some(UsageNote { label: cost_label(cost), level: UsageLevel::Normal, percent: None }),
-        (Some(note), Some(cost)) => Some(UsageNote { label: format!("{} · {}", note.label, cost_label(cost)), ..note }),
-    }
-}
-
 impl ChatModel {
-    /// The usage note for the conversation the zone last saw, so a
+    /// The Context for the conversation the zone last saw at `now`, so a
     /// reattach, a respawn and a stopped agent follow it; none while the
     /// agent hasn't said.
-    pub fn usage_note(&self) -> Option<UsageNote> {
+    pub fn context(&self, now: EpochSeconds) -> Option<ContextShown> {
         let conversation = self.conversation.as_ref()?;
-        session_note(conversation.usage, conversation.details.cost.as_ref())
+        let limits = self.limits();
+        let sections = limits.as_ref().map(|limits| limit_sections(limits, now)).unwrap_or_default();
+        let nearest = limits.as_ref().and_then(|limits| limits_note(limits, now).shown);
+        context_of(conversation.usage, conversation.details.cost.as_ref(), sections, nearest.as_ref())
     }
 }
 
@@ -128,8 +165,12 @@ impl ChatModel {
 mod tests {
     use super::*;
 
-    fn note(used: u64, size: u64) -> UsageNote {
-        usage_note(ContextUsage { used, size })
+    fn note(used: u64, size: u64) -> WindowShown {
+        window_shown(ContextUsage { used, size })
+    }
+
+    fn trigger(used: u64, size: u64) -> String {
+        context_of(Some(ContextUsage { used, size }), None, Vec::new(), None).unwrap().trigger
     }
 
     #[test]
@@ -158,16 +199,15 @@ mod tests {
     }
 
     #[test]
-    fn the_note_reads_the_share_then_the_counts() {
-        assert_eq!(
-            note(29_754, 400_000),
-            UsageNote { label: "Context 7% · 29.8k/400k".into(), level: UsageLevel::Normal, percent: Some(7) }
-        );
-        assert_eq!(note(14_201, 258_400).label, "Context 5% · 14.2k/258k");
-        assert_eq!(note(0, 1_048_576).label, "Context 0% · 0/1M");
+    fn the_trigger_reads_the_share_and_the_card_the_counts() {
+        assert_eq!(note(29_754, 400_000), WindowShown { counts: "29.8k / 400k".into(), percent: Some(7), level: UsageLevel::Normal });
+        assert_eq!(trigger(29_754, 400_000), "7% context");
+        assert_eq!(note(14_201, 258_400).counts, "14.2k / 258k");
+        assert_eq!(trigger(14_201, 258_400), "5% context");
+        assert_eq!(note(0, 1_048_576).counts, "0 / 1M");
         assert_eq!(note(1, 1_048_576).percent, Some(0));
-        assert_eq!(note(398_400, 400_000).label, "Context 99% · 398k/400k", "rounded down, never a full window");
-        assert_eq!(note(412_000, 400_000).label, "Context 103% · 412k/400k", "over the size, as said");
+        assert_eq!(trigger(398_400, 400_000), "99% context", "rounded down, never a full window");
+        assert_eq!(trigger(412_000, 400_000), "103% context", "over the size, as said");
         assert_eq!(note(u64::MAX, u64::MAX).percent, Some(100));
         assert_eq!(note(u64::MAX, 1).percent, Some(u64::MAX), "a share past u64 saturates");
     }
@@ -185,7 +225,8 @@ mod tests {
 
     #[test]
     fn a_window_of_no_size_shows_the_count_alone() {
-        assert_eq!(note(29_754, 0), UsageNote { label: "Context 29.8k".into(), level: UsageLevel::Normal, percent: None });
+        assert_eq!(note(29_754, 0), WindowShown { counts: "29.8k".into(), percent: None, level: UsageLevel::Normal });
+        assert_eq!(trigger(9_449, 0), "9.4k context");
         assert_eq!(note(u64::MAX, 0).level, UsageLevel::Normal);
     }
 
@@ -215,19 +256,45 @@ mod tests {
     }
 
     #[test]
-    fn the_cost_follows_the_usage_or_stands_alone_and_never_warns() {
+    fn the_cost_is_a_row_of_the_card_or_the_trigger_alone_and_never_warns() {
         let used = ContextUsage { used: 340_000, size: 400_000 };
         let usage = Some(used);
         let usd = cost(0.2040919, "USD");
-        assert_eq!(session_note(None, None), None);
-        assert_eq!(session_note(usage, None), Some(usage_note(used)));
+        assert_eq!(context_of(None, None, Vec::new(), None), None);
         assert_eq!(
-            session_note(usage, Some(&usd)),
-            Some(UsageNote { label: "Context 85% · 340k/400k · $0.20".into(), level: UsageLevel::High, percent: Some(85) })
+            context_of(usage, Some(&usd), Vec::new(), None),
+            Some(ContextShown {
+                trigger: "85% context".into(),
+                level: UsageLevel::High,
+                window: Some(window_shown(used)),
+                cost: Some("$0.20".into()),
+                limits: Vec::new(),
+            })
         );
-        assert_eq!(
-            session_note(None, Some(&usd)),
-            Some(UsageNote { label: "$0.20".into(), level: UsageLevel::Normal, percent: None })
-        );
+        let alone = context_of(None, Some(&cost(0.25, "USD")), Vec::new(), None).unwrap();
+        assert_eq!((alone.trigger.as_str(), alone.level, alone.window), ("$0.25", UsageLevel::Normal, None));
+        assert_eq!(context_of(None, Some(&cost(0.2, "EUR")), Vec::new(), None).unwrap().trigger, "0.20 EUR");
+    }
+
+    /// G10: the limit sections are the card's, a warning one warns the
+    /// trigger, and with neither usage nor cost the trigger reads the
+    /// nearest limit.
+    #[test]
+    fn the_limits_are_sections_and_the_nearest_reads_alone() {
+        let section = |percent: u64, level: UsageLevel| LimitSection {
+            name: "Week".into(),
+            percent,
+            label: format!("{percent}% · resets 2d"),
+            level,
+        };
+        let nearest = ShownLimit { index: 0, label: "Week 50% · resets 2d".into(), brief: "Week 50%".into(), level: UsageLevel::Normal };
+        let usage = Some(ContextUsage { used: 29_754, size: 400_000 });
+        let calm = context_of(usage, None, vec![section(50, UsageLevel::Normal)], Some(&nearest)).unwrap();
+        assert_eq!((calm.trigger.as_str(), calm.level), ("7% context", UsageLevel::Normal));
+        assert_eq!(calm.limits, vec![section(50, UsageLevel::Normal)]);
+        let warned = context_of(usage, None, vec![section(81, UsageLevel::High)], Some(&nearest)).unwrap();
+        assert_eq!((warned.trigger.as_str(), warned.level), ("7% context", UsageLevel::High), "a window warns the trigger");
+        let alone = context_of(None, None, vec![section(50, UsageLevel::Normal)], Some(&nearest)).unwrap();
+        assert_eq!((alone.trigger.as_str(), alone.window, alone.cost), ("Week 50%", None, None));
     }
 }

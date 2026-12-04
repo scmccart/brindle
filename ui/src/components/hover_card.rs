@@ -3,10 +3,98 @@
 //! The hover card's timing, a pure model (`fcis R2`: the times are passed
 //! in): Radix's `openDelay` and `closeDelay`, so a pointer passing over the
 //! trigger opens nothing, and one moving from the trigger to the card, or
-//! back within the close delay, keeps it open. The card's content and
-//! placement are task 3.7's; until then a zone shows its usage as text.
+//! back within the close delay, keeps it open.
+//!
+//! `HoverCard`: the card itself, a `RenderOnce` its owner draws with the
+//! state's `open` and a callback for the pointer's moves over the trigger
+//! and the card (Radix's `onOpenChange` read the other way: the owner
+//! holds [`HoverCardState`] and its timer). The card is drawn above its
+//! trigger, its end aligned with the trigger's (`side="top"`,
+//! `align="end"`, `sideOffset=4`), on top of what follows
+//! (`HoverCardContent`: `w-64 rounded-lg border bg-popover p-4
+//! shadow-md`). The trigger and the card take no focus: a hover card is
+//! for a pointer (G9 of `agents-ui-ai-elements`).
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, StatefulInteractiveElement, Styled,
+    Window, deferred,
+    div, prelude::FluentBuilder, rems,
+};
+
+use crate::style::popover_style;
+use crate::theme::ActiveTheme;
+
+type OnHover = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+/// A hover card: a trigger, and while `open` its card above it.
+#[derive(IntoElement)]
+pub struct HoverCard {
+    id: ElementId,
+    trigger: AnyElement,
+    content: Option<AnyElement>,
+    on_hover: Option<OnHover>,
+}
+
+impl HoverCard {
+    /// A hover card of `trigger`, closed until [`HoverCard::open`].
+    pub fn new(id: impl Into<ElementId>, trigger: impl IntoElement) -> Self {
+        Self { id: id.into(), trigger: trigger.into_any_element(), content: None, on_hover: None }
+    }
+
+    /// Open, showing `content` in the card.
+    pub fn open(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_any_element());
+        self
+    }
+
+    /// Called with `true` as the pointer comes over the trigger or the
+    /// card, and `false` as it leaves.
+    pub fn on_hover(mut self, on_hover: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover = Some(Rc::new(on_hover));
+        self
+    }
+}
+
+impl RenderOnce for HoverCard {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let style = popover_style(&cx.ui_theme());
+        let id = self.id;
+        let card_hover = self.on_hover.clone();
+        let card = self.content.map(|content| {
+            let card_id = ElementId::Name(format!("{id}-card").into());
+            deferred(
+                div().absolute().bottom_full().right_0().pb_1().child(
+                    div()
+                        .id(card_id)
+                        .debug_selector(|| "ui-hover-card".into())
+                        .w(rems(16.))
+                        .p_4()
+                        .rounded(style.radius)
+                        .border_1()
+                        .border_color(style.border)
+                        .bg(style.background)
+                        .text_color(style.foreground)
+                        .shadow_md()
+                        .when_some(card_hover, |d, on_hover| d.on_hover(move |hovered, window, cx| on_hover(*hovered, window, cx)))
+                        .child(content),
+                ),
+            )
+            .with_priority(1)
+        });
+        let trigger_hover = self.on_hover;
+        div()
+            .id(id)
+            .debug_selector(|| "ui-hover-card-trigger".into())
+            .relative()
+            .flex_none()
+            .when_some(trigger_hover, |d, on_hover| d.on_hover(move |hovered, window, cx| on_hover(*hovered, window, cx)))
+            .child(self.trigger)
+            .children(card)
+    }
+}
 
 /// Radix's default open delay (700 ms).
 pub const HOVER_OPEN_DELAY: Duration = Duration::from_millis(700);

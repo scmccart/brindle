@@ -1469,7 +1469,7 @@ pub fn self_test_dump() -> Result {
     let lists = Dump::parse(
         "--- agent zone=1 state=ready\n--- commands count=2\n\
          --- option id=\"mode\" category=mode kind=select current=\"auto\" name=\"Mode\" choices=2\n\
-         --- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"\n\
+         --- usage used=29754 size=400000 percent=7 level=normal label=\"7% context\"\n\
          --- limits level=high label=\"Week 81% · resets 2d\"\n\
          --- limit window=seven_day percent=81 resets=1796356800 status=warning shown\n\
          --- session-info updated=\"2026-11-28T19:05:19.463Z\" info={\"_meta\":{\"codex\":{}}}\n\

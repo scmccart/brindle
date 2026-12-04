@@ -477,11 +477,14 @@ pub fn local_command(text: &str, options: &[SessionOption], agent: &[SlashComman
     })
 }
 
-/// An option under the prompt input: its id and its label.
+/// An option under the prompt input: its id, its label, and for a toggle
+/// whether it is on (drawn as a pressed Toggle, G17 of
+/// `agents-ui-ai-elements`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionItem {
     pub id: String,
     pub label: String,
+    pub pressed: Option<bool>,
 }
 
 /// Where a category's options come under the input.
@@ -497,18 +500,18 @@ fn category_rank(category: &OptionCategory) -> u8 {
 
 /// The options under the prompt input: mode, model, thinking level, model
 /// configuration, then the others in the agent's order; a select by its
-/// current choice's name, a toggle by its name and `on` or `off`.
+/// current choice's name, a toggle by its name, pressed when on.
 pub fn option_items(options: &[SessionOption]) -> Vec<OptionItem> {
     let mut ordered: Vec<&SessionOption> = options.iter().collect();
     ordered.sort_by_key(|option| category_rank(&option.category));
     ordered
         .into_iter()
         .map(|option| {
-            let label = match &option.kind {
-                OptionControl::Select { .. } => current_label(option),
-                OptionControl::Toggle { on } => format!("{} {}", option.name, on_off(*on)),
+            let (label, pressed) = match &option.kind {
+                OptionControl::Select { .. } => (current_label(option), None),
+                OptionControl::Toggle { on } => (option.name.clone(), Some(*on)),
             };
-            OptionItem { id: option.id.clone(), label }
+            OptionItem { id: option.id.clone(), label, pressed }
         })
         .collect()
 }
@@ -892,8 +895,9 @@ mod tests {
         let config = select("ctx", "Context", OptionCategory::ModelConfig, "1m", vec![]);
         let other = toggle("fast", "Fast mode", true);
         let options = [other, config, effort, model(), mode()];
-        let items: Vec<String> = option_items(&options).into_iter().map(|item| item.label).collect();
-        assert_eq!(items, ["Auto", "Opus", "Medium", "1m", "Fast mode on"], "a current value not among the choices");
+        let items: Vec<(String, Option<bool>)> = option_items(&options).into_iter().map(|item| (item.label, item.pressed)).collect();
+        let want = [("Auto", None), ("Opus", None), ("Medium", None), ("1m", None), ("Fast mode", Some(true))];
+        assert_eq!(items, want.map(|(label, pressed)| (label.to_string(), pressed)), "a current value not among the choices");
         assert!(option_items(&[]).is_empty());
     }
 
