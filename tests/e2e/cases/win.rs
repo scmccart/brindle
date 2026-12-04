@@ -806,7 +806,7 @@ fn dump_when(ctx: &Ctx) -> Result<Outcome> {
         "--dump-when",
         "dumped-4",
     ];
-    let ran = run(ctx, "run", &args, &[], 30.0, None)?;
+    let ran = run_with(ctx, &crate::brindle::config("e2e"), "run", &args, &[], 30.0, None)?;
     let took = started.elapsed();
     ensure!(ran.dump.screen.iter().any(|l| l.trim() == "dumped-4"), "screen {:?}", ran.dump.screen);
     ensure!(ran.dump.wait_timeouts.is_empty() && ran.dump.wait_pending.is_empty(), "waits left in {:?}", ran.dump);
