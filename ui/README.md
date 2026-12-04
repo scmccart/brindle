@@ -370,16 +370,16 @@ rule, not a convenience.
     `on_items_view(callback)` tells the owner its items with any part in
     view, after each frame that changed them (not while a reveal is still
     moving the view).
-  - `Message` and `Bubble`: one turn's text, the person's (`MessageFrom::User`)
-    at the end on `muted`, as wide as its text up to four fifths of the
-    row, the other side's (`Assistant`) at the start on the card with a
-    border, filling the row. A long message drawn as several list items
-    uses `BubblePart::{First, Middle, Last}`, which round, border and pad
-    only the outer edges (`BubblePart::edges`); the other side's parts all
-    fill the row, so their edges line up into one bubble.
-    `Message::action(..)` adds an element (a copy button) under a whole
-    message or its last part, drawn only while the pointer is over the
-    message.
+  - `Message` and `Bubble` (shadcn's Message): one turn's content in a
+    `Bubble` of `BubbleVariant::Muted` (rounded and padded on `muted`) or
+    `Ghost` (no surface, no padding). The person's (`MessageFrom::User`)
+    is a muted bubble at the end, as wide as its text up to four fifths of
+    the row; the other side's (`Assistant`) a ghost one at the start,
+    filling the row. A long message drawn as several list items uses
+    `BubblePart::{First, Middle, Last}`: a muted bubble rounds and pads
+    only its outer edges (`BubblePart::edges`); ghost parts fill the row,
+    so they line up. `Message::action(..)` adds a button to the footer
+    under a whole message or its last part, always shown.
   - `PromptInput` (an entity owning its `TextArea`): a queue row, the
     `Textarea`, and a toolbar with a reason line (`set_reason`, wrapping at
     the room the toolbar gives it, then an optional small outline action
