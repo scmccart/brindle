@@ -35,7 +35,7 @@ env:
   BUILD_PACKAGES: build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libfreetype-dev
 
 jobs:
-  # Checks the commit messages a push or pull request adds (see CLAUDE.md).
+  # Checks the commit messages a push or pull request adds (see AGENTS.md).
   # A pull request is checked from its base. A push is checked from
   # `before`, unless that isn't an ancestor of HEAD: a new branch (all
   # zeros) or a force-push. Those and workflow_dispatch check the commits
