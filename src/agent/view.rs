@@ -1889,25 +1889,23 @@ impl Render for AgentView {
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    // The banner and the notes above the conversation, an
+                    // untitled Alert each (gap G5).
                     .children(banner.map(|banner| {
                         div()
                             .debug_selector(|| "agent-banner".into())
                             .flex_none()
                             .px_3()
-                            .py_1()
-                            .text_size(gpui::rems(0.75))
-                            .opacity(0.8)
-                            .child(banner)
+                            .pt_2()
+                            .child(UiAlert::untitled().icon(Icon::Info).description(banner))
                     }))
                     .children(notes.into_iter().map(|note| {
                         div()
                             .debug_selector(|| "agent-note".into())
                             .flex_none()
                             .px_3()
-                            .py_1()
-                            .text_size(gpui::rems(0.75))
-                            .opacity(0.8)
-                            .child(note)
+                            .pt_2()
+                            .child(UiAlert::untitled().icon(Icon::Info).description(note))
                     }))
                     .child(div().flex_1().min_h_0().flex().flex_col().child(self.scroller.clone()))
                     .child(
