@@ -339,7 +339,7 @@ A user message SHALL list its attachments under its text, each as an attachment:
 - **THEN** the user message shows `why?`, an attachment `cargo test` with its size, and `src/main.rs`
 
 ### Requirement: Opening a text attachment
-A pointer press on a text attachment SHALL open a sheet over the zone, titled with its name, and fetch its text from the server, showing it in the sheet in the terminal's font family; until it arrives the sheet SHALL show that it is loading. Escape, its close button, a press outside it or a second press on the attachment SHALL close it, focus going back where it was. When the server no longer keeps the text, the sheet SHALL say so. An agent zone SHALL hold the text of the open attachment only.
+A pointer press on a text attachment SHALL open a sheet over the zone, titled with its name, and fetch its text from the server, showing it in the sheet in the terminal's font family; until it arrives the sheet SHALL show that it is loading. Escape, its close button, a press outside it or a second press on the attachment SHALL close it, focus going to the attachment's row, which the press focused. When the server no longer keeps the text, the sheet SHALL say so. An agent zone SHALL hold the text of the open attachment only.
 
 #### Scenario: Opened
 - **WHEN** the user presses the `cargo test` attachment
@@ -347,7 +347,7 @@ A pointer press on a text attachment SHALL open a sheet over the zone, titled wi
 
 #### Scenario: Closed with escape
 - **WHEN** that sheet is open and the user presses escape
-- **THEN** the sheet closes, and the prompt input has keyboard focus
+- **THEN** the sheet closes, and the attachment's row has keyboard focus
 
 #### Scenario: After a relaunch
 - **WHEN** Brindle is quit and launched again, and the user opens the same attachment in the restored zone
