@@ -1270,7 +1270,8 @@ const LONG_PARAGRAPH: &str = "This paragraph is much longer than the zone is wid
 /// block; in the capture, the code block's right border is at one column
 /// on every row its left border spans, each one `px_3` inside the card's
 /// content edges, with nothing of the border's colour right of it, and its
-/// header is at most two of the label's lines tall.
+/// code starts less than a two-line label's header (`pt-3`, two label
+/// lines, `pt-2`) below its top border.
 pub fn markdown_layout(ctx: &Ctx) -> Result<Outcome> {
     use crate::brindle::theme;
     let answer = format!("Hi.\n\n{LONG_PARAGRAPH}\n\n```rust\nlet x = 1;\n```\n");
@@ -1289,13 +1290,15 @@ pub fn markdown_layout(ctx: &Ctx) -> Result<Outcome> {
     let image = out.image.as_ref().ok_or("no capture")?;
     // The zone's rem is its font size, the default 14px; the label is
     // 0.75rem at gpui's default line height (the golden ratio).
-    // The zone is drawn in the `e2e` theme's zone set: its border is the
-    // window's, its `muted` the theme's own background's mix.
-    let layout = measure_layout(image, theme::CHROME_BORDER, theme::ZONE_MUTED, ZONE_REM)?;
+    // The zone is drawn in the `e2e` theme's zone set: its border (and
+    // `input`) is the window's, and the block is filled with `input` at
+    // 30% over the theme's own background.
+    let layout = measure_layout(image, theme::CHROME_BORDER, theme::ZONE_CODE_FILL, ZONE_REM)?;
     let label_line = 0.75 * ZONE_REM * 1.618 * layout.scale;
+    let two_line_header = (0.75 + 0.5) * ZONE_REM * layout.scale + 2.0 * label_line;
     ensure!(
-        layout.header as f32 <= 2.0 * label_line,
-        "the code block's header is {} px, more than two label lines ({label_line:.1} px each): {layout:?}",
+        (layout.header as f32) < two_line_header,
+        "the code block's code starts {} px under its top border, as a two-line label's would ({two_line_header:.1} px): {layout:?}",
         layout.header
     );
     Ok(Outcome::Pass)
@@ -1315,31 +1318,36 @@ pub(super) struct Layout {
     /// The column of the code block's right border on every one of `rows`.
     right: u32,
     /// A code block's header: from the end of its top border to the first
-    /// row of its `muted` surface.
+    /// row of its code's ink.
     header: u32,
 }
 
 /// Measures an agent zone's capture for [`markdown_layout`], in the
-/// border colour `border` and the code's surface colour `muted`, with the
+/// border colour `border` and the block's fill colour `fill`, with the
 /// zone's rem `rem` logical pixels (its font size).
 ///
 /// The card's borders are the first and last runs of `border` along the
 /// middle row, and the scale is the gap right of the card over
 /// `ZONE_GAP`. The code block's left border is the topmost run of `border`
 /// down the column `px_3` (0.75rem) inside the card (give or take a pixel)
-/// with a `muted` run down the column inside it by 6px (past its rounded
-/// corner, short of the label's `pl_3`): the prompt input below is bordered
+/// with a `fill` run down the column inside it by 6px (past its rounded
+/// corner, short of the label's `pl_4`): the prompt input below is bordered
 /// too. Its right border must be one run over the same rows, `px_3` inside
 /// the card's right edge (give or take a pixel), with no `border` right of
 /// it on those rows. Its header runs from the last `border` run above the
-/// longest `muted` run down that inner column to that `muted` run.
+/// longest `fill` run down that inner column to the last run of rows with
+/// ink (pixels other than `fill`) over the rem from its text's `pl_4`, the
+/// code's line, after the label's.
 pub(super) fn measure_layout(
     image: &crate::capture::Image,
     border: crate::capture::Rgb,
-    muted: crate::capture::Rgb,
+    fill: crate::capture::Rgb,
     rem: f32,
 ) -> Result<Layout> {
     const NEAR: u8 = 2;
+    // Text's antialiased edges are ink too; the fill's own pixels are
+    // within `NEAR` of it.
+    const INK_NEAR: u8 = 8;
     let px_3 = 0.75 * rem;
     let longest = |runs: Vec<(u32, u32)>| runs.into_iter().max_by_key(|&(a, b)| b - a);
     let mid = image.height / 2;
@@ -1356,7 +1364,7 @@ pub(super) fn measure_layout(
     let at = left + dev(px_3);
     // The block's border, then 6px.
     let column = at + dev(1.0 + 6.0);
-    let has_surface = |rows: (u32, u32)| !image.runs_in_column(column, rows, muted, NEAR).is_empty();
+    let has_surface = |rows: (u32, u32)| !image.runs_in_column(column, rows, fill, NEAR).is_empty();
     let rows = near(at)
         .filter_map(|x| {
             image
@@ -1383,14 +1391,29 @@ pub(super) fn measure_layout(
         ensure!(past.is_empty(), "row {y} has the border's colour right of the code block (column {right}): {past:?}");
     }
 
-    let surface = longest(image.runs_in_column(column, rows, muted, NEAR))
-        .ok_or_else(|| format!("no code surface down column {column} over {rows:?}"))?;
+    let surface = longest(image.runs_in_column(column, (0, rows.1), fill, NEAR))
+        .ok_or_else(|| format!("no code block fill down column {column} over {rows:?}"))?;
     let top = image
         .runs_in_column(column, (0, surface.0), border, NEAR)
         .last()
         .copied()
-        .ok_or_else(|| format!("no code block border above its surface {surface:?} down column {column}"))?;
-    Ok(Layout { scale, content: (left, right_border), rows, right, header: surface.0 - top.1 })
+        .ok_or_else(|| format!("no code block border above its fill {surface:?} down column {column}"))?;
+    // The rows with ink (anything but the fill) over the first rem of the
+    // text column: the label's, then the code's last.
+    let text = at + dev(1.0 + rem);
+    let ink = |y: u32| (text..text + dev(rem)).any(|x| !image.pixel(x, y).near(fill, INK_NEAR));
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for y in top.1..surface.1 {
+        match runs.last_mut() {
+            Some(run) if ink(y) && run.1 == y => run.1 = y + 1,
+            _ if ink(y) => runs.push((y, y + 1)),
+            _ => {}
+        }
+    }
+    let [_label, .., code] = runs[..] else {
+        return Err(format!("not a label and a code line down columns {text}.. over {top:?}..{surface:?}: {runs:?}"));
+    };
+    Ok(Layout { scale, content: (left, right_border), rows, right, header: code.0 - top.1 })
 }
 
 /// [`measure_layout`] on painted captures: a code block filling the row
@@ -1400,12 +1423,15 @@ pub fn self_test_layout() -> Result {
     const BG: Rgb = Rgb(0x10, 0x14, 0x18);
     const GAP: Rgb = Rgb(0x0a, 0x0d, 0x10);
     const LINE: Rgb = Rgb(0x25, 0x29, 0x2c);
-    const MUTED: Rgb = Rgb(0x19, 0x1b, 0x1e);
+    const FILL: Rgb = Rgb(0x16, 0x1a, 0x1e);
+    const INK: Rgb = Rgb(0xc0, 0xc0, 0xc0);
     // A 200 × 120 window: the card's borders at columns 6 and 193 (a 6px
     // gap each side); a code block's side borders at 19 and 180 over rows
     // 52..100, its top border at row 50 over columns 22..178 (its rounded
-    // corners left out) and its surface over rows 70..90; and a prompt
-    // input's side borders, no surface inside, over rows 104..118.
+    // corners left out), its fill inside them from row 51, its label's ink
+    // over rows 56..62 and its code's over rows 75..82, both from column
+    // 36; and a prompt input's side borders, no fill inside, over rows
+    // 104..118.
     let paint = |jagged: bool| {
         move |x: u32, y: u32| {
             let right = if jagged && y < 70 { 100 } else { 180 };
@@ -1413,23 +1439,26 @@ pub fn self_test_layout() -> Result {
             let block = (52..100).contains(&y) && (x == 19 || x == right);
             let prompt = (104..118).contains(&y) && (x == 19 || x == 180);
             let code_top = y == 50 && (22..178).contains(&x);
+            let ink = ((56..62).contains(&y) && (36..46).contains(&x)) || ((75..82).contains(&y) && (36..52).contains(&x));
             if !(6..=193).contains(&x) {
                 GAP
             } else if card || block || prompt || code_top {
                 LINE
-            } else if (70..90).contains(&y) && (20..180).contains(&x) {
-                MUTED
+            } else if ink {
+                INK
+            } else if (51..100).contains(&y) && (20..180).contains(&x) {
+                FILL
             } else {
                 BG
             }
         }
     };
     // At a 16px rem, px_3 is 12px: the borders at 7 + 12 and 193 - 12 - 1;
-    // the header from row 51 to the surface at 70.
-    let got = measure_layout(&Image::painted(200, 120, paint(false)), LINE, MUTED, 16.0)?;
-    let want = Layout { scale: 1.0, content: (7, 193), rows: (52, 100), right: 180, header: 19 };
+    // the header from row 51 to the code's ink at 75.
+    let got = measure_layout(&Image::painted(200, 120, paint(false)), LINE, FILL, 16.0)?;
+    let want = Layout { scale: 1.0, content: (7, 193), rows: (52, 100), right: 180, header: 24 };
     ensure!(got == want, "one code block: {got:?}, want {want:?}");
-    let jagged = measure_layout(&Image::painted(200, 120, paint(true)), LINE, MUTED, 16.0);
+    let jagged = measure_layout(&Image::painted(200, 120, paint(true)), LINE, FILL, 16.0);
     ensure!(jagged.is_err(), "a jagged code block measured {jagged:?}");
     Ok(())
 }

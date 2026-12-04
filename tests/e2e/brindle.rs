@@ -67,6 +67,10 @@ pub mod theme {
     /// (the theme's own, `Theme::zone_tokens`) mixed 8% towards the
     /// foreground.
     pub const ZONE_MUTED: Rgb = Rgb(0x1e, 0x22, 0x25);
+    /// An agent zone's code block fill in an `e2e` tab: the zone set's
+    /// `input` (`CHROME_BORDER`) at 30% over `BACKGROUND`
+    /// (`dark:bg-input/30`, the `e2e` theme being dark).
+    pub const ZONE_CODE_FILL: Rgb = Rgb(0x16, 0x1a, 0x1e);
 
     /// Find bar highlights in the `e2e` theme.
     pub const SEARCH_MATCH_BG: Rgb = Rgb(0x20, 0x50, 0x90);
