@@ -435,19 +435,13 @@ rule, not a convenience.
     each status, a cancelled step's text struck through and a
     `.high(true)` step's `arrow-up` as its description (both Brindle
     additions, G14). Nothing in it takes focus.
-  - `Diff` (`components/diff.rs`): one file's change from plain lines the
-    owner gives (`DiffRowData`: `DiffSign`, old and new line numbers, text,
-    `hunk_start`): a header (`.header(op, path, from)`: the operation's
-    word, the path, `from → path` for a move or copy, and a pointer-only
-    ghost copy button, tooltip "Copy diff", `COPY_DIFF`, asking the owner
-    through `.on_copy`), then each line's two numbers, sign column (` `,
-    `+`, `−`) and text in the owner's family (`.font`), each line a whole
-    number of device pixels tall (`whole_pixel_line_height`, so wrapped
-    lines meet with no gap however taffy rounds), on `muted`,
-    `diff_added` or `diff_removed` (`diff_line_background`), a `border`
-    line above a hunk's first line. `.joined(above, below)` drops the frame's
-    edge where the owner continues it in another block. No focus, no
-    diffing.
+  - `Diff` (`components/diff.rs`): one file's change as a `CodeBlock` at
+    the `sm` size, its lines the owner's `CodeLine`s (`CodeLineVariant`,
+    one number, text, `hunk_start`): `.header(op, path, from)` gives the
+    block's muted lead word and its title (`from → path` for a move or
+    copy), the copy button's tooltip "Copy diff" (`COPY_DIFF`) asks the
+    owner through `.on_copy`, and `.show_all` is the block's footer. No
+    focus, no diffing.
   - `Item` (`components/item.rs`, shadcn's Item): optional media (an icon
     in a small bordered square on `muted`), a title, a muted description
     and the owner's children in its content, and actions at the row's end
@@ -524,20 +518,40 @@ rule, not a convenience.
     a link with a `tooltip` shows it on hover (`tooltip_at`). A pointer
     move redraws when the held modifiers change that; for a still pointer,
     the owner redraws on its own `on_modifiers_changed`.
-  - `CodeBlock` (`components/code_block.rs`): a rounded `border` frame
-    whose header, on the surface around it, holds the label in
-    `muted_foreground` on one line (`trigger_label`: cut with an ellipsis
-    when it doesn't fit, never wrapped) and a ghost `IconXs` lucide `copy`
-    button that keeps its size (tooltip
-    "Copy code", `COPY_CODE`), over the code in the owner's family
-    (`.font`) in the foreground on `muted`, keeping its breaks and spaces
-    and wrapping long lines (without the one line break that ends it,
-    which `Code::new` takes off once, when the code is built). The button is always shown, takes no focus and keeps focus
-    where it was on a press; it gives the owner the whole text
-    (`.on_copy`, or a response's `.on_copy_code`) and never writes the
-    clipboard. `.joined(above, below)` draws one run of a longer text the
-    owner lays out as several blocks: joined above, no header; a joined
-    edge has no border, rounding or padding.
+  - `CodeBlock` (`components/code_block.rs`, shadcn's Code Block, default
+    variant): a `rounded-lg` frame in the input colour, no fill in a light
+    set and the input colour at 30% in a dark one, whose header holds an
+    optional muted lead word (`.lead`), the title in the foreground,
+    `font-medium`, on one line (`trigger_label`: cut with an ellipsis when
+    it doesn't fit, never wrapped) and a ghost `IconXs` lucide `copy`
+    button that keeps its size (tooltip "Copy code", `COPY_CODE`, or
+    `.copy_tooltip`). Under it the code in the owner's family (`.font`),
+    keeping its breaks and spaces and wrapping long lines (without the one
+    line break that ends it, which `Code::new` takes off once), or the
+    owner's lines (`CodeBlock::lines`, `CodeLine`s): `CodeLineVariant::
+    {Default, Added, Removed}`, an added line on `muted` with `+`, a
+    removed one on `destructive_tint` with a destructive `−`
+    (`code_line_background`), an optional number column, a `border` line
+    above a hunk's first line, each line a whole number of device pixels
+    tall (`whole_pixel_line_height`, so wrapped lines meet however taffy
+    rounds). `CodeBlockSize::{Default, Sm}`: `text-sm` and `px-4`, or
+    `text-xs` and `px-3`. `.show_all` adds a footer with a ghost `Xs`
+    `Show all` button (`SHOW_ALL`). Its buttons are always shown, take no
+    focus and keep focus where it was on a press; copy gives the owner
+    the whole text (`.on_copy`, or a response's `.on_copy_code`) and
+    never writes the clipboard. `.joined(above, below)` draws one run of
+    a longer text the owner lays out as several blocks: joined above, no
+    header; a joined edge has no border, rounding or padding.
+  - `Sheet` (`components/sheet.rs`, shadcn's Sheet, side `right`): drawn
+    by its owner as the last child of the `relative` area it covers (an
+    agent zone, not the window): an overlay (`bg-black/10`) and a panel
+    at the end side, as tall as the area, `w-3/4` up to `max-w-sm`, on
+    `popover` with a `border-l` and `shadow-lg`, holding the title, an
+    optional description, the owner's content, which scrolls within, and
+    a ghost `IconSm` close button. Escape (`Dismiss` in the `UiSheet`
+    context), the close button and a press on the overlay ask the owner
+    through `.on_close`; the owner keeps Tab among the sheet's stops and
+    gives focus back on closing (`.focus`, `.close_focus`).
 - **Actions** (`actions.rs`): `brindle_ui::TextInput*`, `TextArea*`,
   `PromptSubmit`/`PromptStop`, `Dismiss`, `FocusNext`/`FocusPrev` and
   `ListUp`/`ListDown`/`ListFirst`/`ListLast`/`ListConfirm`, bound by
@@ -1079,10 +1093,6 @@ forces it), an *approved gap* (naming the change and gap id), or a
 - **The login row is a Confirmation with described, stacked actions**,
   not a questionnaire of a Radio Group and one `Log in` button
   (G1, 3.9, 4.6).
-- **Diff draws two line numbers on `diff_added` and `diff_removed`**, not
-  Code Block lines with one number (G11, 3.5).
-- **Code Block has no `sm` size, line variants or `Show all`** (G8, 3.5,
-  3.10).
 
 Not verified against the upstream source here, so worth a check before
 relying on them:
@@ -1130,6 +1140,10 @@ the additions listed for it.
   colour (an error notice, a failed fetch).
 - `Marker::on_press` (G4): a marker's text as a link-style button that asks
   the owner and takes no focus (the failed Earlier row's retry).
+- `CodeBlock::show_all` (G8): a footer holding a small ghost `Show all`
+  button that asks the owner and takes no focus (a capped tool detail).
+- `CodeLine::number` (G11): a line's number, the owner's, in one column
+  before its sign (a diff's new line, a removed line's old one).
 
 ## Notes for component authors
 

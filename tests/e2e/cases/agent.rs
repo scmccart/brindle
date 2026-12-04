@@ -3546,13 +3546,13 @@ pub fn login_terminal_env(ctx: &Ctx) -> Result<Outcome> {
 
 // --- Tool content (OpenSpec change `agents-tool-content`, section 8) -----
 
-/// The zone set's `diff_added` for the `e2e` theme, an added diff line's
-/// background: `ZONE_MUTED` mixed the most, 20%, towards the theme's green
-/// (`ANSI[2]`), since the foreground stays legible on it
-/// (`theme::legible_tint`, decision 11).
-const ZONE_DIFF_ADDED: crate::capture::Rgb = crate::capture::Rgb(0x25, 0x42, 0x2a);
-/// The same towards the theme's red (`ANSI[1]`): `diff_removed`.
-const ZONE_DIFF_REMOVED: crate::capture::Rgb = crate::capture::Rgb(0x45, 0x28, 0x2a);
+/// An added diff line's background in the `e2e` zone set: its `muted`, as
+/// shadcn's Code Block draws an added line (OpenSpec change
+/// `agents-ui-ai-elements`, task 3.5).
+const ZONE_DIFF_ADDED: crate::capture::Rgb = crate::brindle::theme::ZONE_MUTED;
+/// A removed line's: the zone set's `destructive_tint` (shadcn's
+/// `bg-destructive/10`).
+const ZONE_DIFF_REMOVED: crate::capture::Rgb = ZONE_DESTRUCTIVE_TINT;
 
 /// A diff item editing `/w/notes.txt` from apple to banana, as ACP's JSON.
 const NOTES_DIFF: &str = r#"{"type":"diff","path":"/w/notes.txt","oldText":"first\nan apple a day\nlast\n","newText":"first\nan banana a day\nlast\n"}"#;
@@ -4220,7 +4220,7 @@ pub fn tool_page(ctx: &Ctx) -> Result<Outcome> {
 /// A dark profile theme in a light window (ui-theme-tokens' "A profile
 /// theme unlike the window's"): an agent profile with the `e2e` theme in a
 /// `brindle-light` window draws a diff's added and removed lines in the
-/// `e2e` zone set's `diff_added` and `diff_removed`, as an `e2e` window's
+/// `e2e` zone set's `muted` and `destructive_tint`, as an `e2e` window's
 /// agent zone does.
 pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))

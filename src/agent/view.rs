@@ -39,7 +39,7 @@ use brindle_ui::{
 };
 
 use crate::agent::commands::{Completion, CompletionKey, OptionItem};
-use brindle_ui::{Code, CodeBlock, Diff, IconElement};
+use brindle_ui::{Code, CodeBlock, CodeBlockSize, Diff, IconElement, Sheet};
 
 use crate::actions::{
     AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
@@ -543,6 +543,18 @@ pub struct AgentView {
     /// change, and that moment (OpenSpec change `agents-usage-claude`,
     /// decision 5): one at most, none while no limit shows.
     limit_timer: Option<(EpochSeconds, gpui::Task<()>)>,
+    /// The zone's one sheet (gaps G8, G15): its panel's and its close
+    /// button's handles. It shows the open attachment row, the model's, or
+    /// else `item_sheet`, a tool item `Show all` opened.
+    sheet_panel: FocusHandle,
+    sheet_close: FocusHandle,
+    /// The handle of the attachment row last pressed (`row_from`), which
+    /// the row tracks so closing its sheet gives focus back to it.
+    row_focus: FocusHandle,
+    row_from: Option<(EntryId, usize)>,
+    item_sheet: Option<(EntryId, usize)>,
+    /// What had focus when `item_sheet` opened.
+    sheet_return: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -561,7 +573,12 @@ impl FocusStops for AgentView {
     /// queue row's buttons, the login row's method buttons or its Cancel
     /// login, the pending permissions' buttons, then the stop button while
     /// a turn runs.
+    /// While the zone's sheet is open, its close button alone: focus stays
+    /// inside it (gaps G8, G15).
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
+        if self.sheet_open(cx) {
+            return vec![self.sheet_close.clone()];
+        }
         let prompt = self.prompt.read(cx);
         let mut stops = vec![prompt.focus_handle(cx)];
         stops.extend(prompt.action_stops());
@@ -652,6 +669,12 @@ impl AgentView {
             link_gesture: false,
             pictures: Pictures::default(),
             limit_timer: None,
+            sheet_panel: cx.focus_handle(),
+            sheet_close: cx.focus_handle(),
+            row_focus: cx.focus_handle(),
+            row_from: None,
+            item_sheet: None,
+            sheet_return: None,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -703,6 +726,17 @@ impl AgentView {
     /// `queued:send-again`, `queued:discard`, `permission:<entry>:<option>`
     /// or `stop`.
     pub fn focused_stop(&self, window: &Window, cx: &App) -> Option<String> {
+        if self.sheet_close.is_focused(window) {
+            return Some("sheet:close".into());
+        }
+        if self.sheet_panel.is_focused(window) {
+            return Some("sheet".into());
+        }
+        if let Some((entry, index)) = self.row_from
+            && self.row_focus.is_focused(window)
+        {
+            return Some(format!("attachment:{}:{index}", entry.0));
+        }
         if let Some(stop) = self.prompt.read(cx).focused(window, cx) {
             return Some(match stop {
                 PromptFocus::Text => "prompt".into(),
@@ -725,6 +759,111 @@ impl AgentView {
             .iter()
             .find(|(_, handle)| handle.is_focused(window))
             .map(|((entry, option), _)| format!("permission:{}:{option}", entry.0))
+    }
+
+    /// Whether the zone's sheet shows: an open attachment, or a tool item
+    /// `Show all` opened that is still there.
+    fn sheet_open(&self, cx: &App) -> bool {
+        let model = self.agent.read(cx).model();
+        model.open_attachment().is_some()
+            || self.item_sheet.is_some_and(|(entry, item)| model.tool_whole(entry, item).is_some())
+    }
+
+    /// A press on an attachment's row (gap G15): the row opens in the
+    /// zone's sheet, closing what it showed, focus going into the sheet; a
+    /// press on the open row closes it, focus staying on the row.
+    fn press_attached(&mut self, entry: EntryId, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.item_sheet = None;
+        self.sheet_return = None;
+        self.row_from = Some((entry, index));
+        self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
+        if self.agent.read(cx).model().open_row() == Some((entry, index)) {
+            window.focus(&self.sheet_panel);
+        } else {
+            window.focus(&self.row_focus);
+        }
+        cx.notify();
+    }
+
+    /// `Show all` on tool entry `entry`'s item `item` (gap G8): the whole
+    /// item in the zone's sheet, closing an open attachment, focus going
+    /// into the sheet and back, on closing, to what had it.
+    fn show_item(&mut self, entry: EntryId, item: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((open, index)) = self.agent.read(cx).model().open_row() {
+            self.agent.update(cx, |agent, cx| agent.press_row(open, index, cx));
+        }
+        if !self.sheet_panel.is_focused(window) && !self.sheet_close.is_focused(window) {
+            self.sheet_return = window.focused(cx);
+        }
+        self.item_sheet = Some((entry, item));
+        window.focus(&self.sheet_panel);
+        cx.notify();
+    }
+
+    /// Escape, the close button or a press outside the sheet: an
+    /// attachment's closes, focus going back to its row; a tool item's
+    /// closes, focus going back to what had it when it opened (else the
+    /// prompt).
+    fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((entry, index)) = self.agent.read(cx).model().open_row() {
+            self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
+            window.focus(&self.row_focus);
+        } else if self.item_sheet.take().is_some() {
+            let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
+            window.focus(&back);
+        }
+        window.prevent_default();
+        cx.notify();
+    }
+
+    /// The zone's sheet, while it is open.
+    fn sheet(&self, cx: &mut Context<Self>) -> Option<Sheet> {
+        let code_font = Settings::get(cx).font().family;
+        let view = cx.weak_entity();
+        let model = self.agent.read(cx).model();
+        let sheet = if let Some((_, _, attachment, state)) = model.open_attachment() {
+            let (name, description) = match attachment {
+                Attachment::Image { name, kind, bytes, .. } => (name.clone(), format!("{kind} \u{b7} {}", model::size(*bytes))),
+                Attachment::Text { name, bytes, .. } => (name.clone(), model::size(*bytes)),
+                Attachment::Link { name, path } => (name.clone(), path.clone()),
+            };
+            let picture = match state {
+                AttachedState::Image(bytes) => self.pictures.get(bytes),
+                AttachedState::Closed
+                | AttachedState::Loading { .. }
+                | AttachedState::Text { .. }
+                | AttachedState::Gone(_)
+                | AttachedState::Undrawable => None,
+            };
+            Sheet::new("agent-sheet", name.clone())
+                .description(description)
+                .children(attached_sheet_content(&name, state, picture, &code_font))
+        } else {
+            let (entry, item) = self.item_sheet?;
+            let whole = model.tool_whole(entry, item)?;
+            let copying = view.clone();
+            let content = match &whole {
+                tool::WholeItem::Diff { head, rows } => Diff::new("agent-sheet-diff", rows.iter().cloned())
+                    .font(code_font.clone())
+                    .header(head.op.clone(), head.path.clone(), head.from.clone())
+                    .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
+                    .into_any_element(),
+                tool::WholeItem::Output { code, .. } => CodeBlock::new("agent-sheet-output", code.clone())
+                    .size(CodeBlockSize::Sm)
+                    .font(code_font.clone())
+                    .on_copy(move |_, _, cx| copy_tool_item(&copying, entry, item, cx))
+                    .into_any_element(),
+            };
+            Sheet::new("agent-sheet", whole.title()).description(whole.description()).child(content)
+        };
+        Some(
+            sheet
+                .focus(&self.sheet_panel)
+                .close_focus(&self.sheet_close)
+                .on_close(move |window, cx| {
+                    view.update(cx, |view, cx| view.close_sheet(window, cx)).ok();
+                }),
+        )
     }
 
     /// The login row's stops: its enabled method buttons in order, or
@@ -1312,18 +1451,13 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         .map(|((_, option), handle)| (option.clone(), handle.clone()))
         .collect();
     let code_font = Settings::get(cx).font().family;
-    // A long diff's or output's runs read as one frame.
-    let below = if let BlockBody::ToolDetail(part) = &block.body
-        && let Some(Block { body: BlockBody::ToolDetail(next), .. }) = this.agent.read(cx).model().blocks().get(ix + 1)
-        && next.entry == part.entry
-    {
-        tool::continues_into(&part.part, Some(&next.part))
-    } else {
-        false
-    };
     let muted = cx.ui_theme().muted_foreground;
-    let picture = if let BlockBody::Attached { state: AttachedState::Image(bytes), .. } = &block.body {
-        this.pictures.get(bytes)
+    // The row an attachment sheet was opened from holds the focus to give
+    // back (gap G15).
+    let row_focus = if let BlockBody::Attached { index, .. } = &block.body
+        && this.row_from == Some((block.entry, *index))
+    {
+        Some(this.row_focus.clone())
     } else {
         None
     };
@@ -1332,9 +1466,9 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         &block,
         &handles,
         code_font,
-        (below, muted),
+        muted,
         (
-            picture,
+            row_focus,
             LineMotion {
                 working: this.agent.read(cx).model().working_row().is_some(),
                 last: ix + 1 == blocks,
@@ -1431,16 +1565,20 @@ fn copy_tool_item(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, cx:
     }
 }
 
+/// `Show all` on a tool item's detail (gap G8).
+fn show_all(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, window: &mut Window, cx: &mut App) {
+    view.update(cx, |view, cx| view.show_item(entry, item, window, cx)).ok();
+}
+
 /// One part of a tool call's detail (`agents-tool-content` decision 10):
 /// a text item as a response, a run of a diff's lines as a [`Diff`], a run
 /// of an output's or a raw value as a [`CodeBlock`], the locations as a
-/// muted list, a mark in muted words. `below`: the part's frame goes on
-/// into the next block.
+/// muted list, a mark in muted words.
+/// A long diff or output shows its first or last lines and `Show all`.
 fn detail_element(
     view: &WeakEntity<AgentView>,
     id: ElementId,
     shown: &ShownPart,
-    below: bool,
     code_font: &SharedString,
     muted: gpui::Hsla,
 ) -> gpui::AnyElement {
@@ -1449,23 +1587,22 @@ fn detail_element(
         DetailPart::Text { .. } => {
             response(view.clone(), id, shown.text.iter().cloned(), code_font.clone()).into_any_element()
         }
-        DetailPart::Diff { item, head, rows } => {
-            let (view, item) = (view.clone(), *item);
-            let diff = Diff::new(id, rows.iter().cloned()).font(code_font.clone()).joined(head.is_none(), below);
-            match head {
-                Some(head) => diff
-                    .header(head.op.clone(), head.path.clone(), head.from.clone())
-                    .on_copy(move |_, cx| copy_tool_item(&view, entry, item, cx))
-                    .into_any_element(),
-                None => diff.into_any_element(),
-            }
-        }
-        DetailPart::Output { item, head, code } => {
-            let (view, item) = (view.clone(), *item);
-            CodeBlock::new(id, code.clone())
+        DetailPart::Diff { item, head, rows, more } => {
+            let (copying, showing, item) = (view.clone(), view.clone(), *item);
+            Diff::new(id, rows.iter().cloned())
                 .font(code_font.clone())
-                .joined(head.is_none(), below)
-                .on_copy(move |_, _, cx| copy_tool_item(&view, entry, item, cx))
+                .header(head.op.clone(), head.path.clone(), head.from.clone())
+                .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
+                .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, entry, item, window, cx)))
+                .into_any_element()
+        }
+        DetailPart::Output { item, code, more, .. } => {
+            let (copying, showing, item) = (view.clone(), view.clone(), *item);
+            CodeBlock::new(id, code.clone())
+                .size(CodeBlockSize::Sm)
+                .font(code_font.clone())
+                .on_copy(move |_, _, cx| copy_tool_item(&copying, entry, item, cx))
+                .when(*more, |block| block.show_all(move |window, cx| show_all(&showing, entry, item, window, cx)))
                 .into_any_element()
         }
         DetailPart::Title { code } => CodeBlock::new(id, code.clone())
@@ -1505,8 +1642,8 @@ fn block_element(
     block: &Block,
     handles: &[(SharedString, FocusHandle)],
     code_font: SharedString,
-    (below, muted): (bool, gpui::Hsla),
-    (picture, motion): (Option<Arc<gpui::Image>>, LineMotion),
+    muted: gpui::Hsla,
+    (row_focus, motion): (Option<FocusHandle>, LineMotion),
 ) -> gpui::AnyElement {
     let entry = block.entry;
     let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
@@ -1572,7 +1709,7 @@ fn block_element(
         })
         .into_any_element(),
         BlockBody::ToolDetail(shown) => TraceContent::new()
-            .child(detail_element(&view, id("detail"), shown, below, &code_font, muted))
+            .child(detail_element(&view, id("detail"), shown, &code_font, muted))
             .into_any_element(),
         BlockBody::Permission { title, options, outcome, detail, .. } => {
             let state = match outcome {
@@ -1600,9 +1737,8 @@ fn block_element(
             // A pending request shows its call's detail inside its alert,
             // between the title and the buttons.
             let parts = detail.iter().enumerate().map(|(k, shown)| {
-                let below = tool::continues_into(&shown.part, detail.get(k + 1).map(|next| &next.part));
                 let id = ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
-                detail_element(&view, id, shown, below, &code_font, muted)
+                detail_element(&view, id, shown, &code_font, muted)
             });
             let parts: Vec<gpui::AnyElement> = parts.collect();
             confirmation
@@ -1625,7 +1761,7 @@ fn block_element(
                 .into_any_element()
         }
         BlockBody::Attached { index, attachment, state } => {
-            let content = attached_element(view.clone(), entry, *index, attachment, state, picture, &code_font, muted);
+            let content = attached_element(view.clone(), entry, *index, attachment, state, row_focus, muted);
             message(view, MessageFrom::User, content)
         }
     }
@@ -1637,20 +1773,17 @@ const PICTURE_HEIGHT: f32 = 24.;
 /// A user message's attachment, inside its bubble under its text (OpenSpec
 /// changes `agents-prompt-context`, decision 9, and `agents-prompt-images`):
 /// a link as its path; a kept text or image as a row with its name and
-/// size, which a press opens and closes, and under it the text as code
-/// (its first 256 KiB, with a line saying how long the whole is) or the
-/// picture scaled whole into the message's width and at most
-/// [`PICTURE_HEIGHT`] tall, how much came while it loads, or why it is gone
-/// or can't be drawn. Nothing in it moves, and the row is no keyboard stop.
-#[allow(clippy::too_many_arguments)]
+/// size, which a press opens in the zone's sheet and a second press closes
+/// (gap G15). The press focuses the row, which is no tab stop, so closing
+/// the sheet gives focus back to it (`row_focus`: the handle of the row the
+/// sheet was opened from).
 fn attached_element(
     view: WeakEntity<AgentView>,
     entry: EntryId,
     index: usize,
     attachment: &Attachment,
     state: &AttachedState,
-    picture: Option<Arc<gpui::Image>>,
-    code_font: &SharedString,
+    row_focus: Option<FocusHandle>,
     muted: gpui::Hsla,
 ) -> gpui::AnyElement {
     let id = |what: &str| ElementId::Name(format!("agent-attached-{what}-{}-{index}", entry.0).into());
@@ -1674,37 +1807,50 @@ fn attached_element(
                 Attachment::Text { .. } | Attachment::Link { .. } => (Icon::Terminal, model::size(*bytes), "agent-attached-text"),
             };
             let open = state.open();
-            let row = line(icon, name.clone(), detail)
+            line(icon, name.clone(), detail)
                 .id(id("row"))
                 .debug_selector(move || selector.into())
                 .cursor_pointer()
+                .when_some(row_focus, |row, handle| row.track_focus(&handle))
                 .child(IconElement::new(Icon::ChevronDown).size(gpui::rems(0.75)).color(muted).turn(if open { 0.5 } else { 0. }))
-                .on_click(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx))).ok();
-                });
-            let words = |text: String| div().text_size(gpui::rems(0.75)).text_color(muted).child(text).into_any_element();
-            let below = match state {
-                AttachedState::Closed => Vec::new(),
-                AttachedState::Loading { got, total } => vec![words(model::loading_text(*got, *total))],
-                AttachedState::Text { text, total } => {
-                    let code = CodeBlock::new(id("code"), Code::new(Some(name.clone().into()), text.clone()))
-                        .font(code_font.clone())
-                        .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
-                        .into_any_element();
-                    let line = model::long_text_line(text.len() as u64, *total).map(|line| {
-                        div()
-                            .debug_selector(|| "agent-attached-long".into())
-                            .child(words(line))
-                            .into_any_element()
-                    });
-                    std::iter::once(code).chain(line).collect()
-                }
-                AttachedState::Image(bytes) => vec![picture_element(id("picture"), bytes, picture)],
-                AttachedState::Gone(why) => vec![words(why.clone())],
-                AttachedState::Undrawable => vec![words(model::UNDRAWABLE.into())],
-            };
-            div().flex().flex_col().gap_1().child(row).children(below).into_any_element()
+                // The press takes no focus from the zone's press rule: the
+                // row's own handler focuses what it should.
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |view, cx| view.press_attached(entry, index, window, cx)).ok();
+                })
+                .into_any_element()
         }
+    }
+}
+
+/// The open attachment's sheet content (gap G15): its text as code (its
+/// first 256 KiB, with a line saying how long the whole is) or its picture
+/// scaled whole into the sheet's width and at most [`PICTURE_HEIGHT`] tall,
+/// how much came while it loads, or why it is gone or can't be drawn.
+fn attached_sheet_content(
+    name: &str,
+    state: &AttachedState,
+    picture: Option<Arc<gpui::Image>>,
+    code_font: &SharedString,
+) -> Vec<gpui::AnyElement> {
+    let words = |text: String| Marker::new(text).into_any_element();
+    match state {
+        AttachedState::Closed => Vec::new(),
+        AttachedState::Loading { got, total } => vec![words(model::loading_text(*got, *total))],
+        AttachedState::Text { text, total } => {
+            let code = CodeBlock::new("agent-attached-code", Code::new(Some(name.to_string().into()), text.clone()))
+                .size(CodeBlockSize::Sm)
+                .font(code_font.clone())
+                .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
+                .into_any_element();
+            let line = model::long_text_line(text.len() as u64, *total)
+                .map(|line| Marker::new(line).debug_selector("agent-attached-long").into_any_element());
+            std::iter::once(code).chain(line).collect()
+        }
+        AttachedState::Image(bytes) => vec![picture_element("agent-attached-picture".into(), bytes, picture)],
+        AttachedState::Gone(why) => vec![words(why.clone())],
+        AttachedState::Undrawable => vec![words(model::UNDRAWABLE.into())],
     }
 }
 
@@ -1814,6 +1960,7 @@ impl Render for AgentView {
         let tokens = cx.ui_theme();
         let (bg, fg, ring) = (tokens.background, tokens.foreground, tokens.ring);
         let prompt_handle = self.prompt.read(cx).focus_handle(cx);
+        let sheet = self.sheet(cx);
         let content = div()
             .key_context("AgentZone")
             // The zone's press rule (OpenSpec change
@@ -1938,7 +2085,10 @@ impl Render for AgentView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 let paths = paths.paths().to_vec();
                 this.agent.update(cx, |agent, cx| agent.drop_paths(paths, cx));
-            }));
+            }))
+            // The zone's one sheet, over the zone alone (gaps G8, G15).
+            .relative()
+            .children(sheet);
         RemScope { size, child: content.into_any_element() }
     }
 }

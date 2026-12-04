@@ -63,6 +63,7 @@ pub mod reasoning;
 pub mod response;
 pub mod select;
 pub mod separator;
+pub mod sheet;
 pub mod shimmer;
 pub mod spinner;
 pub mod switch;
@@ -95,7 +96,9 @@ pub use response::{
     Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
     RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
 };
-pub use code_block::{COPY_CODE, CodeBlock};
+pub use code_block::{
+    COPY_CODE, CodeBlock, CodeBlockSize, CodeLine, CodeLineVariant, SHOW_ALL, code_line_background, whole_pixel_line_height,
+};
 pub use tool::Tool;
 pub use plan::{DISMISS_PLAN, Plan, PlanItem, PlanStatus};
 pub use button::Button;
@@ -107,7 +110,7 @@ pub use combobox::{
 pub use command::{Command, CommandEvent, CommandGroup, CommandItem, CommandRow, CommandRows, Scroll, item_keyed};
 pub use context_menu::{ContextMenu, ContextMenuTarget};
 pub use dialog::{Dialog, dialog_width};
-pub use diff::{COPY_DIFF, Diff, DiffRowData, DiffSign, diff_line_background};
+pub use diff::{COPY_DIFF, Diff};
 pub use dropdown_menu::{DropdownMenu, trigger_key_opens};
 pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
@@ -134,6 +137,7 @@ pub use select::{
     TypedKey, closed_trigger_key, initial_highlight, menu_release, moved_off, option_keyed, trigger_activation, typed_key,
 };
 pub use separator::{Separator, SeparatorStyle, separator_style};
+pub use sheet::{CLOSE_SHEET, SHEET_CONTEXT, Sheet};
 pub use switch::Switch;
 pub use tabs::{
     Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMove, TabTrigger, TriggerPress,

@@ -1139,8 +1139,8 @@ mod tests {
         let range = zone.model.entry_blocks(EntryId(2));
         let before = zone.model.render_stats();
         let absorbed = zone.feed(&[out(2, 1, "more\n")]);
-        // The row, the text part, then three output parts and the diff.
-        let last_output = range.start + 4;
+        // The row, the text part, then the output's one part and the diff.
+        let last_output = range.start + 2;
         assert_eq!(absorbed.splices, [Splice { range: last_output..last_output + 1, count: 1 }]);
         assert_eq!(zone.model.render_stats(), before, "the text item isn't rendered again");
         in_step_whole(&zone);

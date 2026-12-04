@@ -39,7 +39,7 @@ use brindle_ui::{
     Item, ItemSize, ItemVariant, Marker, MarkerVariant, Message, MessageFrom, MessageScroller, Plan, PlanItem, PlanStatus,
     PromptInput, PromptInputEvent, PromptStatus, Reasoning, SPINNER_STEPS, Shimmer, Spinner, Tool, TraceIcon, TraceStatus,
 };
-use brindle_ui::{Diff, DiffRowData, DiffSign};
+use brindle_ui::{CodeLine, CodeLineVariant, Diff};
 use brindle_ui::{
     Code, CodeBlock, ColumnAlign, HeadingLevel, Inline, InlineLink, ListItem, ListKind, Piece as TablePiece, Response, RichBlock,
     RunStyle, Table, Task,
@@ -1989,14 +1989,14 @@ impl Gallery {
                     })
                     .ok();
             });
-        let row = |sign, old, new, text: &str, hunk_start| DiffRowData { sign, old, new, text: text.to_string().into(), hunk_start };
+        let row = |variant, number, text: &str, hunk_start| CodeLine { variant, number: Some(number), text: text.to_string().into(), hunk_start };
         let diff = Diff::new(
             "demo-diff",
             [
-                row(DiffSign::Context, Some(12), Some(12), "      - name: Build", false),
-                row(DiffSign::Removed, Some(13), None, "        run: cargo build", false),
-                row(DiffSign::Added, None, Some(13), "        run: cargo build --release --locked", false),
-                row(DiffSign::Added, None, Some(40), "        GPUI_FXC_PATH: ${{ steps.sdk.outputs.fxc }}", true),
+                row(CodeLineVariant::Default, 12, "      - name: Build", false),
+                row(CodeLineVariant::Removed, 13, "        run: cargo build", false),
+                row(CodeLineVariant::Added, 13, "        run: cargo build --release --locked", false),
+                row(CodeLineVariant::Added, 40, "        GPUI_FXC_PATH: ${{ steps.sdk.outputs.fxc }}", true),
             ],
         )
         .header("Modified", ".github/workflows/build-windows.yml", None);
