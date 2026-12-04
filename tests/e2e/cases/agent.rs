@@ -1126,7 +1126,9 @@ pub fn working(ctx: &Ctx) -> Result<Outcome> {
 /// `agents-zone-attention`, decision 4), in pixels: its row has the zone
 /// set's destructive tint behind its title and the allow button's
 /// destructive fill (the `e2e` theme's red); once allowed (tab, tab,
-/// enter: reject comes first) the row is back on the card's colour.
+/// enter: reject comes first) the row is a trace line with neither the
+/// tint nor the card's colour behind it (OpenSpec change
+/// `agents-ui-ai-elements`).
 pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
     use crate::brindle::theme;
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -1187,10 +1189,12 @@ pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
         ZONE_DESTRUCTIVE_TINT.hex(),
         image.summary(zone)
     );
+    // An answered request is a trace line on no surface
+    // (`agents-ui-ai-elements`): no row of the card's colour either.
     let card = image.count_near(zone, ZONE_CARD, TOKEN_NEAR);
     ensure!(
-        card as f32 >= 2_000.0 * scale * scale,
-        "the card: {card} pixels of {}; found {}",
+        (card as f32) < 1_000.0 * scale * scale,
+        "answered, {card} pixels of the card {} in {zone:?}; found {}",
         ZONE_CARD.hex(),
         image.summary(zone)
     );
