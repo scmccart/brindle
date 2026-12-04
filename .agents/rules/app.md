@@ -1,9 +1,10 @@
 ---
+paths:
+  - "src/**"
 trigger: glob
 globs: "src/**"
 description: "Rules for the brindle app crate: GPUI shell, models, platform seams, module bands, and wire boundary."
 ---
-
 # brindle: the app's shell, its models and its seams
 
 You are editing the app crate: GPUI entities, the server's client, config, and the pure helpers and models they call. Read `docs/architecture/functional-core-imperative-shell.md` first; then `process-architecture.md` for `src/server/`, `src/terminal/`, `instance.rs`, `session.rs` and `config.rs`, and `illegal-states-unrepresentable.md` and `ports-and-adapters.md` for views, overlays and settings.
@@ -21,4 +22,4 @@ If the code is terminal state both sides need, it belongs in `term-core/`; a wir
 
 - Keep dependencies within or down your module's band in `docs/architecture/ports-and-adapters.md` (`ports R15`); wire message envelopes stop at `src/server/client` (`types R9`).
 
-Enforced by: `tests/architecture.rs` for crate references, module band order (`app_modules_stay_in_their_bands`), the wire-envelope boundary (`only_the_server_client_names_wire_envelopes`), platform `cfg`s (`platform_cfgs_stay_in_their_seams`), and whole pure modules (`the_pure_modules_read_nothing_ambient`; any new whole pure module joins `fcis`'s first table and `PURE_MODULES` together); the rest, the pure items in shell modules included, by review (`architecture-review` skill) and the e2e suite.
+Enforced by: `tests/architecture.rs` for the crate references, for module band order (`app_modules_stay_in_their_bands`), for the wire-envelope boundary (`only_the_server_client_names_wire_envelopes`), for platform `cfg`s (`platform_cfgs_stay_in_their_seams`) and for the whole pure modules in `fcis`'s first table, which read no clock, environment, file, process, thread or mutable static (`the_pure_modules_read_nothing_ambient`; a new whole pure module joins that table and `PURE_MODULES` together); the rest, the pure items in shell modules included, by review (`architecture-review` skill) and the e2e suite.

@@ -212,7 +212,7 @@ The rules broken most often:
 - Work on the UI thread, or IO in `render` or `prepaint` (`process R13`, `R14`); quit-time cleanup in a `Drop` rather than `Workspace::quit` (`process R16`).
 - A sleep, retry or longer timeout to make a test pass, or a GUI check as a one-off script (`testing R9`, `R13`). `tests/architecture.rs` rejects `std::thread::sleep` in `remote-agent/tests/**` (outside `support/wait.rs`) and `tests/e2e/cases/**`, and a process-wide `set_var` or `remove_var` in any test (`testing R7`, `ports R10`); a sleep in a `src/` unit test is review's.
 
-`.claude/rules/` holds a short path-scoped reminder per layer, mirrored for other agents (Antigravity) by `.agents/rules/` under `AGENTS.md`: a change to one rule file, or to a fact `AGENTS.md` repeats, changes its twin in the same commit. `openspec/config.yaml` carries the design and task rules that follow from these docs. Use the `architecture-review` skill to check a diff or a design against them.
+`.agents/rules/` holds a short path-scoped reminder per layer, shared by Claude Code and Antigravity: each `.claude/rules/*.md` is a symlink to its `.agents/rules/` file, whose frontmatter carries both tools' keys (Claude's `paths`, Antigravity's `trigger`, `globs` and `description`; keep the two path lists equal). Edit the `.agents/rules/` file. A fact `AGENTS.md` repeats changes there in the same commit. `openspec/config.yaml` carries the design and task rules that follow from these docs. Use the `architecture-review` skill to check a diff or a design against them.
 
 ## Architecture
 

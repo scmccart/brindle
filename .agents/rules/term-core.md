@@ -1,9 +1,10 @@
 ---
+paths:
+  - "term-core/**"
 trigger: glob
 globs: "term-core/**"
 description: "Rules for brindle-term-core: pure shared terminal state, parser, marks, and status."
 ---
-
 # brindle-term-core: the pure terminal state both sides share
 
 You are editing the crate the app and the server core both build their emulators on. Read `docs/architecture/functional-core-imperative-shell.md` and `docs/architecture/illegal-states-unrepresentable.md` before non-trivial changes.
@@ -16,6 +17,6 @@ You are editing the crate the app and the server core both build their emulators
 - Marks are absolute lines (`base + Line`); keep line spaces apart (`types R5`).
 - Every change ships with unit tests in the same file, with no sleep (`fcis R8`).
 
-If the code needs IO, a clock or GPUI, it belongs in `src/` or `remote-agent/`.
+If the code needs IO, a clock or GPUI, it belongs in `src/` or `remote-agent/`, and this crate gets the values as arguments.
 
 Enforced by: `tests/architecture.rs` (`term_core_does_no_io_and_reads_no_clock`, `crates_below_the_app_name_only_their_allowed_dependencies`).

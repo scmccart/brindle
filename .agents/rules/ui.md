@@ -1,9 +1,10 @@
 ---
+paths:
+  - "ui/**"
 trigger: glob
 globs: "ui/**"
 description: "Rules for brindle-ui: reusable GPUI components and tokens with no IO or app knowledge."
 ---
-
 # brindle-ui: components and tokens on gpui alone
 
 You are editing the shared UI crate. Read `docs/architecture/ports-and-adapters.md` and `docs/architecture/functional-core-imperative-shell.md` before non-trivial changes, and `ui/README.md` for the component list and the listed differences from shadcn.
@@ -16,6 +17,6 @@ You are editing the shared UI crate. Read `docs/architecture/ports-and-adapters.
 - A behaviour that differs from shadcn/Radix is listed with its reason in `ui/README.md`; an unlisted difference is a defect.
 - Behaviour changes get a gallery check (`-- --check`); the gallery opens a window, so ask first (`testing R5`).
 
-If a component needs to know about a terminal, a profile or a config key, that knowledge belongs in `src/`.
+If a component needs to know about a terminal, a profile or a config key, that knowledge belongs in `src/`, passed in as a value or a callback the app supplies.
 
 Enforced by: `tests/architecture.rs` (`crates_below_the_app_name_only_their_allowed_dependencies`, `brindle_ui_does_no_io_of_its_own`).
