@@ -320,6 +320,11 @@ pub struct Terminal {
     pub last_activity: Instant,
     /// Pending flush of a synchronized update (mode 2026).
     sync_flush: Option<Task<()>>,
+    /// What [`Terminal::write`] gave a message terminal, which has no
+    /// program to take it: the stand-in a unit test reads in place of a
+    /// session's input ([`Terminal::written`]).
+    #[cfg(test)]
+    written: Mutex<Vec<u8>>,
     _events: Task<()>,
 }
 
@@ -500,6 +505,8 @@ impl Terminal {
             theme,
             last_activity: Instant::now(),
             sync_flush: None,
+            #[cfg(test)]
+            written: Mutex::default(),
         }
     }
 
@@ -1029,8 +1036,17 @@ impl Terminal {
                     Delivery::Queued | Delivery::Refused(Refusal::Again) | Delivery::Discarded => {}
                 }
             }
-            Backend::Remote => {}
+            Backend::Remote => {
+                #[cfg(test)]
+                self.written.lock().extend_from_slice(&bytes);
+            }
         }
+    }
+
+    /// The bytes [`Terminal::write`] has given this message terminal.
+    #[cfg(test)]
+    pub fn written(&self) -> Vec<u8> {
+        self.written.lock().clone()
     }
 
     /// Writes user input: snaps the view back to the prompt and drops the

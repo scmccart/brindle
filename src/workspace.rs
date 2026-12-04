@@ -4818,7 +4818,8 @@ mod tests {
             assert!(!ws.tabs[0].bell);
         });
 
-        // Report outcomes (matching terminal, missing terminal, other window) complete safely.
+        // A report reaches its terminal only in its own window; one for a
+        // closed terminal or another window writes nothing anywhere.
         cx.update(|_, cx| {
             events.update(cx, |_, cx| {
                 cx.emit(notify::Outcome::Report { window: this_window, source: t1_id, text: "\x1b]99;i=1;\x1b\\".into() });
@@ -4835,5 +4836,11 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        workspace.read_with(cx, |ws, cx| {
+            let t1 = ws.terminal_by_id(t1_id, cx).expect("tab 1's terminal");
+            let t2 = ws.terminal_by_id(t2_id, cx).expect("tab 2's terminal");
+            assert_eq!(t1.read(cx).written(), b"\x1b]99;i=1;\x1b\\".to_vec());
+            assert_eq!(t2.read(cx).written(), Vec::<u8>::new());
+        });
     }
 }
