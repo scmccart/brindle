@@ -155,7 +155,7 @@ pub fn output(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("attach.jsonl");
     let config = profile(ctx, "Fake", "attach", answering(ready(&received, "Fake Agent"), 1))?;
     let run = Run::new(ctx, "attach").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, "echo out-$((40+2))", "out-42").wait_for("draft index=0").dump_at(10.0).run()?;
+    let out = send_output(ctx, run, true, 2, "echo out-$((40+2))", "out-42").dump_when("draft index=0").dump_at(10.0).run()?;
     waited(&out)?;
     ensure!(out.dump.agent_draft() == [OUT_42], "attach: draft {:?}", out.dump.agent);
     ensure!(active_tab(&out) == Some(1), "attach: tabs {:?}", out.dump.tabs);
@@ -169,7 +169,7 @@ pub fn output(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("draft index=0")
         .send("what is this?")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
@@ -208,7 +208,7 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
             .agent("Alpha")
             .wait_for(READY)
             .action("new_tab_with_profile_3")
-            .wait_for(READY)
+            .wait_for("state=ready name=\"Beta Agent\"")
     };
     let out = send_output(ctx, opened("list"), true, 3, "echo out-$((40+2))", "out-42").dump_at(12.0).run()?;
     waited(&out)?;
@@ -223,7 +223,7 @@ pub fn choose(ctx: &Ctx) -> Result<Outcome> {
     let out = send_output(ctx, opened("choose"), true, 3, "echo out-$((40+2))", "out-42")
         .key("down")
         .key("enter")
-        .wait_for("draft index=0")
+        .dump_when("draft index=0")
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
@@ -310,7 +310,7 @@ pub fn file(ctx: &Ctx) -> Result<Outcome> {
         .key("escape")
         .send("read it")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(26.0)
         .run()?;
     waited(&out)?;
@@ -451,7 +451,7 @@ pub fn bounds(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .send("look")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(16.0)
         .run()?;
     waited(&out)?;
@@ -492,7 +492,7 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .action("activate_tab_2")
         .send(&format!("touch '{}'\r", g1.display()))
         .action("activate_tab_1")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(18.0)
         .run()?;
     waited(&out)?;
@@ -518,7 +518,7 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .action("activate_tab_1")
         .wait_for("queued held reason=stopped:max_tokens resend=yes attachments=1 \"two\"")
         .action("agent_resend")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(20.0)
         .run()?;
     waited(&out)?;
@@ -562,11 +562,11 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
     let out = send_output(ctx, run, false, 2, "echo b-$((1+1))", "b-2")
         .send("two")
         .key("enter")
-        .wait_for(waiting)
+        .dump_when(waiting)
         .dump_at(18.0)
         .run()?;
     waited(&out)?;
-    let out = Run::new(ctx, "restored").config(&config).restore().wait_for(waiting).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "restored").config(&config).restore().dump_when(waiting).dump_at(6.0).run()?;
     waited(&out)?;
     ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"one\""), "restored: entries {:?}", out.dump.agent);
     let attached = out.dump.agent_attached(1);
@@ -593,7 +593,7 @@ pub fn settings(ctx: &Ctx) -> Result<Outcome> {
     let out = send_output(ctx, run, true, 2, "echo k-$((1+1))", "k-2")
         .send("look")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(12.0)
         .run()?;
     waited(&out)?;
@@ -622,7 +622,13 @@ pub fn settings(ctx: &Ctx) -> Result<Outcome> {
 
     let config = "\n[agent]\nattachments_keep_days = -3\n".to_string()
         + &profile(ctx, "Fake", "range", ready(&ctx.dir.join("range.jsonl"), "Fake Agent"))?;
-    let out = Run::new(ctx, "range").config(&config).agent("Fake").wait_for(READY).dump_at(4.0).run()?;
+    let out = Run::new(ctx, "range")
+        .config(&config)
+        .agent("Fake")
+        .dump_when(READY)
+        .dump_when("agent.attachments_keep_days")
+        .dump_at(4.0)
+        .run()?;
     waited(&out)?;
     let line = out.dump.config.as_deref().unwrap_or_default();
     ensure!(line.contains("agent.attachments_keep_days"), "range: config line {:?}", out.dump.config);

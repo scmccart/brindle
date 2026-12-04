@@ -74,7 +74,7 @@ pub fn progress(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(r#"done=0 total=3 open=no current="Read the test""#);
     let run = from_shell(run, &touch(&one), true).wait_for(r#"done=1 total=3 open=no current="Fix it""#);
     // The reply is one message, so the turn's end says it has all come.
-    let out = from_shell(run, &touch(&two), false).wait_for("turn=ended:end_turn").dump_at(16.0).run()?;
+    let out = from_shell(run, &touch(&two), false).dump_when("turn=ended:end_turn").dump_at(16.0).run()?;
     waited(&out)?;
     ensure!(
         plan_lines(&out) == [r#"id="" kind=items done=2 total=3 open=no current="Run the tests""#],
@@ -114,7 +114,7 @@ pub fn markdown(ctx: &Ctx) -> Result<Outcome> {
         .profile(ctx, "markdown")?;
     let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(&said("Drafted."));
 
-    let out = started("shown").action("toggle_agent_plan").wait_for("open=yes").dump_at(8.0).run()?;
+    let out = started("shown").action("toggle_agent_plan").dump_when("open=yes").dump_at(8.0).run()?;
     waited(&out)?;
     ensure!(
         plan_lines(&out)
@@ -189,7 +189,7 @@ pub fn dismiss(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(&said("Unchanged."))
         .send("change")
         .key("enter")
-        .wait_for(&said("Changed."))
+        .dump_when(&said("Changed."))
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
@@ -218,14 +218,14 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .keep_detached()
         .first_prompt("hi")
-        .wait_for(line)
+        .dump_when(line)
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
     let (before, items) = (plan_lines(&out).join("\n"), plan_items(&out).join("\n"));
     ensure!(before.contains(line) && !items.is_empty(), "the plan: {:?}", out.dump.agent);
 
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for(line).wait_for(READY).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for(line).dump_when(READY).dump_at(5.0).run()?;
     waited(&out)?;
     ensure!(plan_lines(&out).join("\n") == before, "restored: {:?}, before {before:?}", plan_lines(&out));
     ensure!(plan_items(&out).join("\n") == items, "its items: {:?}", plan_items(&out));
@@ -252,12 +252,12 @@ pub fn settings(ctx: &Ctx) -> Result<Outcome> {
     let config = format!("\n[agent]\nplan_details = \"open\"\n{profile}");
     let started = |label| Run::new(ctx, label).config(&config).agent("Fake").first_prompt("hi");
 
-    let out = started("open").wait_for("done=0 total=3 open=yes").dump_at(5.0).run()?;
+    let out = started("open").dump_when("done=0 total=3 open=yes").dump_at(5.0).run()?;
     waited(&out)?;
     ensure!(plan_lines(&out).iter().all(|line| line.contains(" open=yes")), "open at once: {:?}", out.dump.agent);
 
     let run = started("closed").wait_for("done=0 total=3 open=yes").action("toggle_agent_plan").wait_for("open=no");
-    let out = from_shell(run, &touch(&next), true).wait_for(&answered()).dump_at(10.0).run()?;
+    let out = from_shell(run, &touch(&next), true).dump_when(&answered()).dump_at(10.0).run()?;
     waited(&out)?;
     ensure!(
         plan_lines(&out) == [r#"id="" kind=items done=1 total=3 open=no current="Fix it""#],

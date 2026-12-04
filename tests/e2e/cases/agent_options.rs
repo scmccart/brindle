@@ -139,7 +139,7 @@ pub fn command_completion(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .send("now")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(12.0)
         .run()?;
     waited(&out)?;
@@ -223,7 +223,7 @@ pub fn option_command(ctx: &Ctx) -> Result<Outcome> {
         .send(" /compact")
         .key("escape")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
@@ -248,7 +248,7 @@ pub fn option_command(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(WORKING)
         .send("/mode plan")
         .key("enter")
-        .wait_for("current=\"plan\"")
+        .dump_when("current=\"plan\"")
         .dump_at(9.0)
         .run()?;
     waited(&out)?;
@@ -295,7 +295,7 @@ pub fn option_command(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("current=\"sonnet\"")
         .send("/brindle:mode plan")
         .key("enter")
-        .wait_for("current=\"plan\"")
+        .dump_when("current=\"plan\"")
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
@@ -393,7 +393,7 @@ pub fn option_modes(ctx: &Ctx) -> Result<Outcome> {
         .action("agent_next_mode")
         .wait_for("Mode: Plan")
         .action("agent_next_mode")
-        .wait_for("Mode: Default")
+        .dump_when("Mode: Default")
         .dump_at(10.0)
         .run()?;
     waited(&out)?;
@@ -446,7 +446,7 @@ pub fn option_refused(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(LISTED)
         .send("/model sonnet")
         .key("enter")
-        .wait_for("model unavailable")
+        .dump_when("model unavailable")
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
@@ -465,7 +465,7 @@ pub fn option_restore(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .keep_detached()
         .wait_for(READY)
-        .wait_for(LISTED)
+        .dump_when(LISTED)
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
@@ -475,7 +475,7 @@ pub fn option_restore(ctx: &Ctx) -> Result<Outcome> {
     let before = lines(&out);
     ensure!(before.len() == 4, "the lists: {before:?}");
 
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for(LISTED).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "relaunch").config(&profile).restore().dump_when(LISTED).dump_at(5.0).run()?;
     waited(&out)?;
     ensure!(lines(&out) == before, "restored: {:?}, before {before:?}", lines(&out));
     ensure!(recorded_count(&received, "initialize") == 1, "the agent was started again");
@@ -670,7 +670,7 @@ pub fn option_defaults(ctx: &Ctx) -> Result<Outcome> {
         .config(&with_options(profile, "mode = \"Plan\", model = \"sonnet\", fast = true"))
         .agent("Fake")
         .first_prompt("hi")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
@@ -710,7 +710,7 @@ pub fn option_defaults_refused(ctx: &Ctx) -> Result<Outcome> {
         .config(&with_options(profile, "speed = \"fast\", mode = \"plan\""))
         .agent("Fake")
         .first_prompt("hi")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
