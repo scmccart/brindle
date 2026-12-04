@@ -20,7 +20,7 @@ Each kind of test answers one question and has one home:
 | end-to-end cases | does the shipped app behave, seen from outside? | `tests/e2e/` (opt-in) |
 | performance cases | how fast, compared with last time? | `tests/perf/` (opt-in, numbers only) |
 | gallery checks | does each `brindle-ui` component meet its scenarios? | `cargo run -p brindle-ui --example gallery -- --check` |
-| manual checks | what needs real keys or a pointer | the list in `CLAUDE.md`, "Manual checks" |
+| manual checks | what needs real keys or a pointer | the list in `docs/manual-checks/README.md` |
 
 ## Idioms
 
@@ -61,7 +61,7 @@ fn bursts_are_paced_after_four_quick_updates() {
 | anything visible in the window | a named e2e case in `tests/e2e/cases/` |
 | a `brindle-ui` component's behaviour | a gallery check, and a `ui/README.md` entry if it differs from shadcn |
 | a crate boundary or dependency | `tests/architecture.rs` |
-| something only real keys or a pointer can show | a line in `CLAUDE.md`'s manual checks, and in the PR body |
+| something only real keys or a pointer can show | a line in `docs/manual-checks/README.md`, and in the PR body |
 
 ## Rules
 
@@ -80,7 +80,7 @@ fn bursts_are_paced_after_four_quick_updates() {
 - **R13.** A claim about behaviour MUST be a runnable test before it is relied on, and a GUI check MUST be a named case in `tests/e2e/`, never a one-off script. A disputed edge case is settled by a small executable spike.
 - **R14.** The performance suite MUST report numbers against a baseline and never pass or fail. Each run writes a timestamped `summary.toml`; `BRINDLE_PERF_BASELINE` prints the change; the benchmark tool is pinned to a commit. A change made for speed is measured against `main` before it is accepted.
 - **R15.** Tests MUST be named for the behaviour they check, as a sentence (`drain_stops_at_the_budget`, `a_foreign_uid_is_closed_without_being_read`), and e2e cases by feature with their area's prefix (`local-server-*`, `remote-*`, `windows-*`).
-- **R16.** What automation can't reach (IME, wheel scrolling, drags, a real pointer press) MUST stay on the manual list in `CLAUDE.md` and be listed in the PR body. It is handed to the user with `scripts/run-throwaway`, not approximated with injected input.
+- **R16.** What automation can't reach (IME, wheel scrolling, drags, a real pointer press) MUST stay on the manual list in `docs/manual-checks/README.md` and be listed in the PR body. It is handed to the user with `scripts/run-throwaway`, not approximated with injected input.
 - **R17.** A test that can only compile or run on one platform SHOULD have its counterpart on the other where the property matters there, and its first run on that platform is treated as its first run: don't report it as verified from the other.
 - **R18.** A test or case that needs what a build or machine may lack (a fault switch, Docker, a user manager, the packaged ConPTY) MUST declare it and ask the binary or machine before it runs, never infer it from the harness's own build. Without it, it is skipped with a reason naming what is missing and how to get it, unless a require variable (`BRINDLE_TEST_REQUIRE`, `BRINDLE_E2E_SWITCHES_REQUIRED`, `BRINDLE_REMOTE_E2E_REQUIRED`) makes that a failure, and CI sets them for what its runners provide.
 
@@ -118,5 +118,5 @@ fn bursts_are_paced_after_four_quick_updates() {
 ## References
 
 - The architecture plugin's `testing-architecture` skill (its Rust examples are this repo's).
-- `CLAUDE.md`, "Verifying GUI behaviour", "End-to-end suite", "Manual checks", "Performance suite".
+- `docs/reference/debug-hooks.md`, `docs/reference/e2e.md`, `docs/reference/perf.md` and `docs/manual-checks/README.md`.
 - `openspec/specs/` for the capabilities the e2e cases cover; GitHub issues #32, #36 and #43 for the flakes and hazards behind R7 and R9.

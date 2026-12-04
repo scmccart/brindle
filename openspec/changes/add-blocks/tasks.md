@@ -26,7 +26,7 @@
 - [ ] 4.2 Move the failed-command bar behind the alternate-screen bypass and fix the existing overpaint; add an e2e case (`shell-failed-mark-alt-screen`) that runs `false`, opens a full-screen program and samples the bar's pixels.
 - [ ] 4.3 Paint the header tint, the rail (replacing the bar while blocks are on), the chevron and the scroll thumb, with colors derived from the theme; add e2e pixel cases for the rail colors, for colored output matching `blocks = false`, and for a control-mode pane.
 - [ ] 4.4 Paint the collapsed summary, leaving it out when it would touch text; verify with unit tests for the format and the fit check, and an e2e case on the dumped summary.
-- [ ] 4.5 Add `--- block` lines and projected rows to `--dump-screen-after`, and document the format in CLAUDE.md; verify with an e2e case parsing them.
+- [ ] 4.5 Add `--- block` lines and projected rows to `--dump-screen-after`, and document the format in `docs/reference/debug-hooks.md`; verify with an e2e case parsing them.
 
 ## 5. Input
 
@@ -44,7 +44,7 @@
 
 - [ ] 7.1 Add a `tests/e2e/cases/blocks.rs` suite for full-screen programs (collapse state surviving `vim`, nothing covered), inline programs (an OSC 133 fixture moving the cursor to a covered row), and a Windows case in `tests/e2e/cases/win.rs`; verify under `scripts/with-xvfb` and through the Windows CI job.
 - [ ] 7.2 Run `tests/perf` with blocks on and off against a saved baseline; verify `latency-shell` and `throughput-brindle` show no regression with no marks and record any change with marks in the PR.
-- [ ] 7.3 Document blocks in README.md (behaviour, actions, `blocks` setting) and add the architecture note to CLAUDE.md and the wheel-latching check to its manual checks; verify the listed actions match `--list-actions`.
+- [ ] 7.3 Document blocks in README.md (behaviour, actions, `blocks` setting) and add the architecture note to `docs/code-map.md` and the wheel-latching check to `docs/manual-checks/README.md`; verify the listed actions match `--list-actions`.
 
 ## Workflow follow-up
 

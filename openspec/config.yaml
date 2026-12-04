@@ -83,7 +83,7 @@ operations:
     guidance:
       - >-
         Follow the docs/architecture rules for the layer each task touches
-        (.claude/rules/ names them per path). If a task needs a forbidden crate
+        (.agents/rules/ names them per path). If a task needs a forbidden crate
         reference, a cfg outside its seam, or a change that fails
         tests/architecture.rs, stop and raise a design issue instead of adding
         it or loosening the test.

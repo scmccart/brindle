@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks commit messages against commitlint.config.mjs, the repo's
-# Conventional Commits rules (see CLAUDE.md):
+# Conventional Commits rules (see AGENTS.md):
 #
 #   scripts/lint-commits                # the commits not on origin/main
 #   scripts/lint-commits BASE           # BASE..HEAD

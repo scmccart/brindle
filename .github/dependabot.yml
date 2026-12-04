@@ -1,6 +1,6 @@
 # Version updates for the workflow's actions. Cargo gets security updates
 # only: Cargo.lock came from GPUI's own lockfile, and broad updates break it
-# (see CLAUDE.md). Its entry exists only to give those security PRs a
+# (see AGENTS.md). Its entry exists only to give those security PRs a
 # Conventional Commits subject; open-pull-requests-limit 0 turns off its
 # version updates.
 #

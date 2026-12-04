@@ -56,6 +56,6 @@ Open questions, to answer before a design:
 ## Impact
 
 - `remote-agent/src/acp/`: a v2 reducer beside the v1 one, chosen per session by the negotiated version, and the checkpoint's version handling.
-- `remote-agent/Cargo.toml` and `Cargo.lock`: the schema crate's pin, under the `Cargo.lock` rule in `CLAUDE.md`.
+- `remote-agent/Cargo.toml` and `Cargo.lock`: the schema crate's pin, under the `Cargo.lock` rule in `AGENTS.md`.
 - `transcript/` and `remote-protocol/`: only for new event kinds, with a new client protocol version.
 - The fake ACP agent gains a v2 mode, for server tests and e2e cases.

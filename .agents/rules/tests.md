@@ -9,15 +9,16 @@ description: "Rules for e2e, perf, real-process, and architecture tests."
 ---
 # Tests: the opt-in suites, the real-process tests and the architecture test
 
-You are editing a test harness or its cases. Read `docs/architecture/testing-architecture.md` before adding a kind of test, fixing a flake, or changing a harness.
+You are editing a test harness or its cases. Read `docs/architecture/testing-architecture.md` before adding a kind of test, fixing a flake, or changing a harness. How the suites work today is in `docs/reference/e2e.md` (the e2e harness, its variables, the remote and agent cases, the fake ACP agent, the Docker transport test), `docs/reference/perf.md` and `docs/reference/debug-hooks.md` (the hooks and the dump format the cases parse); keep them in step with a harness change. The CI jobs that run the suites are in `docs/reference/ci.md`.
 
 - Drive Brindle through its debug hooks (`--send`, `--action`, `--key`, `--wait-for`, `--dump-screen-after`), never synthetic OS input (`testing R2`).
-- Every case is hermetic: its own config, state and server directories, artifacts kept, processes cleaned up; never the user's config, session or server (`testing R4`).
+- Every case is hermetic: its own config, state and server directories, artifacts kept, processes cleaned up; never the user's config, session or server (`testing R4`). Every Brindle a case launches goes through `tests/common/server.rs`'s `isolate`, with the case's own variables after it.
+- A case that sets a fault switch declares it (`Case::needs`); `Run::env` refuses an undeclared `BRINDLE_TEST_*` variable. An agent case gates the fake agent's steps on files the case creates, never on time.
 - Windows on the user's desktop need asking first; headless runs use `scripts/with-xvfb` (`testing R5`).
 - No fixed sleeps or padding: wait for the condition, within a limit scaled by `BRINDLE_TEST_SLOW` (unit and real-process tests) or `BRINDLE_E2E_SLOW` (e2e, through `Scale`). `tests/architecture.rs` rejects `std::thread::sleep` in `remote-agent/tests/**` outside `support/wait.rs` and in `tests/e2e/cases/**`, and any process-wide `set_var` in a test (`testing R7`, `ports R10`).
 - Assert the rule, not a count that depends on timing; expected colours come from the `e2e` theme (`testing R6`, `R8`).
 - A flake is fixed at its cause, with failures over N runs before and after. No retry, skip or longer wait on passing runs (`testing R9`, `R10`).
-- A GUI check is a named case in `tests/e2e/cases/`, never a one-off script (`testing R13`). The perf suite reports numbers and never fails (`testing R14`).
+- A GUI check is a named case in `tests/e2e/cases/`, never a one-off script (`testing R13`). What no case can reach goes on `docs/manual-checks/README.md` (`testing R16`). The perf suite reports numbers and never fails (`testing R14`).
 - Test code may pair platforms with `cfg(unix)` and `cfg(windows)` (`testing`'s "Platform pairs"): `ports R4` binds production code only.
 - A harness's pure helpers (its parsers, matchers and the like in `tests/e2e/`, `tests/perf/`) are tested in that harness's `--self-test`, since a `harness = false` target runs no `#[test]`: parsers MUST be, other pure helpers SHOULD be, and `fcis R8` binds production code only (`testing R3`).
 - `tests/architecture.rs` encodes `docs/architecture` rules: change a list there only together with the rule in its doc, never to make a change compile.
