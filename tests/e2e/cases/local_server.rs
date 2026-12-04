@@ -548,7 +548,8 @@ pub fn reattach_quit(ctx: &Ctx) -> Result<Outcome> {
             r"printf '\a\033]9;Ping\a'; seq -f scroll-%g 1 300; echo first=$$\r",
             "[Console]::Write(\"`a`e]9;Ping`a\"); 1..300 | ForEach-Object { \"scroll-$_\" }; \"first=$PID\"\r",
         ))
-        .wait_for("scroll-300")
+        // A line starting `first=`, which the typed command's line doesn't.
+        .dump_when("\nfirst=")
         .dump_at(later(5.0))
         .run()?;
     let pid = shown_pid(&first, "first=")?;
@@ -580,18 +581,17 @@ pub fn reattach_quit(ctx: &Ctx) -> Result<Outcome> {
 pub fn attach_633(ctx: &Ctx) -> Result<Outcome> {
     use super::shell::{Clip, fake_633_command};
     let clip = Clip::new(ctx, "clip")?;
-    let first = Run::new(ctx, "first")
+    Run::new(ctx, "first")
         .keep_detached()
         .restore()
         .send("PS1='$ '; HISTFILE=\\r")
         .send(&fake_633_command("make test"))
-        .wait_for("fake-done")
+        .dump_when("fake-done")
         .dump_at(5.0)
         .run()?;
-    ensure!(first.dump.wait_timeouts.is_empty(), "the command didn't run: {:?}", first.dump.screen);
     detached_pids(&Server::of(ctx), 10.0, 1)?;
     let second = Run::new(ctx, "second").keep_detached().restore().wait_for("fake-done");
-    let out = clip.copy(second).dump_at(10.0).run()?;
+    let out = clip.copy(second).dump_when("clip-saved").dump_at(10.0).run()?;
     ensure!(out.dump.tabs.len() == 1, "tabs: {:?}", out.dump.tabs);
     clip.expect("make test", &out)?;
     Ok(Outcome::Pass)
@@ -607,14 +607,20 @@ pub fn progress_attach(ctx: &Ctx) -> Result<Outcome> {
         .restore()
         .send("PS1='$ '; HISTFILE=\\r")
         .send(r"printf '\033]9;4;1;60\033\\'; echo pro''gress-set\r")
-        .wait_for("progress-set")
+        .dump_when("progress-set")
+        .dump_when("--- progress tab=1 state=normal percent=60")
         .dump_at(5.0)
         .run()?;
-    ensure!(first.dump.wait_timeouts.is_empty(), "the report didn't run: {:?}", first.dump.screen);
     let want = ["tab=1 state=normal percent=60"];
     ensure!(first.dump.progress == want, "before the quit: {:?}", first.dump.progress);
     detached_pids(&Server::of(ctx), 10.0, 1)?;
-    let second = Run::new(ctx, "second").keep_detached().restore().wait_for("progress-set").dump_at(6.0).run()?;
+    let second = Run::new(ctx, "second")
+        .keep_detached()
+        .restore()
+        .dump_when("progress-set")
+        .dump_when("--- progress tab=1 state=normal percent=60")
+        .dump_at(6.0)
+        .run()?;
     ensure!(second.dump.tabs.len() == 1, "tabs: {:?}", second.dump.tabs);
     ensure!(second.dump.progress == want, "after the attach: {:?}; screen {:?}", second.dump.progress, second.dump.screen);
     Ok(Outcome::Pass)
@@ -641,14 +647,21 @@ pub fn context_attach(ctx: &Ctx) -> Result<Outcome> {
         .restore()
         .send("PS1='$ '; HISTFILE=; set +m\\r")
         .send(&format!("{}; {}; {later}\\r", context(RUN0), echo("context-set", 3)))
-        .wait_for("context-set")
+        .dump_when("context-set")
+        .dump_when("--- badge tab=1 kind=privileged")
         .dump_at(5.0)
         .run()?;
-    ensure!(first.dump.wait_timeouts.is_empty(), "the start didn't run: {:?}", first.dump.screen);
     let want = ["tab=1 kind=privileged label=\"root\" draw=icon"];
     ensure!(first.dump.badges == want, "before the quit: {:?}", first.dump.badges);
     detached_pids(&Server::of(ctx), 10.0, 1)?;
-    let second = Run::new(ctx, "second").keep_detached().restore().wait_for("context-set").dump_at(6.0).run()?;
+    let second = Run::new(ctx, "second")
+        .keep_detached()
+        .restore()
+        .dump_when("context-set")
+        .dump_when("--- badge tab=1 kind=privileged")
+        .dump_when("--- context id=\"a1\"")
+        .dump_at(6.0)
+        .run()?;
     ensure!(second.dump.tabs.len() == 1, "tabs: {:?}", second.dump.tabs);
     ensure!(second.dump.badges == want, "after the attach: {:?}; screen {:?}", second.dump.badges, second.dump.screen);
     ensure!(second.dump.contexts == ["id=\"a1\" type=elevate label=\"root\""], "contexts {:?}", second.dump.contexts);
@@ -733,11 +746,13 @@ pub fn reattach_killed(ctx: &Ctx) -> Result<Outcome> {
         .restore()
         .prompt()
         .send(&format!("{}\r", echo_pid("left")))
-        .wait_for("left=")
+        // Lines starting `left=` and `right=`: the typed commands' lines
+        // don't.
+        .wait_for("\nleft=")
         .action("split_zone_right")
         .prompt()
         .send(&format!("{}\r", echo_pid("right")))
-        .wait_for("right=")
+        .dump_when("\nright=")
         .dump_at(later(6.0))
         .run()?;
     let right = shown_pid(&first, "right=")?;
@@ -749,7 +764,7 @@ pub fn reattach_killed(ctx: &Ctx) -> Result<Outcome> {
         .keep_detached()
         .restore()
         .send(&format!("{}\r", echo_pid("again")))
-        .wait_for("again=")
+        .dump_when("\nagain=")
         .dump_at(later(5.0))
         .run()?;
     ensure!(second.dump.tabs.len() == 1, "tabs: {:?}", second.dump.tabs);
@@ -788,10 +803,19 @@ pub fn reattach_inactive(ctx: &Ctx) -> Result<Outcome> {
         .action("new_tab")
         .prompt()
         .send(&format!("{}\r", echo("shown")))
+        // The output's line, which the typed command's isn't.
+        .dump_when("\nshown\n")
         .dump_at(later(5.0))
         .run()?;
     detached_pids(&Server::of(ctx), 10.0, 2)?;
-    let out = Run::new(ctx, "second").keep_detached().restore().action("prev_tab").dump_at(later(5.0)).run()?;
+    let out = Run::new(ctx, "second")
+        .keep_detached()
+        .restore()
+        .action("prev_tab")
+        // The check below: the prompt right after the output.
+        .dump_when(&format!("\nhidden-2\n{PROMPT_START}"))
+        .dump_at(later(5.0))
+        .run()?;
     ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[0].1, "tabs: {:?}", out.dump.tabs);
     let screen = &out.dump.screen;
     let output = screen.iter().rposition(|l| l == "hidden-2").ok_or_else(|| format!("no output: {screen:?}"))?;
@@ -827,7 +851,13 @@ pub fn reattach_closed_tab(ctx: &Ctx) -> Result<Outcome> {
 /// attaches them after the tabs it restores.
 pub fn reattach_no_restore(ctx: &Ctx) -> Result<Outcome> {
     left_by_no_restore(ctx)?;
-    let third = Run::new(ctx, "third").keep_detached().restore().action("next_tab").dump_at(later(5.0)).run()?;
+    let third = Run::new(ctx, "third")
+        .keep_detached()
+        .restore()
+        .action("next_tab")
+        .dump_when("left-2")
+        .dump_at(later(5.0))
+        .run()?;
     ensure!(third.dump.tabs.len() == 2 && third.dump.tabs[1].1, "tabs: {:?}", third.dump.tabs);
     screen_has(&third, "left-2")?;
     Ok(Outcome::Pass)
@@ -864,7 +894,7 @@ fn left_by_no_restore(ctx: &Ctx) -> Result {
         .restore()
         .prompt()
         .send(&format!("{}\r", echo_sum("left", 1, 1)))
-        .wait_for("left-2")
+        .dump_when("left-2")
         .dump_at(later(4.0))
         .run()?;
     let before = detached_pids(&srv, 10.0, 1)?;
@@ -899,6 +929,9 @@ pub fn reattach_failed_listing(ctx: &Ctx) -> Result<Outcome> {
         .restore()
         .prompt()
         .send("cd /tmp; echo first=$$\r")
+        // On the fixed schedule: the tab's directory is recorded by
+        // sampling, so a run that quits as soon as `first=` shows can quit
+        // before `/tmp` is recorded.
         .dump_at(later(4.0))
         .run()?;
     let first = detached_pids(&srv, 10.0, 1)?[0];
@@ -908,6 +941,10 @@ pub fn reattach_failed_listing(ctx: &Ctx) -> Result<Outcome> {
         .restore()
         .env("BRINDLE_TEST_LAUNCH_LISTING", "fail")
         .send("echo second=$$; pwd\r")
+        // Lines starting `second=` and `/tmp`: the typed command's line
+        // doesn't.
+        .dump_when("\nsecond=")
+        .dump_when("\n/tmp\n")
         .dump_at(later(4.0))
         .run()?;
     let shell = shown_pid(&second, "second=")?;
@@ -918,7 +955,13 @@ pub fn reattach_failed_listing(ctx: &Ctx) -> Result<Outcome> {
     let detached = detached_pids(&srv, 10.0, 2)?;
     ensure!(detached.contains(&first), "the recorded session {first} isn't detached: {detached:?}");
 
-    let third = Run::new(ctx, "third").keep_detached().restore().action("next_tab").dump_at(later(5.0)).run()?;
+    let third = Run::new(ctx, "third")
+        .keep_detached()
+        .restore()
+        .action("next_tab")
+        .dump_when(&format!("first={first}"))
+        .dump_at(later(5.0))
+        .run()?;
     ensure!(third.dump.tabs.len() == 2 && third.dump.tabs[1].1, "tabs: {:?}", third.dump.tabs);
     screen_has(&third, &format!("first={first}"))?;
 
@@ -926,6 +969,7 @@ pub fn reattach_failed_listing(ctx: &Ctx) -> Result<Outcome> {
         .env("BRINDLE_TEST_LAUNCH_LISTING", "fail")
         .arg("--attach")
         .arg("1")
+        .dump_when("could not list the terminal server's sessions")
         .dump_at(later(4.0))
         .run()?;
     screen_has(&attach, "could not list the terminal server's sessions")?;
@@ -947,7 +991,7 @@ pub fn layout(ctx: &Ctx) -> Result<Outcome> {
         .action("split_zone_right")
         .prompt()
         .send(&format!("{}\r", echo_sum("right", 3, 3)))
-        .wait_for("right-6")
+        .dump_when("right-6")
         .dump_at(later(6.0))
         .run()?;
     detached_pids(&srv, 10.0, 2)?;
@@ -958,9 +1002,16 @@ pub fn layout(ctx: &Ctx) -> Result<Outcome> {
     ensure!(layouts.len() == 2 && layouts[0] == layouts[1], "the split's layouts: {listed}");
     ensure!(layouts[0]["zones"]["split"] == "horizontal", "not the split: {}", layouts[0]);
 
-    let other = Run::new(ctx, "no-restore").keep_detached().prompt().dump_at(later(4.0)).run()?;
+    let other = Run::new(ctx, "no-restore").keep_detached().dump_when(PROMPT_START).dump_at(later(4.0)).run()?;
     ensure!(other.dump.tabs.len() == 1, "the no-restore run's tabs: {:?}", other.dump.tabs);
-    let back = Run::new(ctx, "back").keep_detached().restore().action("next_tab").dump_at(later(5.0)).run()?;
+    let back = Run::new(ctx, "back")
+        .keep_detached()
+        .restore()
+        .action("next_tab")
+        .dump_when("--- zones count=2 active=2")
+        .dump_when("right-6")
+        .dump_at(later(5.0))
+        .run()?;
     ensure!(back.dump.tabs.len() == 2 && back.dump.tabs[1].1, "tabs: {:?}", back.dump.tabs);
     ensure!(back.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", back.dump.zones);
     screen_has(&back, "right-6")?;
@@ -1135,7 +1186,7 @@ pub fn palette_highlight(ctx: &Ctx) -> Result<Outcome> {
         first = first.send(&format!("{}\r", echo_sum(&format!("mk{tab}"), tab, 1))).wait_for(&marker(tab));
     }
     // Quitting leaves the four tabs' shells detached.
-    first.dump_at(later(14.0) + if cfg!(windows) { 16.0 } else { 0.0 }).run()?;
+    first.dump_when(&marker(4)).dump_at(later(14.0) + if cfg!(windows) { 16.0 } else { 0.0 }).run()?;
     detached_pids(&srv, 10.0, 4)?;
 
     let second = Run::new(ctx, "second")
@@ -1221,20 +1272,28 @@ pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
         .action("new_tab")
         .prompt()
         .send(&format!("{}\r", echo_sum("flagged", 1, 1)))
-        .wait_for("flagged-2")
+        .dump_when("flagged-2")
         .dump_at(later(6.0))
         .run()?;
     let srv = Server::of(ctx);
     let sessions = listed_when(&srv, 10.0, "two detached sessions", |s| s.len() == 2 && s.iter().all(|s| !s.attached))?;
     // The new tab spawned after the first, so its session has the higher id.
     let id = sessions.iter().map(|s| s.id).max().ok_or("no sessions")?;
-    let out = Run::new(ctx, "second").keep_detached().arg("--attach").arg(&id.to_string()).dump_at(later(5.0)).run()?;
+    let out = Run::new(ctx, "second")
+        .keep_detached()
+        .arg("--attach")
+        .arg(&id.to_string())
+        .dump_when("flagged-2")
+        .dump_at(later(5.0))
+        .run()?;
     screen_has(&out, "flagged-2")?;
     let missing = Run::new(ctx, "missing")
         .keep_detached()
         .arg("--no-restore")
         .arg("--attach")
         .arg("999")
+        .dump_when("could not attach session 999")
+        .dump_when("no session 999")
         .dump_at(later(4.0))
         .run()?;
     screen_has(&missing, "could not attach session 999")?;
@@ -1907,6 +1966,9 @@ pub fn manage(ctx: &Ctx) -> Result<Outcome> {
             &format!("echo pid=$$; \"{}\" list\r", ctx.helper.display()),
             &format!("\"pid=$PID\"; & '{}' list\r", slashed(&ctx.helper)),
         ))
+        // The list's line for an attached session, after the `pid=` line:
+        // the dump keeps its tabs.
+        .dump_when("\tattached\t")
         .dump_at(later(4.0))
         .run()?;
     let pid = out
