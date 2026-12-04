@@ -4,7 +4,7 @@
 
 ## Why
 
-The debug pointer options (`--hover`, `--click`, `--right-click`, `--press`, `--release`) take a terminal cell (`COL,ROW`) and call `TerminalView`'s own mouse handlers. Nothing else in the window can be pressed from a run. That covers agent-zone buttons (permission options, stop, the queue row's buttons, a thought's trigger, a message's or code block's copy button, links), dialog buttons and backdrops, the settings dialog's list and the profile menu's split buttons. So every pointer check on those stays on `CLAUDE.md`'s manual list. The e2e suite can't post a press on Linux without synthetic input on the desktop, which is never used.
+The debug pointer options (`--hover`, `--click`, `--right-click`, `--press`, `--release`) take a terminal cell (`COL,ROW`) and call `TerminalView`'s own mouse handlers. Nothing else in the window can be pressed from a run. That covers agent-zone buttons (permission options, stop, the queue row's buttons, a thought's trigger, a message's or code block's copy button, links), dialog buttons and backdrops, the settings dialog's list and the profile menu's split buttons. So every pointer check on those stays on the manual list (`docs/manual-checks/README.md`). The e2e suite can't post a press on Linux without synthetic input on the desktop, which is never used.
 
 ## What Changes (as designed)
 
@@ -39,4 +39,4 @@ Open questions, to answer before a design:
 
 ## Impact
 
-`src/main.rs` (step parsing and the runner), a new pure `src/pointer_hook.rs`, `ui/src/primitives/hit_targets.rs` with hit targets on components, `tests/e2e/` (harness helpers and backfilled cases), `CLAUDE.md`'s manual list and "Verifying GUI behaviour", and possibly `Cargo.lock` (depending on delivery).
+`src/main.rs` (step parsing and the runner), a new pure `src/pointer_hook.rs`, `ui/src/primitives/hit_targets.rs` with hit targets on components, `tests/e2e/` (harness helpers and backfilled cases), `docs/manual-checks/README.md` and `docs/reference/debug-hooks.md`, and possibly `Cargo.lock` (depending on delivery).

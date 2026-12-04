@@ -1,4 +1,4 @@
-# Checks each pull request's title against the commit rules (see CLAUDE.md).
+# Checks each pull request's title against the commit rules (see AGENTS.md).
 # Pull requests are squash-merged, so the title becomes the commit subject on
 # main, with " (#NN)" appended; CI's commits job checks only the branch's
 # own commits. A required check.

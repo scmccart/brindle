@@ -53,7 +53,7 @@ The seam is a pair of `Input` and `Display` traits, so every stage runs the same
 
 ## Points to settle
 
-- **Where the firmware lives:** a workspace member or a separate repository. The Xtensa toolchain (`espup`, a non-rustup-standard toolchain) and the `Cargo.lock` constraints in CLAUDE.md (seeded from gpui's lockfile, no broad `cargo update`) argue for separate, with the shared crates taken by path or git.
+- **Where the firmware lives:** a workspace member or a separate repository. The Xtensa toolchain (`espup`, a non-rustup-standard toolchain) and the `Cargo.lock` constraints in AGENTS.md (seeded from gpui's lockfile, no broad `cargo update`) argue for separate, with the shared crates taken by path or git.
 - **Does `brindle-term-core` build for `xtensa-esp32s3-espidf`?** Try it first, before choosing the emulator.
 - **The Tailscale client:** MicroLink or ciniml's.
 - **Auth and key storage on the device:** SSH key and Tailscale auth key on the TF card, in flash (NVS, possibly encrypted), or both; what happens when the device is lost.

@@ -1,10 +1,10 @@
 # Batches of the 2026-11-16 audit
 
-Each batch's result file is `<id>.md` in this directory. Routing is `route id → model/effort`.
+Each batch's result file is `<id>.md` in this directory. Each batch names the model and effort it ran on.
 
 ## b00 (app-views, 4 files, 2072 lines)
 
-Routed `957779b8` → sonnet/high.
+Ran on sonnet/high.
 
 - `Cargo.toml`
 - `build.rs`
@@ -13,7 +13,7 @@ Routed `957779b8` → sonnet/high.
 
 ## b01 (app-views, 5 files, 2997 lines)
 
-Routed `ce2ebc82` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/desktop.rs`
 - `src/find_bar.rs`
@@ -23,7 +23,7 @@ Routed `ce2ebc82` → sonnet/high.
 
 ## b02 (app-views, 7 files, 1983 lines)
 
-Routed `05fb7c27` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/notify/activation.rs`
 - `src/notify/dbus.rs`
@@ -35,7 +35,7 @@ Routed `05fb7c27` → sonnet/high.
 
 ## b03 (app-views, 4 files, 2335 lines)
 
-Routed `5f6ec3a6` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/primary.rs`
 - `src/reattach.rs`
@@ -44,20 +44,20 @@ Routed `5f6ec3a6` → sonnet/high.
 
 ## b04 (app-views, 1 files, 2540 lines)
 
-Routed `532e5109` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/settings_dialog.rs`
 
 ## b05 (app-views, 2 files, 2794 lines)
 
-Routed `64e78b50` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/settings_dialog/fonts.rs`
 - `src/settings_dialog/profiles.rs`
 
 ## b06 (app-views, 5 files, 2458 lines)
 
-Routed `04c175ed` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/terminal_element.rs`
 - `src/terminal_view.rs`
@@ -67,13 +67,13 @@ Routed `04c175ed` → sonnet/high.
 
 ## b07 (app-views, 1 files, 3087 lines)
 
-Routed `d2a71411` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/workspace.rs`
 
 ## b09 (remote-agent, 8 files, 1507 lines)
 
-Routed `11e4a343` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/Cargo.toml`
 - `remote-agent/build.rs`
@@ -86,7 +86,7 @@ Routed `11e4a343` → sonnet/high.
 
 ## b10 (remote-agent, 8 files, 2904 lines)
 
-Routed `d5a8c039` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/src/pty.rs`
 - `remote-agent/src/pty/unix.rs`
@@ -99,7 +99,7 @@ Routed `d5a8c039` → sonnet/high.
 
 ## b11 (remote-agent, 8 files, 2256 lines)
 
-Routed `c642b2da` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/src/server/core/holders.rs`
 - `remote-agent/src/server/core/manage.rs`
@@ -112,7 +112,7 @@ Routed `c642b2da` → sonnet/high.
 
 ## b12 (remote-agent, 12 files, 2851 lines)
 
-Routed `d78571e8` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/src/server/holder.rs`
 - `remote-agent/src/server/mod.rs`
@@ -129,7 +129,7 @@ Routed `d78571e8` → sonnet/high.
 
 ## b13 (remote-agent, 4 files, 2625 lines)
 
-Routed `810dd76d` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/src/server/platform/windows/conn.rs`
 - `remote-agent/src/server/platform/windows/daemon.rs`
@@ -138,7 +138,7 @@ Routed `810dd76d` → sonnet/high.
 
 ## b14 (remote-agent, 4 files, 2785 lines)
 
-Routed `e8d4be47` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/src/server/platform/windows/listen.rs`
 - `remote-agent/src/server/platform/windows/lock.rs`
@@ -147,7 +147,7 @@ Routed `e8d4be47` → sonnet/high.
 
 ## b15 (remote-agent, 3 files, 2183 lines)
 
-Routed `334bfc89` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/src/server/platform/windows/pty.rs`
 - `remote-agent/src/server/platform/windows/sys.rs`
@@ -155,13 +155,13 @@ Routed `334bfc89` → sonnet/high.
 
 ## b16 (tests-agent, 1 files, 2316 lines)
 
-Routed `e17bc7f5` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/tests/core.rs`
 
 ## b17 (tests-agent, 4 files, 2240 lines)
 
-Routed `ed522477` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/tests/holder.rs`
 - `remote-agent/tests/launch.rs`
@@ -170,7 +170,7 @@ Routed `ed522477` → sonnet/high.
 
 ## b18 (tests-agent, 6 files, 2917 lines)
 
-Routed `560dc841` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-agent/tests/support/mod.rs`
 - `remote-agent/tests/support/programs.rs`
@@ -181,7 +181,7 @@ Routed `560dc841` → sonnet/high.
 
 ## b19 (remote-protocol, 4 files, 1571 lines)
 
-Routed `189de04b` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-protocol/Cargo.toml`
 - `remote-protocol/src/access.rs`
@@ -190,7 +190,7 @@ Routed `189de04b` → sonnet/high.
 
 ## b20 (remote-protocol, 10 files, 3075 lines)
 
-Routed `8224349a` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-protocol/src/endpoint.rs`
 - `remote-protocol/src/fuzz.rs`
@@ -205,20 +205,20 @@ Routed `8224349a` → sonnet/high.
 
 ## b21 (remote-protocol, 2 files, 1093 lines)
 
-Routed `9c35f226` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-protocol/src/win.rs`
 - `remote-protocol/src/wire.rs`
 
 ## b22 (tests-protocol, 1 files, 1201 lines)
 
-Routed `ee480383` → sonnet/high.
+Ran on sonnet/high.
 
 - `remote-protocol/tests/transcripts.rs`
 
 ## b23 (app-process, 3 files, 3163 lines)
 
-Routed `20e8b3f5` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/config.rs`
 - `src/instance.rs`
@@ -226,7 +226,7 @@ Routed `20e8b3f5` → sonnet/high.
 
 ## b24 (app-process, 5 files, 2247 lines)
 
-Routed `0ca7ec64` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/remote/host.rs`
 - `src/remote/hosts.rs`
@@ -236,13 +236,13 @@ Routed `0ca7ec64` → sonnet/high.
 
 ## b25 (app-process, 1 files, 3457 lines)
 
-Routed `1acc22ea` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/remote/local/connection.rs`
 
 ## b26 (app-process, 7 files, 2965 lines)
 
-Routed `a83841b4` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/remote/local/link.rs`
 - `src/remote/local/pipe.rs`
@@ -254,14 +254,14 @@ Routed `a83841b4` → sonnet/high.
 
 ## b27 (app-process, 2 files, 1677 lines)
 
-Routed `f17cd616` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/remote/mod.rs`
 - `src/session.rs`
 
 ## b28 (app-process, 7 files, 3073 lines)
 
-Routed `666421c9` → sonnet/high.
+Ran on sonnet/high.
 
 - `src/terminal/cmdline.rs`
 - `src/terminal/keys.rs`
@@ -273,7 +273,7 @@ Routed `666421c9` → sonnet/high.
 
 ## b30 (term-core, 7 files, 1990 lines)
 
-Routed `2b9578a9` → sonnet/high.
+Ran on sonnet/high.
 
 - `term-core/Cargo.toml`
 - `term-core/src/emulator.rs`
@@ -285,14 +285,14 @@ Routed `2b9578a9` → sonnet/high.
 
 ## b31 (term-core, 2 files, 2062 lines)
 
-Routed `eb51941d` → sonnet/high.
+Ran on sonnet/high.
 
 - `term-core/src/shell_integration.rs`
 - `term-core/src/status.rs`
 
 ## b32 (tests-app, 4 files, 1772 lines)
 
-Routed `f654e8f3` → sonnet/high.
+Ran on sonnet/high.
 
 - `tests/architecture.rs`
 - `tests/common/mod.rs`
@@ -301,7 +301,7 @@ Routed `f654e8f3` → sonnet/high.
 
 ## b33 (tests-app, 12 files, 3059 lines)
 
-Routed `d08f2a3c` → sonnet/high.
+Ran on sonnet/high.
 
 - `tests/e2e/cases/cards.rs`
 - `tests/e2e/cases/colors.rs`
@@ -318,7 +318,7 @@ Routed `d08f2a3c` → sonnet/high.
 
 ## b34 (tests-app, 6 files, 3174 lines)
 
-Routed `d012e8ed` → sonnet/high.
+Ran on sonnet/high.
 
 - `tests/e2e/cases/palette.rs`
 - `tests/e2e/cases/profile_menu.rs`
@@ -329,7 +329,7 @@ Routed `d012e8ed` → sonnet/high.
 
 ## b35 (tests-app, 10 files, 3198 lines)
 
-Routed `6d79afbb` → sonnet/high.
+Ran on sonnet/high.
 
 - `tests/e2e/cases/settings.rs`
 - `tests/e2e/cases/shell.rs`
@@ -344,7 +344,7 @@ Routed `6d79afbb` → sonnet/high.
 
 ## b36 (tests-app, 5 files, 1002 lines)
 
-Routed `5a32763f` → sonnet/high.
+Ran on sonnet/high.
 
 - `tests/e2e/winproc.rs`
 - `tests/perf/cases.rs`
@@ -354,13 +354,13 @@ Routed `5a32763f` → sonnet/high.
 
 ## b38 (ui, 1 files, 4929 lines) — **skipped at the user's request**
 
-Routed `3a524b34` → sonnet/high.
+Assigned to sonnet/high; not run.
 
 - `ui/examples/gallery.rs`
 
 ## b39 (ui, 8 files, 3101 lines)
 
-Routed `a05937cb` → sonnet/high.
+Ran on sonnet/high.
 
 - `ui/src/actions.rs`
 - `ui/src/components/button.rs`
@@ -373,7 +373,7 @@ Routed `a05937cb` → sonnet/high.
 
 ## b40 (ui, 7 files, 3148 lines)
 
-Routed `7d5f96f8` → sonnet/high.
+Ran on sonnet/high.
 
 - `ui/src/components/dropdown_menu.rs`
 - `ui/src/components/input.rs`
@@ -385,7 +385,7 @@ Routed `7d5f96f8` → sonnet/high.
 
 ## b41 (ui, 13 files, 2937 lines)
 
-Routed `f199c362` → sonnet/high.
+Ran on sonnet/high.
 
 - `ui/src/components/separator.rs`
 - `ui/src/components/switch.rs`
@@ -403,7 +403,7 @@ Routed `f199c362` → sonnet/high.
 
 ## b42 (ui, 3 files, 2792 lines)
 
-Routed `81f041f7` → sonnet/high.
+Ran on sonnet/high.
 
 - `ui/src/primitives/overlay.rs`
 - `ui/src/primitives/placement.rs`
@@ -411,7 +411,7 @@ Routed `81f041f7` → sonnet/high.
 
 ## b43 (ui, 3 files, 1344 lines)
 
-Routed `6374bdee` → sonnet/high.
+Ran on sonnet/high.
 
 - `ui/src/text_input.rs`
 - `ui/src/theme.rs`
@@ -419,6 +419,6 @@ Routed `6374bdee` → sonnet/high.
 
 ## Sweeps and runs
 
-- `m1`: routed `a719e638` → haiku/medium
-- `m2`: routed `0c7c1667` → haiku/high
-- `e1`: routed `b02da125` → haiku/medium
+- `m1`: ran on haiku/medium
+- `m2`: ran on haiku/high
+- `e1`: ran on haiku/medium
