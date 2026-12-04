@@ -144,7 +144,7 @@ pub fn attach(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(r#"draft index=0 kind=image type=png name="shot.png" bytes=166"#)
         .send("what is it?")
         .key("enter")
-        .wait_for(DONE)
+        .dump_when(DONE)
         .dump_at(12.0)
         .run()?;
     waited(&out)?;
@@ -245,7 +245,7 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .send("two")
         .key("enter")
         .wait_for("queued waiting attachments=1 \"two\"");
-    let out = from_shell(run, &format!("touch '{}'", g1.display()), true).wait_for(DONE).dump_at(16.0).run()?;
+    let out = from_shell(run, &format!("touch '{}'", g1.display()), true).dump_when(DONE).dump_at(16.0).run()?;
     waited(&out)?;
     let sent = summaries(&prompts)?;
     ensure!(sent.len() == 2 && of(&sent[0], "image").is_empty(), "queue: prompts {sent:?}");
@@ -301,11 +301,11 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("draft index=0 kind=image")
         .send("two")
         .key("enter")
-        .wait_for(waiting)
+        .dump_when(waiting)
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
-    let out = Run::new(ctx, "restored").config(&config).restore().wait_for(waiting).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "restored").config(&config).restore().dump_when(waiting).dump_at(6.0).run()?;
     waited(&out)?;
     ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"one\""), "restored: entries {:?}", out.dump.agent);
     let attached = out.dump.agent_attached(1);
@@ -340,7 +340,7 @@ pub fn text_large(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("draft index=0 kind=text")
         .send("look")
         .key("enter")
-        .wait_for(DONE)
+        .dump_when(DONE)
         .dump_at(24.0)
         .run()?;
     waited(&out)?;

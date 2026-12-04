@@ -134,7 +134,7 @@ pub fn list(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("state=listed more=yes")
         .action("list_last")
         .action("picker_confirm")
-        .wait_for("more=no")
+        .dump_when("more=no")
         .dump_at(10.0)
         .run()?;
     waited(&out)?;
@@ -263,7 +263,7 @@ pub fn open(ctx: &Ctx) -> Result<Outcome> {
         };
         let out = run
             .action("picker_confirm")
-            .wait_for(READY)
+            .dump_when(READY)
             .dump_at(10.0)
             .run()?;
         waited(&out)?;
@@ -430,7 +430,7 @@ pub fn stopped(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .wait_for(LISTED)
         .action("picker_confirm")
-        .wait_for(READY)
+        .dump_when(READY)
         .dump_at(14.0)
         .run()?;
     waited(&out)?;
@@ -475,7 +475,7 @@ pub fn stopped(ctx: &Ctx) -> Result<Outcome> {
         .key("tab")
         .key("tab")
         .key("enter")
-        .wait_for(READY)
+        .dump_when(READY)
         .dump_at(12.0)
         .run()?;
     waited(&out)?;
@@ -508,7 +508,7 @@ pub fn stopped(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(&answered());
     let run = from_shell(run, &touch(&go), true).wait_for(EXITED);
     let out = from_shell(run, &drop, false)
-        .wait_for("continue=none:profile-gone")
+        .dump_when("continue=none:profile-gone")
         .dump_at(12.0)
         .run()?;
     waited(&out)?;
@@ -535,7 +535,7 @@ pub fn continue_latest(ctx: &Ctx) -> Result<Outcome> {
         .arg("-d")
         .arg(&dir(ctx))
         .arg("-c")
-        .wait_for(READY)
+        .dump_when(READY)
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
@@ -610,7 +610,7 @@ pub fn cli(ctx: &Ctx) -> Result<Outcome> {
         .key("tab")
         .key("tab")
         .key("enter")
-        .wait_for(READY)
+        .dump_when(READY)
         .dump_at(7.0)
         .run()?;
     waited(&out)?;
@@ -633,7 +633,7 @@ pub fn cli(ctx: &Ctx) -> Result<Outcome> {
     };
     let out = list("resume")?
         .action("picker_confirm")
-        .wait_for(READY)
+        .dump_when(READY)
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
@@ -693,7 +693,7 @@ pub fn failures(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .wait_for(READY)
         .action("agent_conversations")
-        .wait_for("state=failed")
+        .dump_when("state=failed")
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
@@ -712,7 +712,7 @@ pub fn failures(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .wait_for(READY)
         .action("agent_conversations")
-        .wait_for("state=failed")
+        .dump_when("state=failed")
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
@@ -734,7 +734,7 @@ pub fn failures(ctx: &Ctx) -> Result<Outcome> {
         .arg("-d")
         .arg(&dir(ctx))
         .arg("-c")
-        .wait_for("c1 is gone")
+        .dump_when("c1 is gone")
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
