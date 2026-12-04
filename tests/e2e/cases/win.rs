@@ -26,6 +26,7 @@ pub fn all() -> Vec<Case> {
         display("windows-title-child", title_child),
         display("windows-pwsh-integration", pwsh_integration),
         display("windows-pwsh-line", pwsh_line),
+        display("windows-dump-when", dump_when),
         display("windows-caption", caption),
         display("windows-tab-menu-background", tab_menu_background),
         display("windows-zones", zones),
@@ -433,7 +434,12 @@ fn run_keeping(
     child.stdout.take().unwrap().read_to_string(&mut stdout).ok();
     ctx.save(&format!("{label}.dump"), &stdout);
     let log = std::fs::read_to_string(&log_path).unwrap_or_default();
-    Ok(Ran { dump: Dump::parse(&stdout), log, during: seen })
+    let dump = Dump::parse(&stdout);
+    // A `--dump-when` in `args` is an expectation, as `Run::dump_when` is.
+    if let Some(why) = crate::brindle::dump_when_failure(&dump, ctx.secs(dump_at), label) {
+        return Err(why);
+    }
+    Ok(Ran { dump, log, during: seen })
 }
 
 /// The executable names of the processes the case's holders started: their
@@ -782,6 +788,34 @@ fn pwsh_integration(ctx: &Ctx) -> Result<Outcome> {
 /// PowerShell is skipped where it isn't installed. The command prints only
 /// its marker: a table before it would end in a blank line, and the wait for
 /// the marker over the next prompt would never match.
+/// `--dump-when` on Windows (OpenSpec change `e2e-wait-backoff`): the
+/// PowerShell prompt waited for, a command sent at once after it, and the
+/// window dumping and quitting as soon as the output shows, well before the
+/// deadline. Its checks run on the backoff's timers, so this is the
+/// Windows message pump under them (`testing R17`): the window still
+/// paints, and its quit still arrives.
+fn dump_when(ctx: &Ctx) -> Result<Outcome> {
+    let started = Instant::now();
+    let args = [
+        "terminal",
+        "Shell",
+        "--wait-for",
+        crate::brindle::PROMPT,
+        "--send",
+        "'dumped-' + (2+2)\r",
+        "--dump-when",
+        "dumped-4",
+    ];
+    let ran = run(ctx, "run", &args, &[], 30.0, None)?;
+    let took = started.elapsed();
+    ensure!(ran.dump.screen.iter().any(|l| l.trim() == "dumped-4"), "screen {:?}", ran.dump.screen);
+    ensure!(ran.dump.wait_timeouts.is_empty() && ran.dump.wait_pending.is_empty(), "waits left in {:?}", ran.dump);
+    ensure!(ran.log.contains(": matched"), "no matched note in run.log:\n{}", ran.log);
+    let deadline = Duration::from_secs_f64(ctx.secs(30.0));
+    ensure!(took < deadline, "the run took {took:?}, not less than its {deadline:?} deadline");
+    Ok(Outcome::Pass)
+}
+
 fn pwsh_line(ctx: &Ctx) -> Result<Outcome> {
     let bin = ctx.bin.display().to_string().replace('\\', "/");
     let load = format!("& '{bin}' --shell-integration pwsh | Out-String | Invoke-Expression");
