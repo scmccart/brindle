@@ -38,6 +38,8 @@ Move the pins by hand: `COMMITLINT_VERSION` in `scripts/lint-commits` and the Ru
 
 `pr-title.yml` runs `scripts/lint-commits --title` on every PR's title (opened, edited, reopened, synchronized), with the script and rules taken from the base commit. It is a required check, and squash merges default to the PR title (repository settings).
 
+On a Dependabot PR its `retitle` job (shown as "Dependabot title") runs first: it lowercases a leading `Bump` or `Update` in the subject and hands the new title to the check, since an edit made with `GITHUB_TOKEN` starts no run of its own. It is the only job with `pull-requests: write`, and it checks nothing out. On every other PR it is skipped.
+
 ## `release.yml`
 
 `release.yml` runs release-please (`release-please-config.json`, `.release-please-manifest.json`) on every push to `main`. It keeps a release PR, `chore(release): X.Y.Z`, open: the `rust` release type bumps all six crates and only their `Cargo.lock` entries, and writes `CHANGELOG.md` with `feat`/`fix`/`perf`/`revert` sections. Before 1.0, breaking changes bump the minor version.
@@ -50,6 +52,8 @@ Move the pins by hand: `COMMITLINT_VERSION` in `scripts/lint-commits` and the Ru
 ## Dependabot
 
 Dependabot (`.github/dependabot.yml`) opens monthly PRs for the actions; Cargo gets security PRs only (its entry sets `open-pull-requests-limit: 0`), which are lockfile bumps to review against the `Cargo.lock` rule in `AGENTS.md`. Both entries set `commit-message` so subjects read `chore(deps): bump …`.
+
+Dependabot decides the capital of `bump` itself: it copies its own last commit among the newest 100 on `main`, and with none there it reads the other commits, where a squash merge's `Co-authored-by: Name` trailer looks like a capitalised subject. So a PR can arrive as `chore(deps): Bump …`. `pr-title.yml` lowercases the title, which is the subject the squash merge keeps. The branch's own commit keeps the capital, so the `commits` job (not required) fails on that PR.
 
 ## Reading a failed run
 

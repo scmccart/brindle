@@ -4,8 +4,10 @@
 # Conventional Commits subject; open-pull-requests-limit 0 turns off its
 # version updates.
 #
-# Both entries' subjects read `chore(deps): bump …` (Dependabot adds the
-# scope and the colon), which CI's commit check accepts.
+# Both entries' subjects read `chore(deps): bump …` or `chore(deps): Bump …`
+# (Dependabot adds the scope and the colon, and picks the capital from main's
+# recent commits, not from this file). pr-title.yml lowercases the pull
+# request's title, which is the subject the squash merge keeps.
 version: 2
 updates:
   - package-ecosystem: github-actions
