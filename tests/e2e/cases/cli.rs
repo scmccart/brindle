@@ -60,7 +60,7 @@ pub fn list_fault_switches(ctx: &Ctx) -> Result<Outcome> {
 pub fn usage_errors(ctx: &Ctx) -> Result<Outcome> {
     let config = ctx.dir.join("config.toml");
     std::fs::write(&config, crate::brindle::config("e2e")).map_err(|e| format!("writing the config: {e}"))?;
-    let cases: [(&str, &[&str], &str); 9] = [
+    let cases: [(&str, &[&str], &str); 11] = [
         ("profile", &["-p", "work"], "brindle terminal work"),
         ("command", &["-e", "htop"], "brindle terminal -e htop"),
         ("agent", &["agent"], "the config has no agent profile"),
@@ -70,6 +70,14 @@ pub fn usage_errors(ctx: &Ctx) -> Result<Outcome> {
         ("right-click", &["--right-click", "3", "--dump-screen-after", "30"], "--right-click: expected COL,ROW in \"3\""),
         ("action", &["--action", "split_zone_rihgt", "--dump-screen-after", "30"], "\"split_zone_rihgt\""),
         ("dump", &["--dump-screen-after", "soon"], "--dump-screen-after needs"),
+        // `e2e-wait-backoff`: a condition with no deadline, and one that
+        // would race the benchmark's own quit.
+        ("dump-when", &["--dump-when", "ready"], "--dump-when needs --dump-screen-after"),
+        (
+            "dump-when-bench",
+            &["--latency-bench", "10", "--dump-when", "ready", "--dump-screen-after", "5"],
+            "--dump-when can't be given with --latency-bench",
+        ),
     ];
     for (label, args, names) in cases {
         let first = usage_refusal(ctx, label, &config, args)?;

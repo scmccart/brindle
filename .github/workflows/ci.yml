@@ -270,7 +270,7 @@ jobs:
       fail-fast: false
       matrix:
         # The selected cases run in 3 shards (every 3rd, after the filters),
-        # about 34 minutes at most each at today's size. The count is here,
+        # about 24 minutes at most each at today's size. The count is here,
         # in the job name and in the suite's --shard.
         shard: [1, 2, 3]
     steps:

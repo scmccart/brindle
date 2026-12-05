@@ -53,7 +53,8 @@ pub fn query(ctx: &Ctx) -> Result<Outcome> {
         .profile("Shell")
         .send(PLAIN)
         .send(&read_reply(ctx, &osc22("?pointer,crosshair,no-such-name,wait")))
-        .wait_for("reply:")
+        // The whole reply: the typed command's line shows `reply:` too.
+        .dump_when(&hex_reply("1,1,0,0"))
         .dump_at(5.0)
         .run()?;
     expect_reply(&out, "1,1,0,0", "the support query")?;
@@ -67,7 +68,8 @@ pub fn current(ctx: &Ctx) -> Result<Outcome> {
         .profile("Shell")
         .send(PLAIN)
         .send(&read_reply(ctx, &format!("{}; {}", osc22(">grab"), osc22("?__current__"))))
-        .wait_for("reply:")
+        .dump_when(&hex_reply("grab"))
+        .dump_when("--- pointer shape=grab screen=primary")
         .dump_at(5.0)
         .run()?;
     expect_reply(&out, "grab", "after a push of grab")?;
@@ -96,7 +98,8 @@ pub fn dump(ctx: &Ctx) -> Result<Outcome> {
         .profile("Shell")
         .send(PLAIN)
         .send(&format!("{alternate}\\r"))
-        .wait_for("in-alt")
+        .dump_when("in-alt")
+        .dump_when("--- pointer shape=crosshair screen=alternate")
         .dump_at(5.0)
         .run()?;
     ensure!(out.dump.wait_timeouts.is_empty(), "on the alternate screen: a wait gave up; screen {:?}", out.dump.screen);
@@ -115,7 +118,8 @@ pub fn dump(ctx: &Ctx) -> Result<Outcome> {
         .profile("Shell")
         .send(PLAIN)
         .send(&format!("{back}\\r"))
-        .wait_for("back-home")
+        .dump_when("back-home")
+        .dump_when("--- pointer shape=pointer screen=primary")
         .dump_at(5.0)
         .run()?;
     ensure!(out.dump.wait_timeouts.is_empty(), "back on the primary screen: a wait gave up; screen {:?}", out.dump.screen);

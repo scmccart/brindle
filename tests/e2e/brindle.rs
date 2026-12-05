@@ -235,6 +235,9 @@ pub struct Run<'a> {
     agent: bool,
     /// Brindle's standard input ([`Run::stdin`]), else the harness's.
     stdin: Option<Stdin>,
+    /// `--dump-when` texts ([`Run::dump_when`]): the dump comes once they
+    /// show after the last step, `dump_at` its deadline.
+    dump_when: Vec<String>,
 }
 
 /// What a run gives Brindle as its standard input ([`Run::stdin`]).
@@ -360,6 +363,7 @@ impl<'a> Run<'a> {
             no_state_dir: false,
             agent: false,
             stdin: None,
+            dump_when: Vec::new(),
         }
     }
 
@@ -553,11 +557,69 @@ impl<'a> Run<'a> {
     }
 
     /// Waits for `text` on the active terminal's screen before the next
-    /// step (`--wait-for`, at most 30 step intervals). It takes a step's interval even
-    /// when the text is already there, so it also spaces steps out.
+    /// step (`--wait-for`, at most 30 step intervals). It takes a step's
+    /// interval even when the text is already there, so it also spaces
+    /// steps out, except in a ready-paced run ([`Run::dump_when`]), where it
+    /// looks at once and the next step runs as soon as it ends: there it
+    /// must name a text only the step before it produces.
     pub fn wait_for(mut self, text: &str) -> Self {
         self.steps.extend(["--wait-for".to_string(), text.to_string()]);
         self
+    }
+
+    /// Waits for `text` anywhere in the dump as it would print now (focus,
+    /// palette, menus, zones, the settings dialog), before the next step
+    /// (`--wait-for-dump`); otherwise as [`Run::wait_for`].
+    pub fn wait_for_dump(mut self, text: &str) -> Self {
+        self.steps.extend(["--wait-for-dump".to_string(), text.to_string()]);
+        self
+    }
+
+    /// Dumps as soon as, after the last step, the dump holds `text` and
+    /// every other `dump_when` text (`--dump-when`), the run's `dump_at`
+    /// becoming the latest time. It makes the run ready-paced: a wait, and
+    /// the step after a wait, run at once. A text that didn't show by the
+    /// deadline fails the run. Not with a timeline event, a capture, an
+    /// offset after the last step or an expected exit (`ready_conflicts`).
+    pub fn dump_when(mut self, text: &str) -> Self {
+        self.dump_when.push(text.to_string());
+        self
+    }
+
+    /// Why this run can't be ready-paced, if it can't: each of these needs
+    /// the fixed clock, or expects no dump.
+    fn ready_conflicts(&self) -> Option<String> {
+        if self.dump_when.is_empty() {
+            return None;
+        }
+        let conflicts: Vec<&str> = [
+            (!self.timeline.is_empty(), "a timeline event (call_at or theme_at)"),
+            (self.capture_at.is_some(), "capture_at"),
+            (self.dump_after_last_step.is_some(), "dump_after_last_step"),
+            (self.expect_exit, "expect_exit"),
+            (self.expect_killed, "expect_killed"),
+        ]
+        .into_iter()
+        .filter_map(|(conflicts, what)| conflicts.then_some(what))
+        .collect();
+        (!conflicts.is_empty()).then(|| {
+            format!("run {:?}: dump_when can't be given with {}, which need the fixed schedule", self.label, conflicts.join(", "))
+        })
+    }
+
+    /// The arguments that drive the run: the steps, their interval, the
+    /// dump's time and the `--dump-when` texts.
+    fn timing_args(&self, dump_secs: f64) -> Vec<String> {
+        let mut args = self.steps.clone();
+        args.extend(match self.interval {
+            Some(secs) => vec!["--step-interval".to_string(), self.ctx.secs(secs).to_string()],
+            None => self.ctx.step_interval(),
+        });
+        args.extend(["--dump-screen-after".to_string(), dump_secs.to_string()]);
+        for text in &self.dump_when {
+            args.extend(["--dump-when".to_string(), text.clone()]);
+        }
+        args
     }
 
     /// Waits for the `Shell` profile's prompt on Windows, whose PowerShell
@@ -659,6 +721,9 @@ impl<'a> Run<'a> {
         if let Some(why) = self.env.iter().find_map(|(key, _)| crate::switches::undeclared(key, ctx.needs)) {
             return Err(why);
         }
+        if let Some(why) = self.ready_conflicts() {
+            return Err(why);
+        }
         let dump_secs = self.dump_secs();
         let config_path = ctx.dir.join("config.toml");
         let mut text = config_with(self.theme, self.default_profile, &self.top);
@@ -713,12 +778,7 @@ impl<'a> Run<'a> {
         }
         let mut child = command
             .args(&self.args)
-            .args(&self.steps)
-            .args(match self.interval {
-                Some(secs) => vec!["--step-interval".to_string(), ctx.secs(secs).to_string()],
-                None => ctx.step_interval(),
-            })
-            .args(["--dump-screen-after", &dump_secs.to_string()])
+            .args(self.timing_args(dump_secs))
             .args(subcommand)
             .args(if self.command.is_empty() { &[][..] } else { &["-e"][..] })
             .args(&self.command)
@@ -794,6 +854,7 @@ impl<'a> Run<'a> {
 
         // The dump's time, then 30 s (stretched) to print it and quit.
         let deadline = started + Duration::from_secs_f64(dump_secs + ctx.secs(30.0));
+        let mut backoff = crate::common::Backoff::default();
         let status = loop {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                 break status;
@@ -801,7 +862,7 @@ impl<'a> Run<'a> {
             if Instant::now() > deadline {
                 return Err(format!("Brindle didn't exit; see {}.log", self.label));
             }
-            std::thread::sleep(Duration::from_millis(100));
+            backoff.wait();
         };
         let stdout = match reader {
             Some(reader) => reader.join().map_err(|payload| format!("the stdout reader panicked: {}", panic_message(&*payload)))?,
@@ -814,6 +875,9 @@ impl<'a> Run<'a> {
             hang_up_detached(ctx)?;
         }
         let dump = Dump::parse(&stdout);
+        if let Some(why) = dump_when_failure(&dump, dump_secs, self.label) {
+            return Err(why);
+        }
         if self.expect_killed {
             ensure!(!status.success(), "Brindle exited by itself ({status}); see {}.log", self.label);
             return Ok(Output { dump, image });
@@ -830,6 +894,18 @@ impl<'a> Run<'a> {
         ensure!(dump.size.is_some() || !dump.agent.is_empty(), "no screen or agent zone in the dump; see {}.log", self.label);
         Ok(Output { dump, image })
     }
+}
+
+/// Why a run whose `--dump-when` texts didn't show by the deadline
+/// (`deadline_secs`, on Brindle's clock) fails, naming them and the dump
+/// file; `None` when every one showed. A `dump_when` is an expectation.
+pub fn dump_when_failure(dump: &Dump, deadline_secs: f64, label: &str) -> Option<String> {
+    (!dump.dump_when_timeouts.is_empty()).then(|| {
+        format!(
+            "--dump-when {:?} didn't show by the {deadline_secs:.1} s deadline; see {label}.dump",
+            dump.dump_when_timeouts
+        )
+    })
 }
 
 /// Brindle as `Run::run` spawned it. Dropping it kills Brindle if it is
@@ -984,13 +1060,18 @@ pub struct Dump {
     /// The window's focus-visible modality (`modality=`): `keyboard` or
     /// `pointer`.
     pub modality: Option<String>,
-    /// The `--wait-for` texts that gave up (`--- wait-for timeout "TEXT"`).
+    /// The `--wait-for` and `--wait-for-dump` texts that gave up (`--- wait-for timeout "TEXT"`,
+    /// `--- wait-for-dump timeout "TEXT"`).
     pub wait_timeouts: Vec<String>,
-    /// The `--wait-for` texts still waiting at the dump (`--- wait-for pending "TEXT"`).
+    /// The `--wait-for` and `--wait-for-dump` texts still waiting at the dump
+    /// (`--- wait-for pending "TEXT"`, `--- wait-for-dump pending "TEXT"`).
     pub wait_pending: Vec<String>,
     /// The steps not started when the dump was taken (`--- steps unstarted
     /// N`; none when every step started).
     pub steps_unstarted: usize,
+    /// The `--dump-when` texts that didn't show by the deadline
+    /// (`--- dump-when timeout "TEXT"`).
+    pub dump_when_timeouts: Vec<String>,
     /// An active agent zone's block (`--- agent …`, `--- note …`, `--- entry …`,
     /// `--- queued …`, `--- conversation …`, `--- prompt …`), in place of a
     /// screen: one line each without the `--- `.
@@ -1064,10 +1145,17 @@ impl Dump {
                 dump.link = Some(rest.to_string());
             } else if let Some(rest) = line.strip_prefix("--- selection ") {
                 dump.selection = unquote(rest);
-            } else if let Some(rest) = line.strip_prefix("--- wait-for timeout ") {
+            } else if let Some(rest) = line.strip_prefix("--- dump-when timeout ") {
+                dump.dump_when_timeouts.extend(unquote(rest));
+                in_screen = false;
+            } else if let Some(rest) =
+                line.strip_prefix("--- wait-for timeout ").or_else(|| line.strip_prefix("--- wait-for-dump timeout "))
+            {
                 dump.wait_timeouts.extend(unquote(rest));
                 in_screen = false;
-            } else if let Some(rest) = line.strip_prefix("--- wait-for pending ") {
+            } else if let Some(rest) =
+                line.strip_prefix("--- wait-for pending ").or_else(|| line.strip_prefix("--- wait-for-dump pending "))
+            {
                 dump.wait_pending.extend(unquote(rest));
                 in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- steps unstarted ") {
@@ -1331,6 +1419,76 @@ pub fn self_test_dump_after_last_step() -> Result {
         "an undeclared switch gave {:?}",
         refused.map(|_| ())
     );
+    Ok(())
+}
+
+/// `dump_when`'s checks before a run, its arguments and its failure.
+pub fn self_test_ready() -> Result {
+    let ctx = Ctx {
+        name: "self-test",
+        needs: &[],
+        dir: std::env::temp_dir(),
+        bin: std::path::PathBuf::new(),
+        helper: std::path::PathBuf::new(),
+        display: String::new(),
+        server_dir: std::env::temp_dir(),
+        fake_agent: std::path::PathBuf::new(),
+        scale: crate::Scale::new(2.0),
+    };
+    let ready = || Run::new(&ctx, "self-test").send("echo hi\r").wait_for_dump("--- focus palette").dump_when("hi").dump_at(5.0);
+    ensure!(ready().ready_conflicts().is_none(), "a plain ready run refused: {:?}", ready().ready_conflicts());
+    ensure!(Run::new(&ctx, "x").call_at(1.0, |_| Ok(())).ready_conflicts().is_none(), "a fixed run refused");
+    let conflicts: [(&str, Run); 6] = [
+        ("call_at", ready().call_at(1.0, |_| Ok(()))),
+        ("theme_at", ready().theme_at(1.0, "e2e")),
+        ("capture_at", ready().capture_at(1.0)),
+        ("dump_after_last_step", ready().dump_after_last_step(0.5)),
+        ("expect_exit", ready().expect_exit()),
+        ("expect_killed", ready().expect_killed()),
+    ];
+    for (what, run) in conflicts {
+        let why = run.ready_conflicts().ok_or_else(|| format!("{what} with dump_when allowed"))?;
+        let named = match what {
+            "call_at" | "theme_at" => "a timeline event",
+            other => other,
+        };
+        ensure!(why.contains(named) && why.contains("dump_when"), "{what}: {why}");
+        // Refused before anything is spawned (the self-test's binary is
+        // empty, so a spawn would fail with another message).
+        let refused = run.run().err().unwrap_or_default();
+        ensure!(refused == why, "{what}: run gave {refused:?}");
+    }
+
+    let run = ready().dump_when("bye");
+    let args = run.timing_args(run.dump_secs());
+    let expected = [
+        "--send",
+        "echo hi\r",
+        "--wait-for-dump",
+        "--- focus palette",
+        "--step-interval",
+        "2",
+        "--dump-screen-after",
+        "10",
+        "--dump-when",
+        "hi",
+        "--dump-when",
+        "bye",
+    ];
+    ensure!(args == expected, "a ready run's arguments: {args:?}");
+
+    let dump = Dump::parse(
+        "--- screen 10x2 mode TermMode(SHOW_CURSOR)\nhi\n--- focus terminal modality=keyboard\n\
+         --- wait-for-dump timeout \"--- focus palette\"\n--- wait-for-dump pending \"two\\nlines\"\n\
+         --- wait-for timeout \"x\"\n--- dump-when timeout \"bye\"\n--- dump-when timeout \"q \\\"z\\\"\"\n",
+    );
+    ensure!(dump.screen == ["hi"], "the screen ends at the wait lines: {:?}", dump.screen);
+    ensure!(dump.wait_timeouts == ["--- focus palette", "x"], "wait timeouts {:?}", dump.wait_timeouts);
+    ensure!(dump.wait_pending == ["two\nlines"], "pending {:?}", dump.wait_pending);
+    ensure!(dump.dump_when_timeouts == ["bye", "q \"z\""], "dump-when timeouts {:?}", dump.dump_when_timeouts);
+    let why = dump_when_failure(&dump, 10.0, "late").unwrap_or_default();
+    ensure!(why == "--dump-when [\"bye\", \"q \\\"z\\\"\"] didn't show by the 10.0 s deadline; see late.dump", "{why}");
+    ensure!(dump_when_failure(&Dump::parse("--- screen 1x1 mode M\n"), 10.0, "x").is_none(), "a matched dump failed");
     Ok(())
 }
 

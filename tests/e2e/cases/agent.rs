@@ -168,7 +168,9 @@ pub fn turn(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(READY)
         .send("hi")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
+        .dump_when("turn=ended:end_turn")
+        .dump_when("status=done")
         .dump_at(6.0)
         .run()?;
     ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
@@ -199,7 +201,7 @@ pub fn prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
             .agent("Fake")
             .first_prompt("-")
             .stdin(stdin)
-            .wait_for(&answered())
+            .dump_when(&answered())
             .dump_at(5.0)
             .run()?;
         ensure!(out.dump.wait_timeouts.is_empty(), "{label}: waits that gave up: {:?}", out.dump.wait_timeouts);
@@ -291,7 +293,7 @@ pub fn close_confirm(ctx: &Ctx) -> Result<Outcome> {
     let profile = Script::ready(&received).prompt_held(&gate(ctx, "never")).profile(ctx, "held")?;
     let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(WORKING);
 
-    let out = started("asks").action("close_zone").dump_at(5.0).run()?;
+    let out = started("asks").action("close_zone").dump_when("--- confirm close").dump_when("--- focus confirm stop=cancel").dump_at(5.0).run()?;
     ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
     ensure!(out.dump.confirm.as_deref() == Some("close target=zone:1 busy=1:working"), "confirm: {:?}", out.dump.confirm);
     ensure!(
@@ -322,6 +324,7 @@ pub fn close_confirm(ctx: &Ctx) -> Result<Outcome> {
         .action("new_tab")
         .action("prev_tab")
         .action("close_tab")
+        .dump_when("--- confirm close target=tab:1")
         .dump_at(8.0)
         .run()?;
     ensure!(out.dump.confirm.as_deref() == Some("close target=tab:1 busy=1:working"), "confirm: {:?}", out.dump.confirm);
@@ -375,7 +378,7 @@ pub fn first_prompt(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("hi")
         .keep_detached()
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(4.0)
         .run()?;
     ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
@@ -383,7 +386,7 @@ pub fn first_prompt(ctx: &Ctx) -> Result<Outcome> {
     ensure!(out.dump.agent_field("state") == Some("ready"), "agent: {:?}", out.dump.agent);
     ensure!(out.dump.tabs == [("Fake".to_string(), true)], "tabs: {:?}", out.dump.tabs);
 
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for(&answered()).dump_at(4.0).run()?;
+    let out = Run::new(ctx, "relaunch").config(&profile).restore().dump_when(&answered()).dump_when("session=open").dump_at(4.0).run()?;
     ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}", out.dump.wait_timeouts);
     ensure!(
         out.dump.agent_entries() == ["user \"hi\"", "agent \"Hello!\""],
@@ -566,7 +569,7 @@ pub fn multiline(ctx: &Ctx) -> Result<Outcome> {
         .key("shift-enter")
         .send("line two")
         .key("enter")
-        .wait_for("turn=ended:end_turn")
+        .dump_when("turn=ended:end_turn")
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
@@ -594,7 +597,8 @@ pub fn cancel(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(WORKING)
         .send("draft")
         .key("escape")
-        .wait_for("turn=ended:cancelled")
+        .dump_when("turn=ended:cancelled")
+        .dump_when("status=idle")
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
@@ -623,13 +627,13 @@ pub fn permission_keys(ctx: &Ctx) -> Result<Outcome> {
     let pending = "outcome=pending";
     let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(pending);
 
-    let out = started("focus").key("tab").dump_at(5.0).run()?;
+    let out = started("focus").key("tab").dump_when("stop=permission:3:reject-once").dump_at(5.0).run()?;
     waited(&out)?;
     ensure!(out.dump.agent_field("status") == Some("blocked"), "agent: {:?}", out.dump.agent);
     ensure!(out.dump.focus_stop.as_deref() == Some("permission:3:reject-once"), "focus: {:?}", out.dump.focus_stop);
 
     std::fs::remove_file(&received).ok();
-    let out = started("reject").key("tab").key("enter").wait_for("agent \"done\"").dump_at(7.0).run()?;
+    let out = started("reject").key("tab").key("enter").dump_when("agent \"done\"").dump_when("turn=ended:end_turn").dump_at(7.0).run()?;
     waited(&out)?;
     agent_has(&out, "entry 3 permission call=\"call_1\" options=allow-once:\"Allow\"|reject-once:\"Reject\" outcome=selected:reject-once")?;
     ensure!(out.dump.agent_field("turn") == Some("ended:end_turn"), "agent: {:?}", out.dump.agent);
@@ -677,7 +681,7 @@ pub fn working(ctx: &Ctx) -> Result<Outcome> {
     let in_progress = "working \"Read main.rs\"";
     let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(in_progress);
 
-    let out = started("working").dump_at(5.0).run()?;
+    let out = started("working").dump_when("--- spinner tab=1").dump_when("--- motion running").dump_at(5.0).run()?;
     waited(&out)?;
     ensure!(out.dump.agent_working().as_deref() == Some("Read main.rs"), "working row: {:?}", out.dump.agent);
     ensure!(out.dump.agent.last().is_some_and(|l| l.starts_with("prompt ")), "agent lines {:?}", out.dump.agent);
@@ -686,7 +690,13 @@ pub fn working(ctx: &Ctx) -> Result<Outcome> {
 
     // Split: the new zone is active and idle, the working one's header
     // spins.
-    let out = started("split").action("split_agent_right").wait_for("conversation entries=0").dump_at(6.0).run()?;
+    let out = started("split")
+        .action("split_agent_right")
+        .dump_when("conversation entries=0")
+        .dump_when("--- zones count=2 active=2")
+        .dump_when("--- spinner zone=1")
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
     ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
     ensure!(out.dump.spinners == ["tab=1", "zone=1"], "spinners {:?}", out.dump.spinners);
@@ -871,10 +881,10 @@ pub fn thoughts(ctx: &Ctx) -> Result<Outcome> {
         .step(stop("end_turn"))
         .profile(ctx, "thoughts")?;
     let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = started("closed").dump_at(4.0).run()?;
+    let out = started("closed").dump_when("thought open=false").dump_at(4.0).run()?;
     waited(&out)?;
     agent_has(&out, "entry 2 thought open=false \"pondering\"")?;
-    let out = started("open").action("toggle_agent_thoughts").dump_at(5.0).run()?;
+    let out = started("open").action("toggle_agent_thoughts").dump_when("thought open=true").dump_at(5.0).run()?;
     waited(&out)?;
     agent_has(&out, "entry 2 thought open=true \"pondering\"")?;
     Ok(Outcome::Pass)
@@ -895,13 +905,18 @@ pub fn scroll(ctx: &Ctx) -> Result<Outcome> {
         .profile(ctx, "scroll")?;
     let started =
         |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for("turn=ended:end_turn");
-    let out = started("end").dump_at(4.0).run()?;
+    let out = started("end").dump_when("conversation entries=2 at=end").dump_at(4.0).run()?;
     waited(&out)?;
     agent_has(&out, "conversation entries=2 at=end")?;
-    let out = started("away").key("shift-pageup").dump_at(5.0).run()?;
+    let out = started("away").key("shift-pageup").dump_when("at=away").dump_at(5.0).run()?;
     waited(&out)?;
     agent_has(&out, "conversation entries=2 at=away")?;
-    let out = started("back").key("shift-pageup").action("agent_scroll_to_bottom").dump_at(6.0).run()?;
+    let out = started("back")
+        .key("shift-pageup")
+        .action("agent_scroll_to_bottom")
+        .dump_when("conversation entries=2 at=end")
+        .dump_at(6.0)
+        .run()?;
     waited(&out)?;
     agent_has(&out, "conversation entries=2 at=end")?;
     Ok(Outcome::Pass)
@@ -1007,7 +1022,7 @@ fn long_turn_detached(ctx: &Ctx, profile: &str) -> Result {
         .agent("Fake")
         .first_prompt("go")
         .keep_detached()
-        .wait_for(ENDED)
+        .dump_when(ENDED)
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
@@ -1023,7 +1038,7 @@ fn long_turn_detached(ctx: &Ctx, profile: &str) -> Result {
 pub fn earlier_page(ctx: &Ctx) -> Result<Outcome> {
     let profile = long_conversation(ctx, "long", LONG_ENTRIES as usize, LONG_SIZE, Some(LONG_TITLE))?;
     long_turn_detached(ctx, &profile)?;
-    let out = Run::new(ctx, "attached").config(&profile).restore().wait_for(ENDED).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "attached").config(&profile).restore().dump_when(ENDED).dump_at(6.0).run()?;
     waited(&out)?;
     let first = entry_ids(&out).first().copied().ok_or("no entries")?;
     ensure!(first > 1, "the whole conversation was sent: the first entry is {first}");
@@ -1066,7 +1081,7 @@ pub fn earlier_scroll(ctx: &Ctx) -> Result<Outcome> {
 pub fn earlier_reattach(ctx: &Ctx) -> Result<Outcome> {
     let profile = long_conversation(ctx, "long", LONG_ENTRIES as usize, LONG_SIZE, Some(LONG_TITLE))?;
     long_turn_detached(ctx, &profile)?;
-    let out = Run::new(ctx, "first").config(&profile).restore().keep_detached().wait_for(ENDED).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "first").config(&profile).restore().keep_detached().dump_when(ENDED).dump_at(6.0).run()?;
     waited(&out)?;
     let count = earlier(&out).ok_or("no conversation line")?.to_string();
     ensure!(count.parse::<u64>().is_ok_and(|n| n > 0), "the first attach's earlier={count}");
@@ -1159,7 +1174,7 @@ pub fn markdown_render(ctx: &Ctx) -> Result<Outcome> {
         )))
         .step(stop("end_turn"))
         .profile(ctx, "render")?;
-    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("**hi**").wait_for(ENDED).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("**hi**").dump_when(ENDED).dump_at(5.0).run()?;
     waited(&out)?;
     let entries = [r#"user "**hi**""#.to_string(), format!("agent {EVERY_KIND:?}"), format!("thought open=false {thought:?}")];
     ensure!(out.dump.agent_entries() == entries, "entries {:?}", out.dump.agent);
@@ -1214,9 +1229,9 @@ pub fn markdown_stream(ctx: &Ctx) -> Result<Outcome> {
         let run = Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for("kind=code:rust");
         let run = touch_from_shell(run, &gate(ctx, &format!("{label}-fence")), true);
         let out = if define {
-            run.wait_for(ENDED).dump_at(9.0).run()?
+            run.dump_when(ENDED).dump_at(9.0).run()?
         } else {
-            run.wait_for(r#"kind=paragraph "See [docs][d].""#).dump_at(9.0).run()?
+            run.dump_when(r#"kind=paragraph "See [docs][d].""#).dump_at(9.0).run()?
         };
         waited(&out)?;
         let (paragraph, links) = if define {
@@ -1261,7 +1276,7 @@ pub fn markdown_long_table(ctx: &Ctx) -> Result<Outcome> {
         .step(stop("end_turn"))
         .profile(ctx, "long")?;
     let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for("70 | v70");
-    let out = touch_from_shell(run, &gate_file, true).wait_for(ENDED).dump_at(9.0).run()?;
+    let out = touch_from_shell(run, &gate_file, true).dump_when(ENDED).dump_at(9.0).run()?;
     waited(&out)?;
     let parts = [
         part(0, "paragraph", "Rows:"),
@@ -1316,7 +1331,7 @@ pub fn markdown_links(ctx: &Ctx) -> Result<Outcome> {
         - `https://example.com/code`\n\n\
         [r]: https://example.com/ref\n";
     let profile = answering(ctx, "links", answer)?;
-    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(ENDED).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").dump_when(ENDED).dump_at(5.0).run()?;
     waited(&out)?;
     let links = [
         link(0, "https://example.com/inline", "inline", "open"),
@@ -1626,7 +1641,6 @@ pub fn zone_theme(ctx: &Ctx) -> Result<Outcome> {
     let out = started("menu")
         .action("split_agent_right")
         .wait_for("conversation entries=0")
-        .wait_for(READY)
         .modality("pointer")
         .action("open_zone_menu")
         .capture_at(8.5)
@@ -1723,7 +1737,7 @@ pub fn split(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(&answered())
         .action("split_agent_right")
         .wait_for("conversation entries=0")
-        .wait_for(READY)
+        .dump_when("agent zone=2 state=ready")
         .dump_at(7.0)
         .run()?;
     waited(&out)?;
@@ -1804,7 +1818,7 @@ pub fn login(ctx: &Ctx) -> Result<Outcome> {
         r#"respond-error -32000 "run fake login""#.into(),
     ])
     .profile(ctx, "start")?;
-    let out = Run::new(ctx, "start").config(&at_start).agent("Fake").wait_for("state=login-required").dump_at(4.0).run()?;
+    let out = Run::new(ctx, "start").config(&at_start).agent("Fake").dump_when("state=login-required").dump_at(4.0).run()?;
     waited(&out)?;
     ensure!(out.dump.agent.iter().any(|l| l.contains("run fake login")), "the agent's message: {:?}", out.dump.agent);
     agent_has(&out, "prompt status=disabled")?;
@@ -1874,7 +1888,7 @@ pub fn acp_version(ctx: &Ctx) -> Result<Outcome> {
             "expect session/new".into(),
         ])
         .profile(ctx, label)?;
-        let out = Run::new(ctx, label).config(&profile).agent("Fake").wait_for("session=ended").dump_at(5.0).run()?;
+        let out = Run::new(ctx, label).config(&profile).agent("Fake").dump_when("session=ended").dump_at(5.0).run()?;
         waited(&out)?;
         ensure!(out.dump.agent_field("state") == Some("failed"), "{label}: agent {:?}", out.dump.agent);
         ensure!(out.dump.agent.iter().any(|l| l.contains(says)), "{label}: no {says:?} in {:?}", out.dump.agent);
@@ -1965,7 +1979,7 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("queued waiting \"two\"")
         .send("three")
         .key("enter");
-    let out = touch_from_shell(run, &g1, true).wait_for("agent \"B\"").dump_at(18.0).run()?;
+    let out = touch_from_shell(run, &g1, true).dump_when("agent \"B\"").dump_at(18.0).run()?;
     waited(&out)?;
     let entries = ["user \"one\"", "agent \"A\"", "user \"two\"", "agent \"B\""];
     ensure!(out.dump.agent_entries() == entries, "queue: entries {:?}", out.dump.agent);
@@ -2000,7 +2014,7 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("queued waiting \"two\"");
     let out = touch_from_shell(run, &g2, false)
         .wait_for("user \"two\"")
-        .wait_for("turn=ended:end_turn")
+        .dump_when("turn=ended:end_turn")
         .dump_at(24.0)
         .run()?;
     waited(&out)?;
@@ -2067,7 +2081,7 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .wait_for("queued waiting \"two\"")
         .key("escape")
-        .wait_for(held)
+        .dump_when(held)
         .dump_at(9.0)
         .run()?;
     waited(&out)?;
@@ -2105,7 +2119,7 @@ pub fn quit_restore(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .restore()
         .wait_for(pending)
-        .wait_for("queued waiting \"two\"")
+        .dump_when("queued waiting \"two\"")
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
@@ -2133,7 +2147,7 @@ pub fn sweep(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("hi")
         .keep_detached()
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(4.0)
         .run()?;
     waited(&out)?;
@@ -2169,7 +2183,7 @@ pub fn sessions_palette(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("hi")
         .keep_detached()
-        .wait_for(pending)
+        .dump_when(pending)
         .dump_at(4.0)
         .run()?;
     waited(&out)?;
@@ -2188,7 +2202,8 @@ pub fn sessions_palette(ctx: &Ctx) -> Result<Outcome> {
         .action("attach_session")
         .send(query)
         .key("enter")
-        .wait_for(pending)
+        .dump_when(pending)
+        .dump_when("status=blocked")
         .dump_at(7.0)
         .run()?;
     waited(&out)?;
@@ -2417,7 +2432,7 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
     let always = "\n[notifications]\nwhen = \"always\"\n";
     let tab = |out: &crate::brindle::Output| out.dump.tabs.first().map(|(title, _)| title.clone()).unwrap_or_default();
 
-    let out = Run::new(ctx, "untitled").config(&profile).agent("Fake").wait_for(READY).dump_at(4.0).run()?;
+    let out = Run::new(ctx, "untitled").config(&profile).agent("Fake").dump_when(READY).dump_at(4.0).run()?;
     waited(&out)?;
     ensure!(out.dump.tabs == [("Fake".to_string(), true)], "the profile's name: {:?}", out.dump.tabs);
     ensure!(
@@ -2533,7 +2548,7 @@ pub fn usage_note(ctx: &Ctx) -> Result<Outcome> {
                 usage={\"_meta\":{\"_claude/model\":\"n\",\"_claude/rateLimit\":{\"status\":\"allowed\"}}}";
 
     let run = Run::new(ctx, "usage").config(&profile).agent("Fake").keep_detached().wait_for(READY).wait_for(low);
-    let out = touch_from_shell(run, &fuller, true).wait_for("level=high").dump_at(8.0).run()?;
+    let out = touch_from_shell(run, &fuller, true).dump_when("level=high").dump_at(8.0).run()?;
     waited(&out)?;
     ensure!(usage_line(&out) == Some(high), "the usage line: {:?}", out.dump.agent);
     ensure!(session_info_line(&out) == Some(info), "the session-info line: {:?}", out.dump.agent);
@@ -2587,7 +2602,7 @@ pub fn limits(ctx: &Ctx) -> Result<Outcome> {
         r"{weekly}\n--- limit window=five_hour percent=17 resets={five} status=allowed\n--- limit window=seven_day percent=81 resets={week} status=warning shown\n"
     );
     let run = Run::new(ctx, "limits").config(&profile).agent("Fake").wait_for(READY).wait_for(&first);
-    let out = touch_from_shell(run, &nearer, true).wait_for("label=\"5h 92%").dump_at(7.0).run()?;
+    let out = touch_from_shell(run, &nearer, true).dump_when("label=\"5h 92%").dump_at(7.0).run()?;
     waited(&out)?;
     let want = [
         "limits level=high label=\"5h 92% · resets 3h\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"".to_string(),
@@ -2765,7 +2780,7 @@ pub fn broken(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("hi")
         .keep_detached()
         .env("BRINDLE_TEST_SINK_PANIC", SINK_PANIC)
-        .wait_for("state=broken")
+        .dump_when("state=broken")
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
@@ -2905,7 +2920,7 @@ pub fn continue_resume(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(READY)
         .send("again")
         .key("enter")
-        .wait_for("agent \"Again\"")
+        .dump_when("agent \"Again\"")
         .dump_at(16.0)
         .run()?;
     waited(&out)?;
@@ -2969,7 +2984,7 @@ pub fn continue_held(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(READY)
         .wait_for("queued held reason=agent-stopped resend=yes \"two\"")
         .action("agent_resend")
-        .wait_for("agent \"B\"")
+        .dump_when("agent \"B\"")
         .dump_at(20.0)
         .run()?;
     waited(&out)?;
@@ -2994,7 +3009,7 @@ pub fn continue_palette(ctx: &Ctx) -> Result<Outcome> {
         // `agent_continue`'s name since `agents-session-list`.
         .send("Continue This Conversation")
         .action("picker_confirm")
-        .wait_for(READY)
+        .dump_when(READY)
         .dump_at(13.0)
         .run()?;
     waited(&out)?;
@@ -3180,7 +3195,7 @@ pub fn continue_refused(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(EXITED)
         .action("agent_continue")
         .wait_for("state=failed")
-        .wait_for("session=ended")
+        .dump_when("session=ended")
         .dump_at(12.0)
         .run()?;
     waited(&out)?;
@@ -3323,7 +3338,7 @@ pub fn login_methods(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(READY)
         .send("hi")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(16.0)
         .run()?;
     waited(&out)?;
@@ -3364,7 +3379,7 @@ pub fn login_fails(ctx: &Ctx) -> Result<Outcome> {
         .key("down")
         .key("tab")
         .key("enter")
-        .wait_for(READY)
+        .dump_when(READY)
         .dump_at(18.0)
         .run()?;
     waited(&out)?;
@@ -3452,7 +3467,7 @@ pub fn login_prompt(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(READY)
         .wait_for("queued held reason=login-required resend=yes \"two\"")
         .action("agent_resend")
-        .wait_for("agent \"sent again\"")
+        .dump_when("agent \"sent again\"")
         .dump_at(18.0)
         .run()?;
     waited(&out)?;
@@ -3484,9 +3499,8 @@ pub fn first_prompt_after_login(ctx: &Ctx) -> Result<Outcome> {
         .key("space")
         .key("tab")
         .key("enter")
-        .wait_for(LOGGING_IN)
-        .wait_for("first=\"hi\"");
-    let out = touch_from_shell(run, &go, true).wait_for(&answered()).dump_at(14.0).run()?;
+        .wait_for(LOGGING_IN);
+    let out = touch_from_shell(run, &go, true).dump_when(&answered()).dump_at(14.0).run()?;
     waited(&out)?;
     ensure!(prompts_sent(&received)? == ["hi"], "sent: {:?}", prompts_sent(&received)?);
     ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
@@ -3781,7 +3795,7 @@ pub fn tool_diff(ctx: &Ctx) -> Result<Outcome> {
     tool_line(&out, 2, "status=completed open=no items=1")?;
     // The gate again, closed, for the next run's turn to wait at.
     std::fs::remove_file(&done).map_err(|e| format!("removing {}: {e}", done.display()))?;
-    let out = ended("toggled").action("toggle_agent_tool_details").wait_for("open=yes").dump_at(9.0).run()?;
+    let out = ended("toggled").action("toggle_agent_tool_details").dump_when("open=yes").dump_at(9.0).run()?;
     waited(&out)?;
     tool_line(&out, 2, "status=completed open=yes items=1")?;
     Ok(Outcome::Pass)
@@ -3838,7 +3852,7 @@ pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
         .profile(ctx, "review")?;
     let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi");
 
-    let out = started("running").wait_for("call=\"c9\"").dump_at(5.0).run()?;
+    let out = started("running").dump_when("call=\"c9\"").dump_at(5.0).run()?;
     waited(&out)?;
     tool_line(
         &out,
@@ -3848,7 +3862,7 @@ pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
     tool_line(&out, 3, "kind=execute status=in_progress open=no items=0 \"pwsh -Command")?;
 
     let out = touch_from_shell(started("done").wait_for("call=\"c9\""), &done, true)
-        .wait_for("turn=ended:end_turn")
+        .dump_when("turn=ended:end_turn")
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
@@ -3876,7 +3890,7 @@ pub fn tool_review(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("hi")
         .wait_for("review=in_progress")
         .key("escape")
-        .wait_for("turn=ended:cancelled")
+        .dump_when("turn=ended:cancelled")
         .dump_at(6.0)
         .run()?;
     waited(&out)?;
@@ -3923,7 +3937,7 @@ pub fn tool_output(ctx: &Ctx) -> Result<Outcome> {
         out.dump.agent
     );
 
-    let out = touch_from_shell(started("ended"), &done, true).wait_for("turn=ended:end_turn").dump_at(8.0).run()?;
+    let out = touch_from_shell(started("ended"), &done, true).dump_when("turn=ended:end_turn").dump_at(8.0).run()?;
     waited(&out)?;
     tool_line(&out, 2, "status=failed open=no items=1 summary=\"exit 1\"")?;
     let items = out.dump.agent_items(2);
@@ -3996,7 +4010,7 @@ pub fn client_terminal(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .agent("Fake")
         .first_prompt("count")
-        .wait_for("turn=ended:end_turn")
+        .dump_when("turn=ended:end_turn")
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
@@ -4037,7 +4051,7 @@ pub fn client_terminal_off(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .agent("Fake")
         .first_prompt("count")
-        .wait_for("turn=ended:end_turn")
+        .dump_when("turn=ended:end_turn")
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
@@ -4061,7 +4075,7 @@ pub fn tool_raw(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .agent("Fake")
         .first_prompt("hi")
-        .wait_for("turn=ended:end_turn")
+        .dump_when("turn=ended:end_turn")
         .dump_at(4.0)
         .run()?;
     waited(&out)?;
@@ -4100,7 +4114,7 @@ pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
             .config(&format!("{settings}{profile}"))
             .agent("Fake")
             .first_prompt("hi")
-            .wait_for("outcome=pending detail=1")
+            .dump_when("outcome=pending detail=1")
             .dump_at(5.0)
             .run()?;
         waited(&out)?;
@@ -4118,7 +4132,7 @@ pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
             .key("tab")
             .key("tab")
             .key("enter")
-            .wait_for("outcome=selected:allow-once")
+            .dump_when("outcome=selected:allow-once")
             .dump_at(7.0)
             .run()?;
         waited(&out)?;
@@ -4135,7 +4149,7 @@ pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .agent("Fake")
         .first_prompt("hi")
-        .wait_for("outcome=pending detail=1")
+        .dump_when("outcome=pending detail=1")
         .dump_at(5.0)
         .run()?;
     waited(&out)?;
@@ -4228,7 +4242,7 @@ pub fn tool_bounds(ctx: &Ctx) -> Result<Outcome> {
         .step(says("done"))
         .step(stop("end_turn"))
         .profile(ctx, "bounds")?;
-    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(ENDED).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").dump_when(ENDED).dump_at(6.0).run()?;
     waited(&out)?;
 
     tool_line(&out, 2, "status=completed open=no items=1 summary=\"exit 0\"")?;
@@ -4297,7 +4311,7 @@ pub fn tool_restore(ctx: &Ctx) -> Result<Outcome> {
         .expect_exit()
         .dump_at(8.0)
         .run()?;
-    let out = Run::new(ctx, "restored").config(&profile).restore().wait_for(DIFF_PENDING).dump_at(5.0).run()?;
+    let out = Run::new(ctx, "restored").config(&profile).restore().dump_when(DIFF_PENDING).dump_at(5.0).run()?;
     waited(&out)?;
     tool_line(&out, 2, &format!("tool call=\"c1\" kind=edit status=in_progress open=permission {NOTES_COUNTS} \"Edit notes.txt\""))?;
     let items = out.dump.agent_items(2);
@@ -4327,13 +4341,13 @@ pub fn tool_page(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("go")
         .keep_detached()
-        .wait_for(DIFF_PENDING)
+        .dump_when(DIFF_PENDING)
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
     ensure!(earlier(&out) == Some("none"), "a live zone holds the whole conversation: {:?}", out.dump.agent.last());
 
-    let out = Run::new(ctx, "attached").config(&profile).restore().wait_for(DIFF_PENDING).dump_at(6.0).run()?;
+    let out = Run::new(ctx, "attached").config(&profile).restore().dump_when(DIFF_PENDING).dump_at(6.0).run()?;
     waited(&out)?;
     let ids = entry_ids(&out);
     let asked = 2 + PAGE_BETWEEN as u64 + 1;
@@ -4414,7 +4428,7 @@ pub fn first_prompt_before_the_session_runs(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("one")
         .env("BRINDLE_TEST_SESSION_START_DELAY", &start_delay(ctx))
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(8.0)
         .run()?;
     waited(&out)?;
@@ -4441,7 +4455,7 @@ pub fn prompt_before_the_attached_session_runs(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("one")
         .keep_detached()
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(4.0)
         .run()?;
     waited(&out)?;

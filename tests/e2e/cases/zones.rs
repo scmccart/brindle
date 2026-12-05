@@ -29,6 +29,8 @@ pub fn split_and_focus(ctx: &Ctx) -> Result<Outcome> {
         .send("echo zone3-here\r")
         .action("focus_zone_left")
         .send("echo zone1-focused\r")
+        // The output's line, which the typed command's isn't.
+        .dump_when("\nzone1-focused")
         .dump_at(8.5)
         .run()?;
 
@@ -59,6 +61,10 @@ pub fn split_and_focus(ctx: &Ctx) -> Result<Outcome> {
         .action("split_zone_down")
         .action("focus_zone_left")
         .action("focus_zone_right")
+        .dump_when("--- zones count=3 active=2")
+        // `pwd`'s output (`…/work-sub`, wrapped anywhere in the half-width
+        // zone), then the next prompt.
+        .dump_when("b\nbash-")
         .dump_at(8.5)
         .run()?;
     ensure!(out2.dump.zones.as_deref() == Some("count=3 active=2"), "zones header: {:?}", out2.dump.zones);
@@ -117,6 +123,7 @@ pub fn close(ctx: &Ctx) -> Result<Outcome> {
         .action("prev_tab")
         .action("split_zone_right")
         .action("close_tab")
+        .dump_when("\nsecond-tab")
         .dump_at(8.0)
         .run()?;
     ensure!(out_tab.dump.tabs.len() == 1, "tabs after close_tab on split tab: {:?}", out_tab.dump.tabs);
@@ -231,6 +238,10 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
         .restore()
         .default_profile("Shell")
         .send("pwd\r")
+        // `pwd`'s output (`…/zone-b`, wrapped anywhere in the half-width
+        // zone), then the next prompt; the replayed `cd` line ends with a
+        // quote.
+        .dump_when("b\nbash-")
         .dump_at(4.5)
         .run()?;
     ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "restored zones: {:?}", out.dump.zones);
