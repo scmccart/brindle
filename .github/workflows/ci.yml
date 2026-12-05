@@ -213,7 +213,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: brindle-windows-x64
           path: ${{ runner.temp }}/zip
@@ -281,13 +281,13 @@ jobs:
           # shellcheck disable=SC2086 # a list of packages
           sudo apt-get install -y --no-install-recommends $BUILD_PACKAGES \
             xvfb x11-utils openbox mesa-vulkan-drivers libvulkan1 fonts-dejavu-core dbus less
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: e2e-build-linux
           path: ${{ runner.temp }}/e2e-build
       - name: Unpack the e2e build
         run: scripts/e2e-bundle unpack "$RUNNER_TEMP/e2e-build/e2e-build-linux.tar.gz"
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: brindle-linux-x64
           path: ${{ runner.temp }}/release
@@ -403,7 +403,7 @@ jobs:
           # shellcheck disable=SC2086 # a list of packages
           sudo apt-get install -y --no-install-recommends $BUILD_PACKAGES \
             xvfb x11-utils xclip openbox mesa-vulkan-drivers libvulkan1 fonts-dejavu-core dbus less zsh fish
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: e2e-build-linux
           path: ${{ runner.temp }}/e2e-build
