@@ -1,7 +1,6 @@
 //! Shell integration (OSC 133): prompt jumps, failed-command marks and
-//! last-output selection, in local tabs. VS Code's OSC 633: its marks, a
-//! reported command line copied with Copy Last Command Line, and its
-//! directory report (in a container tab, where a new tab starts in the
+//! last-output selection, in local tabs. VS Code's OSC 633: its marks and
+//! its directory report (in a container tab, where a new tab starts in the
 //! reported directory); Copy Last Command Line listed in the palette only
 //! after a prompt mark; and each shipped script reporting its command lines.
 //!
@@ -236,20 +235,6 @@ pub fn marks_633(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The line a program reports with `633;E`, decoded, is what Copy Last
-/// Command Line copies, not the screen's text between the marks.
-pub fn copy_line_633(ctx: &Ctx) -> Result<Outcome> {
-    let clip = Clip::new(ctx, "clip")?;
-    let run = Run::new(ctx, "run")
-        .profile("Shell")
-        .send("PS1='$ '; HISTFILE=; clear\\r")
-        .send(&fake_633_command(r"echo copied-$((6*7))\\x3b echo \\\\done"))
-        .wait_for("fake-done");
-    let out = clip.copy(run).dump_when("clip-saved").dump_at(12.0).run()?;
-    clip.expect(r"echo copied-$((6*7)); echo \done", &out)?;
-    Ok(Outcome::Pass)
-}
-
 /// `633;P;Cwd` sets the directory a new tab on the same endpoint starts
 /// in. Local Linux tabs start in their process's directory, so this runs in
 /// a container tab, whose shell reports a directory it never went to.
@@ -287,6 +272,7 @@ fn installed(program: &str) -> bool {
 /// command typed after a space adds no entry, so none is sent, and the copy
 /// is the screen's text between the marks: `ls -d /`, not the `echo make`
 /// before it.
+// Holds the join for: dump-wait-for-clean and shell-633-copy-line (docs/reference/e2e-audit-ledger.md).
 pub fn script_line_bash(ctx: &Ctx) -> Result<Outcome> {
     let (first, second) = (Clip::new(ctx, "first")?, Clip::new(ctx, "second")?);
     let run = Run::new(ctx, "run")

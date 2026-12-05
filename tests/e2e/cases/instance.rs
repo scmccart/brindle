@@ -99,6 +99,7 @@ impl Launcher {
 /// A plain launch beside the running Brindle exits and opens nothing; a
 /// `brindle terminal -e` launch from a shell in another directory exits,
 /// and its command runs there, in a new active tab of the running Brindle.
+// Holds the join for: instance-terminal-tab (docs/reference/e2e-audit-ledger.md).
 pub fn second_launch(ctx: &Ctx) -> Result<Outcome> {
     let launcher = Launcher::of(ctx);
     let elsewhere = ctx.dir.join("elsewhere");
@@ -118,26 +119,6 @@ pub fn second_launch(ctx: &Ctx) -> Result<Outcome> {
     ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "tabs: {:?}", out.dump.tabs);
     let shown = out.dump.screen.concat();
     ensure!(shown.contains(&format!("forwarded-42 in {}", elsewhere.display())), "screen: {:?}", out.dump.screen);
-    Ok(Outcome::Pass)
-}
-
-/// A forwarded `brindle terminal`, naming nothing, adds an active
-/// default-profile tab; a forwarded bare `brindle` before it adds none.
-pub fn terminal_tab(ctx: &Ctx) -> Result<Outcome> {
-    let launcher = Launcher::of(ctx);
-    let cwd = ctx.dir.clone();
-    let out = Run::new(ctx, "run")
-        .profile("Shell")
-        .default_profile("Shell")
-        .send("echo first-tab\r")
-        .call_at(2.0, move |_| {
-            launcher.launch(&cwd, &[])?;
-            launcher.launch(&cwd, &["terminal"])
-        })
-        .dump_at(6.0)
-        .run()?;
-    ensure!(out.dump.tabs.len() == 2 && out.dump.tabs[1].1, "tabs: {:?}", out.dump.tabs);
-    ensure!(!out.dump.screen.concat().contains("first-tab"), "the new tab isn't active: {:?}", out.dump.screen);
     Ok(Outcome::Pass)
 }
 

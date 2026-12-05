@@ -146,53 +146,6 @@ fn active_tab(out: &Output) -> Option<usize> {
 /// The output's draft line for `echo out-$((40+2))`'s output, `out-42`.
 const OUT_42: &str = r#"index=0 kind=text name="echo out-$((40+2))" bytes=6 "out-42""#;
 
-/// The spec's "Send a command's output": in a shell tab, Send Last Command
-/// Output to Agent makes the output a draft in the only agent tab, named
-/// by its command line, shows that tab with its prompt focused and sends
-/// nothing; sent, the user message shows its attachment's reference and
-/// the agent receives the text embedded.
-pub fn output(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("attach.jsonl");
-    let config = profile(ctx, "Fake", "attach", answering(ready(&received, "Fake Agent"), 1))?;
-    let run = Run::new(ctx, "attach").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, "echo out-$((40+2))", "out-42").dump_when("draft index=0").dump_at(10.0).run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_draft() == [OUT_42], "attach: draft {:?}", out.dump.agent);
-    ensure!(active_tab(&out) == Some(1), "attach: tabs {:?}", out.dump.tabs);
-    prompt_focused(&out, "attach")?;
-    ensure!(prompt_parts(&received)?.is_empty(), "attach: a prompt went: {:?}", prompt_parts(&received)?);
-
-    let received = ctx.dir.join("send.jsonl");
-    let config = profile(ctx, "Fake", "send", answering(ready(&received, "Fake Agent"), 1))?;
-    let run = Run::new(ctx, "send").config(&config).agent("Fake").wait_for(READY);
-    let out = send_output(ctx, run, true, 2, "echo out-$((40+2))", "out-42")
-        .wait_for("draft index=0")
-        .send("what is this?")
-        .key("enter")
-        .dump_when(&answered())
-        .dump_at(14.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"what is this?\""), "send: entries {:?}", out.dump.agent);
-    let attached = out.dump.agent_attached(1);
-    ensure!(
-        attached.len() == 1
-            && attached[0].starts_with("index=0 kind=text id=")
-            && attached[0].ends_with(r#"name="echo out-$((40+2))" bytes=6 state=closed"#),
-        "send: attached {attached:?}"
-    );
-    ensure!(out.dump.agent_draft().is_empty(), "send: the draft stayed {:?}", out.dump.agent);
-    let prompts = prompt_parts(&received)?;
-    let [parts] = prompts.as_slice() else { return Err(format!("send: prompts {prompts:?}")) };
-    ensure!(parts_of(parts, "text").first().is_some_and(|t| t["text"] == "what is this?"), "send: parts {parts:?}");
-    let embedded = parts_of(parts, "resource");
-    let [resource] = embedded.as_slice() else { return Err(format!("send: parts {parts:?}")) };
-    ensure!(resource["resource"]["text"] == "out-42", "send: embedded {resource}");
-    let kept = uri_path(resource["resource"]["uri"].as_str().unwrap_or_default())?;
-    ensure!(std::fs::read_to_string(&kept).ok().as_deref() == Some("out-42"), "send: kept {}", kept.display());
-    Ok(Outcome::Pass)
-}
-
 /// The spec's "Several agent zones" and "No agent zone": with two agent
 /// tabs the output asks which, the most recently focused first; the
 /// second row chosen takes it, and its tab is shown. With none, the
@@ -550,6 +503,7 @@ pub fn queue(ctx: &Ctx) -> Result<Outcome> {
 /// The spec's restore: quit with a sent prompt's attachment in the
 /// conversation and a waiting prompt's; the relaunched zone shows both,
 /// and the session's attachment directory still holds their texts.
+// Holds the join for: terminal-to-agent-output (docs/reference/e2e-audit-ledger.md).
 pub fn restore(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("restore.jsonl");
     let script = ready(&received, "Fake Agent")

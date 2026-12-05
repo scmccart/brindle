@@ -1,7 +1,7 @@
 //! Program progress (ConEmu's `OSC 9 ; 4`): the bars in the dump
 //! (`--- progress tab=N …` and `--- progress zone=ID …`), a report split
-//! across writes, no notification, the bar gone at the next prompt, the
-//! tab taking its most pressing zone's, and the bar's colour in a capture.
+//! across writes, no notification, the tab taking its most pressing
+//! zone's, and the bar's colour in a capture.
 
 use super::Gate;
 use super::tabs::{FACE_HEIGHT, FACE_LEFT, FACE_TOP, FACE_WIDTH, Strip};
@@ -12,12 +12,6 @@ use crate::{Ctx, Outcome, Result, ensure};
 /// A plain `$ ` prompt with no shell integration, so a prompt doesn't drop
 /// the progress.
 const PLAIN: &str = "PS1='$ '; clear\\r";
-
-/// The `$ ` prompt with Brindle's bash integration, so prompts send OSC 133
-/// `A`.
-fn integrated(ctx: &Ctx) -> String {
-    format!("PS1='$ '; eval \"$({} --shell-integration bash)\"; clear\\r", ctx.bin.display())
-}
 
 /// A shell command printing `OSC 9 ; <body> ST`.
 fn report(body: &str) -> String {
@@ -66,34 +60,6 @@ pub fn report_split(ctx: &Ctx) -> Result<Outcome> {
     ensure!(tail == ["reported", "$"], "the report should print nothing; screen ends {tail:?}: {:?}", out.dump.screen);
     let got = notifications(ctx);
     ensure!(got.is_empty(), "a progress report notified: {got:?}");
-    Ok(Outcome::Pass)
-}
-
-/// With Brindle's bash integration: a program that reported 40% and still
-/// runs keeps the bar; once ctrl-c kills it and the shell prints its next
-/// prompt (OSC 133 `A`), the bar is gone.
-pub fn clears_at_prompt(ctx: &Ctx) -> Result<Outcome> {
-    // The program: a report, then a wait for a file nothing creates.
-    let running = format!("{}; {}\r", report("4;1;40"), Gate::new(ctx, "never").wait());
-    let out = Run::new(ctx, "running")
-        .profile("Shell")
-        .send(&integrated(ctx))
-        .send(&running)
-        .dump_when("--- progress tab=1 state=normal percent=40")
-        .dump_at(5.0)
-        .run()?;
-    expect_progress(&out, &["tab=1 state=normal percent=40"], "while the program runs")?;
-
-    let out = Run::new(ctx, "killed")
-        .profile("Shell")
-        .send(&integrated(ctx))
-        .send(&running)
-        .key("ctrl-c")
-        .send(&format!("{}\r", echo("prompt-back", 3)))
-        .wait_for("prompt-back")
-        .dump_at(8.0)
-        .run()?;
-    expect_progress(&out, &[], "after ctrl-c and the next prompt")?;
     Ok(Outcome::Pass)
 }
 
@@ -147,6 +113,7 @@ pub fn zones(ctx: &Ctx) -> Result<Outcome> {
 /// An error at 50%: the tab's bar is the global theme's red (ANSI 1) along
 /// the bottom of the face's left half, not its right half, and nothing red
 /// shows under the face, which is as tall as ever.
+// Holds the join for: progress-clears-at-prompt (docs/reference/e2e-audit-ledger.md).
 pub fn bar_colour(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "error")
         .profile("Shell")

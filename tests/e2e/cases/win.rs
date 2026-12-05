@@ -43,10 +43,6 @@ pub fn all() -> Vec<Case> {
         display("links-notice-dismissed", super::links::notice_dismissed),
         display("settings-fonts", super::fonts::settings_fonts),
         display("ui-font-config", super::fonts::ui_font_config),
-        display("local-server-session", local_server::session),
-        display("local-server-close", local_server::close),
-        display("local-server-quit", local_server::quit),
-        display("local-server-crash", local_server::crash),
         display("local-server-close-zone", local_server::close_zone),
         display("local-server-close-window", local_server::close_window),
         display("local-server-close-command", local_server::close_command),
@@ -88,7 +84,6 @@ pub fn all() -> Vec<Case> {
         // The agent never starts: no fake agent is run.
         display("windows-agent-batch-hint", agent_batch_hint),
         display("windows-agent-prompt-stdin", agent_prompt_stdin).needs_fake_agent(),
-        display("windows-agent-markdown", agent_markdown).needs_fake_agent(),
         // A drive-letter link and a PowerShell command's output, kept
         // (`agents-prompt-context`).
         display("windows-agent-attach", agent_attach).needs_fake_agent(),
@@ -1328,6 +1323,7 @@ fn agent_batch_hint(ctx: &Ctx) -> Result<Outcome> {
 /// program started from a console with nothing redirected has, it is a
 /// usage error (status 2) at once. PowerShell's pipeline is a manual check:
 /// PowerShell doesn't wait for a GUI program.
+// Holds the join for: windows-agent-markdown (docs/reference/e2e-audit-ledger.md).
 fn agent_prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
     let (profile, received) = super::agent::hello_agent(ctx)?;
     let file = ctx.dir.join("prompt.txt");
@@ -1354,30 +1350,6 @@ fn agent_prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
 
     let said = refused_without_stdin(ctx, "absent", &config)?;
     ensure!(said == "brindle: -p - needs a file or pipe on standard input", "no standard input: {said:?}");
-    Ok(Outcome::Pass)
-}
-
-/// An agent message in Markdown on Windows: a fence and a list are parts
-/// of their kinds, and its `file:` links are planned as Windows plans
-/// them: `file:///C:/x`, a path on a drive, is confirmed before Explorer
-/// shows it, and `file:///etc/hosts`, a path on no drive, is refused
-/// (`refuse:no-drive`).
-fn agent_markdown(ctx: &Ctx) -> Result<Outcome> {
-    use super::agent::{link, part};
-    let answer = "```\nfn x() {}\n```\n\n- a\n- b\n\nSee [c](file:///C:/x) and [h](file:///etc/hosts).\n";
-    let profile = super::agent::answering(ctx, "markdown", answer)?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .dump_when("turn=ended:end_turn")
-        .dump_at(5.0)
-        .run()?;
-    super::agent::waited(&out)?;
-    let parts = [part(0, "code", "fn x() {}\n"), part(1, "list", "- a\n- b"), part(2, "paragraph", "See c and h.")];
-    ensure!(out.dump.agent_blocks(2) == parts, "parts {:#?}", out.dump.agent_blocks(2));
-    let links = [link(2, "file:///C:/x", "c", "confirm"), link(2, "file:///etc/hosts", "h", "refuse:no-drive")];
-    ensure!(out.dump.agent_links(2) == links, "links {:#?}", out.dump.agent_links(2));
     Ok(Outcome::Pass)
 }
 

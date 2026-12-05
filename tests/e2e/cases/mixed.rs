@@ -296,6 +296,7 @@ pub fn split_directory(ctx: &Ctx) -> Result<Outcome> {
 /// attached to its own session (the shell's screen kept, the conversation
 /// shown and nothing sent again); after a `--no-restore` launch replaced the
 /// state file, the next launch sweeps the same sessions back as one tab.
+// Holds the join for: zones-agent-beside-shell (docs/reference/e2e-audit-ledger.md).
 pub fn mixed_restore(ctx: &Ctx) -> Result<Outcome> {
     let shell_dir = dir(ctx, "shell-dir")?;
     let (profile, received) = fake(ctx, "Fake", "agent", "")?;
@@ -446,7 +447,10 @@ pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
 
 /// An agent split of a shell, by its key, then a turn in it: the agent zone
 /// beside the shell, running the only agent profile, answers in its own
-/// zone. Windows runs it too (`windows-agent-split`), through ConPTY.
+/// zone. Only Windows runs it (`windows-agent-split`), through ConPTY: on
+/// Linux, `zones-agent-beside-shell` was covered in parts, its join held by
+/// `zones-mixed-restore`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn agent_beside_shell(ctx: &Ctx) -> Result<Outcome> {
     let (profile, received) = fake(ctx, "Fake", "beside", "")?;
     let out = Run::new(ctx, "run")

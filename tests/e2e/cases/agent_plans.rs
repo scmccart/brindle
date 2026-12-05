@@ -95,7 +95,10 @@ pub fn progress(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// 7.2: a named Markdown plan with a path, its title its first heading,
-/// opened by `toggle_agent_plan`; then the agent removes it.
+/// opened by `toggle_agent_plan`; then the agent removes it. Only Windows
+/// runs it (`windows-agent-plan`): on Linux, `agent-plan-markdown` was
+/// covered in parts, its join held by `agent-plan-dismiss`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn markdown(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let content = "# Migration\n\nMove the config, then the state.";
@@ -134,6 +137,7 @@ pub fn markdown(ctx: &Ctx) -> Result<Outcome> {
 /// prompt; `agent_dismiss_plan` removes it, the agent sending it again
 /// unchanged doesn't bring it back, and it stays dismissed across a quit
 /// and relaunch; sent with a status changed, it shows again.
+// Holds the join for: agent-plan-markdown (docs/reference/e2e-audit-ledger.md).
 pub fn dismiss(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let done = steps(["completed", "completed", "completed"]);

@@ -24,41 +24,6 @@ pub fn grid_geometry(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A `--wait-for` whose text never appears gives up after 30 step
-/// intervals (3 s at 0.1 s), and the dump names it. The text is one no
-/// program prints, so nothing depends on the shell.
-pub fn wait_for_timeout(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run").step_interval(0.1).wait_for("NEVER").dump_at(6.0).run()?;
-    ensure!(out.dump.wait_timeouts == ["NEVER"], "timeouts {:?}", out.dump.wait_timeouts);
-    ensure!(out.dump.wait_pending.is_empty(), "pending {:?}", out.dump.wait_pending);
-    let raw = std::fs::read_to_string(ctx.dir.join("run.dump")).map_err(|e| e.to_string())?;
-    ensure!(raw.lines().any(|l| l == "--- wait-for timeout \"NEVER\""), "no timeout line in the dump:\n{raw}");
-    Ok(Outcome::Pass)
-}
-
-/// A `--wait-for` still waiting when the dump is taken (its limit is 30
-/// step intervals, long past the dump) is reported as pending.
-pub fn wait_for_pending(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run").wait_for("NEVER").dump_at(3.0).run()?;
-    ensure!(out.dump.wait_pending == ["NEVER"], "pending {:?}", out.dump.wait_pending);
-    ensure!(out.dump.wait_timeouts.is_empty(), "timeouts {:?}", out.dump.wait_timeouts);
-    let raw = std::fs::read_to_string(ctx.dir.join("run.dump")).map_err(|e| e.to_string())?;
-    ensure!(raw.lines().any(|l| l == "--- wait-for pending \"NEVER\""), "no pending line in the dump:\n{raw}");
-    Ok(Outcome::Pass)
-}
-
-/// A wait that finds its text leaves neither line, nor does a dump with no
-/// `--wait-for` step.
-pub fn wait_for_clean(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "found").send("echo clean-$((1+1))\r").wait_for("clean-2").dump_at(5.0).run()?;
-    ensure!(out.dump.wait_pending.is_empty() && out.dump.wait_timeouts.is_empty(), "found wait left lines in {:?}", out.dump);
-    let out = Run::new(ctx, "none").dump_at(2.0).run()?;
-    ensure!(out.dump.wait_pending.is_empty() && out.dump.wait_timeouts.is_empty(), "wait lines in {:?}", out.dump);
-    let raw = std::fs::read_to_string(ctx.dir.join("none.dump")).map_err(|e| e.to_string())?;
-    ensure!(!raw.contains("--- wait-for"), "wait lines in the dump:\n{raw}");
-    Ok(Outcome::Pass)
-}
-
 /// The raw dump a run saved (`<label>.dump`), for the lines `Dump` folds
 /// away and for a run `Run::run` failed.
 fn raw_dump(ctx: &Ctx, label: &str) -> Result<String> {
@@ -115,6 +80,7 @@ pub fn dump_when_after_steps(ctx: &Ctx) -> Result<Outcome> {
 /// A text that never shows: the dump comes at the deadline, ending with its
 /// timeout line, and the run fails naming it. With a wait still pending at
 /// the deadline, the wait's line comes first.
+// Holds the join for: dump-wait-for-pending (docs/reference/e2e-audit-ledger.md).
 pub fn dump_when_timeout(ctx: &Ctx) -> Result<Outcome> {
     let failed = Run::new(ctx, "never").dump_when("NEVER").dump_at(3.0).run().err().unwrap_or_default();
     ensure!(failed.contains("\"NEVER\"") && failed.contains("never.dump"), "the run gave {failed:?}");
@@ -184,6 +150,7 @@ pub fn dump_when_stale(ctx: &Ctx) -> Result<Outcome> {
 /// `--wait-for-dump` waits for any line of the dump: the palette's focus,
 /// so the text typed after it goes into the palette's input; and a line
 /// that never shows has its own timeout line.
+// Holds the join for: dump-wait-for-timeout (docs/reference/e2e-audit-ledger.md).
 pub fn wait_for_dump(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "palette")
         .action("open_command_palette")

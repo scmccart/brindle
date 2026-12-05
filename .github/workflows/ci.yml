@@ -112,8 +112,10 @@ jobs:
           # The runner is disposable, so the scopes test may start scopes in
           # its user's systemd manager (it skips where there is none).
           BRINDLE_SCOPE_TEST: "1"
-          # The runner builds debug binaries, which list their fault switches.
-          BRINDLE_TEST_REQUIRE: fault-switches
+          # The runner builds debug binaries, which list their fault switches,
+          # and --workspace builds the helper and the fake agent beside the
+          # test executables.
+          BRINDLE_TEST_REQUIRE: fault-switches,built-helpers
       - name: Tests skipped for want of a capability
         if: always()
         run: cat target/tmp/skipped.log 2>/dev/null || echo "none"
