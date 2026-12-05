@@ -433,7 +433,7 @@ pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
         .key("ctrl-shift-alt-e")
         .key("ctrl-shift-alt-o")
         .action("split_right_with_profile")
-        .dump_at(10.0)
+        .dump_at(12.0)
         .run()?;
     waited(&out)?;
     ensure!(env.exists(), "the login program didn't run");

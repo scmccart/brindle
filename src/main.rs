@@ -237,6 +237,9 @@ struct WaitLog {
 struct Waits {
     next: u64,
     entries: Vec<(u64, String, WaitState)>,
+    /// The steps not started yet: a dump taken before the last step ran
+    /// says so rather than showing a state the steps never reached.
+    unstarted: usize,
 }
 
 impl WaitLog {
@@ -264,11 +267,24 @@ impl WaitLog {
         self.lock().entries.retain(|(i, ..)| *i != id);
     }
 
+    /// The run has `count` steps, none started.
+    fn plan(&self, count: usize) {
+        self.lock().unstarted = count;
+    }
+
+    /// The next step starts.
+    fn start_step(&self) {
+        let mut waits = self.lock();
+        waits.unstarted = waits.unstarted.saturating_sub(1);
+    }
+
     /// The dump's lines: `--- wait-for timeout "TEXT"` for each wait that
     /// timed out and `--- wait-for pending "TEXT"` for one still waiting,
-    /// the text escaped onto one line as the selection line is.
+    /// the text escaped onto one line as the selection line is, then
+    /// `--- steps unstarted N` while steps remain that haven't started.
     fn describe(&self) -> String {
-        self.lock()
+        let waits = self.lock();
+        let mut lines: String = waits
             .entries
             .iter()
             .map(|(_, text, state)| {
@@ -278,7 +294,11 @@ impl WaitLog {
                 };
                 format!("--- wait-for {state} {text:?}\n")
             })
-            .collect()
+            .collect();
+        if waits.unstarted > 0 {
+            lines += &format!("--- steps unstarted {}\n", waits.unstarted);
+        }
+        lines
     }
 }
 
@@ -1887,10 +1907,12 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
     let interval = Duration::from_secs_f64(args.step_interval.unwrap_or(1.0));
     let waits = WaitLog::default();
     let step_waits = waits.clone();
+    step_waits.plan(steps.len());
     cx.spawn(async move |cx| {
         cx.background_executor().timer(interval / 2).await;
         for step in steps {
             cx.background_executor().timer(interval).await;
+            step_waits.start_step();
             if let Step::WaitFor(text) = &step {
                 wait_for_text(window, text, wait_for_limit(interval), &step_waits, cx).await;
                 continue;
@@ -2559,6 +2581,24 @@ mod tests {
         assert!(third != first && third != second);
         waits.set(third, WaitState::TimedOut);
         assert_eq!(waits.describe(), "--- wait-for timeout \"three\"\n");
+    }
+
+    /// A dump taken before the last steps started says how many are left,
+    /// after the wait lines; once every step started it says nothing.
+    #[test]
+    fn the_wait_log_counts_the_steps_not_started() {
+        let waits = WaitLog::default();
+        waits.plan(3);
+        assert_eq!(waits.describe(), "--- steps unstarted 3\n");
+        waits.start_step();
+        let id = waits.begin("x");
+        assert_eq!(waits.describe(), "--- wait-for pending \"x\"\n--- steps unstarted 2\n");
+        waits.clear(id);
+        waits.start_step();
+        waits.start_step();
+        assert_eq!(waits.describe(), "", "every step started");
+        waits.start_step();
+        assert_eq!(waits.describe(), "", "never below none");
     }
 
     /// `--send` and `--wait-for` text: `\r`, `\n`, `\e` and `\t` become

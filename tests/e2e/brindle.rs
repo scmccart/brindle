@@ -988,6 +988,9 @@ pub struct Dump {
     pub wait_timeouts: Vec<String>,
     /// The `--wait-for` texts still waiting at the dump (`--- wait-for pending "TEXT"`).
     pub wait_pending: Vec<String>,
+    /// The steps not started when the dump was taken (`--- steps unstarted
+    /// N`; none when every step started).
+    pub steps_unstarted: usize,
     /// An active agent zone's block (`--- agent …`, `--- note …`, `--- entry …`,
     /// `--- queued …`, `--- conversation …`, `--- prompt …`), in place of a
     /// screen: one line each without the `--- `.
@@ -1066,6 +1069,9 @@ impl Dump {
                 in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- wait-for pending ") {
                 dump.wait_pending.extend(unquote(rest));
+                in_screen = false;
+            } else if let Some(rest) = line.strip_prefix("--- steps unstarted ") {
+                dump.steps_unstarted = rest.parse().unwrap_or(usize::MAX);
                 in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- status ") {
                 dump.status.push(rest.to_string());
@@ -1656,5 +1662,8 @@ pub fn self_test_dump() -> Result {
     ensure!(dump.screen == ["hi"], "screen before the wait lines {:?}", dump.screen);
     let dump = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- wait-for pending \"x\"\nlate\n");
     ensure!(dump.screen == ["hi"], "a wait line ends the screen {:?}", dump.screen);
+    ensure!(dump.steps_unstarted == 0, "no steps line, none unstarted: {}", dump.steps_unstarted);
+    let dump = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- steps unstarted 2\nlate\n");
+    ensure!(dump.steps_unstarted == 2 && dump.screen == ["hi"], "steps {} screen {:?}", dump.steps_unstarted, dump.screen);
     Ok(())
 }

@@ -534,8 +534,11 @@ pub(super) fn agent_has(out: &crate::brindle::Output, prefix: &str) -> Result {
     Ok(())
 }
 
-/// No `--wait-for` gave up or was still waiting at the dump.
+/// No `--wait-for` gave up or was still waiting at the dump, and every
+/// step had started: a dump taken before the case's last steps checks a
+/// state they never reached.
 pub(super) fn waited(out: &crate::brindle::Output) -> Result {
+    ensure!(out.dump.steps_unstarted == 0, "the dump came before {} of the steps", out.dump.steps_unstarted);
     ensure!(
         out.dump.wait_timeouts.is_empty() && out.dump.wait_pending.is_empty(),
         "waits that gave up: {:?}, still waiting: {:?}; agent {:?}",
@@ -3281,7 +3284,7 @@ pub fn login_fails(ctx: &Ctx) -> Result<Outcome> {
         .key("tab")
         .key("enter")
         .wait_for(READY)
-        .dump_at(14.0)
+        .dump_at(18.0)
         .run()?;
     waited(&out)?;
     ensure!(logins_sent(&received)? == ["oauth-personal", "api-key"], "logins: {:?}", logins_sent(&received)?);
@@ -3306,7 +3309,7 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
     let started = |label| {
         Run::new(ctx, label).config(&profile).agent("Fake").wait_for(TWO_CHOICES).key("tab").key("space").key("tab").key("enter").wait_for(LOGGING_IN)
     };
-    let out = started("focus").key("tab").dump_at(6.0).run()?;
+    let out = started("focus").key("tab").dump_at(8.0).run()?;
     waited(&out)?;
     ensure!(out.dump.focus_stop.as_deref() == Some("login:cancel"), "Cancel login: {:?}", out.dump.focus_stop);
 
@@ -3321,7 +3324,7 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
         .key("tab")
         .key("enter")
         .wait_for(READY)
-        .dump_at(12.0)
+        .dump_at(16.0)
         .run()?;
     waited(&out)?;
     ensure!(recorded(&received, "$/cancel_request"), "no $/cancel_request was sent");
@@ -3431,7 +3434,7 @@ pub fn login_close(ctx: &Ctx) -> Result<Outcome> {
         .action("new_tab")
         .action("prev_tab")
         .action("close_zone")
-        .dump_at(9.0)
+        .dump_at(11.0)
         .run()?;
     waited(&out)?;
     ensure!(out.dump.confirm.is_none(), "nothing asked: {:?}", out.dump.confirm);

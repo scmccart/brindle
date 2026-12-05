@@ -1475,7 +1475,7 @@ fn agent_login(ctx: &Ctx) -> Result<Outcome> {
         .key("tab")
         .key("enter")
         .wait_for(&super::agent::answered())
-        .dump_at(16.0)
+        .dump_at(19.0)
         .run()?;
     super::agent::waited(&out)?;
     ensure!(out.dump.agent_logins().is_empty(), "the row went: {:?}", out.dump.agent);
