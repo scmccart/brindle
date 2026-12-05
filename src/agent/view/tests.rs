@@ -1057,7 +1057,24 @@ fn the_login_questionnaire_chooses_then_logs_in_and_cancel_login() {
     assert_eq!(f.calls(), [Call::Cancel]);
 
     f.feed(&[Event::Agent { state: AgentState::Starting }, ready()]);
-    assert_eq!(f.focused(), Some(prompt), "Cancel login went with the row");
+    assert_eq!(f.focused(), Some(prompt.clone()), "Cancel login went with the row");
+    f.view.read_with(f.cx, |view, _| assert_eq!(view.login, crate::agent::model::LoginRow::None));
+
+    // From the prompt by keys alone, as the e2e cases go: tab to the
+    // group, space chooses its first method, tab to `Log in`, enter; once
+    // the login runs, tab reaches Cancel login.
+    f.feed(&[Event::Agent { state: AgentState::LoginRequired { message: "log in".into(), methods: login_methods() } }]);
+    f.focus(&prompt);
+    f.cx.simulate_keystrokes("tab space tab");
+    assert_eq!(focused_name(&mut f), "login:submit");
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(f.calls(), [Call::Login("google".into())]);
+    f.zone.sink.reply(2, Ok(()));
+    f.feed(&[Event::Agent { state: AgentState::LoggingIn { method: "google".into(), name: "Log in with Google".into() } }]);
+    f.cx.simulate_keystrokes("tab");
+    assert_eq!(focused_name(&mut f), "login:cancel");
+    f.feed(&[Event::Agent { state: AgentState::Starting }, ready()]);
     f.view.read_with(f.cx, |view, _| assert_eq!(view.login, crate::agent::model::LoginRow::None));
 }
 

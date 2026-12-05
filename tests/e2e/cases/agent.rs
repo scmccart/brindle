@@ -3332,8 +3332,8 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
 
 /// A login demanded by a prompt while another waits: the turn fails and
 /// the waiting prompt is held; after the login (shift-tab reaches the
-/// questionnaire's group from the prompt, up chooses the last method, tab
-/// reaches `Log in`) the failed turn is kept, nothing is sent on its
+/// questionnaire's group from the prompt, space chooses its first method,
+/// tab reaches `Log in`) the failed turn is kept, nothing is sent on its
 /// own, and `agent_resend` sends the held prompt to the same session.
 pub fn login_prompt(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
@@ -3362,7 +3362,7 @@ pub fn login_prompt(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(NEEDS_LOGIN)
         .wait_for("queued held reason=login-required resend=no \"two\"")
         .key("shift-tab")
-        .key("up")
+        .key("space")
         .key("tab")
         .key("enter")
         .wait_for(READY)

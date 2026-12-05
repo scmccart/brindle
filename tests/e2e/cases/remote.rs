@@ -465,6 +465,8 @@ pub fn agent_login_terminal(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("prompt status=disabled first=\"hi\"")
         .wait_for(TERMINAL_CHOICE)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         // The login zone is active until its program exits.
         .wait_for(&super::agent::answered())

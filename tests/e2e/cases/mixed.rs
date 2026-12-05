@@ -425,6 +425,8 @@ pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .wait_for(TERMINAL_CHOICE)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .key("ctrl-shift-e")
         .key("ctrl-shift-o")

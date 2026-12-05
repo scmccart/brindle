@@ -1150,7 +1150,16 @@ impl AgentView {
         let state = prompt_state(agent.model(), &agent.offer(cx));
         let pending = agent.model().pending_permissions();
         let login = agent.model().login_row();
-        self.login_choice = model::kept_login_choice(self.login_choice.as_ref(), &login);
+        let choice = model::kept_login_choice(self.login_choice.as_ref(), &login);
+        // A stop that goes takes its handle with it, as a method's button
+        // did, so focus left on it is let go (`sync` hands it back).
+        if self.login_choice.is_some() && choice.is_none() {
+            self.login_submit = cx.focus_handle();
+        }
+        if matches!(self.login, LoginRow::Choose { .. }) && !matches!(login, LoginRow::Choose { .. }) {
+            self.login_group = cx.focus_handle();
+        }
+        self.login_choice = choice;
         self.login = login;
         let suggestions = agent.model().completion().map(suggestions_of);
         let footer = footer_of(&agent.model().option_items());
