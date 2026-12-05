@@ -219,3 +219,124 @@ fn the_rename_prompt_opens_with_its_title_selected() {
     assert!(header.starts_with("prompt \"Rename tab\""), "palette {header:?}");
     assert_eq!(w.input().as_deref(), Some("text=\"x\" cursor=1 selection=1..1"));
 }
+
+// ---- the command palette (e2e `palette-*`) ----
+
+/// A palette row's label, before its two-space gap and keys.
+fn label(row: &str) -> &str {
+    row.split("  ").next().unwrap_or(row)
+}
+
+/// `palette-lists-for-tab`: a terminal tab's command palette lists the
+/// zone commands with their default keys and the tab's own commands, and
+/// neither tmux commands nor, with no agent profile, the agent splits.
+#[test]
+fn a_terminal_tabs_palette_lists_its_commands_with_their_keys() {
+    let mut w = Window::new(SHELL);
+    w.action("open_command_palette");
+    let (header, rows) = w.block("palette").expect("the palette is open");
+    assert!(header.starts_with("list query=\"\" highlighted="), "palette {header:?}");
+    let has = |row: &str| rows.iter().any(|r| r == row);
+    let labelled = |name: &str| rows.iter().any(|r| label(r) == name);
+    assert!(has("Split Terminal Right  [ctrl-shift-e]"), "rows: {rows:?}");
+    assert!(has("Split Terminal Down  [ctrl-shift-o]"), "rows: {rows:?}");
+    assert!(has("Split Right With Profile…"), "rows: {rows:?}");
+    assert!(has("Close Zone  [ctrl-shift-x]"), "rows: {rows:?}");
+    assert!(labelled("Focus Zone Left") && labelled("Clear Scrollback") && labelled("Rename Tab"), "rows: {rows:?}");
+    let tmux: Vec<&str> = rows.iter().map(|r| label(r)).filter(|l| l.starts_with("tmux: ")).collect();
+    assert_eq!(tmux, Vec::<&str>::new(), "tmux commands in a terminal tab");
+    assert!(!rows.iter().any(|r| label(r).starts_with("Split Agent")), "agent splits with no agent profile: {rows:?}");
+}
+
+/// `palette-tab-stays`: tab and shift-tab in the palette keep focus in its
+/// filter, with its text, and nothing reaches the terminal.
+#[test]
+fn tab_and_shift_tab_stay_in_the_palettes_filter() {
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-shift-p");
+    w.send("split");
+    w.keys("tab shift-tab tab");
+    assert_eq!(w.focus(), "palette");
+    assert_eq!(w.input().as_deref(), Some("text=\"split\" cursor=5 selection=5..5"));
+    let (header, _) = w.block("palette").expect("the palette is open");
+    assert!(header.starts_with("list query=\"split\" highlighted="), "palette {header:?}");
+    assert_eq!(w.written(), b"", "typed into the terminal");
+}
+
+/// The font-size commands, which the filter `font size` lists in this order.
+const FONT_SIZE: [&str; 3] = ["Increase Font Size", "Decrease Font Size", "Reset Font Size"];
+
+/// A window with the command palette open on `font size`, and its cell
+/// width before any of those commands ran.
+fn font_size_palette() -> (Window, Pixels) {
+    let mut w = Window::new(SHELL);
+    let before = w.grid().expect("drawn").cell_width;
+    w.keys("ctrl-shift-p");
+    w.send("font size");
+    let (_, rows) = w.block("palette").expect("the palette is open");
+    assert_eq!(rows.iter().map(|r| label(r)).collect::<Vec<_>>(), FONT_SIZE, "rows for \"font size\"");
+    (w, before)
+}
+
+/// `palette-wrap`: up from the first row highlights the last and down from
+/// the last the first, shown by what enter then runs: up twice from
+/// Increase is Decrease (without wrapping it would stay on Increase), and
+/// down three times is Increase again (without wrapping it would stop on
+/// Reset, which changes nothing). Home and end move the filter's caret, so
+/// Increase, the first row, still runs after them.
+#[test]
+fn the_palettes_highlight_wraps_and_home_and_end_leave_it() {
+    let (mut w, before) = font_size_palette();
+    w.keys("up up enter");
+    assert_eq!(w.block("palette"), None, "the palette is still open after enter");
+    assert_eq!(w.focus(), "terminal");
+    let after = w.grid().expect("drawn").cell_width;
+    assert!(after < before, "up, up from the first row didn't run Decrease Font Size: {before:?} then {after:?}");
+
+    let (mut w, before) = font_size_palette();
+    w.keys("down down down enter");
+    let after = w.grid().expect("drawn").cell_width;
+    assert!(after > before, "down past the last row didn't run Increase Font Size: {before:?} then {after:?}");
+
+    let (mut w, before) = font_size_palette();
+    w.keys("home end enter");
+    let after = w.grid().expect("drawn").cell_width;
+    assert!(after > before, "home, end moved the highlight off the first row: {before:?} then {after:?}");
+}
+
+/// `palette-home-end`: home and end in the palette move its filter's
+/// caret.
+#[test]
+fn home_and_end_move_the_palettes_caret() {
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-shift-p");
+    w.send("split");
+    w.keys("home");
+    w.send("x");
+    assert_eq!(w.input().as_deref(), Some("text=\"xsplit\" cursor=1 selection=1..1"), "after home");
+    assert_eq!(w.focus(), "palette");
+    w.keys("end");
+    assert_eq!(w.input().as_deref(), Some("text=\"xsplit\" cursor=6 selection=6..6"), "after end");
+}
+
+/// `palette-prompt-focus`: Rename Tab chosen in the palette opens its
+/// prompt with focus in its input; enter submits it, closing the prompt
+/// with focus back on the terminal and the tab renamed.
+#[test]
+fn a_prompt_chosen_in_the_palette_takes_focus_and_gives_it_back() {
+    let mut w = Window::new(SHELL);
+    w.keys("ctrl-shift-p");
+    w.send("rename tab");
+    w.keys("enter");
+    let (header, _) = w.block("palette").expect("the prompt is open");
+    assert!(header.starts_with("prompt \"Rename tab\""), "palette {header:?}");
+    assert_eq!(w.focus(), "palette");
+    assert!(w.input().is_some(), "the prompt's input has no focus");
+
+    w.send("renamed");
+    w.keys("enter");
+    assert_eq!(w.block("palette"), None, "the prompt is still open");
+    assert_eq!(w.line("settings"), None);
+    assert_eq!(w.focus(), "terminal");
+    assert_eq!(w.line("tab 1").as_deref(), Some("\"renamed\" (active)"));
+}
