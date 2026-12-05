@@ -8,7 +8,7 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 
 - [x] 1.1 Reword `docs/architecture/testing-architecture.md` as design D11 says (the two table rows, `R13`, and the new composed-path rule with its holders), and change `openspec/config.yaml`'s task rule and every `.agents/rules/` reminder that repeats the old row in the same commit; verify `cargo test -p brindle --test architecture` passes and `grep -rn "named e2e case" docs .agents openspec/config.yaml` shows only the new wording.
 - [x] 1.2 Move the capability skip helper (`skip`, `REQUIRE_VAR`) to a support file both crates' tests include by `#[path]`, add the `built-helpers` capability, and add it to `BRINDLE_TEST_REQUIRE` in `.github/workflows/ci.yml` and `build-windows.yml`; verify `cargo test --workspace` passes and `tests/architecture.rs` still finds no crate reference between the binaries.
-- [ ] 1.3 Delete the 23 `PARTS` cases in `cases.md` section K, add `Holds the join for: …` to each join holder's ledger entry and a one-line comment on its function (design D10); verify the checker passes, `cargo test -p brindle --test e2e -- --self-test` passes, and each holder still appears in `tests/e2e/cases/mod.rs` or `win.rs`.
+- [x] 1.3 Delete the 23 `PARTS` cases in `cases.md` section K, add `Holds the join for: …` to each join holder's ledger entry and a one-line comment on its function (design D10); verify the checker passes, `cargo test -p brindle --test e2e -- --self-test` passes, and each holder still appears in `tests/e2e/cases/mod.rs` or `win.rs`.
 
 ## 2. Group A: moves on existing harnesses
 
