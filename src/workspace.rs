@@ -22,6 +22,8 @@ mod previews;
 mod send_output;
 pub mod tabs;
 mod targets;
+#[cfg(test)]
+mod window_tests;
 
 use self::conversations::ConversationsPalette;
 pub use self::launch::LaunchWith;
