@@ -1966,9 +1966,12 @@ pub fn manage(ctx: &Ctx) -> Result<Outcome> {
             &format!("echo pid=$$; \"{}\" list\r", ctx.helper.display()),
             &format!("\"pid=$PID\"; & '{}' list\r", slashed(&ctx.helper)),
         ))
-        // The list's line for an attached session, after the `pid=` line:
-        // the dump keeps its tabs.
-        .dump_when("\tattached\t")
+        // The list's line for an attached session, after the `pid=` line.
+        // The dump keeps the tab after each field, but the cells a tab
+        // skips are spaces, so what comes before the state depends on the
+        // pid's width: match the state and the tab after it, which
+        // `detached\t` can't.
+        .dump_when("attached\t")
         .dump_at(later(4.0))
         .run()?;
     let pid = out
