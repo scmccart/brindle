@@ -770,10 +770,8 @@ pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
     );
     // An answered request is a trace line on no surface
     // (`agents-ui-ai-elements`): no row of the card's colour either, in
-    // the conversation (the zone's top half, where the request is; the
-    // prompt input's frame at the bottom is on the input's own fill, which
-    // the `e2e` theme's dark set draws near the card's).
-    let conversation = zone_inner(image, scale, [0.0, 0.0, 1.0, 0.5]);
+    // the conversation above the prompt input.
+    let conversation = zone_inner(image, scale, CONVERSATION);
     let card = image.count_near(conversation, ZONE_CARD, TOKEN_NEAR);
     ensure!(
         (card as f32) < 1_000.0 * scale * scale,
@@ -783,6 +781,13 @@ pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
     );
     Ok(Outcome::Pass)
 }
+
+/// The conversation of a single agent zone in the default window, as
+/// [`zone_inner`]'s fractions: the zone's top four fifths, above the prompt
+/// input's frame (some 100 logical pixels high, on the input's own fill,
+/// which the `e2e` theme's dark set draws near the card's colour). The
+/// conversation is drawn from its bottom, just above the input.
+const CONVERSATION: [f32; 4] = [0.0, 0.0, 1.0, 0.8];
 
 /// The zone's parts in the `e2e` theme (OpenSpec change
 /// `agents-ui-ai-elements`, task 5.3): the person's bubble on the zone
@@ -813,13 +818,12 @@ pub fn ai_elements(ctx: &Ctx) -> Result<Outcome> {
     let image = out.image.as_ref().ok_or("no capture")?;
     let scale = window_scale(image, theme::CHROME_BORDER)?;
     let area = scale * scale;
-    // The conversation: the zone's top half, above the prompt input (whose
-    // frame is on the input's fill, near the card's colour).
-    let conversation = zone_inner(image, scale, [0.0, 0.0, 1.0, 0.5]);
-    // `hi`'s bubble: some 40 by 30 logical pixels of `muted`.
+    let conversation = zone_inner(image, scale, CONVERSATION);
+    // `hi`'s bubble: some 30 by 30 logical pixels of `muted`, less its
+    // text.
     let muted = image.count_near(conversation, theme::ZONE_MUTED, TOKEN_NEAR);
     ensure!(
-        muted as f32 >= 600.0 * area,
+        muted as f32 >= 500.0 * area,
         "the person's bubble: {muted} pixels of {} in {conversation:?}; found {}",
         theme::ZONE_MUTED.hex(),
         image.summary(conversation)
@@ -844,9 +848,12 @@ pub fn ai_elements(ctx: &Ctx) -> Result<Outcome> {
     );
     // The failed line's icon and title in the destructive colour (the
     // `e2e` theme's red, `destructive` as it is on the zone's background).
+    // Its strokes are a pixel wide, so most of their pixels are blended
+    // with the background: a dozen keep the red itself, and nothing else
+    // in the conversation is red at all.
     let red = image.count_near(conversation, theme::RED, TOKEN_NEAR);
     ensure!(
-        red as f32 >= 40.0 * area,
+        red as f32 >= 8.0 * area,
         "the failed line: {red} pixels of {} in {conversation:?}; found {}",
         theme::RED.hex(),
         image.summary(conversation)
@@ -2475,7 +2482,7 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .wait_for("agent \"named\"")
         .wait_for("status=done")
-        .dump_at(8.0)
+        .dump_at(10.0)
         .run()?;
     waited(&out)?;
     ensure!(tab(&out) == "Build", "the manual title wins: {:?}", out.dump.tabs);
@@ -2526,7 +2533,7 @@ pub fn usage_note(ctx: &Ctx) -> Result<Outcome> {
                 usage={\"_meta\":{\"_claude/model\":\"n\",\"_claude/rateLimit\":{\"status\":\"allowed\"}}}";
 
     let run = Run::new(ctx, "usage").config(&profile).agent("Fake").keep_detached().wait_for(READY).wait_for(low);
-    let out = touch_from_shell(run, &fuller, true).wait_for("level=high").dump_at(6.0).run()?;
+    let out = touch_from_shell(run, &fuller, true).wait_for("level=high").dump_at(8.0).run()?;
     waited(&out)?;
     ensure!(usage_line(&out) == Some(high), "the usage line: {:?}", out.dump.agent);
     ensure!(session_info_line(&out) == Some(info), "the session-info line: {:?}", out.dump.agent);

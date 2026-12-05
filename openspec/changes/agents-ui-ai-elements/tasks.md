@@ -67,8 +67,8 @@ Each task adds the component's `//! Follows:` line, its gallery entry and `--che
 ## 5. The dump and end-to-end cases
 
 - [x] 5.1 Make the dump's `--- usage` label the Context trigger's text; update `tests/e2e/brindle.rs`'s expected dump and `cases/agent.rs`'s usage case (`7% context`, `85% context`, the cost in the card) and CLAUDE.md's dump description; verify `BRINDLE_E2E=1 cargo test --test e2e -- agent-usage` under `scripts/with-xvfb`.
-- [ ] 5.2 Rewrite `agent-markdown-layout` to measure the code block's frame and the paragraph's left edge rather than a bubble's border, and `agent-permission-style` to capture the tint on the Item; verify both pass under `scripts/with-xvfb` on a debug build.
-- [ ] 5.3 Add the `agent-ai-elements` case: in the `e2e` theme, no surface behind the agent's reply, the person's bubble on the muted colour, a running tool line with no border, a failed one in the destructive colour; verify it passes under `scripts/with-xvfb`, and that the Windows agent cases still pass (`windows-e2e` on CI).
+- [x] 5.2 Rewrite `agent-markdown-layout` to measure the code block's frame and the paragraph's left edge rather than a bubble's border, and `agent-permission-style` to capture the tint on the Item; verify both pass under `scripts/with-xvfb` on a debug build.
+- [x] 5.3 Add the `agent-ai-elements` case: in the `e2e` theme, no surface behind the agent's reply, the person's bubble on the muted colour, a running tool line with no border, a failed one in the destructive colour; verify it passes under `scripts/with-xvfb`, and that the Windows agent cases still pass (`windows-e2e` on CI).
 
 - [x] 5.4 Update the login cases for the questionnaire (G1: tab to the group, arrows, tab to `Log in`, enter) and any case reading the footer note or a tool detail past 16 lines; verify the `agent` group passes under `scripts/with-xvfb`.
 
