@@ -537,8 +537,11 @@ pub(super) fn agent_has(out: &crate::brindle::Output, prefix: &str) -> Result {
     Ok(())
 }
 
-/// No `--wait-for` gave up or was still waiting at the dump.
+/// No `--wait-for` gave up or was still waiting at the dump, and every
+/// step had started: a dump taken before the case's last steps checks a
+/// state they never reached.
 pub(super) fn waited(out: &crate::brindle::Output) -> Result {
+    ensure!(out.dump.steps_unstarted == 0, "the dump came before {} of the steps", out.dump.steps_unstarted);
     ensure!(
         out.dump.wait_timeouts.is_empty() && out.dump.wait_pending.is_empty(),
         "waits that gave up: {:?}, still waiting: {:?}; agent {:?}",
@@ -717,7 +720,9 @@ pub fn working(ctx: &Ctx) -> Result<Outcome> {
 /// `agents-zone-attention`, decision 4), in pixels: its row has the zone
 /// set's destructive tint behind its title and the allow button's
 /// destructive fill (the `e2e` theme's red); once allowed (tab, tab,
-/// enter: reject comes first) the row is back on the card's colour.
+/// enter: reject comes first) the row is a trace line with neither the
+/// tint nor the card's colour behind it (OpenSpec change
+/// `agents-ui-ai-elements`).
 pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
     use crate::brindle::theme;
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
@@ -773,8 +778,96 @@ pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
         ZONE_DESTRUCTIVE_TINT.hex(),
         image.summary(zone)
     );
-    let card = image.count_near(zone, ZONE_CARD, TOKEN_NEAR);
-    ensure!(card as f32 >= 2_000.0 * scale * scale, "the card: {card} pixels of {}; found {}", ZONE_CARD.hex(), image.summary(zone));
+    // An answered request is a trace line on no surface
+    // (`agents-ui-ai-elements`): no row of the card's colour either, in
+    // the conversation above the prompt input.
+    let conversation = zone_inner(image, scale, CONVERSATION);
+    let card = image.count_near(conversation, ZONE_CARD, TOKEN_NEAR);
+    ensure!(
+        (card as f32) < 1_000.0 * scale * scale,
+        "answered, {card} pixels of the card {} in {conversation:?}; found {}",
+        ZONE_CARD.hex(),
+        image.summary(conversation)
+    );
+    Ok(Outcome::Pass)
+}
+
+/// The conversation of a single agent zone in the default window, as
+/// [`zone_inner`]'s fractions: the zone's top four fifths, above the prompt
+/// input's frame (some 100 logical pixels high, on the input's own fill,
+/// which the `e2e` theme's dark set draws near the card's colour). The
+/// conversation is drawn from its bottom, just above the input.
+const CONVERSATION: [f32; 4] = [0.0, 0.0, 1.0, 0.8];
+
+/// The zone's parts in the `e2e` theme (OpenSpec change
+/// `agents-ui-ai-elements`, task 5.3): the person's bubble on the zone
+/// set's `muted`; the agent's reply on no surface (no card in the
+/// conversation); a running tool line with no border round it; a failed
+/// one in the destructive colour.
+pub fn ai_elements(ctx: &Ctx) -> Result<Outcome> {
+    use crate::brindle::theme;
+    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
+        .step("expect session/prompt")
+        .step(says("Here is the plan for the change you asked about."))
+        .step(tool_call("c1", "Read main.rs", "in_progress", "[]", ""))
+        .step(tool_call("c2", "Run tests", "failed", "[]", ""))
+        .step(format!("wait-file {}", gate(ctx, "never").display()))
+        .profile(ctx, "elements")?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for("status=failed")
+        .capture_at(5.0)
+        .dump_at(5.5)
+        .run()?;
+    waited(&out)?;
+    tool_line(&out, 3, "tool call=\"c1\"")?;
+    tool_line(&out, 3, "status=in_progress")?;
+    tool_line(&out, 4, "status=failed")?;
+    let image = out.image.as_ref().ok_or("no capture")?;
+    let scale = window_scale(image, theme::CHROME_BORDER)?;
+    let area = scale * scale;
+    let conversation = zone_inner(image, scale, CONVERSATION);
+    // `hi`'s bubble: some 30 by 30 logical pixels of `muted`, less its
+    // text.
+    let muted = image.count_near(conversation, theme::ZONE_MUTED, TOKEN_NEAR);
+    ensure!(
+        muted as f32 >= 500.0 * area,
+        "the person's bubble: {muted} pixels of {} in {conversation:?}; found {}",
+        theme::ZONE_MUTED.hex(),
+        image.summary(conversation)
+    );
+    // The reply's line is the zone's width: a card behind it would be
+    // thousands of pixels.
+    let card = image.count_near(conversation, ZONE_CARD, TOKEN_NEAR);
+    ensure!(
+        (card as f32) < 1_000.0 * area,
+        "a surface behind the reply: {card} pixels of the card {} in {conversation:?}; found {}",
+        ZONE_CARD.hex(),
+        image.summary(conversation)
+    );
+    // A bordered row would draw its outline, the zone's width twice; text's
+    // antialiasing passes through the border's grey on a few pixels.
+    let border = image.count_near(conversation, theme::CHROME_BORDER, TOKEN_NEAR);
+    ensure!(
+        (border as f32) < 300.0 * area,
+        "a border round a tool line: {border} pixels of {} in {conversation:?}; found {}",
+        theme::CHROME_BORDER.hex(),
+        image.summary(conversation)
+    );
+    // The failed line's icon and title in the destructive colour (the
+    // `e2e` theme's red, `destructive` as it is on the zone's background).
+    // Its strokes are a pixel wide, so most of their pixels are blended
+    // with the background: a dozen keep the red itself, and nothing else
+    // in the conversation is red at all.
+    let red = image.count_near(conversation, theme::RED, TOKEN_NEAR);
+    ensure!(
+        red as f32 >= 8.0 * area,
+        "the failed line: {red} pixels of {} in {conversation:?}; found {}",
+        theme::RED.hex(),
+        image.summary(conversation)
+    );
     Ok(Outcome::Pass)
 }
 
@@ -1269,13 +1362,15 @@ const LONG_PARAGRAPH: &str = "This paragraph is much longer than the zone is wid
     straight from that short line down to the code block under it, as one bubble across the conversation's \
     width should, however long each of its parts happens to be.";
 
-/// A message's parts are one bubble and a code block's label one line
-/// (OpenSpec change `agents-markdown-layout-fixes`): the agent answers
-/// `Hi.`, a paragraph longer than the zone and a `rust` block; in the
-/// capture, the bubble's right border is at one column on every row its
-/// left border spans, one `px_3` inside the card's content edge, with
-/// nothing of the border's colour right of it, and the code block's header
-/// is at most two of the label's lines tall.
+/// A message's parts fill the row and a code block's label is one line
+/// (OpenSpec changes `agents-markdown-layout-fixes` and
+/// `agents-ui-ai-elements`, whose agent messages are on no surface): the
+/// agent answers `Hi.`, a paragraph longer than the zone and a `rust`
+/// block; in the capture, the code block's right border is at one column
+/// on every row its left border spans, each one `px_3` inside the card's
+/// content edges, with nothing of the border's colour right of it, and its
+/// code starts less than a two-line label's header (`pt-3`, two label
+/// lines, `pt-2`) below its top border.
 pub fn markdown_layout(ctx: &Ctx) -> Result<Outcome> {
     use crate::brindle::theme;
     let answer = format!("Hi.\n\n{LONG_PARAGRAPH}\n\n```rust\nlet x = 1;\n```\n");
@@ -1294,13 +1389,15 @@ pub fn markdown_layout(ctx: &Ctx) -> Result<Outcome> {
     let image = out.image.as_ref().ok_or("no capture")?;
     // The zone's rem is its font size, the default 14px; the label is
     // 0.75rem at gpui's default line height (the golden ratio).
-    // The zone is drawn in the `e2e` theme's zone set: its border is the
-    // window's, its `muted` the theme's own background's mix.
-    let layout = measure_layout(image, theme::CHROME_BORDER, theme::ZONE_MUTED, ZONE_REM)?;
+    // The zone is drawn in the `e2e` theme's zone set: its border (and
+    // `input`) is the window's, and the block is filled with `input` at
+    // 30% over the theme's own background.
+    let layout = measure_layout(image, theme::CHROME_BORDER, theme::ZONE_CODE_FILL, ZONE_REM)?;
     let label_line = 0.75 * ZONE_REM * 1.618 * layout.scale;
+    let two_line_header = (0.75 + 0.5) * ZONE_REM * layout.scale + 2.0 * label_line;
     ensure!(
-        layout.header as f32 <= 2.0 * label_line,
-        "the code block's header is {} px, more than two label lines ({label_line:.1} px each): {layout:?}",
+        (layout.header as f32) < two_line_header,
+        "the code block's code starts {} px under its top border, as a two-line label's would ({two_line_header:.1} px): {layout:?}",
         layout.header
     );
     Ok(Outcome::Pass)
@@ -1314,38 +1411,43 @@ pub(super) struct Layout {
     scale: f32,
     /// The card's content edges: the ends of its left and right borders.
     content: (u32, u32),
-    /// The bubble's rows: its left border's run down the column `px_3`
+    /// The code block's rows: its left border's run down the column `px_3`
     /// inside the card, between its rounded corners.
     rows: (u32, u32),
-    /// The column of the bubble's right border on every one of `rows`.
+    /// The column of the code block's right border on every one of `rows`.
     right: u32,
     /// A code block's header: from the end of its top border to the first
-    /// row of its `muted` surface.
+    /// row of its code's ink.
     header: u32,
 }
 
 /// Measures an agent zone's capture for [`markdown_layout`], in the
-/// border colour `border` and the code's surface colour `muted`, with the
+/// border colour `border` and the block's fill colour `fill`, with the
 /// zone's rem `rem` logical pixels (its font size).
 ///
 /// The card's borders are the first and last runs of `border` along the
 /// middle row, and the scale is the gap right of the card over
-/// `ZONE_GAP`. The bubble's left border is the longest run of `border` down
-/// the column `px_3` (0.75rem) inside the card (give or take a pixel); its
-/// right border must be one run over the same rows, `px_3` inside the
-/// card's right edge (give or take a pixel), with no `border` right of it
-/// on those rows. The code block's header runs from the last `border` run
-/// above the longest `muted` run, down the column inside the block's left
-/// border by 6px (past its rounded corner, short of the label's `pl_3`), to
-/// that `muted` run.
+/// `ZONE_GAP`. The code block's left border is the topmost run of `border`
+/// down the column `px_3` (0.75rem) inside the card (give or take a pixel)
+/// with a `fill` run down the column inside it by 6px (past its rounded
+/// corner, short of the label's `pl_4`): the prompt input below is bordered
+/// too. Its right border must be one run over the same rows, `px_3` inside
+/// the card's right edge (give or take a pixel), with no `border` right of
+/// it on those rows. Its header runs from the last `border` run above the
+/// longest `fill` run down that inner column to the last run of rows with
+/// ink (pixels other than `fill`) over the rem from its text's `pl_4`, the
+/// code's line, after the label's.
 pub(super) fn measure_layout(
     image: &crate::capture::Image,
     border: crate::capture::Rgb,
-    muted: crate::capture::Rgb,
+    fill: crate::capture::Rgb,
     rem: f32,
 ) -> Result<Layout> {
     const NEAR: u8 = 2;
-    let (px_3, px_4) = (0.75 * rem, rem);
+    // Text's antialiased edges are ink too; the fill's own pixels are
+    // within `NEAR` of it.
+    const INK_NEAR: u8 = 8;
+    let px_3 = 0.75 * rem;
     let longest = |runs: Vec<(u32, u32)>| runs.into_iter().max_by_key(|&(a, b)| b - a);
     let mid = image.height / 2;
     let card = image.runs_in_row(mid, (0, image.width), border, NEAR);
@@ -1359,11 +1461,19 @@ pub(super) fn measure_layout(
     let near = |x: u32| x.saturating_sub(1)..=x + 1;
 
     let at = left + dev(px_3);
+    // The block's border, then 6px.
+    let column = at + dev(1.0 + 6.0);
+    let has_surface = |rows: (u32, u32)| !image.runs_in_column(column, rows, fill, NEAR).is_empty();
     let rows = near(at)
-        .filter_map(|x| longest(image.runs_in_column(x, (0, image.height), border, NEAR)))
-        .max_by_key(|&(a, b)| b - a)
-        .ok_or_else(|| format!("no bubble border down the columns round {at}"))?;
-    ensure!(rows.1 - rows.0 > dev(40.0), "the bubble's left border {rows:?} is too short to be a message's");
+        .filter_map(|x| {
+            image
+                .runs_in_column(x, (0, image.height), border, NEAR)
+                .into_iter()
+                .filter(|&(a, b)| b - a > dev(20.0) && has_surface((a, b)))
+                .min_by_key(|&(a, _)| a)
+        })
+        .min_by_key(|&(a, b)| (a, u32::MAX - (b - a)))
+        .ok_or_else(|| format!("no code block border down the columns round {at}"))?;
 
     let expected = right_border - dev(px_3) - dev(1.0);
     let right = near(expected)
@@ -1373,60 +1483,82 @@ pub(super) fn measure_layout(
         })
         .ok_or_else(|| {
             let found: Vec<_> = near(expected).map(|x| (x, image.runs_in_column(x, rows, border, NEAR))).collect();
-            format!("the bubble's right border isn't one run over its rows {rows:?} round column {expected}: {found:?}")
+            format!("the code block's right border isn't one run over its rows {rows:?} round column {expected}: {found:?}")
         })?;
     for y in rows.0..rows.1 {
         let past = image.runs_in_row(y, (right + 2, right_border), border, NEAR);
-        ensure!(past.is_empty(), "row {y} has the border's colour right of the bubble (column {right}): {past:?}");
+        ensure!(past.is_empty(), "row {y} has the border's colour right of the code block (column {right}): {past:?}");
     }
 
-    // The bubble's border, its px_4, the block's border, then 6px.
-    let column = left + dev(px_3 + 1.0 + px_4 + 1.0 + 6.0);
-    let surface = longest(image.runs_in_column(column, rows, muted, NEAR))
-        .ok_or_else(|| format!("no code surface down column {column} over {rows:?}"))?;
+    let surface = longest(image.runs_in_column(column, (0, rows.1), fill, NEAR))
+        .ok_or_else(|| format!("no code block fill down column {column} over {rows:?}"))?;
     let top = image
-        .runs_in_column(column, (rows.0, surface.0), border, NEAR)
+        .runs_in_column(column, (0, surface.0), border, NEAR)
         .last()
         .copied()
-        .ok_or_else(|| format!("no code block border above its surface {surface:?} down column {column}"))?;
-    Ok(Layout { scale, content: (left, right_border), rows, right, header: surface.0 - top.1 })
+        .ok_or_else(|| format!("no code block border above its fill {surface:?} down column {column}"))?;
+    // The rows with ink (anything but the fill) over the first rem of the
+    // text column: the label's, then the code's last.
+    let text = at + dev(1.0 + rem);
+    let ink = |y: u32| (text..text + dev(rem)).any(|x| !image.pixel(x, y).near(fill, INK_NEAR));
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    for y in top.1..surface.1 {
+        match runs.last_mut() {
+            Some(run) if ink(y) && run.1 == y => run.1 = y + 1,
+            _ if ink(y) => runs.push((y, y + 1)),
+            _ => {}
+        }
+    }
+    let [_label, .., code] = runs[..] else {
+        return Err(format!("not a label and a code line down columns {text}.. over {top:?}..{surface:?}: {runs:?}"));
+    };
+    Ok(Layout { scale, content: (left, right_border), rows, right, header: code.0 - top.1 })
 }
 
-/// [`measure_layout`] on painted captures: one bubble with straight edges
-/// and a code block, and a jagged one.
+/// [`measure_layout`] on painted captures: a code block filling the row
+/// above a bordered prompt input, and a jagged one.
 pub fn self_test_layout() -> Result {
     use crate::capture::{Image, Rgb};
     const BG: Rgb = Rgb(0x10, 0x14, 0x18);
     const GAP: Rgb = Rgb(0x0a, 0x0d, 0x10);
     const LINE: Rgb = Rgb(0x25, 0x29, 0x2c);
-    const MUTED: Rgb = Rgb(0x19, 0x1b, 0x1e);
+    const FILL: Rgb = Rgb(0x16, 0x1a, 0x1e);
+    const INK: Rgb = Rgb(0xc0, 0xc0, 0xc0);
     // A 200 × 120 window: the card's borders at columns 6 and 193 (a 6px
-    // gap each side), the bubble's at 19 and 180 over rows 20..100, a code
-    // block's top border at row 60 over columns 36..170 and its surface
-    // over rows 70..90.
+    // gap each side); a code block's side borders at 19 and 180 over rows
+    // 52..100, its top border at row 50 over columns 22..178 (its rounded
+    // corners left out), its fill inside them from row 51, its label's ink
+    // over rows 56..62 and its code's over rows 75..82, both from column
+    // 36; and a prompt input's side borders, no fill inside, over rows
+    // 104..118.
     let paint = |jagged: bool| {
         move |x: u32, y: u32| {
-            let right = if jagged && y < 50 { 100 } else { 180 };
+            let right = if jagged && y < 70 { 100 } else { 180 };
             let card = x == 6 || x == 193;
-            let bubble = (20..100).contains(&y) && (x == 19 || x == right);
-            let code_top = y == 60 && (36..170).contains(&x);
+            let block = (52..100).contains(&y) && (x == 19 || x == right);
+            let prompt = (104..118).contains(&y) && (x == 19 || x == 180);
+            let code_top = y == 50 && (22..178).contains(&x);
+            let ink = ((56..62).contains(&y) && (36..46).contains(&x)) || ((75..82).contains(&y) && (36..52).contains(&x));
             if !(6..=193).contains(&x) {
                 GAP
-            } else if card || bubble || code_top {
+            } else if card || block || prompt || code_top {
                 LINE
-            } else if (70..90).contains(&y) && (36..170).contains(&x) {
-                MUTED
+            } else if ink {
+                INK
+            } else if (51..100).contains(&y) && (20..180).contains(&x) {
+                FILL
             } else {
                 BG
             }
         }
     };
-    // At a 16px rem, px_3 is 12px: the borders at 7 + 12 and 193 - 12 - 1.
-    let got = measure_layout(&Image::painted(200, 120, paint(false)), LINE, MUTED, 16.0)?;
-    let want = Layout { scale: 1.0, content: (7, 193), rows: (20, 100), right: 180, header: 9 };
-    ensure!(got == want, "one bubble: {got:?}, want {want:?}");
-    let jagged = measure_layout(&Image::painted(200, 120, paint(true)), LINE, MUTED, 16.0);
-    ensure!(jagged.is_err(), "a jagged bubble measured {jagged:?}");
+    // At a 16px rem, px_3 is 12px: the borders at 7 + 12 and 193 - 12 - 1;
+    // the header from row 51 to the code's ink at 75.
+    let got = measure_layout(&Image::painted(200, 120, paint(false)), LINE, FILL, 16.0)?;
+    let want = Layout { scale: 1.0, content: (7, 193), rows: (52, 100), right: 180, header: 24 };
+    ensure!(got == want, "one code block: {got:?}, want {want:?}");
+    let jagged = measure_layout(&Image::painted(200, 120, paint(true)), LINE, FILL, 16.0);
+    ensure!(jagged.is_err(), "a jagged code block measured {jagged:?}");
     Ok(())
 }
 
@@ -2365,7 +2497,7 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
         .key("enter")
         .wait_for("agent \"named\"")
         .wait_for("status=done")
-        .dump_at(8.0)
+        .dump_at(10.0)
         .run()?;
     waited(&out)?;
     ensure!(tab(&out) == "Build", "the manual title wins: {:?}", out.dump.tabs);
@@ -2387,7 +2519,8 @@ fn session_info_line(out: &crate::brindle::Output) -> Option<&str> {
 /// How full the agent's context is and what the session has cost (OpenSpec
 /// change `agents-session-info`, decisions 5, 14 and 15), with an agent
 /// that reports usage once ready, as Claude's captured updates do:
-/// - 29,754 of 400,000 at $0.25 reads `Context 7% · 29.8k/400k · $0.25`,
+/// - 29,754 of 400,000 at $0.25 reads `7% context` (OpenSpec change
+///   `agents-ui-ai-elements`: the Context trigger, the cost in its card),
 ///   at `level=normal`;
 /// - behind a gate, a `session_info_update` of `updatedAt` and Codex's
 ///   thread status alone, then 340,000 of 400,000 with no cost and a
@@ -2409,13 +2542,13 @@ pub fn usage_note(ctx: &Ctx) -> Result<Outcome> {
         ))
         .step(update(r#"{"sessionUpdate":"usage_update","used":340000,"size":400000,"_meta":{"_claude/model":"n"}}"#))
         .profile(ctx, "usage")?;
-    let low = "usage used=29754 size=400000 percent=7 cost=0.25 currency=\"USD\" level=normal label=\"Context 7% · 29.8k/400k · $0.25\"";
-    let high = "usage used=340000 size=400000 percent=85 cost=0.25 currency=\"USD\" level=high label=\"Context 85% · 340k/400k · $0.25\"";
+    let low = "usage used=29754 size=400000 percent=7 cost=0.25 currency=\"USD\" level=normal label=\"7% context\"";
+    let high = "usage used=340000 size=400000 percent=85 cost=0.25 currency=\"USD\" level=high label=\"85% context\"";
     let info = "session-info updated=\"2026-11-28T19:05:19.463Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} \
                 usage={\"_meta\":{\"_claude/model\":\"n\",\"_claude/rateLimit\":{\"status\":\"allowed\"}}}";
 
     let run = Run::new(ctx, "usage").config(&profile).agent("Fake").keep_detached().wait_for(READY).wait_for(low);
-    let out = touch_from_shell(run, &fuller, true).dump_when("level=high").dump_at(6.0).run()?;
+    let out = touch_from_shell(run, &fuller, true).dump_when("level=high").dump_at(8.0).run()?;
     waited(&out)?;
     ensure!(usage_line(&out) == Some(high), "the usage line: {:?}", out.dump.agent);
     ensure!(session_info_line(&out) == Some(info), "the session-info line: {:?}", out.dump.agent);
@@ -2479,7 +2612,7 @@ pub fn limits(ctx: &Ctx) -> Result<Outcome> {
     let got = lines_starting(&out, "limit");
     ensure!(got == want, "the limits lines: {got:?}, expected {want:?}");
     let usage = usage_line(&out).unwrap_or_default();
-    ensure!(usage.ends_with("label=\"Context 7% · 29.8k/400k\""), "the usage line: {usage:?}");
+    ensure!(usage.ends_with("label=\"7% context\""), "the usage line: {usage:?}");
     let at = |start: &str| out.dump.agent.iter().position(|line| line.starts_with(start));
     ensure!(at("usage ") < at("limits ") && at("limits ") < at("session-info "), "the order: {:?}", out.dump.agent);
     Ok(Outcome::Pass)
@@ -3196,6 +3329,8 @@ pub fn login_methods(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(NEEDS_LOGIN)
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(LOGGING_IN)
         .wait_for("--- login running method=\"oauth-personal\" \"Log in with Google\"");
@@ -3233,16 +3368,19 @@ pub fn login_fails(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(LOGGING_IN);
     let out = touch_from_shell(run, &go, true)
         .wait_for("browser login timed out")
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("down")
         .key("tab")
         .key("enter")
         .dump_when(READY)
-        .dump_at(14.0)
+        .dump_at(18.0)
         .run()?;
     waited(&out)?;
     ensure!(logins_sent(&received)? == ["oauth-personal", "api-key"], "logins: {:?}", logins_sent(&received)?);
@@ -3265,9 +3403,9 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
         .then_hello()
         .profile(ctx, "cancel")?;
     let started = |label| {
-        Run::new(ctx, label).config(&profile).agent("Fake").wait_for(TWO_CHOICES).key("tab").key("enter").wait_for(LOGGING_IN)
+        Run::new(ctx, label).config(&profile).agent("Fake").wait_for(TWO_CHOICES).key("tab").key("space").key("tab").key("enter").wait_for(LOGGING_IN)
     };
-    let out = started("focus").key("tab").dump_at(6.0).run()?;
+    let out = started("focus").key("tab").dump_at(8.0).run()?;
     waited(&out)?;
     ensure!(out.dump.focus_stop.as_deref() == Some("login:cancel"), "Cancel login: {:?}", out.dump.focus_stop);
 
@@ -3278,9 +3416,11 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(NEEDS_LOGIN)
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(READY)
-        .dump_at(12.0)
+        .dump_at(16.0)
         .run()?;
     waited(&out)?;
     ensure!(recorded(&received, "$/cancel_request"), "no $/cancel_request was sent");
@@ -3290,8 +3430,9 @@ pub fn login_cancel(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// A login demanded by a prompt while another waits: the turn fails and
-/// the waiting prompt is held; after the login (shift-tab reaches the last
-/// method from the prompt) the failed turn is kept, nothing is sent on its
+/// the waiting prompt is held; after the login (shift-tab reaches the
+/// questionnaire's group from the prompt, space chooses its first method,
+/// tab reaches `Log in`) the failed turn is kept, nothing is sent on its
 /// own, and `agent_resend` sends the held prompt to the same session.
 pub fn login_prompt(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
@@ -3320,7 +3461,8 @@ pub fn login_prompt(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(NEEDS_LOGIN)
         .wait_for("queued held reason=login-required resend=no \"two\"")
         .key("shift-tab")
-        .key("shift-tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(READY)
         .wait_for("queued held reason=login-required resend=yes \"two\"")
@@ -3354,6 +3496,8 @@ pub fn first_prompt_after_login(ctx: &Ctx) -> Result<Outcome> {
         .first_prompt("hi")
         .wait_for("prompt status=disabled first=\"hi\"")
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(LOGGING_IN);
     let out = touch_from_shell(run, &go, true).dump_when(&answered()).dump_at(14.0).run()?;
@@ -3378,12 +3522,14 @@ pub fn login_close(ctx: &Ctx) -> Result<Outcome> {
         .keep_detached()
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(LOGGING_IN)
         .action("new_tab")
         .action("prev_tab")
         .action("close_zone")
-        .dump_at(9.0)
+        .dump_at(11.0)
         .run()?;
     waited(&out)?;
     ensure!(out.dump.confirm.is_none(), "nothing asked: {:?}", out.dump.confirm);
@@ -3457,6 +3603,8 @@ pub fn login_terminal(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(NEEDS_LOGIN)
         .wait_for(TERMINAL_CHOICE)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         // The login zone is active until its program exits.
         .wait_for(READY)
@@ -3489,6 +3637,8 @@ pub fn login_terminal_fails(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .agent("Fake")
         .wait_for(TERMINAL_CHOICE)
+        .key("tab")
+        .key("space")
         .key("tab")
         .key("enter")
         .wait_for("refusal=\"the login program exited with status 1\"")
@@ -3524,6 +3674,8 @@ pub fn login_terminal_env(ctx: &Ctx) -> Result<Outcome> {
         .call_at(1.0, move |_| scale.eventually(60.0, "the login program's environment", || recorded_env.exists()))
         .wait_for(TERMINAL_CHOICE)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .action("focus_zone_left")
         .wait_for("--- login running method=\"cli-login\" \"Log in from the terminal\"")
@@ -3541,13 +3693,13 @@ pub fn login_terminal_env(ctx: &Ctx) -> Result<Outcome> {
 
 // --- Tool content (OpenSpec change `agents-tool-content`, section 8) -----
 
-/// The zone set's `diff_added` for the `e2e` theme, an added diff line's
-/// background: `ZONE_MUTED` mixed the most, 20%, towards the theme's green
-/// (`ANSI[2]`), since the foreground stays legible on it
-/// (`theme::legible_tint`, decision 11).
-const ZONE_DIFF_ADDED: crate::capture::Rgb = crate::capture::Rgb(0x25, 0x42, 0x2a);
-/// The same towards the theme's red (`ANSI[1]`): `diff_removed`.
-const ZONE_DIFF_REMOVED: crate::capture::Rgb = crate::capture::Rgb(0x45, 0x28, 0x2a);
+/// An added diff line's background in the `e2e` zone set: its `muted`, as
+/// shadcn's Code Block draws an added line (OpenSpec change
+/// `agents-ui-ai-elements`, task 3.5).
+const ZONE_DIFF_ADDED: crate::capture::Rgb = crate::brindle::theme::ZONE_MUTED;
+/// A removed line's: the zone set's `destructive_tint` (shadcn's
+/// `bg-destructive/10`).
+const ZONE_DIFF_REMOVED: crate::capture::Rgb = ZONE_DESTRUCTIVE_TINT;
 
 /// A diff item editing `/w/notes.txt` from apple to banana, as ACP's JSON.
 const NOTES_DIFF: &str = r#"{"type":"diff","path":"/w/notes.txt","oldText":"first\nan apple a day\nlast\n","newText":"first\nan banana a day\nlast\n"}"#;
@@ -4215,7 +4367,7 @@ pub fn tool_page(ctx: &Ctx) -> Result<Outcome> {
 /// A dark profile theme in a light window (ui-theme-tokens' "A profile
 /// theme unlike the window's"): an agent profile with the `e2e` theme in a
 /// `brindle-light` window draws a diff's added and removed lines in the
-/// `e2e` zone set's `diff_added` and `diff_removed`, as an `e2e` window's
+/// `e2e` zone set's `muted` and `destructive_tint`, as an `e2e` window's
 /// agent zone does.
 pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))

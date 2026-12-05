@@ -27,18 +27,23 @@ use gpui::{
 };
 
 use brindle_ui::{
-    ActiveTheme as _, Alert as UiAlert, AlertVariant, BubblePart, Button, ButtonSize, ButtonVariant, Confirmation, ConfirmationAction,
-    ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Loader, Message, MessageFrom, MessageScroller,
-    PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued, Reasoning,
-    Resend as UiResend, Response, RichBlock, Shimmer, TextAreaEvent, Tool, ToolStatus as UiToolStatus, TooltipFor as _,
+    Alert as UiAlert, AlertVariant, BubblePart, Button, ButtonSize, ButtonVariant, Confirmation, ConfirmationAction,
+    ConfirmationState, ConfirmationTone, FocusScope, FocusStops, Icon, ItemKey, Marker, MarkerVariant, Message, MessageFrom,
+    MessageScroller, PageDirection, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptStatus as UiStatus, Queued,
+    Reasoning, Resend as UiResend, Response, RichBlock, TextAreaEvent, Tool, TooltipFor as _, TraceContent, TraceIcon,
+    TraceText, RadioGroup, RadioItem, radio_focused,
 };
 use brindle_ui::{
-    AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
+    AttachmentItem, ContextLimit, ContextValues, FooterItem, MenuItem, Suggestion, SuggestionKey, Suggestions, TextInputBackspace,
     TextInputPaste,
 };
 
-use crate::agent::commands::{Completion, CompletionKey, OptionItem};
-use brindle_ui::{Code, CodeBlock, Diff, IconElement};
+use crate::agent::commands::{Completion, CompletionKey, MenuRow, OptionItem};
+use brindle_ui::MenuEntry;
+use brindle_ui::{Code, CodeBlock, CodeBlockSize, Diff, Sheet};
+use brindle_ui::{
+    Attachment as UiAttachment, AttachmentSize, ChatInset, ChatSurface, Empty, FieldError, PartSpace, chat_inset, drop_frame,
+};
 
 use crate::actions::{
     AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
@@ -49,14 +54,12 @@ use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
 use crate::agent::login::MethodOffer;
 use crate::agent::markdown::{LinkAction, link_action};
 use crate::agent::model::{
-    self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus, Summary,
-    QueueRow, Resend, ShownPart, AttachedState, UsageLevel, UsageNote, WorkingRow, ZoneChoice, EpochSeconds, ShownLimit,
+    self as model, AgentPhase, Attached, Block, BlockBody, Draft, DraftKey, ChatModel, Earlier, LoginRow, MethodChoice, NoOffer, Offer, PlanParts, PromptStatus,
+    QueueRow, Resend, ShownPart, AttachedState, UsageLevel, ContextShown, WorkingRow, ZoneChoice, EpochSeconds,
 };
 use crate::agent::tool::{self, DetailPart};
 use crate::motion::{self, Motion};
-use crate::agent::transcript::{
-    Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome, ToolKind, ToolStatus,
-};
+use crate::agent::transcript::{Attachment, EntryId, NoticeLevel, PermissionKind, PermissionOutcome};
 use crate::agent::{Agent, AgentUpdate, AttachRefused};
 use crate::settings::Settings;
 use crate::links::{self, OpenError, Plan};
@@ -137,8 +140,14 @@ pub fn item_padding(block: &Block) -> (bool, bool) {
 #[cfg(test)]
 pub const CONTINUE: &str = "Continue conversation";
 
+/// The choosing screen's title (gap G16).
+pub const CHOOSE_A_CONVERSATION: &str = "Choose a conversation";
+
 /// The login row's Cancel login button's label.
 pub const CANCEL_LOGIN: &str = "Cancel login";
+
+/// The login questionnaire's submit button's label (G1).
+pub const LOG_IN: &str = "Log in";
 
 /// The login row's title (OpenSpec change `agents-login`, decision 6).
 pub fn login_title(row: &LoginRow) -> Option<SharedString> {
@@ -149,7 +158,30 @@ pub fn login_title(row: &LoginRow) -> Option<SharedString> {
     }
 }
 
-/// What a method's button says under its name: the agent's description
+/// The questionnaire's rows (G1): one per method in the agent's order,
+/// its description under it, a withheld one disabled.
+pub fn login_items(methods: &[MethodChoice]) -> Vec<RadioItem> {
+    methods
+        .iter()
+        .map(|method| RadioItem {
+            key: method.id.clone(),
+            label: method.name.clone(),
+            description: method_description(method),
+            disabled: !method.offer.usable(),
+        })
+        .collect()
+}
+
+/// The method the questionnaire's group has focus on: the chosen one,
+/// else the first usable one (as `RadioGroup` draws it).
+pub fn login_focused(row: &LoginRow, chosen: Option<&SharedString>) -> Option<SharedString> {
+    let LoginRow::Choose { methods, .. } = row else { return None };
+    let enabled: Vec<bool> = methods.iter().map(|method| method.offer.usable()).collect();
+    let chosen = chosen.and_then(|id| methods.iter().position(|method| method.id == *id));
+    radio_focused(&enabled, chosen).map(|at| methods[at].id.clone())
+}
+
+/// What a method's row says under its name: the agent's description
 /// as plain text (backticks kept), then what a terminal login runs and
 /// sets, or why it is withheld.
 pub fn method_description(choice: &MethodChoice) -> Option<SharedString> {
@@ -332,27 +364,79 @@ pub fn draft_key_of(key: &str) -> Option<DraftKey> {
 /// The prompt input's footer for the options under it, each keyed by its
 /// option's id.
 pub fn footer_of(items: &[OptionItem]) -> Vec<FooterItem> {
-    items.iter().map(|item| FooterItem { key: item.id.clone().into(), label: item.label.clone().into() }).collect()
+    items
+        .iter()
+        .map(|item| FooterItem {
+            key: item.id.clone().into(),
+            label: item.label.clone().into(),
+            pressed: item.pressed,
+            choices: item.choices.iter().map(menu_entry_of).collect(),
+        })
+        .collect()
 }
 
-/// The tone a note at `level` is drawn in: a high one warns.
-fn tone_of(level: UsageLevel) -> FooterTone {
-    match level {
-        UsageLevel::Normal => FooterTone::Muted,
-        UsageLevel::High => FooterTone::Warning,
+/// A select's menu row as its dropdown's entry: a group's label, or a
+/// radio item keyed by its value, checked when current.
+fn menu_entry_of(row: &MenuRow) -> MenuEntry {
+    match row {
+        MenuRow::Group(name) => MenuEntry::Label(name.clone().into()),
+        MenuRow::Choice { value, name, description, current } => {
+            let item = MenuItem::new(name.clone()).key(ItemKey::new(value.clone())).checked(*current);
+            MenuEntry::Item(match description {
+                Some(description) => item.description(description.clone()),
+                None => item,
+            })
+        }
     }
 }
 
-/// The prompt input's footer note (OpenSpec changes `agents-session-info`
-/// and `agents-usage-claude`): the usage and cost, then the account's
-/// nearest limit, each part in its own tone; none with neither.
-pub fn footer_note_of(usage: Option<UsageNote>, limit: Option<ShownLimit>) -> Option<FooterNote> {
-    let parts: Vec<FooterPart> = usage
-        .map(|note| FooterPart { label: note.label.into(), tone: tone_of(note.level) })
-        .into_iter()
-        .chain(limit.map(|shown| FooterPart { label: shown.label.into(), tone: tone_of(shown.level) }))
-        .collect();
-    (!parts.is_empty()).then_some(FooterNote { parts })
+/// Whether a level warns.
+fn warns(level: UsageLevel) -> bool {
+    match level {
+        UsageLevel::Normal => false,
+        UsageLevel::High => true,
+    }
+}
+
+/// A share in percent as a bar's, 0 to 1 (the bar clamps it).
+fn share_of(percent: u64) -> f32 {
+    percent as f32 / 100.
+}
+
+/// The prompt input's Context (OpenSpec change `agents-ui-ai-elements`,
+/// decision 9 and G10): the model's [`ContextShown`] as the component's
+/// values.
+pub fn context_values_of(shown: ContextShown) -> ContextValues {
+    let window = shown.window;
+    ContextValues {
+        trigger: shown.trigger.into(),
+        warning: warns(shown.level),
+        counts: window.as_ref().map(|window| window.counts.clone().into()),
+        share: window.and_then(|window| window.percent).map(share_of),
+        cost: shown.cost.map(Into::into),
+        limits: shown
+            .limits
+            .into_iter()
+            .map(|limit| ContextLimit {
+                name: limit.name.into(),
+                label: limit.label.into(),
+                share: share_of(limit.percent),
+                warning: warns(limit.level),
+            })
+            .collect(),
+    }
+}
+
+/// The add button's Attach File… item, as the action is named.
+pub const ATTACH_FILE: &str = "Attach File…";
+
+/// The add button's Paste Image item, as the action is named.
+pub const PASTE_IMAGE: &str = "Paste Image";
+
+/// The add button's menu (decision 8): the zone's Attach File… and Paste
+/// Image, keyed by their names.
+pub fn add_items() -> Vec<MenuItem> {
+    vec![MenuItem::new(ATTACH_FILE).key(ATTACH_FILE), MenuItem::new(PASTE_IMAGE).key(PASTE_IMAGE)]
 }
 
 /// How long the zone waits before drawing its limit again (decision 5):
@@ -461,33 +545,22 @@ pub fn part_gap(block: &Block) -> PartGap {
     }
 }
 
-/// The icon a tool call's row shows: a review's shield (OpenSpec change
-/// `agents-zone-review-fixes`), else its kind's.
-pub fn row_icon(kind: ToolKind, review: bool) -> Icon {
-    if review { Icon::ShieldCheck } else { tool_icon(kind) }
-}
-
-/// The icon a tool call's row shows for its kind.
-pub fn tool_icon(kind: ToolKind) -> Icon {
-    match kind {
-        ToolKind::Read => Icon::FileText,
-        ToolKind::Edit => Icon::Pencil,
-        ToolKind::Delete => Icon::Trash,
-        ToolKind::Move => Icon::Move,
-        ToolKind::Search => Icon::Search,
-        ToolKind::Execute => Icon::Terminal,
-        ToolKind::Think => Icon::Brain,
-        ToolKind::Fetch => Icon::Globe,
-        ToolKind::SwitchMode | ToolKind::Other => Icon::Wrench,
+/// A part's gap as the chat area's spacing.
+fn part_space(gap: PartGap) -> PartSpace {
+    match gap {
+        PartGap::None => PartSpace::None,
+        PartGap::Item => PartSpace::Item,
+        PartGap::Block => PartSpace::Block,
     }
 }
 
-pub fn tool_status(status: ToolStatus) -> UiToolStatus {
-    match status {
-        ToolStatus::Pending => UiToolStatus::Pending,
-        ToolStatus::InProgress => UiToolStatus::Running,
-        ToolStatus::Completed => UiToolStatus::Done,
-        ToolStatus::Failed => UiToolStatus::Failed,
+/// A notice's marker (gap G4): its icon, and whether it is drawn in the
+/// destructive colour (an error, as an error trace line is).
+pub fn notice_marker(level: NoticeLevel) -> (Icon, bool) {
+    match level {
+        NoticeLevel::Info => (Icon::Info, false),
+        NoticeLevel::Warning => (Icon::TriangleAlert, false),
+        NoticeLevel::Error => (Icon::CircleAlert, true),
     }
 }
 
@@ -541,9 +614,13 @@ pub struct AgentView {
     permission_rebuilds: usize,
     /// The login row as the model last gave it.
     login: LoginRow,
-    /// The login row's enabled method buttons, keyed by method id
-    /// (`types R3`).
-    logins: Vec<(SharedString, FocusHandle)>,
+    /// The login questionnaire's chosen method, by id (`types R3`; G1 of
+    /// `agents-ui-ai-elements`), kept across a refresh while offered.
+    login_choice: Option<SharedString>,
+    /// The questionnaire's radio group, one stop.
+    login_group: FocusHandle,
+    /// `Log in`, a stop once a method is chosen.
+    login_submit: FocusHandle,
     /// Cancel login's handle, a stop while a login runs.
     cancel_login: FocusHandle,
     theme: Theme,
@@ -564,6 +641,18 @@ pub struct AgentView {
     /// change, and that moment (OpenSpec change `agents-usage-claude`,
     /// decision 5): one at most, none while no limit shows.
     limit_timer: Option<(EpochSeconds, gpui::Task<()>)>,
+    /// The zone's one sheet (gaps G8, G15): its panel's and its close
+    /// button's handles. It shows the open attachment row, the model's, or
+    /// else `item_sheet`, a tool item `Show all` opened.
+    sheet_panel: FocusHandle,
+    sheet_close: FocusHandle,
+    /// The handle of the attachment row last pressed (`row_from`), which
+    /// the row tracks so closing its sheet gives focus back to it.
+    row_focus: FocusHandle,
+    row_from: Option<(EntryId, usize)>,
+    item_sheet: Option<(EntryId, usize)>,
+    /// What had focus when `item_sheet` opened.
+    sheet_return: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -582,7 +671,12 @@ impl FocusStops for AgentView {
     /// queue row's buttons, the login row's method buttons or its Cancel
     /// login, the pending permissions' buttons, then the stop button while
     /// a turn runs.
+    /// While the zone's sheet is open, its close button alone: focus stays
+    /// inside it (gaps G8, G15).
     fn stops(&self, cx: &App) -> Vec<FocusHandle> {
+        if self.sheet_open(cx) {
+            return vec![self.sheet_close.clone()];
+        }
         let prompt = self.prompt.read(cx);
         let mut stops = vec![prompt.focus_handle(cx)];
         stops.extend(prompt.action_stops());
@@ -606,6 +700,7 @@ impl AgentView {
         prompt.update(cx, |prompt, cx| {
             prompt.set_placeholder("Message the agent", cx);
             prompt.set_held_color(theme.ansi[3].hsla(), cx);
+            prompt.set_add_items(add_items(), cx);
         });
         let count = agent.read(cx).model().item_count();
         let view = cx.weak_entity();
@@ -664,7 +759,9 @@ impl AgentView {
             #[cfg(test)]
             permission_rebuilds: 0,
             login: LoginRow::None,
-            logins: Vec::new(),
+            login_choice: None,
+            login_group: cx.focus_handle(),
+            login_submit: cx.focus_handle(),
             cancel_login: cx.focus_handle(),
             theme,
             font_size_override,
@@ -673,6 +770,12 @@ impl AgentView {
             link_gesture: false,
             pictures: Pictures::default(),
             limit_timer: None,
+            sheet_panel: cx.focus_handle(),
+            sheet_close: cx.focus_handle(),
+            row_focus: cx.focus_handle(),
+            row_from: None,
+            item_sheet: None,
+            sheet_return: None,
             _subscriptions: subscriptions,
         };
         this.refresh(cx);
@@ -724,6 +827,17 @@ impl AgentView {
     /// `queued:send-again`, `queued:discard`, `permission:<entry>:<option>`
     /// or `stop`.
     pub fn focused_stop(&self, window: &Window, cx: &App) -> Option<String> {
+        if self.sheet_close.is_focused(window) {
+            return Some("sheet:close".into());
+        }
+        if self.sheet_panel.is_focused(window) {
+            return Some("sheet".into());
+        }
+        if let Some((entry, index)) = self.row_from
+            && self.row_focus.is_focused(window)
+        {
+            return Some(format!("attachment:{}:{index}", entry.0));
+        }
         if let Some(stop) = self.prompt.read(cx).focused(window, cx) {
             return Some(match stop {
                 PromptFocus::Text => "prompt".into(),
@@ -736,8 +850,14 @@ impl AgentView {
                 PromptFocus::Action(key) => key.to_string(),
             });
         }
-        if let Some((id, _)) = self.logins.iter().find(|(_, handle)| handle.is_focused(window)) {
-            return Some(format!("login:{id}"));
+        if self.login_group.is_focused(window) {
+            return Some(match login_focused(&self.login, self.login_choice.as_ref()) {
+                Some(id) => format!("login:{id}"),
+                None => "login:group".into(),
+            });
+        }
+        if self.login_submit.is_focused(window) {
+            return Some("login:submit".into());
         }
         if self.cancel_login.is_focused(window) {
             return Some("login:cancel".into());
@@ -748,20 +868,141 @@ impl AgentView {
             .map(|((entry, option), _)| format!("permission:{}:{option}", entry.0))
     }
 
-    /// The login row's stops: its enabled method buttons in order, or
-    /// Cancel login while a login runs.
+    /// Whether the zone's sheet shows: an open attachment, or a tool item
+    /// `Show all` opened that is still there.
+    fn sheet_open(&self, cx: &App) -> bool {
+        let model = self.agent.read(cx).model();
+        model.open_attachment().is_some()
+            || self.item_sheet.is_some_and(|(entry, item)| model.tool_whole(entry, item).is_some())
+    }
+
+    /// A press on an attachment's row (gap G15): the row opens in the
+    /// zone's sheet, closing what it showed, focus going into the sheet; a
+    /// press on the open row closes it, focus staying on the row.
+    fn press_attached(&mut self, entry: EntryId, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.item_sheet = None;
+        self.sheet_return = None;
+        self.row_from = Some((entry, index));
+        self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
+        if self.agent.read(cx).model().open_row() == Some((entry, index)) {
+            window.focus(&self.sheet_panel);
+        } else {
+            window.focus(&self.row_focus);
+        }
+        cx.notify();
+    }
+
+    /// `Show all` on tool entry `entry`'s item `item` (gap G8): the whole
+    /// item in the zone's sheet, closing an open attachment, focus going
+    /// into the sheet and back, on closing, to what had it.
+    fn show_item(&mut self, entry: EntryId, item: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((open, index)) = self.agent.read(cx).model().open_row() {
+            self.agent.update(cx, |agent, cx| agent.press_row(open, index, cx));
+        }
+        if !self.sheet_panel.is_focused(window) && !self.sheet_close.is_focused(window) {
+            self.sheet_return = window.focused(cx);
+        }
+        self.item_sheet = Some((entry, item));
+        window.focus(&self.sheet_panel);
+        cx.notify();
+    }
+
+    /// Escape, the close button or a press outside the sheet: an
+    /// attachment's closes, focus going back to its row; a tool item's
+    /// closes, focus going back to what had it when it opened (else the
+    /// prompt).
+    fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((entry, index)) = self.agent.read(cx).model().open_row() {
+            self.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx));
+            window.focus(&self.row_focus);
+        } else if self.item_sheet.take().is_some() {
+            let back = self.sheet_return.take().unwrap_or_else(|| self.prompt.read(cx).focus_handle(cx));
+            window.focus(&back);
+        }
+        window.prevent_default();
+        cx.notify();
+    }
+
+    /// The zone's sheet, while it is open.
+    fn sheet(&self, cx: &mut Context<Self>) -> Option<Sheet> {
+        let code_font = Settings::get(cx).font().family;
+        let view = cx.weak_entity();
+        let model = self.agent.read(cx).model();
+        let sheet = if let Some((_, _, attachment, state)) = model.open_attachment() {
+            let (name, description) = match attachment {
+                Attachment::Image { name, kind, bytes, .. } => (name.clone(), format!("{kind} \u{b7} {}", model::size(*bytes))),
+                Attachment::Text { name, bytes, .. } => (name.clone(), model::size(*bytes)),
+                Attachment::Link { name, path } => (name.clone(), path.clone()),
+            };
+            let picture = match state {
+                AttachedState::Image(bytes) => self.pictures.get(bytes),
+                AttachedState::Closed
+                | AttachedState::Loading { .. }
+                | AttachedState::Text { .. }
+                | AttachedState::Gone(_)
+                | AttachedState::Undrawable => None,
+            };
+            Sheet::new("agent-sheet", name.clone())
+                .description(description)
+                .children(attached_sheet_content(&name, state, picture, &code_font))
+        } else {
+            let (entry, item) = self.item_sheet?;
+            let whole = model.tool_whole(entry, item)?;
+            let copying = view.clone();
+            let content = match &whole {
+                tool::WholeItem::Diff { head, rows } => Diff::new("agent-sheet-diff", rows.iter().cloned())
+                    .font(code_font.clone())
+                    .header(head.op.clone(), head.path.clone(), head.from.clone())
+                    .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
+                    .into_any_element(),
+                tool::WholeItem::Output { code, .. } => CodeBlock::new("agent-sheet-output", code.clone())
+                    .size(CodeBlockSize::Sm)
+                    .font(code_font.clone())
+                    .on_copy(move |_, _, cx| copy_tool_item(&copying, entry, item, cx))
+                    .into_any_element(),
+            };
+            Sheet::new("agent-sheet", whole.title()).description(whole.description()).child(content)
+        };
+        Some(
+            sheet
+                .focus(&self.sheet_panel)
+                .close_focus(&self.sheet_close)
+                .on_close(move |window, cx| {
+                    view.update(cx, |view, cx| view.close_sheet(window, cx)).ok();
+                }),
+        )
+    }
+
+    /// The login row's stops (G1): the questionnaire's group while a
+    /// method is usable, then `Log in` once one is chosen; Cancel login
+    /// while a login runs.
     fn login_stops(&self) -> Vec<FocusHandle> {
         match &self.login {
             LoginRow::None => Vec::new(),
-            LoginRow::Choose { .. } => self.logins.iter().map(|(_, handle)| handle.clone()).collect(),
+            LoginRow::Choose { methods, .. } => {
+                let mut stops = Vec::new();
+                if methods.iter().any(|method| method.offer.usable()) {
+                    stops.push(self.login_group.clone());
+                }
+                if self.login_choice.is_some() {
+                    stops.push(self.login_submit.clone());
+                }
+                stops
+            }
             LoginRow::Running { .. } => vec![self.cancel_login.clone()],
         }
     }
 
-    /// The login row's method `id`'s focus handle, while it is a stop.
+    /// The questionnaire's group and `Log in` handles.
     #[cfg(test)]
-    pub fn login_handle(&self, id: &str) -> Option<&FocusHandle> {
-        self.logins.iter().find(|(own, _)| own.as_ref() == id).map(|(_, handle)| handle)
+    pub fn login_handles(&self) -> (FocusHandle, FocusHandle) {
+        (self.login_group.clone(), self.login_submit.clone())
+    }
+
+    /// The questionnaire's chosen method.
+    #[cfg(test)]
+    pub fn login_choice(&self) -> Option<&SharedString> {
+        self.login_choice.as_ref()
     }
 
     /// Cancel login's handle.
@@ -805,7 +1046,7 @@ impl AgentView {
     /// The size the conversation and the prompt are drawn at: the
     /// profile's font size, else the terminal size in effect (zoom
     /// included).
-    pub fn text_size(&self, cx: &App) -> Pixels {
+    pub fn font_size(&self, cx: &App) -> Pixels {
         Settings::get(cx).font_size(self.font_size_override)
     }
 
@@ -851,11 +1092,20 @@ impl AgentView {
                 let id = id.to_string();
                 self.agent.update(cx, |agent, cx| agent.footer_pressed(&id, cx));
             }
+            PromptInputEvent::FooterChoice { item, choice } => {
+                let (item, choice) = (item.to_string(), choice.to_string());
+                self.agent.update(cx, |agent, cx| agent.footer_chose(&item, &choice, cx));
+            }
             PromptInputEvent::RemoveAttachment(key) => {
                 if let Some(key) = draft_key_of(key) {
                     self.agent.update(cx, |agent, cx| agent.remove_attachment(key, cx));
                 }
             }
+            PromptInputEvent::Add(key) => match key.as_ref() {
+                ATTACH_FILE => self.agent.update(cx, |agent, cx| agent.ask_attach_file(cx)),
+                PASTE_IMAGE => self.paste_image_now(cx),
+                _ => {}
+            },
             PromptInputEvent::Action(key) => {
                 let choice = [ZoneChoice::Continue, ZoneChoice::Conversations, ZoneChoice::New]
                     .into_iter()
@@ -938,27 +1188,28 @@ impl AgentView {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let agent = self.agent.read(cx);
         let state = prompt_state(agent.model(), &agent.offer(cx));
+        let choosing = agent.model().is_choosing();
         let pending = agent.model().pending_permissions();
         let login = agent.model().login_row();
-        let mut kept = std::mem::take(&mut self.logins);
-        if let LoginRow::Choose { methods, .. } = &login {
-            for choice in methods.iter().filter(|choice| choice.offer.usable()) {
-                let handle = match kept.iter().position(|(own, _)| *own == choice.id) {
-                    Some(at) => kept.swap_remove(at).1,
-                    None => cx.focus_handle(),
-                };
-                self.logins.push((choice.id.clone(), handle));
-            }
+        let choice = model::kept_login_choice(self.login_choice.as_ref(), &login);
+        // A stop that goes takes its handle with it, as a method's button
+        // did, so focus left on it is let go (`sync` hands it back).
+        if self.login_choice.is_some() && choice.is_none() {
+            self.login_submit = cx.focus_handle();
         }
+        if matches!(self.login, LoginRow::Choose { .. }) && !matches!(login, LoginRow::Choose { .. }) {
+            self.login_group = cx.focus_handle();
+        }
+        self.login_choice = choice;
         self.login = login;
         let suggestions = agent.model().completion().map(suggestions_of);
         let footer = footer_of(&agent.model().option_items());
         // The limits' resets are wall time: the clock is read here, once,
         // and the model's note takes it (`fcis R2`).
         let clock = wall_clock();
-        let limits = agent.model().limits_note(EpochSeconds(clock.as_secs()));
-        let next_change = limits.as_ref().and_then(|view| view.next_change);
-        let note = footer_note_of(agent.model().usage_note(), limits.and_then(|view| view.shown));
+        let now = EpochSeconds(clock.as_secs());
+        let next_change = agent.model().limits_note(now).and_then(|view| view.next_change);
+        let context = agent.model().context(now).map(context_values_of);
         let wanted = agent.model().drawn_images();
         let pictures = &self.pictures;
         let attachments = attachment_items(agent.model().attachments(), |bytes| pictures.get(bytes));
@@ -971,9 +1222,12 @@ impl AgentView {
             prompt.set_attachments(attachments, cx);
             prompt.set_reason(state.reason, cx);
             prompt.set_actions(prompt_actions(&state.actions), cx);
+            // G16: a choosing agent's reason and buttons are the empty
+            // state's, in the conversation's place.
+            prompt.set_actions_shown(!choosing, cx);
             prompt.set_suggestions(suggestions, cx);
             prompt.set_footer(footer, cx);
-            prompt.set_footer_note(note, cx);
+            prompt.set_context(context, cx);
         });
         self.time_limit(next_change, clock, cx);
         // The set (16 requests at most) as the handles were built from:
@@ -1116,6 +1370,10 @@ impl AgentView {
     /// `agent_paste_image`: the clipboard's image is attached whatever else
     /// it holds, or the notice line says why not.
     fn paste_image(&mut self, _: &AgentPasteImage, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_image_now(cx);
+    }
+
+    fn paste_image_now(&mut self, cx: &mut Context<Self>) {
         match model::paste_plan(clipboard_of(cx.read_from_clipboard()), true) {
             model::Paste::Image(draft) => {
                 self.agent.update(cx, |agent, cx| agent.attach_draft(draft, model::PASTED_IMAGE, cx));
@@ -1202,7 +1460,6 @@ impl AgentView {
             return None;
         }
         let open = plans.open();
-        let muted = cx.ui_theme().muted_foreground;
         let code_font = Settings::get(cx).font().family;
         let blocks = plans.plans().iter().map(|shown| {
             let id = shown.id().to_string();
@@ -1217,12 +1474,8 @@ impl AgentView {
                     let plan = Some(plan_id.clone());
                     dismissed.update(cx, |agent, cx| agent.dismiss_plan(plan, cx)).ok();
                 });
-            let block = match &shown.summary {
-                Summary::Items { done, total, current } => {
-                    block.progress(format!("{done} of {total}")).current(current.clone().map(Into::into))
-                }
-                Summary::Markdown { title } => block.current(Some(title.clone().into())),
-            };
+            let (title, progress) = shown.summary.line();
+            let block = block.title(title).when_some(progress, |block, progress| block.progress(progress));
             if !open {
                 return block;
             }
@@ -1241,43 +1494,46 @@ impl AgentView {
                 })),
                 PlanParts::Markdown { parts, path, .. } => block
                     .child(response(view, element("text"), parts.iter().map(|part| part.block.clone()), code_font.clone()))
-                    .children(path.clone().map(|path| {
-                        div().text_size(gpui::rems(0.75)).text_color(muted).font_family(code_font.clone()).child(path)
-                    })),
+                    .children(path.clone().map(|path| TraceText::new(path).font(code_font.clone()))),
             };
-            block.children(
-                model::left_out(&shown.parts)
-                    .map(|line| div().text_size(gpui::rems(0.75)).text_color(muted).child(line)),
-            )
+            block.children(model::left_out(&shown.parts).map(TraceText::new))
         });
         Some(div().debug_selector(|| "agent-plans".into()).flex().flex_col().gap_1().children(blocks))
     }
 
-    fn login_row(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+    fn login_row(&self, view: WeakEntity<AgentView>, cx: &App) -> Option<impl IntoElement + use<>> {
         let title = login_title(&self.login)?;
         let note = self.agent.read(cx).model().login_note().map(str::to_string);
-        let error = self.theme.ansi[1].hsla();
         let mut row = Confirmation::new("agent-login", title, ConfirmationState::Requested);
         match &self.login {
             LoginRow::None => return None,
             LoginRow::Choose { methods, .. } => {
-                for choice in methods {
-                    let mut action = ConfirmationAction::new(choice.name.clone())
-                        .key(ItemKey::new(choice.id.clone()))
-                        .disabled(!choice.offer.usable());
-                    if let Some(description) = method_description(choice) {
-                        action = action.description(description);
-                    }
-                    if let Some((_, handle)) = self.logins.iter().find(|(id, _)| *id == choice.id) {
-                        action = action.focus(handle);
-                    }
-                    row = row.action(action);
-                }
+                // G1: a questionnaire, a radio group of the methods (one
+                // stop), then `Log in`, available once one is chosen.
+                let chosen = self.login_choice.clone();
+                let group = RadioGroup::new("agent-login-methods", &self.login_group, login_items(methods))
+                    .chosen(chosen.clone())
+                    .on_choose(move |id, _, cx| {
+                        let id = id.clone();
+                        view.update(cx, |view, cx| {
+                            view.login_choice = Some(id);
+                            cx.notify();
+                        })
+                        .ok();
+                    });
                 let agent = self.agent.downgrade();
-                row = row.on_action(move |key: &ItemKey, _, cx| {
-                    let method = key.as_str().to_string();
-                    agent.update(cx, |agent, cx| agent.choose_login(&method, cx)).ok();
-                });
+                let submit = Button::new("agent-login-submit", LOG_IN)
+                    .size(ButtonSize::Sm)
+                    .disabled(chosen.is_none())
+                    .focus(&self.login_submit)
+                    .on_click(move |_, _, cx| {
+                        if let Some(method) = chosen.clone() {
+                            agent.update(cx, |agent, cx| agent.choose_login(&method, cx)).ok();
+                        }
+                    });
+                row = row
+                    .child(div().debug_selector(|| "agent-login-methods".into()).child(group))
+                    .child(div().debug_selector(|| "agent-login-submit".into()).flex().child(submit));
             }
             LoginRow::Running { .. } => {
                 row = row.action(ConfirmationAction::new(CANCEL_LOGIN).key("cancel").focus(&self.cancel_login));
@@ -1287,10 +1543,44 @@ impl AgentView {
                 });
             }
         }
-        let row = row.children(note.map(|note| {
-            div().debug_selector(|| "agent-login-note".into()).text_color(error).whitespace_normal().child(note)
-        }));
+        let row = row.children(note.map(|note| div().debug_selector(|| "agent-login-note".into()).child(FieldError::new(note))));
         Some(div().debug_selector(|| "agent-login".into()).child(row))
+    }
+
+    /// The choosing screen (gap G16): while the agent waits for a
+    /// conversation to be chosen, an Empty in the conversation's place,
+    /// `Choose a conversation`, the reason, and the prompt input's buttons
+    /// as its content, keeping their handles, so their stops and order.
+    fn choosing_screen(&self, view: WeakEntity<AgentView>, cx: &App) -> Option<impl IntoElement + use<>> {
+        if !self.agent.read(cx).model().is_choosing() {
+            return None;
+        }
+        let prompt = self.prompt.read(cx);
+        let buttons = prompt.actions().iter().enumerate().filter_map(|(ix, action)| {
+            let handle = prompt.action_handle(&action.key)?;
+            let (view, key) = (view.clone(), action.key.clone());
+            let id = ElementId::Name(format!("agent-choosing-{ix}").into());
+            Some(
+                Button::new(id, action.label.clone())
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .focus(handle)
+                    .on_click(move |_, _, cx| {
+                        let event = PromptInputEvent::Action(key.clone());
+                        view.update(cx, |view, cx| view.on_prompt(&event, cx)).ok();
+                    }),
+            )
+        });
+        let mut empty = Empty::new(CHOOSE_A_CONVERSATION).icon(Icon::FileText);
+        if let Some(reason) = prompt.reason() {
+            empty = empty.description(reason.clone());
+        }
+        Some(
+            div()
+                .debug_selector(|| "agent-choosing".into())
+                .size_full()
+                .child(empty.child(div().debug_selector(|| "agent-choosing-buttons".into()).flex().gap_2().children(buttons))),
+        )
     }
 
     /// The alert for the zone's phase: its text, the agent's own words in
@@ -1318,7 +1608,7 @@ impl AgentView {
                         )
                     })
                     .when_some(alert.mono, |a, line| {
-                        a.child(div().debug_selector(|| "agent-alert-mono".into()).font_family(mono).child(line))
+                        a.child(div().debug_selector(|| "agent-alert-mono".into()).child(TraceText::new(line).font(mono)))
                     }),
             ),
         )
@@ -1342,26 +1632,49 @@ fn render_block(view: &WeakEntity<AgentView>, ix: usize, cx: &mut App) -> gpui::
         .filter(|((entry, _), _)| *entry == block.entry)
         .map(|((_, option), handle)| (option.clone(), handle.clone()))
         .collect();
-    let colors = (this.theme.ansi[1].hsla(), this.theme.ansi[3].hsla());
     let code_font = Settings::get(cx).font().family;
-    // A long diff's or output's runs read as one frame.
-    let below = if let BlockBody::ToolDetail(part) = &block.body
-        && let Some(Block { body: BlockBody::ToolDetail(next), .. }) = this.agent.read(cx).model().blocks().get(ix + 1)
-        && next.entry == part.entry
+    // The row an attachment sheet was opened from holds the focus to give
+    // back (gap G15).
+    let row_focus = if let BlockBody::Attached { index, .. } = &block.body
+        && this.row_from == Some((block.entry, *index))
     {
-        tool::continues_into(&part.part, Some(&next.part))
-    } else {
-        false
-    };
-    let muted = cx.ui_theme().muted_foreground;
-    let picture = if let BlockBody::Attached { state: AttachedState::Image(bytes), .. } = &block.body {
-        this.pictures.get(bytes)
+        Some(this.row_focus.clone())
     } else {
         None
     };
-    let body = block_element(view.clone(), &block, &handles, colors, code_font, (below, muted), picture);
+    let body = block_element(
+        view.clone(),
+        &block,
+        &handles,
+        code_font,
+        (
+            row_focus,
+            LineMotion {
+                working: this.agent.read(cx).model().working_row().is_some(),
+                last: ix + 1 == blocks,
+                step: Motion::step(cx),
+            },
+        ),
+    );
     let (top, bottom) = item_padding(&block);
-    div().px_3().when(top, |d| d.pt_1()).when(bottom, |d| d.pb_1()).w_full().child(body).into_any_element()
+    chat_inset(ChatInset::Item { top, bottom }).child(body).into_any_element()
+}
+
+/// What a block's trace line needs to move: whether the turn works,
+/// whether the block is the conversation's last, and the motion clock's
+/// step.
+#[derive(Clone, Copy)]
+struct LineMotion {
+    working: bool,
+    last: bool,
+    step: u32,
+}
+
+impl LineMotion {
+    /// A running line's spinner step and shimmer position for `title`.
+    fn running(self, title: &str) -> (u32, f32) {
+        (motion::spinner_step(self.step), motion::shimmer_position(self.step, title.chars().count()))
+    }
 }
 
 /// The Earlier row's words.
@@ -1376,51 +1689,31 @@ fn earlier_row(view: &WeakEntity<AgentView>, cx: &mut App) -> gpui::AnyElement {
     let Some(entity) = view.upgrade() else { return div().into_any_element() };
     let this = entity.read(cx);
     let (earlier, agent) = (this.earlier.clone(), this.agent.downgrade());
-    let tokens = cx.ui_theme();
-    let row = div()
-        .debug_selector(|| "agent-earlier".into())
-        .px_3()
-        .py_2()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .text_size(gpui::rems(0.875))
-        .text_color(tokens.muted_foreground);
-    match earlier {
-        Earlier::None => row.into_any_element(),
-        Earlier::Available { .. } => row.child(EARLIER_MESSAGES).into_any_element(),
-        Earlier::Loading { .. } => row
-            .child(Loader::new().step(motion::loader_step(Motion::step(cx))).color(tokens.muted_foreground))
-            .child(EARLIER_MESSAGES)
-            .into_any_element(),
-        Earlier::Failed { why, .. } => row
-            .id("agent-earlier")
-            .cursor_pointer()
-            .whitespace_normal()
-            .text_color(tokens.destructive)
-            .child(format!("Earlier messages couldn't be loaded: {why}"))
-            .on_click(move |_, _, cx| {
+    let marker = match earlier {
+        Earlier::None => {
+            return div().debug_selector(|| "agent-earlier".into()).into_any_element();
+        }
+        Earlier::Available { .. } => Marker::new(EARLIER_MESSAGES).variant(MarkerVariant::Separator),
+        Earlier::Loading { .. } => Marker::new(EARLIER_MESSAGES)
+            .variant(MarkerVariant::Separator)
+            .spinner(motion::spinner_step(Motion::step(cx))),
+        Earlier::Failed { why, .. } => Marker::new(format!("Earlier messages couldn't be loaded: {why}"))
+            .variant(MarkerVariant::Separator)
+            .icon(Icon::CircleAlert)
+            .destructive(true)
+            .on_press(move |_, cx| {
                 agent.update(cx, |agent, cx| agent.retry_fetch(cx)).ok();
-            })
-            .into_any_element(),
-    }
+            }),
+    };
+    chat_inset(ChatInset::Marker).child(marker.debug_selector("agent-earlier")).into_any_element()
 }
 
-/// The working row (decision 2): its words shimmering at the motion
-/// clock's `step`, muted, padded as a list item.
+/// The working row (decision 2): a marker, its words shimmering at the
+/// motion clock's `step`.
 fn working_row(row: &WorkingRow, step: u32) -> gpui::AnyElement {
     let text = row.text();
     let position = motion::shimmer_position(step, text.chars().count());
-    div()
-        .debug_selector(|| "agent-working".into())
-        .px_3()
-        .py_1()
-        .w_full()
-        .text_size(gpui::rems(0.875))
-        .child(Shimmer::new(text).position(position))
-        .into_any_element()
+    chat_inset(ChatInset::Working).child(Marker::new(text).shimmer(position).debug_selector("agent-working")).into_any_element()
 }
 
 /// Rich-text `blocks` as a [`Response`] in `code_font`, its links acting
@@ -1452,41 +1745,43 @@ fn copy_tool_item(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, cx:
     }
 }
 
+/// `Show all` on a tool item's detail (gap G8).
+fn show_all(view: &WeakEntity<AgentView>, entry: EntryId, item: usize, window: &mut Window, cx: &mut App) {
+    view.update(cx, |view, cx| view.show_item(entry, item, window, cx)).ok();
+}
+
 /// One part of a tool call's detail (`agents-tool-content` decision 10):
 /// a text item as a response, a run of a diff's lines as a [`Diff`], a run
 /// of an output's or a raw value as a [`CodeBlock`], the locations as a
-/// muted list, a mark in muted words. `below`: the part's frame goes on
-/// into the next block.
+/// muted list, a mark in muted words.
+/// A long diff or output shows its first or last lines and `Show all`.
 fn detail_element(
     view: &WeakEntity<AgentView>,
     id: ElementId,
     shown: &ShownPart,
-    below: bool,
     code_font: &SharedString,
-    muted: gpui::Hsla,
 ) -> gpui::AnyElement {
     let entry = shown.entry;
     match &shown.part {
         DetailPart::Text { .. } => {
             response(view.clone(), id, shown.text.iter().cloned(), code_font.clone()).into_any_element()
         }
-        DetailPart::Diff { item, head, rows } => {
-            let (view, item) = (view.clone(), *item);
-            let diff = Diff::new(id, rows.iter().cloned()).font(code_font.clone()).joined(head.is_none(), below);
-            match head {
-                Some(head) => diff
-                    .header(head.op.clone(), head.path.clone(), head.from.clone())
-                    .on_copy(move |_, cx| copy_tool_item(&view, entry, item, cx))
-                    .into_any_element(),
-                None => diff.into_any_element(),
-            }
-        }
-        DetailPart::Output { item, head, code } => {
-            let (view, item) = (view.clone(), *item);
-            CodeBlock::new(id, code.clone())
+        DetailPart::Diff { item, head, rows, more } => {
+            let (copying, showing, item) = (view.clone(), view.clone(), *item);
+            Diff::new(id, rows.iter().cloned())
                 .font(code_font.clone())
-                .joined(head.is_none(), below)
-                .on_copy(move |_, _, cx| copy_tool_item(&view, entry, item, cx))
+                .header(head.op.clone(), head.path.clone(), head.from.clone())
+                .on_copy(move |_, cx| copy_tool_item(&copying, entry, item, cx))
+                .when(*more, |diff| diff.show_all(move |window, cx| show_all(&showing, entry, item, window, cx)))
+                .into_any_element()
+        }
+        DetailPart::Output { item, code, more, .. } => {
+            let (copying, showing, item) = (view.clone(), view.clone(), *item);
+            CodeBlock::new(id, code.clone())
+                .size(CodeBlockSize::Sm)
+                .font(code_font.clone())
+                .on_copy(move |_, _, cx| copy_tool_item(&copying, entry, item, cx))
+                .when(*more, |block| block.show_all(move |window, cx| show_all(&showing, entry, item, window, cx)))
                 .into_any_element()
         }
         DetailPart::Title { code } => CodeBlock::new(id, code.clone())
@@ -1506,18 +1801,14 @@ fn detail_element(
                 .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
                 .into_any_element()
         }
+        // Nested location lines, muted, in the code family.
         DetailPart::Locations { lines } => div()
             .debug_selector(|| "agent-tool-locations".into())
             .flex()
             .flex_col()
-            .text_size(gpui::rems(0.75))
-            .text_color(muted)
-            .font_family(code_font.clone())
-            .children(lines.iter().cloned())
+            .children(lines.iter().map(|line| TraceText::new(line.clone()).font(code_font.clone())))
             .into_any_element(),
-        DetailPart::Mark { text } => {
-            div().text_size(gpui::rems(0.75)).text_color(muted).child(text.clone()).into_any_element()
-        }
+        DetailPart::Mark { text } => TraceText::new(text.clone()).into_any_element(),
     }
 }
 
@@ -1525,10 +1816,8 @@ fn block_element(
     view: WeakEntity<AgentView>,
     block: &Block,
     handles: &[(SharedString, FocusHandle)],
-    (error, warning): (gpui::Hsla, gpui::Hsla),
     code_font: SharedString,
-    (below, muted): (bool, gpui::Hsla),
-    picture: Option<Arc<gpui::Image>>,
+    (row_focus, motion): (Option<FocusHandle>, LineMotion),
 ) -> gpui::AnyElement {
     let entry = block.entry;
     let id = |what: &str| ElementId::Name(format!("agent-{what}-{}-{}", entry.0, block.part).into());
@@ -1551,10 +1840,8 @@ fn block_element(
         Message::new(id("message"), from)
             .part(bubble_part(block.part, block.last))
             .child(
-                div()
+                chat_inset(ChatInset::Part(part_space(gap)))
                     .debug_selector(|| "agent-message-content".into())
-                    .when(gap == PartGap::Block, |d| d.pt_3())
-                    .when(gap == PartGap::Item, |d| d.pt_1())
                     .child(div().debug_selector(move || format!("agent-part {}-{part}", entry.0)).child(content)),
             )
             .action(div().debug_selector(|| "agent-message-copy".into()).child(copy))
@@ -1568,27 +1855,34 @@ fn block_element(
         }
         BlockBody::Thought { blocks, open } => {
             let content = response(view.clone(), id("thought-response"), blocks.iter().cloned(), code_font);
+            // Streaming: the conversation's last block while the turn works.
             Reasoning::new(id("thought"), *open)
-                .label("Thought")
+                .when(motion.working && motion.last, |thought| {
+                    let (step, position) = motion.running(brindle_ui::THINKING);
+                    thought.running(step, position)
+                })
                 .on_toggle(move |_, _, cx| {
                     view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_thought(entry, cx))).ok();
                 })
                 .child(content)
                 .into_any_element()
         }
-        BlockBody::Tool { kind, title, status, summary, review, state } => {
-            Tool::new(row_icon(*kind, *review), title.clone(), tool_status(*status))
-                .id(id("tool"))
-                .when_some(summary.clone(), |tool, summary| tool.summary(summary))
-                .open(state.open())
-                .on_toggle(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_tool(entry, cx))).ok();
-                })
-                .into_any_element()
-        }
-        BlockBody::ToolDetail(shown) => {
-            div().pt_1().child(detail_element(&view, id("detail"), shown, below, &code_font, muted)).into_any_element()
-        }
+        BlockBody::Tool { kind, title, status, summary, review, exit_failed, state } => Tool::new(
+            TraceIcon::Icon(tool::tool_icon(*kind, *review)),
+            title.clone(),
+            tool::trace_status(*status, *exit_failed, motion.working),
+        )
+        .id(id("tool"))
+        .when_some(summary.clone(), |tool, summary| tool.summary(summary))
+        .shimmer(motion.running(title).1)
+        .open(state.open())
+        .on_toggle(move |_, _, cx| {
+            view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.toggle_tool(entry, cx))).ok();
+        })
+        .into_any_element(),
+        BlockBody::ToolDetail(shown) => TraceContent::new()
+            .child(detail_element(&view, id("detail"), shown, &code_font))
+            .into_any_element(),
         BlockBody::Permission { title, options, outcome, detail, .. } => {
             let state = match outcome {
                 None => ConfirmationState::Requested,
@@ -1615,9 +1909,8 @@ fn block_element(
             // A pending request shows its call's detail inside its alert,
             // between the title and the buttons.
             let parts = detail.iter().enumerate().map(|(k, shown)| {
-                let below = tool::continues_into(&shown.part, detail.get(k + 1).map(|next| &next.part));
                 let id = ElementId::Name(format!("agent-permission-detail-{}-{k}", entry.0).into());
-                detail_element(&view, id, shown, below, &code_font, muted)
+                detail_element(&view, id, shown, &code_font)
             });
             let parts: Vec<gpui::AnyElement> = parts.collect();
             confirmation
@@ -1632,20 +1925,15 @@ fn block_element(
                 .into_any_element()
         }
         BlockBody::Notice { level, text } => {
-            let color = match level {
-                NoticeLevel::Info => None,
-                NoticeLevel::Warning => Some(warning),
-                NoticeLevel::Error => Some(error),
-            };
-            div()
-                .text_size(gpui::rems(0.75))
-                .opacity(if color.is_some() { 1. } else { 0.7 })
-                .when_some(color, |d, color| d.text_color(color))
-                .child(text.clone())
+            let (icon, destructive) = notice_marker(*level);
+            Marker::new(text.clone())
+                .icon(icon)
+                .destructive(destructive)
+                .debug_selector("agent-notice")
                 .into_any_element()
         }
-        BlockBody::Attached { index, attachment, state } => {
-            let content = attached_element(view.clone(), entry, *index, attachment, state, picture, &code_font, muted);
+        BlockBody::Attached { index, attachment, .. } => {
+            let content = attached_element(view.clone(), entry, *index, attachment, row_focus);
             message(view, MessageFrom::User, content)
         }
     }
@@ -1656,75 +1944,78 @@ const PICTURE_HEIGHT: f32 = 24.;
 
 /// A user message's attachment, inside its bubble under its text (OpenSpec
 /// changes `agents-prompt-context`, decision 9, and `agents-prompt-images`):
-/// a link as its path; a kept text or image as a row with its name and
-/// size, which a press opens and closes, and under it the text as code
-/// (its first 256 KiB, with a line saying how long the whole is) or the
-/// picture scaled whole into the message's width and at most
-/// [`PICTURE_HEIGHT`] tall, how much came while it loads, or why it is gone
-/// or can't be drawn. Nothing in it moves, and the row is no keyboard stop.
-#[allow(clippy::too_many_arguments)]
+/// a link as an `sm` Attachment, its path the description; a kept text or
+/// image as one with its size, which a press opens in the zone's sheet and
+/// a second press closes (gap G15). The press focuses the row, which is no
+/// tab stop, so closing the sheet gives focus back to it (`row_focus`: the
+/// handle of the row the sheet was opened from).
 fn attached_element(
     view: WeakEntity<AgentView>,
     entry: EntryId,
     index: usize,
     attachment: &Attachment,
-    state: &AttachedState,
-    picture: Option<Arc<gpui::Image>>,
-    code_font: &SharedString,
-    muted: gpui::Hsla,
+    row_focus: Option<FocusHandle>,
 ) -> gpui::AnyElement {
     let id = |what: &str| ElementId::Name(format!("agent-attached-{what}-{}-{index}", entry.0).into());
-    let line = |icon: Icon, name: String, detail: String| {
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .text_size(gpui::rems(0.75))
-            .child(IconElement::new(icon).size(gpui::rems(0.875)).color(muted))
-            .child(div().min_w_0().truncate().child(name))
-            .child(div().flex_none().text_color(muted).child(detail))
+    let shown = |icon: Icon, name: String, detail: String| {
+        UiAttachment::new(id("attachment"), icon, name).description(detail).size(AttachmentSize::Sm)
     };
     match attachment {
-        Attachment::Link { path, name } => {
-            line(Icon::FileText, name.clone(), path.clone()).debug_selector(|| "agent-attached-link".into()).into_any_element()
-        }
+        Attachment::Link { path, name } => div()
+            .debug_selector(|| "agent-attached-link".into())
+            .flex()
+            .child(shown(Icon::FileText, name.clone(), path.clone()))
+            .into_any_element(),
         Attachment::Text { name, bytes, .. } | Attachment::Image { name, bytes, .. } => {
             let (icon, detail, selector) = match attachment {
                 Attachment::Image { kind, .. } => (Icon::Image, format!("{kind} · {}", model::size(*bytes)), "agent-attached-image"),
                 Attachment::Text { .. } | Attachment::Link { .. } => (Icon::Terminal, model::size(*bytes), "agent-attached-text"),
             };
-            let open = state.open();
-            let row = line(icon, name.clone(), detail)
+            div()
                 .id(id("row"))
                 .debug_selector(move || selector.into())
+                .flex()
                 .cursor_pointer()
-                .child(IconElement::new(Icon::ChevronDown).size(gpui::rems(0.75)).color(muted).turn(if open { 0.5 } else { 0. }))
-                .on_click(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.agent.update(cx, |agent, cx| agent.press_row(entry, index, cx))).ok();
-                });
-            let words = |text: String| div().text_size(gpui::rems(0.75)).text_color(muted).child(text).into_any_element();
-            let below = match state {
-                AttachedState::Closed => Vec::new(),
-                AttachedState::Loading { got, total } => vec![words(model::loading_text(*got, *total))],
-                AttachedState::Text { text, total } => {
-                    let code = CodeBlock::new(id("code"), Code::new(Some(name.clone().into()), text.clone()))
-                        .font(code_font.clone())
-                        .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
-                        .into_any_element();
-                    let line = model::long_text_line(text.len() as u64, *total).map(|line| {
-                        div()
-                            .debug_selector(|| "agent-attached-long".into())
-                            .child(words(line))
-                            .into_any_element()
-                    });
-                    std::iter::once(code).chain(line).collect()
-                }
-                AttachedState::Image(bytes) => vec![picture_element(id("picture"), bytes, picture)],
-                AttachedState::Gone(why) => vec![words(why.clone())],
-                AttachedState::Undrawable => vec![words(model::UNDRAWABLE.into())],
-            };
-            div().flex().flex_col().gap_1().child(row).children(below).into_any_element()
+                .when_some(row_focus, |row, handle| row.track_focus(&handle))
+                .child(shown(icon, name.clone(), detail))
+                // The press takes no focus from the zone's press rule: the
+                // row's own handler focuses what it should.
+                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |view, cx| view.press_attached(entry, index, window, cx)).ok();
+                })
+                .into_any_element()
         }
+    }
+}
+
+/// The open attachment's sheet content (gap G15): its text as code (its
+/// first 256 KiB, with a line saying how long the whole is) or its picture
+/// scaled whole into the sheet's width and at most [`PICTURE_HEIGHT`] tall,
+/// how much came while it loads, or why it is gone or can't be drawn.
+fn attached_sheet_content(
+    name: &str,
+    state: &AttachedState,
+    picture: Option<Arc<gpui::Image>>,
+    code_font: &SharedString,
+) -> Vec<gpui::AnyElement> {
+    let words = |text: String| Marker::new(text).into_any_element();
+    match state {
+        AttachedState::Closed => Vec::new(),
+        AttachedState::Loading { got, total } => vec![words(model::loading_text(*got, *total))],
+        AttachedState::Text { text, total } => {
+            let code = CodeBlock::new("agent-attached-code", Code::new(Some(name.to_string().into()), text.clone()))
+                .size(CodeBlockSize::Sm)
+                .font(code_font.clone())
+                .on_copy(|text, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())))
+                .into_any_element();
+            let line = model::long_text_line(text.len() as u64, *total)
+                .map(|line| Marker::new(line).debug_selector("agent-attached-long").into_any_element());
+            std::iter::once(code).chain(line).collect()
+        }
+        AttachedState::Image(bytes) => vec![picture_element("agent-attached-picture".into(), bytes, picture)],
+        AttachedState::Gone(why) => vec![words(why.clone())],
+        AttachedState::Undrawable => vec![words(model::UNDRAWABLE.into())],
     }
 }
 
@@ -1751,73 +2042,6 @@ fn picture_element(id: ElementId, bytes: &model::Bytes, picture: Option<Arc<gpui
         .into_any_element()
 }
 
-/// Lays out, prepaints and paints its child with the rem as `size`, so the
-/// components inside, sized in rems, follow the zone's text size (the
-/// profile's font size, else the terminal's) rather than the chrome's.
-struct RemScope {
-    size: Pixels,
-    child: gpui::AnyElement,
-}
-
-impl IntoElement for RemScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl gpui::Element for RemScope {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (gpui::LayoutId, ()) {
-        let child = &mut self.child;
-        (window.with_rem_size(Some(self.size), |window| child.request_layout(window, cx)), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: gpui::Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let child = &mut self.child;
-        window.with_rem_size(Some(self.size), |window| child.prepaint(window, cx));
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: gpui::Bounds<Pixels>,
-        _: &mut (),
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let child = &mut self.child;
-        window.with_rem_size(Some(self.size), |window| child.paint(window, cx));
-    }
-}
-
 impl Render for AgentView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.agent.read(cx).model();
@@ -1825,16 +2049,20 @@ impl Render for AgentView {
         let banner = model.banner(&endpoint);
         let notes: Vec<String> = model.notes().map(str::to_string).collect();
         let alert = self.alert(cx);
-        let login = self.login_row(cx);
+        let login = self.login_row(cx.weak_entity(), cx);
         let plans = self.plans(cx.weak_entity(), cx);
-        let settings = Settings::get(cx);
-        let (size, family) = (self.text_size(cx), settings.ui_font_family());
-        // The scope's set (the zone's tokens), one source with the
-        // components inside.
-        let tokens = cx.ui_theme();
-        let (bg, fg, ring) = (tokens.background, tokens.foreground, tokens.ring);
+        let family = Settings::get(cx).ui_font_family();
+        let conversation = match self.choosing_screen(cx.weak_entity(), cx) {
+            Some(screen) => screen.into_any_element(),
+            None => self.scroller.clone().into_any_element(),
+        };
         let prompt_handle = self.prompt.read(cx).focus_handle(cx);
-        let content = div()
+        let sheet = self.sheet(cx);
+        // The zone's surface: the scope's set (the zone's tokens), and its
+        // text size as the rem the components inside are sized in, so they
+        // follow the zone (the profile's font size, else the terminal's)
+        // rather than the chrome.
+        ChatSurface::new(self.font_size(cx), family, cx)
             .key_context("AgentZone")
             // The zone's press rule (OpenSpec change
             // `agents-zone-focus-and-scroll` decision 1): a press, of any
@@ -1891,10 +2119,6 @@ impl Render for AgentView {
             .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| this.page(PageDirection::Down, cx)))
             .size_full()
             .min_h_0()
-            .bg(bg)
-            .text_color(fg)
-            .text_size(size)
-            .font_family(family)
             .child(
                 FocusScope::new(&cx.entity())
                     // Tab onto a permission button brings its block into
@@ -1909,36 +2133,21 @@ impl Render for AgentView {
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    // The banner and the notes above the conversation, an
+                    // untitled Alert each (gap G5).
                     .children(banner.map(|banner| {
-                        div()
+                        chat_inset(ChatInset::Notice)
                             .debug_selector(|| "agent-banner".into())
-                            .flex_none()
-                            .px_3()
-                            .py_1()
-                            .text_size(gpui::rems(0.75))
-                            .opacity(0.8)
-                            .child(banner)
+                            .child(UiAlert::untitled().icon(Icon::Info).description(banner))
                     }))
                     .children(notes.into_iter().map(|note| {
-                        div()
+                        chat_inset(ChatInset::Notice)
                             .debug_selector(|| "agent-note".into())
-                            .flex_none()
-                            .px_3()
-                            .py_1()
-                            .text_size(gpui::rems(0.75))
-                            .opacity(0.8)
-                            .child(note)
+                            .child(UiAlert::untitled().icon(Icon::Info).description(note))
                     }))
-                    .child(div().flex_1().min_h_0().flex().flex_col().child(self.scroller.clone()))
+                    .child(div().flex_1().min_h_0().flex().flex_col().child(conversation))
                     .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .px_3()
-                            .pt_1()
-                            .pb_3()
+                        chat_inset(ChatInset::Dock)
                             // Outside the scroller, so it stays in view.
                             .children(plans)
                             .children(alert)
@@ -1946,12 +2155,8 @@ impl Render for AgentView {
                             // Files hovering over the zone highlight the
                             // prompt input they would join.
                             .child(
-                                div()
+                                drop_frame::<ExternalPaths>(cx)
                                     .debug_selector(|| "agent-prompt-drop".into())
-                                    .rounded(tokens.radius_md())
-                                    .border_1()
-                                    .border_color(gpui::transparent_black())
-                                    .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(ring))
                                     .child(self.prompt.clone()),
                             ),
                     ),
@@ -1960,8 +2165,10 @@ impl Render for AgentView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 let paths = paths.paths().to_vec();
                 this.agent.update(cx, |agent, cx| agent.drop_paths(paths, cx));
-            }));
-        RemScope { size, child: content.into_any_element() }
+            }))
+            // The zone's one sheet, over the zone alone (gaps G8, G15).
+            .relative()
+            .children(sheet)
     }
 }
 

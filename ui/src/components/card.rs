@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/card
+//!
 //! `Card` and `CardHeader`: shadcn's Card, compact, for a titled pane.
 //!
 //! A `RenderOnce` builder, like the other components: the owner passes the

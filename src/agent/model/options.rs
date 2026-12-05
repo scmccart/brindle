@@ -58,6 +58,19 @@ impl ChatModel {
         self.options.iter().find(|option| option.id == id).map_or_else(|| id.to_string(), |option| option.name.clone())
     }
 
+    /// The set choosing `value` from select option `id`'s menu under the
+    /// input asks for: the option's name and the value, when `value` is
+    /// one of its choices.
+    pub fn footer_choice(&self, id: &str, value: &str) -> Option<(String, OptionValue)> {
+        let option = self.options.iter().find(|option| option.id == id)?;
+        match &option.kind {
+            OptionControl::Select { choices, .. } if choices.iter().any(|choice| choice.value == value) => {
+                Some((option.name.clone(), OptionValue::Choice { value: value.to_string() }))
+            }
+            OptionControl::Select { .. } | OptionControl::Toggle { .. } => None,
+        }
+    }
+
     /// The set a press on option `id` under the input asks for, when it is
     /// a toggle: the other value. `None` for a select, whose choices show.
     pub fn footer_flip(&self, id: &str) -> Option<(String, OptionValue)> {

@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/button
+//!
 //! `Button`: shadcn's button, in its six variants and four sizes.
 //!
 //! A `RenderOnce` builder. The owner gives it a label and/or a leading

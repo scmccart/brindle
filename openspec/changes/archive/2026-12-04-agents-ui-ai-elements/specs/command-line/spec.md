@@ -20,4 +20,4 @@ While an agent zone's conversation holds anything else its agent said of the ses
 
 #### Scenario: A cost and the session's details
 - **WHEN** the fake ACP agent reports 29754 tokens of 400000 at 0.25 USD with `_meta` `{"_claude/model": "m"}`, then a `session_info_update` with `updatedAt` `2026-11-28T19:05:19.463Z`, and the dump is taken
-- **THEN** the dump has `--- usage used=29754 size=400000 percent=7 cost=0.25 currency="USD" level=normal label="7% context · $0.25"` followed by `--- session-info updated="2026-11-28T19:05:19.463Z" usage={"_meta":{"_claude/model":"m"}}`
+- **THEN** the dump has `--- usage used=29754 size=400000 percent=7 cost=0.25 currency="USD" level=normal label="7% context"` followed by `--- session-info updated="2026-11-28T19:05:19.463Z" usage={"_meta":{"_claude/model":"m"}}`

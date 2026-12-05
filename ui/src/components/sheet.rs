@@ -1,0 +1,273 @@
+//! Follows: https://ui.shadcn.com/docs/components/sheet
+//!
+//! `Sheet`: shadcn's sheet on side `right`, a modal panel at the end of its
+//! owner's area, as tall as it, over an overlay (`bg-black/10`). The panel
+//! (`bg-popover`, `border-l`, `shadow-lg`, `w-3/4`, `sm:max-w-sm`) holds the
+//! header (`p-4 gap-1.5`: the title `font-medium`, the description muted
+//! `text-sm`), the owner's content, which scrolls within (`px-4 pb-4`), and
+//! a ghost `icon-sm` close button at its top right (`top-3 right-3`: the
+//! reference's `top-4 right-4` less the button's own inset).
+//!
+//! The owner draws it as the last child of the area it covers, which is
+//! `relative`, so the sheet's `absolute` box fills it: the owner's area,
+//! not the window, as an agent zone's sheet covers its zone alone. A press
+//! on the overlay, the close button or escape (the `UiSheet` context's
+//! [`Dismiss`], from [`default_bindings`](crate::actions::default_bindings))
+//! asks the owner to close it through `on_close`; the sheet changes
+//! nothing itself. The owner gives the panel its focus handle and the
+//! close button's, keeps Tab among the sheet's stops while it is open (its
+//! [`FocusStops`](crate::primitives::focus_scope::FocusStops) are the
+//! sheet's alone), moves focus into it on opening and gives focus back on
+//! closing to what had it before (the Dialog primitive's contract, kept by
+//! the owner since the sheet is drawn in the owner's tree, not a layer).
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, hsla, prelude::FluentBuilder, relative,
+    rems,
+};
+
+use crate::actions::Dismiss;
+use crate::components::Button;
+use crate::icon::Icon;
+use crate::style::{ButtonSize, ButtonVariant};
+use crate::theme::ActiveTheme;
+
+type OnClose = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
+
+/// The sheet's key context: escape is [`Dismiss`] in it.
+pub const SHEET_CONTEXT: &str = "UiSheet";
+
+/// The close button's tooltip.
+pub const CLOSE_SHEET: &str = "Close";
+
+/// A sheet.
+#[derive(IntoElement)]
+pub struct Sheet {
+    id: ElementId,
+    title: SharedString,
+    description: Option<SharedString>,
+    focus: Option<FocusHandle>,
+    close_focus: Option<FocusHandle>,
+    on_close: Option<OnClose>,
+    children: Vec<AnyElement>,
+}
+
+impl Sheet {
+    /// `id` is unique among its siblings.
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            description: None,
+            focus: None,
+            close_focus: None,
+            on_close: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// The panel's focus handle, which the owner focuses on opening.
+    pub fn focus(mut self, handle: &FocusHandle) -> Self {
+        self.focus = Some(handle.clone());
+        self
+    }
+
+    /// The close button's focus handle, one of the owner's stops.
+    pub fn close_focus(mut self, handle: &FocusHandle) -> Self {
+        self.close_focus = Some(handle.clone());
+        self
+    }
+
+    /// Called on escape, a press on the close button or on the overlay.
+    pub fn on_close(mut self, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(on_close));
+        self
+    }
+}
+
+impl ParentElement for Sheet {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Sheet {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.ui_theme();
+        let (on_overlay, on_escape, on_button) = (self.on_close.clone(), self.on_close.clone(), self.on_close);
+        let close = Button::icon_only("ui-sheet-close", Icon::X)
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::IconSm)
+            .when_some(self.close_focus.as_ref(), |button, handle| button.focus(handle))
+            .when_some(on_button, |button, on_close| button.on_click(move |_, window, cx| on_close(window, cx)));
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(rems(0.375))
+            .p_4()
+            .pr(rems(3.))
+            .child(
+                div()
+                    .debug_selector(|| "ui-sheet-title".into())
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.popover_foreground)
+                    .child(self.title),
+            )
+            .children(self.description.map(|description| {
+                div()
+                    .debug_selector(|| "ui-sheet-description".into())
+                    .text_color(t.muted_foreground)
+                    .child(description)
+            }));
+        let panel = div()
+            .id(self.id)
+            .debug_selector(|| "ui-sheet".into())
+            .key_context(SHEET_CONTEXT)
+            .when_some(self.focus.as_ref(), |d, handle| d.track_focus(handle))
+            .on_action(move |_: &Dismiss, window, cx| {
+                if let Some(on_close) = &on_escape {
+                    on_close(window, cx);
+                }
+            })
+            // A press in the panel stays in it: it neither closes the sheet
+            // nor reaches what the overlay covers.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(relative(0.75))
+            .max_w(rems(24.))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .bg(t.popover)
+            .border_l_1()
+            .border_color(t.border)
+            .shadow_lg()
+            .text_size(rems(0.875))
+            .text_color(t.popover_foreground)
+            .child(header)
+            .child(
+                div()
+                    .id("ui-sheet-content")
+                    .debug_selector(|| "ui-sheet-content".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .pb_4()
+                    .children(self.children),
+            )
+            .child(div().debug_selector(|| "ui-sheet-close".into()).absolute().top_3().right_3().child(close));
+        div()
+            .debug_selector(|| "ui-sheet-overlay".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .bg(hsla(0., 0., 0., 0.1))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if let Some(on_close) = &on_overlay {
+                    on_close(window, cx);
+                }
+            })
+            .child(panel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui::{Context, FocusHandle, Modifiers, Render, point, px};
+
+    use super::*;
+    use crate::test_support;
+
+    struct Host {
+        open: bool,
+        panel: FocusHandle,
+        close: FocusHandle,
+        closed: Rc<Cell<u32>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let closed = self.closed.clone();
+            div().relative().w(px(800.)).h(px(400.)).when(self.open, |d| {
+                d.child(
+                    Sheet::new("sheet", "cargo test")
+                        .description("3 bytes")
+                        .focus(&self.panel)
+                        .close_focus(&self.close)
+                        .on_close(move |_, _| closed.set(closed.get() + 1))
+                        .child(div().debug_selector(|| "body".into()).child("ok")),
+                )
+            })
+        }
+    }
+
+    fn host(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Host>, &mut gpui::VisualTestContext, Rc<Cell<u32>>) {
+        let closed = Rc::new(Cell::new(0));
+        let shared = closed.clone();
+        let (host, vcx) = cx.add_window_view(move |_, cx| Host {
+            open: true,
+            panel: cx.focus_handle(),
+            close: cx.focus_handle(),
+            closed: shared,
+        });
+        (host, vcx, closed)
+    }
+
+    /// The spec's "Sheets": at the end side, as tall as its area, three
+    /// quarters of it up to 24rem; the title above the description above
+    /// the content.
+    #[test]
+    fn a_sheet_is_at_the_end_side_as_tall_as_its_area() {
+        let mut app = test_support::app();
+        let (_, cx, _) = host(&mut app);
+        cx.run_until_parked();
+        let sheet = cx.debug_bounds("ui-sheet").expect("drawn");
+        assert_eq!((sheet.right(), sheet.top(), sheet.size.height), (px(800.), px(0.), px(400.)));
+        assert_eq!(sheet.size.width, px(24. * 16.), "max-w-sm");
+        let (title, description, body) = (
+            cx.debug_bounds("ui-sheet-title").expect("drawn"),
+            cx.debug_bounds("ui-sheet-description").expect("drawn"),
+            cx.debug_bounds("body").expect("drawn"),
+        );
+        assert!(title.bottom() <= description.top() && description.bottom() <= body.top());
+    }
+
+    /// The spec's "Escape closes": escape in the panel, the close button and
+    /// a press on the overlay each ask the owner; a press in the panel
+    /// doesn't.
+    #[test]
+    fn escape_the_close_button_and_the_overlay_ask_the_owner() {
+        let mut app = test_support::app();
+        app.update(|cx| cx.bind_keys(crate::actions::default_bindings()));
+        let (host, cx, closed) = host(&mut app);
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        cx.update(|window, _| window.focus(&panel));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert_eq!(closed.get(), 1);
+        let body = cx.debug_bounds("body").expect("drawn");
+        cx.simulate_click(body.center(), Modifiers::none());
+        assert_eq!(closed.get(), 1, "a press in the panel");
+        let close = cx.debug_bounds("ui-sheet-close").expect("drawn");
+        cx.simulate_click(close.center(), Modifiers::none());
+        assert_eq!(closed.get(), 2);
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::none());
+        assert_eq!(closed.get(), 3, "a press on the overlay");
+    }
+}

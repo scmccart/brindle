@@ -48,6 +48,8 @@ pub enum BlockBody {
         status: ToolStatus,
         summary: Option<SharedString>,
         review: bool,
+        /// Its last command that ended failed (`tool::last_exit_failed`).
+        exit_failed: bool,
         state: RowState,
     },
     /// One part of an open tool call's detail.
@@ -265,6 +267,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
                 status: *status,
                 summary: review.as_ref().map(tool::review_words).or_else(|| tool::summary(entry)),
                 review: review.is_some(),
+                exit_failed: tool::last_exit_failed(entry),
                 state,
             };
             let count = detail.len() + 1;
@@ -514,6 +517,23 @@ impl ChatModel {
                 None
             }
         }
+    }
+
+    /// Tool entry `entry`'s item `item` whole, for `Show all`'s sheet.
+    pub fn tool_whole(&self, entry: EntryId, item: usize) -> Option<tool::WholeItem> {
+        match self.held(entry)? {
+            Entry::Tool { content, .. } => content.get(item).and_then(tool::whole_item),
+            Entry::User { .. } | Entry::Agent { .. } | Entry::Thought { .. } | Entry::Permission { .. } | Entry::Notice { .. } => {
+                None
+            }
+        }
+    }
+
+    /// The open attachment row (gap G15), its attachment and its state.
+    pub fn open_attachment(&self) -> Option<(EntryId, usize, &Attachment, &AttachedState)> {
+        let (entry, index) = self.open_row()?;
+        let attachment = self.held(entry)?.attachments().get(index)?;
+        Some((entry, index, attachment, self.row_state(entry, index)))
     }
 
     /// Keeps entry `id`'s rendered parts (`None`: it has none), logging the
@@ -1160,16 +1180,15 @@ mod tests {
         assert_eq!(row(&zone.model, 2), (RowState::Open, 2));
         let BlockBody::Tool { summary, .. } = &zone.model.blocks()[1].body else { panic!() };
         assert_eq!(*summary, Some("+1 \u{2212}1".into()));
-        let BlockBody::ToolDetail(ShownPart { part: DetailPart::Diff { rows, head: Some(head), .. }, .. }) =
+        let BlockBody::ToolDetail(ShownPart { part: DetailPart::Diff { rows, head, .. }, .. }) =
             &zone.model.blocks()[2].body
         else {
             panic!("{:?}", zone.model.blocks())
         };
         assert_eq!(head.path.as_ref(), "/p/main.rs");
         assert_eq!(rows[1], DiffRow {
-            sign: tool::Sign::Removed,
-            old: Some(11),
-            new: None,
+            variant: tool::Sign::Removed,
+            number: Some(11),
             text: "    old();".into(),
             hunk_start: false
         });
@@ -1289,9 +1308,9 @@ mod tests {
         assert_eq!(absorbed.splices, [Splice { range: 3..4, count: 1 }], "the output's part alone");
         let many: String = (0..60).map(|n| format!("{n}\n")).collect();
         let absorbed = zone.feed(&[out(2, 1, &many, None)]);
-        assert_eq!(absorbed.splices, [Splice { range: 3..4, count: 2 }], "a part full, a new one after it");
+        assert_eq!(absorbed.splices, [Splice { range: 3..4, count: 1 }], "one part, its last lines");
         let absorbed = zone.feed(&[out(2, 1, "more\n", None)]);
-        assert_eq!(absorbed.splices, [Splice { range: 4..5, count: 1 }], "only the last part");
+        assert_eq!(absorbed.splices, [Splice { range: 3..4, count: 1 }], "the output's part alone again");
         let absorbed = zone.feed(&[out(2, 1, "", Some(Exit::Code { code: 1 }))]);
         assert!(absorbed.splices.iter().all(|s| s.range.start >= 1), "{:?}", absorbed.splices);
         let BlockBody::Tool { summary, .. } = &zone.model.blocks()[1].body else { panic!() };
@@ -1301,7 +1320,7 @@ mod tests {
         // The list replaced from item 1: the line's summary loses the exit,
         // and the parts from the row's on are drawn again.
         let absorbed = zone.feed(&[items(2, 1, vec![ToolItem::Text { text: "**done**".into(), cut: false }])]);
-        assert_eq!(absorbed.splices, [Splice { range: 1..5, count: 3 }]);
+        assert_eq!(absorbed.splices, [Splice { range: 1..4, count: 3 }]);
         // Replaced again from item 1 with the summary unchanged: the row
         // and the diff's part stay.
         let absorbed = zone.feed(&[items(2, 1, vec![ToolItem::Text { text: "**more**".into(), cut: false }])]);

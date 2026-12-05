@@ -4002,3 +4002,314 @@ fn d() { let _ = crate::PICK; }
     assert!(found[1].starts_with("src/notify/example.rs:3:"));
     assert!(found[2].starts_with("src/notify/example.rs:5:"));
 }
+
+/// What `design R6` asks of a component's module doc: its first line is
+/// `//! Follows:` with a shadcn/ui docs URL, or `//! Gap:` naming an
+/// OpenSpec change (`changes` holds the names under `openspec/changes/`,
+/// an archived one's without its date). `None` when it does.
+fn counterpart_problem(text: &str, changes: &BTreeSet<String>) -> Option<String> {
+    let first = text.lines().next().unwrap_or_default();
+    if let Some(rest) = first.strip_prefix("//! Follows:") {
+        return (!rest.contains("https://ui.shadcn.com/"))
+            .then(|| format!("`Follows:` without a https://ui.shadcn.com/ URL: {first}"));
+    }
+    if let Some(rest) = first.strip_prefix("//! Gap:") {
+        let named = rest.split('`').skip(1).step_by(2).any(|name| changes.contains(name));
+        return (!named).then(|| format!("`Gap:` naming no change under openspec/changes/: {first}"));
+    }
+    Some(format!("starts with neither `//! Follows:` nor `//! Gap:`: {first}"))
+}
+
+/// The names of the OpenSpec changes, live and archived (an archived
+/// change's directory is its date, then its name).
+fn openspec_change_names() -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for dir in ["openspec/changes", "openspec/changes/archive"] {
+        for entry in fs::read_dir(root().join(dir)).expect(dir) {
+            let name = entry.expect("an entry").file_name().to_string_lossy().into_owned();
+            let dated = name.len() > 11
+                && name.as_bytes()[..10].iter().enumerate().all(|(at, b)| {
+                    if at == 4 || at == 7 { *b == b'-' } else { b.is_ascii_digit() }
+                })
+                && name.as_bytes()[10] == b'-';
+            names.insert(if dated { name[11..].to_string() } else { name });
+        }
+    }
+    names
+}
+
+/// design R6: each `brindle-ui` component names its shadcn/ui counterpart,
+/// or the approved gap it fills.
+#[test]
+fn ui_components_name_their_counterpart() {
+    let changes = openspec_change_names();
+    let found: Vec<String> = sources("ui/src/components")
+        .into_iter()
+        .filter(|file| file.file_name().is_some_and(|name| name != "mod.rs"))
+        .filter_map(|file| {
+            let text = fs::read_to_string(root().join(&file)).expect("a component");
+            counterpart_problem(&text, &changes).map(|problem| format!("{}: {problem}", file.display()))
+        })
+        .collect();
+    assert_none(found, "design R6: a component names its counterpart");
+}
+
+/// The check behind [`ui_components_name_their_counterpart`] finds a
+/// planted offender of each kind.
+#[test]
+fn a_component_without_its_counterpart_is_found() {
+    let changes: BTreeSet<String> = ["agents-ui-ai-elements".to_string()].into();
+    assert_eq!(counterpart_problem("//! Follows: https://ui.shadcn.com/docs/components/button\n", &changes), None);
+    assert_eq!(counterpart_problem("//! Gap: G6 of `agents-ui-ai-elements`.\n", &changes), None);
+    assert!(counterpart_problem("//! `Button`: a button.\n", &changes).is_some());
+    assert!(counterpart_problem("//! Follows: shadcn's button\n", &changes).is_some());
+    assert!(counterpart_problem("//! Gap: G6 of `agents-nothing`.\n", &changes).is_some());
+    assert!(openspec_change_names().contains("agents-plans"), "an archived change by its name");
+}
+
+/// The styling calls an app view doesn't make (`design R5`); padding is
+/// found by [`styling_lines`].
+const STYLING_CALLS: [&str; 7] = [".text_size(", ".text_color(", ".bg(", ".border", ".rounded", ".opacity(", ".font_family("];
+
+/// The code lines of `text`, up to its tests, that make one of
+/// [`STYLING_CALLS`] or a padding call (`.p`, `.px`, `.py`, `.pt`, `.pr`,
+/// `.pb` or `.pl`, then `_` or `(`).
+fn styling_lines(text: &str) -> Vec<usize> {
+    let padding = |line: &str| {
+        line.match_indices(".p").any(|(at, _)| {
+            let rest = &line[at + 2..];
+            let rest = rest.strip_prefix(['x', 'y', 't', 'r', 'b', 'l']).unwrap_or(rest);
+            rest.starts_with('_') || rest.starts_with('(')
+        })
+    };
+    code_lines(text, Scope::BeforeTests)
+        .into_iter()
+        .filter(|(_, line)| STYLING_CALLS.iter().any(|call| line.contains(call)) || padding(line))
+        .map(|(number, _)| number)
+        .collect()
+}
+
+/// The views `design R5` binds; the rest are on the exceptions table in
+/// `docs/architecture/README.md` until they are next changed.
+const COMPOSING_VIEWS: [&str; 1] = ["src/agent/view.rs"];
+
+/// design R5: the agent view composes `brindle-ui` components and sets no
+/// styling of its own.
+#[test]
+fn agent_views_compose_only() {
+    let mut files: Vec<PathBuf> = COMPOSING_VIEWS.iter().map(PathBuf::from).collect();
+    files.extend(sources("src/agent/view").into_iter().filter(|file| file.file_name().is_some_and(|n| n != "tests.rs")));
+    let mut found = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(root().join(&file)).expect("a view");
+        let original: Vec<&str> = text.lines().collect();
+        for number in styling_lines(&text) {
+            found.push(format!("{}:{number}: {}", file.display(), original[number - 1].trim()));
+        }
+    }
+    assert_none(found, "design R5: views compose, components style");
+}
+
+/// The search behind [`agent_views_compose_only`] finds each kind of call,
+/// in code only.
+#[test]
+fn a_styling_call_in_a_view_is_found() {
+    let text = "\
+fn a() { div().child(x) }
+fn b() { div().text_color(c) }
+fn c() { div().px_3() }
+// div().bg(c) in a comment
+fn d() { div().rounded(r).pb_1() }
+fn e() { div().opacity(0.5).placeholder() }
+fn f() { div().p(px(1.)) }
+#[cfg(test)]
+mod tests { fn g() { div().bg(c) } }
+";
+    assert_eq!(styling_lines(text), [2, 3, 5, 6, 7]);
+}
+
+/// The component enums `design R8` closes: each with the variants its
+/// counterpart at the pinned reference has. A variant outside its list is a
+/// Brindle addition, which must be listed.
+const REFERENCE_VARIANTS: &[(&str, &[&str])] = &[
+    ("TraceStatus", &["Plain", "Running", "Pending", "Error"]),
+    ("BubbleVariant", &["Muted", "Ghost"]),
+    ("PlanStatus", &["Pending", "InProgress", "Completed"]),
+    ("ConfirmationTone", &["Default"]),
+    ("MarkerVariant", &["Default", "Separator"]),
+    ("AttachmentState", &["Done", "Uploading", "Error"]),
+    ("CodeLineVariant", &["Default", "Added", "Removed"]),
+];
+
+/// The additions a text names: `` `NAME` (GAP) `` in the README's list,
+/// `Brindle addition (GAP): `NAME`` in a module doc. Each as `NAME (GAP)`.
+fn named_additions(text: &str, readme: bool) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let (name, gap) = if readme {
+            let Some(rest) = line.strip_prefix("- `") else {
+                continue;
+            };
+            let Some((name, rest)) = rest.split_once("` (") else {
+                continue;
+            };
+            let Some((gap, _)) = rest.split_once(')') else {
+                continue;
+            };
+            (name, gap)
+        } else {
+            let Some(rest) = line.strip_prefix("//! Brindle addition (") else {
+                continue;
+            };
+            let Some((gap, rest)) = rest.split_once("): `") else {
+                continue;
+            };
+            let Some((name, _)) = rest.split_once('`') else {
+                continue;
+            };
+            (name, gap)
+        };
+        found.insert(format!("{name} ({gap})"));
+    }
+    found
+}
+
+/// The variants of each `pub enum NAME {` in `text`, by name.
+fn enum_variants(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut found = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(name) = line
+            .trim()
+            .strip_prefix("pub enum ")
+            .and_then(|rest| rest.strip_suffix(" {"))
+        else {
+            continue;
+        };
+        let mut variants = Vec::new();
+        for line in lines.by_ref() {
+            let line = line.trim();
+            if line == "}" {
+                break;
+            }
+            let ident: String = line
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if line.starts_with(|c: char| c.is_ascii_uppercase()) && !ident.is_empty() {
+                variants.push(ident);
+            }
+        }
+        found.push((name.to_string(), variants));
+    }
+    found
+}
+
+/// What breaks `design R8` among `components` (module docs and sources by
+/// file name) and the README's "Brindle additions" `section`.
+fn additions_problems(components: &[(String, String)], section: &str) -> Vec<String> {
+    let listed = named_additions(section, true);
+    let mut marked = BTreeSet::new();
+    let mut problems = Vec::new();
+    for (file, text) in components {
+        marked.extend(named_additions(text, false));
+        for (name, variants) in enum_variants(text) {
+            let Some((_, reference)) = REFERENCE_VARIANTS
+                .iter()
+                .find(|(enum_name, _)| *enum_name == name)
+            else {
+                continue;
+            };
+            for variant in variants
+                .iter()
+                .filter(|variant| !reference.contains(&variant.as_str()))
+            {
+                let path = format!("{name}::{variant}");
+                if !listed
+                    .iter()
+                    .any(|addition| addition.starts_with(&format!("{path} (")))
+                {
+                    problems.push(format!(
+                        "{file}: `{path}` is no reference variant and no listed Brindle addition"
+                    ));
+                }
+            }
+        }
+    }
+    for addition in marked.difference(&listed) {
+        problems.push(format!(
+            "marked in a component but not listed in ui/README.md: {addition}"
+        ));
+    }
+    for addition in listed.difference(&marked) {
+        problems.push(format!(
+            "listed in ui/README.md but marked in no component: {addition}"
+        ));
+    }
+    problems
+}
+
+/// `design R8`: every Brindle addition is marked in its component and
+/// listed in `ui/README.md`, and the closed component enums hold only the
+/// reference's variants and listed additions.
+#[test]
+fn brindle_additions_are_listed() {
+    let readme = fs::read_to_string(root().join("ui/README.md")).expect("ui/README.md");
+    let section = readme
+        .split_once("\n## Brindle additions\n")
+        .map(|(_, rest)| rest.split("\n## ").next().unwrap_or(rest))
+        .expect("ui/README.md's Brindle additions section");
+    let components: Vec<(String, String)> = sources("ui/src/components")
+        .into_iter()
+        .map(|file| {
+            let text = fs::read_to_string(root().join(&file)).expect("a component");
+            (file.display().to_string(), text)
+        })
+        .collect();
+    assert_none(
+        additions_problems(&components, section),
+        "design R8: Brindle additions are marked and listed",
+    );
+}
+
+/// The check behind [`brindle_additions_are_listed`] finds a planted
+/// unlisted variant, an unlisted mark and a listing with no mark.
+#[test]
+fn an_unlisted_brindle_addition_is_found() {
+    let listed = "- `TraceStatus::Waiting` (G1): waiting.\n";
+    let component = |text: &str| vec![("trace.rs".to_string(), text.to_string())];
+    let good = "//! Brindle addition (G1): `TraceStatus::Waiting`, waiting.\npub enum TraceStatus {\n    Plain,\n    Waiting,\n}\n";
+    assert_eq!(
+        additions_problems(&component(good), listed),
+        Vec::<String>::new()
+    );
+    let unlisted = "pub enum TraceStatus {\n    Plain,\n    Sleeping,\n}\n";
+    let problems = additions_problems(&component(unlisted), "");
+    assert!(
+        problems.iter().any(|p| p.contains("TraceStatus::Sleeping")),
+        "{problems:?}"
+    );
+    let unmarked = "pub enum TraceStatus {\n    Plain,\n    Waiting,\n}\n";
+    let problems = additions_problems(&component(unmarked), listed);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("marked in no component")),
+        "{problems:?}"
+    );
+    let not_listed = additions_problems(&component(good), "");
+    assert!(
+        not_listed.iter().any(|p| p.contains("not listed")),
+        "{not_listed:?}"
+    );
+    assert_eq!(
+        enum_variants(
+            "pub enum A {\n    /// doc\n    B,\n    C { x: u8 },\n    #[default]\n    D,\n}\n"
+        ),
+        [(
+            "A".to_string(),
+            vec!["B".to_string(), "C".to_string(), "D".to_string()]
+        )]
+    );
+}

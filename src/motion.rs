@@ -9,7 +9,7 @@
 //! that shows motion wants it from its own change handlers, never from
 //! `render`, and stops wanting it when the motion goes and in `on_release`.
 //!
-//! The pure items ([`next`], [`loader_step`], [`shimmer_position`]) decide;
+//! The pure items ([`next`], [`spinner_step`], [`shimmer_position`]) decide;
 //! [`Motion`], a GPUI global with its task, applies (`fcis R1`).
 
 use std::collections::BTreeSet;
@@ -49,9 +49,9 @@ pub fn next(running: bool, wanted: bool) -> Tick {
 }
 
 /// The loader's step for the clock's `step`: one of
-/// [`brindle_ui::LOADER_STEPS`] a turn.
-pub fn loader_step(step: u32) -> u32 {
-    step % brindle_ui::LOADER_STEPS
+/// [`brindle_ui::SPINNER_STEPS`] a turn.
+pub fn spinner_step(step: u32) -> u32 {
+    step % brindle_ui::SPINNER_STEPS
 }
 
 /// The shimmer band's centre, in characters from the start of a text of
@@ -75,7 +75,7 @@ impl Global for Motion {}
 
 impl Motion {
     /// The clock's step now: what `render` passes on, as
-    /// [`loader_step`] and [`shimmer_position`].
+    /// [`spinner_step`] and [`shimmer_position`].
     pub fn step(cx: &App) -> u32 {
         cx.try_global::<Motion>().map_or(0, |motion| motion.step)
     }
@@ -145,12 +145,12 @@ mod tests {
 
     #[test]
     fn a_loader_turns_in_twelve_steps() {
-        assert_eq!(loader_step(0), 0);
-        assert_eq!(loader_step(3), 3);
-        assert_eq!(loader_step(11), 11);
-        assert_eq!(loader_step(12), 0);
-        assert_eq!(loader_step(25), 1);
-        assert_eq!(loader_step(u32::MAX), u32::MAX % 12);
+        assert_eq!(spinner_step(0), 0);
+        assert_eq!(spinner_step(3), 3);
+        assert_eq!(spinner_step(11), 11);
+        assert_eq!(spinner_step(12), 0);
+        assert_eq!(spinner_step(25), 1);
+        assert_eq!(spinner_step(u32::MAX), u32::MAX % 12);
     }
 
     #[test]

@@ -67,6 +67,10 @@ pub mod theme {
     /// (the theme's own, `Theme::zone_tokens`) mixed 8% towards the
     /// foreground.
     pub const ZONE_MUTED: Rgb = Rgb(0x1e, 0x22, 0x25);
+    /// An agent zone's code block fill in an `e2e` tab: the zone set's
+    /// `input` (`CHROME_BORDER`) at 30% over `BACKGROUND`
+    /// (`dark:bg-input/30`, the `e2e` theme being dark).
+    pub const ZONE_CODE_FILL: Rgb = Rgb(0x16, 0x1a, 0x1e);
 
     /// Find bar highlights in the `e2e` theme.
     pub const SEARCH_MATCH_BG: Rgb = Rgb(0x20, 0x50, 0x90);
@@ -1062,6 +1066,9 @@ pub struct Dump {
     /// The `--wait-for` and `--wait-for-dump` texts still waiting at the dump
     /// (`--- wait-for pending "TEXT"`, `--- wait-for-dump pending "TEXT"`).
     pub wait_pending: Vec<String>,
+    /// The steps not started when the dump was taken (`--- steps unstarted
+    /// N`; none when every step started).
+    pub steps_unstarted: usize,
     /// The `--dump-when` texts that didn't show by the deadline
     /// (`--- dump-when timeout "TEXT"`).
     pub dump_when_timeouts: Vec<String>,
@@ -1150,6 +1157,9 @@ impl Dump {
                 line.strip_prefix("--- wait-for pending ").or_else(|| line.strip_prefix("--- wait-for-dump pending "))
             {
                 dump.wait_pending.extend(unquote(rest));
+                in_screen = false;
+            } else if let Some(rest) = line.strip_prefix("--- steps unstarted ") {
+                dump.steps_unstarted = rest.parse().unwrap_or(usize::MAX);
                 in_screen = false;
             } else if let Some(rest) = line.strip_prefix("--- status ") {
                 dump.status.push(rest.to_string());
@@ -1623,7 +1633,7 @@ pub fn self_test_dump() -> Result {
     let lists = Dump::parse(
         "--- agent zone=1 state=ready\n--- commands count=2\n\
          --- option id=\"mode\" category=mode kind=select current=\"auto\" name=\"Mode\" choices=2\n\
-         --- usage used=29754 size=400000 percent=7 level=normal label=\"Context 7% · 29.8k/400k\"\n\
+         --- usage used=29754 size=400000 percent=7 level=normal label=\"7% context\"\n\
          --- limits level=high label=\"Week 81% · resets 2d\"\n\
          --- limit window=seven_day percent=81 resets=1796356800 status=warning shown\n\
          --- session-info updated=\"2026-11-28T19:05:19.463Z\" info={\"_meta\":{\"codex\":{}}}\n\
@@ -1810,5 +1820,8 @@ pub fn self_test_dump() -> Result {
     ensure!(dump.screen == ["hi"], "screen before the wait lines {:?}", dump.screen);
     let dump = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- wait-for pending \"x\"\nlate\n");
     ensure!(dump.screen == ["hi"], "a wait line ends the screen {:?}", dump.screen);
+    ensure!(dump.steps_unstarted == 0, "no steps line, none unstarted: {}", dump.steps_unstarted);
+    let dump = Dump::parse("--- screen 2x1 mode TermMode(SHOW_CURSOR)\nhi\n--- steps unstarted 2\nlate\n");
+    ensure!(dump.steps_unstarted == 2 && dump.screen == ["hi"], "steps {} screen {:?}", dump.steps_unstarted, dump.screen);
     Ok(())
 }

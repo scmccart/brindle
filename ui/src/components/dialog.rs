@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/dialog
+//!
 //! `Dialog`: shadcn's dialog panel, the chrome of a modal overlay.
 //!
 //! A `RenderOnce` builder for the panel alone: an optional title and

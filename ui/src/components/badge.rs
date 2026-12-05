@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/badge
+//!
 //! `Badge`: shadcn's Badge, outline variant, in one colour the owner gives
 //! (its text and border), placed after a tab trigger's label
 //! ([`TabTrigger::badge`](crate::TabTrigger::badge)) or a card header's

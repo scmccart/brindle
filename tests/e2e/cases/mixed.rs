@@ -425,13 +425,15 @@ pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .wait_for(TERMINAL_CHOICE)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .key("ctrl-shift-e")
         .key("ctrl-shift-o")
         .key("ctrl-shift-alt-e")
         .key("ctrl-shift-alt-o")
         .action("split_right_with_profile")
-        .dump_at(10.0)
+        .dump_at(12.0)
         .run()?;
     waited(&out)?;
     ensure!(env.exists(), "the login program didn't run");

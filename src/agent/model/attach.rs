@@ -777,7 +777,9 @@ impl ChatModel {
 
     /// A press on the row of user entry `entry`'s kept attachment `index`:
     /// a closed (or gone) row asks for its first piece and shows it
-    /// loading; an open or loading one closes, dropping its bytes.
+    /// loading; an open or loading one closes, dropping its bytes. One row
+    /// is open in a zone at a time (OpenSpec change `agents-ui-ai-elements`,
+    /// gap G15): opening one closes any other.
     pub fn press_row(&mut self, entry: EntryId, index: usize) -> RowPress {
         let Some((id, total)) = self.kept_id(entry, index) else {
             return RowPress::Nothing;
@@ -788,9 +790,21 @@ impl ChatModel {
             self.rows.remove(&(entry, index));
             RowPress::Nothing
         } else {
+            let others: Vec<(EntryId, usize)> = self.rows.keys().copied().filter(|row| *row != (entry, index)).collect();
+            for (other, at) in others {
+                self.rows.remove(&(other, at));
+                self.fetched.remove(&(other, at));
+                self.undrawn.mark(other, Mark::Changed);
+            }
             self.rows.insert((entry, index), AttachedState::Loading { got: 0, total });
             RowPress::Read { id, offset: 0 }
         }
+    }
+
+    /// The row open in the zone, if any (gap G15: one at a time), drawn as
+    /// the zone's attachment sheet.
+    pub fn open_row(&self) -> Option<(EntryId, usize)> {
+        self.rows.keys().next().copied()
     }
 
     /// A read that couldn't go: its row closes again.
@@ -1432,6 +1446,26 @@ mod tests {
         assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 5, offset: 0 }, "a gone row asks again");
     }
 
+    /// Gap G15 (task 2.6): one row is open in a zone; a press on another
+    /// opens that one and closes the first, its bytes dropped; a press on
+    /// the open one closes it.
+    #[test]
+    fn one_row_is_open_in_a_zone() {
+        let mut zone = Zone::ready();
+        zone.feed(&[added(1, user_with("a", vec![kept(5, "one", 3)])), added(2, user_with("b", vec![kept(6, "two", 3)]))]);
+        let (first, second) = (EntryId(1), EntryId(2));
+        assert_eq!(zone.model.open_row(), None);
+        zone.model.press_row(first, 0);
+        zone.model.sent(1, Sent::Read { entry: first, index: 0 });
+        zone.model.attachment_piece(1, 0, 3, b"ok\n");
+        assert_eq!(zone.model.open_row(), Some((first, 0)));
+        assert_eq!(zone.model.press_row(second, 0), RowPress::Read { id: 6, offset: 0 });
+        assert_eq!(zone.model.open_row(), Some((second, 0)));
+        assert_eq!(*zone.model.row_state(first, 0), AttachedState::Closed, "the first closed, its text dropped");
+        assert_eq!(zone.model.press_row(second, 0), RowPress::Nothing);
+        assert_eq!(zone.model.open_row(), None);
+    }
+
     /// Task 4.4: an image row fetches piece by piece, loading with what
     /// arrived, and is shown once whole; bytes that aren't its type are
     /// undrawable; a row closed while loading drops the next piece.
@@ -1455,8 +1489,9 @@ mod tests {
         assert_eq!(*zone.model.row_state(entry, 1), AttachedState::Undrawable);
         assert_eq!(AttachedState::Undrawable.name(), "undrawable");
 
-        // Closed while loading: the next piece's answer is dropped.
-        zone.model.press_row(entry, 0);
+        // Closed while loading: the next piece's answer is dropped. Opening
+        // row 1 closed row 0 (one open row a zone).
+        assert_eq!(*zone.model.row_state(entry, 0), AttachedState::Closed);
         assert_eq!(zone.model.press_row(entry, 0), RowPress::Read { id: 6, offset: 0 });
         zone.model.sent(4, Sent::Read { entry, index: 0 });
         assert_eq!(zone.model.attachment_piece(4, 0, 10, &shot[..6]), RowPress::Read { id: 6, offset: 6 });

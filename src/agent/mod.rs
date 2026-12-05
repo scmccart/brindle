@@ -1332,6 +1332,14 @@ impl Agent {
         }
     }
 
+    /// Choice `value` of select option `id`, chosen from its menu under the
+    /// input: asks the server to set it.
+    pub fn footer_chose(&mut self, id: &str, value: &str, cx: &mut Context<Self>) {
+        if let Some((name, value)) = self.model.footer_choice(id, value) {
+            self.set_option(id, name, value, cx);
+        }
+    }
+
     /// `agent_next_mode`: the mode after the current one, wrapping; nothing
     /// without a mode option to step.
     pub fn next_mode(&mut self, cx: &mut Context<Self>) {

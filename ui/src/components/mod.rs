@@ -36,6 +36,7 @@
 //! item by, never a position.
 
 pub mod alert;
+pub mod attachment;
 pub mod badge;
 pub mod button;
 pub mod card;
@@ -44,31 +45,42 @@ pub mod code_block;
 pub mod combobox;
 pub mod command;
 pub mod confirmation;
+pub mod context;
 pub mod context_menu;
 pub mod dialog;
 pub mod diff;
 pub mod dropdown_menu;
 pub mod edge_bar;
+pub mod empty;
+pub mod field;
+pub mod hover_card;
 pub mod input;
+pub mod input_group;
+pub mod item;
 pub mod kbd;
-pub mod loader;
+pub mod marker;
 pub mod menu;
 pub mod message;
 pub mod message_scroller;
 pub mod plan;
 pub mod popover;
+pub mod progress;
+pub mod radio_group;
 pub mod prompt_input;
 pub mod reasoning;
 pub mod response;
 pub mod select;
 pub mod separator;
+pub mod sheet;
 pub mod shimmer;
+pub mod spinner;
 pub mod switch;
 pub mod tabs;
 pub mod textarea;
 pub mod toggle;
 pub mod tool;
 pub mod tooltip;
+pub mod trace;
 
 use std::rc::Rc;
 
@@ -81,20 +93,23 @@ use crate::primitives::focus_visible::{Modality, set_modality};
 use crate::style::ring_geometry;
 
 pub use alert::{Alert, AlertStyle, AlertVariant, alert_style};
+pub use attachment::{Attachment, AttachmentSize, AttachmentState};
 pub use badge::{Badge, BadgeContent, TITLE_KEEPS, kept_title};
 pub use confirmation::{
     Confirmation, ConfirmationAction, ConfirmationFrame, ConfirmationState, ConfirmationTone, confirmation_frame,
 };
-pub use loader::{LOADER_STEPS, Loader};
 pub use shimmer::Shimmer;
-pub use reasoning::Reasoning;
+pub use spinner::{SPINNER_STEPS, Spinner};
+pub use reasoning::{Reasoning, THINKING, THOUGHT};
 pub use response::{
     Code, ColumnAlign, HeadingLevel, Inline, InlineError, InlineLink, ListItem, ListKind, Piece, PieceEdges, Response,
     RichBlock, RunBase, RunStyle, Span, Table, Task, holds_modifiers, list_marker, spans, text_runs, tooltip_at,
 };
-pub use code_block::{COPY_CODE, CodeBlock};
-pub use tool::{Tool, ToolStatus, tool_status_colors};
-pub use plan::{Plan, PlanItem, PlanStatus};
+pub use code_block::{
+    COPY_CODE, CodeBlock, CodeBlockSize, CodeLine, CodeLineVariant, SHOW_ALL, code_line_background, whole_pixel_line_height,
+};
+pub use tool::Tool;
+pub use plan::{DISMISS_PLAN, Plan, PlanItem, PlanStatus};
 pub use button::Button;
 pub use card::{Card, CardHeader, CornerCutout, corner_cutouts};
 pub use checkbox::{Checkbox, toggle_request, toggles};
@@ -104,29 +119,41 @@ pub use combobox::{
 pub use command::{Command, CommandEvent, CommandGroup, CommandItem, CommandRow, CommandRows, Scroll, item_keyed};
 pub use context_menu::{ContextMenu, ContextMenuTarget};
 pub use dialog::{Dialog, dialog_width};
-pub use diff::{COPY_DIFF, Diff, DiffRowData, DiffSign, diff_line_background};
+pub use diff::{COPY_DIFF, Diff};
 pub use dropdown_menu::{DropdownMenu, trigger_key_opens};
+pub use empty::Empty;
+pub use field::FieldError;
+pub use context::{CONTEXT_TITLE, COST, ContextLimit, ContextUsage, ContextValues};
+pub use hover_card::{HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, HoverCard, HoverCardState, Pointer as HoverPointer};
 pub use edge_bar::{EDGE_BAR_HEIGHT, EdgeBar};
 pub use input::Input;
+pub use input_group::{InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText, InputGroupTextarea, input_group_button};
+pub use item::{Item, ItemMedia, ItemSize, ItemVariant};
 pub use kbd::{Kbd, KbdStyle, kbd_style, keycaps};
+pub use marker::{Marker, MarkerVariant};
 pub use menu::{
     Menu, MenuAnchor, MenuEntry, MenuEvent, MenuItem, MenuJump, MenuNav, MenuPress, chosen, entry_keyed, menu_item_release,
     menu_overlay, page_key, release_over, render_menu,
 };
-pub use message::{Bubble, BubbleEdges, BubblePart, BubbleStyle, From as MessageFrom, Message, bubble_style};
+pub use message::{
+    Bubble, BubbleEdges, BubblePart, BubbleStyle, BubbleVariant, From as MessageFrom, Message, bubble_style,
+};
 pub use message_scroller::{Follow, MessageScroller, PageDirection, PageScroll, page_scroll};
 pub use prompt_input::{
-    AttachmentItem, FooterItem, FooterNote, FooterPart, FooterTone, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
+    ADD, AttachmentItem, FooterItem, PromptAction, PromptFocus, PromptInput, PromptInputEvent, PromptRequest,
     PromptStatus, Queued, Resend,
     Suggestion, SuggestionKey, Suggestions, button_request, enter_submits,
     escape_stops, first_line, is_blank,
 };
+pub use progress::{Progress, progress_share};
+pub use radio_group::{RadioGroup, RadioItem, radio_focused, radio_step};
 pub use popover::{Popover, PopoverContent, PopoverTrigger, TriggerAction, follows_trigger, trigger_action};
 pub use select::{
     Activation, DRAG_THRESHOLD, ListKey, MenuRelease, ReleaseOver, Select, SelectEvent, SelectOption, Selection,
     TypedKey, closed_trigger_key, initial_highlight, menu_release, moved_off, option_keyed, trigger_activation, typed_key,
 };
 pub use separator::{Separator, SeparatorStyle, separator_style};
+pub use sheet::{CLOSE_SHEET, SHEET_CONTEXT, Sheet};
 pub use switch::Switch;
 pub use tabs::{
     Closes, DraggedTab, DropSide, TabActivate, TabContextMenu, TabKey, TabList, TabMove, TabTrigger, TriggerPress,
@@ -136,6 +163,7 @@ pub use tabs::{
 pub use textarea::Textarea;
 pub use toggle::Toggle;
 pub use tooltip::{Tooltip, TooltipFor, TooltipView};
+pub use trace::{TraceColors, TraceContent, TraceIcon, TraceLine, TraceStatus, TraceText, trace_colors};
 
 /// shadcn's `disabled:opacity-50`.
 pub const DISABLED_OPACITY: f32 = 0.5;

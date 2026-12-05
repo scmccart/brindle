@@ -916,11 +916,11 @@ In an agent zone's dump, an image attachment's `--- attached` and `--- draft` li
 - **THEN** it exits with status 2 before any window opens, naming `--attach-file`
 
 ### Requirement: Usage in the dump
-In an agent zone's dump, while its conversation has a usage or a cost, the dump SHALL print `--- usage[ used=N size=N percent=P|none][ cost=AMOUNT currency="C"] level=normal|high label="TEXT"` after the `--- option` lines and before the first `--- entry` line: the tokens used and the window's size, the share shown (`none` for a window of size 0), the session's cost as the agent sent it, whether it is marked nearly full, and the text shown under the prompt input. `--wait-for` SHALL match it.
+In an agent zone's dump, while its conversation has a usage or a cost, the dump SHALL print `--- usage[ used=N size=N percent=P|none][ cost=AMOUNT currency="C"] level=normal|high label="TEXT"` after the `--- option` lines and before the first `--- entry` line: the tokens used and the window's size, the share (`none` for a size of 0), the cost as the agent sent it, whether it is nearly full, and the context usage button's text. `--wait-for` SHALL match it.
 
 #### Scenario: Usage in the dump
 - **WHEN** the fake ACP agent reports 29754 tokens of 400000, and the dump is taken
-- **THEN** the dump has `--- usage used=29754 size=400000 percent=7 level=normal label="Context 7% · 29.8k/400k"`
+- **THEN** the dump has `--- usage used=29754 size=400000 percent=7 level=normal label="7% context"`
 
 #### Scenario: Waiting for a full window
 - **WHEN** Brindle runs `--wait-for 'level=high'` against a fake ACP agent that later reports 340000 tokens of 400000
@@ -935,7 +935,7 @@ While an agent zone's conversation holds anything else its agent said of the ses
 
 #### Scenario: A cost and the session's details
 - **WHEN** the fake ACP agent reports 29754 tokens of 400000 at 0.25 USD with `_meta` `{"_claude/model": "m"}`, then a `session_info_update` with `updatedAt` `2026-11-28T19:05:19.463Z`, and the dump is taken
-- **THEN** the dump has `--- usage used=29754 size=400000 percent=7 cost=0.25 currency="USD" level=normal label="Context 7% · 29.8k/400k · $0.25"` followed by `--- session-info updated="2026-11-28T19:05:19.463Z" usage={"_meta":{"_claude/model":"m"}}`
+- **THEN** the dump has `--- usage used=29754 size=400000 percent=7 cost=0.25 currency="USD" level=normal label="7% context"` followed by `--- session-info updated="2026-11-28T19:05:19.463Z" usage={"_meta":{"_claude/model":"m"}}`
 
 ### Requirement: Plans in the dump
 An agent zone's dump SHALL print a `--- plan` line per plan before the conversation's entries, after the session's commands, options, usage and session info: its id, its kind, whether plans show open, and its progress and current step, or its title, path and text. A checklist's line SHALL be followed by a `--- plan-item` line per item, open or closed. Texts SHALL be escaped onto one line, and `--wait-for` SHALL match these lines.

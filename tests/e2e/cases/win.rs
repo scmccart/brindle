@@ -1528,6 +1528,8 @@ fn agent_login(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("prompt status=disabled first=\"hi\"")
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("space")
+        .key("tab")
         .key("enter")
         .wait_for(LOGGING_IN)
         .wait_for("--- login running method=\"oauth-personal\" \"Log in with Google\"")
@@ -1536,10 +1538,11 @@ fn agent_login(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(NEEDS_LOGIN)
         .wait_for(TWO_CHOICES)
         .key("tab")
+        .key("down")
         .key("tab")
         .key("enter")
         .wait_for(&super::agent::answered())
-        .dump_at(16.0)
+        .dump_at(19.0)
         .run()?;
     super::agent::waited(&out)?;
     ensure!(out.dump.agent_logins().is_empty(), "the row went: {:?}", out.dump.agent);

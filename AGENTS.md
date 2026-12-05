@@ -69,6 +69,7 @@ Dependency rule: `brindle` (`src/`) and `brindle-remote-agent` (`remote-agent/`)
 - `ports-and-adapters.md` (`ports`): the crate boundaries, and one seam per platform concern.
 - `process-architecture.md` (`process`): holder and core, versioned protocols, readiness loops, upgrades, the UI thread.
 - `testing-architecture.md` (`testing`): which layer a test belongs in, hermetic runs, how flakes are fixed.
+- `design-system.md` (`design`): everything a person sees follows the pinned shadcn/ui reference (`ui/README.md`, "Reference"); views compose `brindle-ui` components and set no styling; a part with no counterpart is a gap the user answers before it is built.
 
 The rules broken most often:
 - A decision written inside a view, a thread or a loop handler, or pure code that reads the clock or the environment (`fcis R1`–`R3`). Put it in a pure function or model that takes `now` and the values as arguments, with unit tests in the same file.

@@ -290,6 +290,7 @@ fn unix() -> Vec<Case> {
         display("agent-cancel", agent::cancel).needs_fake_agent(),
         display("agent-permission-keys", agent::permission_keys).needs_fake_agent(),
         display("agent-permission-style", agent::permission_style).needs_fake_agent(),
+        display("agent-ai-elements", agent::ai_elements).needs_fake_agent(),
         display("agent-working", agent::working).needs_fake_agent(),
         display("agent-tool-diff", agent::tool_diff).needs_fake_agent(),
         display("agent-tool-output", agent::tool_output).needs_fake_agent(),

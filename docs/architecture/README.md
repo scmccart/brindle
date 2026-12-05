@@ -30,14 +30,14 @@ brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-pr
 | --- | --- |
 | anything | this page, then [functional-core-imperative-shell.md](functional-core-imperative-shell.md) |
 | `term-core/**` | fcis, types |
-| `ui/**` | ports, fcis |
+| `ui/**` | ports, fcis, design |
 | `remote-protocol/**` | process, types, railway |
 | `transcript/**` | fcis, types, railway, process |
 | `remote-agent/**` | process, ports, railway |
 | `remote-agent/src/acp/**` | fcis, railway, ports (R14: one module per ACP version) |
 | an ACP method or field name, or a new ACP version | ports (R14) |
 | `src/server/**`, `src/terminal/**`, `src/instance.rs`, `src/session.rs`, `src/config.rs` | process, railway, fcis |
-| the rest of `src/**` (views, overlays, settings) | fcis, types, ports |
+| the rest of `src/**` (views, overlays, settings) | fcis, types, ports, design (views) |
 | `tests/**`, `remote-agent/tests/**`, any new kind of test, any flake | testing |
 | a `cfg(unix)`, `cfg(windows)` or `cfg(target_os)` in production code | ports |
 
@@ -51,6 +51,7 @@ brindle-remote-agent ────┼──▶ brindle-remote-protocol (remote-pr
 | [ports-and-adapters.md](ports-and-adapters.md) | `ports` | The crate boundaries, and one seam per platform concern. |
 | [process-architecture.md](process-architecture.md) | `process` | Holder and core, versioned protocols, readiness loops, upgrades, the UI thread. |
 | [testing-architecture.md](testing-architecture.md) | `testing` | Which layer a test belongs in, hermetic runs, and how flakes are fixed. |
+| [design-system.md](design-system.md) | `design` | Everything a person sees follows one pinned shadcn/ui reference; views compose, components style. |
 
 ## Shared vocabulary
 
@@ -78,3 +79,4 @@ These docs were adopted on 2026-11-16 by writing down what the code already does
 | `railway R3`, `types R2` | 13 `_ =>` or catch-all arms on Brindle's own enums (`ToClient`, `ToCore`, the settings dialog's `Field`), each under `#[allow(clippy::wildcard_enum_match_arm, reason = "railway R3 exception: …")]`: `remote-agent/src/server/cli.rs` 5, `remote-agent/src/server/relay.rs` 1, `src/server/client.rs` 2, `src/server/client/connection.rs` 1, `src/server/client/upgrade.rs` 1, `src/settings_dialog/profiles.rs` 3. `grep -rn "railway R3 exception" --include=*.rs .` lists them. | adoption, 2026-11-16 | each allow is removed when its `match` is next changed, and the row goes when that search finds none |
 | `ports R4` | Platform `cfg`s outside a seam in these production files, and no others: `src/instance.rs`, `src/main.rs`, `src/notify/mod.rs`, `src/server/client.rs`, `src/server/mod.rs`, `src/session.rs`, `src/settings.rs`, `src/terminal/mod.rs`, `src/terminal_view.rs`, `src/workspace.rs`, `src/zone_view.rs`, `remote-agent/src/main.rs`, `remote-agent/src/server/cli.rs`, `remote-agent/src/server/core/sessions.rs`, `remote-agent/src/server/daemon.rs`. The architecture test `platform_cfgs_stay_in_their_seams` lists the same files and fails on any other (backlog: audit 2026-11-16, "Exceptions"). | adoption, 2026-11-16; narrowed by `enforce-platform-seams` | the `port-to-macos` change, which moves each behind its seam |
 | `process R4` | The instance request (`src/instance.rs`, a later launch handing its request to the running Brindle) is one unnegotiated JSON line with no version: fields are only added, each omitted when unset, unknown fields are ignored, and a `kind` the instance can't open is refused by name, so launches and instances of other versions meet without a greeting (an older instance speaks none a launch could wait for). It answers `ok`, `error: TEXT` or `usage: TEXT`, pinned by transcript tests. | `agents-launch-commands` | a change that needs a non-additive request, which brings a negotiated hand-off |
+| `design R5` | The views that predate the rule set their own styling: `src/find_bar.rs`, `src/link_confirm.rs`, `src/picker.rs`, `src/settings_dialog.rs` and `src/settings_dialog/{clipboard,fonts,profiles}.rs`, `src/terminal_view.rs`, `src/theme.rs`, `src/workspace.rs`, `src/zone_view.rs`. The agent view (`src/agent/view.rs`, `src/agent/view/`) is held to it by `agent_views_compose_only`. | `agents-ui-ai-elements` | each view when it is next changed, which joins `agent_views_compose_only`'s list |

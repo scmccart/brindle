@@ -81,7 +81,8 @@ impl ButtonVariant {
 }
 
 /// shadcn's button sizes. `Icon`, `IconSm` (`icon-sm`) and `IconXs`
-/// (`icon-xs`) are squares for an icon-only button.
+/// (`icon-xs`) are squares for an icon-only button; `Xs` is the small text
+/// button (`xs`: a code block's `Show all`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ButtonSize {
     #[default]
@@ -91,16 +92,18 @@ pub enum ButtonSize {
     Icon,
     IconSm,
     IconXs,
+    Xs,
 }
 
 impl ButtonSize {
-    pub const ALL: [ButtonSize; 6] = [
+    pub const ALL: [ButtonSize; 7] = [
         ButtonSize::Default,
         ButtonSize::Sm,
         ButtonSize::Lg,
         ButtonSize::Icon,
         ButtonSize::IconSm,
         ButtonSize::IconXs,
+        ButtonSize::Xs,
     ];
 }
 
@@ -237,8 +240,11 @@ pub fn button_style(variant: ButtonVariant, size: ButtonSize, t: &Tokens) -> But
         ButtonSize::IconSm => (rems(2.), Some(rems(2.)), rems(0.), rems(0.), rems(0.5)),
         // size-6
         ButtonSize::IconXs => (rems(1.5), Some(rems(1.5)), rems(0.), rems(0.), rems(0.5)),
+        // h-6 gap-1 px-2 text-xs has-[>svg]:px-1.5
+        ButtonSize::Xs => (rems(1.5), None, rems(0.5), rems(0.375), rems(0.25)),
     };
-    let icon_size = if size == ButtonSize::IconXs { rems(0.75) } else { rems(1.) };
+    let small = matches!(size, ButtonSize::IconXs | ButtonSize::Xs);
+    let icon_size = if small { rems(0.75) } else { rems(1.) };
 
     ButtonStyle {
         background,
@@ -255,8 +261,8 @@ pub fn button_style(variant: ButtonVariant, size: ButtonSize, t: &Tokens) -> But
         padding_x_with_icon,
         gap,
         icon_size,
-        // text-sm rounded-md
-        text_size: rems(0.875),
+        // text-sm rounded-md (text-xs at `xs`)
+        text_size: if size == ButtonSize::Xs { rems(0.75) } else { rems(0.875) },
         radius: t.radius_md(),
     }
 }
@@ -1217,7 +1223,7 @@ mod tests {
             padding_x_with_icon: rems(px_icon),
             gap: rems(gap),
             icon_size: rems(icon),
-            text_size: rems(0.875),
+            text_size: if size_row.0 == ButtonSize::Xs { rems(0.75) } else { rems(0.875) },
             radius: t.radius_md(),
         }
     }
@@ -1225,13 +1231,14 @@ mod tests {
     /// (size, height, width, px, px with an icon, gap, icon side), in rems.
     type SizeRow = (ButtonSize, f32, Option<f32>, f32, f32, f32, f32);
 
-    const SIZE_ROWS: [SizeRow; 6] = [
+    const SIZE_ROWS: [SizeRow; 7] = [
         (ButtonSize::Default, 2.25, None, 1.0, 0.75, 0.5, 1.0),
         (ButtonSize::Sm, 2.0, None, 0.75, 0.625, 0.375, 1.0),
         (ButtonSize::Lg, 2.5, None, 1.5, 1.0, 0.5, 1.0),
         (ButtonSize::Icon, 2.25, Some(2.25), 0.0, 0.0, 0.5, 1.0),
         (ButtonSize::IconSm, 2.0, Some(2.0), 0.0, 0.0, 0.5, 1.0),
         (ButtonSize::IconXs, 1.5, Some(1.5), 0.0, 0.0, 0.5, 0.75),
+        (ButtonSize::Xs, 1.5, None, 0.5, 0.375, 0.25, 0.75),
     ];
 
     #[test]
@@ -1252,9 +1259,9 @@ mod tests {
                 }
             }
         }
-        // 6 variants x 6 sizes, in each of the two sets.
-        assert_eq!(combinations, 2 * 36);
-        assert_eq!(ButtonVariant::ALL.len() * ButtonSize::ALL.len(), 36);
+        // 6 variants x 7 sizes, in each of the two sets.
+        assert_eq!(combinations, 2 * 42);
+        assert_eq!(ButtonVariant::ALL.len() * ButtonSize::ALL.len(), 42);
     }
 
     /// The two new icon sizes are shadcn's `size-8` and `size-6` squares,

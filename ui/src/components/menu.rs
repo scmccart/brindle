@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/dropdown-menu (the content it shares with the context menu)
+//!
 //! `Menu`: the content shadcn's DropdownMenu and ContextMenu share (Radix's
 //! Menu), and the pieces its two openers, [`ContextMenu`] and
 //! [`DropdownMenu`], are built from.
@@ -48,11 +50,12 @@ use gpui::{
     AnyElement, App, Bounds, Context, DismissEvent, Div, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    Styled, Subscription, WeakEntity, Window, div, prelude::FluentBuilder, px, rems,
 };
 
 use crate::actions::{ListConfirm, ListDown, ListFirst, ListLast, ListUp};
 use crate::components::kbd::Kbd;
+use crate::icon::{Icon, IconElement};
 use crate::components::select::{MenuRelease, ReleaseOver, TypedKey, moved_off, typed_key};
 use crate::components::{DISABLED_OPACITY, ItemKey};
 use crate::primitives::focus_scope::FocusStops;
@@ -80,13 +83,23 @@ pub struct MenuItem {
     pub shortcut: Option<SharedString>,
     /// A disabled item is drawn muted, skipped by the keys and never chosen.
     pub disabled: bool,
+    /// A radio item's state (shadcn's `DropdownMenuRadioItem`): `Some`
+    /// keeps room at its end for the indicator, a check drawn when `true`;
+    /// `None` for a plain item.
+    pub checked: Option<bool>,
 }
 
 impl MenuItem {
     /// An item labelled, and keyed, `label`.
     pub fn new(label: impl Into<SharedString>) -> Self {
         let label = label.into();
-        Self { key: ItemKey::new(label.clone()), label, description: None, shortcut: None, disabled: false }
+        Self { key: ItemKey::new(label.clone()), label, description: None, shortcut: None, disabled: false, checked: None }
+    }
+
+    /// A radio item of a group, checked when it is the group's value.
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
     }
 
     /// Keys the item by `key` instead of its label.
@@ -111,19 +124,23 @@ impl MenuItem {
     }
 }
 
-/// A row of a menu: an item, or a separator between two groups of them.
+/// A row of a menu: an item, a separator between two groups of them, or a
+/// group's label.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuEntry {
     Item(MenuItem),
     /// A one-pixel rule in the border colour. It is never highlighted.
     Separator,
+    /// A group's name over its items (shadcn's `DropdownMenuLabel`), in
+    /// the muted foreground at `text-xs`. It is never highlighted.
+    Label(SharedString),
 }
 
 impl MenuEntry {
     pub fn item(&self) -> Option<&MenuItem> {
         match self {
             MenuEntry::Item(item) => Some(item),
-            MenuEntry::Separator => None,
+            MenuEntry::Separator | MenuEntry::Label(_) => None,
         }
     }
 
@@ -613,6 +630,13 @@ fn item_row(item: &MenuItem, highlighted: bool, style: &MenuStyle) -> Div {
         )
         // `ml-auto`, with room before the keys.
         .when_some(item.shortcut.clone(), |d, keys| d.child(Kbd::new(keys).ml_auto().pl_4()))
+        // A radio item's indicator at the end (`absolute right-2`, the
+        // item keeping `pr-8` for it): a `size-4` check when it is checked.
+        .when_some(item.checked, |d, checked| {
+            d.child(div().flex_none().ml_auto().size(rems(1.)).when(checked, |d| {
+                d.debug_selector(|| "ui-menu-check".into()).child(IconElement::new(Icon::Check).size(rems(1.)))
+            }))
+        })
 }
 
 impl Render for Menu {
@@ -632,6 +656,20 @@ impl Render for Menu {
             .map(|(ix, entry)| match entry {
                 // `-mx-1 my-1 h-px bg-border`: the panel's width.
                 MenuEntry::Separator => div().flex_none().my_1().h(px(1.)).bg(style.separator).into_any_element(),
+                // `text-muted-foreground px-2 py-1.5 text-xs font-medium`,
+                // inset as an item is.
+                MenuEntry::Label(label) => div()
+                    .debug_selector(|| "ui-menu-label".into())
+                    .flex_none()
+                    .mx_1()
+                    .px_2()
+                    .py_1p5()
+                    .text_size(style.description_size)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(style.muted)
+                    .whitespace_nowrap()
+                    .child(label.clone())
+                    .into_any_element(),
                 MenuEntry::Item(item) => item_row(item, highlight == Some(ix), &style).into_any_element(),
             })
             .collect();

@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/tabs
+//!
 //! `TabList` and `TabTrigger`: shadcn's Tabs (Radix's tab list and
 //! triggers), with what a window's tab strip adds.
 //!

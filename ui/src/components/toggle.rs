@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/toggle
+//!
 //! `Toggle`: shadcn's toggle, a two-state button whose state the owner
 //! holds, in its two variants and three sizes.
 //!

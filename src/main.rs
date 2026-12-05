@@ -453,6 +453,9 @@ struct WaitLog {
 struct Waits {
     next: u64,
     entries: Vec<(u64, WaitTarget, String, WaitState)>,
+    /// The steps not started yet: a dump taken before the last step ran
+    /// says so rather than showing a state the steps never reached.
+    unstarted: usize,
 }
 
 impl WaitLog {
@@ -480,12 +483,32 @@ impl WaitLog {
         self.lock().entries.retain(|(i, ..)| *i != id);
     }
 
+    /// The run has `count` steps, none started.
+    fn plan(&self, count: usize) {
+        self.lock().unstarted = count;
+    }
+
+    /// The next step starts.
+    fn start_step(&self) {
+        let mut waits = self.lock();
+        waits.unstarted = waits.unstarted.saturating_sub(1);
+    }
+
     /// The dump's lines: `--- wait-for timeout "TEXT"` for each wait that
     /// timed out and `--- wait-for pending "TEXT"` for one still waiting
     /// (`--- wait-for-dump …` for a `--wait-for-dump`),
-    /// the text escaped onto one line as the selection line is.
+    /// the text escaped onto one line as the selection line is, then
+    /// `--- steps unstarted N` while steps remain that haven't started.
+    ///
+    /// Both schedules count the same way. A fixed dump (`--dump-screen-after`)
+    /// comes at its time, so it can fall before the last steps. A
+    /// `--dump-when` run's ready dump is checked only after the step loop
+    /// ends, every step started, so it never has steps left by design; only
+    /// its deadline dump can, when a step or a wait ran past the deadline,
+    /// which the line then reports as it does for a fixed dump.
     fn describe(&self) -> String {
-        self.lock()
+        let waits = self.lock();
+        let mut lines: String = waits
             .entries
             .iter()
             .map(|(_, target, text, state)| {
@@ -495,7 +518,11 @@ impl WaitLog {
                 };
                 format!("--- {} {state} {text:?}\n", target.option())
             })
-            .collect()
+            .collect();
+        if waits.unstarted > 0 {
+            lines += &format!("--- steps unstarted {}\n", waits.unstarted);
+        }
+        lines
     }
 }
 
@@ -2132,6 +2159,7 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
     let dump_texts: Vec<String> = dump.as_ref().map(|d| d.texts().to_vec()).unwrap_or_default();
     let waits = WaitLog::default();
     let step_waits = waits.clone();
+    step_waits.plan(steps.len());
     // Set by whichever dump prints first: the ready one or the deadline's.
     let dumped = std::rc::Rc::new(std::cell::Cell::new(false));
     let ready_dumped = dumped.clone();
@@ -2144,6 +2172,7 @@ fn run_debug_steps(window: gpui::WindowHandle<Workspace>, args: &Args, cx: &mut 
                 cx.background_executor().timer(delay).await;
             }
             previous = Some(step);
+            step_waits.start_step();
             match pacing {
                 Pacing::Ready => warn_stale(window, &expected_after(&steps, index, &dump_texts), cx),
                 Pacing::Fixed => {}
@@ -2901,6 +2930,55 @@ mod tests {
         assert!(third != first && third != second);
         waits.set(third, WaitState::TimedOut);
         assert_eq!(waits.describe(), "--- wait-for timeout \"three\"\n");
+    }
+
+    /// A dump taken before the last steps started says how many are left,
+    /// after the wait lines; once every step started it says nothing.
+    #[test]
+    fn the_wait_log_counts_the_steps_not_started() {
+        let waits = WaitLog::default();
+        waits.plan(3);
+        assert_eq!(waits.describe(), "--- steps unstarted 3\n");
+        waits.start_step();
+        let id = waits.begin(WaitTarget::Screen, "x");
+        assert_eq!(waits.describe(), "--- wait-for pending \"x\"\n--- steps unstarted 2\n");
+        waits.clear(id);
+        waits.start_step();
+        waits.start_step();
+        assert_eq!(waits.describe(), "", "every step started");
+        waits.start_step();
+        assert_eq!(waits.describe(), "", "never below none");
+    }
+
+    /// A `--dump-when` run's ready dump is checked only once the step loop
+    /// has started every step, so it never reports steps left, however
+    /// many steps ready pacing ran at once; its deadline dump, taken while
+    /// a wait still runs, reports the steps after that wait as any early
+    /// dump does.
+    #[test]
+    fn a_ready_dump_has_no_steps_left_but_a_deadline_dump_may() {
+        let steps = [send("one"), wait("a"), send("two"), wait("b")];
+        let waits = WaitLog::default();
+        waits.plan(steps.len());
+        let mut previous = None;
+        for step in &steps[..2] {
+            assert_eq!(step_delay(Pacing::Ready, previous, step, Duration::from_secs(1)).is_zero(), step.wait().is_some());
+            previous = Some(step);
+            waits.start_step();
+        }
+        waits.begin(WaitTarget::Screen, "a");
+        assert_eq!(
+            waits.describe(),
+            "--- wait-for pending \"a\"\n--- steps unstarted 2\n",
+            "the deadline's dump during the first wait"
+        );
+
+        let waits = WaitLog::default();
+        waits.plan(steps.len());
+        for _ in &steps {
+            waits.start_step();
+        }
+        assert_eq!(waits.describe(), "", "the ready dump, after the loop");
     }
 
     #[test]

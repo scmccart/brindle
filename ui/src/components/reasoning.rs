@@ -1,36 +1,42 @@
-//! `Reasoning`: AI Elements' reasoning block, a trigger over collapsible
-//! content (an agent's thoughts).
+//! Follows: https://ui.shadcn.com/docs/ai-elements/radix/reasoning
 //!
-//! The owner holds whether it is open and passes it in on each render; a
-//! primary press on the trigger calls `on_toggle` with the state asked for,
-//! and the owner flips its own. The trigger is lucide `brain`, the owner's
-//! label and a chevron that turns over while open, in the muted colour
-//! (the foreground under the pointer). While closed only the trigger
-//! shows; open, the children follow it in the muted colour.
+//! `Reasoning`: AI Elements' reasoning block, a collapsible
+//! [`TraceLine`](crate::TraceLine) over an agent's thoughts.
 //!
-//! The trigger takes no focus (AI Elements' is a button): a conversation
-//! holds many of them, and Tab moving through each would bury the prompt.
-//! The owner gives the keyboard its own path (a toggle action).
+//! While the owner says it is running, the line shows a spinner at the
+//! owner's step and `Thinking`, shimmering at the owner's position;
+//! otherwise lucide `circle-check` and `Thought`. The owner holds whether it
+//! is open and passes it in on each render; a primary press on the line
+//! calls `on_toggle` with the state asked for. While closed only the line
+//! shows; open, the children follow in a
+//! [`TraceContent`](crate::TraceContent).
+//!
+//! The line takes no focus (AI Elements' trigger is a button): a
+//! conversation holds many of them, and the owner gives the keyboard its
+//! own path (a toggle action), gap G9.
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, rems,
+    AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::components::{accepts_click, trigger_label};
-use crate::icon::{Icon, IconElement};
-use crate::theme::ActiveTheme;
+use crate::components::trace::{TraceContent, TraceIcon, TraceLine, TraceStatus};
+use crate::icon::Icon;
 
 type OnToggle = Rc<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
+/// The line's title while running.
+pub const THINKING: &str = "Thinking";
+/// The line's title once done.
+pub const THOUGHT: &str = "Thought";
 
 /// A reasoning block. Its children are the content.
 #[derive(IntoElement)]
 pub struct Reasoning {
     id: ElementId,
     open: bool,
-    label: SharedString,
+    running: Option<(u32, f32)>,
     on_toggle: Option<OnToggle>,
     children: Vec<AnyElement>,
 }
@@ -38,17 +44,18 @@ pub struct Reasoning {
 impl Reasoning {
     /// `id` is unique among the blocks of one list; `open` is the owner's.
     pub fn new(id: impl Into<ElementId>, open: bool) -> Self {
-        Self { id: id.into(), open, label: "Reasoning".into(), on_toggle: None, children: Vec::new() }
+        Self { id: id.into(), open, running: None, on_toggle: None, children: Vec::new() }
     }
 
-    /// The trigger's text ("Thinking…", "Thought for 4s").
-    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = label.into();
+    /// Running, with the spinner's step and the shimmer's position from
+    /// the owner's clock.
+    pub fn running(mut self, step: u32, position: f32) -> Self {
+        self.running = Some((step, position));
         self
     }
 
-    /// Called on a press on the trigger with the state asked for: `true`
-    /// to open.
+    /// Called on a press on the line with the state asked for: `true` to
+    /// open.
     pub fn on_toggle(mut self, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Rc::new(on_toggle));
         self
@@ -62,43 +69,25 @@ impl ParentElement for Reasoning {
 }
 
 impl RenderOnce for Reasoning {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = cx.ui_theme();
-        let (muted, foreground) = (t.muted_foreground, t.foreground);
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let open = self.open;
-        let on_toggle = self.on_toggle;
-        // flex items-center gap-2 text-sm text-muted-foreground
-        // hover:text-foreground; the chevron rotate-180 while open.
-        let trigger = div()
-            .id(self.id.clone())
-            .debug_selector(|| "reasoning-trigger".into())
+        let line = match self.running {
+            Some((step, position)) => {
+                TraceLine::new(TraceIcon::Spinner(step), THINKING).status(TraceStatus::Running).shimmer(position)
+            }
+            None => TraceLine::new(TraceIcon::Icon(Icon::CircleCheck), THOUGHT),
+        };
+        let mut line = line.id(self.id).open(Some(open));
+        if let Some(on_toggle) = self.on_toggle {
+            line = line.on_toggle(move |open, window, cx| on_toggle(open, window, cx));
+        }
+        div()
             .flex()
-            .items_center()
-            .gap_2()
-            .text_size(rems(0.875))
-            .text_color(muted)
-            .hover(move |s| s.text_color(foreground))
-            .when(on_toggle.is_some(), |d| d.cursor_pointer())
-            .child(Icon::Brain.size(rems(1.)))
-            .child(trigger_label(self.label).flex_initial())
-            .child(IconElement::new(Icon::ChevronDown).size(rems(1.)).turn(if open { 0.5 } else { 0. }))
-            .when_some(on_toggle, |d, on_toggle| {
-                d.on_click(move |event, window, cx| {
-                    if accepts_click(event) {
-                        on_toggle(!open, window, cx);
-                    }
-                })
-            });
-        div().flex().flex_col().w_full().min_w_0().child(trigger).when(open, |d| {
-            d.child(
-                div()
-                    .debug_selector(|| "reasoning-content".into())
-                    .mt_2()
-                    .text_size(rems(0.875))
-                    .text_color(muted)
-                    .children(self.children),
-            )
-        })
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .child(line)
+            .when(open, |d| d.child(TraceContent::new().children(self.children)))
     }
 }
 
@@ -124,7 +113,6 @@ mod tests {
             let host = cx.weak_entity();
             div().w(px(300.)).child(
                 Reasoning::new("thought", self.open)
-                    .label("Thought for 4s")
                     .on_toggle(move |open, _, cx| {
                         asked.set(Some(open));
                         host.update(cx, |host, cx| {
@@ -139,7 +127,7 @@ mod tests {
     }
 
     /// The spec's "Open on press": a press asks the owner to open it, and
-    /// once open the content shows below the trigger; another closes it.
+    /// once open the content shows below the line; another closes it.
     #[test]
     fn a_press_asks_to_flip_it() {
         let mut app = test_support::app();
@@ -149,19 +137,17 @@ mod tests {
         let (_, cx) =
             app.add_window_view(move |_, _| Host { open: false, asked: asked2, content_drawn: drawn2 });
         cx.run_until_parked();
-        assert!(!drawn.get(), "closed, only the trigger shows");
-        let trigger = cx.debug_bounds("reasoning-trigger").expect("drawn");
-        cx.simulate_click(trigger.center(), Modifiers::none());
+        assert!(!drawn.get(), "closed, only the line shows");
+        let line = cx.debug_bounds("trace-line").expect("drawn");
+        cx.simulate_click(line.center(), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(asked.get(), Some(true));
         assert!(drawn.get());
-        let content = cx.debug_bounds("reasoning-content").expect("open");
-        assert!(content.top() >= trigger.bottom());
-        cx.simulate_click(trigger.center(), Modifiers::none());
+        let content = cx.debug_bounds("trace-content").expect("open");
+        assert!(content.top() >= line.bottom());
+        cx.simulate_click(line.center(), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(asked.get(), Some(false));
-        // The next frame draws the trigger alone (the press's own frame
-        // came before the owner closed it).
         drawn.set(false);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();

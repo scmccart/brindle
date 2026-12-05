@@ -119,6 +119,9 @@ pub fn default_bindings() -> Vec<KeyBinding> {
         // turns that into its own dismissal. Being nearer the focus than the
         // layer's binding, it fires alone.
         KeyBinding::new("escape", Dismiss, c),
+        // A sheet, drawn in its owner's tree rather than a layer, takes
+        // escape itself: nearer the focus than the owner's own escape.
+        KeyBinding::new("escape", Dismiss, Some(crate::components::SHEET_CONTEXT)),
         // Tab cycles through the view's stops and never leaves it.
         KeyBinding::new("tab", FocusNext, f),
         KeyBinding::new("shift-tab", FocusPrev, f),
@@ -213,6 +216,10 @@ mod tests {
         let command = in_context(&bindings, "UiCommand");
         assert_eq!(command.len(), 1);
         assert_eq!(command[0], layer[0]);
+        // And a sheet, drawn in its owner's tree.
+        let sheet = in_context(&bindings, "UiSheet");
+        assert_eq!(sheet.len(), 1);
+        assert_eq!(sheet[0], layer[0]);
         let scope = in_context(&bindings, "UiFocusScope");
         let scope: Vec<&str> = scope.iter().map(|(_, name)| name.as_str()).collect();
         assert_eq!(scope, ["brindle_ui::FocusNext", "brindle_ui::FocusPrev"]);
@@ -265,6 +272,7 @@ mod tests {
                 + text_area.len()
                 + layer.len()
                 + command.len()
+                + sheet.len()
                 + scope.len()
                 + list.len()
                 + prompt.len()

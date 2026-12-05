@@ -1,3 +1,5 @@
+//! Follows: https://ui.shadcn.com/docs/components/checkbox
+//!
 //! `Checkbox`: shadcn's checkbox, controlled by its owner.
 //!
 //! The owner holds the value and passes it as `checked`; a primary click,

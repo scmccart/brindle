@@ -9,16 +9,18 @@
 
 use std::sync::Arc;
 
-use brindle_ui::Code;
+use brindle_ui::{Code, Icon, TraceStatus};
 use gpui::SharedString;
 
 use crate::agent::transcript::{DiffLine, Entry, Exit, FileChange, FileOp, Output, ToolItem, ToolKind, ToolStatus};
 use crate::config::AgentConfig;
 pub use crate::config::Shown;
 
-/// The most lines of a diff or an output one part holds, so the list lays
-/// out only the parts on screen however long the item.
-pub const DETAIL_LINES: usize = 50;
+/// The most lines of a diff or an output the conversation shows (OpenSpec
+/// change `agents-ui-ai-elements`, gap G8: the reference's `max-h-64` at
+/// the small code block's line height): a diff's first lines, an output's
+/// last, then `Show all`, which opens the whole item in a sheet.
+pub const DETAIL_LINES: usize = 16;
 
 /// How tool call rows open on their own: `[agent]`'s `tool_details` for a
 /// running call, `tool_details_when_done` for a finished one.
@@ -133,33 +135,13 @@ fn several_lines(title: &str) -> bool {
     title.contains(['\n', '\r'])
 }
 
-/// A diff line's sign, and one line of a diff as drawn: its sign, its line
-/// in the old and the new text, its text, and whether it starts a hunk
-/// after another (a border line above it). Plain values: the parts hold
-/// what the zone's [`brindle_ui::Diff`] draws, so drawing reads them as
-/// they are (`process R14`).
-pub use brindle_ui::{DiffRowData as DiffRow, DiffSign as Sign};
-
-/// Whether `part`'s frame goes on into `next`, the block after it: a later
-/// run of the same diff's or output's lines. A part with a header starts
-/// its item's frame.
-pub fn continues_into(part: &DetailPart, next: Option<&DetailPart>) -> bool {
-    match (part, next) {
-        (DetailPart::Diff { item, .. }, Some(DetailPart::Diff { item: next, head: None, .. }))
-        | (DetailPart::Output { item, .. }, Some(DetailPart::Output { item: next, head: None, .. })) => item == next,
-        (
-            DetailPart::Title { .. }
-            | DetailPart::Text { .. }
-            | DetailPart::Report { .. }
-            | DetailPart::Diff { .. }
-            | DetailPart::Output { .. }
-            | DetailPart::Locations { .. }
-            | DetailPart::Raw { .. }
-            | DetailPart::Mark { .. },
-            _,
-        ) => false,
-    }
-}
+/// A diff line's sign, and one line of a diff as drawn: its variant, its
+/// one number (the new file's, a removed line's the old file's, gap G11),
+/// its text, and whether it starts a hunk after another (a border line
+/// above it). Plain values: the parts hold what the zone's
+/// [`brindle_ui::Diff`] draws, so drawing reads them as they are
+/// (`process R14`).
+pub use brindle_ui::{CodeLine as DiffRow, CodeLineVariant as Sign};
 
 /// A diff's header: its operation's word, its path and, for a move or
 /// copy, the path it came from.
@@ -208,9 +190,7 @@ impl Raw {
     }
 }
 
-/// One part of a tool call's detail, a list item of its own. A diff's or
-/// an output's first part carries its header; the parts after it continue
-/// its lines.
+/// One part of a tool call's detail, a list item of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailPart {
     /// The call's whole title, when it has several lines (OpenSpec change
@@ -225,11 +205,12 @@ pub enum DetailPart {
     /// A review's text item `item` (decision 5 of `agents-zone-review-fixes`):
     /// plain text with its line breaks, not Markdown, labelled `review`.
     Report { item: usize, code: Code },
-    /// Up to [`DETAIL_LINES`] lines of diff item `item`.
-    Diff { item: usize, head: Option<DiffHead>, rows: Arc<[DiffRow]> },
-    /// Up to [`DETAIL_LINES`] lines of output item `item`, whole lines with
-    /// their line breaks, labelled as its header when it has one.
-    Output { item: usize, head: Option<OutputHead>, code: Code },
+    /// The first [`DETAIL_LINES`] lines of diff item `item`; `more` when it
+    /// has others, which `Show all` opens.
+    Diff { item: usize, head: DiffHead, rows: Arc<[DiffRow]>, more: bool },
+    /// The last [`DETAIL_LINES`] lines of output item `item`, whole lines
+    /// with their line breaks, labelled as its header; `more` as a diff's.
+    Output { item: usize, head: OutputHead, code: Code, more: bool },
     /// The files the call works on, one line each (`path:line`).
     Locations { lines: Arc<[SharedString]> },
     /// A raw value, as text, labelled with its word.
@@ -401,7 +382,8 @@ pub fn detail(entry: &Entry) -> Vec<DetailPart> {
     parts
 }
 
-/// A diff's rows with their line numbers, hunk by hunk.
+/// A diff's rows with their line numbers, hunk by hunk: one number a line,
+/// the new file's, a removed line's the old file's (gap G11).
 pub fn diff_rows(change: &FileChange) -> Vec<DiffRow> {
     let mut rows = Vec::new();
     for (index, hunk) in change.hunks.iter().enumerate() {
@@ -410,60 +392,107 @@ pub fn diff_rows(change: &FileChange) -> Vec<DiffRow> {
         let (mut old, mut new) = (Some(hunk.old_start), Some(hunk.new_start));
         let next = |at: Option<u32>| at.and_then(|at| at.checked_add(1));
         for (at, line) in hunk.lines.iter().enumerate() {
-            let (sign, old_line, new_line) = match line {
+            let (variant, number) = match line {
                 DiffLine::Context(_) => {
-                    let numbers = (Sign::Context, old, new);
+                    let shown = (Sign::Default, new);
                     old = next(old);
                     new = next(new);
-                    numbers
+                    shown
                 }
                 DiffLine::Removed(_) => {
-                    let numbers = (Sign::Removed, old, None);
+                    let shown = (Sign::Removed, old);
                     old = next(old);
-                    numbers
+                    shown
                 }
                 DiffLine::Added(_) => {
-                    let numbers = (Sign::Added, None, new);
+                    let shown = (Sign::Added, new);
                     new = next(new);
-                    numbers
+                    shown
                 }
             };
-            rows.push(DiffRow {
-                sign,
-                old: old_line,
-                new: new_line,
-                text: line.text().to_string().into(),
-                hunk_start: index > 0 && at == 0,
-            });
+            rows.push(DiffRow { variant, number, text: line.text().to_string().into(), hunk_start: index > 0 && at == 0 });
         }
     }
     rows
 }
 
-fn diff_parts(item: usize, change: &FileChange, parts: &mut Vec<DetailPart>) {
+/// A diff's header.
+pub fn diff_head(change: &FileChange) -> DiffHead {
     let from = match &change.op {
         FileOp::Move { from } | FileOp::Copy { from } => Some(SharedString::from(from.clone())),
         FileOp::Add | FileOp::Delete | FileOp::Modify | FileOp::Other { .. } => None,
     };
-    let mut head = Some(DiffHead { op: op_word(&change.op), path: change.path.clone().into(), from });
-    let rows = diff_rows(change);
-    let mut chunks = rows.chunks(DETAIL_LINES).peekable();
-    if chunks.peek().is_none() {
-        parts.push(DetailPart::Diff { item, head: head.take(), rows: Arc::from([]) });
-    }
-    for chunk in chunks {
-        parts.push(DetailPart::Diff { item, head: head.take(), rows: chunk.into() });
-    }
+    DiffHead { op: op_word(&change.op), path: change.path.clone().into(), from }
+}
+
+fn diff_parts(item: usize, change: &FileChange, parts: &mut Vec<DetailPart>) {
+    let mut rows = diff_rows(change);
+    let more = rows.len() > DETAIL_LINES;
+    rows.truncate(DETAIL_LINES);
+    parts.push(DetailPart::Diff { item, head: diff_head(change), rows: rows.into(), more });
     if change.omitted > 0 {
         let text = format!("{} not shown", plural(u64::from(change.omitted), "more line", "more lines"));
         parts.push(DetailPart::Mark { text: text.into() });
     }
 }
 
+/// A whole diff or output, as `Show all`'s sheet shows it (gap G8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WholeItem {
+    Diff { head: DiffHead, rows: Vec<DiffRow> },
+    Output { head: OutputHead, code: Code },
+}
+
+impl WholeItem {
+    /// The sheet's title: the diff's path, the output's label.
+    pub fn title(&self) -> SharedString {
+        match self {
+            Self::Diff { head, .. } => head.path.clone(),
+            Self::Output { head, .. } => head.label.clone(),
+        }
+    }
+
+    /// The sheet's description: the operation and the line count.
+    pub fn description(&self) -> String {
+        match self {
+            Self::Diff { head, rows } => format!("{} \u{b7} {}", head.op, plural(rows.len() as u64, "line", "lines")),
+            Self::Output { code, .. } => plural(code.copy_text().lines().count() as u64, "line", "lines"),
+        }
+    }
+}
+
+/// Tool item `item` whole, when it is a diff or an output.
+pub fn whole_item(item: &ToolItem) -> Option<WholeItem> {
+    match item {
+        ToolItem::Diff(change) => Some(WholeItem::Diff { head: diff_head(change), rows: diff_rows(change) }),
+        ToolItem::Output(output) => {
+            let head = output_head(output);
+            let code = Code::new(Some(head.label.clone()), output.text.to_string());
+            Some(WholeItem::Output { head, code })
+        }
+        ToolItem::Text { .. } => None,
+    }
+}
+
+/// An output's header.
+pub fn output_head(output: &Output) -> OutputHead {
+    OutputHead::new(output.command.clone().map(SharedString::from), output.exit.as_ref().map(|exit| exit_word(exit).into()))
+}
+
+/// The byte where the last `count` lines of `text` start (a last line with
+/// no line break counts as one), and whether lines come before it.
+pub fn last_lines(text: &str, count: usize) -> (usize, bool) {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    match body.rmatch_indices('\n').nth(count.saturating_sub(1)) {
+        Some((at, _)) => (at + 1, true),
+        None => (0, false),
+    }
+}
+
 /// Output item `item`'s parts, as [`detail`] holds them: the mark for its
-/// dropped start, then its lines [`DETAIL_LINES`] at a time, the first
-/// with its header. Built on their own, so a delta redraws one output
-/// alone (OpenSpec change `agents-absorb-cost`, decision 6).
+/// dropped start, then its last [`DETAIL_LINES`] lines under its header.
+/// Built on their own, so a delta redraws one output alone (OpenSpec change
+/// `agents-absorb-cost`, decision 6).
 pub fn output_parts(item: usize, output: &Output) -> Vec<DetailPart> {
     let mut parts = Vec::new();
     if output.omitted > 0 {
@@ -473,25 +502,11 @@ pub fn output_parts(item: usize, output: &Output) -> Vec<DetailPart> {
         }
         parts.push(DetailPart::Mark { text: text.into() });
     }
-    let mut head = Some(OutputHead::new(
-        output.command.clone().map(SharedString::from),
-        output.exit.as_ref().map(|exit| exit_word(exit).into()),
-    ));
+    let head = output_head(output);
     let text = output.text.as_str();
-    let mut start = 0;
-    loop {
-        let end = text[start..]
-            .match_indices('\n')
-            .nth(DETAIL_LINES - 1)
-            .map_or(text.len(), |(at, _)| start + at + 1);
-        let own = head.take();
-        let code = Code::new(own.as_ref().map(|own| own.label.clone()), text[start..end].to_string());
-        parts.push(DetailPart::Output { item, head: own, code });
-        start = end;
-        if start >= text.len() {
-            break;
-        }
-    }
+    let (start, more) = last_lines(text, DETAIL_LINES);
+    let code = Code::new(Some(head.label.clone()), text[start..].to_string());
+    parts.push(DetailPart::Output { item, head, code, more });
     parts
 }
 
@@ -520,6 +535,57 @@ pub fn summary(entry: &Entry) -> Option<SharedString> {
     }
     let words: Vec<String> = diffs.then(|| format!("+{added} \u{2212}{removed}")).into_iter().chain(exit).collect();
     (!words.is_empty()).then(|| words.join(" · ").into())
+}
+
+/// Whether a tool call's last command that ended failed: a non-zero exit
+/// or a signal.
+pub fn last_exit_failed(entry: &Entry) -> bool {
+    let Entry::Tool { content, .. } = entry else {
+        return false;
+    };
+    let last = content.iter().rev().find_map(|item| match item {
+        ToolItem::Output(Output { exit: Some(exit), .. }) => Some(exit),
+        ToolItem::Output(_) | ToolItem::Diff(_) | ToolItem::Text { .. } => None,
+    });
+    match last {
+        Some(Exit::Code { code }) => *code != 0,
+        Some(Exit::Signal { .. }) => true,
+        None => false,
+    }
+}
+
+/// The icon a tool call's line shows: a review's shield (OpenSpec change
+/// `agents-zone-review-fixes`), else its kind's.
+pub fn tool_icon(kind: ToolKind, review: bool) -> Icon {
+    if review {
+        return Icon::ShieldCheck;
+    }
+    match kind {
+        ToolKind::Read => Icon::FileText,
+        ToolKind::Edit => Icon::Pencil,
+        ToolKind::Delete => Icon::Trash,
+        ToolKind::Move => Icon::Move,
+        ToolKind::Search => Icon::Search,
+        ToolKind::Execute => Icon::Terminal,
+        ToolKind::Think => Icon::Brain,
+        ToolKind::Fetch => Icon::Globe,
+        ToolKind::SwitchMode | ToolKind::Other => Icon::Wrench,
+    }
+}
+
+/// A tool call's trace status (`agents-ui-ai-elements` decision 5):
+/// pending stays pending; in progress runs while the turn works, else
+/// waits as pending; completed is plain, or an error when its last command
+/// failed; failed is an error.
+pub fn trace_status(status: ToolStatus, exit_failed: bool, working: bool) -> TraceStatus {
+    match status {
+        ToolStatus::Pending => TraceStatus::Pending,
+        ToolStatus::InProgress if working => TraceStatus::Running,
+        ToolStatus::InProgress => TraceStatus::Pending,
+        ToolStatus::Completed if exit_failed => TraceStatus::Error,
+        ToolStatus::Completed => TraceStatus::Plain,
+        ToolStatus::Failed => TraceStatus::Error,
+    }
 }
 
 /// What a content item's copy button copies: a diff as unified diff text,
@@ -561,6 +627,45 @@ pub fn copy_text(item: &ToolItem) -> String {
 mod tests {
     use super::*;
     use crate::agent::transcript::{Hunk, Location};
+
+    /// Decision 5's table, row by row.
+    #[test]
+    fn a_tool_calls_trace_status_follows_its_status_exit_and_turn() {
+        use ToolStatus::{Completed, Failed, InProgress, Pending};
+        let rows = [
+            (Pending, false, true, TraceStatus::Pending),
+            (InProgress, false, true, TraceStatus::Running),
+            (InProgress, false, false, TraceStatus::Pending),
+            (Completed, false, false, TraceStatus::Plain),
+            (Completed, true, false, TraceStatus::Error),
+            (Failed, false, true, TraceStatus::Error),
+        ];
+        for (status, failed, working, want) in rows {
+            assert_eq!(trace_status(status, failed, working), want, "{status:?} {failed} {working}");
+        }
+        assert_eq!(tool_icon(ToolKind::Execute, false), Icon::Terminal);
+        assert_eq!(tool_icon(ToolKind::Execute, true), Icon::ShieldCheck);
+        assert_eq!(tool_icon(ToolKind::Other, false), Icon::Wrench);
+    }
+
+    #[test]
+    fn the_last_ended_command_decides_a_failed_exit() {
+        let out = |exit| ToolItem::Output(Output { exit, ..output_item() });
+        assert!(!last_exit_failed(&tool(Vec::new())));
+        assert!(!last_exit_failed(&tool(vec![out(Some(Exit::Code { code: 0 }))])));
+        assert!(last_exit_failed(&tool(vec![out(Some(Exit::Code { code: 1 }))])));
+        assert!(last_exit_failed(&tool(vec![out(Some(Exit::Signal { name: "SIGKILL".into() }))])));
+        assert!(!last_exit_failed(&tool(vec![out(Some(Exit::Code { code: 1 })), out(Some(Exit::Code { code: 0 }))])));
+        assert!(
+            last_exit_failed(&tool(vec![out(Some(Exit::Code { code: 2 })), out(None)])),
+            "a running one hasn't ended"
+        );
+    }
+
+    fn output_item() -> Output {
+        let ToolItem::Output(output) = output("x", None) else { unreachable!() };
+        output
+    }
 
     fn tool(content: Vec<ToolItem>) -> Entry {
         let Entry::Tool { call, title, kind, status, .. } =
@@ -672,7 +777,7 @@ mod tests {
         };
         let parts = detail(&raw(tool(vec![ToolItem::Text { text: "**hi**".into(), cut: false }, main_rs()])));
         assert_eq!(parts[0], DetailPart::Text { item: 0 });
-        assert!(matches!(&parts[1], DetailPart::Diff { item: 1, head: Some(_), .. }));
+        assert!(matches!(&parts[1], DetailPart::Diff { item: 1, .. }));
         let DetailPart::Locations { lines } = &parts[2] else { panic!("{parts:?}") };
         assert_eq!(lines.iter().map(|l| l.as_ref()).collect::<Vec<_>>(), ["/p/main.rs:10", "/p/lib.rs"]);
         assert_eq!(parts.len(), 3, "no raw values beside content: {parts:?}");
@@ -691,19 +796,12 @@ mod tests {
     fn a_tool_outputs_and_raw_values_carry_a_built_code() {
         let long: String = (0..DETAIL_LINES + 3).map(|n| format!("line {n}\n")).collect();
         let parts = detail(&tool(vec![output(&long, Some(Exit::Code { code: 0 }))]));
-        let runs: Vec<_> = parts
-            .iter()
-            .filter_map(|part| match part {
-                DetailPart::Output { head, code, .. } => Some((head.as_ref().map(|head| head.label.clone()), code)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(runs.len(), 2, "{parts:?}");
-        assert_eq!(runs[0].1.label(), runs[0].0.as_ref(), "the first run is labelled as its header");
-        assert_eq!(runs[0].1.label().map(|label| label.as_ref()), Some("output \u{b7} exit 0"));
-        assert_eq!(runs[1].1.label(), None, "a later run has no header");
-        assert_eq!(runs.iter().map(|(_, code)| code.copy_text()).collect::<String>(), long, "the runs copy the output");
-        assert!(!runs[0].1.shown().ends_with('\n'), "the run's last line break isn't drawn");
+        let [DetailPart::Output { head, code, more: true, .. }] = &parts[..] else { panic!("{parts:?}") };
+        assert_eq!(code.label(), Some(&head.label), "labelled as its header");
+        assert_eq!(code.label().map(|label| label.as_ref()), Some("output \u{b7} exit 0"));
+        let tail: String = (3..DETAIL_LINES + 3).map(|n| format!("line {n}\n")).collect();
+        assert_eq!(code.copy_text(), tail, "the last lines");
+        assert!(!code.shown().ends_with('\n'), "the last line break isn't drawn");
 
         let raw = with(tool(Vec::new()), |e| {
             if let Entry::Tool { input, result, .. } = e {
@@ -760,8 +858,7 @@ mod tests {
         let edit = titled(ToolKind::Edit, "Edit\nmain.rs", vec![main_rs()]);
         let parts = detail(&edit);
         assert_eq!(parts[0], DetailPart::Title { code: Code::new(Some("title".into()), "Edit\nmain.rs".into()) });
-        assert!(matches!(&parts[1], DetailPart::Diff { item: 0, head: Some(_), .. }), "{parts:?}");
-        assert!(!continues_into(&parts[0], parts.get(1)));
+        assert!(matches!(&parts[1], DetailPart::Diff { item: 0, more: false, .. }), "{parts:?}");
         let carriage = titled(ToolKind::Execute, "a\rb", Vec::new());
         assert!(has_detail(&carriage), "a carriage return breaks a line too");
     }
@@ -944,46 +1041,62 @@ mod tests {
     fn a_diffs_rows_carry_signs_line_numbers_and_hunk_starts() {
         let two = change(FileOp::Modify, vec![hunk(10, 12, &[" a", "-b", "+c", " d"]), hunk(40, 42, &["+e"])]);
         let rows = diff_rows(&two);
-        type Shown<'a> = (Sign, Option<u32>, Option<u32>, &'a str, bool);
-        let shown: Vec<Shown> = rows.iter().map(|r| (r.sign, r.old, r.new, r.text.as_ref(), r.hunk_start)).collect();
+        type Shown<'a> = (Sign, Option<u32>, &'a str, bool);
+        let shown: Vec<Shown> = rows.iter().map(|r| (r.variant, r.number, r.text.as_ref(), r.hunk_start)).collect();
+        // The spec's "Line numbers": the new file's, a removed line the
+        // old file's (gap G11).
         assert_eq!(
             shown,
             [
-                (Sign::Context, Some(10), Some(12), "a", false),
-                (Sign::Removed, Some(11), None, "b", false),
-                (Sign::Added, None, Some(13), "c", false),
-                (Sign::Context, Some(12), Some(14), "d", false),
-                (Sign::Added, None, Some(42), "e", true),
+                (Sign::Default, Some(12), "a", false),
+                (Sign::Removed, Some(11), "b", false),
+                (Sign::Added, Some(13), "c", false),
+                (Sign::Default, Some(14), "d", false),
+                (Sign::Added, Some(42), "e", true),
             ]
         );
     }
 
-    /// A long diff or output comes in parts of [`DETAIL_LINES`] lines, the
-    /// first with the header; marks say what was left out.
+    /// Gap G8: a diff keeps its first [`DETAIL_LINES`] lines, the cap
+    /// falling inside its second hunk here, and says it has more; marks
+    /// say what the transcript left out.
     #[test]
-    fn long_items_come_in_parts_with_their_marks() {
-        let lines: Vec<String> = (0..120).map(|n| format!("+line {n}")).collect();
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        let mut long = change(FileOp::Add, vec![hunk(0, 1, &refs)]);
+    fn a_long_diff_keeps_its_first_lines_and_has_more() {
+        let first: Vec<String> = (0..10).map(|n| format!("+one {n}")).collect();
+        let second: Vec<String> = (0..10).map(|n| format!(" two {n}")).collect();
+        let (first, second): (Vec<&str>, Vec<&str>) =
+            (first.iter().map(String::as_str).collect(), second.iter().map(String::as_str).collect());
+        let mut long = change(FileOp::Add, vec![hunk(0, 1, &first), hunk(50, 60, &second)]);
         long.omitted = 400;
         let parts = detail(&tool(vec![ToolItem::Diff(long)]));
-        let sizes: Vec<(bool, usize)> = parts
-            .iter()
-            .filter_map(|p| match p {
-                DetailPart::Diff { head, rows, .. } => Some((head.is_some(), rows.len())),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sizes, [(true, 50), (false, 50), (false, 20)]);
+        let DetailPart::Diff { rows, more: true, .. } = &parts[0] else { panic!("{parts:?}") };
+        assert_eq!(rows.len(), DETAIL_LINES);
+        assert!(rows[10].hunk_start, "the second hunk starts inside the cap");
+        assert_eq!((rows[15].text.as_ref(), rows[15].number), ("two 5", Some(65)));
         assert_eq!(parts.last(), Some(&DetailPart::Mark { text: "400 more lines not shown".into() }));
-        // One frame across the runs, ending before the mark.
-        let joins: Vec<bool> = (0..parts.len()).map(|ix| continues_into(&parts[ix], parts.get(ix + 1))).collect();
-        assert_eq!(joins, [true, true, false, false]);
-        // Two diffs one after the other are two frames.
-        let two = detail(&tool(vec![main_rs(), main_rs()]));
-        assert!(!continues_into(&two[0], two.get(1)));
+        // A short diff has no more.
+        assert!(matches!(&detail(&tool(vec![main_rs()]))[0], DetailPart::Diff { more: false, .. }));
+    }
 
-        let text: String = (0..120).map(|n| format!("{n}\n")).collect();
+    /// Gap G8: an output keeps its last [`DETAIL_LINES`] lines; one of 16
+    /// lines is whole, one of 17 drops its first and has more.
+    #[test]
+    fn an_output_keeps_its_last_lines() {
+        let lines = |count: usize| (0..count).map(|n| format!("{n}\n")).collect::<String>();
+        let shown = |text: &str| match &detail(&tool(vec![output(text, None)]))[..] {
+            [DetailPart::Output { code, more, .. }] => (code.copy_text(), *more),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown(&lines(16)), (lines(16), false));
+        let (text, more) = shown(&lines(17));
+        assert!(more && text.starts_with("1\n") && text.ends_with("16\n"), "{text:?}");
+        assert_eq!(text.lines().count(), 16);
+        // A last line with no break counts as one.
+        assert_eq!(last_lines("a\nb\nc", 2), (2, true));
+        assert_eq!(last_lines("a\nb\nc", 3), (0, false));
+        assert_eq!(last_lines("", 16), (0, false));
+
+        let text: String = lines(120);
         let mut cut = Output { text: text.clone().into(), exit: Some(Exit::Code { code: 2 }), ..Output::default() };
         cut.omitted = 1000;
         cut.partial = true;
@@ -992,18 +1105,7 @@ mod tests {
             parts[0],
             DetailPart::Mark { text: "The first 1000 bytes of output aren't kept, nor the start of its first line".into() }
         );
-        let texts: Vec<String> = parts[1..]
-            .iter()
-            .map(|p| match p {
-                DetailPart::Output { code, .. } => code.copy_text(),
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(texts.concat(), text, "the parts hold the text whole");
-        assert_eq!(texts.iter().map(|t| t.lines().count()).collect::<Vec<_>>(), [50, 50, 20]);
-        assert!(continues_into(&parts[1], parts.get(2)) && !continues_into(&parts[3], parts.get(4)));
-        assert!(!continues_into(&parts[0], parts.get(1)), "a mark joins nothing");
-        let DetailPart::Output { head: Some(head), .. } = &parts[1] else { panic!("{parts:?}") };
+        let DetailPart::Output { head, more: true, .. } = &parts[1] else { panic!("{parts:?}") };
         assert_eq!(head.exit, Some("exit 2".into()));
         assert_eq!(head.label.as_ref(), "output \u{b7} exit 2");
         assert_eq!(OutputHead::new(Some("cargo test".into()), None).label.as_ref(), "cargo test");
@@ -1021,7 +1123,7 @@ mod tests {
     fn a_move_with_no_hunks_is_its_header_alone() {
         let moved = FileChange { op: FileOp::Move { from: "/p/old.rs".into() }, path: "/p/new.rs".into(), hunks: vec![], omitted: 0 };
         let parts = detail(&tool(vec![ToolItem::Diff(moved.clone())]));
-        let [DetailPart::Diff { item: 0, head: Some(head), rows }] = parts.as_slice() else { panic!("{parts:?}") };
+        let [DetailPart::Diff { item: 0, head, rows, more: false }] = parts.as_slice() else { panic!("{parts:?}") };
         assert_eq!((head.op.as_ref(), head.path.as_ref()), ("Moved", "/p/new.rs"));
         assert_eq!(head.from, Some("/p/old.rs".into()));
         assert!(rows.is_empty());
@@ -1067,7 +1169,7 @@ mod tests {
     fn a_hunk_at_the_last_line_number_draws_without_a_panic() {
         let rows = diff_rows(&change(FileOp::Modify, vec![hunk(u32::MAX, u32::MAX, &[" a", " b"])]));
         assert_eq!(rows.len(), 2);
-        assert_eq!((rows[0].old, rows[0].new), (Some(u32::MAX), Some(u32::MAX)));
-        assert_eq!((rows[1].old, rows[1].new), (None, None));
+        assert_eq!(rows[0].number, Some(u32::MAX));
+        assert_eq!(rows[1].number, None);
     }
 }

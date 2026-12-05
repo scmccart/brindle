@@ -292,7 +292,7 @@ rule, not a convenience.
   `Lock`, `TriangleAlert`, `ClipboardPaste`, `Ban`, and for the AI elements
   `Send`, `Brain`, `FileText`, `Pencil`, `Trash`, `Move`, `Terminal`,
   `Globe`, `Wrench`, `CircleAlert`, `LoaderCircle`, `ShieldCheck`, `Image`,
-  `Circle`, `CircleDot`, `CircleCheck` and `CircleMinus` (lucide's arcs and
+  `Circle`, `CircleDot`, `CircleCheck`, `CircleMinus`, `Info`, `ShieldX` and `Route` (lucide's arcs and
   curves flattened into chords once, the path data quoted beside each).
   `IconElement::turn` (and `Button::icon_turn`) draws one turned about its
   centre, a spinner's frame under gpui's `with_animation`. Strokes have butt caps and miter joins, since
@@ -370,32 +370,47 @@ rule, not a convenience.
     `on_items_view(callback)` tells the owner its items with any part in
     view, after each frame that changed them (not while a reveal is still
     moving the view).
-  - `Message` and `Bubble`: one turn's text, the person's (`MessageFrom::User`)
-    at the end on `muted`, as wide as its text up to four fifths of the
-    row, the other side's (`Assistant`) at the start on the card with a
-    border, filling the row. A long message drawn as several list items
-    uses `BubblePart::{First, Middle, Last}`, which round, border and pad
-    only the outer edges (`BubblePart::edges`); the other side's parts all
-    fill the row, so their edges line up into one bubble.
-    `Message::action(..)` adds an element (a copy button) under a whole
-    message or its last part, drawn only while the pointer is over the
-    message.
-  - `PromptInput` (an entity owning its `TextArea`): a queue row, the
-    `Textarea`, and a toolbar with a reason line (`set_reason`, wrapping at
-    the room the toolbar gives it, then an optional small outline action
-    button at the end of that room, `set_action(Some(label))`) and
-    the submit button, which reads the owner's `PromptStatus`: `Ready` an
+  - `Message` and `Bubble` (shadcn's Message): one turn's content in a
+    `Bubble` of `BubbleVariant::Muted` (rounded and padded on `muted`) or
+    `Ghost` (no surface, no padding). The person's (`MessageFrom::User`)
+    is a muted bubble at the end, as wide as its text up to four fifths of
+    the row; the other side's (`Assistant`) a ghost one at the start,
+    filling the row. A long message drawn as several list items uses
+    `BubblePart::{First, Middle, Last}`: a muted bubble rounds and pads
+    only its outer edges (`BubblePart::edges`); ghost parts fill the row,
+    so they line up. `Message::action(..)` adds a button to the footer
+    under a whole message or its last part, always shown.
+  - `PromptInput` (an entity owning its `TextArea`, on an `InputGroup`):
+    the queue row above the frame (a muted `xs` `Item`, G6), the
+    suggestions above it on a popover's panel (G13), then one frame: the
+    attachments in its `block-start` addon, the `InputGroupTextarea`, and
+    the `block-end` addon, wrapping: the reason (`set_reason`, an
+    `InputGroupText`) and its outline `sm` actions (`set_actions`, G2),
+    then the tools: the add button (an outline `icon-sm` round `plus`
+    opening a `DropdownMenu` of the owner's `set_add_items`, each chosen one
+    `PromptInputEvent::Add(key)`), the owner's items (`set_footer`) as
+    outline `sm` buttons, an on/off one (`FooterItem::pressed`) as an
+    outline `sm` `Toggle` (G17), a select (`FooterItem::choices`) as an
+    outline `sm` button opening a `DropdownMenu` of its choices (the
+    pattern's `PromptInputSelect`; a choice is
+    `PromptInputEvent::FooterChoice`), the first `ml-auto`, then the Context
+    (`set_context`, a `ContextUsage` whose `HoverCardState` the input
+    holds, with its timer) and the round
+    submit button, which reads the owner's `PromptStatus`: `Ready` an
     `arrow-up` (disabled while the text is blank), `Submitted` a turning
     `loader-circle` (disabled), `Streaming` a `square` that asks to stop,
     `Disabled` the arrow disabled and the text read-only. It emits
-    `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action}`
+    `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action, Add, Footer, FooterChoice}`
+    (an owner that shows the reason and its actions elsewhere, a chat's
+    empty state, hides the reason line with `set_actions_shown(false)` and
+    draws the actions with `action_handle`, keeping their stops)
     and never changes its own text: the owner clears it
     (`set_text("")`) once a prompt is taken. The pure rules are
     `button_request`, `enter_submits`, `escape_stops` and `is_blank`. The
     queue row (`set_queued(Some(Queued::..))`) shows the text's first line
-    cut with an ellipsis, then `queued` and a ghost `x` (remove) for
-    `Queued::Waiting`, or `not sent: REASON` (in `set_held_color`'s colour,
-    destructive by default) with ghost `send` (send again, disabled with its
+    as its title, then `queued` and a ghost `x` (remove) for
+    `Queued::Waiting`, or `not sent · REASON` with ghost `send` (send
+    again, disabled with its
     `Resend::Unavailable` reason as the tooltip) and `x` (discard) for
     `Queued::Held`. Its focus stops for the owner's scope: the text area
     (`Focusable`), the reason line's action while it shows
@@ -403,71 +418,97 @@ rule, not a convenience.
     button while streaming (`stop_button()`); `focused(window, cx)` says
     which of them has focus (`PromptFocus`), for an owner that reports it.
     `set_attachments(Vec<AttachmentItem>)` shows the owner's attachments
-    in a wrapping row under the queue row and above the text area, each a
-    bordered chip: the owner's icon, the name cut with an ellipsis, an
+    in a wrapping row in the frame's top addon, above the text area, each a
+    `sm` `Attachment`: the owner's icon or picture, the name cut with an ellipsis, an
     optional muted detail (`12 KiB`) and a ghost `x` that asks the owner
     to remove it (`PromptInputEvent::RemoveAttachment(key)`); none hides
-    the row. The chips are no focus stops (`row_stops()` is unchanged):
+    the row. The attachments are no focus stops (`row_stops()` is unchanged):
     the owner removes them by key, with backspace at the text's start or
     a command.
-  - `Reasoning`: a trigger (lucide `brain`, the owner's label, a chevron
-    turned over while open) over muted content; the owner holds `open` and
+  - `Reasoning`: a collapsible `TraceLine` over a `TraceContent`:
+    `.running(step, position)` draws a spinner and `Thinking` shimmering,
+    otherwise `circle-check` and `Thought`; the owner holds `open` and
     flips it from `on_toggle`.
-  - `Tool`: one row, an icon, the title on one line (`one_line`: each run
-    of line breaks a space, as in every `trigger_label`) cut with an ellipsis, an optional
-    `.summary` (muted) and a status badge (`ToolStatus`: pending, running,
-    done, failed in the destructive colour, `tool_status_colors`), both
-    kept whole. With `.open(Some(open))` it ends in a chevron turned over
-    while open, and a primary press asks the owner to flip it
-    (`.on_toggle`, the row needing an `.id`); the owner draws the content.
-    `.open(None)`: no chevron, and a press does nothing.
-  - `Plan` (`components/plan.rs`): an agent's plan, a trigger line (a
-    chevron turned over while open, the owner's `.label`, a muted
-    `.progress` such as `3 of 7` kept whole, and the `.current` step on
-    one line cut with an ellipsis) over the owner's content; the owner
-    holds `open` and flips it from `.on_toggle`. `.on_dismiss` ends the
-    line in a ghost `x` whose press asks the owner to dismiss and doesn't
-    flip it. Open, the children sit in a box no taller than
-    `.max_height` (12 rem unless set) that scrolls within itself. Its
-    items are `PlanItem`s: a status mark of its own shape for each
-    `PlanStatus` (lucide `circle`, `circle-dot`, `circle-check`,
-    `circle-minus`), an `arrow-up` in the primary colour before a
-    `.high(true)` item, then the content, muted once completed or
-    cancelled. Nothing in it takes focus.
-  - `Diff` (`components/diff.rs`): one file's change from plain lines the
-    owner gives (`DiffRowData`: `DiffSign`, old and new line numbers, text,
-    `hunk_start`): a header (`.header(op, path, from)`: the operation's
-    word, the path, `from → path` for a move or copy, and a pointer-only
-    ghost copy button, tooltip "Copy diff", `COPY_DIFF`, asking the owner
-    through `.on_copy`), then each line's two numbers, sign column (` `,
-    `+`, `−`) and text in the owner's family (`.font`), each line a whole
-    number of device pixels tall (`whole_pixel_line_height`, so wrapped
-    lines meet with no gap however taffy rounds), on `muted`,
-    `diff_added` or `diff_removed` (`diff_line_background`), a `border`
-    line above a hunk's first line. `.joined(above, below)` drops the frame's
-    edge where the owner continues it in another block. No focus, no
-    diffing.
-  - `Confirmation`: a title and, while `ConfirmationState::Requested`, one
-    small button per `ConfirmationAction` (keyed by `ItemKey`, a focus stop
-    through the owner's handle), `on_action(key)`; once `Accepted`,
-    `Rejected` or `Cancelled`, the outcome (`check` or `x` and the label,
-    `ConfirmationState::outcome`) and no buttons. An action may have a
-    `description` (plain text under its button, wrapping at the
-    confirmation's width; any description stacks the actions,
-    `actions_stack`, each button at its own width) and be `disabled`
-    (muted, no stop, asking nothing). `.tone(ConfirmationTone::Destructive)`
-    marks a request as a risk: while `Requested` it draws a warning icon
-    (lucide `triangle-alert`) before the title, the `destructive_tint`
-    background and a `destructive` border; once answered it draws as the
-    default tone (`confirmation_frame` decides).
-  - `Loader` (`components/loader.rs`): a small spinner, lucide
+  - `Tool`: a `TraceLine` for one tool call: the owner's icon
+    (`TraceIcon`), the title on one line (`one_line`) cut with an
+    ellipsis, an optional `.summary` as its description, kept whole, and a
+    `TraceStatus` (no border, no badge). With `.open(Some(open))` it ends
+    in a chevron and a primary press asks the owner to flip it
+    (`.on_toggle`, the line needing an `.id`); the owner draws the content
+    in a `TraceContent`. `.open(None)`: no chevron, and a press does
+    nothing.
+  - `Plan` (`components/plan.rs`): an agent's plan, a collapsible
+    `TraceLine` (lucide `route`, the owner's `.title` such as
+    `Plan: Run the tests`, and `.progress` such as `3 of 7 done` as its
+    description) over the owner's content in a `TraceContent`; the owner
+    holds `open` and flips it from `.on_toggle`. `.on_dismiss` puts a
+    ghost `x` button beside the line, outside the part a press flips.
+    Open, the content is no taller than `.max_height` (12 rem unless set)
+    and scrolls within itself. Its steps are `PlanItem`s, trace lines of
+    their own: `PlanStatus::trace` (completed plain, in progress running,
+    pending and cancelled at pending's strength), a shape of its own for
+    each status, a cancelled step's text struck through and a
+    `.high(true)` step's `arrow-up` as its description (both Brindle
+    additions, G14). Nothing in it takes focus.
+  - `Diff` (`components/diff.rs`): one file's change as a `CodeBlock` at
+    the `sm` size, its lines the owner's `CodeLine`s (`CodeLineVariant`,
+    one number, text, `hunk_start`): `.header(op, path, from)` gives the
+    block's muted lead word and its title (`from → path` for a move or
+    copy), the copy button's tooltip "Copy diff" (`COPY_DIFF`) asks the
+    owner through `.on_copy`, and `.show_all` is the block's footer. No
+    focus, no diffing.
+  - `Item` (`components/item.rs`, shadcn's Item): optional media (an icon
+    in a small bordered square on `muted`), a title, a muted description
+    and the owner's children in its content, and actions at the row's end
+    or, with `.footer(true)`, in a footer under the content;
+    `ItemVariant::{Default, Outline, Muted}` and `ItemSize::{Default, Sm,
+    Xs}`. It takes no focus; its actions are the owner's buttons.
+  - `Confirmation`: while `ConfirmationState::Requested`, an outline `sm`
+    `Item` (`shield-check`, the title, an optional `.description`, the
+    owner's children as a detail) with one small button per
+    `ConfirmationAction` (keyed by `ItemKey`, a focus stop through the
+    owner's handle), `on_action(key)`; a detail moves the actions to the
+    item's footer (G3). Once `Accepted`, `Rejected` or `Cancelled`, a
+    `TraceLine`: `shield-check` or `shield-x`, the title and the label as
+    its description (`ConfirmationState::outcome`).
+    `.tone(ConfirmationTone::Destructive)` marks a request as a risk: while
+    `Requested` its media is `triangle-alert` in `destructive`, over the
+    `destructive_tint` with a `destructive` border (`confirmation_frame`
+    decides). An action may be `disabled` (muted, no stop, asking nothing).
+  - `RadioGroup` (`components/radio_group.rs`, shadcn's Radio Group): a
+    column of `RadioItem { key, label, description, disabled }` rows, each
+    a round `size-4` radio (a `primary` dot when chosen) beside its label
+    and muted description; a disabled row at half strength. As Radix's,
+    the group is one stop (the owner's handle), its focused row the chosen
+    one or the first enabled; the arrows move to the next or previous
+    enabled row, wrapping, and choose it (`radio_step`, `radio_focused`),
+    space chooses the focused row, and a press chooses its row; every
+    choice asks the owner (`on_choose(key)`). The agent zone's login
+    questionnaire (G1) is a group of the methods and a `Log in` button.
+  - `Marker` (`components/marker.rs`, the Chat pattern's marker): one
+    line of muted `text-xs` in a conversation, with an optional `.spinner`
+    and a `.shimmer`ing text, `MarkerVariant::Default` or `Separator` (the
+    text centred with a border line each side). Its `.icon`,
+    `.destructive` tone and `.on_press` link-style text are Brindle
+    additions (G4). No focus.
+  - `Spinner` (`components/spinner.rs`, shadcn's Spinner): a small spinner, lucide
     `loader-circle` turned a twelfth of a turn per `step` (of
-    `LOADER_STEPS`), at `rems(0.5)` by default. It asks for no animation
+    `SPINNER_STEPS`), at `rems(0.5)` by default. It asks for no animation
     frame: the owner moves `step` from a clock of its own and re-renders.
   - `Shimmer` (`components/shimmer.rs`): one line of muted text with a
     brighter band at `position` (in characters, `shimmer::levels`), cut
-    with an ellipsis. Like `Loader`, the owner moves the position; no run
+    with an ellipsis. Like `Spinner`, the owner moves the position; no run
     is dimmer than `muted_foreground`.
+  - `TraceLine`, `TraceContent` and `TraceText` (`components/trace.rs`,
+    shadcn's Trace): the line the Reasoning, Tool, Terminal and Plan
+    patterns draw a step on. An icon (or a `Spinner`), a one-line title cut
+    with an ellipsis, a muted description kept whole, and a
+    `TraceStatus` (`Plain`, `Running` with a shimmering title, `Pending`
+    at half strength, `Error` in `destructive`; `trace_colors` decides).
+    With an `open` state it is a collapsible's trigger: a chevron, a press
+    asks the owner to flip it, and `action`s sit beside it, outside the
+    part a press flips. `TraceContent` is the open content (indented after
+    a border line, muted). Nothing takes focus (gap G9).
   - `Alert`: shadcn's alert (`AlertVariant::{Default, Destructive}`,
     `alert_style`), lucide `circle-alert` by default, with the children as
     the description.
@@ -501,20 +542,83 @@ rule, not a convenience.
     a link with a `tooltip` shows it on hover (`tooltip_at`). A pointer
     move redraws when the held modifiers change that; for a still pointer,
     the owner redraws on its own `on_modifiers_changed`.
-  - `CodeBlock` (`components/code_block.rs`): a rounded `border` frame
-    whose header, on the surface around it, holds the label in
-    `muted_foreground` on one line (`trigger_label`: cut with an ellipsis
-    when it doesn't fit, never wrapped) and a ghost `IconXs` lucide `copy`
-    button that keeps its size (tooltip
-    "Copy code", `COPY_CODE`), over the code in the owner's family
-    (`.font`) in the foreground on `muted`, keeping its breaks and spaces
-    and wrapping long lines (without the one line break that ends it,
-    which `Code::new` takes off once, when the code is built). The button is always shown, takes no focus and keeps focus
-    where it was on a press; it gives the owner the whole text
-    (`.on_copy`, or a response's `.on_copy_code`) and never writes the
-    clipboard. `.joined(above, below)` draws one run of a longer text the
-    owner lays out as several blocks: joined above, no header; a joined
-    edge has no border, rounding or padding.
+  - `CodeBlock` (`components/code_block.rs`, shadcn's Code Block, default
+    variant): a `rounded-lg` frame in the input colour, no fill in a light
+    set and the input colour at 30% in a dark one, whose header holds an
+    optional muted lead word (`.lead`), the title in the foreground,
+    `font-medium`, on one line (`trigger_label`: cut with an ellipsis when
+    it doesn't fit, never wrapped) and a ghost `IconXs` lucide `copy`
+    button that keeps its size (tooltip "Copy code", `COPY_CODE`, or
+    `.copy_tooltip`). Under it the code in the owner's family (`.font`),
+    keeping its breaks and spaces and wrapping long lines (without the one
+    line break that ends it, which `Code::new` takes off once), or the
+    owner's lines (`CodeBlock::lines`, `CodeLine`s): `CodeLineVariant::
+    {Default, Added, Removed}`, an added line on `muted` with `+`, a
+    removed one on `destructive_tint` with a destructive `−`
+    (`code_line_background`), an optional number column, a `border` line
+    above a hunk's first line, each line a whole number of device pixels
+    tall (`whole_pixel_line_height`, so wrapped lines meet however taffy
+    rounds). `CodeBlockSize::{Default, Sm}`: `text-sm` and `px-4`, or
+    `text-xs` and `px-3`. `.show_all` adds a footer with a ghost `Xs`
+    `Show all` button (`SHOW_ALL`). Its buttons are always shown, take no
+    focus and keep focus where it was on a press; copy gives the owner
+    the whole text (`.on_copy`, or a response's `.on_copy_code`) and
+    never writes the clipboard. `.joined(above, below)` draws one run of
+    a longer text the owner lays out as several blocks: joined above, no
+    header; a joined edge has no border, rounding or padding.
+  - `Sheet` (`components/sheet.rs`, shadcn's Sheet, side `right`): drawn
+    by its owner as the last child of the `relative` area it covers (an
+    agent zone, not the window): an overlay (`bg-black/10`) and a panel
+    at the end side, as tall as the area, `w-3/4` up to `max-w-sm`, on
+    `popover` with a `border-l` and `shadow-lg`, holding the title, an
+    optional description, the owner's content, which scrolls within, and
+    a ghost `IconSm` close button. Escape (`Dismiss` in the `UiSheet`
+    context), the close button and a press on the overlay ask the owner
+    through `.on_close`; the owner keeps Tab among the sheet's stops and
+    gives focus back on closing (`.focus`, `.close_focus`).
+  - `FieldError` (`components/field.rs`, shadcn's Field error): a
+    wrapping line in `destructive` at `text-sm`. The rest of Field isn't
+    built.
+  - `Empty` (`components/empty.rs`, shadcn's Empty): centred in its area,
+    an optional media icon in a `size-10` square on `muted`, the title
+    (`text-lg font-medium`), an optional muted description, then the
+    owner's content (its buttons). No border.
+  - `Progress` (`components/progress.rs`, shadcn's Progress): a `h-1.5`
+    track on `muted`, its indicator in `primary` filling the owner's share
+    from the start, clamped to the track (`progress_share`).
+  - `HoverCard` and `HoverCardState` (`components/hover_card.rs`,
+    shadcn's Hover Card): the card, drawn above its trigger and
+    end-aligned (`side="top"`, `align="end"`, 4px away) on the popover's
+    colours, `w-64 p-4 shadow-md`, while the owner says it is open, with an
+    `on_hover` callback for the pointer over the trigger or the card; and
+    the timing, a pure model of Radix's open and close delays
+    (`HOVER_OPEN_DELAY`, `HOVER_CLOSE_DELAY`) from the pointer's moves and
+    the times the owner passes in, with `next_change` for the owner's
+    timer. Neither part takes focus (G9).
+  - `ContextUsage` (`components/context.rs`, AI Elements' Context): a
+    `HoverCard` whose trigger is an outline `sm` button reading the
+    owner's text (`7% context`), and whose card reads `Context` and the
+    counts (`29.8k / 400k`) over a `Progress` bar of the share (none for a
+    window of no size), then the cost row and a section per limit window
+    (Brindle additions, G10). Plain values in (`ContextValues`,
+    `ContextLimit`); the trigger and a warning section in the owner's
+    warning colour (`warning_color`).
+  - `Attachment` (`components/attachment.rs`, shadcn's Attachment): a
+    `rounded-lg` bordered box of media (an icon in a square on `muted`, or
+    a picture covering it), a title cut with an ellipsis, an optional
+    muted description and the owner's actions; `AttachmentState::{Done,
+    Uploading, Error}` (uploading shimmers the title at the owner's
+    `.shimmer` position, error draws the border and description
+    destructive), `AttachmentSize::{Default, Sm}`, and `.on_press` asking
+    the owner. It takes no focus.
+  - `InputGroup` (`components/input_group.rs`, shadcn's Input Group): a
+    `rounded-md` frame in the input colour (`input/30` in a dark set),
+    the ring and the ring colour while the owner says its control is
+    focused; `InputGroupAddon` rows above (`BlockStart`) or under
+    (`BlockEnd`) the control, wrapping; `InputGroupTextarea`, a text area
+    with no frame of its own, a press in its padding focusing it at the
+    end; `InputGroupText`, muted `text-sm`; `input_group_button`, a ghost
+    `xs` button.
 - **Actions** (`actions.rs`): `brindle_ui::TextInput*`, `TextArea*`,
   `PromptSubmit`/`PromptStop`, `Dismiss`, `FocusNext`/`FocusPrev` and
   `ListUp`/`ListDown`/`ListFirst`/`ListLast`/`ListConfirm`, bound by
@@ -767,9 +871,12 @@ at the available height and scrolls. The differences:
 - **The dropdown trigger's press stops there**, so an ancestor's handlers
   (one that tracks focus, a window menu) don't run; the context target's
   secondary press too.
-- **No submenus, checkbox or radio items, labels, groups, `inset` or
-  `destructive` items, and no open or close animation beyond the fade** (see
-  "Only opening animates"). Missing features.
+- **No submenus, checkbox items, `inset` or `destructive` items, and no
+  open or close animation beyond the fade** (see "Only opening animates").
+  Missing features. Radio items (`MenuItem::checked`, a `size-4` check at
+  the item's end when checked) and group labels (`MenuEntry::Label`, muted
+  `text-xs font-medium`) are built; a group is the items under its label,
+  with no `DropdownMenuGroup` element of its own.
 
 Combobox (shadcn's is its Popover with a Command inside, a recipe rather
 than a component):
@@ -978,82 +1085,28 @@ the editing is the crate's own, so these are differences from a browser's:
 **AI elements.** Anatomy and behaviour after shadcn/ui's AI Elements; no
 code comes from there.
 
+*Reference* (`design R1`, `docs/architecture/design-system.md`):
+
+- Docs: https://ui.shadcn.com/docs/components and
+  https://ui.shadcn.com/docs/ai-elements.
+- Source: https://github.com/shadcn-ui/ui at
+  `c1ead5c92572ce6e95dc7bb3221feaf2b3aa59a7`, the Radix base, the Vega
+  style (`apps/v4/registry/styles/style-vega.css`).
+
+Each component's module doc names its counterpart (`//! Follows:`). Every
+difference below is a *constraint* (naming the gpui fact or rule that
+forces it), an *approved gap* (naming the change and gap id), or a
+*defect*, listed until it is fixed (`design R2`–`R4`).
+
+*Constraints:*
+
 - **The scroll button is outline**, not ghost: it floats over the
   messages, which a ghost button's transparent face would show through.
   It takes no focus; the owner's keyboard path is `scroll_to_end`.
 - **A change that contains the list's top item resets the offset to that
   item's start** (gpui's `ListState::splice`). An owner splices only the
   items that changed, so a growing last item moves nothing above it.
-- **The other side's message keeps a bubble and fills the row.** AI
-  Elements gives the assistant's content the full width with no bubble
-  around it, and caps only the person's bubble (`max-w-[80%]`), as here.
-  Brindle keeps a bordered bubble on the card behind the other side's
-  content, so a conversation's turns read apart on a zone's card, and
-  makes it fill the row: a message drawn in parts (one list item per
-  block) then has straight edges whatever each part's text.
-- **Hover actions are drawn only while the pointer is over the message**,
-  so they take no focus; the owner gives each a keyboard path (an action).
-- **The prompt input's toolbar is under the frame**, not inside it, with
-  the reason line at its start. Reason: the frame is `Textarea`'s, and the
-  key context that makes enter submit wraps the text area alone, so the
-  row's and the toolbar's buttons keep their own enter.
-- **Enter submits while streaming too.** AI Elements' button is a stop
-  then; enter in the text asks the owner to submit, which queues it.
-- **The submit button is a focus stop only while streaming** (as a stop
-  button); ready, enter in the text area does what it would.
-- **The spinner turns `loader-circle`** with gpui's `with_animation`.
-- **The held label's colour is the owner's** (`set_held_color`): the
-  tokens have no warning colour; it defaults to destructive.
-- **The queue row** has no AI Elements counterpart (an addition): a text
-  queued apart from the draft, which none of its buttons touch.
-- **The attachments' chips are no focus stops.** AI Elements'
-  `PromptInputAttachment` remove buttons are tab stops. Reason: a prompt
-  may take eight, and Tab from the text area would walk them all before
-  the next control; the owner removes the last with backspace at the
-  text's start and all with a command.
-- **The footer note** (`set_footer_note(Some(FooterNote { parts }))`, each
-  `FooterPart { label, tone }`) has no AI Elements counterpart (an
-  addition): plain text at the end of the row of footer items, its parts
-  in order with a muted `·` between them, each muted or
-  (`FooterTone::Warning`) in the held label's colour on its own, neither
-  pressable nor a stop. An agent zone shows how full its context is there,
-  then the account's nearest limit; the row shows with items, a note or
-  both.
-- **The reason line's action** has no AI Elements counterpart (an
-  addition): one labelled button after the reason, for what to do while
-  the input can't send (an agent zone's Continue conversation). It is a
-  focus stop right after the text area, so it is one Tab away.
-- **Reasoning's trigger is pointer-only** (AI Elements' is a button): a
-  conversation holds many, and Tab through each would bury the prompt. The
-  owner holds `open`; no auto-close timer.
-- **Tool is one row** with no collapsible of its own, and takes no
-  focus; its badge says pending, running, done or failed. The owner holds
-  whether its content is open and draws it below the row (an agent zone
-  lays a long detail out as separate list items), so the row is only the
-  trigger, pointer-only as Reasoning's.
-- **Plan is a trigger line, not a card** (AI Elements' plan is a card
-  with a collapsible body and its own streaming shimmer): it sits above
-  an agent zone's prompt input, so closed it is one line, and the owner
-  holds whether it is open and draws the content, as with Reasoning and
-  Tool; its trigger and dismiss mark are pointer-only, with actions for
-  the keyboard. The in-progress mark is lucide `circle-dot`, a still
-  shape, since icons are strokes and a plan never moves on its own.
-- **Diff** has no AI Elements counterpart; its line tints are tokens
-  (`diff_added`, `diff_removed`), not Tailwind's greens and reds, so a
-  theme scope's set draws them.
-- **Confirmation's outcome shows the chosen action's label**, and
-  `Cancelled` shows "Cancelled"; the actions are keyed (`ItemKey`). An
-  action can carry a description under its button (AI Elements' has
-  none), which stacks the actions: an agent's login methods are chosen
-  by what each does.
-- **Confirmation's destructive tone** has no AI Elements counterpart: a
-  pending request takes shadcn's destructive Alert look (the icon in the
-  destructive colour, a destructive border) but over `destructive_tint`,
-  the card mixed at most 12 % toward `destructive` while `card_foreground`
-  keeps 4.5:1 and `destructive` 3:1 on it, where shadcn's destructive
-  alert keeps the card background. A tint tells the row apart in a long
-  conversation; answered, it is plain again.
-- **Loader and Shimmer step from the owner's clock** (shadcn's `Spinner`
+- **Spinner and Shimmer step from the owner's clock** (shadcn's `Spinner`
   and AI Elements' `Shimmer` animate in CSS): gpui 0.2.2's repeating
   animation asks for a frame per display frame, and with no view caching
   each is a whole-window render, so the owner steps them 10 times a
@@ -1062,21 +1115,51 @@ code comes from there.
   name a failure and its cause and are read whole.
 - **Response reads no markup** (AI Elements' renders Markdown through
   Streamdown): it draws blocks the owner parsed, so the crate keeps its
-  closed dependency list and knows no Markdown. It renders **no HTML**
-  (the owner hands raw HTML over as text) and **loads no images** (the
-  owner hands an image over as a muted text with a link).
-- **No syntax highlighting** in code blocks or inline code; no Mermaid
-  diagrams and no math.
+  closed dependency list (`ports R3`) and knows no Markdown. It renders
+  **no HTML** and **loads no images** (the owner hands an image over as a
+  muted text with a link).
+- **Table columns are equal-width** (a browser sizes them to their
+  content), and cells wrap; gpui 0.2.2 has no table layout.
+- **A trace line's in-progress plan step is lucide `circle-dot`**, a still
+  shape: icons are strokes, and the owner's clock moves only spinners and
+  shimmers.
 - **The link gesture is the owner's:** a press on a link is reported with
   its modifiers and the owner decides (Brindle opens on ctrl-click, as in
   its terminals); the pointing hand shows only while the owner's modifiers
-  are held, and links are no focus stops.
-- **The code block's copy button is always shown** (not on hover) and is
-  **pointer-only**: a conversation holds many, and the owner gives the
-  keyboard one path (an action that copies the last code block). It
-  reports the text and never writes the clipboard.
-- **Table columns are equal-width** (a browser sizes them to their
-  content), and cells wrap; there is no horizontal scroll.
+  are held.
+
+*Approved gaps* (OpenSpec change `agents-ui-ai-elements` unless named):
+
+- **G9, keyboard stops.** Trace lines (Reasoning, Tool, Plan and its
+  dismiss button), the code block's copy button, the attachments' remove
+  buttons, links, the footer items and the scroll button take no focus: a
+  conversation holds many, and Tab through each would bury the prompt.
+  The owner gives each a keyboard path (an action).
+- **G12, no syntax highlighting** in code blocks or inline code, and no
+  Mermaid diagrams or math: plain code until `agents-code-highlighting`.
+- **G2, the reason line's action**: one labelled button after the reason,
+  for what to do while the input can't send (an agent zone's Continue
+  conversation), a focus stop right after the text area.
+- **G6, the queue row**: a text queued apart from the draft, which none of
+  its buttons touch.
+- **G7, no thought duration**: a thought's line reads `Thought` alone.
+- **The confirmation's destructive tone** (`agents-zone-attention`): a
+  pending request takes shadcn's destructive Alert look (the icon in the
+  destructive colour, a destructive border) over `destructive_tint`, the
+  card mixed at most 12 % toward `destructive` while `card_foreground`
+  keeps 4.5:1 and `destructive` 3:1 on it; answered, it is plain again.
+- **The plan above the prompt input, starting closed** (`agents-plans`).
+
+*Defects* (to be fixed by `agents-ui-ai-elements`, its task named):
+
+- **Enter submits while streaming, and the submit button is a stop only
+  while streaming** (3.8; kept by G9's stops, listed there).
+- **The warning colour is the owner's** (`set_held_color`,
+  `ContextUsage::warning_color`): the tokens have no warning colour.
+- **The suggestions push the frame down** rather than floating over the
+  conversation: they are drawn on a popover's panel in the input's own
+  column (G13), since a deferred list over the conversation lost its
+  presses in a host whose input is at the top.
 
 Not verified against the upstream source here, so worth a check before
 relying on them:
@@ -1099,6 +1182,41 @@ relying on them:
 - The tabs' dark look (shadcn's active pill on `input` at 30% with an
   `input` border) has unit tests of its colours but hasn't been looked at in
   a capture; only the light tokens have.
+
+## Brindle additions
+
+A variant, part or option a component has that its counterpart at the
+pinned reference lacks (`design R8`). Each is named in its component's
+module doc on a line `//! Brindle addition (GAP): \`NAME\`…`, and listed
+here as `` `NAME` (GAP) ``; `tests/architecture.rs`
+(`brindle_additions_are_listed`) checks both lists against each other, and
+that each component enum it names holds only the reference's variants and
+the additions listed for it.
+
+- `PlanStatus::Cancelled` (G14): a cancelled plan step, `circle-minus`, its
+  text struck through at pending's strength.
+- `PlanItem::high` (G14): a high-priority step's `arrow-up` as its
+  description.
+- `TraceLine::struck` (G14): a trace line's title struck through, for a
+  cancelled step.
+- `ConfirmationTone::Destructive` (agents-zone-attention): a pending
+  request's warning icon, tint and destructive border.
+- `Marker::icon` (G4): an icon before a marker's text (a notice's `info`,
+  `triangle-alert` or `circle-alert`).
+- `Marker::destructive` (G4): a marker's icon and text in the destructive
+  colour (an error notice, a failed fetch).
+- `Marker::on_press` (G4): a marker's text as a link-style button that asks
+  the owner and takes no focus (the failed Earlier row's retry).
+- `CodeBlock::show_all` (G8): a footer holding a small ghost `Show all`
+  button that asks the owner and takes no focus (a capped tool detail).
+- `CodeLine::number` (G11): a line's number, the owner's, in one column
+  before its sign (a diff's new line, a removed line's old one).
+- `ContextValues::cost` (G10): a `Cost` row ending the Context card's
+  usage.
+- `ContextValues::limits` (G10): a section per account limit window in
+  the Context card (its name, what it reads, a bar).
+- `ContextValues::warning` (G10): the Context trigger's text in the
+  owner's warning colour.
 
 ## Notes for component authors
 
