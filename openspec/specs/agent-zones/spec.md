@@ -71,14 +71,18 @@ An agent zone SHALL show its session's entries in order: user messages and notic
 - **THEN** the user's message shows `**not bold**` with its asterisks
 
 ### Requirement: Thoughts
-A thought SHALL be shown as a collapsible block labelled as the agent's thinking, open while its text is still streaming and closed once another entry follows it. The user SHALL be able to open or close a thought with a pointer press on its label, and every thought of the zone with the `toggle_agent_thoughts` action.
+A thought SHALL be shown as a collapsible line: while its text is still streaming, a spinner and `Thinking`, shimmering; once done, a check and `Thought`. It SHALL be open while its text is still streaming and closed once another entry follows it, its text shown under the line. The user SHALL be able to open or close a thought with a pointer press on its line, and every thought of the zone with the `toggle_agent_thoughts` action.
 
 #### Scenario: Closed after the reply
 - **WHEN** the agent streams a thought, then a message
-- **THEN** the thought shows only its label once the message starts, and pressing the label shows its text
+- **THEN** the thought shows only its line, reading `Thought`, once the message starts, and pressing the line shows its text
+
+#### Scenario: While streaming
+- **WHEN** the agent is streaming a thought
+- **THEN** its line reads `Thinking` beside a spinner, and its text shows below it
 
 ### Requirement: Tool call rows
-A tool call SHALL be shown as a row whose line holds an icon for its kind, its title cut to one line, a summary of its content, and its status (pending, in progress, completed or failed). A title holding line breaks SHALL read as one line, each run of breaks shown as a space, and the row SHALL be one line high whatever the title. The summary SHALL give the lines added and removed over the call's file changes, and the exit status or signal of its last command output that has one. An update to the call SHALL change that row in place. A row whose tool call has a detail SHALL show that it can be opened, and whether it is open.
+A tool call SHALL be one line: an icon for its kind, its title cut to one line, and a summary, with no border or status badge. A title holding line breaks SHALL read as one line, each run of breaks a space. The summary SHALL give the lines added and removed over the call's file changes, and the exit status or signal of its last command output that has one. An update SHALL change the line in place. A line whose call has a detail SHALL show that it opens, and whether it is open.
 
 #### Scenario: Updated in place
 - **WHEN** the agent reports tool call `call_1` titled `Read main.rs` as pending, then as completed
@@ -86,19 +90,19 @@ A tool call SHALL be shown as a row whose line holds an icon for its kind, its t
 
 #### Scenario: A diff's summary
 - **WHEN** a tool call holds a file change with 12 added and 3 removed lines
-- **THEN** its row's line shows `+12 −3`, and that the row can be opened
+- **THEN** its line shows `+12 −3`, and that it can be opened
 
 #### Scenario: A command's exit
-- **WHEN** a tool call's command output ends with exit status 1
-- **THEN** its row's line shows `exit 1`
+- **WHEN** a tool call's command output ends with exit status 1 and the call completes
+- **THEN** its line shows `exit 1`, in the destructive colour
 
 #### Scenario: Nothing to open
 - **WHEN** a tool call has no content, no locations, no raw input or result, and a title of one line
-- **THEN** its row is one line with no sign that it opens
+- **THEN** its line shows no sign that it opens
 
 #### Scenario: A command of several lines
 - **WHEN** the agent reports an `execute` tool call whose title is an 11-line command holding a here-string
-- **THEN** its row is one line high, showing the command's lines joined by spaces and cut with an ellipsis at the row's width, and the row can be opened
+- **THEN** its line is one line high, showing the command's lines joined by spaces and cut with an ellipsis at the line's width, and it can be opened
 
 ### Requirement: Permission rows
 A permission request SHALL be shown as a row with its title and one button per option the agent offers, labelled with the option's name, reject options before allow options, each group in the agent's order. While the request is pending, the detail of the tool call it names SHALL be shown with it, above its buttons, whatever the settings, and SHALL NOT be shown a second time in that tool call's own row. Choosing an option SHALL send it as the answer. Once answered, the row SHALL show the chosen option, or that the request was cancelled, and offer no buttons and no detail, and the tool call's own row SHALL again be open or closed as the settings and the user leave it.
@@ -277,7 +281,7 @@ The conversation SHALL scroll, and SHALL stay at its end while new text arrives 
 - **THEN** the entry that was at the top of the view is still at its top, at the same place in its text, and nothing jumps as other entries scroll into view
 
 ### Requirement: Keyboard path through an agent zone
-An agent zone SHALL be operable from the keyboard alone. Tab and shift-tab SHALL move focus among the prompt input, the queue row's buttons while it shows, the login row's method buttons or its "Cancel login" button while it shows, the buttons of pending permission rows, and the stop button while a turn runs, in that order and wrapping, and SHALL NOT leave the zone. Keyboard focus SHALL go to the prompt input when the zone is focused.
+An agent zone SHALL be operable from the keyboard alone. Tab and shift-tab SHALL move focus among the prompt input, the queue row's buttons while it shows, the login row's method group and its `Log in` button, or its "Cancel login" button while a login runs, the buttons of pending permission rows, and the stop button while a turn runs, in that order and wrapping, and SHALL NOT leave the zone. Keyboard focus SHALL go to the prompt input when the zone is focused.
 
 #### Scenario: Back to the prompt
 - **WHEN** focus is on a permission row's last button and the user presses tab with no turn's stop button shown
@@ -285,10 +289,10 @@ An agent zone SHALL be operable from the keyboard alone. Tab and shift-tab SHALL
 
 #### Scenario: To the login row
 - **WHEN** the login row shows two methods, nothing is queued, and focus is on the prompt input
-- **THEN** tab puts focus on the first method's button, and tab again on the second's
+- **THEN** tab puts focus on the group's first method, and tab again on `Log in`
 
 ### Requirement: Copying from the conversation
-The `copy_last_agent_message` action SHALL copy the latest agent message's Markdown source to the clipboard. Each agent message SHALL show a copy button while the pointer is over it, which copies that message's Markdown source. Paste SHALL insert into the prompt input.
+The `copy_last_agent_message` action SHALL copy the latest agent message's Markdown source to the clipboard. Each agent message SHALL show a copy button under it, which copies that message's Markdown source. Paste SHALL insert into the prompt input.
 
 #### Scenario: Copy the reply
 - **WHEN** the agent's last message is `Hello!` and the user runs `Copy Last Agent Message` from the command palette
@@ -297,6 +301,10 @@ The `copy_last_agent_message` action SHALL copy the latest agent message's Markd
 #### Scenario: Copy keeps the Markdown
 - **WHEN** the agent's last message is `Run **cargo test** first` and the user runs `Copy Last Agent Message`
 - **THEN** the clipboard holds `Run **cargo test** first`, asterisks included
+
+#### Scenario: The button shows without the pointer
+- **WHEN** the agent's message `Hello!` is shown and the pointer is outside the zone
+- **THEN** a copy button shows under the message
 
 ### Requirement: Agent zone appearance
 An agent zone SHALL be drawn as a card in its profile's theme, as a terminal zone is, and everything inside it (its messages, code blocks, tables, thoughts, tool, permission and login rows, alerts, the prompt input and its queue row, every button, and its header's buttons) SHALL take its colours from that theme's zone token set. Its focus ring, status dot, progress bar and context badge SHALL keep the window's colours. Its text SHALL be in the interface font and its code in the terminal's font family, at the profile's font size, else the terminal font size in effect. Its zone header, when the tab has two or more zones, SHALL show its status dot, its title and the split and close buttons.
@@ -647,22 +655,26 @@ A zone whose agent ended SHALL NOT offer to continue when the agent offered neit
 - **THEN** the zone says the agent can't be used, shows `no such session`, and keeps the earlier conversation
 
 ### Requirement: Choosing a login method
-When the agent needs a login and offers methods, the zone's login row SHALL show one button per method Brindle can run, in the agent's order, each labelled with the method's name and showing its description as plain text, with nothing chosen or focused for the user. Choosing a method SHALL start that login. The row SHALL NOT time out.
+When the agent needs a login and offers methods, the zone's login row SHALL list them as one single-choice group, a row per method in the agent's order, each its name with its description as plain text under it; a method Brindle can't run SHALL be a disabled row with why as its description. Nothing SHALL be chosen or focused for the user. A `Log in` button SHALL follow the group, available once a method is chosen, and pressing it SHALL start the chosen method's login. The row SHALL NOT time out.
 
 #### Scenario: Two methods
 - **WHEN** the fake ACP agent offers `Log in with Google` and `API Key` (described `Use an API key`) and answers `session/new` with an authentication error
-- **THEN** the zone shows a button `Log in with Google`, then a button `API Key` with `Use an API key`, neither chosen, and the prompt input keeps keyboard focus
+- **THEN** the zone shows a row `Log in with Google`, then a row `API Key` with `Use an API key`, neither chosen, a `Log in` button that isn't available, and the prompt input keeps keyboard focus
 
 #### Scenario: Chosen from the keyboard
-- **WHEN** the login row shows and the user presses tab until `Log in with Google` has focus, then enter
+- **WHEN** the login row shows and the user presses tab until the group has focus, which puts it on `Log in with Google`, presses space, then tab and enter
 - **THEN** the agent receives `authenticate` for that method, and the zone says it is logging in with `Log in with Google`
+
+#### Scenario: A withheld method
+- **WHEN** the agent offers a terminal method Brindle withholds and an agent method
+- **THEN** the terminal method's row is disabled with the reason under its name, and the arrows pass over it
 
 #### Scenario: Description with backticks
 - **WHEN** a method's description is ``Run `claude /login` in the terminal``
 - **THEN** the row shows that text with its backticks, unformatted
 
 ### Requirement: Logging in from the zone
-While a login runs, the zone SHALL say the agent is logging in, naming the method, keep the conversation readable and the prompt input unavailable, and offer a "Cancel login" button. When the login succeeds the zone SHALL become usable again without being reopened; when it fails, the zone SHALL show the agent's error and the methods again.
+While a login runs, the zone's login row SHALL show a spinner and say the agent is logging in, naming the method, keep the conversation readable and the prompt input unavailable, and offer a "Cancel login" button. When the login succeeds the zone SHALL become usable again without being reopened; when it fails, the zone SHALL show the agent's error and the methods again, none chosen.
 
 #### Scenario: Login succeeds
 - **WHEN** the user chooses a method and the fake ACP agent answers `authenticate` and `session/new` successfully
@@ -670,14 +682,14 @@ While a login runs, the zone SHALL say the agent is logging in, naming the metho
 
 #### Scenario: Login fails
 - **WHEN** the user chooses a method and the agent answers `authenticate` with an error whose message is `browser login timed out`
-- **THEN** the zone says the agent needs a login, shows `browser login timed out`, and shows the method buttons again
+- **THEN** the zone says the agent needs a login, shows `browser login timed out`, and shows the methods again
 
 ### Requirement: Cancelling a login
-The "Cancel login" button SHALL cancel the running login and bring back the method buttons with the message the zone showed before. Closing the zone SHALL always be possible while a login runs, and SHALL end the agent.
+The "Cancel login" button SHALL cancel the running login and bring back the methods, none chosen, with the message the zone showed before. Closing the zone SHALL always be possible while a login runs, and SHALL end the agent.
 
 #### Scenario: Cancel
 - **WHEN** a login is running and the user presses "Cancel login"
-- **THEN** the zone shows the method buttons again, and a later answer from the agent to that login changes nothing
+- **THEN** the zone shows the methods again, and a later answer from the agent to that login changes nothing
 
 #### Scenario: Close while logging in
 - **WHEN** a login is running and the user presses ctrl-shift-x
@@ -753,30 +765,30 @@ An agent started again in its session, after a terminal login or by Continue con
 - **WHEN** a local agent profile sets `env = { MODEL = "small" }`, its agent exited, and the user presses Continue conversation
 - **THEN** the agent started again runs with `MODEL=small` and Brindle's own environment without the variables Brindle sets only for terminals, as a new zone's agent does
 
-### Requirement: An agent message is one bubble
-An agent message SHALL be drawn as one bubble across the conversation's width, however many Markdown blocks it holds and however long each block's lines are. Its left and right edges SHALL be straight from its first block to its last. A user message SHALL be as wide as its text, up to four fifths of the conversation's width.
+### Requirement: An agent message has no bubble
+An agent message SHALL be drawn with no bubble around it: its text starts at the conversation's start and wraps at the conversation's width, however many Markdown blocks it holds. A user message SHALL be a bubble in the muted colours at the conversation's end, as wide as its text up to four fifths of the conversation's width.
 
 #### Scenario: A short paragraph above a long one
 - **WHEN** the agent's message is `Hi.`, a blank line, and a paragraph longer than the zone is wide
-- **THEN** the message's bubble is one rectangle as wide as the conversation, with `Hi.` at its top and the long paragraph wrapped inside it
+- **THEN** `Hi.` and the paragraph start at the same left edge with no surface or border around them, and the paragraph wraps at the conversation's width
 
 #### Scenario: A code block in a message
 - **WHEN** the agent's message is a sentence followed by a fenced code block labelled `rust`
-- **THEN** the sentence and the code block are in one bubble with straight edges, and the label `rust` shows on one line above the code
+- **THEN** the sentence is plain text at the conversation's start, the code block below it is framed as a code block, and the label `rust` shows on one line in its header
 
 #### Scenario: A short user message
 - **WHEN** the user sends `hi`
-- **THEN** the user's bubble is as wide as `hi` and its padding, at the conversation's end
+- **THEN** the user's bubble is as wide as `hi` and its padding, at the conversation's end, on the muted colour
 
 ### Requirement: The prompt's reason line fits its zone
-An agent zone's line under the prompt input (why the prompt is disabled, such as `connecting to the terminal server`) SHALL wrap at the zone's width, in a zone of any width the tab allows and from the first frame after a split.
+An agent zone's reason (why the prompt is disabled, such as `connecting to the terminal server`) SHALL show at the start of the prompt input's bottom row, before the reason's buttons, and SHALL wrap at the zone's width, in a zone of any width the tab allows and from the first frame after a split; the row's other parts SHALL go to a line of their own when they don't fit beside it.
 
 #### Scenario: Connecting after a split
-- **WHEN** an agent zone is split and the new agent zone shows `connecting to the terminal server` under its prompt input
+- **WHEN** an agent zone is split and the new agent zone shows `connecting to the terminal server` in its prompt input's bottom row
 - **THEN** the text reads across the zone on as few lines as the zone's width allows, not one letter or one word per line
 
 ### Requirement: Pending permission rows look dangerous
-While a permission request is pending, its row SHALL be drawn as a destructive alert: a warning icon before its title, a background tinted with the zone's destructive colour, a border in that colour, its allow options as destructive buttons and its reject options as outline buttons. Once answered or cancelled, the row SHALL be drawn in the conversation's plain style.
+While a permission request is pending, its row SHALL be drawn as a destructive item: a warning icon as its media, a background tinted with the zone's destructive colour, a border in that colour, its allow options as destructive buttons and its reject options as outline buttons. Once answered or cancelled, the row SHALL be one line in the conversation's plain style, as a tool call's line: a shield icon, the request's title, and the chosen option or that it was cancelled.
 
 #### Scenario: A pending request
 - **WHEN** the agent asks `Run cargo test?` with options `Allow once` and `Reject`
@@ -784,7 +796,7 @@ While a permission request is pending, its row SHALL be drawn as a destructive a
 
 #### Scenario: Answered
 - **WHEN** the user chooses `Reject` on that row
-- **THEN** the row shows `Reject` as the outcome, with no warning icon, tint or destructive border
+- **THEN** the row is one line reading `Run cargo test?` and `Reject`, with no warning icon, tint or destructive border
 
 ### Requirement: The working row
 While an agent zone's turn is working, its conversation SHALL end with a muted status row that isn't an entry and isn't copied: the title of the turn's newest tool call in progress, else `Working…`, and `Stopping…` while a cancel is under way. The row SHALL NOT show while the turn waits on a permission, and SHALL go when the turn ends or fails. Its text SHALL shimmer while it shows.
@@ -879,7 +891,7 @@ When an agent session has entries before the oldest one its zone holds, the conv
 - **THEN** the page is added and no further page is fetched until the zone is shown again and the item is still in view
 
 ### Requirement: Tool call details
-An open tool call row SHALL show its detail below its line: the whole title, when it has more than one line, in the code font and labelled `command` for an `execute` call and `title` otherwise; then the tool call's content items in the agent's order; then its locations as paths with their lines. Raw input and raw result SHALL be shown, as text, only when the tool call has no content items. A text item SHALL be rendered as agent messages are, except in a review row. Where content was left out, the detail SHALL say how much.
+An open tool call row SHALL show its detail below its line: the whole title, when it has more than one line, in the code font and labelled `command` for an `execute` call and `title` otherwise; then the tool call's content items in the agent's order; then its locations as nested lines, each a path and its line. Raw input and raw result SHALL be shown, as text, only without content items. A text item SHALL be rendered as agent messages are, except in a review row. Where content was left out, the detail SHALL say how much.
 
 #### Scenario: Raw input as the fallback
 - **WHEN** a tool call has no content and a raw input holding a patch as text
@@ -948,7 +960,7 @@ A pointer press on the line of a tool call row that has a detail SHALL open or c
 - **THEN** the new tool call row is closed, as `[agent] tool_details` says, and the new thought is open while it streams
 
 ### Requirement: Diffs in the conversation
-A file change SHALL be shown with its operation and path, the path it came from for a move or copy, and its hunks' lines in the terminal's font family, each line with a sign (none for context, `+` for added, `−` for removed) and its line number, added and removed lines on their own background colours. A file change with no hunks SHALL show its operation and path alone.
+A file change SHALL be shown with its operation and path, the path it came from for a move or copy, and its hunks' lines in the terminal's font family, each line with a sign (none for context, `+` for added, `−` for removed) and one line number (the new file's, a removed line's the old file's), added lines on the muted colour and removed lines on a tint of the destructive colour. A file change with no hunks SHALL show its operation and path alone.
 
 #### Scenario: A modified file
 - **WHEN** an open tool call row holds a `modify` of `/p/main.rs` with one removed and one added line among context
@@ -1101,7 +1113,7 @@ When Brindle started an agent to list, the conversation chosen SHALL be continue
 - **THEN** the conversation is shown by the agent that listed it, and the profile's command was started once
 
 ### Requirement: The choosing screen
-An agent zone whose agent is choosing SHALL say, where a prompt's reason is shown, that a conversation is to be chosen or a new one started, or the reason it holds instead, and SHALL offer Conversations…, which opens the list for the zone, and New conversation, which starts one in the zone. An agent that can't list SHALL be offered New conversation alone, with that reason.
+An agent zone whose agent is choosing SHALL show, in the conversation's place, an empty state: an icon, `Choose a conversation`, the reason it holds (that a conversation is to be chosen or a new one started, or why not), and Conversations…, which opens the list for the zone, and New conversation, which starts one in the zone. An agent that can't list SHALL be offered New conversation alone, with that reason. The buttons SHALL be the zone's stops right after the prompt input.
 
 #### Scenario: Choose from the screen
 - **WHEN** a zone is choosing and the user presses Conversations… and chooses a conversation
@@ -1116,7 +1128,7 @@ An agent zone whose agent is choosing SHALL say, where a prompt's reason is show
 - **THEN** the zone is still choosing, with both buttons
 
 #### Scenario: Keyboard
-- **WHEN** a zone is choosing and the user presses tab from its conversation
+- **WHEN** a zone is choosing and the user presses tab from its prompt input
 - **THEN** focus reaches Conversations… and then New conversation
 
 ### Requirement: A choosing zone waits quietly
@@ -1301,11 +1313,11 @@ Text after an option command that matches none of its choices SHALL NOT be sent 
 - **THEN** the agent is asked to turn it off
 
 ### Requirement: Session options under the prompt input
-An agent zone SHALL show its session's options under the prompt input as their current values: for an option with choices the current choice's name, for an on/off option its name and `on` or `off`, in the order mode, model, thinking level, model configuration, then the agent's others. It SHALL follow the session's options as they change, and SHALL show nothing when the session has none. The items SHALL NOT be keyboard stops.
+An agent zone SHALL show its session's options in the prompt input's bottom row, in the order mode, model, thinking level, model configuration, then the agent's others: an option with choices as a small button reading its current choice's name, with a chevron; an on/off option as a small toggle reading its name, pressed while it is on. It SHALL follow the session's options as they change, and SHALL show none when the session has none. The buttons SHALL NOT be keyboard stops.
 
 #### Scenario: Shown
 - **WHEN** the session's options are a model `Opus`, a mode `Auto` and a thinking level `Medium`
-- **THEN** the zone shows `Auto`, `Opus` and `Medium`, in that order, under the prompt input
+- **THEN** the prompt input's bottom row shows buttons reading `Auto`, `Opus` and `Medium`, in that order
 
 #### Scenario: Follows the agent
 - **WHEN** the agent reports the mode `Plan` current
@@ -1313,22 +1325,22 @@ An agent zone SHALL show its session's options under the prompt input as their c
 
 #### Scenario: No options
 - **WHEN** the agent offers no options
-- **THEN** nothing shows under the prompt input
+- **THEN** the prompt input's bottom row shows no option buttons
 
 ### Requirement: Choosing a session option
-A pointer press on an option under the prompt input SHALL list that option's choices, grouped as the agent grouped them, with the current one marked, and choosing one SHALL ask the server to set it; a press on an on/off option SHALL ask for the other value. The `agent_options` action SHALL list every option with its current value and lead to the same choices.
+A pointer press on an option's button SHALL open a menu anchored to it listing that option's choices, grouped as the agent grouped them, with the current one marked, and choosing one SHALL ask the server to set it; a press on an on/off option SHALL ask for the other value. The `agent_options` action SHALL list every option with its current value and lead to the same choices.
 
 #### Scenario: Pick a model with the pointer
-- **WHEN** the user presses `Opus` under the prompt input and chooses `Sonnet` from the list
-- **THEN** the agent is asked for `Sonnet`, and once it confirms the zone shows `Sonnet`
+- **WHEN** the user presses `Opus` in the prompt input and chooses `Sonnet` from the menu that opens under it
+- **THEN** the agent is asked for `Sonnet`, and once it confirms the button reads `Sonnet`
 
 #### Scenario: From the keyboard
 - **WHEN** the user runs Agent Options… from the command palette, chooses the mode option, and chooses `Plan`
 - **THEN** the agent is asked for `Plan`
 
 #### Scenario: A toggle
-- **WHEN** the user presses `Fast mode off` under the prompt input
-- **THEN** the agent is asked to turn `Fast mode` on
+- **WHEN** the session's `Fast mode` is off and the user presses its toggle, which isn't pressed, in the prompt input
+- **THEN** the agent is asked to turn `Fast mode` on, and once it confirms the toggle is pressed
 
 ### Requirement: A session option shows what the server reports
 The value an agent zone shows for an option SHALL change only when the server reports the option changed, never when the user chooses. A request to set an option that the server refuses SHALL show its reason on the window's notice line and change nothing.
@@ -1554,26 +1566,30 @@ When the window has several agent zones, sending a command's output to an agent 
 - **THEN** the notice line says no agent zone is open, and the terminal keeps focus
 
 ### Requirement: Attachments in the conversation
-A user message SHALL list its attachments under its text: a link as its path, and a text attachment as a row with its name and size. Rows SHALL start closed and SHALL add no keyboard stop. A waiting or held prompt's row SHALL say how many attachments it has.
+A user message SHALL list its attachments under its text, each as an attachment: a link with its name and its path, a text attachment with its name and size, an image with its name, type and size. They SHALL add no keyboard stop. A waiting or held prompt's row SHALL say how many attachments it has.
 
 #### Scenario: Shown with the message
 - **WHEN** the user sends `why?` with a text attachment `cargo test` and a link to `src/main.rs`
-- **THEN** the user message shows `why?`, a closed row `cargo test` with its size, and `src/main.rs`
+- **THEN** the user message shows `why?`, an attachment `cargo test` with its size, and `src/main.rs`
 
 ### Requirement: Opening a text attachment
-A pointer press on a text attachment's row SHALL fetch its text from the server and show it under the row, in the terminal's font family; until it arrives the row SHALL show that it is loading. A second press SHALL close it. When the server no longer keeps the text, the row SHALL say so. An agent zone SHALL hold the text of open rows only.
+A pointer press on a text attachment SHALL open a sheet over the zone, titled with its name, and fetch its text from the server, showing it in the sheet in the terminal's font family; until it arrives the sheet SHALL show that it is loading. Escape, its close button, a press outside it or a second press on the attachment SHALL close it, focus going to the attachment's row, which the press focused. When the server no longer keeps the text, the sheet SHALL say so. An agent zone SHALL hold the text of the open attachment only.
 
 #### Scenario: Opened
-- **WHEN** the user presses the `cargo test` row
-- **THEN** the row shows it is loading, then the attached output shows under it
+- **WHEN** the user presses the `cargo test` attachment
+- **THEN** a sheet titled `cargo test` shows it is loading, then the attached output
+
+#### Scenario: Closed with escape
+- **WHEN** that sheet is open and the user presses escape
+- **THEN** the sheet closes, and the attachment's row has keyboard focus
 
 #### Scenario: After a relaunch
-- **WHEN** Brindle is quit and launched again, and the user opens the same row in the restored zone
+- **WHEN** Brindle is quit and launched again, and the user opens the same attachment in the restored zone
 - **THEN** the same output shows
 
 #### Scenario: No longer kept
-- **WHEN** the server can't read the attachment's text any more and the user presses its row
-- **THEN** the row says the text is no longer kept
+- **WHEN** the server can't read the attachment's text any more and the user presses it
+- **THEN** the sheet says the text is no longer kept
 
 #### Scenario: A queued prompt
 - **WHEN** a prompt with two attachments waits in the queue
@@ -1617,14 +1633,14 @@ An image waiting in the prompt input SHALL show a small preview of itself in its
 - **THEN** its item in the prompt input shows a small picture of the screenshot, and its size
 
 ### Requirement: Opening an image in the conversation
-In the conversation an image attachment SHALL be a row with its name, type and size, closed. A pointer press SHALL fetch the image from the server, showing how much has arrived, then show it under the row, no wider than the message and scaled whole. A second press SHALL close it. When the server no longer keeps the image, or its bytes can't be drawn, the row SHALL say so. An agent zone SHALL hold only the images of open rows, and SHALL draw only images the user attached.
+In the conversation an image attachment SHALL show its name, type and size. A pointer press SHALL open a sheet, as for a text attachment, and fetch the image, showing how much has arrived, then the image, scaled whole into the sheet. When the server no longer keeps the image, or its bytes can't be drawn, the sheet SHALL say so. An agent zone SHALL hold only the image of the open attachment, and SHALL draw only images the user attached.
 
 #### Scenario: Opened
-- **WHEN** the user presses the row of an image they sent
-- **THEN** the row shows the image arriving, then the image under it
+- **WHEN** the user presses the attachment of an image they sent
+- **THEN** a sheet shows the image arriving, then the image
 
 #### Scenario: After a relaunch
-- **WHEN** Brindle is quit and launched again, and the user opens the same row in the restored zone
+- **WHEN** Brindle is quit and launched again, and the user opens the same attachment in the restored zone
 - **THEN** the same image shows
 
 #### Scenario: An agent's image is not drawn
@@ -1632,11 +1648,11 @@ In the conversation an image attachment SHALL be a row with its name, type and s
 - **THEN** it is named, as before, and never fetched or drawn
 
 ### Requirement: Opening a long text attachment
-Opening a text attachment longer than 256 KiB SHALL fetch and show its first 256 KiB, with a line saying how long the whole is.
+Opening a text attachment longer than 256 KiB SHALL fetch and show its first 256 KiB in the sheet, with a line saying how long the whole is.
 
 #### Scenario: A 3 MiB log
-- **WHEN** the user opens the row of a 3 MiB text attachment
-- **THEN** its first 256 KiB show, with a line saying the attachment is 3 MiB
+- **WHEN** the user opens a 3 MiB text attachment
+- **THEN** its sheet shows the first 256 KiB, with a line saying the attachment is 3 MiB
 
 ### Requirement: Sending attachments shows progress and can be stopped
 While a prompt's attachments are being sent to the server, the prompt input SHALL show that it is sending and how much has been sent, and SHALL accept no second send. Escape, or the prompt input's stop button, SHALL stop the send: nothing reaches the agent, the server keeps nothing of it, and the text and the attachments stay in the prompt input.
@@ -1762,34 +1778,34 @@ When a tool call's content names a terminal the server runs for the agent, its r
 - **THEN** the row's output block holds that line
 
 ### Requirement: Context usage under the prompt input
-An agent zone whose conversation has a usage SHALL show it at the end of the row under the prompt input, as `Context`, the share of the window used rounded down, and the tokens used and the window's size, shortened to thousands (`k`) or millions (`M`). The zone SHALL follow the conversation's usage as it changes, keep it while the agent is stopped, and show nothing without one. It SHALL be neither pressable nor a keyboard stop.
+An agent zone whose conversation has a usage SHALL show it in the prompt input's bottom row, after its options, as a small button reading the share of the window used, rounded down, and `context`; resting the pointer on it SHALL show a card with `Context`, the tokens used and the window's size, shortened, and a bar of the share. It SHALL follow the usage, keep it while the agent is stopped, and show nothing without one. A press SHALL change nothing, and it SHALL NOT be a keyboard stop.
 
 #### Scenario: Shown
 - **WHEN** the conversation's usage is 29754 tokens of 400000
-- **THEN** the zone shows `Context 7% · 29.8k/400k` after its options under the prompt input
+- **THEN** the prompt input's bottom row shows `7% context` after its options, and resting the pointer on it shows `Context`, `29.8k / 400k` and a bar 7% full
 
 #### Scenario: Follows the agent
 - **WHEN** the agent then reports 52000 tokens of 400000
-- **THEN** the zone shows `Context 13% · 52k/400k`
+- **THEN** the zone shows `13% context`
 
 #### Scenario: No usage
 - **WHEN** the agent has sent no usage
-- **THEN** nothing about usage shows under the prompt input
+- **THEN** nothing about usage shows in the prompt input
 
 #### Scenario: No window size
 - **WHEN** the conversation's usage is 9449 tokens of a window of size 0
-- **THEN** the zone shows `Context 9.4k`
+- **THEN** the zone shows `9.4k context`, and its card shows no bar
 
 #### Scenario: Not a stop
 - **WHEN** the prompt input has focus and the user presses tab
 - **THEN** focus doesn't land on the usage
 
 ### Requirement: The session's cost under the prompt input
-An agent zone whose conversation has a cost SHALL show it after the usage under the prompt input, separated by ` · `, or alone when there is no usage: US dollars as `$` and the amount rounded to the cent, a positive amount under half a cent as `<$0.01`, and any other currency as the amount to two decimals and the currency's code. The cost SHALL NOT change whether the usage is marked nearly full.
+An agent zone whose conversation has a cost SHALL show it as the last row of the context usage's card, `Cost` and the amount; with no usage, the context usage's button SHALL read the amount alone and its card hold only what else it has: US dollars as `$` and the amount rounded to the cent, a positive amount under half a cent as `<$0.01`, and any other currency as the amount to two decimals and the currency's code. The cost SHALL NOT change whether the usage is marked nearly full.
 
 #### Scenario: Beside the usage
 - **WHEN** the conversation's usage is 43983 tokens of 1000000 and its cost 0.2040919 USD
-- **THEN** the zone shows `Context 4% · 44k/1M · $0.20`
+- **THEN** the zone shows `4% context`, and resting the pointer on it shows a card ending in `Cost` and `$0.20`
 
 #### Scenario: Alone
 - **WHEN** the conversation has a cost of 0.25 USD and no usage
@@ -1800,15 +1816,19 @@ An agent zone whose conversation has a cost SHALL show it after the usage under 
 - **THEN** the zone shows `0.20 EUR`
 
 ### Requirement: A nearly full context window is marked
-The usage under the prompt input SHALL be drawn in the theme's warning colour once 80% or more of the window is used, and muted like the options below that or when the window's size is 0.
+The context usage's button SHALL be drawn in the theme's warning colour once 80% or more of the window is used, or while the account's limit nearest its end is marked, and as the option buttons are otherwise or when the window's size is 0 and no limit is marked.
 
 #### Scenario: Nearly full
 - **WHEN** the conversation's usage is 340000 tokens of 400000
-- **THEN** the zone shows `Context 85% · 340k/400k` in the warning colour
+- **THEN** the zone shows `85% context` in the warning colour
 
 #### Scenario: Just under
 - **WHEN** the conversation's usage is 319999 tokens of 400000
-- **THEN** the zone shows `Context 79% · 320k/400k`, muted
+- **THEN** the zone shows `79% context`, drawn as the option buttons are
+
+#### Scenario: A limit near its end
+- **WHEN** the conversation's usage is 29754 tokens of 400000 and the account's `seven_day` window is at 0.85
+- **THEN** the zone shows `7% context` in the warning colour
 
 ### Requirement: Renaming an agent's tab names its conversation
 When the user renames a tab through the rename prompt and its active zone is an agent zone whose agent is ready and takes a title, Brindle SHALL ask the server to give the conversation that title. Clearing a tab's title, a title equal to the conversation's, a restored tab's title, and an agent that is stopped or doesn't take a title SHALL send nothing. A refusal SHALL show its reason on the window's notice line. The tab's title SHALL stay the manual one in every case.
@@ -1837,11 +1857,11 @@ An agent zone whose conversation is continued SHALL say the agent is starting un
 - **THEN** the agent receives the request setting the model to `sonnet`, then the one setting the mode to `plan`, the zone's options show the model `sonnet` and the mode `plan` once it is ready, and the conversation shows a notice that the agent didn't keep the conversation's Model, which was set back to Sonnet
 
 ### Requirement: The plan above the prompt input
-While its session has a plan, an agent zone SHALL show it between the conversation and the prompt input, where it stays in view as the conversation scrolls. Closed, a checklist plan SHALL be one line: how many of its items are completed, how many there are, and the text of the item in progress, else of the first pending one. A Markdown plan's line SHALL be its first heading, else its first line. It SHALL follow the plan as the agent changes it, and SHALL go when the session has no plan.
+While its session has a plan, an agent zone SHALL show it between the conversation and the prompt input, in view as the conversation scrolls. Closed, a checklist plan SHALL be one line: `Plan: ` and the text of the item in progress, else of the first pending one (`Plan` alone with neither), and `D of T done`. A Markdown plan's line SHALL be its first heading, else its first line. It SHALL follow the plan as the agent changes it, and go when the session has no plan.
 
 #### Scenario: Shown while working
 - **WHEN** the agent reports a plan of seven items with three completed and `Run the tests` in progress
-- **THEN** a line above the prompt input reads 3 of 7 and `Run the tests`
+- **THEN** a line above the prompt input reads `Plan: Run the tests` and `3 of 7 done`
 
 #### Scenario: Stays in view
 - **WHEN** the agent then streams a reply longer than the zone
@@ -1849,7 +1869,7 @@ While its session has a plan, an agent zone SHALL show it between the conversati
 
 #### Scenario: Follows the agent
 - **WHEN** the agent reports `Run the tests` completed and `Fix the lint` in progress
-- **THEN** the line reads 4 of 7 and `Fix the lint`
+- **THEN** the line reads `Plan: Fix the lint` and `4 of 7 done`
 
 #### Scenario: No plan
 - **WHEN** the session has no plan
@@ -1913,23 +1933,23 @@ A plan SHALL start closed, unless `[agent] plan_details` says otherwise. A point
 - **THEN** the plan opens or closes, and the typing goes into the prompt input
 
 ### Requirement: The account's limits under the prompt input
-An agent zone whose conversation holds Claude's `_claude/rateLimit` with a window it can show SHALL show the window nearest its limit at the end of the row under the prompt input, after the usage and cost (` · ` between): `5h` for `five_hour`, `Week` for `seven_day`, else the name as sent, then the share used rounded down and `resets` with the time to its reset. It SHALL follow the conversation, stay while the agent is stopped, and take no press or focus.
+An agent zone whose conversation holds Claude's `_claude/rateLimit` with a window it can show SHALL show each such window as a section of the context usage's card, after the context's counts and before the cost: `5h` for `five_hour`, `Week` for `seven_day`, else the name as sent, then the share used rounded down and `resets` with the time to its reset, over a bar of the share, the window nearest its limit first. It SHALL follow the conversation and stay while the agent is stopped.
 
 #### Scenario: Shown
 - **WHEN** the conversation's usage is 29754 tokens of 400000, its cost 0.20 USD, and `_claude/rateLimit` holds `five_hour` at 0.17 resetting in 3 hours 20 minutes and `seven_day` at 0.81 resetting in 2 days 5 hours
-- **THEN** the zone shows `Context 7% · 29.8k/400k · $0.20 · Week 81% · resets 2d` under the prompt input
+- **THEN** the zone shows `7% context`, and its card shows the context's counts, then `Week 81% · resets 2d` and `5h 17% · resets 3h`, each over a bar, then `Cost` and `$0.20`
 
 #### Scenario: The nearer window changes
 - **WHEN** the agent then sends `_claude/rateLimit` with `five_hour` at 0.92 resetting in 40 minutes and `seven_day` at 0.85
-- **THEN** the zone shows `5h 92% · resets 40m` after the usage and cost
+- **THEN** the card's first limit section reads `5h 92% · resets 40m`
 
 #### Scenario: No usage or cost
 - **WHEN** the conversation holds `_claude/rateLimit` with `seven_day` at 0.5 resetting in 3 days, and no usage or cost
-- **THEN** the zone shows `Week 50% · resets 3d` alone at the row's end
+- **THEN** the zone shows `Week 50%`, and its card `Week 50% · resets 3d`
 
 #### Scenario: No limits
 - **WHEN** the agent has sent no `_claude/rateLimit`
-- **THEN** nothing about limits shows under the prompt input
+- **THEN** the card shows no limit section
 
 ### Requirement: Which window is nearest its limit
 The window shown SHALL be the one with the largest share used. Between windows with the same share, it SHALL be the one `rateLimitType` names, else the one whose reset comes first. A window SHALL be shown only with a share used and a reset time it can read.
@@ -1965,11 +1985,11 @@ A window whose reset time has passed SHALL NOT be shown, since its share is from
 - **THEN** the zone shows `Week 85% · resets` and the time to the weekly reset
 
 ### Requirement: A limit near its end is marked
-The limit under the prompt input SHALL be drawn in the theme's warning colour when its window's status is other than `allowed` or 80% or more of it is used, and muted otherwise. Its colour and the usage's SHALL each follow their own rule.
+A limit section SHALL be drawn in the theme's warning colour when its window's status is other than `allowed` or 80% or more of it is used, and muted otherwise; the context usage's button SHALL be in the warning colour while the window nearest its limit is. The context's counts and each window SHALL each follow their own rule.
 
 #### Scenario: Claude warns
 - **WHEN** the shown window is `seven_day` at 0.77 with status `allowed_warning`
-- **THEN** `Week 77% · resets …` is in the warning colour
+- **THEN** its section `Week 77% · resets …` is in the warning colour, and so is the context usage's button
 
 #### Scenario: Nearly used
 - **WHEN** the shown window is `five_hour` at 0.8 with status `allowed`
@@ -1977,14 +1997,14 @@ The limit under the prompt input SHALL be drawn in the theme's warning colour wh
 
 #### Scenario: Apart from the context
 - **WHEN** the conversation's usage is 29754 tokens of 400000 and the shown window warns
-- **THEN** `Context 7% · 29.8k/400k` stays muted and only the limit is in the warning colour
+- **THEN** the card's `29.8k / 400k` stays as it is, and only the limit's section is in the warning colour
 
 ### Requirement: A reached limit says so
-When the shown window's status is `rejected`, the zone SHALL show its name and `limit reached` in place of its share, with its reset, in the warning colour.
+When a window's status is `rejected`, its section SHALL show its name and `limit reached` in place of its share, with its reset, in the warning colour, and its bar full.
 
 #### Scenario: Reached
 - **WHEN** the shown window is `five_hour` at 1.0 with status `rejected`, resetting in 2 hours 10 minutes
-- **THEN** the zone shows `5h limit reached · resets 2h` in the warning colour
+- **THEN** the card shows `5h limit reached · resets 2h` in the warning colour
 
 ### Requirement: Unreadable limits change nothing else
 A `_claude/rateLimit` the zone can't read SHALL show nothing about limits, and a window in it the zone can't read SHALL be left out while the others show. The usage, cost and session SHALL go on unchanged.
@@ -1996,3 +2016,89 @@ A `_claude/rateLimit` the zone can't read SHALL show nothing about limits, and a
 #### Scenario: One bad window
 - **WHEN** `unifiedWindows` holds `five_hour` with `utilization` `"high"` and `seven_day` at 0.4 resetting in 3 days
 - **THEN** the zone shows `Week 40% · resets 3d`
+
+### Requirement: The context usage's button without a usage
+With neither a usage nor a cost, while the account's limits show, the context usage's button SHALL read the nearest window's name and share, as `Week 50%`. The limits SHALL take no press or focus.
+
+#### Scenario: Limits alone
+- **WHEN** the conversation holds `_claude/rateLimit` with `seven_day` at 0.5 resetting in 3 days, and no usage or cost
+- **THEN** the button reads `Week 50%`
+
+### Requirement: The login methods from the keyboard
+The login row's method group SHALL be one keyboard stop: up and down SHALL move to and choose the previous or next enabled method, wrapping, and space SHALL choose the focused one.
+
+#### Scenario: Down from the first
+- **WHEN** the group has focus on `Log in with Google`, followed by `API Key`, and the user presses down
+- **THEN** `API Key` is chosen and has focus
+
+### Requirement: What isn't a keyboard stop in an agent zone
+Conversation lines, copy buttons, attachments, option buttons, the add button, the context usage and the plan SHALL NOT be keyboard stops; each has an action or a press instead.
+
+#### Scenario: Tab from the prompt
+- **WHEN** the prompt input has focus, nothing is queued, pending or running, and the user presses tab
+- **THEN** focus stays on the prompt input
+
+### Requirement: A long tool detail
+A file change SHALL show its first 16 lines and a command output its last 16; one with more SHALL end in a `Show all` button, which opens a sheet over the zone holding the whole item. Escape, its close button or a press outside it SHALL close the sheet, focus going back where it was.
+
+#### Scenario: A long output
+- **WHEN** an open tool call row holds a command output of 40 lines
+- **THEN** its detail shows the last 16 lines and `Show all`, and pressing `Show all` opens a sheet holding all 40 lines
+
+#### Scenario: Closing the sheet
+- **WHEN** that sheet is open and the user presses escape
+- **THEN** the sheet closes and the prompt input has keyboard focus
+
+### Requirement: One attachment open at a time
+An agent zone SHALL show one attachment's sheet at a time: a press on another attachment while one is open SHALL open that one instead.
+
+#### Scenario: Another attachment
+- **WHEN** the `cargo test` attachment's sheet is open and the user presses the `main.rs` attachment
+- **THEN** the sheet shows `main.rs`
+
+### Requirement: Notices in the conversation
+A notice SHALL be one muted, small line in the conversation with an icon for its level: `info` for information, `triangle-alert` for a warning, and `circle-alert` for an error, an error's line in the destructive colour. A notice SHALL take no focus.
+
+#### Scenario: An error notice
+- **WHEN** the agent's turn fails and the zone adds an error notice
+- **THEN** its line shows the `circle-alert` icon and is in the destructive colour
+
+#### Scenario: Information
+- **WHEN** the zone adds a notice that the conversation continues an earlier one
+- **THEN** its line shows the `info` icon, muted
+
+### Requirement: Lines above the conversation
+The reconnecting banner and a profile's or an endpoint's notes SHALL each show above the conversation as an alert with no title, its text as the description, in the default colours.
+
+#### Scenario: Reconnecting
+- **WHEN** an agent zone's endpoint link is down
+- **THEN** an alert above the conversation says the zone is reconnecting
+
+### Requirement: A failed fetch of earlier messages is pressable
+When fetching earlier entries failed, the "Earlier messages" item SHALL read that the earlier messages couldn't be loaded and why, as a link-style button in the destructive colour that asks again when pressed, and SHALL take no focus.
+
+#### Scenario: Pressed after a failure
+- **WHEN** the item says the earlier messages couldn't be loaded, and the user presses it
+- **THEN** the zone asks for the earlier entries again, and the item shows its spinner
+
+### Requirement: A tool call's status on its line
+A tool call's line SHALL show its status: pending dimmed; in progress with its title shimmering while the turn works, and dimmed otherwise; completed plain; and failed, or completed with its last command output exiting non-zero or by a signal, in the destructive colour.
+
+#### Scenario: Pending, then completed
+- **WHEN** the agent reports tool call `Read main.rs` as pending, then as completed
+- **THEN** its line is dimmed, then plain
+
+#### Scenario: A command that failed
+- **WHEN** a tool call's command output ends with exit status 1 and the call completes
+- **THEN** its line is drawn in the destructive colour, with no badge
+
+### Requirement: The prompt input's add button
+An agent zone's prompt input SHALL show an add button at the start of its bottom row. A pointer press on it SHALL open a menu anchored to it holding Attach File… and Paste Image, each running that action for the zone as the command palette does. The button SHALL NOT be a keyboard stop, and a press on it SHALL leave keyboard focus in the prompt input once the menu closes.
+
+#### Scenario: Attach a file from the menu
+- **WHEN** the user presses the add button and chooses Attach File…
+- **THEN** Attach File… runs for that zone, as if run from the command palette
+
+#### Scenario: Tab passes over it
+- **WHEN** the prompt input has focus and the user presses tab
+- **THEN** focus doesn't land on the add button
