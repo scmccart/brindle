@@ -5,6 +5,20 @@
 #
 # The rules and the script come from the base branch, so a pull request
 # can't loosen the rules its own title is checked against.
+#
+# Dependabot's titles can read `chore(deps): Bump …`, with a capital the
+# rules reject, whatever dependabot.yml sets. It copies the capital from its
+# own last commit among main's newest 100. With none there it reads the
+# other commits, and the `Co-authored-by: Name` trailer on a squash merge
+# looks to it like a capitalised subject (dependabot-core's
+# pr_name_prefixer.rb, `capitalize_first_word?`). So the retitle job
+# lowercases that word on Dependabot's pull requests, and the title job
+# checks the result in the same run, because an edit made with GITHUB_TOKEN
+# starts no run of its own:
+# https://docs.github.com/en/actions/tutorials/authenticate-with-github_token
+# A run Dependabot triggers gets a read-only token unless a job asks for
+# more, as retitle does:
+# https://docs.github.com/en/code-security/reference/supply-chain-security/troubleshoot-dependabot/dependabot-on-actions
 
 name: PR title
 
@@ -20,8 +34,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Checks nothing out and runs nothing from the pull request: it holds the
+  # only write token here.
+  retitle:
+    name: Dependabot title
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-26.04
+    permissions:
+      pull-requests: write
+    outputs:
+      title: ${{ steps.retitle.outputs.title }}
+    steps:
+      - name: Lowercase the subject's first word
+        id: retitle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          # Bump and Update are the two words Dependabot starts a subject with.
+          fixed=$(printf '%s\n' "$TITLE" | sed -E 's/^([a-z]+(\([^)]*\))?!?: )(Bump|Update) /\1\l\3 /')
+          if [ "$fixed" != "$TITLE" ]; then
+            gh api --silent -X PATCH "repos/$GH_REPO/pulls/$PR" -f title="$fixed"
+            echo "Retitled: $fixed"
+          fi
+          printf 'title=%s\n' "$fixed" >> "$GITHUB_OUTPUT"
+
   title:
     name: PR title
+    needs: retitle
+    # retitle is skipped for every author but Dependabot, and a job whose
+    # need was skipped is skipped too unless its condition says otherwise.
+    # If retitle failed, this checks the title as it was.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -33,5 +79,5 @@ jobs:
           node-version: 24
       - name: Check the title
         env:
-          TITLE: ${{ github.event.pull_request.title }}
+          TITLE: ${{ needs.retitle.outputs.title || github.event.pull_request.title }}
         run: scripts/lint-commits --title "$TITLE"
