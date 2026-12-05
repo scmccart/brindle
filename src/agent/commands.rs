@@ -485,6 +485,44 @@ pub struct OptionItem {
     pub id: String,
     pub label: String,
     pub pressed: Option<bool>,
+    /// A select's menu (none for a toggle).
+    pub choices: Vec<MenuRow>,
+}
+
+/// A row of a select option's menu under the input: a group's name, or
+/// one of its choices, the current one marked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuRow {
+    Group(String),
+    Choice { value: String, name: String, description: Option<String>, current: bool },
+}
+
+/// A select's choices as its menu's rows, grouped as the palette groups
+/// them (the ungrouped first, then each group under its name in the order
+/// its name first comes), the current one marked.
+pub fn menu_rows(choices: &[OptionChoice], current: &str) -> Vec<MenuRow> {
+    let mut names: Vec<Option<&str>> = vec![None];
+    for choice in choices {
+        let group = choice.group.as_deref();
+        if !names.contains(&group) {
+            names.push(group);
+        }
+    }
+    let mut rows = Vec::new();
+    for name in names {
+        let mut members = choices.iter().filter(|choice| choice.group.as_deref() == name).peekable();
+        if members.peek().is_none() {
+            continue;
+        }
+        rows.extend(name.map(|name| MenuRow::Group(name.to_string())));
+        rows.extend(members.map(|choice| MenuRow::Choice {
+            value: choice.value.clone(),
+            name: choice.name.clone(),
+            description: choice.description.clone(),
+            current: choice.value == current,
+        }));
+    }
+    rows
 }
 
 /// Where a category's options come under the input.
@@ -507,11 +545,11 @@ pub fn option_items(options: &[SessionOption]) -> Vec<OptionItem> {
     ordered
         .into_iter()
         .map(|option| {
-            let (label, pressed) = match &option.kind {
-                OptionControl::Select { .. } => (current_label(option), None),
-                OptionControl::Toggle { on } => (option.name.clone(), Some(*on)),
+            let (label, pressed, choices) = match &option.kind {
+                OptionControl::Select { current, choices } => (current_label(option), None, menu_rows(choices, current)),
+                OptionControl::Toggle { on } => (option.name.clone(), Some(*on), Vec::new()),
             };
-            OptionItem { id: option.id.clone(), label, pressed }
+            OptionItem { id: option.id.clone(), label, pressed, choices }
         })
         .collect()
 }
@@ -913,6 +951,40 @@ mod tests {
         assert_eq!(next_mode(&[model()]), None, "no mode option");
         let one = select("mode", "Mode", OptionCategory::Mode, "a", vec![choice("a", "A")]);
         assert_eq!(next_mode(&[one]), None, "one choice");
+    }
+
+    /// A select's menu under the input: the ungrouped choices first, then
+    /// each group under its name in the order the names first come, the
+    /// current choice marked; a toggle has none.
+    #[test]
+    fn a_selects_menu_groups_its_choices_and_marks_the_current_one() {
+        let choices = vec![
+            OptionChoice { value: "auto".into(), name: "Auto".into(), description: None, group: None },
+            OptionChoice { value: "opus".into(), name: "Opus".into(), description: Some("Best".into()), group: Some("Anthropic".into()) },
+            OptionChoice { value: "gpt".into(), name: "GPT".into(), description: None, group: Some("OpenAI".into()) },
+            OptionChoice { value: "sonnet".into(), name: "Sonnet".into(), description: None, group: Some("Anthropic".into()) },
+        ];
+        let row = |value: &str, name: &str, description: Option<&str>, current: bool| MenuRow::Choice {
+            value: value.into(),
+            name: name.into(),
+            description: description.map(Into::into),
+            current,
+        };
+        assert_eq!(
+            menu_rows(&choices, "opus"),
+            [
+                row("auto", "Auto", None, false),
+                MenuRow::Group("Anthropic".into()),
+                row("opus", "Opus", Some("Best"), true),
+                row("sonnet", "Sonnet", None, false),
+                MenuRow::Group("OpenAI".into()),
+                row("gpt", "GPT", None, false),
+            ]
+        );
+        assert!(menu_rows(&choices, "gone").iter().all(|r| !matches!(r, MenuRow::Choice { current: true, .. })), "none current");
+        let items = option_items(&[toggle("fast", "Fast mode", false), model()]);
+        assert!(items.iter().find(|item| item.id == "fast").is_some_and(|item| item.choices.is_empty()), "a toggle has no menu");
+        assert!(items.iter().find(|item| item.id == "model").is_some_and(|item| !item.choices.is_empty()));
     }
 
     #[test]

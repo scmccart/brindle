@@ -4096,7 +4096,6 @@ const COMPOSING_VIEWS: [&str; 1] = ["src/agent/view.rs"];
 /// design R5: the agent view composes `brindle-ui` components and sets no
 /// styling of its own.
 #[test]
-#[ignore = "until `agents-ui-ai-elements` group 4"]
 fn agent_views_compose_only() {
     let mut files: Vec<PathBuf> = COMPOSING_VIEWS.iter().map(PathBuf::from).collect();
     files.extend(sources("src/agent/view").into_iter().filter(|file| file.file_name().is_some_and(|n| n != "tests.rs")));

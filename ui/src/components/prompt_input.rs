@@ -35,6 +35,8 @@
 //! status or the row takes away takes its focus with it: the owner moves
 //! focus back to the text area then.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -174,13 +176,27 @@ pub struct AttachmentItem {
 }
 
 /// An item in the bottom addon: the owner's key for it, its label, and
-/// for an on/off one whether it is on (a Toggle, G17).
+/// for an on/off one whether it is on (a Toggle, G17), or the choices of a
+/// select (its DropdownMenu, the pattern's `PromptInputSelect`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FooterItem {
     pub key: SharedString,
     pub label: SharedString,
     /// `Some(on)` for an on/off item, drawn as a Toggle pressed when on.
     pub pressed: Option<bool>,
+    /// A select's choices: the button opens a dropdown menu of them, below
+    /// it, and a choice asks the owner ([`PromptInputEvent::FooterChoice`]).
+    /// None: a press asks the owner ([`PromptInputEvent::Footer`]).
+    pub choices: Vec<MenuEntry>,
+}
+
+/// A footer item's dropdown, kept by the item's key (`types R3`).
+struct FooterMenu {
+    key: SharedString,
+    /// The trigger's label, which follows the item's.
+    label: Rc<RefCell<SharedString>>,
+    menu: Entity<DropdownMenu>,
+    _chosen: Subscription,
 }
 
 /// What a prompt input asks its owner.
@@ -192,6 +208,9 @@ pub enum PromptInputEvent {
     SuggestionPressed(SharedString),
     /// The footer item with this key was pressed.
     Footer(SharedString),
+    /// Choice `choice` (its menu item's key) was chosen from footer item
+    /// `item`'s menu.
+    FooterChoice { item: SharedString, choice: SharedString },
     /// Send this text (the draft, which stays until the owner clears it).
     Submit(String),
     /// Stop the running turn.
@@ -264,6 +283,8 @@ pub struct PromptInput {
     reason: Option<SharedString>,
     /// The reason line's action buttons, in order.
     actions: Vec<PromptAction>,
+    /// The owner draws the actions ([`PromptInput::set_actions_shown`]).
+    actions_hidden: bool,
     /// The owner's suggestions above the text area, while it gives some.
     suggestions: Option<Suggestions>,
     /// The owner's items under the text area.
@@ -285,6 +306,7 @@ pub struct PromptInput {
     discard_handle: FocusHandle,
     _changed: Subscription,
     _added: Subscription,
+    footer_menus: Vec<FooterMenu>,
 }
 
 impl EventEmitter<PromptInputEvent> for PromptInput {}
@@ -330,6 +352,7 @@ impl PromptInput {
             attachments: Vec::new(),
             reason: None,
             actions: Vec::new(),
+            actions_hidden: false,
             suggestions: None,
             footer: Vec::new(),
             context: None,
@@ -344,6 +367,7 @@ impl PromptInput {
             discard_handle: cx.focus_handle(),
             _changed: changed,
             _added: added,
+            footer_menus: Vec::new(),
         }
     }
 
@@ -481,8 +505,58 @@ impl PromptInput {
     pub fn set_footer(&mut self, footer: Vec<FooterItem>, cx: &mut Context<Self>) {
         if self.footer != footer {
             self.footer = footer;
+            self.sync_footer_menus(cx);
             cx.notify();
         }
+    }
+
+    /// Each select item keeps its dropdown by key, its trigger's label and
+    /// its entries following the item; an item that went takes its own.
+    fn sync_footer_menus(&mut self, cx: &mut Context<Self>) {
+        let mut kept = std::mem::take(&mut self.footer_menus);
+        for item in self.footer.iter().filter(|item| !item.choices.is_empty()) {
+            let menu = match kept.iter().position(|menu| menu.key == item.key) {
+                Some(at) => kept.swap_remove(at),
+                None => {
+                    let label = Rc::new(RefCell::new(item.label.clone()));
+                    let (trigger_label, key) = (label.clone(), item.key.clone());
+                    let id = gpui::ElementId::Name(format!("prompt-footer-menu-{key}").into());
+                    // An outline `sm` button with no stop (G9): the menu is
+                    // for a pointer; the owner's actions do the same from
+                    // the keyboard.
+                    let menu = cx.new(|_| {
+                        DropdownMenu::new(
+                            move |_, _, _| {
+                                Button::new(id.clone(), trigger_label.borrow().clone())
+                                    .variant(ButtonVariant::Outline)
+                                    .size(ButtonSize::Sm)
+                            },
+                            Vec::<MenuEntry>::new(),
+                        )
+                    });
+                    let item_key = key.clone();
+                    let chosen = cx.subscribe(&menu, move |_, _, event: &MenuEvent, cx| match event {
+                        MenuEvent::Selected(choice) => cx.emit(PromptInputEvent::FooterChoice {
+                            item: item_key.clone(),
+                            choice: choice.as_str().to_string().into(),
+                        }),
+                    });
+                    FooterMenu { key, label, menu, _chosen: chosen }
+                }
+            };
+            *menu.label.borrow_mut() = item.label.clone();
+            let entries = item.choices.clone();
+            menu.menu.update(cx, |menu, cx| {
+                menu.set_entries(entries);
+                cx.notify();
+            });
+            self.footer_menus.push(menu);
+        }
+    }
+
+    /// Footer item `key`'s dropdown, while it is a select.
+    pub fn footer_menu(&self, key: &str) -> Option<&Entity<DropdownMenu>> {
+        self.footer_menus.iter().find(|menu| menu.key.as_ref() == key).map(|menu| &menu.menu)
     }
 
     pub fn footer(&self) -> &[FooterItem] {
@@ -551,8 +625,22 @@ impl PromptInput {
         &self.actions
     }
 
-    fn action_handle(&self, key: &SharedString) -> Option<&FocusHandle> {
+    /// The focus handle of the action keyed `key`, for an owner that draws
+    /// the actions itself ([`PromptInput::set_actions_shown`]).
+    pub fn action_handle(&self, key: &SharedString) -> Option<&FocusHandle> {
         self.action_handles.iter().find(|(k, _)| k == key).map(|(_, handle)| handle)
+    }
+
+    /// Whether the reason line (the reason and its actions' buttons) shows
+    /// (the default). An owner that shows them elsewhere (a chat's empty
+    /// state) hides them here: the actions keep their handles, so their
+    /// stops and focus, and the owner draws them with
+    /// [`PromptInput::action_handle`].
+    pub fn set_actions_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.actions_hidden == shown {
+            self.actions_hidden = !shown;
+            cx.notify();
+        }
     }
 
     /// The first action button's handle while it shows.
@@ -717,6 +805,10 @@ impl PromptInput {
         let items = items.children(self.footer.iter().enumerate().map(|(ix, item)| {
             let key = item.key.clone();
             let selector: SharedString = format!("prompt-footer-{ix}").into();
+            // A select: its dropdown takes the press itself.
+            if let Some(menu) = self.footer_menu(&key) {
+                return div().debug_selector(move || selector.to_string()).child(menu.clone()).into_any_element();
+            }
             let id = gpui::ElementId::Name(selector.clone());
             let press = cx.listener(move |_, _: &gpui::MouseDownEvent, window, cx| {
                 // The text area keeps focus: the press is the owner's.
@@ -911,6 +1003,7 @@ impl Render for PromptInput {
             .actions
             .iter()
             .enumerate()
+            .filter(|_| !self.actions_hidden)
             .filter_map(|(ix, action)| {
                 let handle = self.action_handle(&action.key)?.clone();
                 let id: SharedString = if ix == 0 { "prompt-action".into() } else { format!("prompt-action-{ix}").into() };
@@ -944,7 +1037,7 @@ impl Render for PromptInput {
         // their stops right after the text area.
         // It takes a line of its own in a narrow zone, the tools wrapping
         // under it.
-        let reason = (self.reason.is_some() || !action.is_empty()).then(|| {
+        let reason = (!self.actions_hidden && (self.reason.is_some() || !action.is_empty())).then(|| {
             div()
                 .flex()
                 .items_center()
@@ -1502,8 +1595,13 @@ mod tests {
     fn footer_items_ask_the_owner_and_are_no_stops() {
         let (_, input, events, cx) = host();
         let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
-        let item = |key: &'static str, label: &'static str| FooterItem { key: key.into(), label: label.into(), pressed: None };
-        let toggle = FooterItem { key: "plan".into(), label: "Plan".into(), pressed: Some(true) };
+        let item = |key: &'static str, label: &'static str| FooterItem {
+            key: key.into(),
+            label: label.into(),
+            pressed: None,
+            choices: Vec::new(),
+        };
+        let toggle = FooterItem { key: "plan".into(), label: "Plan".into(), pressed: Some(true), choices: Vec::new() };
         update(&input, cx, |input, cx| {
             input.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), toggle], cx)
         });
@@ -1522,6 +1620,44 @@ mod tests {
         assert_eq!(input.read_with(cx, |input, _| input.footer().len()), 3);
         update(&input, cx, |input, cx| input.set_footer(Vec::new(), cx));
         assert!(input.read_with(cx, |input, _| input.footer().is_empty()));
+    }
+
+    /// The spec's "Prompt input select": a select's button opens its
+    /// dropdown of grouped choices, the current one checked; a choice asks
+    /// the owner with the item's and the choice's keys, and the button
+    /// follows the item's label. No stop is added.
+    #[test]
+    fn a_selects_button_opens_its_choices() {
+        let (_, input, events, cx) = host();
+        let stops = input.read_with(cx, |input, _| (input.row_stops(), input.action_stops()));
+        let choices = vec![
+            MenuEntry::Item(MenuItem::new("Auto").key("auto").checked(false)),
+            MenuEntry::Label("Anthropic".into()),
+            MenuEntry::Item(MenuItem::new("Opus").key("opus").checked(true)),
+        ];
+        let select = |label: &'static str| FooterItem {
+            key: "model".into(),
+            label: label.into(),
+            pressed: None,
+            choices: choices.clone(),
+        };
+        update(&input, cx, |input, cx| input.set_footer(vec![select("Opus")], cx));
+        let menu = input.read_with(cx, |input, _| input.footer_menu("model").cloned()).expect("a dropdown");
+        click("prompt-footer-0", cx);
+        assert!(menu.read_with(cx, |menu, _| menu.is_open()), "the press opens the menu");
+        assert!(take(&events).is_empty(), "the press is the menu's");
+        assert!(bounds("ui-menu-label", cx).is_some(), "the group's label shows");
+        assert!(bounds("ui-menu-check", cx).is_some(), "the current choice is checked");
+        cx.simulate_keystrokes("down down enter");
+        assert_eq!(
+            take(&events),
+            [PromptInputEvent::FooterChoice { item: "model".into(), choice: "opus".into() }],
+            "the label is skipped, the choice asks the owner"
+        );
+        update(&input, cx, |input, cx| input.set_footer(vec![select("Auto")], cx));
+        let same = input.read_with(cx, |input, _| input.footer_menu("model").cloned()).expect("kept");
+        assert_eq!(same.entity_id(), menu.entity_id(), "kept by key");
+        assert_eq!(input.read_with(cx, |input, _| (input.row_stops(), input.action_stops())), stops, "no new stops");
     }
 
     fn context() -> ContextValues {

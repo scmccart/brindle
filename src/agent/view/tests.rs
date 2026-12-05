@@ -611,17 +611,17 @@ fn render_takes_no_lock() {
 fn set_profile_changes_the_text_size() {
     let f = Fixture::new();
     let configured = f.cx.update(|_, cx| Settings::get(cx).font_size(None));
-    assert_eq!(f.view.read_with(f.cx, |view, cx| view.text_size(cx)), configured);
+    assert_eq!(f.view.read_with(f.cx, |view, cx| view.font_size(cx)), configured);
     let before = f.cx.debug_bounds("prompt-area").expect("drawn").size.height;
     let view = f.view.clone();
     let big = configured + gpui::px(12.0);
     f.cx.update(|_, cx| view.update(cx, |view, cx| view.set_profile(Theme::default(), Some(f32::from(big)), cx)));
     f.cx.run_until_parked();
-    assert_eq!(f.view.read_with(f.cx, |view, cx| view.text_size(cx)), big);
+    assert_eq!(f.view.read_with(f.cx, |view, cx| view.font_size(cx)), big);
     let after = f.cx.debug_bounds("prompt-area").expect("drawn").size.height;
     assert!(after > before, "the prompt is drawn larger: {before:?} then {after:?}");
     f.cx.update(|_, cx| view.update(cx, |view, cx| view.set_profile(Theme::default(), None, cx)));
-    assert_eq!(f.view.read_with(f.cx, |view, cx| view.text_size(cx)), configured);
+    assert_eq!(f.view.read_with(f.cx, |view, cx| view.font_size(cx)), configured);
 }
 
 #[test]
@@ -1168,7 +1168,7 @@ fn the_connecting_line_reads_across_a_split_zone() {
         view.read_with(cx, |view, cx| view.prompt.read(cx).reason().map(|reason| reason.to_string())).as_deref(),
         Some("connecting to the terminal server")
     );
-    let size = f32::from(view.read_with(cx, |view, cx| view.text_size(cx)));
+    let size = f32::from(view.read_with(cx, |view, cx| view.font_size(cx)));
     let connecting = px("connecting".len() as f32 * 0.6 * 0.75 * size);
     let full = cx.debug_bounds("prompt-reason").expect("drawn");
     assert!(full.size.height < px(2. * 0.75 * size), "at full width the reason isn't one line: {full:?}");
@@ -1797,10 +1797,188 @@ fn the_dismiss_mark_and_the_action_ask_the_server() {
     assert!(f.cx.debug_bounds("agent-plans").is_some(), "still shown until the server says");
 }
 
+/// A model option with two grouped choices, `opus` current.
+fn model_options() -> Event {
+    use crate::agent::transcript::{OptionCategory, OptionChoice, OptionControl, SessionOption};
+    let choice = |value: &str, name: &str| OptionChoice {
+        value: value.into(),
+        name: name.into(),
+        description: None,
+        group: Some("Anthropic".into()),
+    };
+    let model = SessionOption {
+        id: "model".into(),
+        name: "Model".into(),
+        description: None,
+        category: OptionCategory::Model,
+        kind: OptionControl::Select { current: "opus".into(), choices: vec![choice("opus", "Opus"), choice("sonnet", "Sonnet")] },
+    };
+    Event::Options { options: vec![model] }
+}
+
+/// 4.2: a press on `Opus` opens its dropdown below it, the current choice
+/// checked under its group's label; choosing another asks the server to
+/// set it, and the press moves no stop.
+#[test]
+fn a_press_on_an_option_opens_its_menu_and_a_choice_asks_the_server() {
+    let mut f = Fixture::new();
+    f.feed(&[ready(), model_options()]);
+    let stops = f.tabs(2);
+    f.focus_prompt();
+    let menu = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).footer_menu("model").cloned()).expect("a dropdown");
+    let button = f.cx.debug_bounds("prompt-footer-0").expect("the Opus button");
+    f.cx.simulate_click(button.center(), Modifiers::none());
+    f.settle();
+    assert!(menu.read_with(f.cx, |menu, _| menu.is_open()), "the press opened its menu");
+    let entries = menu.read_with(f.cx, |menu, _| menu.entries().to_vec());
+    assert_eq!(entries[0], MenuEntry::Label("Anthropic".into()));
+    let checked: Vec<_> = entries.iter().filter_map(MenuEntry::item).filter(|item| item.checked == Some(true)).map(|item| item.label.to_string()).collect();
+    assert_eq!(checked, ["Opus"]);
+    assert!(f.cx.debug_bounds("ui-menu-check").is_some(), "the check is drawn");
+    f.cx.simulate_keystrokes("down down enter");
+    f.settle();
+    let sets: Vec<Call> = f.calls().into_iter().filter(|call| matches!(call, Call::SetOption(..))).collect();
+    let sonnet = brindle_remote_protocol::client::OptionValue::Choice { value: "sonnet".into() };
+    assert_eq!(sets, [Call::SetOption("model".into(), sonnet)]);
+    f.focus_prompt();
+    assert_eq!(f.tabs(2), stops, "the option adds no stop");
+}
+
+/// 4.2: the add button's Attach File… asks the window for a path for this
+/// zone, as `agent_attach_file` does.
+#[test]
+fn the_add_buttons_attach_file_asks_for_a_path() {
+    let mut f = Fixture::new();
+    f.feed(&[ready()]);
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let agent = f.zone.agent.clone();
+    let seen = asked.clone();
+    f.cx.update(|_, cx| {
+        cx.subscribe(&agent, move |_, ask: &crate::agent::AgentAsk, _| {
+            if matches!(ask, crate::agent::AgentAsk::AttachFile) {
+                seen.set(seen.get() + 1);
+            }
+        })
+        .detach();
+    });
+    let menu = f.view.read_with(f.cx, |view, cx| view.prompt.read(cx).add_menu().clone());
+    menu.update(f.cx, |_, cx| cx.emit(brindle_ui::MenuEvent::Selected(ItemKey::new(ATTACH_FILE))));
+    f.settle();
+    assert_eq!(asked.get(), 1);
+}
+
+/// G16: a choosing agent's screen is an Empty in the conversation's place,
+/// its reason the description and the prompt input's buttons its content,
+/// which keep their stops (tab from the prompt reaches Conversations…).
+#[test]
+fn the_choosing_screen_is_an_empty_with_the_buttons() {
+    let mut f = Fixture::new();
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (agent, seen) = (f.zone.agent.clone(), asked.clone());
+    f.cx.update(|_, cx| {
+        cx.subscribe(&agent, move |_, ask: &crate::agent::AgentAsk, _| {
+            if matches!(ask, crate::agent::AgentAsk::Conversations) {
+                seen.set(seen.get() + 1);
+            }
+        })
+        .detach();
+    });
+    f.feed(&[Event::Agent { state: AgentState::Choosing { message: None } }]);
+    assert!(f.cx.debug_bounds("agent-choosing").is_some(), "the screen shows");
+    assert!(f.cx.debug_bounds("ui-empty-title").is_some(), "its title");
+    assert!(f.cx.debug_bounds("agent-choosing-buttons").is_some(), "its buttons");
+    let empty = f.cx.debug_bounds("agent-choosing").expect("drawn");
+    let prompt = f.cx.debug_bounds("agent-prompt-drop").expect("drawn");
+    assert!(empty.bottom() <= prompt.top(), "in the conversation's place, above the prompt input");
+    assert!(f.reason().is_some(), "the prompt input still holds the reason (the dump's)");
+    f.cx.simulate_keystrokes("tab");
+    let stop = f.cx.update(|window, cx| f.view.read(cx).focused_stop(window, cx));
+    assert_eq!(stop.as_deref(), Some("conversations"));
+    f.cx.simulate_keystrokes("enter");
+    f.settle();
+    assert_eq!(asked.get(), 1, "Conversations… opens the conversations palette");
+}
+
+/// G15: a press on a kept text's Attachment opens the sheet with focus
+/// inside; escape closes it and gives focus back to the row it was opened
+/// from, which is no stop.
+#[test]
+fn closing_an_attachments_sheet_gives_focus_back_to_its_row() {
+    use crate::agent::transcript::AttachmentId;
+    let mut f = Fixture::new();
+    let kept = Attachment::Text { id: AttachmentId(1), name: "out".into(), bytes: 2 };
+    f.feed(&[ready(), added(1, Entry::User { text: "see".into(), attachments: vec![kept] })]);
+    let stops = f.tabs(2);
+    f.focus_prompt();
+    let row = f.cx.debug_bounds("agent-attached-text").expect("the attachment");
+    f.cx.simulate_click(row.center(), Modifiers::none());
+    f.settle();
+    let stop = f.cx.update(|window, cx| f.view.read(cx).focused_stop(window, cx));
+    assert_eq!(stop.as_deref(), Some("sheet"), "focus went into the sheet");
+    f.cx.simulate_keystrokes("escape");
+    f.settle();
+    let stop = f.cx.update(|window, cx| f.view.read(cx).focused_stop(window, cx));
+    assert_eq!(stop.as_deref(), Some("attachment:1:0"), "back to the row");
+    f.focus_prompt();
+    assert_eq!(f.tabs(2), stops, "the row is no stop");
+}
+
 /// Gap G4: each notice level's marker icon, the error one destructive.
 #[test]
 fn notices_are_markers_with_an_icon_per_level() {
     assert_eq!(notice_marker(NoticeLevel::Info), (Icon::Info, false));
     assert_eq!(notice_marker(NoticeLevel::Warning), (Icon::TriangleAlert, false));
     assert_eq!(notice_marker(NoticeLevel::Error), (Icon::CircleAlert, true));
+}
+
+/// `agents-ui-ai-elements` 4.1: the agent's reply fills the row (the
+/// ghost bubble, no surface: `brindle-ui`'s
+/// `the_person_is_muted_and_the_agent_on_no_surface`), a failed command's
+/// line is an error (red, `trace.rs`'s `status_colours`), and an answered
+/// permission is one trace line.
+#[test]
+fn the_reply_fills_the_row_a_failed_line_errs_and_an_answer_is_one_line() {
+    use crate::agent::transcript::{ToolKind, ToolStatus};
+    let mut f = Fixture::new();
+    f.feed(&[ready(), added(1, user("hi")), added(2, Entry::Agent { text: "Hello there.".into() })]);
+    f.cx.run_until_parked();
+    let bubble = f.cx.debug_bounds("bubble").expect("the reply's bubble");
+    let list = f.cx.debug_bounds("message-scroller").expect("the list");
+    assert!(bubble.size.width > list.size.width * 0.8, "the reply fills the row: {bubble:?} in {list:?}");
+    f.feed(&[added(3, Entry::tool("call_2".into(), "cargo test".into(), ToolKind::Execute, ToolStatus::Failed))]);
+    let status = f.view.read_with(f.cx, |view, cx| match &view.agent.read(cx).model().blocks().last().map(|b| &b.body) {
+        Some(BlockBody::Tool { status, exit_failed, .. }) => tool::trace_status(*status, *exit_failed, false),
+        other => panic!("a tool line, not {other:?}"),
+    });
+    assert_eq!(status, brindle_ui::TraceStatus::Error, "drawn in the destructive colour");
+    f.feed(&[Event::Turn { state: TurnState::Blocked }, added(4, permission())]);
+    f.feed(&[Event::Answered {
+        id: EntryId(4),
+        outcome: crate::agent::transcript::PermissionOutcome::Selected { option: "reject-once".into() },
+    }]);
+    f.cx.run_until_parked();
+    let outcome = f.cx.debug_bounds("confirmation-outcome").expect("the answered request");
+    let line = f.cx.debug_bounds("trace-line").expect("a trace line");
+    assert!(outcome.size.height <= line.size.height * 1.5, "one line: {outcome:?}, a line {line:?}");
+}
+
+/// `agents-ui-ai-elements` 4.3: the plan's line reads `Plan: Run the
+/// tests` and `3 of 7 done`, the summary the view hands its `Plan`.
+#[test]
+fn the_plan_line_names_the_current_step_and_the_count() {
+    use crate::agent::transcript::ItemStatus::{Completed, InProgress, Pending};
+    let mut f = Fixture::new();
+    let items = [
+        ("Read", Completed),
+        ("Fix", Completed),
+        ("Build", Completed),
+        ("Run the tests", InProgress),
+        ("Commit", Pending),
+        ("Push", Pending),
+        ("Review", Pending),
+    ];
+    f.feed(&[ready(), checklist_plan("", &items)]);
+    let line = f.view.read_with(f.cx, |view, cx| view.agent.read(cx).model().plans().plans()[0].summary.line());
+    assert_eq!(line, ("Plan: Run the tests".to_string(), Some("3 of 7 done".to_string())));
+    assert!(f.cx.debug_bounds("agent-plans").is_some(), "drawn above the prompt input");
 }

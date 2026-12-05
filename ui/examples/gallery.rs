@@ -858,8 +858,21 @@ impl Gallery {
             prompt.set_placeholder("Ask anything…", cx);
             // An agent's options under the input, as an agent zone shows
             // them (OpenSpec change `agents-commands`).
-            let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into(), pressed: None };
-            prompt.set_footer(vec![item("mode", "Auto"), item("model", "Opus"), item("effort", "Medium")], cx);
+            let item = |key: &str, label: &str| brindle_ui::FooterItem { key: key.to_string().into(), label: label.to_string().into(), pressed: None, choices: Vec::new() };
+            // A select opens a dropdown of its grouped choices, the
+            // current one checked (`agents-ui-ai-elements` 4.2).
+            let choice = |label: &str, current: bool| brindle_ui::MenuEntry::Item(brindle_ui::MenuItem::new(label.to_string()).checked(current));
+            let model = brindle_ui::FooterItem {
+                choices: vec![
+                    brindle_ui::MenuEntry::Label("Claude".into()),
+                    choice("Opus", true),
+                    choice("Sonnet", false),
+                    brindle_ui::MenuEntry::Label("Other".into()),
+                    choice("Default", false),
+                ],
+                ..item("model", "Opus")
+            };
+            prompt.set_footer(vec![item("mode", "Auto"), model, item("effort", "Medium")], cx);
             // The next prompt's attachments (OpenSpec change
             // `agents-prompt-context`): a command's output and a file, and
             // an image with its picture (`agents-prompt-images`).
@@ -996,6 +1009,7 @@ impl Gallery {
                     PromptInputEvent::RemoveQueued => "remove".to_string(),
                     PromptInputEvent::ResendQueued => "resend".to_string(),
                     PromptInputEvent::Action(_) => "action".to_string(),
+                    PromptInputEvent::FooterChoice { item, choice } => format!("footer-choice:{item}={choice}"),
                     PromptInputEvent::SuggestionKey(key) => format!("suggestion-key:{key:?}"),
                     PromptInputEvent::SuggestionPressed(key) => format!("suggestion:{key}"),
                     PromptInputEvent::Footer(key) => format!("footer:{key}"),

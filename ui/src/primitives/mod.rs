@@ -2,6 +2,7 @@
 //! return, placement, list navigation and focus-visible tracking. The
 //! decisions are pure functions; the GPUI glue around them is thin.
 
+pub mod chat;
 pub mod focus_scope;
 pub mod focus_visible;
 pub mod layer;
@@ -10,6 +11,7 @@ pub mod overlay;
 pub mod placement;
 pub mod theme_scope;
 
+pub use chat::{ChatInset, ChatSurface, PartSpace, RemScope, chat_inset, drop_frame};
 pub use focus_scope::{FocusScope, FocusStops, TabDirection, cycle};
 pub use focus_visible::{Modality, focus_from_pointer, modality, set_modality, shows_ring};
 pub use layer::{LayerEntry, LayerId, LayerStack};

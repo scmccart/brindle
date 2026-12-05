@@ -769,13 +769,87 @@ pub fn permission_style(ctx: &Ctx) -> Result<Outcome> {
         image.summary(zone)
     );
     // An answered request is a trace line on no surface
-    // (`agents-ui-ai-elements`): no row of the card's colour either.
-    let card = image.count_near(zone, ZONE_CARD, TOKEN_NEAR);
+    // (`agents-ui-ai-elements`): no row of the card's colour either, in
+    // the conversation (the zone's top half, where the request is; the
+    // prompt input's frame at the bottom is on the input's own fill, which
+    // the `e2e` theme's dark set draws near the card's).
+    let conversation = zone_inner(image, scale, [0.0, 0.0, 1.0, 0.5]);
+    let card = image.count_near(conversation, ZONE_CARD, TOKEN_NEAR);
     ensure!(
         (card as f32) < 1_000.0 * scale * scale,
-        "answered, {card} pixels of the card {} in {zone:?}; found {}",
+        "answered, {card} pixels of the card {} in {conversation:?}; found {}",
         ZONE_CARD.hex(),
-        image.summary(zone)
+        image.summary(conversation)
+    );
+    Ok(Outcome::Pass)
+}
+
+/// The zone's parts in the `e2e` theme (OpenSpec change
+/// `agents-ui-ai-elements`, task 5.3): the person's bubble on the zone
+/// set's `muted`; the agent's reply on no surface (no card in the
+/// conversation); a running tool line with no border round it; a failed
+/// one in the destructive colour.
+pub fn ai_elements(ctx: &Ctx) -> Result<Outcome> {
+    use crate::brindle::theme;
+    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
+        .step("expect session/prompt")
+        .step(says("Here is the plan for the change you asked about."))
+        .step(tool_call("c1", "Read main.rs", "in_progress", "[]", ""))
+        .step(tool_call("c2", "Run tests", "failed", "[]", ""))
+        .step(format!("wait-file {}", gate(ctx, "never").display()))
+        .profile(ctx, "elements")?;
+    let out = Run::new(ctx, "run")
+        .config(&profile)
+        .agent("Fake")
+        .first_prompt("hi")
+        .wait_for("status=failed")
+        .capture_at(5.0)
+        .dump_at(5.5)
+        .run()?;
+    waited(&out)?;
+    tool_line(&out, 3, "tool call=\"c1\"")?;
+    tool_line(&out, 3, "status=in_progress")?;
+    tool_line(&out, 4, "status=failed")?;
+    let image = out.image.as_ref().ok_or("no capture")?;
+    let scale = window_scale(image, theme::CHROME_BORDER)?;
+    let area = scale * scale;
+    // The conversation: the zone's top half, above the prompt input (whose
+    // frame is on the input's fill, near the card's colour).
+    let conversation = zone_inner(image, scale, [0.0, 0.0, 1.0, 0.5]);
+    // `hi`'s bubble: some 40 by 30 logical pixels of `muted`.
+    let muted = image.count_near(conversation, theme::ZONE_MUTED, TOKEN_NEAR);
+    ensure!(
+        muted as f32 >= 600.0 * area,
+        "the person's bubble: {muted} pixels of {} in {conversation:?}; found {}",
+        theme::ZONE_MUTED.hex(),
+        image.summary(conversation)
+    );
+    // The reply's line is the zone's width: a card behind it would be
+    // thousands of pixels.
+    let card = image.count_near(conversation, ZONE_CARD, TOKEN_NEAR);
+    ensure!(
+        (card as f32) < 1_000.0 * area,
+        "a surface behind the reply: {card} pixels of the card {} in {conversation:?}; found {}",
+        ZONE_CARD.hex(),
+        image.summary(conversation)
+    );
+    // A bordered row would draw its outline, the zone's width twice; text's
+    // antialiasing passes through the border's grey on a few pixels.
+    let border = image.count_near(conversation, theme::CHROME_BORDER, TOKEN_NEAR);
+    ensure!(
+        (border as f32) < 300.0 * area,
+        "a border round a tool line: {border} pixels of {} in {conversation:?}; found {}",
+        theme::CHROME_BORDER.hex(),
+        image.summary(conversation)
+    );
+    // The failed line's icon and title in the destructive colour (the
+    // `e2e` theme's red, `destructive` as it is on the zone's background).
+    let red = image.count_near(conversation, theme::RED, TOKEN_NEAR);
+    ensure!(
+        red as f32 >= 40.0 * area,
+        "the failed line: {red} pixels of {} in {conversation:?}; found {}",
+        theme::RED.hex(),
+        image.summary(conversation)
     );
     Ok(Outcome::Pass)
 }

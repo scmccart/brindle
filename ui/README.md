@@ -390,14 +390,20 @@ rule, not a convenience.
     opening a `DropdownMenu` of the owner's `set_add_items`, each chosen one
     `PromptInputEvent::Add(key)`), the owner's items (`set_footer`) as
     outline `sm` buttons, an on/off one (`FooterItem::pressed`) as an
-    outline `sm` `Toggle` (G17), the first `ml-auto`, then the Context
+    outline `sm` `Toggle` (G17), a select (`FooterItem::choices`) as an
+    outline `sm` button opening a `DropdownMenu` of its choices (the
+    pattern's `PromptInputSelect`; a choice is
+    `PromptInputEvent::FooterChoice`), the first `ml-auto`, then the Context
     (`set_context`, a `ContextUsage` whose `HoverCardState` the input
     holds, with its timer) and the round
     submit button, which reads the owner's `PromptStatus`: `Ready` an
     `arrow-up` (disabled while the text is blank), `Submitted` a turning
     `loader-circle` (disabled), `Streaming` a `square` that asks to stop,
     `Disabled` the arrow disabled and the text read-only. It emits
-    `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action, Add, Footer}`
+    `PromptInputEvent::{Submit(text), Stop, RemoveQueued, ResendQueued, Action, Add, Footer, FooterChoice}`
+    (an owner that shows the reason and its actions elsewhere, a chat's
+    empty state, hides the reason line with `set_actions_shown(false)` and
+    draws the actions with `action_handle`, keeping their stops)
     and never changes its own text: the owner clears it
     (`set_text("")`) once a prompt is taken. The pure rules are
     `button_request`, `enter_submits`, `escape_stops` and `is_blank`. The
@@ -570,6 +576,9 @@ rule, not a convenience.
     context), the close button and a press on the overlay ask the owner
     through `.on_close`; the owner keeps Tab among the sheet's stops and
     gives focus back on closing (`.focus`, `.close_focus`).
+  - `FieldError` (`components/field.rs`, shadcn's Field error): a
+    wrapping line in `destructive` at `text-sm`. The rest of Field isn't
+    built.
   - `Empty` (`components/empty.rs`, shadcn's Empty): centred in its area,
     an optional media icon in a `size-10` square on `muted`, the title
     (`text-lg font-medium`), an optional muted description, then the
@@ -862,9 +871,12 @@ at the available height and scrolls. The differences:
 - **The dropdown trigger's press stops there**, so an ancestor's handlers
   (one that tracks focus, a window menu) don't run; the context target's
   secondary press too.
-- **No submenus, checkbox or radio items, labels, groups, `inset` or
-  `destructive` items, and no open or close animation beyond the fade** (see
-  "Only opening animates"). Missing features.
+- **No submenus, checkbox items, `inset` or `destructive` items, and no
+  open or close animation beyond the fade** (see "Only opening animates").
+  Missing features. Radio items (`MenuItem::checked`, a `size-4` check at
+  the item's end when checked) and group labels (`MenuEntry::Label`, muted
+  `text-xs font-medium`) are built; a group is the items under its label,
+  with no `DropdownMenuGroup` element of its own.
 
 Combobox (shadcn's is its Popover with a Command inside, a recipe rather
 than a component):
