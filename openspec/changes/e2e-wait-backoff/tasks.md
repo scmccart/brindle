@@ -128,12 +128,28 @@ Each group is its own commit, under design.md decision 9's rules. For each: on t
     - a dump within about one interval of the last step (`step_time(N) + 0.8`, as most menu, palette, settings and tab-strip runs are), where `dump_when` saves under one interval and a state already true before the last key would end the run early: `settings-*` (`settings-fonts` included), `ui-font-config`, `palette-*`, `profile-menu-*`, `tab-menu-*`, `zone-menu-*`, `tabs-*`, `input-*`, `search-*`;
     - no text of the last step's own: `zones-restore`'s recording run, `shell`'s jump runs, `colors-*`, `restore-*`'s plain relaunches, `pointer-drag`;
     - not run on this machine: the `xclip`, `zsh` and `fish` cases above.
-- [ ] 7.6 `win.rs`. Verify: `windows-e2e` passes on CI, and on the Windows desktop (ask first) 3 loops of the moved cases with no failure.
+- [x] 7.6 `win.rs`. Verify: `windows-e2e` passes on CI, and on the Windows desktop (ask first) 3 loops of the moved cases with no failure.
+
+  Done on the Windows desktop on 2026-12-04, with the user's go-ahead, through the Windows session. Eleven of `win.rs`'s own runs moved to `--dump-when`: conpty-host, passthrough, glyph-width, title-child's "during" and "clear-rename", pwsh-integration's "marks" and "restored", pwsh-line, zones' "split" and "restored", agent-prompt-stdin (the file run and the cmd `<` run, whose `agent_through_cmd` now checks the dump's dump-when outcome as `run_keeping` does), agent-markdown and agent-attach. Five full-group loops (`BRINDLE_E2E_SLOW=2`, `BRINDLE_E2E_SWITCHES_REQUIRED=1`) passed 76 each (5 skipped for the machine: not elevated, no Docker), with no stale-wait warning and every dump matched; the moved cases went from 434.4 s to 213.1 s together, the group's wall time from 2,631 s to about 2,400 s. `windows-e2e` passed on the PR's CI (8.1). Runs left fixed, each with a comment: pwsh-integration's new-tab run (its prompt can't be told from the first tab's: a stale wait), title-child's "after" and "rename" (the title it ends on is the one it starts with; an absence), close-mid-output and flood-responsive (the window answering is the check), zones' "close" (an absence), conpty-fallback (a probe the dump doesn't show), the caption and tab-menu-background runs (no step, or a probe at a fixed time), elevation-badge and elevated-instances (absences, `expect_exit`), agent-batch-hint, agent-login and agent-login-withheld (absences, as `agent.rs`'s login cases), agent-continue (`call_at`).
 
 ## 8. After
 
-- [ ] 8.1 On the PR's last CI run, extract the per-case, per-job and wall times as in 1.1 and compare them per case and per job with 1.1 and 6.1. Verify: the comparison is recorded here and in the PR body, with design.md's estimate set against it and labelled as measured.
-- [ ] 8.2 Update the time noted in `ci.yml`'s `e2e-archive` comment ("about 34 minutes at most each") to the measured one, and record the user's answer on the shard counts (design.md open question 2). Verify: `scripts/lint-workflows` passes.
+- [x] 8.1 On the PR's last CI run, extract the per-case, per-job and wall times as in 1.1 and compare them per case and per job with 1.1 and 6.1. Verify: the comparison is recorded here and in the PR body, with design.md's estimate set against it and labelled as measured.
+
+  Measured on PR #188's CI run 47456806985 (8b8cd072, 2026-12-05, all 15 checks green) against 1.1's run 46531236036, from each job's `ok NAME (Xs)` lines; the per-case comparison is over the cases both runs have:
+
+  | Job | Cases (before → after) | Summed case time, shared cases | Job time |
+  | --- | --- | --- | --- |
+  | `e2e` 1/3, 2/3, 3/3 | 319 → 325 (the 6 new `dump-*` cases) | 9,880 → 7,554 s (−24%) | 55.8, 58.8, 51.3 → 44.7, 45.2, 38.6 min |
+  | `e2e-archive` 1/3, 2/3, 3/3 | 156 → 156 | 5,987 → 3,896 s (−35%) | 32.6, 38.1, 30.8 → 23.7, 24.1, 19.4 min |
+  | `windows-e2e` | 76 → 77 (`windows-dump-when`) | 2,672 → 2,088 s (−22%) | 48.8 → 40.5 min |
+
+  The run's wall time went from 71.8 to 53.7 min; it now follows the `e2e` shards (about 45 min) and `windows-e2e` (about 40). Largest gains per case: `remote-agent-attach` 181.7 → 16.9 s, `remote-mixed-tab` 116.2 → 13.6 s, `agent-queue` 166.9 → 93.7 s, `windows-pwsh-integration` 158.1 → 78.1 s, `local-server-palette-highlight` 110.0 → 52.0 s, `agent-option-command` 128.0 → 70.6 s. Slower by more than 2 s: `dump-wait-for-timeout` 13.4 → 17.2 s (group 5's case, whose subject changed), and in `e2e-archive` `remote-agent-ssh` 62.2 → 77.2 s and `remote-container-exec` 48.6 → 55.0 s, both fixed-schedule runs over SSH and Docker whose times vary with the container's start (the same cases in `e2e` were not slower).
+
+  Against design.md's estimate (labelled as such there): it put the saving at 2,800–4,600 s of `e2e`'s 9,856 s and the shards at roughly 30–40 minutes; measured, 2,326 s (24%) and 39–45 minutes. The shortfall is the runs left on the fixed schedule (captures, timeline events, absence checks and dumps within one interval of their last step, listed under 7.3–7.6), which the estimate counted as movable; open question 3's `--wait-for-file` would reach the capture runs.
+- [x] 8.2 Update the time noted in `ci.yml`'s `e2e-archive` comment ("about 34 minutes at most each") to the measured one, and record the user's answer on the shard counts (design.md open question 2). Verify: `scripts/lint-workflows` passes.
+
+  The comment now says about 24 minutes. The user's answer (2026-12-04): keep three `e2e` and three `e2e-archive` shards and take the shorter wall time.
 
 ## Workflow follow-up
 
