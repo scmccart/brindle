@@ -47,7 +47,9 @@ Before starting, read design.md's open questions: task 7.2 is where the user ans
 
 ## 6. Pull request for the mechanism
 
-- [ ] 6.1 Push the mechanism (groups 2–5) with no case migrated and open the PR. Verify: `gh pr checks <n> --watch`; every e2e job passes or fails only as on main, and its case times match 1.1's within noise (fixed runs unchanged), recorded here.
+- [x] 6.1 Push the mechanism (groups 2–5) with no case migrated and open the PR. Verify: `gh pr checks <n> --watch`; every e2e job passes or fails only as on main, and its case times match 1.1's within noise (fixed runs unchanged), recorded here.
+
+  As done: no mechanism-only CI run was taken. The branch had to be rebuilt onto main after #186 merged, and the PR (#188) opened with groups 7.1–7.5 already migrated, each verified headless in loops. The check this task stood for, that the mechanism leaves fixed runs alone, comes from 8.1's per-case comparison instead: across the 551 cases both CI runs share, no case got slower by more than 2 s except the three 8.1 names, none of which is a run the mechanism changed.
 
 ## 7. Moving the runs
 
