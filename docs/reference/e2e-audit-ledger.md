@@ -1344,36 +1344,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 544f30bbe483
 
-### input-palette
-- Asserts: with the command palette open, `--send splt`, text_input_left, `--send i` give the input "split" with the caret at 4, the palette's query is "split" and lists Split Terminal Right, and nothing was typed into the terminal.
-- Verdict: MOVE
-- Why: `--send` is `Workspace::send_to_active`, which a test can call; editing is `EditState` (unit-tested in `ui/src/text_input.rs`) and filtering the Command component's (unit-tested in `ui/src/components/command.rs`). A Workspace test opening the palette, calling `send_to_active`, dispatching TextInputLeft and reading the palette and the message terminal's written bytes makes every assertion.
-- Lower tier: view integration, `src/workspace.rs` tests: OpenCommandPalette, `send_to_active("splt")`, dispatch TextInputLeft, `send_to_active("i")`; assert the focused input's text and caret, the palette rows, and the terminal's written bytes empty.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: e09b44a03e68
-
-### input-palette-run
-- Asserts: typing "incfs" and picker_confirm runs Increase Font Size: the palette closes, no input has focus, and the grid's cell width grows.
-- Verdict: MOVE
-- Why: Fuzzy match, confirm and the zoom are in-process; the cell width after a zoom is `cell_metrics`' advance at the new size, which a Workspace test window that draws can read from the terminal view's grid layout (the drawn grid, not just `Settings::zoom`).
-- Lower tier: view integration, `src/workspace.rs` tests: draw, record the view's layout cell width, open the palette, type, ListConfirm, draw; assert palette closed, no focused input, and a wider cell.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: a9e92d9d1a69
-
-### input-select-all
-- Asserts: in the palette filter, text_input_select_all then typing "tab" replaces "splt": input "tab", caret 3.
-- Verdict: MOVE
-- Why: Select-all-then-type is unit-tested in `EditState` (`ui/src/text_input.rs::select_all_then_type`); what the case adds is the action reaching the palette's focused input, which a Workspace test dispatching TextInputSelectAll to the open palette asserts.
-- Lower tier: view integration, `src/workspace.rs` tests: palette open, `send_to_active`, dispatch TextInputLeft and TextInputSelectAll, `send_to_active("tab")`; assert the input.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 86c17803ff68
-
 ### input-settings-tab
 - Asserts: in a new theme's editor, settings_next_field focuses Foreground; typed "zz" lands in that input (text `#...zz`, caret at its end) and the dump marks Foreground invalid.
 - Verdict: MOVE
@@ -1383,16 +1353,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 0a9383ebd531
-
-### input-prompt-preselected
-- Asserts: rename_tab opens the prompt and a typed "x" replaces the preselected title: input "x", caret 1.
-- Verdict: MOVE
-- Why: The prompt opening with its text selected and `send_to_active` replacing it are Workspace and TextInput behaviour in-process; a Workspace test with a message-terminal tab makes the assertion.
-- Lower tier: view integration, `src/workspace.rs` tests: dispatch RenameTab, `send_to_active("x")`; assert the palette is a prompt and its input is "x" with the caret at 1.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: a7048598b1b6
 
 ### clipboard-right-click-paste
 - Asserts: with `right_click = "paste"` and the clipboard set by OSC 52, a right-click pastes it (the marker shows twice on screen) and the label reads "pasted" (label not checked on Windows).

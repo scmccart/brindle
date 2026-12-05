@@ -63,6 +63,52 @@ impl Window {
         self.dump().lines().find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
     }
 
+    /// The dump's `--- NAME` block: its first line's text after the name,
+    /// and the lines under it up to the next `---` line (a palette's or a
+    /// menu's rows).
+    fn block(&mut self, name: &str) -> Option<(String, Vec<String>)> {
+        let prefix = format!("--- {name} ");
+        let dump = self.dump();
+        let mut lines = dump.lines().skip_while(|line| !line.starts_with(&prefix));
+        let header = lines.next()?.strip_prefix(&prefix)?.to_string();
+        let rows = lines.take_while(|line| !line.starts_with("--- ")).map(str::to_string).collect();
+        Some((header, rows))
+    }
+
+    /// Where focus is (the dump's `--- focus` line without its modality):
+    /// `terminal`, `palette`, `menu`, `tabs`, `settings stop=…`, ….
+    fn focus(&mut self) -> String {
+        let line = self.line("focus").expect("a focus line");
+        line.split(" modality=").next().unwrap_or_default().to_string()
+    }
+
+    /// The dump's `--- input` line: the focused text input's text, caret
+    /// and selection.
+    fn input(&mut self) -> Option<String> {
+        self.line("input")
+    }
+
+    /// An `--action NAME` step: the action the config name stands for,
+    /// dispatched to the focused element.
+    fn action(&mut self, name: &str) {
+        let action = crate::actions::action_by_name(name).unwrap_or_else(|| panic!("no action {name:?}"));
+        self.cx.update(|window, cx| window.dispatch_action(action, cx));
+        self.settle();
+    }
+
+    /// A `--send TEXT` step: types into the focused text input, else the
+    /// active tab's terminal.
+    fn send(&mut self, text: &str) {
+        self.ws.update_in(self.cx, |ws, window, cx| ws.send_to_active(text.as_bytes(), window, cx));
+        self.settle();
+    }
+
+    /// `--key` steps: keys pressed through the keymap and focus.
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.settle();
+    }
+
     /// The active tab's terminal's laid-out grid, from its last frame.
     fn grid(&mut self) -> Option<GridLayout> {
         self.ws.read_with(self.cx, |ws, cx| ws.active_tab()?.active_grid(cx))
@@ -106,4 +152,70 @@ fn a_test_window_lays_out_the_terminal_and_a_press_reaches_its_cell() {
     w.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     w.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     assert_eq!(String::from_utf8_lossy(&w.written()), "\x1b[<0;6;3M\x1b[<0;6;3m", "the press and release at column 5, row 2");
+}
+
+/// The test config: one bash profile, `Shell`, as the e2e cases' config has.
+const SHELL: &str = "[[profiles]]\nname = \"Shell\"\n";
+
+// ---- text inputs in the palettes (e2e `input-*`) ----
+
+/// `input-palette`: in the open command palette, typed text goes into its
+/// filter, an editing action moves the caret, and the next text goes in at
+/// the caret: the filter reads `split`, the list is filtered by it, and
+/// nothing was typed into the terminal.
+#[test]
+fn typing_in_the_command_palette_edits_its_filter_and_not_the_terminal() {
+    let mut w = Window::new(SHELL);
+    w.action("open_command_palette");
+    w.send("splt");
+    w.action("text_input_left");
+    w.send("i");
+    assert_eq!(w.input().as_deref(), Some("text=\"split\" cursor=4 selection=4..4"));
+    let (header, rows) = w.block("palette").expect("the palette is open");
+    assert!(header.starts_with("list query=\"split\" highlighted="), "palette {header:?}");
+    assert!(rows.iter().any(|row| row.starts_with("Split Terminal Right")), "the filter's rows: {rows:?}");
+    assert_eq!(w.focus(), "palette");
+    assert_eq!(w.written(), b"", "typed into the terminal");
+}
+
+/// `input-palette-run`: `incfs` and confirm run Increase Font Size: the
+/// palette closes, no input has focus, and the terminal is laid out again
+/// in wider cells.
+#[test]
+fn a_command_confirmed_in_the_palette_runs_and_closes_it() {
+    let mut w = Window::new(SHELL);
+    let before = w.grid().expect("drawn").cell_width;
+    w.action("open_command_palette");
+    w.send("incfs");
+    w.action("picker_confirm");
+    assert_eq!(w.block("palette"), None, "the palette is still open");
+    assert_eq!(w.input(), None, "an input still has focus");
+    let after = w.grid().expect("drawn").cell_width;
+    assert!(after > before, "Increase Font Size didn't run: cell width {before:?} before, {after:?} after");
+}
+
+/// `input-select-all`: select-all in the palette's filter, then typing,
+/// replaces the filter.
+#[test]
+fn select_all_in_the_palettes_filter_then_typing_replaces_it() {
+    let mut w = Window::new(SHELL);
+    w.action("open_command_palette");
+    w.send("splt");
+    w.action("text_input_left");
+    w.action("text_input_select_all");
+    w.send("tab");
+    assert_eq!(w.input().as_deref(), Some("text=\"tab\" cursor=3 selection=3..3"));
+    assert_eq!(w.written(), b"", "typed into the terminal");
+}
+
+/// `input-prompt-preselected`: Rename Tab opens its prompt with the title
+/// selected, so typing replaces it.
+#[test]
+fn the_rename_prompt_opens_with_its_title_selected() {
+    let mut w = Window::new(SHELL);
+    w.action("rename_tab");
+    w.send("x");
+    let (header, _) = w.block("palette").expect("a prompt is open");
+    assert!(header.starts_with("prompt \"Rename tab\""), "palette {header:?}");
+    assert_eq!(w.input().as_deref(), Some("text=\"x\" cursor=1 selection=1..1"));
 }
