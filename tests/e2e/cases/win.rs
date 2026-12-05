@@ -247,6 +247,8 @@ fn right_click(pid: u32, scale: f32, x: f32, y: f32) -> String {
 /// the console host's title makes the first tab wider).
 fn tab_menu_background(ctx: &Ctx) -> Result<Outcome> {
     let args = ["terminal", "cmd", "--action", "new_tab"];
+    // Fixed, both runs: this one has no step and dumps within one interval;
+    // the next one's right-click comes at a fixed time.
     let first = run(ctx, "scale", &["terminal", "cmd"], &[], 2.0, None)?;
     let scale = first.dump.grid.as_ref().map(|g| g.scale).ok_or("no grid in the dump")?;
     // The first tab's face, 40 in from its left edge; the list's 36px
@@ -293,7 +295,9 @@ fn caption(ctx: &Ctx) -> Result<Outcome> {
         // The new-tab button: client area, a press on it is Brindle's.
         ("new-tab", 6.0 + 80.0 + 3.0 + 4.0 + 16.0, middle),
     ];
-    // The scale comes from a first run's dump.
+    // The scale comes from a first run's dump. Fixed, both runs: this one
+    // has no step and dumps within one interval; the next one's checks are
+    // its probe's, of the window's zoom, which the dump doesn't show.
     let first = run(ctx, "scale", &["terminal", "cmd"], &[], 2.0, None)?;
     let scale = first.dump.grid.as_ref().map(|g| g.scale).ok_or("no grid in the dump")?;
     // HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTCAPTION, HTCLIENT, HTCLIENT.
@@ -508,7 +512,9 @@ fn conpty_host(ctx: &Ctx) -> Result<Outcome> {
         count(holder, "OpenConsole.exe") > 0 && count(holder, "cmd.exe") > 0
     };
     let probe = Probe { run: &hosts, done: &started };
-    let ran = run(ctx, "host", &["terminal", "cmd", "--send", "echo hello-host\r"], &[], 4.0, Some(probe))?;
+    // The output's own line: the typed `echo hello-host` holds the text too.
+    let args = ["terminal", "cmd", "--send", "echo hello-host\r", "--dump-when", "\\nhello-host"];
+    let ran = run(ctx, "host", &args, &[], 4.0, Some(probe))?;
     let logs = holder_logs(ctx);
     let (holder, brindle) = ran.during.split_once(';').unwrap_or_default();
     ensure!(count(holder, "OpenConsole.exe") > 0, "under the holder: {holder}");
@@ -535,6 +541,8 @@ fn brindle_hosts(pid: u32) -> String {
 /// Windows, and the holder says so once.
 fn conpty_fallback(ctx: &Ctx) -> Result<Outcome> {
     let hosts = |_: u32| holder_children(ctx);
+    // Fixed: nothing in the dump shows the second tab's console host, which
+    // the probe counts.
     let ran = run(
         ctx,
         "fallback",
@@ -580,7 +588,9 @@ while (-not ($reply.EndsWith($b) -or $reply.EndsWith("$e\")) -and (Get-Date) -lt
         ),
     )?;
     let notes_env = notes.display().to_string();
-    let ran = run(ctx, "passthrough", &["terminal", "pwsh", "--send", &send], &[("BRINDLE_NOTIFY_LOG", &notes_env)], 6.0, None)?;
+    // The reply comes last, after the note and the modes.
+    let args = ["terminal", "pwsh", "--send", &send, "--dump-when", "reply=ESC]11;rgb:1010/1414/1818"];
+    let ran = run(ctx, "passthrough", &args, &[("BRINDLE_NOTIFY_LOG", &notes_env)], 6.0, None)?;
     let text = screen(&ran.dump);
     ensure!(text.contains("building") && text.contains("done"), "screen:\n{text}");
     // Brindle answers OSC 11 with the e2e theme's background (#101418).
@@ -600,7 +610,7 @@ fn glyph_width(ctx: &Ctx) -> Result<Outcome> {
          [Console]::Write(\"`re$([char]0x301)\"); $accent = [Console]::CursorLeft\n\
          \"`nwidths=$heart,$accent\"\n",
     )?;
-    let ran = run(ctx, "width", &["terminal", "pwsh", "--send", &send], &[], 5.0, None)?;
+    let ran = run(ctx, "width", &["terminal", "pwsh", "--send", &send, "--dump-when", "widths=1,1"], &[], 5.0, None)?;
     let text = screen(&ran.dump);
     ensure!(text.contains("widths=1,1"), "screen:\n{text}");
     Ok(Outcome::Pass)
@@ -616,10 +626,14 @@ fn title_child(ctx: &Ctx) -> Result<Outcome> {
     // `ping -n N` runs for N - 1 s: past the dump (4 s, stretched), with 4 s
     // to spare.
     let lasting = ctx.secs(4.0).ceil() as u32 + 4;
-    let during = run(ctx, "during", &["terminal", "pwsh", "--send", &ping(lasting)], &[], 4.0, None)?;
+    let args = ["terminal", "pwsh", "--send", &ping(lasting), "--dump-when", "--- tab 1 \"PING\""];
+    let during = run(ctx, "during", &args, &[], 4.0, None)?;
     ensure!(title(&during.dump) == "PING", "title while ping runs: {:?}", title(&during.dump));
+    // Fixed: the title it ends on, `pwsh`, is the one it starts with.
     let after = run(ctx, "after", &["terminal", "pwsh", "--send", &ping(1)], &[], 5.0, None)?;
     ensure!(title(&after.dump) == "pwsh", "title after ping: {:?}", title(&after.dump));
+    // Fixed: the title must stay `server` after the OSC 2, which nothing
+    // marks as done.
     let renamed = run(
         ctx,
         "rename",
@@ -660,6 +674,8 @@ fn title_child(ctx: &Ctx) -> Result<Outcome> {
             "   ",
             "--action",
             "picker_confirm",
+            "--dump-when",
+            "--- tab 1 \"auto-title\"",
         ],
         &[],
         9.5,
@@ -720,6 +736,9 @@ fn pwsh_integration(ctx: &Ctx) -> Result<Outcome> {
                 "select_last_output",
                 "--action",
                 "jump_to_previous_prompt",
+                // Scrolled off until the jump.
+                "--dump-when",
+                "MYPROMPT> 1..60",
             ],
             &[],
             15.0,
@@ -733,7 +752,9 @@ fn pwsh_integration(ctx: &Ctx) -> Result<Outcome> {
         // prompts they need, since Windows PowerShell can take longer than a
         // step to start and load the script, and the directory is reported
         // with the prompt after `cd` (`cddone` is split so the typed line
-        // doesn't match). Its tabs' sessions stay for the restore.
+        // doesn't match). Its tabs' sessions stay for the restore. Fixed:
+        // the new tab's prompt can't be told from the first tab's, which
+        // already shows it (a stale wait).
         let ran = run_keeping(
             ctx,
             &config,
@@ -768,7 +789,7 @@ fn pwsh_integration(ctx: &Ctx) -> Result<Outcome> {
             ctx,
             &config,
             &format!("{label}-restored"),
-            &["--wait-for", "MYPROMPT>", "--send", "'re' + \"dir=$PWD\"\r", "--wait-for", "redir="],
+            &["--wait-for", "MYPROMPT>", "--send", "'re' + \"dir=$PWD\"\r", "--dump-when", "redir=C:\\Windows"],
             &[],
             8.0,
             None,
@@ -821,6 +842,7 @@ fn pwsh_line(ctx: &Ctx) -> Result<Outcome> {
     let load = format!("& '{bin}' --shell-integration pwsh | Out-String | Invoke-Expression");
     let typed = "$null = Get-ChildItem C:/; 'gci' + 'done'";
     let send = format!("{typed}\r");
+    let clip = format!("clip=[{typed}]");
     for shell in ["pwsh.exe", "powershell.exe"] {
         if shell == "powershell.exe" && !on_path(shell) {
             println!("         {shell} isn't on PATH; its checks are skipped");
@@ -851,8 +873,8 @@ fn pwsh_line(ctx: &Ctx) -> Result<Outcome> {
                 "copy_last_command",
                 "--send",
                 "'cl' + 'ip=[' + (Get-Clipboard -Raw) + ']'\r",
-                "--wait-for",
-                "clip=[",
+                "--dump-when",
+                clip.as_str(),
             ],
             &[],
             15.0,
@@ -860,7 +882,7 @@ fn pwsh_line(ctx: &Ctx) -> Result<Outcome> {
         )?;
         let text = screen(&ran.dump);
         ensure!(ran.dump.wait_timeouts.is_empty(), "{shell}: waits {:?}; see {label}.dump", ran.dump.wait_timeouts);
-        ensure!(text.contains(&format!("clip=[{typed}]")), "{shell}: the clipboard isn't the typed line:\n{text}");
+        ensure!(text.contains(&clip), "{shell}: the clipboard isn't the typed line:\n{text}");
     }
     Ok(Outcome::Pass)
 }
@@ -899,6 +921,8 @@ fn powershell_warmup(ctx: &Ctx, bin: &str) {
 }
 
 fn close_mid_output(ctx: &Ctx) -> Result<Outcome> {
+    // Fixed: the window answering at the dump's time, after the close, is
+    // the check.
     let ran = run(
         ctx,
         "close",
@@ -931,6 +955,8 @@ fn close_mid_output(ctx: &Ctx) -> Result<Outcome> {
 /// and the run's own limit fails the case. (A slow but unfrozen window
 /// isn't caught; the bug this guards was a freeze.)
 fn flood_responsive(ctx: &Ctx) -> Result<Outcome> {
+    // Fixed: the window answering at the dump's time, under the flood, is
+    // the check.
     let ran = run(ctx, "flood", &["terminal", "cmd", "--send", "for /L %i in (1,0,2) do @echo flood %i\r"], &[], 6.0, None)?;
     ensure!(ran.dump.screen.iter().any(|line| line.starts_with("flood ")), "screen {:?}", ran.dump.screen);
     Ok(Outcome::Pass)
@@ -954,6 +980,8 @@ fn zones(ctx: &Ctx) -> Result<Outcome> {
             "split_zone_down",
             "--action",
             "focus_zone_left",
+            "--dump-when",
+            "--- zones count=3 active=1",
         ],
         &[],
         6.5,
@@ -981,7 +1009,7 @@ fn zones(ctx: &Ctx) -> Result<Outcome> {
         ctx,
         &restore_config,
         "zones-restored",
-        &["--action", "open_command_palette"],
+        &["--action", "open_command_palette", "--dump-when", "Close Zone  [ctrl-shift-x]"],
         &[],
         3.5,
         None,
@@ -1004,6 +1032,7 @@ fn zones(ctx: &Ctx) -> Result<Outcome> {
         restored.dump.palette
     );
 
+    // Fixed: its check is that no zones line shows.
     let closed = run(
         ctx,
         "zones-close",
@@ -1130,6 +1159,7 @@ fn elevated_instances(ctx: &Ctx) -> Result<Outcome> {
 /// taken well after the shell is up.
 fn elevation_badge(ctx: &Ctx) -> Result<Outcome> {
     let elevated = winproc::elevated().map_err(|e| format!("reading this process's token: {e}"))?;
+    // Fixed: unelevated, its check is that no badge shows.
     let out = crate::brindle::Run::new(ctx, "run")
         .prompt()
         .send("'rea' + 'dy'\r")
@@ -1269,6 +1299,7 @@ fn agent_batch_hint(ctx: &Ctx) -> Result<Outcome> {
     ensure!(!path.contains('\''), "PATH has a quote in it: {path}");
     let profile =
         format!("\n[[profiles]]\nname = \"Batch\"\ntype = \"agent\"\ncommand = \"my-agent\"\nenv = {{ PATH = '{path}' }}\n");
+    // Fixed: no session may be left listed after it.
     let out = Run::new(ctx, "run")
         .config(&profile)
         .agent("Batch")
@@ -1308,7 +1339,7 @@ fn agent_prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
         .agent("Fake")
         .first_prompt("-")
         .stdin(Stdin::File(file.clone()))
-        .wait_for(&super::agent::answered())
+        .dump_when(&super::agent::answered())
         .dump_at(5.0)
         .run()?;
     super::agent::waited(&out)?;
@@ -1339,7 +1370,7 @@ fn agent_markdown(ctx: &Ctx) -> Result<Outcome> {
         .config(&profile)
         .agent("Fake")
         .first_prompt("hi")
-        .wait_for("turn=ended:end_turn")
+        .dump_when("turn=ended:end_turn")
         .dump_at(5.0)
         .run()?;
     super::agent::waited(&out)?;
@@ -1377,7 +1408,7 @@ fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
         .wait_for("draft index=1 kind=link path=\"C:/Temp/notes.md\" name=\"notes.md\"")
         .send("look")
         .key("enter")
-        .wait_for(&super::agent::answered())
+        .dump_when(&super::agent::answered())
         .dump_at(20.0)
         .run()?;
     super::agent::waited(&out)?;
@@ -1487,6 +1518,8 @@ fn agent_login(ctx: &Ctx) -> Result<Outcome> {
         .step("respond {}")
         .then_hello()
         .profile(ctx, "agent")?;
+    // Fixed, as `agent.rs`'s `login_cancel`: the late answer must start
+    // nothing.
     let out = Run::new(ctx, "run")
         .config(&profile)
         .agent("Fake")
@@ -1538,6 +1571,7 @@ fn agent_login_withheld(ctx: &Ctx) -> Result<Outcome> {
         format!("\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"cmd\"\nargs = ['/c', '{fake}', '{script}']\n");
     let choice = "--- login choice method=\"cli-login\" kind=terminal \"Log in from the terminal\" \
                   withheld=\"the login can't be run through `cmd /c`\"";
+    // Fixed: its checks are of what didn't happen after the tab.
     let out = Run::new(ctx, "run")
         .config(&profile)
         .agent("Fake")
@@ -1568,7 +1602,7 @@ fn agent_through_cmd(ctx: &Ctx, label: &str, config: &std::path::Path, file: &st
     // `Hello!` is in the answer's entry line; no quotes or spaces, so cmd
     // passes it as it is (`!` is plain with delayed expansion off).
     let inner = format!(
-        "{} agent Fake --no-restore -p - {} --wait-for Hello! --dump-screen-after {} < {} > {} 2> {}",
+        "{} agent Fake --no-restore -p - {} --dump-when Hello! --dump-screen-after {} < {} > {} 2> {}",
         quote(&ctx.bin),
         ctx.step_interval().join(" "),
         ctx.secs(dump_at),
@@ -1617,7 +1651,11 @@ fn agent_through_cmd(ctx: &Ctx, label: &str, config: &std::path::Path, file: &st
     }
     let text = std::fs::read_to_string(&dump).map_err(|e| format!("reading {}: {e}; see {label}.log", dump.display()))?;
     crate::brindle::hang_up_detached(ctx)?;
-    Ok(Dump::parse(&text))
+    let dump = Dump::parse(&text);
+    if let Some(why) = crate::brindle::dump_when_failure(&dump, ctx.secs(dump_at), label) {
+        return Err(why);
+    }
+    Ok(dump)
 }
 
 /// Runs `brindle agent Fake -p -` with `config` and no standard input or
