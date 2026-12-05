@@ -98,26 +98,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: ec6bf7b19942
 
-### agent-multiline
-- Asserts: shift-enter adds a line to the prompt and enter sends both lines as one prompt; the user entry and the agent's answer keep their line breaks; the input empties.
-- Verdict: MOVE
-- Why: The only part without a lower test is shift-enter in the agent's prompt area followed by enter sending one prompt with the line break (`ui/src/actions.rs` binds shift-enter to `TextAreaNewline`, but no agent view test types it). A typed prompt and a one-chunk message through the client are carried by staying cases (`agent-quit-restore`, `agent-first-prompt`); their text with a line break is content only. A view-fixture test typing `line one`, shift-enter, `line two`, enter, asserting `Call::Prompt("line one\nline two")` and the emptied input after the reply, covers the rest.
-- Lower tier: view integration in `src/agent/view/tests.rs`: `simulate_input`, `simulate_keystrokes("shift-enter")`, `simulate_input`, `enter`; assert the call and the draft.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 1e23982cb687
-
-### agent-cancel
-- Asserts: escape during a turn sends `session/cancel`, the turn ends `cancelled`, status `idle`, and the prompt input keeps its draft.
-- Verdict: MOVE
-- Why: Escape sending `Cancel` is `src/agent/view/tests.rs::escape_cancels_the_turn`; the cancel through the client to a real core and the `cancelled` end are carried by `agent-queue`'s staying restore runs (escape mid-turn). Nothing below asserts the draft survives escape. A view-fixture test with a draft typed before escape covers it.
-- Lower tier: view integration in `src/agent/view/tests.rs`: type `draft`, escape while `Working`, feed `Ended { Cancelled }`; assert `Call::Cancel`, the draft and status `None` (idle).
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6d7fa5546905
-
 ### agent-permission-style
 - Asserts: a pending permission's row has the zone set's destructive tint and the allow button's red fill; once allowed (tab, tab, enter) neither the tint nor the card colour remains.
 - Verdict: KEEP
@@ -181,16 +161,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: d94485be2f33
 
-### agent-client-terminal-off
-- Asserts: with `terminals = false` on the profile the agent's `initialize` offers no terminal, and its `terminal/create` is answered `-32601`.
-- Verdict: MOVE
-- Why: Refuted (PARTS to MOVE): no client test sends `terminals: false` in the spawn request (every `src/server/client/session.rs` test uses `true`), and the named holder, agent-first-prompt, sends the default, so a client that sent `true` for every profile would pass everything else. Before: The profile's `terminals = false` reaching the spawn request, and the core offering nothing and refusing the method, are each tested; the request travelling through Brindle's client to a real core is the ordinary spawn every staying agent case makes, differing here only in that field's value.
-- Lower tier: `src/agent/spawn.rs::a_restart_takes_a_new_zones_command_arguments_and_environment`, `remote-agent/tests/agents.rs::an_agent_not_offered_terminals_is_refused_them`
-- Harness: unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: 31ee9ef28562
-
 ### agent-tool-review
 - Asserts: Codex's captured Guardian review reads `review=in_progress` while it runs and `approved · risk low` once done; a several-line command title with no content reads `open=no items=0`; a review aborted by escape reads `status=failed summary="aborted" review=aborted`.
 - Verdict: MOVE
@@ -231,16 +201,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: f696db162c17
 
-### agent-permission-detail
-- Asserts: a pending permission about a running call shows its diff (`detail=1`) while the row reads `open=permission`, under either `tool_details`; allowed by tab, tab, enter, the row is `open=yes` or `open=no`; content sent only in the request, for a call never sent, makes a tool entry `open=permission items=1`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The first two runs' parts are tested (`src/agent/model/blocks.rs::a_pending_permission_shows_its_calls_detail`, both policies, pending and answered, the dump's words) and their joins held (a permission and its keyboard answer by `agent-permission-style`, a diff's `ToolItems` by `agent-tool-diff`). The `request-only` run isn't: `remote-agent/src/acp/reduce/tools.rs::a_permissions_tool_call_brings_its_content_but_never_its_title` gives content for a call already sent (`tool_call("c1")` first), and I found no reducer or real-process test of a request whose content names a call the log doesn't have. So a test must be written first.
-- Lower tier: unit in `remote-agent/src/acp/reduce/tools.rs`: a permission request naming an unsent call with a diff in its `content` adds a tool entry holding that diff before the request. The other runs are parts as cited.
-- Harness: unit
-- Join held by: the first two runs: agent-permission-style (a permission and its keyboard answer), agent-tool-diff (a diff's `ToolItems`)
-- Confidence: medium
-- Hash: 84e736741ce0
-
 ### agent-thoughts
 - Asserts: a thought before the agent's message shows closed (`thought open=false "pondering"`); Toggle Agent Thoughts opens it.
 - Verdict: MOVE
@@ -250,16 +210,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 9c3490755b4d
-
-### agent-scroll
-- Asserts: a conversation longer than the zone is at its end; shift-pageup leaves it (`at=away`); Scroll Agent to Bottom returns (`at=end`).
-- Verdict: MOVE
-- Why: Scroll state with no pixels. `src/agent/view/tests.rs::the_zones_actions_act_on_the_agent` dispatches `AgentScrollToBottom` only from the end (the default), and no view test presses shift-pageup through the keymap. A view-fixture test pressing shift-pageup on a long conversation, then dispatching `AgentScrollToBottom`, asserting `Follow`, covers it. (The reply's two chunks are an `Appended` join, which `agent-turn`'s move covers.)
-- Lower tier: view integration in `src/agent/view/tests.rs`: `simulate_keystrokes("shift-pageup")` on a long fed conversation, assert away; dispatch `AgentScrollToBottom`, assert `Follow::AtEnd`.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 27cdf13f388d
 
 ### agent-earlier-page
 - Asserts: after a 400-entry turn left detached, a relaunch restores the zone with only the newest page (its first entry past 1, through the last), `earlier=` counting the entries before it, and the tab titled with the conversation's title.
@@ -301,26 +251,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 5306ad5a0042
-
-### agent-markdown-copy
-- Asserts: Copy Last Code Block pastes `echo two\n`, the last message's last block as written; Copy Last Agent Message pastes the message's Markdown source.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The code-block half is tested (`src/agent/view/tests.rs::code_blocks_copy_from_their_button_and_the_palette`, `src/agent/model/blocks.rs::the_last_code_block`), but Copy Last Agent Message is tested only with `Hello!` (`src/agent/view/tests.rs::the_zones_actions_act_on_the_agent`, `src/agent/model/blocks.rs::the_copy_actions_read_the_zones_copy`), where source and rendered text are the same: a copy of the rendered text would pass them and fail this case. A view test can make the assertion.
-- Lower tier: view integration in `src/agent/view/tests.rs`: feed the case's Markdown answer, dispatch `CopyLastAgentMessage`, assert the clipboard holds the source with its fences.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: c48ee228c247
-
-### agent-markdown-links
-- Asserts: the dump's link lines (target, text, action) for an inline, a reference, a bare, a `mailto:`, a `javascript:`, another host's `file:`, a local `file:` and an image's link; a URL in a code span is no link.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The actions for both `file:` targets are `src/agent/markdown.rs::link_actions_follow_the_terminals_plan`, but here both are bare text in a list, and `src/agent/markdown.rs::bare_urls_link_in_plain_text_only` only finds bare `https://` URLs; no test finds a bare `file://` URL as a link (A's citations don't either). A's join holder for the message, `agent-turn`, also moves, though a single-chunk message's `Added` is carried by `agent-first-prompt`.
-- Lower tier: unit in `src/agent/model/dump.rs` (or `markdown.rs`): the case's answer, asserting its eight link lines.
-- Harness: unit
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0ba7099e4b9e
 
 ### agent-markdown-layout
 - Asserts: a message's parts fill the row; in the capture the code block's right border is one column on every row, `px_3` inside the card, nothing of the border colour right of it, and its code starts less than a two-line label's header below its top border.
@@ -749,7 +679,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: on Windows, `agent-permission-detail`'s runs: a pending permission shows its call's diff under either `tool_details`; allowed by tab, tab, enter, the row's state; content sent only in the request makes a tool entry.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. B. A is right that no staying Windows case carries a permission and its answer, but that join is platform-neutral events over the Windows transport, which `windows-agent-attach` holds; a client-real-core test in the Windows job carries the permission. The `request-only` run needs the reducer test named for `agent-permission-detail` first.
-- Lower tier: the unit test named for `agent-permission-detail`, and a client-real-core test playing the case's scripts in the Windows job.
+- Lower tier: `remote-agent/src/acp/reduce/tools.rs::a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry` (written when `agent-permission-detail` moved), and a client-real-core test playing the case's scripts in the Windows job.
 - Harness: unit, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -909,21 +839,11 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 922d97716499
 
-### agent-command-completion
-- Asserts: `/` lists the agent's two commands first, then Brindle's; `/co` and down narrow to the two with the second highlighted; down and enter take `/context `, and enter after `now` sends `/context now` with the list gone. During a turn with a queued prompt, escape closes the list without a `session/cancel`, the turn goes on, and tab then focuses the queue row's remove button.
-- Verdict: MOVE
-- Why: the list's logic is unit-tested in `src/agent/commands.rs` (`a_slash_alone_lists_every_command_the_agents_first`, `each_key_does_its_action`, `accepting_writes_the_name_and_a_space`). Commands reaching a zone through the real core is held by agent-option-restore, and an ordinary prompt by zones-mixed-restore. No lower test drives the list through AgentView's prompt input: suggestion keys mapped to `CompletionKey`, escape closing the list instead of cancelling the turn, tab with no list going to the queue row. The view fixture reaches all of it.
-- Lower tier: view-fixture in `src/agent/view/tests.rs`. Feed a Commands event, `simulate_input("/co")`, press down and enter, type `now`, enter, and assert `Call::Prompt("/context now")`. Then feed Working and a waiting slot, type `/co`, press escape and assert no `Call::Cancel`, then tab and assert focus on the queue row's remove stop.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2f2b2c4f5f09
-
 ### windows-agent-command-completion
 - Asserts: the same completion steps as agent-command-completion, on Windows, the commands arriving through the holder's pipe and the Windows core.
 - Verdict: MOVE
 - Why: the view half is platform-neutral and moves to the view fixture, which the Windows test job also runs. The Windows half, an `available_commands_update` and a prompt through the named pipe and the Windows core, is held by no staying Windows case in this batch. It is Brindle's client against a real core, run on Windows.
-- Lower tier: the view-fixture test described for agent-command-completion, plus a client-real-core test in the Windows job that a commands update and a prompt cross the pipe.
+- Lower tier: `src/agent/view/tests.rs::the_command_list_takes_the_prompt_inputs_keys` (written when agent-command-completion moved), plus a client-real-core test in the Windows job that a commands update and a prompt cross the pipe.
 - Harness: view-fixture, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -1050,16 +970,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: e8aa2438235c
 
-### agent-plan-settings
-- Asserts: with `[agent] plan_details = "open"` the plan shows open at once; `toggle_agent_plan` closes it and it stays closed across the agent's next update; a bad value (`"wide"`) shows a config line naming `agent.plan_details` and `` `open` or `closed` ``.
-- Verdict: MOVE
-- Why: the config value and its error words are unit-tested (`src/config.rs`'s `agent_plan_details_default_closed_and_take_open_and_closed`), and so is the policy (`src/agent/model/plan.rs`: `an_untouched_zone_follows_the_policy`, `plans_start_closed_and_a_toggle_outlives_an_update_and_a_policy_change`). A config error on the config line is generic and held by the settings cases. Plan events reaching a zone are held by agent-plan-restore. Untested: the Agent reading `plan_details` from Settings (`src/agent/mod.rs`, at creation and on reload) into the model. The view fixture's config reaches it.
-- Lower tier: view-fixture: `Fixture::with_config("[agent]\nplan_details = \"open\"")`, feed a plan and assert it open, dispatch ToggleAgentPlan, feed an update, assert it closed.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9a2e039d0fc8
-
 ### windows-agent-plan
 - Asserts: on Windows, a named Markdown plan shows as one plan line with title and path, opened by `toggle_agent_plan`; after `plan_removed`, no line.
 - Verdict: MOVE
@@ -1161,21 +1071,11 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 40c7a0b45660
 
-### agent-image-attach
-- Asserts: a PNG attached by `--attach-file` is an image draft (`type=png … bytes=166`); sent, the entry has it closed, the draft empties, no working row and `motion=stopped`; the agent receives image content with the file's MIME type and hash; the kept file has that hash.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A's "no real-process test sends an image" is wrong: `a_5_mib_image_reaches_the_agent_with_the_same_hash_and_reads_back_in_pieces` (in `mod images`, not gated) uploads a PNG, prompts with it and asserts the agent's `image/png` part with its hash and the kept bytes. Agreed `KEEP` `agent-image-restore` attaches PNGs by `--attach-file` and sends one through the client to the core. What only this case asserts is the motion clock released after a send with an image upload, which the view fixture can drive.
-- Lower tier: `view-fixture`: attach an image draft, prompt, drive the upload's progress and reply, feed the turn's end, assert `Motion::running` is false and no working row.
-- Harness: view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: e5dfa8b42201
-
 ### windows-agent-image-attach
 - Asserts: on Windows, a PNG attached by `--attach-file` reaches the agent as image content of its MIME type and hash, kept, the window idle after the turn.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. An upload through the Windows pipe and core is already run by agreed `KEEP` `windows-agent-attach` (a text output); the image kind differs in the core's handling, which the real-process image tests cover, and in `--attach-file` reading a path, a platform-neutral read. The motion clock is the view fixture's. No Windows-inherent assertion; with no staying Windows image upload it is a `MOVE`, not `PARTS`, because the motion check has no lower test yet.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job: upload a PNG, prompt with it, assert the agent's image part and the kept file's hash; the `view-fixture` motion test of `agent-image-attach`.
+- Lower tier: a `client-real-core` test in the Windows `cargo test` job: upload a PNG, prompt with it, assert the agent's image part and the kept file's hash; `src/agent/view/tests.rs::a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end` (written when `agent-image-attach` moved).
 - Harness: client-real-core, view-fixture
 - Join held by: n/a
 - Confidence: medium

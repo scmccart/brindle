@@ -2120,6 +2120,36 @@ mod tests {
         eventually(|| session.id_and_key() == Some((AGENT, SessionKey::from_wire("k7"))));
     }
 
+    /// Was the e2e case `agent-client-terminal-off` (OpenSpec change
+    /// `e2e-move-down`): a profile with `terminals = false` starts its agent
+    /// with a `SPAWN_AGENT` that offers none, and restarts it with an
+    /// `AGENT_RESTART` that offers none. What the core does with it is
+    /// `remote-agent`'s `an_agent_not_offered_terminals_is_refused_them`.
+    #[test]
+    fn a_profile_without_terminals_sends_terminals_false() {
+        use crate::agent::spawn::{OpenedBy, agent_spawn_request};
+        let dir = temp_dir("agent-no-terminals");
+        let core = scripted_core_at(&dir, 4, |message, stream| {
+            if let ToCore::SpawnAgent(spawn) = message {
+                send(stream, ToClient::Spawned(Spawned { req: spawn.req, session: AGENT, pid: 4242, key: "k7".into() }));
+            }
+        });
+        let connection = connected(&dir);
+        let starting = connection.clone();
+        let text = "[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = \"fake-agent\"\nterminals = false\n";
+        let profile = crate::config::Config::parse(text).unwrap().config.profiles.remove(0);
+        let request = agent_spawn_request(&profile, &Host::Local, None, &OpenedBy::Window, Vec::new(), None, false);
+        let restart = request.clone().restart();
+        let (sink, _feed) = AgentSink::with_fault(None);
+        let session = Session::start_agent_with(move || Ok(starting), request, Box::new(sink));
+        let ToCore::SpawnAgent(spawn) = recv(&core) else { panic!("not SPAWN_AGENT") };
+        assert_eq!((spawn.command.as_str(), spawn.terminals), ("fake-agent", false));
+        eventually(|| session.id_and_key() == Some((AGENT, SessionKey::from_wire("k7"))));
+        let req = session.restart(restart).unwrap();
+        let ToCore::AgentRestart(sent) = recv(&core) else { panic!("not AGENT_RESTART") };
+        assert_eq!((sent.req, sent.terminals), (req, false));
+    }
+
     /// 4.2: a prompt during a turn waits in the slot and can be removed;
     /// one more while it waits is refused, the refusal coming back under
     /// that prompt's id.

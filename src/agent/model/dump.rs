@@ -1000,6 +1000,44 @@ mod tests {
         assert!(zone.model.wait_text(&found(&zone.model), &windows, DUMP_NOW).contains("action=refuse:no-drive\n"));
     }
 
+    /// Was the e2e case `agent-markdown-links` (OpenSpec change
+    /// `e2e-move-down`): every kind of link in one message, each a `--- link`
+    /// line with its target, text and action, a bare `file:` URL found as
+    /// one too, for this host and another; a URL in a code span is no link.
+    #[test]
+    fn the_dump_shows_every_kind_of_link_and_none_in_code() {
+        let mut zone = Zone::ready();
+        let answer = "See [inline](https://example.com/inline) and:\n\n\
+            - [ref][r]\n\
+            - bare https://example.com/bare\n\
+            - <mailto:dev@example.com>\n\
+            - [x](javascript:void)\n\
+            - file://otherhost/share/x\n\
+            - file:///tmp/x\n\
+            - ![pic](https://example.com/p.png)\n\
+            - `https://example.com/code`\n\n\
+            [r]: https://example.com/ref\n";
+        zone.feed(&[added(1, user("hi")), added(2, agent(answer))]);
+        let dump = zone.model.describe(1, true, &found(&zone.model), &linux, DUMP_NOW);
+        let links: Vec<&str> = dump.lines().filter(|line| line.starts_with("--- link ")).collect();
+        assert_eq!(
+            links,
+            [
+                "--- link entry=2 part=0 target=\"https://example.com/inline\" text=\"inline\" action=open",
+                "--- link entry=2 part=1 target=\"https://example.com/ref\" text=\"ref\" action=open",
+                "--- link entry=2 part=1 target=\"https://example.com/bare\" text=\"https://example.com/bare\" action=open",
+                "--- link entry=2 part=1 target=\"mailto:dev@example.com\" text=\"mailto:dev@example.com\" action=confirm",
+                "--- link entry=2 part=1 target=\"javascript:void\" text=\"x\" action=refuse:scheme",
+                "--- link entry=2 part=1 target=\"file://otherhost/share/x\" text=\"file://otherhost/share/x\" action=refuse:other-host",
+                "--- link entry=2 part=1 target=\"file:///tmp/x\" text=\"file:///tmp/x\" action=confirm",
+                "--- link entry=2 part=1 target=\"https://example.com/p.png\" text=\"[image: pic] https://example.com/p.png\" action=open",
+            ],
+            "{dump}"
+        );
+        let list = dump.lines().find(|line| line.starts_with("--- block entry=2 part=1 ")).expect("the list");
+        assert!(list.ends_with("\\n- https://example.com/code\""), "the code span's URL is shown: {list}");
+    }
+
     /// `agents-markdown-long-blocks` decision 5: a table split into parts
     /// is one `--- block` line, its head once and every row, `part=K`
     /// counting top-level blocks, its links all under that `K`.

@@ -131,7 +131,11 @@ fn kept_hashes(ctx: &Ctx) -> Vec<String> {
 /// its type and size; sent, the user message shows its image reference,
 /// closed, the draft is empty, and the agent receives image content with
 /// the file's MIME type and hash. The send runs no motion clock: once the
-/// turn has ended the window idles.
+/// turn has ended the window idles. Only Windows runs it
+/// (`windows-agent-image-attach`): on Linux, `agent-image-attach` moved to
+/// `src/agent/view/tests.rs`'s
+/// `a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn attach(ctx: &Ctx) -> Result<Outcome> {
     let prompts = ctx.dir.join("prompts.jsonl");
     let shot = file(ctx, "shot.png", &SHOT)?;

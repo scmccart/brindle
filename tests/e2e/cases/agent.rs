@@ -553,62 +553,6 @@ pub(super) fn waited(out: &crate::brindle::Output) -> Result {
     Ok(())
 }
 
-/// Shift-enter adds a line to the prompt and enter sends both lines as one
-/// prompt; the agent's answer keeps its own line break.
-pub fn multiline(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(says("first\nsecond"))
-        .step(stop("end_turn"))
-        .profile(ctx, "multiline")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .wait_for(READY)
-        .send("line one")
-        .key("shift-enter")
-        .send("line two")
-        .key("enter")
-        .dump_when("turn=ended:end_turn")
-        .dump_at(8.0)
-        .run()?;
-    waited(&out)?;
-    let want = ["user \"line one\\nline two\"", "agent \"first\\nsecond\""];
-    ensure!(out.dump.agent_entries() == want, "entries: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["line one\nline two"], "sent: {:?}", prompts_sent(&received)?);
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some(""), "input: {:?}", out.dump.input);
-    Ok(Outcome::Pass)
-}
-
-/// Escape during a turn stops it: the agent is sent `session/cancel`, the
-/// turn ends `cancelled`, and the zone's status is `idle`; the prompt
-/// input keeps its draft.
-pub fn cancel(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step("expect session/cancel")
-        .step(stop("cancelled"))
-        .profile(ctx, "cancel")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for(WORKING)
-        .send("draft")
-        .key("escape")
-        .dump_when("turn=ended:cancelled")
-        .dump_when("status=idle")
-        .dump_at(6.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(recorded(&received, "session/cancel"), "no session/cancel was sent");
-    ensure!(out.dump.agent_field("status") == Some("idle"), "agent: {:?}", out.dump.agent);
-    ensure!(out.dump.input.as_ref().map(|i| i.text.as_str()) == Some("draft"), "input: {:?}", out.dump.input);
-    Ok(Outcome::Pass)
-}
-
 /// The zone set's `card` token for the `e2e` theme, an agent zone's agent
 /// bubble and an answered permission: `BACKGROUND` (the theme's own,
 /// `Theme::zone_tokens`) mixed 4% towards the foreground.
@@ -853,38 +797,6 @@ pub fn thoughts(ctx: &Ctx) -> Result<Outcome> {
     let out = started("open").action("toggle_agent_thoughts").dump_when("thought open=true").dump_at(5.0).run()?;
     waited(&out)?;
     agent_has(&out, "entry 2 thought open=true \"pondering\"")?;
-    Ok(Outcome::Pass)
-}
-
-/// A conversation longer than the zone: shift-pageup leaves its end
-/// (`at=away`), and Scroll Agent to Bottom returns to it. The lines are
-/// paragraphs: a single line break is a space in Markdown, which would
-/// make them one short paragraph.
-pub fn scroll(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let long: Vec<String> = (1..=200).map(|n| format!("line {n}")).collect();
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(says(&long.join("\n\n")))
-        .step(says("\n\nthe end"))
-        .step(stop("end_turn"))
-        .profile(ctx, "scroll")?;
-    let started =
-        |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for("turn=ended:end_turn");
-    let out = started("end").dump_when("conversation entries=2 at=end").dump_at(4.0).run()?;
-    waited(&out)?;
-    agent_has(&out, "conversation entries=2 at=end")?;
-    let out = started("away").key("shift-pageup").dump_when("at=away").dump_at(5.0).run()?;
-    waited(&out)?;
-    agent_has(&out, "conversation entries=2 at=away")?;
-    let out = started("back")
-        .key("shift-pageup")
-        .action("agent_scroll_to_bottom")
-        .dump_when("conversation entries=2 at=end")
-        .dump_at(6.0)
-        .run()?;
-    waited(&out)?;
-    agent_has(&out, "conversation entries=2 at=end")?;
     Ok(Outcome::Pass)
 }
 
@@ -1211,70 +1123,6 @@ pub fn markdown_long_table(ctx: &Ctx) -> Result<Outcome> {
         part(3, "paragraph", "Done."),
     ];
     ensure!(out.dump.agent_blocks(2) == parts, "the message's blocks {:#?}", out.dump.agent_blocks(2));
-    Ok(Outcome::Pass)
-}
-
-/// Copy Last Code Block puts the last code block of the agent's last
-/// message on the clipboard, its text as the agent wrote it, and Copy Last
-/// Agent Message still copies the message's Markdown source; a paste into
-/// the prompt input shows each.
-pub fn markdown_copy(ctx: &Ctx) -> Result<Outcome> {
-    let answer = "First:\n\n```sh\necho one\n```\n\nThen:\n\n```\necho two\n```\n";
-    let profile = answering(ctx, "copy", answer)?;
-    for (label, action, pasted) in
-        [("code", "copy_last_code_block", "echo two\n"), ("message", "copy_last_agent_message", answer)]
-    {
-        let out = Run::new(ctx, label)
-            .config(&profile)
-            .agent("Fake")
-            .first_prompt("hi")
-            .wait_for(ENDED)
-            .action(action)
-            .action("text_input_paste")
-            .dump_at(6.0)
-            .run()?;
-        waited(&out)?;
-        ensure!(input_text(&out) == Some(pasted), "{label}: input {:?}", out.dump.input);
-    }
-    Ok(Outcome::Pass)
-}
-
-/// An agent message's links (design.md decision 7), each in a `--- link`
-/// line with its target, its text and what a ctrl-click does: `open` for
-/// the web (inline, reference, bare and an image's), `confirm` for
-/// `mailto:` and a `file:` link on this machine, `refuse:scheme` for
-/// `javascript:` and `refuse:other-host` for another host's file; a URL in
-/// code is no link.
-pub fn markdown_links(ctx: &Ctx) -> Result<Outcome> {
-    let answer = "See [inline](https://example.com/inline) and:\n\n\
-        - [ref][r]\n\
-        - bare https://example.com/bare\n\
-        - <mailto:dev@example.com>\n\
-        - [x](javascript:void)\n\
-        - file://otherhost/share/x\n\
-        - file:///tmp/x\n\
-        - ![pic](https://example.com/p.png)\n\
-        - `https://example.com/code`\n\n\
-        [r]: https://example.com/ref\n";
-    let profile = answering(ctx, "links", answer)?;
-    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").dump_when(ENDED).dump_at(5.0).run()?;
-    waited(&out)?;
-    let links = [
-        link(0, "https://example.com/inline", "inline", "open"),
-        link(1, "https://example.com/ref", "ref", "open"),
-        link(1, "https://example.com/bare", "https://example.com/bare", "open"),
-        link(1, "mailto:dev@example.com", "mailto:dev@example.com", "confirm"),
-        link(1, "javascript:void", "x", "refuse:scheme"),
-        link(1, "file://otherhost/share/x", "file://otherhost/share/x", "refuse:other-host"),
-        link(1, "file:///tmp/x", "file:///tmp/x", "confirm"),
-        link(1, "https://example.com/p.png", "[image: pic] https://example.com/p.png", "open"),
-    ];
-    ensure!(out.dump.agent_links(2) == links, "links {:#?}", out.dump.agent_links(2));
-    ensure!(
-        out.dump.agent_blocks(2).last().is_some_and(|list| list.ends_with(r#"\n- https://example.com/code""#)),
-        "the code span's URL is shown: {:?}",
-        out.dump.agent_blocks(2)
-    );
     Ok(Outcome::Pass)
 }
 
@@ -3933,34 +3781,9 @@ pub fn client_terminal(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// `agents-client-terminals` task 5.1: with `terminals = false` the agent
-/// is offered no terminals, and its `terminal/create` is an unknown method.
-pub fn client_terminal_off(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(terminal_request("t1", "terminal/create", r#""command":"true""#))
-        .step(r#"expect-response "t1""#)
-        .step(says("done"))
-        .step(stop("end_turn"))
-        .profile(ctx, "terminal-off")?
-        + "terminals = false\n";
-    let out = Run::new(ctx, "off")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("count")
-        .dump_when("turn=ended:end_turn")
-        .dump_at(5.0)
-        .run()?;
-    waited(&out)?;
-    let offer = offered_terminals(&received)?;
-    ensure!(offer.is_none(), "the offer {offer:?}");
-    ensure!(answer_to(&received, "t1")?["error"]["code"] == -32601, "the create's answer");
-    Ok(Outcome::Pass)
-}
-
 /// A permission request for `call` carrying `content` (a JSON array, or
 /// empty for none), with the JSON-RPC id `id`.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn ask_with(id: &str, call: &str, content: &str) -> String {
     let content = if content.is_empty() { String::new() } else { format!(r#","content":{content}"#) };
     format!(
@@ -3972,7 +3795,12 @@ fn ask_with(id: &str, call: &str, content: &str) -> String {
 /// `open=permission`, with either `tool_details`; allowed, the detail is
 /// back in the running call's row with `tool_details = "open"`, and the
 /// row is its line alone by default. Content sent only in the request
-/// shows too.
+/// shows too. Only Windows runs it (`windows-agent-tool-diff`): on Linux,
+/// `agent-permission-detail`'s request-only run moved to
+/// `remote-agent/src/acp/reduce/tools.rs`'s
+/// `a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry`,
+/// and its other runs were covered in parts.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn permission_detail(ctx: &Ctx) -> Result<Outcome> {
     let never = gate(ctx, "never");
     let profile = Script::ready(&ctx.dir.join("received.jsonl"))
