@@ -268,7 +268,7 @@ pub fn ssh_container(ctx: &Ctx) -> Result<Outcome> {
         .env("BRINDLE_NOTIFY_LOG", &notify_log(ctx, label))
         .wait_for(SSH_PROMPT)
         .send("printf 'SSH_REMOTE_IO:%s' \"$BRINDLE_E2E_MARKER\"; echo\\r")
-        .wait_for("SSH_REMOTE_IO:ssh-upload")
+        .dump_when("SSH_REMOTE_IO:ssh-upload")
         .dump_at(12.0)
         .run()?
         .dump;
@@ -578,7 +578,7 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
             .wait_for("draft index=0")
             .send("look")
             .key("enter")
-            .wait_for(&answered())
+            .dump_when(&answered())
             .dump_at(30.0)
             .run()?;
         super::agent::waited(&out)?;
@@ -614,7 +614,7 @@ pub fn agent_attach(ctx: &Ctx) -> Result<Outcome> {
         .wait_for(r#"draft index=0 kind=text name="notes.png""#)
         .send("look")
         .key("enter")
-        .wait_for(&answered())
+        .dump_when(&answered())
         .dump_at(30.0)
         .run()?;
     super::agent::waited(&out)?;
@@ -647,7 +647,7 @@ pub fn ssh_quit(ctx: &Ctx) -> Result<Outcome> {
             "seq -f scroll-%g 1 300; ",
             "sh -c 'echo program=$$; echo sleeping-$((40+2)); exec sleep 1000'\r"
         ))
-        .wait_for("sleeping-42")
+        .dump_when("sleeping-42")
         .dump_at(8.0)
         .run()?;
     no_waits_left(&first.dump)?;
@@ -735,7 +735,7 @@ pub fn ssh_reattach_size(ctx: &Ctx) -> Result<Outcome> {
         .default_profile(SSH_PROFILE)
         .wait_for(SSH_PROMPT)
         .send(&size("before"))
-        .wait_for("before=")
+        .dump_when("before=")
         .dump_at(8.0)
         .run()?;
     no_waits_left(&first.dump)?;
@@ -760,7 +760,7 @@ pub fn ssh_reattach_size(ctx: &Ctx) -> Result<Outcome> {
         // The replay brings the first run's line back.
         .wait_for("before=")
         .send(&size("after"))
-        .wait_for("after=")
+        .dump_when("after=")
         .dump_at(10.0)
         .run()?;
     no_waits_left(&second.dump)?;
@@ -952,7 +952,7 @@ pub fn mixed_tab(ctx: &Ctx) -> Result<Outcome> {
         .action("list_confirm")
         .wait_for(SSH_PROMPT)
         .send("echo remote-$((2+2))\r")
-        .wait_for("remote-4")
+        .dump_when("remote-4")
         .dump_at(15.0)
         .run()?;
     no_waits_left(&first.dump)?;
@@ -964,7 +964,8 @@ pub fn mixed_tab(ctx: &Ctx) -> Result<Outcome> {
         .keep_detached()
         .wait_for("remote-4")
         .action("focus_zone_left")
-        .wait_for("local-2")
+        .dump_when("local-2")
+        .dump_when(&format!("--- zone {}", lines(1)[0]))
         .dump_at(12.0)
         .run()?;
     no_waits_left(&restored.dump)?;
@@ -983,7 +984,7 @@ pub fn mixed_tab(ctx: &Ctx) -> Result<Outcome> {
         .action("activate_tab_2")
         .wait_for("local-2")
         .action("activate_tab_3")
-        .wait_for("remote-4")
+        .dump_when("remote-4")
         .dump_at(15.0)
         .run()?;
     no_waits_left(&swept.dump)?;
@@ -998,7 +999,8 @@ pub fn mixed_tab(ctx: &Ctx) -> Result<Outcome> {
         .send("echo still-$((3+3))\r")
         .wait_for("still-6")
         .action("focus_zone_right")
-        .wait_for("can't connect to root@")
+        .dump_when("can't connect to root@")
+        .dump_when(&format!("--- zone {}", lines(2)[1]))
         .dump_at(15.0)
         .run()?;
     no_waits_left(&stopped.dump)?;
@@ -1246,7 +1248,7 @@ pub fn ssh_connect_at_launch(ctx: &Ctx) -> Result<Outcome> {
         .profile(SSH_PROFILE)
         .wait_for(SSH_PROMPT)
         .send("echo left-$((1+1)) $$\r")
-        .wait_for("left-2")
+        .dump_when("left-2")
         .dump_at(6.0)
         .run()?;
     no_waits_left(&first.dump)?;
@@ -1328,7 +1330,7 @@ pub fn ssh_restored_closed(ctx: &Ctx) -> Result<Outcome> {
         // The local tab's session is the next run's too.
         .keep_detached()
         .action("new_tab_with_profile_2")
-        .wait_for(SSH_PROMPT)
+        .dump_when(SSH_PROMPT)
         .dump_at(8.0)
         .run()?;
     no_waits_left(&first.dump)?;
@@ -1569,7 +1571,7 @@ pub fn palette_slow_host(ctx: &Ctx) -> Result<Outcome> {
         .run(ctx, "first", "")
         .keep_detached()
         .send("echo left-$((1+1))\r")
-        .wait_for("left-2")
+        .dump_when("left-2")
         .dump_at(5.0)
         .run()?;
     let left = ctx.scale().poll(10.0, "the first run's shell detached", || {

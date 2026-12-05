@@ -13,6 +13,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, MapState, Window};
 
 use crate::brindle::Grid;
+#[cfg(target_os = "linux")]
+use crate::common::Backoff;
 use crate::{Result, ensure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -282,12 +284,13 @@ pub fn watch_window(display: &str, pid: u32, slow: f64) -> std::sync::mpsc::Rece
         else {
             return;
         };
+        let mut backoff = Backoff::default();
         while Instant::now() < deadline {
             if find_window(&conn, root, atom, pid).is_some() {
                 tx.send(Instant::now()).ok();
                 return;
             }
-            std::thread::sleep(Duration::from_millis(100));
+            backoff.wait();
         }
     });
     rx
@@ -312,17 +315,19 @@ pub fn grab(display: &str, pid: u32, slow: f64) -> Result<Image> {
         .map_err(|e| e.to_string())?
         .atom;
     let deadline = Instant::now() + Duration::from_secs_f64(WINDOW_WAIT_SECS * slow);
+    let mut backoff = Backoff::default();
     let window = loop {
         if let Some(w) = find_window(&conn, root, atom, pid) {
             break w;
         }
         ensure!(Instant::now() < deadline, "no viewable window for pid {pid} on {display}");
-        std::thread::sleep(Duration::from_millis(100));
+        backoff.wait();
     };
     let geometry = conn.get_geometry(window).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
     // A window that hasn't presented a frame yet reads back as all zeros,
     // which no theme paints; a loaded machine (lavapipe on CI) can get there.
     let deadline = Instant::now() + Duration::from_secs(3);
+    let mut backoff = Backoff::default();
     let image = loop {
         let image = conn
             .get_image(ImageFormat::Z_PIXMAP, window, 0, 0, geometry.width, geometry.height, !0)
@@ -332,7 +337,7 @@ pub fn grab(display: &str, pid: u32, slow: f64) -> Result<Image> {
         if image.data.as_chunks::<4>().0.iter().any(|px| px[..3] != [0, 0, 0]) || Instant::now() >= deadline {
             break image;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        backoff.wait();
     };
     ensure!(image.depth >= 24, "unexpected window depth {}", image.depth);
     let mut data = Vec::with_capacity(geometry.width as usize * geometry.height as usize * 3);

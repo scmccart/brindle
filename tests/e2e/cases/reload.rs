@@ -63,7 +63,7 @@ pub fn config_editor_local(ctx: &Ctx) -> Result<Outcome> {
         .default_profile("Away")
         .env("VISUAL", r#"sh -c 'echo editing "$0"; sleep 60'"#)
         .action("open_config")
-        .wait_for("editing")
+        .dump_when("editing")
         .dump_at(6.0)
         .run()?;
     ensure!(out.dump.tabs.len() == 2, "tabs: {:?}", out.dump.tabs);

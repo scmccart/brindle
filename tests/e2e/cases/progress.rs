@@ -79,6 +79,7 @@ pub fn clears_at_prompt(ctx: &Ctx) -> Result<Outcome> {
         .profile("Shell")
         .send(&integrated(ctx))
         .send(&running)
+        .dump_when("--- progress tab=1 state=normal percent=40")
         .dump_at(5.0)
         .run()?;
     expect_progress(&out, &["tab=1 state=normal percent=40"], "while the program runs")?;

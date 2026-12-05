@@ -197,7 +197,7 @@ pub fn unknown_profile(ctx: &Ctx) -> Result<Outcome> {
 /// `brindle --attach ID` beside the running Brindle opens that detached
 /// session there.
 pub fn attach(ctx: &Ctx) -> Result<Outcome> {
-    Run::new(ctx, "first").keep_detached().profile("Shell").send("echo attach-$((1+1))\r").wait_for("attach-2").dump_at(4.0).run()?;
+    Run::new(ctx, "first").keep_detached().profile("Shell").send("echo attach-$((1+1))\r").dump_when("attach-2").dump_at(4.0).run()?;
     let helper = ctx.helper.clone();
     let server_dir = ctx.server_dir.clone();
     let listed = Command::new(&helper)

@@ -32,6 +32,12 @@ brindle --send 'echo hi\r' --wait-for 'hi' --action split_zone_right --key ctrl-
 
 `--key` goes through the keymap and focus as a real key does; `--action` bypasses the keymap. The dump is line-oriented (`--- grid`, `--- zones`, `--- focus`, `--- wait-for timeout "TEXT"`), so a failed run says which wait failed.
 
+**A positive check ends when its state shows** (`dump_when`): a run whose checks are all of a state that stays once reached dumps as soon as the dump holds it, its `dump_at` the deadline, and its waits name texts only the step before each produces, since a ready-paced run runs the step after a wait at once:
+
+```rust
+Run::new(ctx, "run").send("echo ready-$((1+1))\r").dump_when("ready-2").dump_at(20.0).run()?;
+```
+
 **A hermetic case:** its own config, `BRINDLE_STATE_DIR` and `BRINDLE_SERVER_DIR` (under `/tmp`, because socket paths must fit 108 bytes), `BRINDLE_NO_SCOPE=1`, artifacts kept in `target/tmp/e2e/<case>/`, the server stopped afterwards, and a role still running fails the case.
 
 **Time passed in, so nothing sleeps:**
@@ -88,6 +94,8 @@ fn bursts_are_paced_after_four_quick_updates() {
 
 - **`sleep(2)` before an assertion, or extra `--step-interval` padding.** Instead: `--wait-for`, or poll the condition (R7).
 - **Raising a timeout that passing runs also wait for.** Instead: a wait that ends when the condition holds (R9).
+- **A fixed `dump_at` for a positive check**, which every passing run waits out. Instead: `dump_when` on the state the check reads, `dump_at` its deadline (R7). Absence checks, captures and timeline events keep the fixed schedule.
+- **A wait for a text that was already there** (an agent's `turn=ended:end_turn` from the last turn, the command line's own echo). It holds before the step's effect, and in a ready-paced run lets the next step run too early. Instead: a text only that step produces, such as a new entry number or `$((1+1))`'s output (R8, R9).
 - **"Rerun until green" as the fix.** Instead: an issue, a reproduction, a cause, before and after numbers (R9, R10).
 - **A shell script that launches Brindle and greps its output.** Instead: an e2e case (R13).
 - **Expected colours copied from a built-in theme.** Instead: the `e2e` theme (R6).

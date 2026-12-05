@@ -394,9 +394,11 @@ fn self_test_wants_fake_agent() -> Result {
 fn self_test() -> i32 {
     let tests: &[(&str, SelfTest)] = &[
         ("shards", common::self_test_shard),
+        ("backoff", common::self_test_backoff),
         ("scaled waits", wait::self_test),
         ("dump after the last step", brindle::self_test_dump_after_last_step),
         ("dump parsing", brindle::self_test_dump),
+        ("ready-paced runs", brindle::self_test_ready),
         ("session listing", brindle::self_test_list),
         ("query parsing", query::self_test),
         ("cell rectangles", capture::self_test),
