@@ -9,22 +9,18 @@
 //! - [`throttle`] and [`retry_busy_exec`] sleep, but are no waits: the first
 //!   is a slow reader's stimulus, the second a bounded retry of a proven OS
 //!   transient (`testing R9`).
-//! - [`skip`] records a test that skipped for want of a capability, and fails
-//!   it where `BRINDLE_TEST_REQUIRE` says the capability must be there.
+//! - [`skip_without_switch`] skips a test the helper under test has no fault
+//!   switch for, through `capability.rs`'s [`skip`].
 
-use std::fs::OpenOptions;
-use std::io::{self, Write as _};
-use std::path::Path;
+use std::io;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::capability::{Capability, skip};
+
 /// The variable whose positive number scales every [`limit`] (default 1).
 pub const SLOW_VAR: &str = "BRINDLE_TEST_SLOW";
-
-/// The variable that lists, comma-separated, the [`Capability`] names whose
-/// [`skip`] fails the test instead.
-pub const REQUIRE_VAR: &str = "BRINDLE_TEST_REQUIRE";
 
 /// How often [`eventually`] and [`until`] look again.
 const POLL: Duration = Duration::from_millis(20);
@@ -147,90 +143,6 @@ pub fn retry_busy_exec<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Resul
     }
 }
 
-/// What a test may find missing on a machine, and skip for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Capability {
-    /// A user manager that makes `systemd-run --user --scope` scopes.
-    Scopes,
-    /// The packaged ConPTY (`conpty.dll`) beside the test helper.
-    PackagedConpty,
-    /// A helper build that honours a fault switch (a debug build): ask it
-    /// with `--list-fault-switches` ([`skip_without_switch`]).
-    FaultSwitches,
-    /// An elevated test process (Windows), for what only an elevated
-    /// process makes: the protected directories of an elevated server.
-    Elevated,
-}
-
-impl Capability {
-    const ALL: [Capability; 4] = [
-        Capability::Scopes,
-        Capability::PackagedConpty,
-        Capability::FaultSwitches,
-        Capability::Elevated,
-    ];
-
-    /// Its name in [`REQUIRE_VAR`] and in `skipped.log`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Capability::Scopes => "scopes",
-            Capability::PackagedConpty => "packaged-conpty",
-            Capability::FaultSwitches => "fault-switches",
-            Capability::Elevated => "elevated",
-        }
-    }
-}
-
-/// The capabilities `value` (the variable's text, if set) requires, or the
-/// name it gives that isn't one.
-pub fn parse_required(value: Option<&str>) -> Result<Vec<Capability>, String> {
-    let Some(text) = value else {
-        return Ok(Vec::new());
-    };
-    text.split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(|name| {
-            Capability::ALL.into_iter().find(|capability| capability.name() == name).ok_or_else(|| {
-                let names: Vec<_> = Capability::ALL.iter().map(|capability| capability.name()).collect();
-                format!("{REQUIRE_VAR} names {name:?}, which isn't one of {}", names.join(", "))
-            })
-        })
-        .collect()
-}
-
-/// The capabilities [`REQUIRE_VAR`] requires, read once.
-fn required() -> &'static [Capability] {
-    static REQUIRED: OnceLock<Vec<Capability>> = OnceLock::new();
-    REQUIRED.get_or_init(|| parse_required(variable(REQUIRE_VAR).as_deref()).unwrap_or_else(|error| panic!("{error}")))
-}
-
-/// Records that the running test skips for want of `capability`, and why:
-/// a line `<test>\t<capability>\t<reason>` appended to
-/// `$CARGO_TARGET_TMPDIR/skipped.log` and written to stderr. The caller
-/// returns after it. Where [`REQUIRE_VAR`] names the capability it panics
-/// with the reason instead, since the machine was meant to have it.
-pub fn skip(capability: Capability, reason: &str) {
-    let test = thread::current().name().unwrap_or("<unnamed>").to_string();
-    if required().contains(&capability) {
-        panic!(
-            "{test} needs {} ({REQUIRE_VAR} requires it): {reason}",
-            capability.name()
-        );
-    }
-    let line = format!("{test}\t{}\t{}\n", capability.name(), reason.replace('\n', " "));
-    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join("skipped.log");
-    let written = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log)
-        .and_then(|mut file| file.write_all(line.as_bytes()));
-    if let Err(error) = written {
-        eprintln!("couldn't record the skip in {}: {error}", log.display());
-    }
-    eprint!("skipped: {line}");
-}
-
 /// The names in `--list-fault-switches`' output: one per line, blank lines
 /// ignored.
 pub fn parse_listing(text: &str) -> Vec<String> {
@@ -285,18 +197,6 @@ pub fn skip_without_switch(switch: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn required_capabilities_are_named_and_unknown_names_refused() {
-        assert_eq!(parse_required(None), Ok(vec![]));
-        assert_eq!(
-            parse_required(Some("scopes, packaged-conpty,fault-switches")),
-            Ok(vec![Capability::Scopes, Capability::PackagedConpty, Capability::FaultSwitches])
-        );
-        assert_eq!(parse_required(Some("elevated")), Ok(vec![Capability::Elevated]));
-        let error = parse_required(Some("scopes,nope")).unwrap_err();
-        assert!(error.contains("\"nope\"") && error.contains("fault-switches"), "{error}");
-    }
 
     #[test]
     fn a_listing_is_one_name_per_line() {
