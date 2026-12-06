@@ -945,16 +945,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 49f46435c438
 
-### local-server-close-zone
-- Asserts: close_zone ends the zone's program and leaves the tab with the other zone (no zones line, `left-zone` shown); quitting leaves that zone's session detached. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. close_zone reaches the session through the zone tree, a different entry from close_tab, and no staying case dispatches it against a server session (zones-close and windows-zones I settle MOVE). The client's `CLOSE` and the core's handling are the parts cited for local-server-close. A's reason is that nothing below composes the Workspace's zone close with a real core: the client-real-core harness.
-- Lower tier: `src/workspace/window_tests/live.rs::closing_a_zone_ends_its_program_and_quitting_leaves_the_other_detached` (Linux: a split tab whose zones are real sessions on a `RealCore`; Close Zone leaves one zone with no zones line and the left zone's output, the closed zone's session no longer listed and its program gone, the other listed attached; Close Window then leaves it detached, its program running). The Linux registration moved in e2e-move-down task 6.4; the Windows one stays in `win.rs` until the test has a Windows body (PowerShell) run in the Windows job.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: aea3a512c72b
-
 ### local-server-close-window
 - Asserts: closing the window from the window manager (`WM_DELETE_WINDOW`, on Windows `WM_CLOSE`) quits without asking and leaves the program running detached.
 - Verdict: KEEP
@@ -964,16 +954,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 76366a434777
-
-### local-server-close-command
-- Asserts: a `-e` launch's program ends when close_window quits Brindle, and no session is left. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. `-e` becoming a command tab is held on Linux by staying cases that launch with a command (shell-script-line-zsh and -fish, KEEP, run `brindle` with `-e`), and the policy is `Closing::new(command_override.is_some())` in `spawn_request` (src/terminal/mod.rs). The client closes rather than detaches such a session on quit: `src/server/client/session.rs::quitting_leaves_each_session_once_and_the_flush_writes_it`. No staying case quits with a command tab, so the join (Workspace::quit with a command tab on a real core) needs a test, which a Workspace with a real core can run.
-- Lower tier: `src/workspace/window_tests/live.rs::a_command_tabs_program_ends_when_its_window_closes` (Linux: a launch request with a command, its session real on a `RealCore`; Close Window, which runs `Workspace::quit`, leaves no session listed and the program gone). The Linux registration moved in e2e-move-down task 6.4; the Windows one stays in `win.rs` until the test has a Windows body (PowerShell) run in the Windows job.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 11f9e614cead
 
 ### local-server-reattach-quit
 - Holds the composed path: a local terminal, Linux and Windows (`testing R19`)
@@ -1117,16 +1097,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 276edd6e082b
 
-### local-server-layout-live
-- Asserts: with Brindle killed (no DETACH), both of a split's sessions are listed with one layout naming both keys, sent live by SET_LAYOUT. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The kill only makes sure no DETACH carries the layout, which a test can do by dropping the connection. The client's sending is `src/server/client/session.rs::layouts_are_sent_once_per_change_and_only_on_protocol_3`, the core's keeping `remote-agent/tests/core.rs::the_latest_set_layout_outlives_its_client_and_the_core`. The join, the Workspace's once-a-second recorder calling `send_layouts` on a real core, is run by no staying case; a Workspace test with real sessions runs one tick of it.
-- Lower tier: `src/workspace/window_tests/live.rs::a_split_tabs_layout_reaches_its_sessions_while_brindle_runs` (Linux: a split tab whose zones are real sessions on a `RealCore`; one `Workspace::send_layouts`, the recorder tick's call, then the window's connection cut with nothing sent (`Connection::sever`, `cfg(test)`), and a second connection lists both sessions detached with one layout, a horizontal split naming both keys). The Linux registration moved in e2e-move-down task 6.4; the Windows one stays in `win.rs` until the test has a Windows body (PowerShell) run in the Windows job.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8c73e08ac2c8
-
 ### local-server-palette
 - Asserts: in a second launch, the sessions palette lists the first launch's detached sessions; ctrl-shift-delete kills the highlighted (newest), enter attaches the next (its output shows), and an empty palette has no rows.
 - Verdict: KEEP
@@ -1208,16 +1178,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
-
-### local-server-reused-id
-- Asserts: after the holder then the core are killed, the next core gives a new tab's session the lost one's id; input to and closing of the lost tab reach nothing, and the new tab's program runs on, attached. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The client's guarantee is `src/server/client/connection.rs::a_lost_session_handle_never_reaches_the_session_that_reused_its_id`, against a fake link. A real core reusing the id and the Workspace's actions on the lost tab are run by no staying case; a Workspace test over a real core makes them.
-- Lower tier: `src/workspace/window_tests/live.rs::a_lost_tabs_input_and_close_never_reach_the_session_that_reused_its_id` (Linux: a tab whose session is real on a `RealCore`; the core and then its holder killed, the tab told `Session lost:` once the client has reconnected to a core it started, a new tab's session on the same connection given the lost one's id; the lost tab typed into and closed, then the new tab's program shows none of it, runs on, and is the core's only session, attached). The Linux registration moved in e2e-move-down task 6.4; the Windows one stays in `win.rs` until the test has a Windows body (PowerShell) run in the Windows job.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 95c61fbdba88
 
 ### local-server-no-core-back
 - Asserts: with the core and holder killed while the server directory can't be read, the tab's lost line says no server came back within 15 s and names `Permission denied`. Linux only.
@@ -1631,16 +1591,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: dd60afa3bda8
 
-### windows-title-child
-- Asserts: under the console's default title, the tab is named `PING` while ping runs under pwsh and `pwsh` once it exits; a manual title from rename_tab survives a later OSC 2; clearing the manual title brings back the OSC 2 title `auto-title`.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. The parts are tested on Windows: `src/terminal/process.rs::detection_names_the_newest_descendant_and_reads_its_elevation` (newest descendant, console hosts skipped), `src/terminal/process.rs::a_look_at_this_machine_finds_this_process` (a real Toolhelp look), and the title rule `src/workspace.rs::title_refresh_automatic_manual_and_clear` (manual wins, blank clears). The join is the title tick in `Workspace::new` (src/workspace.rs: a 1 s background timer, `process::detect` on the background executor, `set_detected`, `refresh_title`), fed a real session's pid. A's stay reasons (the real process tree; the console host's OSC 2 passing through ConPTY) are real processes and a real ConPTY, which a Workspace test with a real local session on a real core runs too; the runs need no window, pixels or second launch. No staying Windows case runs rename_tab, so `rename` and `clear-rename` need the same test, not a staying case.
-- Lower tier: the `PING` and `pwsh` runs, `src/workspace/window_tests/live.rs::a_tab_under_the_consoles_default_title_is_named_after_its_newest_program` (`cfg(windows)`: a Workspace whose tab is a real PowerShell session on a `RealCore`; the console's default title set, `ping -n 6`, the title tick run on the test's clock until the tab is `PING`, then `pwsh`); the `rename` and `clear-rename` runs, `src/workspace/window_tests/fed.rs::a_renamed_tab_keeps_its_title_until_cleared` (a fed tab, not platform-gated: Rename Tab with `  server  ` kept over a later OSC 2, a blank rename bringing the OSC 2 title back). Written in e2e-move-down task 6.4 on Linux; the `cfg(windows)` test is for the Windows job to run and break-check before this registration goes.
-- Harness: workspace-session, client-real-core, workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: ca20acf9695e
-
 ### windows-pwsh-integration
 - Holds the composed path: a local terminal, Windows (`testing R19`)
 - Asserts: Brindle's PowerShell script loaded by the README's line under a user `prompt`, in PowerShell 7 and 5.1. The prompt still draws, select_last_output selects `code=3`, `$LASTEXITCODE` survives the prompt, jump_to_previous_prompt shows `MYPROMPT> 1..60` at the top, a new tab starts in the reported `C:\Windows`, and a second launch restores both tabs with the live shell still there.
@@ -1682,16 +1632,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 25c22e348b8a
 
-### windows-zones
-- Asserts: split right, split down, focus left gives `count=3 active=1` with the three rects, and session.toml records the split and active leaf; a relaunch restores the same three zones, active 1, the screen reattached, and the palette lists Split Terminal Right and Close Zone with keys; split then close_zone leaves no zones line.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps the split and restore runs for "more than one launch with the ConPTY sessions kept detached and reattached". That chain on Windows is held by staying cases: local-server-layout (Windows too) splits, quits with both zones' sessions detached, relaunches and gets the split back reattached (`count=2 active=2`, `right-6` on screen), and local-server-reattach-quit restores a recorded tab from session.toml and reattaches it. What this case adds is platform-free: the nested 3-zone tree with a non-default active leaf going through session.toml (`src/session.rs::zone_tree_round_trip_and_fallbacks`, a nested tree, runs on Windows), its rects (`src/zone_tree.rs::tree_split_remove_and_rects`), `ZoneTreeView::from_restored` describing it, the palette rows, and close_zone's removal. A zone-tree test restoring that tree and a Workspace test that splits and closes would fail for the same regressions.
-- Lower tier: not platform-gated, so run in the Windows job's `cargo test`: `src/workspace/window_tests/started.rs::a_split_tab_recorded_and_restored_keeps_its_three_zones_and_its_active_one` (split right, split down, focus left: `count=3 active=1` with the three rects; the window's snapshot as state-file text holds `split = "horizontal"` and `active = true`; a window restored from it has the same three zones, zone 1 active, a terminal started for each), `split_right_and_down_then_focus_left_and_right_move_input_between_the_zones` (the same split and focus, input reaching zone 1), `a_closed_or_ended_zone_leaves_its_sibling_and_a_closed_split_tab_leaves_the_other_tab` (split then close_zone: no zones line, zone 1's output kept), and `src/workspace/window_tests.rs::a_terminal_tabs_palette_lists_its_commands_with_their_keys` (Split Terminal Right and Close Zone with their keys); the nested tree through the file is also `src/session.rs::zone_tree_round_trip_and_fallbacks`. The restored screen (`zone1-left`, the ConPTY sessions reattached by a relaunch) is held by local-server-layout and local-server-reattach-quit (KEEP, Windows too). Written in e2e-move-down task 6.4; the Windows job runs them before this registration goes.
-- Harness: zone-tree, workspace-session, workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9f5e709b801a
-
 ### windows-elevated-instances
 - Asserts: an elevated and an unelevated Brindle with no state dir run at once, each an instance with its own session.toml. The elevated one's `state-elevated` is protected for Administrators and SYSTEM, and a planted unprotected one is set aside with its file. The unelevated window shows its tab with no config line and no badge.
 - Verdict: KEEP
@@ -1700,17 +1640,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 8390171b04f2
-
-### windows-elevation-badge
-- Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Token reading is tested against real processes on Windows (`src/terminal/process.rs::reads_this_processes_elevation`), detection with elevation in `src/terminal/process.rs::detection_names_the_newest_descendant_and_reads_its_elevation`, and the badge from an elevation in `src/terminal/mod.rs::a_detected_elevation_badges_a_terminal_over_its_context`. The missing join is the title tick reading a real session's program and setting the tab's badge, which a Workspace test with a real local session makes; on the elevated CI runner the test process, its core and holder, and so the program, are elevated as Brindle's are. A's "no lower test reads a real elevated process" is a test not written yet. No staying Windows case shows the badge (windows-elevated-instances checks only its absence).
-- Lower tier: `src/workspace/window_tests/live.rs::a_tab_whose_program_runs_elevated_shows_the_privileged_badge` (`cfg(windows)`, as the elevation is Windows' alone: a Workspace whose tab is a real PowerShell session on a `RealCore`; once the title tick has named the tab `pwsh` under the console's default title, the badge line `tab=1 kind=privileged label="Administrator" draw=icon` when this process is elevated, and no badge when it isn't). Written in e2e-move-down task 6.4 on Linux; for the Windows job to run and break-check before this registration goes.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 7ff732b1e684
+- Hash: 3949d0abeff5
 
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -1722,7 +1652,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 1be1c47a0dd6
+- Hash: 16bff99c4006
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
