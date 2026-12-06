@@ -520,16 +520,10 @@ pub(super) fn recorded(received: &Path, method: &str) -> bool {
     text.lines().any(|line| line.contains(&format!("\"method\":\"{method}\"")))
 }
 
-/// The steps that open `gate` (a fake agent's `wait-file`) from a Shell
-/// tab, so it opens after the steps before: a new tab the first time
-/// (`first`), tab 2 after that, its shell typing `touch`; then back to the
-/// agent's tab, the first, whose prompt input takes focus again.
-fn touch_from_shell<'a>(run: Run<'a>, gate: &Path, first: bool) -> Run<'a> {
-    from_shell(run, &format!("touch '{}'", gate.display()), first)
-}
-
-/// The steps that run `command` from a Shell tab, as [`touch_from_shell`]
-/// does, so it runs after the steps before.
+/// The steps that run `command` from a Shell tab, so it runs after the
+/// steps before: a new tab the first time (`first`), tab 2 after that, its
+/// shell typing `command`; then back to the agent's tab, the first, whose
+/// prompt input takes focus again.
 pub(super) fn from_shell<'a>(run: Run<'a>, command: &str, first: bool) -> Run<'a> {
     let run = if first { run.action("new_tab") } else { run.action("activate_tab_2") };
     run.send(&format!("{command}\r")).action("activate_tab_1")
@@ -1356,238 +1350,16 @@ pub fn split(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// An agent that refuses ACP version 1 (`-32022` with the versions it
-/// supports), and one that answers with version 2: each zone ends
-/// `state=failed session=ended` with the version message and a notice
-/// with the agent's standard error, never an exit status; the second is
-/// sent no `session/new`.
-pub fn acp_version(ctx: &Ctx) -> Result<Outcome> {
-    let cases = [
-        (
-            "refused",
-            r#"respond-error -32022 "Unsupported protocol version" {"requested":1,"supported":[2]}"#,
-            "only ACP v2",
-            "the agent supports ACP version 2; Brindle speaks 1",
-        ),
-        ("other", r#"respond {"protocolVersion":2,"agentCapabilities":{}}"#, "v2 only", "the agent speaks ACP version 2; Brindle speaks 1"),
-    ];
-    for (label, answer, stderr, says) in cases {
-        let received = ctx.dir.join(format!("{label}.jsonl"));
-        let profile = Script(vec![
-            format!("record {}", received.display()),
-            "expect initialize".into(),
-            answer.into(),
-            format!("stderr {stderr}"),
-            "expect session/new".into(),
-        ])
-        .profile(ctx, label)?;
-        let out = Run::new(ctx, label).config(&profile).agent("Fake").dump_when("session=ended").dump_at(5.0).run()?;
-        waited(&out)?;
-        ensure!(out.dump.agent_field("state") == Some("failed"), "{label}: agent {:?}", out.dump.agent);
-        ensure!(out.dump.agent.iter().any(|l| l.contains(says)), "{label}: no {says:?} in {:?}", out.dump.agent);
-        ensure!(
-            out.dump.agent.iter().any(|l| l.starts_with("entry ") && l.contains("notice") && l.contains(stderr)),
-            "{label}: no notice with the agent's standard error: {:?}",
-            out.dump.agent
-        );
-        ensure!(!out.dump.agent.iter().any(|l| l.contains("exited")), "{label}: an exit status: {:?}", out.dump.agent);
-        ensure!(!recorded(&received, "session/new"), "{label}: session/new was sent");
-    }
-    Ok(Outcome::Pass)
-}
-
-/// An agent that exits during a turn with a prompt waiting: the zone shows
-/// the exit, the waiting prompt is held and can't be sent again, and
-/// discard clears its row.
-pub fn exit(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let go = gate(ctx, "exit");
-    let profile = Script::ready(&received).prompt_held(&go).step("exit 3").profile(ctx, "exit")?;
-    let run = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("one")
-        .wait_for(WORKING)
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting \"two\"");
-    let out = touch_from_shell(run, &go, true)
-        .wait_for("state=exited:3")
-        .wait_for("queued held reason=agent-stopped resend=no \"two\"")
-        .action("agent_unqueue")
-        .dump_at(13.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(!out.dump.agent.iter().any(|l| l.starts_with("queued")), "discard cleared the row: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("status") == Some("error"), "agent: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one"], "sent: {:?}", prompts_sent(&received)?);
-    Ok(Outcome::Pass)
-}
-
-/// The input's text in the dump.
-fn input_text(out: &crate::brindle::Output) -> Option<&str> {
-    out.dump.input.as_ref().map(|i| i.text.as_str())
-}
-
 /// No queued row in the dump.
 fn no_queued_row(out: &crate::brindle::Output) -> Result {
     ensure!(!out.dump.agent.iter().any(|l| l.starts_with("queued")), "a queued row: {:?}", out.dump.agent);
     Ok(())
 }
 
-/// The prompt queue (design.md decision 11), in four runs:
-/// - `queue`: a prompt sent during a turn waits; remove takes it back; the
-///   next one waits in its place and a third is kept in the input; the
-///   turn's `end_turn` sends the waiting one.
-/// - `held`: a `max_tokens` ending holds the waiting prompt, leaving the
-///   input as it was; a new prompt is sent beside it; send again during
-///   that turn queues it, and the turn's end sends it.
-/// - `stop`: a stop holds the waiting prompt; the row's send-again button,
-///   from the keyboard, sends it while idle; a failed turn holds the next
-///   one, and the row's discard button clears it.
-/// - `restore`: a held prompt survives quit and restore, and nothing is
-///   sent again.
-pub fn queue(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let g1 = gate(ctx, "queue-1");
-    let profile = Script::ready(&received)
-        .prompt_held(&g1)
-        .step(says("A"))
-        .step(stop("end_turn"))
-        .step("expect session/prompt")
-        .step(says("B"))
-        .step(stop("end_turn"))
-        .profile(ctx, "queue")?;
-    let run = Run::new(ctx, "queue")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("one")
-        .wait_for(WORKING)
-        .send("gone")
-        .key("enter")
-        .wait_for("queued waiting \"gone\"")
-        .action("agent_unqueue")
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting \"two\"")
-        .send("three")
-        .key("enter");
-    let out = touch_from_shell(run, &g1, true).dump_when("agent \"B\"").dump_at(18.0).run()?;
-    waited(&out)?;
-    let entries = ["user \"one\"", "agent \"A\"", "user \"two\"", "agent \"B\""];
-    ensure!(out.dump.agent_entries() == entries, "queue: entries {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one", "two"], "queue: sent {:?}", prompts_sent(&received)?);
-    ensure!(input_text(&out) == Some("three"), "queue: the third prompt kept: {:?}", out.dump.input);
-    no_queued_row(&out)?;
-
-    let received = ctx.dir.join("held.jsonl");
-    let (g1, g2) = (gate(ctx, "held-1"), gate(ctx, "held-2"));
-    let profile = Script::ready(&received)
-        .prompt_held(&g1)
-        .step(stop("max_tokens"))
-        .prompt_held(&g2)
-        .step(stop("end_turn"))
-        .step("expect session/prompt")
-        .step(stop("end_turn"))
-        .profile(ctx, "held")?;
-    let run = Run::new(ctx, "held")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("one")
-        .wait_for(WORKING)
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting \"two\"");
-    let run = touch_from_shell(run, &g1, true)
-        .wait_for("queued held reason=stopped:max_tokens resend=yes \"two\"")
-        .send("three")
-        .key("enter")
-        .wait_for(WORKING)
-        .action("agent_resend")
-        .wait_for("queued waiting \"two\"");
-    let out = touch_from_shell(run, &g2, false)
-        .wait_for("user \"two\"")
-        .dump_when("turn=ended:end_turn")
-        .dump_at(24.0)
-        .run()?;
-    waited(&out)?;
-    let entries = ["user \"one\"", "user \"three\"", "user \"two\""];
-    ensure!(out.dump.agent_entries() == entries, "held: entries {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one", "three", "two"], "held: sent {:?}", prompts_sent(&received)?);
-    ensure!(input_text(&out) == Some(""), "held: the input untouched: {:?}", out.dump.input);
-    no_queued_row(&out)?;
-
-    let received = ctx.dir.join("stop.jsonl");
-    let g1 = gate(ctx, "stop-1");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step("expect session/cancel")
-        .step(stop("cancelled"))
-        .prompt_held(&g1)
-        .step(r#"respond-error -32603 "boom""#)
-        .profile(ctx, "stop")?;
-    let run = Run::new(ctx, "stop")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("one")
-        .wait_for(WORKING)
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting \"two\"")
-        .send("draft")
-        .key("escape")
-        .wait_for("queued held reason=cancelled resend=yes \"two\"")
-        .key("tab")
-        .key("enter")
-        .wait_for("user \"two\"")
-        .send("x")
-        .key("enter")
-        .wait_for("queued waiting \"draftx\"");
-    let out = touch_from_shell(run, &g1, true)
-        .wait_for("queued held reason=failed resend=yes \"draftx\"")
-        .key("tab")
-        .key("tab")
-        .key("enter")
-        .dump_at(26.0)
-        .run()?;
-    waited(&out)?;
-    no_queued_row(&out)?;
-    ensure!(out.dump.agent_field("turn") == Some("failed"), "stop: agent {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one", "two"], "stop: sent {:?}", prompts_sent(&received)?);
-    ensure!(input_text(&out) == Some(""), "stop: the input untouched: {:?}", out.dump.input);
-
-    let received = ctx.dir.join("restore.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step("expect session/cancel")
-        .step(stop("cancelled"))
-        .step(format!("wait-file {}", gate(ctx, "never").display()))
-        .profile(ctx, "restore")?;
-    let held = "queued held reason=cancelled resend=yes \"two\"";
-    let out = Run::new(ctx, "restore-1")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("one")
-        .keep_detached()
-        .wait_for(WORKING)
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting \"two\"")
-        .key("escape")
-        .dump_when(held)
-        .dump_at(9.0)
-        .run()?;
-    waited(&out)?;
-    let out = Run::new(ctx, "restore-2").config(&profile).restore().wait_for(held).dump_at(5.0).run()?;
-    waited(&out)?;
-    ensure!(prompts_sent(&received)? == ["one"], "restore: sent {:?}", prompts_sent(&received)?);
-    Ok(Outcome::Pass)
-}
-
 /// Quitting with an agent waiting on a permission and a prompt waiting
 /// asks nothing; the next launch restores the tab with both, and the
 /// first prompt isn't sent again.
-// Holds the join for: agent-permission-keys, agent-tool-restore, and agent-tool-page (docs/reference/e2e-audit-ledger.md).
+// Holds the join for: agent-permission-keys, agent-tool-restore, agent-tool-page, and agent-queue (docs/reference/e2e-audit-ledger.md).
 pub fn quit_restore(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let profile = Script::ready(&received)
@@ -2001,118 +1773,6 @@ pub fn session_title(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The dump's `--- usage` line, without its `--- `.
-fn usage_line(out: &crate::brindle::Output) -> Option<&str> {
-    out.dump.agent.iter().find(|line| line.starts_with("usage ")).map(String::as_str)
-}
-
-/// The dump's `--- session-info` line, without its `--- `.
-fn session_info_line(out: &crate::brindle::Output) -> Option<&str> {
-    out.dump.agent.iter().find(|line| line.starts_with("session-info ")).map(String::as_str)
-}
-
-/// How full the agent's context is and what the session has cost (OpenSpec
-/// change `agents-session-info`, decisions 5, 14 and 15), with an agent
-/// that reports usage once ready, as Claude's captured updates do:
-/// - 29,754 of 400,000 at $0.25 reads `7% context` (OpenSpec change
-///   `agents-ui-ai-elements`: the Context trigger, the cost in its card),
-///   at `level=normal`;
-/// - behind a gate, a `session_info_update` of `updatedAt` and Codex's
-///   thread status alone, then 340,000 of 400,000 with no cost and a
-///   `_meta` naming the model alone, turns it `level=high` and keeps the
-///   cost, and the `--- session-info` line holds the time, the status and
-///   the rate limits the first update gave beside the new model;
-/// - a relaunch that attaches the detached session shows the same lines,
-///   the agent not started again.
-pub fn usage_note(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let fuller = gate(ctx, "fuller");
-    let profile = Script::ready(&received)
-        .step(update(
-            r#"{"sessionUpdate":"usage_update","used":29754,"size":400000,"cost":{"amount":0.25,"currency":"USD"},"_meta":{"_claude/model":"m","_claude/rateLimit":{"status":"allowed"}}}"#,
-        ))
-        .step(format!("wait-file {}", fuller.display()))
-        .step(update(
-            r#"{"sessionUpdate":"session_info_update","updatedAt":"2026-11-28T19:05:19.463Z","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}"#,
-        ))
-        .step(update(r#"{"sessionUpdate":"usage_update","used":340000,"size":400000,"_meta":{"_claude/model":"n"}}"#))
-        .profile(ctx, "usage")?;
-    let low = "usage used=29754 size=400000 percent=7 cost=0.25 currency=\"USD\" level=normal label=\"7% context\"";
-    let high = "usage used=340000 size=400000 percent=85 cost=0.25 currency=\"USD\" level=high label=\"85% context\"";
-    let info = "session-info updated=\"2026-11-28T19:05:19.463Z\" info={\"_meta\":{\"codex\":{\"threadStatus\":{\"type\":\"idle\"}}}} \
-                usage={\"_meta\":{\"_claude/model\":\"n\",\"_claude/rateLimit\":{\"status\":\"allowed\"}}}";
-
-    let run = Run::new(ctx, "usage").config(&profile).agent("Fake").keep_detached().wait_for(READY).wait_for(low);
-    let out = touch_from_shell(run, &fuller, true).dump_when("level=high").dump_at(8.0).run()?;
-    waited(&out)?;
-    ensure!(usage_line(&out) == Some(high), "the usage line: {:?}", out.dump.agent);
-    ensure!(session_info_line(&out) == Some(info), "the session-info line: {:?}", out.dump.agent);
-
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for("level=high").dump_at(4.0).run()?;
-    waited(&out)?;
-    ensure!(usage_line(&out) == Some(high), "restored: {:?}", out.dump.agent);
-    ensure!(session_info_line(&out) == Some(info), "restored: {:?}", out.dump.agent);
-    ensure!(recorded_count(&received, "initialize") == 1, "the agent was started again");
-    Ok(Outcome::Pass)
-}
-
-/// The dump's lines that start with `start`, without their `--- `.
-fn lines_starting<'a>(out: &'a crate::brindle::Output, start: &str) -> Vec<&'a str> {
-    out.dump.agent.iter().filter(|line| line.starts_with(start)).map(String::as_str).collect()
-}
-
-/// The account's limits under the prompt input (OpenSpec change
-/// `agents-usage-claude`, decisions 3 and 6), with an agent that sends
-/// Claude's `_claude/rateLimit` once ready:
-/// - `five_hour` at 0.17 resetting in 3 h 20 min and `seven_day` at 0.81
-///   (`allowed_warning`) resetting in 2 days 5 hours, both computed from
-///   the case's clock as it writes the script, read `Week 81% · resets 2d`
-///   at `level=high`, with the overage as sent and a `--- limit` line per
-///   window, the weekly one `shown`;
-/// - behind a gate, a second update with `five_hour` at 0.92 moves the
-///   shown window to it, `5h 92% · resets 3h`.
-pub fn limits(ctx: &Ctx) -> Result<Outcome> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| format!("the clock is before 1970: {e}"))?
-        .as_secs();
-    let (five, week) = (now + 3 * 3_600 + 20 * 60, now + 2 * 86_400 + 5 * 3_600);
-    let rate_limit = |five_used: f64| {
-        format!(
-            r#"{{"sessionUpdate":"usage_update","used":29754,"size":400000,"_meta":{{"_claude/rateLimit":{{"status":"allowed_warning","resetsAt":{week},"rateLimitType":"seven_day","utilization":0.81,"overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{{"five_hour":{{"utilization":{five_used},"resetsAt":{five},"status":"allowed"}},"seven_day":{{"utilization":0.81,"resetsAt":{week},"status":"allowed_warning","surpassedThreshold":0.75}}}}}}}}}}"#
-        )
-    };
-    let received = ctx.dir.join("received.jsonl");
-    let nearer = gate(ctx, "nearer");
-    let profile = Script::ready(&received)
-        .step(update(&rate_limit(0.17)))
-        .step(format!("wait-file {}", nearer.display()))
-        .step(update(&rate_limit(0.92)))
-        .profile(ctx, "limits")?;
-
-    let weekly = "limits level=high label=\"Week 81% · resets 2d\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"";
-    // The first update's three lines, through one `--wait-for` (`\n` a line
-    // break to it): a wait that gives up fails the case at `waited`.
-    let first = format!(
-        r"{weekly}\n--- limit window=five_hour percent=17 resets={five} status=allowed\n--- limit window=seven_day percent=81 resets={week} status=warning shown\n"
-    );
-    let run = Run::new(ctx, "limits").config(&profile).agent("Fake").wait_for(READY).wait_for(&first);
-    let out = touch_from_shell(run, &nearer, true).dump_when("label=\"5h 92%").dump_at(7.0).run()?;
-    waited(&out)?;
-    let want = [
-        "limits level=high label=\"5h 92% · resets 3h\" overage=rejected using-overage=no overage-reason=\"org_level_disabled\"".to_string(),
-        format!("limit window=five_hour percent=92 resets={five} status=allowed shown"),
-        format!("limit window=seven_day percent=81 resets={week} status=warning"),
-    ];
-    let got = lines_starting(&out, "limit");
-    ensure!(got == want, "the limits lines: {got:?}, expected {want:?}");
-    let usage = usage_line(&out).unwrap_or_default();
-    ensure!(usage.ends_with("label=\"7% context\""), "the usage line: {usage:?}");
-    let at = |start: &str| out.dump.agent.iter().position(|line| line.starts_with(start));
-    ensure!(at("usage ") < at("limits ") && at("limits ") < at("session-info "), "the order: {:?}", out.dump.agent);
-    Ok(Outcome::Pass)
-}
-
 /// Renaming an agent's tab renames its conversation (OpenSpec change
 /// `agents-session-info`, decision 8):
 /// - an agent that offers `sessionCapabilities.title` gets
@@ -2251,39 +1911,6 @@ pub fn settings_profiles(ctx: &Ctx) -> Result<Outcome> {
     ensure!(config.matches(AGENT_TABLE).count() == 1, "the agent's table changed:\n{config}");
     let at = |name: &str| config.find(&format!("name = \"{name}\""));
     ensure!(at("Agent") < at("Shell") && at("Shell").is_some(), "Agent isn't above Shell:\n{config}");
-    Ok(Outcome::Pass)
-}
-
-/// What the case sets `BRINDLE_TEST_SINK_PANIC` to, and the agent says.
-const SINK_PANIC: &str = "brindle-test-agent-panic";
-
-/// Brindle failing on an agent session's events (the fault switch
-/// `BRINDLE_TEST_SINK_PANIC`) lets go of the session: the zone stays and
-/// says it can't show the session (`state=broken`), and the session keeps
-/// running in the server.
-pub fn broken(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(says(SINK_PANIC))
-        .step(stop("end_turn"))
-        .step(format!("wait-file {}", gate(ctx, "never").display()))
-        .profile(ctx, "broken")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .keep_detached()
-        .env("BRINDLE_TEST_SINK_PANIC", SINK_PANIC)
-        .dump_when("state=broken")
-        .dump_at(6.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.tabs.len() == 1, "the zone stays: {:?}", out.dump.tabs);
-    // Let go, not ended: still running in the server after the quit.
-    let listed = crate::brindle::listed_sessions(ctx)?;
-    ensure!(listed.len() == 1 && !listed[0].1, "the agent session isn't listed detached: {listed:?}");
-    crate::brindle::hang_up_detached(ctx)?;
     Ok(Outcome::Pass)
 }
 
@@ -2775,36 +2402,6 @@ pub(super) fn logins_sent(received: &Path) -> Result<Vec<String>> {
         }
     }
     Ok(methods)
-}
-
-/// `-p hi` to an agent needing a login: the prompt input shows `hi`
-/// read-only (`first="hi"`) through the login, and `hi` is sent once when
-/// the agent is ready.
-pub fn first_prompt_after_login(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let go = gate(ctx, "logged-in");
-    let profile = Script::login_at_start(&received, TWO_LOGINS)
-        .step("expect authenticate")
-        .step(format!("wait-file {}", go.display()))
-        .step("respond {}")
-        .then_hello()
-        .profile(ctx, "first")?;
-    let run = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for("prompt status=disabled first=\"hi\"")
-        .key("tab")
-        .key("space")
-        .key("tab")
-        .key("enter")
-        .wait_for(LOGGING_IN);
-    let out = touch_from_shell(run, &go, true).dump_when(&answered()).dump_at(14.0).run()?;
-    waited(&out)?;
-    ensure!(prompts_sent(&received)? == ["hi"], "sent: {:?}", prompts_sent(&received)?);
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(!out.dump.agent.iter().any(|l| l.contains(" first=")), "still waiting: {:?}", out.dump.agent);
-    Ok(Outcome::Pass)
 }
 
 /// Closing a zone whose agent logs in asks nothing (a login is no turn),

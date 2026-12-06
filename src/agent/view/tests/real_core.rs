@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use gpui::TestAppContext;
 use parking_lot::Mutex;
 use serde_json::Value;
 
@@ -33,6 +34,12 @@ use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
 use crate::server::{AgentLink, AgentStart, Host, SessionSink, Unsupported};
 use crate::test_support::wait::eventually;
 use brindle_remote_protocol::RequestId;
+
+/// Task 3.5's: the prompt queue, an agent's failure and exit, and a
+/// broken sink.
+mod sessions;
+/// Task 3.5's: usage and rate limits, live and after an attach.
+mod usage;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;
@@ -109,6 +116,36 @@ fn no_connect() -> Connect {
     Box::new(|_: Host, _: AgentStart, _: Sink| -> Result<Box<dyn Requests>, Unsupported> {
         panic!("the zone started another session")
     })
+}
+
+/// A zone's connect that starts each new session (a continue in a new
+/// session) on `connection`, as Brindle's starts it on the process's
+/// connection to the host, its transcript going through a [`Tap`] noting
+/// into `kinds` and `ran`.
+fn connect_on(connection: Arc<Connection>, kinds: Kinds, ran: Arc<AtomicBool>) -> Connect {
+    Box::new(move |_: Host, start: AgentStart, sink: Sink| -> Result<Box<dyn Requests>, Unsupported> {
+        let AgentStart::Spawn(request) = start else { panic!("the zone attached a session") };
+        let tap = Tap { sink, kinds: kinds.clone(), ran: ran.clone() };
+        let connection = connection.clone();
+        let session = crate::server::client::Session::start_agent_with(move || Ok(connection), request(), Box::new(tap));
+        Ok(Box::new(AgentLink::of(session)))
+    })
+}
+
+/// How a test's zone is set up.
+struct Setup<'a> {
+    /// The launch's first prompt.
+    first: Option<&'a str>,
+    /// The app's config `[agent]` table (`None`: the defaults).
+    agent: Option<&'a str>,
+    /// The config's profiles: the agent profile `Fake` a continue runs.
+    profile: String,
+    /// Whether a continue in a new session starts one ([`connect_on`]),
+    /// else the test fails if the zone starts another session.
+    respawns: bool,
+    /// The marker whose arrival in an event panics the zone's sink, as the
+    /// fault switch `BRINDLE_TEST_SINK_PANIC` makes it.
+    fault: Option<&'a str>,
 }
 
 /// What a script's agent records it was sent, and where its gates are:
@@ -222,30 +259,46 @@ impl Real {
         first: Option<&str>,
         agent: Option<&str>,
     ) -> Self {
+        let zone = Setup { first, agent, profile: FAKE_PROFILE.to_string(), respawns: false, fault: None };
+        Self::start(core, files, request, zone)
+    }
+
+    /// As [`Real::with_request`], the zone as `zone` says.
+    fn start(core: RealCore, files: Files, request: crate::agent::spawn::AgentSpawnRequest, zone: Setup) -> Self {
         let mut app = app();
-        let config = match agent {
-            Some(keys) => format!("[agent]\n{keys}\n\n{FAKE_PROFILE}"),
-            None => FAKE_PROFILE.to_string(),
+        let config = match zone.agent {
+            Some(keys) => format!("[agent]\n{keys}\n\n{}", zone.profile),
+            None => zone.profile.clone(),
         };
         set_config(&config, &mut app);
         let connection = core.connect(&format!("zone-{}", std::process::id()), OFFER);
-        let (sink, feed) = Sink::with_fault(None);
+        let (sink, feed) = Sink::with_fault(zone.fault.map(|marker| marker.as_bytes().to_vec()));
         let (kinds, ran) = (Kinds::default(), Arc::new(AtomicBool::new(false)));
         let tap = Tap { sink, kinds: kinds.clone(), ran: ran.clone() };
         let session = core.spawn_agent_with(&connection, request, Box::new(tap));
-        let first = first.map(|text| crate::FirstPrompt::new(text.to_string()).unwrap());
+        let first = zone.first.map(|text| crate::FirstPrompt::new(text.to_string()).unwrap());
+        let connect = match zone.respawns {
+            true => connect_on(connection.clone(), kinds.clone(), ran.clone()),
+            false => no_connect(),
+        };
         let agent = app.new(|cx| {
             let requests = Box::new(AgentLink::of(session)) as Box<dyn Requests>;
             let model = ChatModel::new("Fake", first);
-            Agent::from_parts(model, feed, Some(requests), "fake-acp".into(), Host::Local, None, no_connect(), cx)
+            Agent::from_parts(model, feed, Some(requests), "fake-acp".into(), Host::Local, None, connect, cx)
         });
+        let (view, cx) = Self::window(&mut app, &agent);
+        Self { core, connection, files, kinds, ran, agent, view, cx }
+    }
+
+    /// A test window showing `agent`'s zone, focused.
+    fn window(app: &mut TestAppContext, agent: &Entity<Agent>) -> (Entity<AgentView>, &'static mut VisualTestContext) {
         let zone = agent.clone();
         let (view, cx) = app.add_window_view(|window, cx| AgentView::new(zone, Theme::default(), None, window, cx));
         let cx: &'static mut VisualTestContext = Box::leak(Box::new(cx.clone()));
         let handle = view.read_with(cx, |view, cx| view.focus_handle(cx));
         cx.update(|window, _| window.focus(&handle));
         cx.run_until_parked();
-        Self { core, connection, files, kinds, ran, agent, view, cx }
+        (view, cx)
     }
 
     /// The zone's dump lines, as `--dump-screen-after` prints them for zone
@@ -1187,5 +1240,33 @@ fn a_prompt_held_for_a_login_is_sent_again_after_it() {
     assert_eq!(real.prompts_sent(), ["one", "two"]);
     assert_eq!(real.sent("session/new"), 1, "the same session");
     assert_eq!(entries(&dump).first().map(String::as_str), Some("user \"one\""), "the failed turn kept: {dump}");
+    real.stop();
+}
+
+/// `agent-first-prompt-after-login`: a launch's first prompt to an agent
+/// whose `session/new` needs a login shows read-only in the disabled input
+/// (`first="hi"`) through the login: tab, space, tab, enter chooses the
+/// first method, and once the agent answers `authenticate` (a gate) and is
+/// ready, `hi` goes once through the client and is answered.
+#[test]
+fn a_first_prompt_waits_through_a_login_and_goes_once_ready() {
+    let Some(mut real) = Real::new("first-after", Some("hi"), None, |files| {
+        let mut steps = login_at_start(files, TWO_LOGINS);
+        steps.extend(["expect authenticate".into(), wait_file(&files.gate("logged-in")), "respond {}".into()]);
+        steps.extend(then_hello());
+        steps
+    }) else {
+        return;
+    };
+    real.until(&[NEEDS_LOGIN, TWO_CHOICES, "--- prompt status=disabled first=\"hi\""]);
+    real.cx.simulate_keystrokes("tab space tab enter");
+    let dump = real.until(&[LOGGING_IN]);
+    assert!(dump.contains(" first=\"hi\""), "the first prompt waits through the login: {dump}");
+    assert_eq!(real.prompts_sent(), Vec::<String>::new());
+    real.open("logged-in");
+    let dump = real.until(&["agent \"Hello!\""]);
+    assert_eq!(entries(&dump), ["user \"hi\"", "agent \"Hello!\""], "{dump}");
+    assert!(!dump.contains(" first="), "still waiting: {dump}");
+    assert_eq!(real.prompts_sent(), ["hi"]);
     real.stop();
 }

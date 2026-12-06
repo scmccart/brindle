@@ -202,16 +202,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 4e08956ca98a
 
-### agent-first-prompt-after-login
-- Asserts: `-p hi` to an agent needing a login shows `hi` read-only (`first="hi"`) through the login, and `hi` is sent once when ready.
-- Verdict: MOVE
-- Why: The zone's rule is `src/agent/tests.rs::a_first_prompt_after_a_login_is_sent_if_unchanged`; the login join is carried by no staying case.
-- Lower tier: client-real-core fixture with the view fixture, a first prompt and the case's script.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0382523e17fd
-
 ### agent-login-close
 - Asserts: Close Zone on an agent that is logging in asks nothing; the tab closes and the agent ends on the server.
 - Verdict: MOVE
@@ -252,36 +242,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: c73b01218cf2
 
-### agent-acp-version
-- Asserts: an agent refusing ACP 1 and one answering version 2 each end `state=failed session=ended` with the version message and a notice holding the agent's stderr, no exit status; neither is sent `session/new`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A failed agent and an ended session from a real core through the client is a missing client-real-core harness; no staying case ends a session (the `EXIT` life event) under an agent zone, but a lower test can.
-- Lower tier: a client-real-core test with each script, asserting the phase, the message and the stderr notice.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d746d2599400
-
-### agent-exit
-- Asserts: an agent exiting with status 3 mid-turn with a prompt waiting: `state=exited:3`, the prompt held `agent-stopped resend=no`, Remove Queued Prompt clears the row, `status=error`, only `one` sent.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The zone's half is `src/agent/view/tests.rs::after_an_exit_send_again_is_unavailable_and_discard_clears_the_row` (send again unavailable after an exit, discard clearing the row and sending nothing). The agent here offers no continue, so its exit ends the session (`EXIT`); `agent-continue-not-restored`'s resume-capable agent keeps its session, so no staying case carries that event, nor a slot held at an exit. A missing client-real-core harness, not an e2e need.
-- Lower tier: a client-real-core test with the view fixture, playing the case's script.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 260f45a87fe3
-
-### agent-queue
-- Asserts: `queue`: a prompt during a turn waits, Remove takes it back, the next waits, a third stays in the input, `end_turn` sends the waiting one. `held`: `max_tokens` holds it `resend=yes`, a new prompt goes beside it, Send Again queues it. `stop`: escape holds it `cancelled`, the row's send again from the keyboard sends it, a failed turn holds the next and discard clears it. `restore`: a held prompt survives quit and relaunch, nothing sent again.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B SPLIT. Neither. The `queue`, `held` and `stop` runs carry `AGENT_UNQUEUE`, `AGENT_RESEND` and `AGENT_CANCEL` through the client to a real core, which no staying case does; the client's halves are `src/server/client/session.rs::a_queued_prompt_is_removed_and_a_third_refused` and `src/server/client/session.rs::a_cancel_holds_the_queued_prompt_which_is_resent_or_discarded` (a scripted core), the view's `src/agent/view/tests.rs::enter_during_a_turn_queues_and_with_the_slot_taken_keeps_the_text`, so a client-real-core test composes them (A's KEEP rests on the missing harness). B keeps `restore` for its second launch, but that link is held: `agent-quit-restore` quits with a prompt in the slot and asserts it restored by the relaunch, sending nothing again; held against waiting is the slot's content, folded by the same sink. Nothing must stay.
-- Lower tier: the `queue`, `held` and `stop` runs: a client-real-core test with the view fixture, playing each script and its keys. The `restore` run: parts, its relaunch held by `agent-quit-restore`.
-- Harness: client-real-core, view-fixture
-- Join held by: the `restore` run: agent-quit-restore (a slot restored by a relaunch, nothing sent again)
-- Confidence: low
-- Hash: 2aece35207d7
-
 ### agent-quit-restore
 - Asserts: quitting with an agent waiting on a permission and a prompt waiting asks nothing; the next launch restores the tab with the tool entry, the pending permission and the waiting prompt, and the first prompt isn't sent again.
 - Verdict: KEEP
@@ -289,7 +249,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
-- Holds the join for: agent-permission-keys, agent-tool-restore, and agent-tool-page (deleted as covered in parts, e2e-move-down)
+- Holds the join for: agent-permission-keys, agent-tool-restore, and agent-tool-page (deleted as covered in parts, e2e-move-down); agent-queue's `restore` run (a held prompt surviving a relaunch: its client half is `src/agent/view/tests/real_core/sessions.rs::a_held_prompt_is_held_again_after_another_client_attaches`, deleted in task 3.5)
 - Confidence: high
 - Hash: 4052300fe0dc
 
@@ -334,26 +294,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 61d69b13ef30
 
-### agent-usage
-- Asserts: usage of 29,754 of 400,000 at $0.25 reads `7% context` at `level=normal`; a session-info update and a fuller usage with no cost turn it `85%`, `level=high`, keeping the cost, and the `--- session-info` line merges both updates; a relaunch shows the same lines, the agent not started again.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B KEEP. Neither. A's join holders don't carry the value: `agent-turn` moves, and no staying case sends a `usage_update` or a session-info update, so the conversation's usage and details reach the zone through the client only at their defaults. B's second launch is a restore whose wiring `agent-quit-restore` and `agent-first-prompt`'s relaunch hold (a detached agent session attached again, nothing sent again); the usage in the replay is the server's, tested below by A's citations. A client-real-core test sending the updates and attaching again from a second client makes every assertion.
-- Lower tier: a client-real-core test playing the case's gated script, asserting the usage and session-info lines live and after an attach from another client.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 31b95bed9c91
-
-### agent-limits
-- Asserts: Claude's `_claude/rateLimit` with two windows, resets from the wall clock, dumps `Week 81% · resets 2d` at `level=high` with the overage and a `--- limit` line per window; a second update shows `5h 92% · resets 3h`; the order usage, limits, session-info.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holder, `agent-turn`, moves, and no staying case carries a usage update. The view passing the wall clock to the dump is what a view-fixture test fed resets relative to the clock checks (B's point); the update's crossing needs client-real-core as well, since `agent-usage`, which B named for it, moves here too.
-- Lower tier: view integration in `src/agent/view/tests.rs`: feed the rate-limit update with resets from the wall clock, read the view's dump, assert the lines; then the second; the crossing over client-real-core.
-- Harness: view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4d6cc934099d
-
 ### agent-session-rename
 - Asserts: renaming the tab `Build` sends one `session/set_title` with `Build` to an agent offering titles, and a later launch's sessions palette lists `agent · done · Build · updated 1970-01-01`; an agent not offering titles is sent nothing and its tab still reads `Build`.
 - Verdict: MOVE
@@ -374,22 +314,12 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: ff0a02345412
 
-### agent-broken
-- Asserts: with the sink-panic fault switch, the zone reads `state=broken`, its tab kept, and the session stays running on the server, listed detached.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. `src/server/client/session.rs::a_real_core_runs_an_agent_session_and_a_broken_one_stays_listed` makes the server half's assertions against a real core (the sink's panic breaks the session, which stays listed, detached), but it is `#[ignore]`d, so it covers nothing today; enabling it is the move, not a reason to keep the case.
-- Lower tier: that test, enabled in CI, its sink feeding an `Agent` to assert the broken state.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 60a357ec26ec
-
 ### agent-first-prompt-before-the-session-runs
 - Asserts: with the session start delayed after the core's answer, a launch's first prompt waits for the session to run, then goes once with no refusal.
 - Verdict: MOVE
 - Why: Judges: A PARTS, B MOVE. B. A's join for the start delay in a real run is `agent-prompt-before-the-attached-session-runs`, settled MOVE here, and `agent-first-prompt` runs the first prompt without the delay, the default the race needs widened. The race is in Brindle's client, which a client-real-core test with the delay passed in reaches.
-- Lower tier: a client-real-core test with the start delay passed in (not a process variable), an `Agent` with a first prompt: one prompt sent, no refusal.
-- Harness: client-real-core
+- Lower tier: a client-real-core test with the start delay passed in (not a process variable), an `Agent` with a first prompt: one prompt sent, no refusal. Not moved in task 3.5: the delay is read from `BRINDLE_TEST_SESSION_START_DELAY` inside the session thread (`client::session::run`), which a test may not set (`testing R7`), and no test-only hook can hold that thread between the core's answer and the running session; it needs the delay as an argument of the session's start, a production seam the `RealCore` fixture doesn't include.
+- Harness: client-real-core, other: the session start delay as an argument
 - Join held by: n/a
 - Confidence: medium
 - Hash: 8bd674c060a5
@@ -398,8 +328,8 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: a relaunch attaching the detached session with its start delayed: the input isn't ready while the replay shows the agent ready; once the session runs, enter sends `hi` once with no refusal.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. B. The relaunch restoring and attaching a detached agent session is held by `agent-first-prompt` and `agent-quit-restore`; what this case adds is the client's set-up window after an attach, widened by the fault switch, which a client-real-core test attaching from a second client reaches.
-- Lower tier: a client-real-core test: start the session from one client, attach from another with the start delay passed in, enter through the view fixture; one `hi` sent, no refusal.
-- Harness: client-real-core, view-fixture
+- Lower tier: a client-real-core test: start the session from one client, attach from another with the start delay passed in, enter through the view fixture; one `hi` sent, no refusal. Not moved in task 3.5, for `agent-first-prompt-before-the-session-runs`'s reason: the attach's start delay can only come from the process variable today.
+- Harness: client-real-core, view-fixture, other: the session start delay as an argument
 - Join held by: n/a
 - Confidence: low
 - Hash: ef74c490f9c6
@@ -499,7 +429,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: on Windows, as `agent-turn`: launch focus on the prompt, a draft not sent, enter sending once ready, three chunks as one entry, `done`, the input emptied and focused, one `session/prompt`.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. B. The Windows composed path (client, named pipe, Windows core and holder, events back to the zone) stays in `windows-agent-attach` (a typed prompt and its reply) and `windows-agent-prompt-stdin` (a first prompt and its reply), both KEEP. What this case alone carries on Windows is `Appended`, a kind whose handling is platform-neutral code; a client-real-core test run in the Windows `cargo test` job covers it.
-- Lower tier: the client-real-core test of `agent-turn`, run in the Windows job too (the helpers built there).
+- Lower tier: the client-real-core test of `agent-turn`, run in the Windows job too (the helpers built there): `src/agent/view/tests/real_core.rs::a_typed_prompt_goes_once_and_its_streamed_reply_is_one_entry`, which isn't platform-gated. Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
 - Harness: client-real-core, view-fixture
 - Join held by: n/a
 - Confidence: medium
@@ -519,7 +449,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: on Windows, `agent-permission-detail`'s runs: a pending permission shows its call's diff under either `tool_details`; allowed by tab, tab, enter, the row's state; content sent only in the request makes a tool entry.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. B. A is right that no staying Windows case carries a permission and its answer, but that join is platform-neutral events over the Windows transport, which `windows-agent-attach` holds; a client-real-core test in the Windows job carries the permission. The `request-only` run needs the reducer test named for `agent-permission-detail` first.
-- Lower tier: `remote-agent/src/acp/reduce/tools.rs::a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry` (written when `agent-permission-detail` moved), and a client-real-core test playing the case's scripts in the Windows job.
+- Lower tier: `remote-agent/src/acp/reduce/tools.rs::a_permission_for_a_call_never_sent_brings_its_content_in_a_new_entry` (written when `agent-permission-detail` moved), and a client-real-core test playing the case's scripts in the Windows job. Its registration is in `win.rs`, so the move is task 3.8's.
 - Harness: unit, client-real-core
 - Join held by: n/a
 - Confidence: medium
