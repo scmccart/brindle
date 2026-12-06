@@ -205,7 +205,6 @@ fn unix() -> Vec<Case> {
         display("cards-zone-gap", cards::zone_gap),
         display("cards-zone-ring", cards::zone_ring),
         display("tabs-strip-colors", tabs::strip_colors),
-        display("tabs-strip-keys", tabs::strip_keys),
         display("tabs-actions-keep-focus", tabs::actions_keep_focus),
         display("profile-menu-items", profile_menu::items),
         display("profile-menu-pick", profile_menu::pick),

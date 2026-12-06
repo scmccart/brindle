@@ -40,8 +40,28 @@ impl Window {
         this
     }
 
+    /// The window with `count` message-terminal tabs, the last active and
+    /// its terminal focused.
+    fn with_tabs(toml: &str, count: u32) -> Self {
+        let mut this = Self::new(toml);
+        for session in 2..=count {
+            this.ws.update_in(this.cx, |ws, window, cx| ws.launch_attach(session, Err(format!("tab {session}")), window, cx));
+        }
+        this.settle();
+        this.focus_terminal();
+        this
+    }
+
     fn settle(&mut self) {
         self.cx.run_until_parked();
+    }
+
+    /// The tabs' count, and which is active (from 0), from the dump's
+    /// `--- tab N "TITLE" (active)` lines.
+    fn tabs(&mut self) -> (usize, Option<usize>) {
+        let dump = self.dump();
+        let tabs: Vec<&str> = dump.lines().filter(|line| line.starts_with("--- tab ")).collect();
+        (tabs.len(), tabs.iter().position(|line| line.ends_with(" (active)")))
     }
 
     /// Gives focus to the active tab's terminal, as a launch does.
@@ -339,4 +359,31 @@ fn a_prompt_chosen_in_the_palette_takes_focus_and_gives_it_back() {
     assert_eq!(w.line("settings"), None);
     assert_eq!(w.focus(), "terminal");
     assert_eq!(w.line("tab 1").as_deref(), Some("\"renamed\" (active)"));
+}
+
+// ---- the tab strip (e2e `tabs-strip-keys`) ----
+
+/// `tabs-strip-keys`, with three tabs, the third active: `focus_tab_strip`
+/// puts focus on the strip without changing the tab; right from the last
+/// tab wraps to the first with focus staying on the strip; home goes to the
+/// first and escape gives focus back to its terminal; left goes to the
+/// previous and enter gives focus back.
+#[test]
+fn the_strips_keys_switch_tabs_and_enter_or_escape_leave_it() {
+    let mut w = Window::with_tabs(SHELL, 3);
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(2)), "terminal"), "three tabs, the third active");
+    w.action("focus_tab_strip");
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(2)), "tabs"), "after focus_tab_strip");
+    w.keys("right");
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(0)), "tabs"), "after right from the last tab");
+
+    let mut w = Window::with_tabs(SHELL, 3);
+    w.action("focus_tab_strip");
+    w.keys("home escape");
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(0)), "terminal"), "after home and escape");
+
+    let mut w = Window::with_tabs(SHELL, 3);
+    w.action("focus_tab_strip");
+    w.keys("left enter");
+    assert_eq!((w.tabs(), w.focus().as_str()), ((3, Some(1)), "terminal"), "after left and enter");
 }

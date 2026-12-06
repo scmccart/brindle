@@ -1604,16 +1604,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 28fd63677083
 
-### tabs-strip-keys
-- Asserts: focus_tab_strip puts focus on the strip without changing the tab; right from the last tab wraps to the first; home then escape returns focus to the terminal of the first; left then enter activates the previous tab and returns focus.
-- Verdict: MOVE
-- Why: The strip's key mapping and wrap are unit-tested (`ui/src/components/tabs.rs::arrows_move_over_enabled_triggers_and_wrap`, `src/workspace.rs::enter_and_escape_leave_the_strip`); activation and focus are Workspace state, reachable with tabs made by `launch_attach` as in `notify_outcomes_activate_matching_tabs_and_route_reports`.
-- Lower tier: view integration, `src/workspace.rs` tests: three message-terminal tabs, FocusTabStrip, simulate right/home/escape/left/enter; assert the active tab and the focused handle.
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: high
-- Hash: 6235e09ec308
-
 ### tabs-actions-keep-focus
 - Asserts: new_tab and close_tab leave focus in the active tab's terminal, and new_tab from the focused strip takes focus into the new tab's terminal.
 - Verdict: MOVE

@@ -1,9 +1,9 @@
 //! The tab strip: its colours (the window's chrome tokens, the faces apart
 //! with no pill behind them, each in its own terminal's colours with no
 //! line), its `+`
-//! drawn legibly, the strip as a keyboard stop (`focus_tab_strip`, then the
-//! tab list's arrows, home and end, and enter or escape back to the
-//! terminal), and tab actions leaving focus where it was. Pointer presses
+//! drawn legibly, and tab actions leaving focus where it was. (The strip as
+//! a keyboard stop is a `Workspace` test in
+//! `src/workspace/window_tests.rs`.) Pointer presses
 //! can't be posted on Linux, so a click on a tab or a button, and hovering
 //! for a tooltip, stay manual checks.
 
@@ -313,12 +313,6 @@ fn shell(run: Run) -> Run {
     run.profile("Shell").default_profile("Shell")
 }
 
-/// Three bash tabs, the third active: a new tab opens next to the active
-/// one and becomes active.
-fn three_tabs(run: Run) -> Run {
-    shell(run).action("new_tab").action("new_tab")
-}
-
 fn expect_active(out: &Output, count: usize, active: usize, what: &str) -> Result {
     let found = out.dump.tabs.iter().position(|(_, active)| *active);
     ensure!(
@@ -333,43 +327,6 @@ fn expect_active(out: &Output, count: usize, active: usize, what: &str) -> Resul
 fn expect_focus(out: &Output, place: &str, what: &str) -> Result {
     ensure!(out.dump.focus.as_deref() == Some(place), "{what}: focus {:?}, want {place}", out.dump.focus);
     Ok(())
-}
-
-/// `focus_tab_strip` puts focus on the strip without changing the tab;
-/// right from the last tab wraps to the first with focus staying on the
-/// strip; home goes to the first and escape gives focus back to its
-/// terminal; left goes to the previous and enter gives focus back.
-pub fn strip_keys(ctx: &Ctx) -> Result<Outcome> {
-    let out = three_tabs(Run::new(ctx, "focus")).action("focus_tab_strip").dump_at(step_time(3) + 1.0).run()?;
-    expect_active(&out, 3, 2, "after focus_tab_strip")?;
-    expect_focus(&out, "tabs", "after focus_tab_strip")?;
-
-    let out = three_tabs(Run::new(ctx, "right"))
-        .action("focus_tab_strip")
-        .key("right")
-        .dump_at(step_time(4) + 1.0)
-        .run()?;
-    expect_active(&out, 3, 0, "after right from the last tab")?;
-    expect_focus(&out, "tabs", "after right")?;
-
-    let out = three_tabs(Run::new(ctx, "home-escape"))
-        .action("focus_tab_strip")
-        .key("home")
-        .key("escape")
-        .dump_at(step_time(5) + 1.0)
-        .run()?;
-    expect_active(&out, 3, 0, "after home and escape")?;
-    expect_focus(&out, "terminal", "after escape")?;
-
-    let out = three_tabs(Run::new(ctx, "left-enter"))
-        .action("focus_tab_strip")
-        .key("left")
-        .key("enter")
-        .dump_at(step_time(5) + 1.0)
-        .run()?;
-    expect_active(&out, 3, 1, "after left and enter")?;
-    expect_focus(&out, "terminal", "after enter")?;
-    Ok(Outcome::Pass)
 }
 
 /// `new_tab` and `close_tab` leave focus in the active tab's terminal, and
