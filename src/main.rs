@@ -2881,6 +2881,12 @@ mod tests {
             (tab.profile, tab.with, tab.cwd),
             (1, LaunchWith::Agent { launched_in: here(), first, choose: None }, Some("/work/src".into()))
         );
+        // `-c` and `-r` ask the tab to choose its conversation
+        // (`agent-conversations-cli`).
+        for (args, choose) in [(["agent", "-c"], LaunchChoice::Last), (["agent", "-r"], LaunchChoice::List)] {
+            let Some(Opening::Tab(tab)) = parse(&args).opening(0, here()) else { panic!("{args:?} opens a tab") };
+            assert_eq!(tab.with, LaunchWith::Agent { launched_in: here(), first: None, choose: Some(choose) }, "{args:?}");
+        }
         #[cfg(any(target_os = "linux", windows))]
         assert!(matches!(parse(&["--attach", "7"]).opening(0, here()), Some(Opening::Attach(7))));
     }
