@@ -2444,8 +2444,9 @@ mod tests {
     /// buttons offer no split; two zones remain, focus on the login zone.
     /// The same key in the agent zone asks, so the keys reach the splits.
     /// The login zone is a message terminal put beside the agent zone as
-    /// `open_login_zone` puts its own, `login_for` naming the agent zone:
-    /// that one starts its program, which a test can't yet inject.
+    /// `open_login_zone` puts its own, `login_for` naming the agent zone;
+    /// the zone the agent's terminal login opens, its start the window's
+    /// `Starts`, is `workspace`'s `a_terminal_logins_zone_splits_with_nothing`.
     #[test]
     fn a_terminal_logins_zone_splits_with_nothing() {
         use crate::agent::test_support::{Zone, app, settle};

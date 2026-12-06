@@ -1575,6 +1575,11 @@ pub(super) const TERMINAL_CHOICE: &str = "--- login choice method=\"cli-login\" 
 /// running the profile's command with `login`; its exit 0 starts the agent
 /// again (the core's notice), which resumes the same conversation, and a
 /// prompt is answered there, the earlier turn kept.
+///
+/// Registered on Windows alone (`windows-agent-login-terminal`): on Linux
+/// it is the `Workspace` test
+/// `a_terminal_login_that_succeeds_restarts_the_agent_on_its_conversation`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn login_terminal(ctx: &Ctx) -> Result<Outcome> {
     let (first, second) = records(ctx);
     let env = ctx.dir.join("login.env");
@@ -1643,6 +1648,11 @@ pub fn login_terminal(ctx: &Ctx) -> Result<Outcome> {
 
 /// A terminal login whose program exits 1: its zone closes, the methods
 /// show again with the status, and the agent still needs a login.
+///
+/// Registered on Windows alone (`windows-agent-login-terminal-fails`): on
+/// Linux it is the `Workspace` test
+/// `a_terminal_logins_exit_closes_its_zone_and_decides_what_follows`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn login_terminal_fails(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let env = ctx.dir.join("login.env");
@@ -1668,41 +1678,6 @@ pub fn login_terminal_fails(ctx: &Ctx) -> Result<Outcome> {
         out.dump.agent
     );
     ensure!(!recorded(&received, "authenticate"), "a terminal method was sent to the agent");
-    Ok(Outcome::Pass)
-}
-
-/// A running terminal login: its zone sits right of the agent zone, the
-/// agent zone shows it running, and the login program got the method's
-/// `LOGIN_MODE` but not its `PATH`.
-pub fn login_terminal_env(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let env = ctx.dir.join("login.env");
-    std::fs::remove_file(&env).ok();
-    let agent = Script::login_at_start(&received, TERMINAL_LOGIN);
-    let login = [format!("wait-file {}", gate(ctx, "never").display())];
-    let profile = with_terminal_login(agent, &env, &login).profile(ctx, "env")?;
-    let scale = ctx.scale();
-    let recorded_env = env.clone();
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .call_at(1.0, move |_| scale.eventually(60.0, "the login program's environment", || recorded_env.exists()))
-        .wait_for(TERMINAL_CHOICE)
-        .key("tab")
-        .key("space")
-        .key("tab")
-        .key("enter")
-        .action("focus_zone_left")
-        .wait_for("--- login running method=\"cli-login\" \"Log in from the terminal\"")
-        .dump_at(9.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=1"), "zones: {:?}", out.dump.zones);
-    ensure!(out.dump.agent_field("state") == Some("login-required"), "agent: {:?}", out.dump.agent);
-    agent_has(&out, "prompt status=disabled")?;
-    let text = std::fs::read_to_string(&env).map_err(|e| format!("reading {}: {e}", env.display()))?;
-    ensure!(text.lines().any(|l| l == "LOGIN_MODE=device"), "LOGIN_MODE not applied: {text}");
-    ensure!(text.lines().any(|l| l.starts_with("PATH=")) && !text.lines().any(|l| l == "PATH=/nowhere"), "PATH applied: {text}");
     Ok(Outcome::Pass)
 }
 

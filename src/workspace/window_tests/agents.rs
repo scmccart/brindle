@@ -18,7 +18,7 @@ use crate::agent::Agent;
 use crate::agent::model::ChatModel;
 use crate::agent::sink::Sink;
 use crate::agent::spawn::{self, AgentSpawnRequest, OpenedBy};
-use crate::agent::test_support::{Call, FAKE_PROFILE, Zone, added, agent, ready, settle, user};
+use crate::agent::test_support::{Call, FAKE_PROFILE, Zone, added, agent, linked, ready, settle, user};
 use crate::agent::transcript::{
     AgentState, Continuation, Conversation, Entry, Event, PermissionKind, PermissionOption, PermissionOutcome, StopReason,
     ToolKind, ToolStatus, TurnState,
@@ -168,10 +168,23 @@ struct FakeAgents {
 impl FakeAgents {
     /// The window under the config `toml`, with one message-terminal tab.
     fn new(toml: &str) -> Self {
+        Self::making(toml, |asked, cx| Zone::started(&asked.profile().name, asked.first().cloned(), cx))
+    }
+
+    /// As [`FakeAgents::new`], each zone made as a spawn makes it
+    /// (`Zone::linked`), in `directory`: its command, the one a terminal
+    /// login runs, is its profile's.
+    fn linked(toml: &str, directory: PathBuf) -> Self {
+        Self::making(toml, move |asked, cx| Zone::linked(asked.profile(), asked.first().cloned(), Some(directory.clone()), cx))
+    }
+
+    /// The window under the config `toml`, with one message-terminal tab,
+    /// each start's zone made by `make`.
+    fn making(toml: &str, make: impl Fn(&NewAgent, &mut gpui::App) -> Zone + 'static) -> Self {
         let zones: Rc<RefCell<Vec<Zone>>> = Rc::default();
         let made = zones.clone();
         let starts = TestStarts::new(move |asked, cx| {
-            let zone = Zone::started(&asked.profile().name, asked.first().cloned(), cx);
+            let zone = make(asked, cx);
             let agent = zone.agent.clone();
             made.borrow_mut().push(zone);
             agent
@@ -272,8 +285,9 @@ impl RealAgents {
     /// agent and a script of its own ([`fake_on`]).
     ///
     /// A start is shaped as its kind shapes it in `Agent`'s own starts
-    /// ([`shaped`]); a zone's own new session starts on the same
-    /// connection ([`connect_on`]).
+    /// ([`shaped`]), its zone made as a spawn makes it (`Agent::linked`,
+    /// so the command a terminal login runs is the profile's); a zone's own
+    /// new session starts on the same connection ([`connect_on`]).
     fn configured(
         tag: &str,
         scripts: impl FnOnce(&Path) -> Vec<Vec<String>>,
@@ -324,7 +338,7 @@ impl RealAgents {
             let session = Session::start_agent_with(move || Ok(first), request, Box::new(sink));
             let requests = Box::new(AgentLink::of(session)) as Box<dyn Requests>;
             let connect = connect_on(on.clone());
-            cx.new(|cx| Agent::from_parts(model, feed, Some(requests), "fake-acp".into(), Host::Local, directory, connect, cx))
+            cx.new(|cx| linked(model, feed, requests, asked.profile(), directory, connect, cx))
         };
         let (w, starts) = if shells {
             let on = connection.clone();
@@ -2168,5 +2182,238 @@ fn a_split_starts_in_its_zones_directory_whichever_their_kinds() {
         let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
         screen.lines().collect::<String>().contains(&want)
     });
+    real.stop();
+}
+
+// ---- a terminal login's zone (e2e `agent-login-terminal`, `-fails`, and
+// `-env`, and `zones-login-no-split`, task 6.3) ----
+
+/// The agent's one login method, as `initialize` offers it: the agent's
+/// own program run with `login`, setting `LOGIN_MODE` and asking for
+/// `PATH`, which Brindle leaves out.
+const TERMINAL_LOGIN: &str = r#"[{"id":"cli-login","name":"Log in from the terminal","type":"terminal","args":["login"],"env":{"LOGIN_MODE":"device","PATH":"/nowhere"}}]"#;
+
+/// [`TERMINAL_LOGIN`]'s method as the agent's state needing a login
+/// carries it.
+fn needs_terminal_login() -> Event {
+    use crate::agent::transcript::{LoginKind, LoginMethod};
+    let env = [("LOGIN_MODE", "device"), ("PATH", "/nowhere")].map(|(name, value)| (name.to_string(), value.to_string()));
+    let method = LoginMethod {
+        id: "cli-login".into(),
+        name: "Log in from the terminal".into(),
+        description: None,
+        kind: LoginKind::Terminal { args: vec!["login".into()], env: env.into() },
+    };
+    Event::Agent { state: AgentState::LoginRequired { message: "run fake login".into(), methods: vec![method] } }
+}
+
+/// [`TERMINAL_LOGIN`]'s `--- login` line before it is chosen: what it
+/// runs with, what it sets, and what it leaves out.
+const TERMINAL_CHOICE: &str =
+    "choice method=\"cli-login\" kind=terminal \"Log in from the terminal\" args=\"login\" env=\"LOGIN_MODE=device\" dropped=\"PATH\"";
+
+/// `Shell`, and `Fake`, an agent profile whose environment sets `KEPT`
+/// and a `LOGIN_MODE` the login's replaces.
+const LOGIN_PROFILES: &str = "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\n\
+                              command = \"fake-acp\"\nargs = [\"--acp\"]\nenv = { KEPT = \"profile\", LOGIN_MODE = \"browser\" }\n";
+
+/// The zone lines of an agent tab with its terminal login's zone open
+/// right of it, active.
+const BESIDE: [&str; 2] =
+    ["id=1 rect=0,0,0.5,1 kind=agent profile=\"Fake\"", "id=2 rect=0.5,0,0.5,1 kind=terminal profile=\"Fake\" active"];
+
+impl FakeAgents {
+    /// An agent tab of [`LOGIN_PROFILES`]' `Fake`, its zone in `directory`
+    /// and its agent needing a login, whose terminal method is then chosen
+    /// by keys: what the login zone's start asked for, and the sink the
+    /// test ends its program with.
+    fn terminal_login(directory: PathBuf) -> (Self, crate::zone_view::NewTerminal, crate::terminal::Sink) {
+        let mut f = Self::linked(LOGIN_PROFILES, directory);
+        f.w.launch_profile("Fake");
+        assert_one_fake_spawn(&f.starts.take_agents());
+        f.feed(0, &[needs_terminal_login()]);
+        assert_eq!(f.w.lines_of("login"), [TERMINAL_CHOICE], "the dump:\n{}", f.w.dump());
+        let login = f.choose_terminal_login();
+        let mut sinks = f.starts.take_sinks();
+        assert_eq!(sinks.len(), 1, "a fed terminal for the login zone");
+        (f, login, sinks.remove(0))
+    }
+
+    /// The login row's terminal method chosen by keys, as the
+    /// questionnaire takes it: what the login zone's start asked for.
+    fn choose_terminal_login(&mut self) -> crate::zone_view::NewTerminal {
+        self.w.keys("tab space tab enter");
+        let asked = self.starts.take_terminals();
+        let [login] = asked.as_slice() else { panic!("not one start: {asked:?}; the dump:\n{}", self.w.dump()) };
+        login.clone()
+    }
+
+    /// The login zone's program ends with `code`, as its session reports.
+    fn login_exits(&mut self, sink: &mut crate::terminal::Sink, code: i32) {
+        use crate::server::SessionSink as _;
+        sink.exited(Some(code));
+        self.w.settle_agents();
+    }
+}
+
+/// `agent-login-terminal-env`, and the login zone's start of
+/// `agent-login-terminal`: the terminal method's choice says what it runs
+/// with, sets and leaves out; chosen, it opens a terminal zone right of the
+/// agent zone, active and focused, whose start runs the agent's profile's
+/// program with `login`, in the agent's directory, with the profile's
+/// environment and the method's `LOGIN_MODE` over it, and not its `PATH`.
+/// The agent zone shows the login running, its prompt disabled. (That a
+/// session gets exactly its request's environment is the terminal
+/// server's `a_session_gets_exactly_the_requests_environment`.)
+#[test]
+fn a_terminal_login_runs_the_agents_program_beside_it_with_the_methods_variables() {
+    let directory = std::env::temp_dir();
+    let (mut f, login, _sink) = FakeAgents::terminal_login(directory.clone());
+    assert_eq!((login.profile.name.as_str(), &login.host), ("Fake", &Host::Local), "{login:?}");
+    assert_eq!(login.command, Some(("fake-acp".to_string(), vec!["--acp".to_string(), "login".to_string()])), "{login:?}");
+    assert_eq!(login.cwd.as_deref(), Some(directory.as_path()), "the agent's directory");
+    let config = f.w.cx.update(|_, cx| Workspace::settings(cx).clone());
+    let request = login.spawn_request(&config, None);
+    assert_eq!((request.command.as_deref(), request.args.as_slice()), (Some("fake-acp"), ["--acp".to_string(), "login".to_string()].as_slice()));
+    assert_eq!(request.env.get("LOGIN_MODE").map(String::as_str), Some("device"), "{:?}", request.env);
+    assert_eq!(request.env.get("KEPT").map(String::as_str), Some("profile"), "{:?}", request.env);
+    assert_ne!(request.env.get("PATH").map(String::as_str), Some("/nowhere"), "{:?}", request.env);
+
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", f.w.dump());
+    assert_eq!(f.w.lines_of("zone"), BESIDE);
+    assert_eq!(f.w.focus(), "terminal", "the login zone has focus");
+    f.w.action("focus_zone_left");
+    assert!(f.w.agent_has("state=login-required"), "the agent: {}", f.w.agent_line());
+    assert_eq!(f.w.lines_of("login"), ["running method=\"cli-login\" \"Log in from the terminal\""]);
+    let prompt = f.w.line("prompt").unwrap_or_default();
+    assert!(prompt.split(' ').any(|field| field == "status=disabled"), "the prompt: {prompt}");
+    assert!(f.calls(0).is_empty(), "nothing goes to the server");
+}
+
+/// `agent-login-terminal-fails`, and the end of `agent-login-terminal`
+/// before its restart: the login program exiting 1 closes its zone, and
+/// the agent, still needing a login, offers the method again saying so,
+/// nothing sent (no `AGENT_LOGIN`, so no `authenticate`); chosen again and
+/// exiting 0, its zone closes and the agent is started again with its
+/// profile's command (`AGENT_RESTART`). (The restart through the client
+/// and the core is
+/// [`a_terminal_login_that_succeeds_restarts_the_agent_on_its_conversation`].)
+#[test]
+fn a_terminal_logins_exit_closes_its_zone_and_decides_what_follows() {
+    let (mut f, _, mut sink) = FakeAgents::terminal_login(std::env::temp_dir());
+    f.login_exits(&mut sink, 1);
+    assert_eq!(f.w.line("zones"), None, "the login zone closed: the dump:\n{}", f.w.dump());
+    assert!(f.w.agent_has("state=login-required"), "the agent: {}", f.w.agent_line());
+    let refused = format!("{TERMINAL_CHOICE} refusal=\"the login program exited with status 1\"");
+    assert_eq!(f.w.lines_of("login"), [refused]);
+    assert!(f.calls(0).is_empty(), "sent after the exit");
+
+    f.choose_terminal_login();
+    let mut sinks = f.starts.take_sinks();
+    assert_eq!(
+        f.w.lines_of("zone"),
+        [BESIDE[0], "id=3 rect=0.5,0,0.5,1 kind=terminal profile=\"Fake\" active"],
+        "the login zone again"
+    );
+    f.login_exits(&mut sinks[0], 0);
+    assert_eq!(f.w.line("zones"), None, "the login zone closed: the dump:\n{}", f.w.dump());
+    let calls = f.calls(0);
+    let [Call::Restart(request)] = calls.as_slice() else { panic!("not one restart: {calls:?}") };
+    assert_eq!((request.command.as_str(), request.args.as_slice()), ("fake-acp", ["--acp".to_string()].as_slice()));
+    assert!(f.w.agent_has("state=starting"), "the agent: {}", f.w.agent_line());
+}
+
+/// `zones-login-no-split` (the spec's "Login zone can't be split"), in the
+/// zone the agent's terminal login opens: the four split keys and both
+/// Split … With Profile… split nothing, start nothing and open no palette;
+/// the two zones stay, the login zone a terminal with focus. (Its menu and
+/// buttons, and the agent zone beside it still splitting, are
+/// `zone_view`'s `a_terminal_logins_zone_splits_with_nothing`.)
+#[test]
+fn a_terminal_logins_zone_splits_with_nothing() {
+    let (mut f, _, _sink) = FakeAgents::terminal_login(std::env::temp_dir());
+    for key in ["ctrl-shift-e", "ctrl-shift-o", "ctrl-shift-alt-e", "ctrl-shift-alt-o"] {
+        f.w.keys(key);
+    }
+    f.w.action("split_right_with_profile");
+    f.w.action("split_down_with_profile");
+    assert_eq!(f.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", f.w.dump());
+    assert_eq!(f.w.lines_of("zone"), BESIDE);
+    assert_eq!(f.w.block("palette"), None, "a palette opened");
+    assert_eq!(f.w.focus(), "terminal", "the login zone's focus");
+    assert!(f.starts.take_asked().is_empty(), "a split started a zone");
+}
+
+/// `agent-login-terminal` over a real core: an agent whose prompt's turn
+/// demands a login offers the terminal method; chosen, its zone opens
+/// beside the agent's, and its program exiting 0 starts the agent again
+/// through Brindle's client (the core's notice), which takes up the same
+/// conversation with `session/resume`; the login zone is gone, a new
+/// prompt is answered, and the earlier turns are kept.
+#[test]
+fn a_terminal_login_that_succeeds_restarts_the_agent_on_its_conversation() {
+    let offering = |record: &Path| {
+        let mut steps = vec![format!("record-all {}", record.display()), "expect initialize".to_string()];
+        steps.push(format!(
+            r#"respond {{"protocolVersion":1,"agentInfo":{{"name":"Fake Agent","version":"1.0"}},"agentCapabilities":{{"sessionCapabilities":{{"resume":{{}}}}}},"authMethods":{TERMINAL_LOGIN}}}"#
+        ));
+        steps
+    };
+    let Some(mut real) = RealAgents::configured(
+        "ws-login-terminal",
+        |work| {
+            let mut first = offering(&work.join("first.jsonl"));
+            first.extend(["expect session/new".into(), r#"respond {"sessionId":"s1"}"#.into()]);
+            first.extend(answers("Hello!"));
+            first.extend(["expect session/prompt".into(), r#"respond-error -32000 "session expired""#.into()]);
+            let mut next = offering(&work.join("next.jsonl"));
+            next.extend(["expect session/resume".into(), "respond {}".into()]);
+            next.extend(answers("Again"));
+            vec![first, next]
+        },
+        |core, scripts| fake_on(core, &scripts[1], None),
+    ) else {
+        return;
+    };
+    real.w.launch_agent("Fake", "one");
+    assert_eq!(real.starts.take_agents().len(), 1, "the agent tab's start");
+    real.until("the answer", |w| w.dump().contains(ANSWERED));
+    real.w.send("two");
+    real.w.keys("enter");
+    real.until("the login's choice", |w| w.agent_has("state=login-required") && w.lines_of("login").iter().any(|l| l.starts_with("choice ")));
+    real.w.keys("tab space tab enter");
+    let asked = real.starts.take_terminals();
+    assert!(matches!(asked.as_slice(), [login] if login.profile.name == "Fake"), "{asked:?}");
+    assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "the dump:\n{}", real.w.dump());
+    let mut sinks = real.starts.take_sinks();
+    {
+        use crate::server::SessionSink as _;
+        sinks[0].exited(Some(0));
+    }
+    real.until_ready();
+    assert_eq!(real.w.line("zones"), None, "the login zone closed");
+    let notice = "the agent is started again after its login";
+    assert!(real.w.lines_of("entry").iter().any(|e| e.contains("notice ") && e.contains(notice)), "the dump:\n{}", real.w.dump());
+    real.w.send("three");
+    real.w.keys("enter");
+    real.until("the answer after the login", |w| w.dump().contains("agent \"Again\""));
+    let entries: Vec<String> = real
+        .w
+        .lines_of("entry")
+        .iter()
+        .map(|e| e.split_once(' ').map_or(e.clone(), |(_, rest)| rest.to_string()))
+        .filter(|e| e.starts_with("user ") || e.starts_with("agent "))
+        .collect();
+    assert!(
+        entries.starts_with(&["user \"one\"".into(), "agent \"Hello!\"".into(), "user \"two\"".into()])
+            && entries.ends_with(&["user \"three\"".into(), "agent \"Again\"".into()]),
+        "the conversation kept: {entries:?}"
+    );
+    let next = real.core.work().join("next.jsonl");
+    let resumed = recorded(&next, "session/resume");
+    assert_eq!(resumed.iter().map(|params| params["sessionId"].clone()).collect::<Vec<_>>(), [serde_json::json!("s1")]);
+    let prompts = recorded(&next, "session/prompt");
+    let texts: Vec<&str> = prompts.iter().filter_map(|prompt| prompt["prompt"][0]["text"].as_str()).collect();
+    assert_eq!(texts, ["three"], "sent after the login");
     real.stop();
 }

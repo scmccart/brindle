@@ -142,36 +142,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 27b7662b284c
 
-### agent-login-terminal
-- Asserts: after a prompt's login demand, the terminal method's choice shows its args, env and what it drops; choosing it opens a terminal zone beside the agent running the profile's command with `login`; its exit 0 restarts the agent (the core's notice), which resumes the same conversation; a new prompt is answered, the login zone gone, the earlier turn kept.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The login program is the fake agent in a session whose output isn't checked; what crosses is its exit status, which the terminal server reports for any session (tested with real processes), into the zone tree's routing of a login zone's end to its agent, then a restart through the client. Those are a `workspace-session` test starting the login zone's session and a client-real-core restart: missing harnesses, not another program's behaviour.
-- Lower tier: a `Workspace` test whose agent zone opens its login zone: the session started beside it with the plan, its exit 0 routed to the agent, and the restart over client-real-core.
-- Harness: workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 25d7744a7eab
-
-### agent-login-terminal-fails
-- Asserts: a terminal login whose program exits 1: its zone closes, the methods show again with `the login program exited with status 1`, the agent still needs a login, no `authenticate` sent.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holder, `agent-login-terminal`, is settled MOVE here.
-- Lower tier: as for `agent-login-terminal`: a `Workspace` test whose login zone's session exits 1.
-- Harness: workspace-session, workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: a01fa082f376
-
-### agent-login-terminal-env
-- Asserts: a running terminal login's zone sits right of the agent zone, the agent zone shows it running with its prompt disabled, and the login program got `LOGIN_MODE=device` and not `PATH=/nowhere`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A session's program getting exactly the request's environment is the terminal server's, tested with real processes (`remote-agent/tests/core.rs` and `holder.rs` each have `a_session_gets_exactly_the_requests_environment`, read by name only). What only this case composes is the plan's variables going into the login zone's spawn request, beside the agent zone: a `workspace-session` test can assert that request.
-- Lower tier: a `Workspace` test: the login zone's spawn request carries `LOGIN_MODE=device` and no `PATH`, in a zone right of the agent's.
-- Harness: workspace-session, workspace-agent
-- Join held by: n/a
-- Confidence: medium
-- Hash: c73b01218cf2
-
 ### agent-quit-restore
 - Asserts: quitting with an agent waiting on a permission and a prompt waiting asks nothing; the next launch restores the tab with the tool entry, the pending permission and the waiting prompt, and the first prompt isn't sent again.
 - Verdict: KEEP
@@ -269,7 +239,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: on Windows, as `agent-login-terminal`: a prompt's login demand, the terminal method run in a ConPTY terminal zone beside the agent, its exit 0 restarting the agent, which resumes and answers a prompt.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. B. As `agent-login-terminal`: the login program's output isn't checked, only its exit status, which the Windows terminal server reports for any ConPTY session; the login zone's start and routing and the restart are missing `workspace-session` and client-real-core harnesses, run in the Windows job.
-- Lower tier: the workspace test of `agent-login-terminal`, run in the Windows job.
+- Lower tier: the `Workspace` tests that replaced `agent-login-terminal` (deleted, e2e-move-down), not platform-gated, so run in the Windows job's `cargo test`: `src/workspace/window_tests/agents.rs::a_terminal_login_that_succeeds_restarts_the_agent_on_its_conversation` (the login zone's start, its exit 0, the restart over a real core, `session/resume`, a new prompt answered), `a_terminal_login_runs_the_agents_program_beside_it_with_the_methods_variables` (the login zone's request and place) and `a_terminal_logins_exit_closes_its_zone_and_decides_what_follows` (its exit routed to the agent). The ConPTY session reporting its program's exit status is the terminal server's, as for any session.
 - Harness: workspace-session, workspace-agent, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -279,7 +249,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: on Windows, as `agent-login-terminal-fails`: the login program exiting 1 closes its zone, the methods show again with the status, no `authenticate` sent.
 - Verdict: MOVE
 - Why: Judges: A PARTS, B MOVE. B. A's join holder, `windows-agent-login-terminal`, is settled MOVE here.
-- Lower tier: the workspace test of `agent-login-terminal-fails`, run in the Windows job.
+- Lower tier: the `Workspace` test that replaced `agent-login-terminal-fails` (deleted, e2e-move-down), not platform-gated, so run in the Windows job's `cargo test`: `src/workspace/window_tests/agents.rs::a_terminal_logins_exit_closes_its_zone_and_decides_what_follows` (exit 1 closes the zone, the methods again with the status, nothing sent, so no `authenticate`).
 - Harness: workspace-session, workspace-agent, client-real-core
 - Join held by: n/a
 - Confidence: medium
@@ -308,16 +278,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: d4c66f081a00
-
-### zones-login-no-split
-- Asserts: in a terminal login's zone (the agent asks for a terminal login, the user chooses it, the login program runs), the four split keys and Split Right With Profile… split nothing and open no palette; two zones remain, the login zone a terminal, focus on it.
-- Verdict: MOVE
-- Why: the rule is `ZoneTreeView::splittable` (a zone with `login_for` set), checked in `split_zone` and `ask_split_profile`. No lower test asserts that a login zone refuses splits: `a_login_zone_goes_beside_and_is_never_recorded` covers only the axis and recording. No staying case presses split keys in a login zone. Nothing is inherent.
-- Lower tier: view integration in `src/zone_view.rs`: a ZoneTreeView over a fake-sink agent zone fed a terminal-login request, which opens the login zone. Press the split keys and dispatch SplitRightWithProfile in it, then assert two zones and no `SplitAsk`. The login zone starts a program, so its start must be injectable. The refusal is `src/zone_view.rs::a_terminal_logins_zone_splits_with_nothing`, in a message-terminal zone put beside the agent zone with `login_for` set; the zone a terminal-login request opens waits for that injectable start.
-- Harness: zone-tree, workspace-session
-- Join held by: n/a
-- Confidence: medium
-- Hash: ea1bfff3810e
 
 ### agent-conversations-cli
 - Asserts: `brindle agent Fake -c` continues the first listed conversation with one start; with none listed, the choosing screen with its reason, `actions=conversations,new` and New conversation starting one; `-r` opens the list, a choice taken in the tab, escape leaving the choosing screen's reason; `-c -r` is a usage error; a quit while choosing leaves nothing detached.

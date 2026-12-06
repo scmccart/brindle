@@ -1,14 +1,14 @@
 //! Tabs of both kinds (OpenSpec change `zones-mixed-tabs`): a mixed tab
-//! restored and swept, each zone in its own theme, and a terminal login's
-//! zone that splits with nothing. The agent zones run the fake ACP agent
-//! (`Case::needs_fake_agent`), from scripts written into the case directory.
-//! The split commands of each kind, the palette a split asks with, and the
-//! directory a split starts in are `Workspace` tests
+//! restored and swept, and each zone in its own theme. The agent zones run
+//! the fake ACP agent (`Case::needs_fake_agent`), from scripts written into
+//! the case directory. The split commands of each kind, the palette a split
+//! asks with, the directory a split starts in, and a terminal login's zone
+//! that splits with nothing are `Workspace` tests
 //! (`src/workspace/window_tests/agents.rs`, OpenSpec change `e2e-move-down`).
 
 use std::path::{Path, PathBuf};
 
-use super::agent::{READY, Script, TERMINAL_CHOICE, TERMINAL_LOGIN, answered, prompts_sent, says, waited, with_terminal_login};
+use super::agent::{READY, Script, answered, prompts_sent, says, waited};
 use crate::brindle::{Output, Run, theme};
 use crate::{Ctx, Outcome, Result, ensure};
 
@@ -184,39 +184,6 @@ pub fn mixed_themes(ctx: &Ctx) -> Result<Outcome> {
         }
         expect_dominant(image, &format!("{what}: the tab's face"), Strip::window(image, scale).face(0), *face)?;
     }
-    Ok(Outcome::Pass)
-}
-
-/// The spec's "Login zone can't be split": in a terminal login's zone,
-/// which has focus while its program runs, the four split keys and Split
-/// Right With Profile… split nothing and open no palette.
-pub fn login_no_split(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let env = ctx.dir.join("login.env");
-    let never = ctx.dir.join("never");
-    let agent = Script::login_at_start(&received, TERMINAL_LOGIN);
-    let profile = with_terminal_login(agent, &env, &[format!("wait-file {}", never.display())]).profile(ctx, "login")?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .wait_for(TERMINAL_CHOICE)
-        .key("tab")
-        .key("space")
-        .key("tab")
-        .key("enter")
-        .key("ctrl-shift-e")
-        .key("ctrl-shift-o")
-        .key("ctrl-shift-alt-e")
-        .key("ctrl-shift-alt-o")
-        .action("split_right_with_profile")
-        .dump_at(12.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(env.exists(), "the login program didn't run");
-    ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones: {:?} {:?}", out.dump.zones, out.dump.zone_list);
-    ensure!(out.dump.zone_list[1].contains(" kind=terminal "), "the login zone: {:?}", out.dump.zone_list);
-    ensure!(out.dump.palette.is_empty(), "a palette opened: {:?}", out.dump.palette);
-    ensure!(out.dump.focus.as_deref() == Some("terminal"), "focus: {:?}", out.dump.focus);
     Ok(Outcome::Pass)
 }
 
