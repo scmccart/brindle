@@ -7,7 +7,7 @@
 //! for are what the window's own code decided.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,13 +17,16 @@ use super::Window;
 use crate::agent::Agent;
 use crate::agent::model::ChatModel;
 use crate::agent::sink::Sink;
-use crate::agent::spawn::OpenedBy;
+use crate::agent::spawn::{self, AgentSpawnRequest, OpenedBy};
 use crate::agent::test_support::{Call, FAKE_PROFILE, Zone, added, agent, ready, settle, user};
 use crate::agent::transcript::{
     AgentState, Continuation, Conversation, Entry, Event, PermissionKind, PermissionOption, PermissionOutcome, StopReason,
     ToolKind, ToolStatus, TurnState,
 };
+use crate::agent::model::LaunchChoice;
 use crate::agent::{Connect, Requests};
+use crate::config::{Config, ConfigReport};
+use crate::settings::Settings;
 use crate::server::client::real_core::{HEARD_LIMIT, OFFER, RealCore};
 use crate::server::client::{Connection, Session};
 use crate::server::{AgentLink, AgentStart, Host, Unsupported};
@@ -109,6 +112,46 @@ impl Window {
     fn notices(&mut self) -> Vec<String> {
         self.notices.take()
     }
+
+    /// Opens a tab of the agent profile `name` as `brindle agent NAME` with
+    /// `-c` or `-r` (`choose`) does, with no launch directory.
+    fn launch_choosing(&mut self, name: &str, choose: LaunchChoice) {
+        self.ws.update_in(self.cx, |ws, window, cx| {
+            let profile = Workspace::settings(cx).profile_index(name).unwrap_or_else(|| panic!("no profile {name:?}"));
+            let with = LaunchWith::Agent { launched_in: None, first: None, choose: Some(choose) };
+            ws.launch(LaunchRequest { profile, with, cwd: None }, window, cx);
+        });
+        self.settle();
+    }
+
+    /// Makes the app's config `toml`, as a reload of the config file does.
+    fn set_config(&mut self, toml: &str) {
+        let config = Config::parse(toml).expect("the test config").config;
+        self.cx.update(|_, cx| cx.set_global(Settings::new(config, ConfigReport::default(), Vec::new())));
+        self.settle();
+    }
+
+    /// The conversations palette's own line (`--- palette conversations
+    /// …`), after `conversations `.
+    fn conversations_line(&mut self) -> Option<String> {
+        self.lines_of("palette").into_iter().find_map(|line| line.strip_prefix("conversations ").map(str::to_string))
+    }
+
+    /// The open palette's list: its `--- palette list` line, after `list `,
+    /// and its rows as the dump prints them (a row's detail after two
+    /// spaces).
+    fn palette_list(&mut self) -> Option<(String, Vec<String>)> {
+        let dump = self.dump();
+        let mut lines = dump.lines().skip_while(|line| !line.starts_with("--- palette list "));
+        let header = lines.next()?.strip_prefix("--- palette list ")?.to_string();
+        Some((header, lines.take_while(|line| !line.starts_with("--- ")).map(str::to_string).collect()))
+    }
+
+    /// The open palette's rows ([`Window::palette_list`]), none when no
+    /// list shows.
+    fn list_rows(&mut self) -> Vec<String> {
+        self.palette_list().map(|(_, rows)| rows).unwrap_or_default()
+    }
 }
 
 /// A window whose agent zones are each a [`Zone`] over fake requests
@@ -186,6 +229,8 @@ struct RealAgents {
     /// first.
     core: RealCore,
     connection: Arc<Connection>,
+    /// The scripts' paths, in the order the test gave them.
+    scripts: Vec<PathBuf>,
 }
 
 impl RealAgents {
@@ -200,24 +245,45 @@ impl RealAgents {
     /// directory for the test's own files ([`RealCore::work`]: records,
     /// gates).
     fn scripted(tag: &str, toml: &str, scripts: impl FnOnce(&Path) -> Vec<Vec<String>>) -> Option<Self> {
+        Self::configured(tag, scripts, |_, _| toml.to_string())
+    }
+
+    /// As [`RealAgents::scripted`], the window's config made by `toml`
+    /// from the core and the scripts' paths: what a zone starts itself
+    /// (a continue, New conversation, a listed conversation a stopped zone
+    /// takes) runs the config's profile, which a test points at the fake
+    /// agent and a script of its own ([`fake_on`]).
+    ///
+    /// A start is shaped as its kind shapes it in `Agent`'s own starts
+    /// ([`shaped`]); a zone's own new session starts on the same
+    /// connection ([`connect_on`]).
+    fn configured(
+        tag: &str,
+        scripts: impl FnOnce(&Path) -> Vec<Vec<String>>,
+        toml: impl FnOnce(&RealCore, &[PathBuf]) -> String,
+    ) -> Option<Self> {
         let core = RealCore::new(tag)?;
-        let requests: Vec<_> = scripts(core.work()).iter().map(|lines| core.agent_request(&core.agent_script(lines))).collect();
-        assert!(!requests.is_empty(), "no script");
+        let paths: Vec<PathBuf> = scripts(core.work()).iter().map(|lines| core.agent_script(lines)).collect();
+        assert!(!paths.is_empty(), "no script");
+        let requests: Vec<AgentSpawnRequest> = paths.iter().map(|path| core.agent_request(path)).collect();
+        let toml = toml(&core, &paths);
+        let scripts = paths;
         let made = Cell::new(0);
         let connection = core.connect(&format!("ws-{}", std::process::id()), OFFER);
         let on = connection.clone();
         let starts = TestStarts::new(move |asked, cx| {
             let (sink, feed) = Sink::new();
-            let on = on.clone();
             let request = requests[made.get().min(requests.len() - 1)].clone();
             made.set(made.get() + 1);
-            let session = Session::start_agent_with(move || Ok(on), request, Box::new(sink));
+            let (model, request, directory) = shaped(asked, request);
+            let first = on.clone();
+            let session = Session::start_agent_with(move || Ok(first), request, Box::new(sink));
             let requests = Box::new(AgentLink::of(session)) as Box<dyn Requests>;
-            let model = ChatModel::new(asked.profile().name.clone(), asked.first().cloned());
-            cx.new(|cx| Agent::from_parts(model, feed, Some(requests), "fake-acp".into(), Host::Local, None, no_connect(), cx))
+            let connect = connect_on(on.clone());
+            cx.new(|cx| Agent::from_parts(model, feed, Some(requests), "fake-acp".into(), Host::Local, directory, connect, cx))
         });
-        let w = Window::with_starts(toml, starts.starts());
-        Some(Self { w, starts, core, connection })
+        let w = Window::with_starts(&toml, starts.starts());
+        Some(Self { w, starts, core, connection, scripts })
     }
 
     /// Lets the zones take what the client delivered until `done` holds;
@@ -263,7 +329,7 @@ impl RealAgents {
     /// Closes the window, which lets the zones and their sessions go, and
     /// stops the core: the test fails when a process of the server is left.
     fn stop(self) {
-        let Self { w: Window { ws, cx, .. }, starts, mut core, connection } = self;
+        let Self { w: Window { ws, cx, .. }, starts, mut core, connection, .. } = self;
         cx.update(|window, _| window.remove_window());
         drop(ws);
         cx.run_until_parked();
@@ -272,11 +338,58 @@ impl RealAgents {
     }
 }
 
-/// A zone's connect for a test that starts no other session.
-fn no_connect() -> Connect {
-    Box::new(|_: Host, _: AgentStart, _: Sink| -> Result<Box<dyn Requests>, Unsupported> {
-        panic!("the zone started another session")
+/// A real start's zone, as `Agent::spawn`, `Agent::spawn_choosing` and
+/// `Agent::spawn_continuing` make it for what `asked` asked: its model, the
+/// script's `request` shaped as that start shapes its own, and the zone's
+/// directory. The directory is `agent::spawn::directory`'s with no home
+/// directory, so a start that names none (no `-d`, no profile `cwd`) runs
+/// where the core does, as `RealCore::agent_request` has it.
+fn shaped(asked: &NewAgent, request: AgentSpawnRequest) -> (ChatModel, AgentSpawnRequest, Option<PathBuf>) {
+    let (profile, host) = (asked.profile(), Host::Local);
+    let opened = match asked {
+        NewAgent::Spawn { opened, .. } | NewAgent::Choosing { opened, .. } => opened.clone(),
+        NewAgent::Continuing { .. } => OpenedBy::Window,
+    };
+    let directory = spawn::directory(profile, &host, asked.cwd().map(Path::to_path_buf), &opened, None);
+    let cwd = directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()).or(request.cwd);
+    let request = AgentSpawnRequest { cwd, ..request };
+    let name = profile.name.clone();
+    match asked {
+        NewAgent::Spawn { first, .. } => (ChatModel::new(name, first.clone()), request, directory),
+        NewAgent::Choosing { first, launch, .. } => {
+            let shown = Agent::dir_shown(&host, directory.as_deref());
+            (ChatModel::choosing(name, first.clone(), *launch, shown), request.choosing(), directory)
+        }
+        NewAgent::Continuing { conversation, .. } => {
+            let dir = request.cwd.clone().unwrap_or_default();
+            (ChatModel::new(name, None), request.continuing_listed(conversation, &dir), directory)
+        }
+    }
+}
+
+/// A zone's connect that starts each new session of its own (a continue
+/// in a new session, New conversation, a listed conversation a stopped
+/// zone takes) on `connection`, as Brindle's starts it on the process's
+/// connection to the host.
+fn connect_on(connection: Arc<Connection>) -> Connect {
+    Box::new(move |_: Host, start: AgentStart, sink: Sink| -> Result<Box<dyn Requests>, Unsupported> {
+        let AgentStart::Spawn(request) = start else { panic!("the zone attached a session") };
+        let on = connection.clone();
+        let session = Session::start_agent_with(move || Ok(on), request(), Box::new(sink));
+        Ok(Box::new(AgentLink::of(session)))
     })
+}
+
+/// The config's profiles with the agent profile `Fake` running the fake
+/// agent of `core` on `script`, in `cwd` when given: what a zone's own
+/// start runs.
+fn fake_on(core: &RealCore, script: &Path, cwd: Option<&Path>) -> String {
+    let cwd = cwd.map(|dir| format!("cwd = '{}'\n", dir.display())).unwrap_or_default();
+    format!(
+        "[[profiles]]\nname = \"Shell\"\n\n[[profiles]]\nname = \"Fake\"\ntype = \"agent\"\ncommand = '{}'\nargs = ['{}']\n{cwd}",
+        core.fake_agent().display(),
+        script.display()
+    )
 }
 
 /// The agent gives the conversation the title `title`.
@@ -635,12 +748,18 @@ fn continue_this_conversation_from_the_palette_restarts_the_agent() {
 /// is sent in `record` when given: `initialize` answered offering
 /// `capabilities` (its `agentCapabilities`), then `session/new`.
 fn ready_steps(record: Option<&Path>, capabilities: &str) -> Vec<String> {
+    let mut steps = initialized(record, capabilities);
+    steps.extend(["expect session/new".into(), r#"respond {"sessionId":"s1"}"#.into()]);
+    steps
+}
+
+/// The fake agent's first steps, recording every message it is sent in
+/// `record` when given: `initialize` answered offering `capabilities`.
+fn initialized(record: Option<&Path>, capabilities: &str) -> Vec<String> {
     let mut steps: Vec<String> = record.map(|path| format!("record-all {}", path.display())).into_iter().collect();
     steps.extend([
         "expect initialize".into(),
         format!(r#"respond {{"protocolVersion":1,"agentInfo":{{"name":"Fake Agent","version":"1.0"}},"agentCapabilities":{capabilities}}}"#),
-        "expect session/new".into(),
-        r#"respond {"sessionId":"s1"}"#.into(),
     ]);
     steps
 }
@@ -857,5 +976,370 @@ fn renaming_an_agent_tab_retitles_its_conversation_when_the_agent_takes_titles()
     // Nor was the core asked: it would have refused, on the notice line.
     assert_eq!(real.w.line("config"), None, "the dump:\n{}", real.w.dump());
     assert_eq!(real.w.active_title().as_deref(), Some("\"Build\""), "the manual title");
+    real.stop();
+}
+
+// ---- the conversations palette (e2e `C/conversations.rs`, task 4.4) ----
+
+/// `agentCapabilities` offering `session/list` and `session/resume`.
+const LISTS: &str = r#"{"sessionCapabilities":{"list":{},"resume":{}}}"#;
+
+/// What the conversations palette's line ends with once it has listed.
+const LISTED: &str = "state=listed more=no";
+
+/// A `respond` step answering `session/list` with the conversations `rows`
+/// (an id and a title) of `dir`, and the cursor of the `next` page.
+fn listed(dir: &Path, rows: &[(&str, Option<&str>)], next: Option<&str>) -> String {
+    let sessions: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(id, title)| {
+            let mut entry = serde_json::json!({ "sessionId": id, "cwd": dir.display().to_string() });
+            if let Some(title) = title {
+                entry["title"] = serde_json::json!(title);
+            }
+            entry
+        })
+        .collect();
+    let mut result = serde_json::json!({ "sessions": sessions });
+    if let Some(next) = next {
+        result["nextCursor"] = serde_json::json!(next);
+    }
+    format!("respond {result}")
+}
+
+/// An agent started to choose, recording in `record`: it lists `rows` of
+/// `dir`, then continues the one chosen by `session/resume`.
+fn chooser(record: &Path, dir: &Path, rows: &[(&str, Option<&str>)]) -> Vec<String> {
+    let mut steps = initialized(Some(record), LISTS);
+    steps.extend(["expect session/list".into(), listed(dir, rows, None), "expect session/resume".into(), "respond {}".into()]);
+    steps
+}
+
+/// An agent recording in `record`, offering `capabilities`, that answers
+/// its first prompt `Hello!`, waits for the gate `exit` in `work`, then
+/// exits with status 1.
+fn turn_then_exit(work: &Path, record: &str, capabilities: &str) -> Vec<String> {
+    let mut steps = ready_steps(Some(&work.join(record)), capabilities);
+    steps.extend(answers("Hello!"));
+    steps.extend([format!("wait-file {}", work.join("exit").display()), "exit 1".into()]);
+    steps
+}
+
+/// The `sessionId`s of the `session/resume`s the agent recorded in `record`.
+fn resumed(record: &Path) -> Vec<serde_json::Value> {
+    recorded(record, "session/resume").into_iter().map(|params| params["sessionId"].clone()).collect()
+}
+
+impl RealAgents {
+    /// Waits until the conversations palette's line satisfies `done`.
+    fn until_listed_line(&mut self, what: &str, done: impl Fn(&str) -> bool) {
+        self.until(what, |w| w.conversations_line().is_some_and(|line| done(&line)));
+    }
+
+    /// Opens the gate `name` in the test's directory, where a script's
+    /// `wait-file` waits.
+    fn open(&self, name: &str) {
+        std::fs::write(self.core.work().join(name), "").expect("the gate");
+    }
+}
+
+/// `agent-conversations-list`: from a ready agent zone, Conversations…
+/// lists through the zone's own agent, the only one started: the palette's
+/// line names the profile and the directory, its rows a titled and an
+/// untitled conversation, and More… appends the next page. From the
+/// terminal tab, with the agent zone closed, Continue a Conversation starts
+/// an agent choosing, whose empty list says so, and that starts no
+/// conversation.
+#[test]
+fn a_zones_agent_lists_its_conversations_and_one_started_from_a_shell_lists_none() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-list",
+        |work| {
+            let mut zone = ready_steps(Some(&work.join("zone.jsonl")), LISTS);
+            let first = [("c1", Some("Fix the flaky upload test")), ("7f3a9c00", None)];
+            zone.extend(["expect session/list".into(), listed(work, &first, Some("p2"))]);
+            zone.extend(["expect session/list".into(), listed(work, &[("c3", Some("Third"))], None)]);
+            let mut empty = initialized(Some(&work.join("empty.jsonl")), LISTS);
+            empty.extend(["expect session/list".into(), listed(work, &[], None)]);
+            vec![zone, empty]
+        },
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_profile("Fake");
+    real.until_agent("state=ready");
+    real.w.action("agent_conversations");
+    real.until_listed_line("the first page", |line| line.ends_with("state=listed more=yes"));
+    real.w.action("list_last");
+    real.w.action("picker_confirm");
+    real.until_listed_line("the next page", |line| line.ends_with(LISTED));
+    let line = real.w.conversations_line().unwrap_or_default();
+    let name = work.file_name().expect("a directory name").to_string_lossy().into_owned();
+    assert!(line.starts_with("profile=\"Fake\" dir=") && line.contains(&name), "the profile and directory: {line}");
+    assert_eq!(real.w.list_rows(), ["Fix the flaky upload test", "Untitled 7f3a9c", "Third"]);
+    assert_eq!(recorded(&work.join("zone.jsonl"), "initialize").len(), 1, "the zone's own agent listed");
+    assert_eq!(real.starts.take_asked().len(), 1, "an agent was started for the list");
+
+    real.w.keys("escape");
+    real.w.action("close_zone");
+    assert_eq!(real.w.tabs(), (1, Some(0)), "the agent tab closed");
+    real.w.action("agent_continue_conversation");
+    real.until_listed_line("the empty list", |line| line.ends_with("state=empty more=no"));
+    assert_eq!(real.w.list_rows(), Vec::<String>::new(), "no rows");
+    let asked = real.starts.take_asked();
+    assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: None, .. }]), "{asked:?}");
+    assert_eq!(recorded(&work.join("empty.jsonl"), "session/new"), Vec::<serde_json::Value>::new(), "the chooser started a conversation");
+    real.stop();
+}
+
+/// `agent-conversations-list`'s question: with two agent profiles,
+/// Continue a Conversation asks which, the profiles its rows, and lists
+/// nothing and starts nothing before one is chosen.
+#[test]
+fn continue_a_conversation_asks_which_of_two_agent_profiles_first() {
+    let mut f = FakeAgents::new(&format!("{FAKE_PROFILE}\n[[profiles]]\nname = \"Other\"\ntype = \"agent\"\ncommand = \"other-acp\"\n"));
+    f.w.action("agent_continue_conversation");
+    let rows = f.w.list_rows();
+    let asked: Vec<&str> = rows.iter().map(|row| row.split("  ").next().unwrap_or_default()).collect();
+    assert_eq!(asked, ["Fake", "Other"], "the agent profiles asked");
+    assert_eq!(f.w.conversations_line(), None, "something was listed");
+    assert!(f.starts.take_asked().is_empty(), "an agent was started");
+}
+
+/// `agent-conversations-open`, from a shell: a conversation listed by an
+/// agent started for the list is chosen, and the palette asks where, Split
+/// Right highlighted, with no list line; escape goes back to the list.
+/// Split Right opens the conversation in a split of the terminal through
+/// that agent, ready and active: it alone was started, resumed `c1`, and
+/// started no conversation. With that zone closed, New Tab opens the next
+/// chooser's in a new, active tab the same way.
+#[test]
+fn a_conversation_chosen_from_a_shell_asks_where_and_opens_through_its_lister() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-open",
+        |work| {
+            let first = [("c1", Some("First"))];
+            vec![chooser(&work.join("split.jsonl"), work, &first), chooser(&work.join("tab.jsonl"), work, &first)]
+        },
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.action("agent_continue_conversation");
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    real.w.action("picker_confirm");
+    let (header, rows) = real.w.palette_list().expect("the question");
+    assert_eq!(rows, ["Split Right", "Split Down", "New Tab"], "the question");
+    assert!(header.ends_with(" highlighted=0"), "Split Right first: {header}");
+    assert_eq!(real.w.conversations_line(), None, "the question has a list line");
+    real.w.keys("escape");
+    assert!(real.w.conversations_line().is_some_and(|line| line.ends_with(LISTED)), "the list again:\n{}", real.w.dump());
+    assert_eq!(real.w.list_rows(), ["First"], "the list again");
+
+    real.w.action("picker_confirm");
+    real.w.action("picker_confirm");
+    real.until_agent("state=ready");
+    assert_eq!(real.w.line("zones").as_deref(), Some("count=2 active=2"), "a split, active:\n{}", real.w.dump());
+    assert_eq!(real.w.tabs(), (1, Some(0)), "no tab");
+    let asked = real.starts.take_asked();
+    assert!(matches!(asked.as_slice(), [NewAgent::Choosing { .. }]), "one start: {asked:?}");
+    let split = work.join("split.jsonl");
+    assert_eq!(recorded(&split, "initialize").len(), 1, "one start for the list and the choice");
+    assert_eq!(resumed(&split), [serde_json::json!("c1")]);
+    assert_eq!(recorded(&split, "session/new").len(), 0, "a new conversation");
+
+    real.w.action("close_zone");
+    assert_eq!(real.w.line("zones"), None, "the split closed");
+    real.w.action("agent_continue_conversation");
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    real.w.action("picker_confirm");
+    real.w.action("list_last");
+    real.w.action("picker_confirm");
+    real.until_agent("state=ready");
+    assert_eq!(real.w.tabs(), (2, Some(1)), "a new tab, active");
+    assert_eq!(real.w.line("zones"), None, "a split");
+    let tab = work.join("tab.jsonl");
+    assert_eq!(recorded(&tab, "initialize").len(), 1, "one start for the list and the choice");
+    assert_eq!(resumed(&tab), [serde_json::json!("c1")]);
+    assert_eq!(recorded(&tab, "session/new").len(), 0, "a new conversation");
+    real.stop();
+}
+
+/// `agent-conversations-open`, with a zone showing a conversation: from
+/// the terminal tab, Continue a Conversation lists through that zone's
+/// agent and marks its conversation `open`; choosing it shows the zone's
+/// tab with its prompt focused, starting nothing. From the zone,
+/// Conversations… and another conversation ask where.
+#[test]
+fn a_conversation_a_zone_shows_is_marked_open_and_choosing_it_shows_the_zone() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-shown",
+        |work| {
+            let mut zone = ready_steps(Some(&work.join("zone.jsonl")), LISTS);
+            zone.extend(["expect session/list".into(), listed(work, &[("s1", Some("Current"))], None)]);
+            zone.extend(["expect session/list".into(), listed(work, &[("c9", Some("Other"))], None)]);
+            vec![zone]
+        },
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_profile("Fake");
+    real.until_agent("state=ready");
+    assert_eq!(real.starts.take_asked().len(), 1);
+    real.w.action("activate_tab_1");
+    real.w.action("agent_continue_conversation");
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    assert_eq!(real.w.list_rows(), ["Current  open"], "the open mark");
+    real.w.action("picker_confirm");
+    assert_eq!(real.w.tabs(), (2, Some(1)), "the zone's tab is active");
+    assert_eq!(real.w.focus(), "agent stop=prompt", "the zone has focus");
+    assert!(real.starts.take_asked().is_empty(), "an agent was started");
+    assert_eq!(recorded(&work.join("zone.jsonl"), "initialize").len(), 1, "the agent was started again");
+
+    real.w.action("agent_conversations");
+    real.until_listed_line("the zone's list", |line| line.ends_with(LISTED));
+    real.w.action("picker_confirm");
+    assert_eq!(real.w.list_rows(), ["Split Right", "Split Down", "New Tab"], "a running agent asks");
+    real.stop();
+}
+
+/// `agent-conversations-stopped`: an agent offering to list and resume
+/// exits after a turn. Its prompt line offers continue, conversations and
+/// new; with its profile gone from the config, none, and back, two tabs
+/// from the prompt reach Conversations…. It starts an agent choosing, and
+/// a choice takes the conversation in place: no split, the zone ready
+/// through that agent, which alone was started for it and resumed `c1`.
+#[test]
+fn a_stopped_zones_conversations_take_a_choice_in_place() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-stopped",
+        |work| vec![turn_then_exit(work, "first.jsonl", LISTS), chooser(&work.join("second.jsonl"), work, &[("c1", Some("First"))])],
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    let config = fake_on(&real.core, &real.scripts[0], Some(&work));
+    real.w.launch_agent("Fake", "hi");
+    real.until("the answered turn", |w| w.dump().contains(ANSWERED) && w.agent_has(ENDED));
+    real.open("exit");
+    real.until_agent("state=exited:1");
+    let buttons = |w: &mut Window| w.line("prompt").unwrap_or_default().ends_with("actions=continue,conversations,new");
+    assert!(buttons(&mut real.w), "the buttons: {:?}", real.w.line("prompt"));
+    real.w.set_config("[[profiles]]\nname = \"Shell\"\n");
+    assert!(real.w.dump().contains("continue=none:profile-gone"), "the dump:\n{}", real.w.dump());
+    assert!(!real.w.line("prompt").unwrap_or_default().contains("actions="), "buttons: {:?}", real.w.line("prompt"));
+    real.w.set_config(&config);
+    assert!(buttons(&mut real.w), "the buttons again: {:?}", real.w.line("prompt"));
+
+    real.w.keys("tab tab");
+    assert_eq!(real.w.focus(), "agent stop=conversations", "the second stop");
+    real.w.keys("enter");
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    real.w.action("picker_confirm");
+    real.until_agent("state=ready");
+    assert_eq!((real.w.line("zones"), real.w.tabs()), (None, (2, Some(1))), "in place, no split");
+    let asked = real.starts.take_asked();
+    assert!(matches!(asked.as_slice(), [NewAgent::Spawn { .. }, NewAgent::Choosing { launch: None, .. }]), "{asked:?}");
+    let second = work.join("second.jsonl");
+    assert_eq!(resumed(&second), [serde_json::json!("c1")], "c1 wasn't resumed");
+    assert_eq!(recorded(&second, "initialize").len(), 1, "one start for the list and the choice");
+    real.stop();
+}
+
+/// `agent-conversations-stopped`'s New conversation: three tabs from the
+/// exited agent's prompt reach it, and it starts the profile's agent in a
+/// new session (`session/new`, nothing resumed) in place of the old one,
+/// whose conversation goes from the zone.
+#[test]
+fn a_stopped_zones_new_conversation_starts_a_new_session() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-anew",
+        |work| vec![turn_then_exit(work, "first.jsonl", LISTS), ready_steps(Some(&work.join("second.jsonl")), LISTS)],
+        |core, scripts| fake_on(core, &scripts[1], Some(core.work())),
+    ) else {
+        return;
+    };
+    let work = real.core.work().to_path_buf();
+    real.w.launch_agent("Fake", "hi");
+    real.until("the answered turn", |w| w.dump().contains(ANSWERED) && w.agent_has(ENDED));
+    real.open("exit");
+    real.until_agent("state=exited:1");
+    real.w.keys("tab tab tab");
+    assert_eq!(real.w.focus(), "agent stop=new", "the third stop");
+    real.w.keys("enter");
+    real.until_agent("state=ready");
+    let second = work.join("second.jsonl");
+    assert_eq!((recorded(&second, "session/new").len(), resumed(&second)), (1, Vec::new()), "a new conversation");
+    assert_eq!(real.w.lines_of("entry"), Vec::<String>::new(), "the old conversation stayed");
+    assert_eq!(real.starts.take_asked().len(), 1, "the window started the new session");
+    real.stop();
+}
+
+/// `agent-conversations-failures`: Conversations… in a zone whose agent
+/// can't list puts the palette in `failed` saying so; one whose
+/// `session/list` fails shows the agent's words; and `brindle agent -c`
+/// whose resume the agent refuses sends the zone back to choosing with the
+/// agent's words and its Conversations… and New conversation.
+#[test]
+fn a_listing_or_a_continue_that_fails_says_why() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-failed",
+        |work| {
+            let unlisted = ready_steps(None, r#"{"sessionCapabilities":{"resume":{}}}"#);
+            let mut error = ready_steps(None, LISTS);
+            error.extend(["expect session/list".into(), r#"respond-error -32603 "the index is locked""#.into()]);
+            let mut refused = initialized(None, LISTS);
+            refused.extend(["expect session/list".into(), listed(work, &[("c1", Some("First"))], None)]);
+            refused.extend(["expect session/resume".into(), r#"respond-error -32603 "c1 is gone""#.into()]);
+            vec![unlisted, error, refused]
+        },
+        |core, scripts| fake_on(core, &scripts[2], Some(core.work())),
+    ) else {
+        return;
+    };
+    for (why, done) in [("the agent can't list", "why=\"the agent can't list conversations\""), ("the agent's words", "the index is locked")] {
+        real.w.launch_profile("Fake");
+        real.until_agent("state=ready");
+        real.w.action("agent_conversations");
+        real.until_listed_line(why, |line| line.contains("state=failed") && line.contains(done));
+        real.w.keys("escape");
+        real.w.action("close_zone");
+        assert_eq!(real.w.tabs(), (1, Some(0)), "{why}: the agent tab closed");
+    }
+
+    real.w.launch_choosing("Fake", LaunchChoice::Last);
+    real.until("the refusal", |w| w.line("prompt").is_some_and(|line| line.contains("c1 is gone")));
+    assert!(real.w.agent_has("state=choosing"), "back to choosing: {}", real.w.agent_line());
+    let prompt = real.w.line("prompt").unwrap_or_default();
+    assert!(prompt.ends_with("actions=conversations,new"), "{prompt}");
+    real.stop();
+}
+
+/// `windows-agent-continue-latest` (on Windows, once that job runs this
+/// test, its case goes): `brindle agent Fake -c` starts the agent
+/// choosing, and it continues the first listed conversation, `c1`: ready,
+/// one start, and no new conversation.
+#[test]
+fn an_agent_launched_to_continue_resumes_the_first_listed_conversation() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-latest",
+        |work| vec![chooser(&work.join("latest.jsonl"), work, &[("c1", Some("First")), ("c2", None)])],
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let record = real.core.work().join("latest.jsonl");
+    real.w.launch_choosing("Fake", LaunchChoice::Last);
+    real.until_agent("state=ready");
+    let asked = real.starts.take_asked();
+    assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: Some(LaunchChoice::Last), .. }]), "{asked:?}");
+    assert_eq!(resumed(&record), [serde_json::json!("c1")], "the first listed wasn't continued");
+    assert_eq!((recorded(&record, "initialize").len(), recorded(&record, "session/new").len()), (1, 0), "one start, no new conversation");
     real.stop();
 }

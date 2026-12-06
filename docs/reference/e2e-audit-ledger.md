@@ -369,36 +369,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: b4f2f0094b5d
 
-### agent-conversations-list
-- Asserts: from a ready zone its own agent lists (one `initialize`): titled and untitled rows, More… appending the next page, the line naming profile and directory; from a shell, a chooser started for the list says the directory is empty and starts no conversation; with two agent profiles the palette asks which and lists nothing.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `zone` and `empty` because the palette and a real core are "never composed", which is the brief's example of a missing harness. Read the case body (`tests/e2e/cases/conversations.rs::list`): every check is a palette line, its rows or a recorded method count, none pixels, a second launch or another program. No staying case runs a listing.
-- Lower tier: a `Workspace` test with fake-sink agent zones: dispatch `AgentConversations` and `AgentContinueConversation`, assert `Call::List`, the palette's lines and the profile question, and feed pages; plus a `client-real-core` test of a listing with a next page.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5565b6f265e0
-
-### agent-conversations-open
-- Asserts: from a shell a chosen conversation asks Split Right/Split Down/New Tab (Split Right highlighted), escape goes back to the list, a split or new tab opens it ready through the lister (one `initialize`, `session/resume` of `c1`, no `session/new`); a shown conversation is marked `open` and choosing it shows that zone's tab with focus; from a running zone, the question.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's staying runs are kept for "`Workspace` composed with real agent zones, which no lower test holds", a missing `workspace-agent` harness. A's `ask` part names its own `split` run as the join, which goes with it. Nothing inherent in the body.
-- Lower tier: a `Workspace` test with fake-sink agent zones: answer a list, confirm a row, assert the question's rows, the split or tab holding the lister's agent, `Call::Choose(Some("c1"))`, and the shown zone's tab activated with focus; the resume through a real core in a `client-real-core` test.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 942a6887cad2
-
-### agent-conversations-stopped
-- Asserts: an exited agent's prompt line offers continue, conversations and new (two Tabs reach Conversations…); Conversations… and a choice continue `c1` in place through the lister; New conversation starts a new session and drops the old entries; with the profile removed from the config file, no buttons.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's parts (`buttons`, `gone`) name `agent-continue-resume` as their join, which is in neither the agreed table nor this list, so it can't hold a join here; A's staying runs (`here`, `new`) are kept for the missing `workspace-agent`/`client-real-core` harnesses. The config-file rewrite reaching `Settings` is the generic reload held by `reload-theme-attached`.
-- Lower tier: a `Workspace` or zone-tree test with a fake-sink agent zone fed an exit with continuation offers: Tab to the buttons, press each, answer the list, assert the replaced agent (`ZoneTreeView::replace_agent`) and `Call::Choose`/`Call::Restart`; a `client-real-core` test of a restart with a new session.
-- Harness: workspace-agent, view-fixture, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: d10e39d813f6
-
 ### agent-conversations-cli
 - Asserts: `brindle agent Fake -c` continues the first listed conversation with one start; with none listed, the choosing screen with its reason, `actions=conversations,new` and New conversation starting one; `-r` opens the list, a choice taken in the tab, escape leaving the choosing screen's reason; `-c -r` is a usage error; a quit while choosing leaves nothing detached.
 - Verdict: MOVE
@@ -407,23 +377,13 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: unit, workspace-agent, client-real-core, cli-process
 - Join held by: n/a
 - Confidence: medium
-- Hash: f360dd43181d
-
-### agent-conversations-failures
-- Asserts: an agent without `session/list` puts the palette in `failed` with `the agent can't list conversations`; a `session/list` error shows the agent's words; a `-c` whose resume is refused returns the zone to choosing with the agent's words and its buttons.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A keeps `unlisted` and `refused` as failure joins "never composed": true, but only for want of `workspace-agent` and `client-real-core`. A failure join no staying case runs is a `MOVE` when a composing lower test can be written, which it can here.
-- Lower tier: a `Workspace` test with a fake-sink agent zone answering `Call::List` with each refusal (assert the palette line) and a `Call::Choose` with an error (assert the choosing screen); a `client-real-core` test of a list error and a refused resume reaching the zone.
-- Harness: workspace-agent, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4d397550bfd3
+- Hash: 195978b2f1a6
 
 ### windows-agent-continue-latest
 - Asserts: on Windows, `brindle agent Fake -d DIR -c` continues the first listed conversation (`session/resume` of `c1`), ready, one start, no new conversation.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. As for `agent-conversations-cli`, `main`'s share is the pure `Args::opening`; the list and resume through the pipe and the Windows core are Brindle's client against a real core, which the Windows `cargo test` job could run. No staying Windows case lists, but that makes it a `MOVE`, not a `KEEP`.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job (a chooser spawn lists, then resumes the first), plus the `workspace-agent` launch test described for `agent-conversations-cli`.
+- Lower tier: the workspace test over client-real-core, run in the Windows job: `src/workspace/window_tests/agents.rs::an_agent_launched_to_continue_resumes_the_first_listed_conversation` (a `-c` launch's chooser lists through the real core and resumes `c1`; written in e2e-move-down task 4.4; this registration goes once the Windows job shows the test run).
 - Harness: client-real-core, workspace-agent
 - Join held by: n/a
 - Confidence: medium
