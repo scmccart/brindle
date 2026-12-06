@@ -4,9 +4,8 @@
 //! executables that can be run at once ([`write_executable`]).
 
 // The real-process tests' file, shared by `#[path]` with no crate reference
-// between the binaries (`ports R1`). Nothing here skips yet: the client's
-// real-core tests will, for `built-helpers`.
-#[allow(dead_code)]
+// between the binaries (`ports R1`). The client's real-core fixture
+// (`server::client::real_core`) skips for `built-helpers`.
 #[path = "../../remote-agent/tests/support/capability.rs"]
 pub mod capability;
 mod dir;

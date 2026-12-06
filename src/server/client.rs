@@ -34,6 +34,9 @@ mod endpoint_env;
 mod link;
 #[cfg(windows)]
 mod pipe;
+/// The tests' real terminal server, dialled with this client (`RealCore`).
+#[cfg(test)]
+pub(crate) mod real_core;
 mod relay;
 mod session;
 #[cfg(unix)]

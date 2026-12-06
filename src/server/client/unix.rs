@@ -164,6 +164,36 @@ pub fn kill(pid: u32) {
     unsafe { libc::kill(pid as i32, libc::SIGKILL) };
 }
 
+/// The tests' check for what a server left running (`real_core`): every
+/// live process whose environment names `endpoint`'s directory as its
+/// server directory (`BRINDLE_SERVER_DIR`, which `Endpoint::at` gives the
+/// core and the core passes on), with its command line; or why `/proc`
+/// couldn't be read.
+#[cfg(test)]
+pub fn server_processes(endpoint: &Endpoint) -> io::Result<Vec<(u32, String)>> {
+    let wanted = format!("BRINDLE_SERVER_DIR={}", endpoint.dir.display());
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc")?.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
+        // Gone meanwhile, or not ours to read: not the test's.
+        let Ok(environ) = std::fs::read(entry.path().join("environ")) else { continue };
+        if !environ.split(|&byte| byte == 0).any(|var| var == wanted.as_bytes()) {
+            continue;
+        }
+        let stat = std::fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let state = stat.rfind(')').and_then(|end| stat[end + 1..].trim_start().chars().next());
+        if matches!(state, None | Some('Z' | 'X')) {
+            continue;
+        }
+        let cmdline = std::fs::read(entry.path().join("cmdline")).unwrap_or_default();
+        let words: Vec<String> =
+            cmdline.split(|&byte| byte == 0).filter(|word| !word.is_empty()).map(|word| String::from_utf8_lossy(word).into_owned()).collect();
+        found.push((pid, words.join(" ")));
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
 /// A stand-in for the core in tests: listens where the core of `dir` would.
 #[cfg(test)]
 pub struct Listener(std::os::unix::net::UnixListener);

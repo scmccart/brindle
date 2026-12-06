@@ -1,0 +1,589 @@
+//! A real terminal server for the client's tests (`RealCore`, OpenSpec
+//! change `e2e-move-down`, design D3): the `brindle-remote` and
+//! `brindle-fake-acp-agent` that `cargo test --workspace` builds beside the
+//! test executable, a core and its holders started in a server directory of
+//! the test's own, and Brindle's own client dialling them.
+//!
+//! - **The binaries** are found in the profile directory above the test
+//!   executable (`target/<profile>/`) and passed to the dial as arguments.
+//!   No environment variable is read or set (`testing R7`, `ports R10`).
+//!   Missing, or older than the sources cargo built them from (their
+//!   dep-info, `<binary>.d`), they skip the test as `built-helpers`
+//!   (`testing R18`), which `BRINDLE_TEST_REQUIRE` turns into a failure.
+//! - **The directories** are the test's own: a [`TempDir`] under the system
+//!   temporary directory (short, so the holders' socket paths fit 108
+//!   bytes), holding the server directory, the attachment cache, the
+//!   helper the dial is given and the test's own files. The roles run in no
+//!   systemd scope.
+//! - **The guard**, [`RealCore`]'s drop or [`RealCore::stop`], takes the
+//!   helper away from the dial (else a connection that loses its core
+//!   starts another, `START_AFTER` later), stops the server with
+//!   `brindle-remote stop`, waits for its processes to be gone, and fails
+//!   the test when one is still running, as an e2e case's leak check does.
+//! - **Waits** poll within a limit scaled by `BRINDLE_TEST_SLOW`, through
+//!   `test_support::wait`, the app's copy of the real-process tests'
+//!   `wait.rs` (that file names their `BIN` and can't be included here).
+//!
+//! It names nothing above the client's band (`ports R15`): an agent zone's
+//! sink is the test's to make, and given as a [`SessionSink`].
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, SystemTime};
+
+use brindle_remote_protocol::client::{self, VersionRange};
+
+use super::{Connection, Endpoint, Session, SessionSink, SpawnRequest, connect_offering, sys};
+use crate::server::agent::AgentSpawnRequest;
+use crate::test_support::TempDir;
+use crate::test_support::capability::{Capability, skip};
+use crate::test_support::wait::{eventually, until};
+
+/// How long a role may take to go after `brindle-remote stop`: a holder
+/// hangs its sessions up first (`SIGHUP`, then `SIGKILL` a second later).
+const STOP_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long a test waits for what a session says.
+pub const HEARD_LIMIT: Duration = Duration::from_secs(10);
+
+/// The helper binaries, as cargo names them on this platform.
+fn binary(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// The built binaries a real core needs.
+#[derive(Clone, Debug)]
+pub struct Helpers {
+    /// `brindle-remote`: the core, the holders and `stop`.
+    pub server: PathBuf,
+    /// `brindle-fake-acp-agent`, which plays a script as an ACP agent.
+    pub fake_agent: PathBuf,
+}
+
+impl Helpers {
+    /// The helpers beside the running test executable, or why they can't
+    /// be used: missing, or older than their sources.
+    fn beside_this_test() -> Result<Self, String> {
+        let exe = std::env::current_exe().map_err(|error| format!("no test executable: {error}"))?;
+        let dir = profile_dir(&exe).ok_or_else(|| format!("{} has no directory", exe.display()))?;
+        let found = Self { server: dir.join(binary("brindle-remote")), fake_agent: dir.join(binary("brindle-fake-acp-agent")) };
+        for built in [&found.server, &found.fake_agent] {
+            current(built)?;
+        }
+        Ok(found)
+    }
+}
+
+/// The profile directory (`target/<profile>/`) of the test executable
+/// `exe`: cargo puts a unit test's executable in its `deps`.
+fn profile_dir(exe: &Path) -> Option<&Path> {
+    let dir = exe.parent()?;
+    match dir.file_name() {
+        Some(name) if name == "deps" => dir.parent(),
+        Some(_) | None => Some(dir),
+    }
+}
+
+/// How to get the helpers built, for a skip's reason.
+const HOW_TO_BUILD: &str = "run `cargo test --workspace`, which builds them, \
+     or `cargo build -p brindle-remote-agent --bins` before `cargo test -p brindle`";
+
+/// Whether `built` is there and no older than the sources its dep-info
+/// (`<built>.d`, beside it, which cargo writes) names; why not otherwise.
+fn current(built: &Path) -> Result<(), String> {
+    let Ok(time) = std::fs::metadata(built).and_then(|meta| meta.modified()) else {
+        return Err(format!("{} isn't built: {HOW_TO_BUILD}", built.display()));
+    };
+    let info = built.with_file_name(format!(
+        "{}.d",
+        built.file_stem().unwrap_or_default().to_string_lossy()
+    ));
+    let text = std::fs::read_to_string(&info)
+        .map_err(|error| format!("can't tell whether {} is current ({}: {error}): {HOW_TO_BUILD}", built.display(), info.display()))?;
+    let sources: Vec<(PathBuf, Option<SystemTime>)> = dep_info_sources(&text)
+        .into_iter()
+        .map(|source| {
+            let changed = std::fs::metadata(&source).and_then(|meta| meta.modified()).ok();
+            (source, changed)
+        })
+        .collect();
+    match newer_source(time, &sources) {
+        Some(source) => Err(format!(
+            "{} is older than {}, which changed since it was built: {HOW_TO_BUILD}",
+            built.display(),
+            source.display()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The files a cargo dep-info file says its binary was built from: its
+/// first line, `<binary>: <source> <source> …`, where a space in a path is
+/// written `\ `.
+fn dep_info_sources(text: &str) -> Vec<PathBuf> {
+    let line = text.lines().next().unwrap_or_default();
+    // The target ends at the first ": " (a drive's colon has a `\` after it).
+    let Some((_, deps)) = line.split_once(": ") else { return Vec::new() };
+    let mut sources = Vec::new();
+    let mut current = String::new();
+    let mut chars = deps.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&' ') => {
+                current.push(' ');
+                chars.next();
+            }
+            ' ' => {
+                if !current.is_empty() {
+                    sources.push(PathBuf::from(std::mem::take(&mut current)));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        sources.push(PathBuf::from(current));
+    }
+    sources
+}
+
+/// The first of `sources` changed after `built`, or gone (`None` for its
+/// time): the binary isn't what cargo would build from them now.
+fn newer_source(built: SystemTime, sources: &[(PathBuf, Option<SystemTime>)]) -> Option<&Path> {
+    sources
+        .iter()
+        .find(|(_, changed)| changed.is_none_or(|changed| changed > built))
+        .map(|(source, _)| source.as_path())
+}
+
+/// A real terminal server in a directory of the test's own, and the guard
+/// that stops it. [`RealCore::new`] starts nothing: the first dial
+/// ([`RealCore::connect`]) starts the core, as Brindle's does.
+pub struct RealCore {
+    helpers: Helpers,
+    /// The endpoint the dial is given: the server directory, and the helper
+    /// as a link under `bin`, which the guard removes first.
+    endpoint: Endpoint,
+    /// Whether the guard has run.
+    stopped: bool,
+    /// The test's own files: scripts, other helper builds.
+    work: PathBuf,
+    /// Last, so the directories go after the server.
+    temp: TempDir,
+}
+
+impl RealCore {
+    /// The fixture for a test that names itself `tag` (short: it is part of
+    /// the socket paths), or `None` after skipping it for want of the
+    /// built helpers: the caller returns.
+    pub fn new(tag: &str) -> Option<Self> {
+        let helpers = match Helpers::beside_this_test() {
+            Ok(helpers) => helpers,
+            Err(why) => {
+                skip(Capability::BuiltHelpers, &why);
+                return None;
+            }
+        };
+        let temp = TempDir::new(&format!("rc-{tag}"));
+        let work = temp.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let link = temp.join("bin").join(binary("brindle-remote"));
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        link_helper(&helpers.server, &link);
+        // Left for the core to make: a Linux core refuses a directory that
+        // isn't private. On Windows the per-build copy makes it first.
+        let mut endpoint = Endpoint::at(link, temp.join("server"));
+        // The attachment store's cache (`agents-prompt-context`), the
+        // test's own as an e2e case's is.
+        endpoint.role_env.push(("BRINDLE_CACHE_DIR", temp.join("cache").into_os_string()));
+        Some(Self { helpers, endpoint, stopped: false, work, temp })
+    }
+
+    /// The endpoint Brindle's dial is given: [`Endpoint::at`] the server
+    /// directory, with the helper link and the test's cache.
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// The server directory.
+    pub fn dir(&self) -> &Path {
+        &self.endpoint.dir
+    }
+
+    /// The built `brindle-remote` (not the link the dial runs).
+    pub fn helper(&self) -> &Path {
+        &self.helpers.server
+    }
+
+    /// The built `brindle-fake-acp-agent`.
+    pub fn fake_agent(&self) -> &Path {
+        &self.helpers.fake_agent
+    }
+
+    /// A directory for the test's own files, removed before the server is
+    /// stopped: a helper build kept here can't start a core after it.
+    pub fn work(&self) -> &Path {
+        &self.work
+    }
+
+    /// Dials the server with Brindle's client, offering `offer`, starting
+    /// its core if none is listening, and starts the shared connection's
+    /// threads. Its token is `token`: a core closes a connection when a
+    /// newer one says the same.
+    pub fn connect(&self, token: &str, offer: VersionRange) -> Arc<Connection> {
+        let connected = connect_offering(&self.endpoint, token, offer).unwrap_or_else(|error| {
+            panic!("dialling the real core: {error:#}\n{}", self.logs())
+        });
+        Connection::start(self.endpoint.clone(), token, connected).unwrap()
+    }
+
+    /// Writes `lines` as a script for the fake agent to play (its format is
+    /// in `docs/reference/e2e.md`, "The fake ACP agent") and gives its path.
+    pub fn agent_script(&self, lines: &[String]) -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = self.work.join(format!("agent-{}.script", NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        path
+    }
+
+    /// Starts an agent session on `connection` that runs the fake agent
+    /// playing `script`, under the profile name `Fake`, with its transcript
+    /// going to `sink` (an agent zone's `agent::sink::Sink`, say).
+    pub fn spawn_agent(&self, connection: &Arc<Connection>, script: &Path, sink: Box<dyn SessionSink>) -> Session {
+        let request = AgentSpawnRequest {
+            command: self.helpers.fake_agent.display().to_string(),
+            args: vec![script.display().to_string()],
+            cwd: None,
+            env: BTreeMap::new(),
+            profile: "Fake".into(),
+            conversation: None,
+            start: None,
+            keeping: Default::default(),
+            options: Vec::new(),
+            terminals: true,
+        };
+        let connection = connection.clone();
+        Session::start_agent_with(move || Ok(connection), request, sink)
+    }
+
+    /// Starts a terminal session for `request` on `connection`, and gives
+    /// it with what its tab would hear.
+    pub fn spawn_terminal(&self, connection: &Arc<Connection>, request: SpawnRequest) -> Terminal {
+        let (tx, heard) = mpsc::channel();
+        let connection = connection.clone();
+        let session = Session::start_with(move || Ok(connection), request, Box::new(Hearing(tx)));
+        Terminal { session, heard, output: Vec::new(), said: Vec::new() }
+    }
+
+    /// The server's logs, for a failure message.
+    pub fn logs(&self) -> String {
+        let mut text = String::new();
+        let entries = std::fs::read_dir(self.dir()).into_iter().flatten().flatten();
+        let mut logs: Vec<PathBuf> =
+            entries.map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "log")).collect();
+        logs.sort();
+        for log in logs {
+            text.push_str(&format!("--- {}\n", log.display()));
+            text.push_str(&std::fs::read_to_string(&log).unwrap_or_default());
+        }
+        text
+    }
+
+    /// The guard, run now: stops the server and fails the test when any of
+    /// its processes is still running afterwards.
+    pub fn stop(&mut self) {
+        if let Err(problem) = self.shut_down() {
+            panic!("{problem}");
+        }
+    }
+
+    /// Takes the helper away from the dial, stops the server, waits for its
+    /// processes to go, ends any left and removes the server directory.
+    /// Once only. What went wrong, if anything did.
+    fn shut_down(&mut self) -> Result<(), String> {
+        if std::mem::replace(&mut self.stopped, true) {
+            return Ok(());
+        }
+        let mut problem = None;
+        // A connection that loses its core starts another from its
+        // endpoint's helper. With the link and the test's own builds gone,
+        // none can.
+        for dir in [self.temp.join("bin"), self.work.clone()] {
+            if let Err(error) = std::fs::remove_dir_all(&dir) {
+                problem.get_or_insert(format!("can't remove {}: {error}", dir.display()));
+            }
+        }
+        let stopped = crate::server::hide_window(&mut std::process::Command::new(&self.helpers.server))
+            .arg("stop")
+            .env("BRINDLE_SERVER_DIR", self.dir())
+            .stdin(std::process::Stdio::null())
+            .output();
+        match stopped {
+            Ok(output) if output.status.success() => {}
+            Ok(output) => {
+                problem.get_or_insert(format!("`brindle-remote stop` failed: {output:?}"));
+            }
+            Err(error) => {
+                problem.get_or_insert(format!("can't run `brindle-remote stop`: {error}"));
+            }
+        }
+        let mut left = Ok(Vec::new());
+        eventually(STOP_LIMIT, || {
+            left = sys::server_processes(&self.endpoint);
+            left.as_ref().is_ok_and(Vec::is_empty)
+        });
+        match left {
+            Ok(left) if left.is_empty() => {}
+            Ok(left) => {
+                let named: Vec<String> = left.iter().map(|(pid, what)| format!("{pid} ({what})")).collect();
+                problem.get_or_insert(format!(
+                    "left running after `brindle-remote stop`: {}\n{}",
+                    named.join(", "),
+                    self.logs()
+                ));
+                for (pid, _) in left {
+                    sys::kill(pid);
+                }
+                eventually(STOP_LIMIT, || sys::server_processes(&self.endpoint).is_ok_and(|left| left.is_empty()));
+            }
+            Err(error) => {
+                problem.get_or_insert(format!("can't tell whether the server's processes are gone: {error}"));
+            }
+        }
+        // Windows keeps a role's image (its copy under the directory's
+        // `bin`) from being deleted for a moment after the role is gone.
+        let dir = self.dir().to_path_buf();
+        let removed = eventually(STOP_LIMIT, || !dir.exists() || std::fs::remove_dir_all(&dir).is_ok());
+        if !removed {
+            problem.get_or_insert(format!("can't remove {}", dir.display()));
+        }
+        problem.map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for RealCore {
+    fn drop(&mut self) {
+        let result = self.shut_down();
+        if let Err(problem) = result
+            && !std::thread::panicking()
+        {
+            panic!("{problem}");
+        }
+    }
+}
+
+/// Puts the helper at `link` for the dial to run: a symbolic link on Unix,
+/// a hard link (else a copy) on Windows, where a symbolic link needs a
+/// privilege.
+fn link_helper(helper: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(helper, link).unwrap();
+    #[cfg(windows)]
+    if std::fs::hard_link(helper, link).is_err() {
+        std::fs::copy(helper, link).unwrap();
+    }
+}
+
+/// What a terminal session's tab heard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    Note(String),
+    Replay(bool),
+    Exited(Option<i32>),
+    Lost(String),
+    Failed(String),
+    Broken(String),
+}
+
+/// A tab's sink that tells the test what it heard.
+struct Hearing(mpsc::Sender<Result<Vec<u8>, Heard>>);
+
+impl SessionSink for Hearing {
+    fn output(&mut self, bytes: &[u8]) {
+        self.0.send(Ok(bytes.to_vec())).ok();
+    }
+    fn note(&mut self, text: &str) {
+        self.0.send(Err(Heard::Note(text.into()))).ok();
+    }
+    fn replay(&mut self, active: bool) {
+        self.0.send(Err(Heard::Replay(active))).ok();
+    }
+    fn exited(&mut self, code: Option<i32>) {
+        self.0.send(Err(Heard::Exited(code))).ok();
+    }
+    fn lost(&mut self, reason: &str) {
+        self.0.send(Err(Heard::Lost(reason.into()))).ok();
+    }
+    fn failed(&mut self, error: &anyhow::Error) {
+        self.0.send(Err(Heard::Failed(format!("{error:#}")))).ok();
+    }
+    fn broken(&mut self, reason: &str) {
+        self.0.send(Err(Heard::Broken(reason.into()))).ok();
+    }
+}
+
+/// A terminal session on the real core, and what its tab heard so far.
+pub struct Terminal {
+    pub session: Session,
+    heard: mpsc::Receiver<Result<Vec<u8>, Heard>>,
+    /// Its output, as it came.
+    pub output: Vec<u8>,
+    /// Everything else, in order.
+    pub said: Vec<Heard>,
+}
+
+impl Terminal {
+    /// Takes what has come.
+    fn take(&mut self) {
+        while let Ok(heard) = self.heard.try_recv() {
+            match heard {
+                Ok(bytes) => self.output.extend(bytes),
+                Err(heard) => self.said.push(heard),
+            }
+        }
+    }
+
+    /// Waits until the output holds `text`.
+    pub fn until_output(&mut self, text: &str) {
+        until(&format!("{text:?} in the output"), HEARD_LIMIT, || {
+            self.take();
+            String::from_utf8_lossy(&self.output).contains(text).then_some(())
+        });
+    }
+
+    /// Waits until the program has exited, and gives its code.
+    pub fn until_exited(&mut self) -> Option<i32> {
+        until("the program's exit", HEARD_LIMIT, || {
+            self.take();
+            self.said.iter().find_map(|heard| match heard {
+                Heard::Exited(code) => Some(*code),
+                Heard::Note(_) | Heard::Replay(_) | Heard::Lost(_) | Heard::Failed(_) | Heard::Broken(_) => None,
+            })
+        })
+    }
+}
+
+/// The client protocols Brindle offers (`client::PROTOCOLS`).
+pub const OFFER: VersionRange = client::PROTOCOLS;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::client::try_connect;
+
+    #[test]
+    fn a_unit_tests_helpers_are_in_the_directory_above_its_deps() {
+        let exe = Path::new("target").join("debug").join("deps").join("brindle-0123");
+        assert_eq!(profile_dir(&exe), Some(Path::new("target").join("debug").as_path()));
+        // An executable outside `deps` (an integration test's runner, say).
+        let exe = Path::new("target").join("release").join("brindle");
+        assert_eq!(profile_dir(&exe), Some(Path::new("target").join("release").as_path()));
+    }
+
+    #[test]
+    fn a_dep_info_names_its_sources_spaces_and_drives_included() {
+        let text = "/t/debug/brindle-remote: /src/a.rs /src/my\\ dir/b.rs\n\n/src/a.rs:\n";
+        assert_eq!(dep_info_sources(text), [PathBuf::from("/src/a.rs"), PathBuf::from("/src/my dir/b.rs")]);
+        let text = "C:\\t\\debug\\brindle-remote.exe: C:\\src\\a.rs C:\\src\\b.rs";
+        assert_eq!(dep_info_sources(text), [PathBuf::from("C:\\src\\a.rs"), PathBuf::from("C:\\src\\b.rs")]);
+        assert_eq!(dep_info_sources(""), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_helper_is_stale_when_a_source_changed_after_it_or_is_gone() {
+        let built = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let at = |secs| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+        let sources = |times: &[Option<SystemTime>]| -> Vec<(PathBuf, Option<SystemTime>)> {
+            times.iter().enumerate().map(|(n, time)| (PathBuf::from(format!("s{n}.rs")), *time)).collect()
+        };
+        assert_eq!(newer_source(built, &sources(&[at(10), at(100)])), None);
+        assert_eq!(newer_source(built, &sources(&[at(10), at(101)])), Some(Path::new("s1.rs")));
+        assert_eq!(newer_source(built, &sources(&[None, at(10)])), Some(Path::new("s0.rs")));
+        assert_eq!(newer_source(built, &[]), None);
+    }
+
+    /// The fixture itself: a real core runs a terminal session whose input
+    /// and output go through Brindle's client, and the guard leaves no
+    /// process of the server running.
+    #[test]
+    fn a_real_core_runs_a_terminal_session_and_leaves_no_process() {
+        let Some(mut real) = RealCore::new("term") else { return };
+        let connection = real.connect("real-term", OFFER);
+        #[cfg(unix)]
+        let (command, args) = ("/bin/sh", vec!["-c".to_string(), r#"read line; echo "got $line""#.to_string()]);
+        #[cfg(windows)]
+        let (command, args) = ("cmd.exe", ["/d", "/v:on", "/c", "set /p line=& echo got !line!"].map(String::from).to_vec());
+        let request = SpawnRequest {
+            command: Some(command.into()),
+            args,
+            cwd: None,
+            env: std::env::vars().collect(),
+            cols: 80,
+            rows: 24,
+            cell_w: 8,
+            cell_h: 16,
+            scrollback: 0,
+            policy: client::Policy::Kill,
+            profile: Some("Shell".into()),
+        };
+        let mut terminal = real.spawn_terminal(&connection, request);
+        terminal.session.input(b"hello\r");
+        terminal.until_output("got hello");
+        assert_eq!(terminal.until_exited(), Some(0), "{:?}", terminal.said);
+        assert!(!sys::server_processes(real.endpoint()).unwrap().is_empty(), "the server runs");
+
+        real.stop();
+        assert!(sys::server_processes(real.endpoint()).unwrap().is_empty());
+        assert!(try_connect(real.endpoint()).unwrap().is_none(), "the core no longer listens");
+        assert!(!real.dir().exists());
+        // The helper the connection would start another core from is gone.
+        assert!(!real.endpoint().helper.exists());
+        assert!(real.helper().is_file(), "the build itself is kept");
+    }
+
+    /// A sink that says when its agent session runs.
+    struct Running(mpsc::Sender<()>);
+
+    impl SessionSink for Running {
+        fn output(&mut self, _: &[u8]) {}
+        fn note(&mut self, _: &str) {}
+        fn replay(&mut self, _: bool) {}
+        fn exited(&mut self, _: Option<i32>) {}
+        fn lost(&mut self, _: &str) {}
+        fn failed(&mut self, error: &anyhow::Error) {
+            panic!("the agent session failed: {error:#}");
+        }
+        fn broken(&mut self, _: &str) {}
+        fn running(&mut self) {
+            self.0.send(()).ok();
+        }
+    }
+
+    /// The fixture's agent session: the fake agent plays a script from the
+    /// test's own directory, and the guard takes the script away with the
+    /// helper, before the server stops.
+    #[test]
+    fn a_real_core_runs_the_fake_agent_from_a_script_of_the_tests() {
+        let Some(mut real) = RealCore::new("agent") else { return };
+        assert!(real.fake_agent().is_file());
+        let lines = [
+            "expect initialize",
+            r#"respond {"protocolVersion":1,"agentInfo":{"name":"fake","version":"1.0"}}"#,
+            "expect session/new",
+            r#"respond {"sessionId":"s1"}"#,
+        ];
+        let script = real.agent_script(&lines.map(String::from));
+        assert!(script.starts_with(real.work()));
+        let connection = real.connect("real-agent", OFFER);
+        let (tx, running) = mpsc::channel();
+        let session = real.spawn_agent(&connection, &script, Box::new(Running(tx)));
+        until("the agent session running", HEARD_LIMIT, || running.try_recv().ok());
+        let (id, _) = session.id_and_key().expect("running");
+        assert!(connection.list().unwrap().iter().any(|info| info.session == id && info.profile.as_deref() == Some("Fake")));
+
+        real.stop();
+        assert!(!script.exists() && !real.work().exists());
+    }
+}

@@ -294,6 +294,53 @@ pub fn image_of(pid: u32) -> io::Result<PathBuf> {
     win::image_path_of(pid)
 }
 
+/// The tests' check for what a server left running (`real_core`): every
+/// process whose image is under `endpoint`'s copies directory (`<dir>\bin`,
+/// which every role runs from), with that image; or why the process list
+/// couldn't be taken. The directory is compared in its long form, as images
+/// are named, however the temporary directory is spelled.
+#[cfg(test)]
+pub fn server_processes(endpoint: &Endpoint) -> io::Result<Vec<(u32, String)>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+
+    let spelled = |path: &Path| {
+        let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        text.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(text)
+    };
+    let Ok(copies) = std::fs::canonicalize(&endpoint.copies) else {
+        // No copies, so nothing runs from one.
+        return Ok(Vec::new());
+    };
+    let copies = spelled(&copies);
+    let mut pids = Vec::new();
+    // SAFETY: a process snapshot, walked with a correctly sized entry and
+    // closed afterwards.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map_err(os)?;
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let first = Process32FirstW(snapshot, &mut entry);
+        let mut more = first.is_ok();
+        while more {
+            pids.push(entry.th32ProcessID);
+            // The end of the list is also a failure of `Process32NextW`.
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        CloseHandle(snapshot).ok();
+        first.map_err(os)?;
+    }
+    Ok(pids
+        .into_iter()
+        .filter_map(|pid| {
+            let image = image_of(pid).ok()?;
+            let under = spelled(&image).strip_prefix(&copies).is_some_and(|rest| rest.starts_with('\\'));
+            under.then(|| (pid, image.display().to_string()))
+        })
+        .collect())
+}
+
 /// Ends the process `pid`, a helper command this process started.
 pub fn kill(pid: u32) {
     // SAFETY: opens a process by pid; the handle is owned at once.
