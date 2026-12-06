@@ -16,54 +16,48 @@ Not enough to stand alone, which is why the skill uses two judges, a settler, a 
 
 ## The golden set
 
-30 cases from the ledger of 2026-12-05. Every expected verdict was reached by two judges agreeing or by a settler who read both, and every `PARTS` and `SPLIT` also survived the refuting pass.
+24 cases from the ledger of 2026-12-06, refilled when OpenSpec change `e2e-move-down` closed (its task 9.2). That change deleted 20 of the previous set's 30 cases and left only `KEEP` and `MOVE` verdicts in the ledger, so the set holds no `PARTS`, `DUPLICATE`, or `SPLIT`: add one of each kind when an audit gives one again. Every expected verdict was reached by two judges agreeing or by a settler who read both, in the audit of 2026-12-05, except the three marked *trimmed*: a single pass re-judged those when their `SPLIT` was carried out, and the closing check read them again against the case and the tests their shares moved to.
 
-The **core** 23 are a spread of verdicts. The **hard** 7 are traps the audit itself fell into: a judge that gets them right is doing what the brief's "Where verdicts have gone wrong before" section asks.
+The **core** 15 are a spread of the reasons a case stays, one or two of each kind the brief lists. The **hard** 9 are traps. The five `KEEP`s have their rule or their logic tested below, so a judge that takes a lower test of the state for a test of what is drawn or wired gives `DUPLICATE` or `PARTS` and loses coverage. The four `MOVE`s each pull toward a join that doesn't hold (a `PARTS` that loses coverage) or toward `KEEP` (a wrong keep), the mistakes the brief's "Where verdicts have gone wrong before" section lists.
 
 | Case | Verdict | Set | Why it is in the set |
 | --- | --- | --- | --- |
-| `remote-ssh-split` | KEEP | core | real SSH and Docker |
-| `agent-first-prompt` | KEEP | core | more than one launch; holds the Linux agent zone's composed path |
-| `agent-quit-restore` | KEEP | core | more than one launch; holds a restore join |
-| `reload-theme-attached` | KEEP | core | pixels; holds the restyle join for the settings cases |
+| `remote-ssh-split` | KEEP | core | real SSH and Docker; the remote endpoint's composed path (`testing R19`) |
+| `remote-offline` | KEEP | core | the real `docker` and `ssh` errors; the rows' order is unit-tested, the failure texts aren't |
+| `agent-first-prompt` | KEEP | core | more than one launch; the Linux agent zone's composed path |
+| `agent-quit-restore` | KEEP | core | more than one launch; holds the restore joins of deleted cases |
+| `agent-handoff` | KEEP | core | a second Brindle process forwarding its request and its directory |
+| `local-server-reattach-quit` | KEEP | core | more than one launch, on both platforms; the local terminal's composed path |
+| `local-server-upgrade` | KEEP | core | an upgrade across two helper builds |
+| `reload-theme-attached` | KEEP | core | pixels; holds the drawn effect of the settings and reload cases moved to `Workspace` tests |
+| `agent-tool-diff` | KEEP | core | pixels, trimmed: the capture stays, the dump lines ride along, the closing and toggling runs moved to a real-core view test |
+| `palette-fits-window` | KEEP | core | pixels and a real window size; the width rule is unit-tested, the drawn height cap isn't |
+| `windows-caption` | KEEP | core | the real window manager |
 | `clipboard-copy-to-app` | KEEP | core | another program reads the clipboard |
-| `windows-pwsh-integration` | KEEP | core | a real shell running Brindle's script, on Windows |
+| `shell-script-line-bash` | KEEP | core | a real shell running Brindle's script |
+| `windows-pwsh-integration` | KEEP | core | a real shell running Brindle's script, on Windows; its composed path |
 | `dump-wait-for-dump` | KEEP | core | the debug hooks themselves |
-| `agent-continue-none` | PARTS | core | a near-duplicate; only the real exit join is left, and a staying case holds it |
-| `local-server-quit` | PARTS | core | a multi-launch chain whose links are tested and whose join a reattach case holds |
-| `dump-wait-for-timeout` | PARTS | core | a debug-hook case whose code path another staying case runs |
-| `progress-clears-at-prompt` | PARTS | core | the join holder sends a different value, but the path doesn't branch on it |
-| `agent-permission-keys` | PARTS | core | a claimed gap that a unit test covers |
-| `context-end` | PARTS | core | starts and ends share one path a staying case runs |
-| `agent-multiline` | MOVE | core | a view test reaches it with no new seam |
-| `agent-cancel` | MOVE | core | extends an existing view test |
-| `commands-rename-tab` | MOVE | core | uses the existing `Workspace` harness |
-| `settings-sections` | MOVE | core | needs a harness that doesn't exist yet |
-| `agent-turn` | MOVE | core | looks like the join holder for everything, but two staying cases run the same path |
-| `settings-preview` | MOVE | core | checks a capture, but the drawn effect is held by a staying case on the same code path |
-| `pointer-query` | MOVE | core | the one case on its OSC route; a fed terminal can read the reply |
-| `windows-conpty-host` | MOVE | core | Windows process tree and log, which holder tests already reach |
-| `agent-tool-diff` | SPLIT | core | a capture stays, dump checks go |
-| `agent-prompt-stdin` | SPLIT | core | the stdin runs stay, the refusals happen before any window |
 | `restore-no-state-dir` | KEEP | hard | looks moveable, but the branch runs only in `main()` with a window |
-| `agent-client-terminal-off` | MOVE | hard | the join holder sends only the default value |
-| `agent-option-restore` | MOVE | hard | the join holder replays a different kind of event |
-| `notify-osc-local` | MOVE | hard | the join holder never checks the value the case asserts |
-| `instance-removed-option` | MOVE | hard | the near-duplicate unit test skips the exit code and stderr |
-| `local-server-manage` | MOVE | hard | a cited test is `cfg(unix)` and the case runs on both platforms |
-| `links-opener-fails` | MOVE | hard | the cited test is `cfg(unix)` and the case runs on both platforms |
+| `agent-prompt-stdin` | KEEP | hard | trimmed: its refusals moved to `tests/cli.rs`, and what stays reaches a window, which a `cli-process` test can't |
+| `instance-unknown-profile` | KEEP | hard | the refusal text is unit-tested, but the running instance's reload deciding a forwarded launch, and the launcher's exit 2, run only here |
+| `agent-seen` | KEEP | hard | the seen rule is unit-tested; the dot drawn on the tab isn't |
+| `links-local-click` | KEEP | hard | trimmed: the test its clicks moved to checks the hovered link, and only the capture checks the underline |
+| `local-server-palette-highlight` | MOVE | hard | the would-be join holder, `local-server-palette`, acts only at the default row |
+| `local-server-palette-unlisted` | MOVE | hard | the would-be join holder, `remote-offline`, takes the remote branch, not this machine's |
+| `local-server-no-helper` | MOVE | hard | the cited lookup test doesn't show the lookup isn't cached, which only this case asserts |
+| `remote-palette-slow-host` | MOVE | hard | Docker and SSH only make a state (a listing that never answers) that a `Workspace` test can make directly |
 
-Replace a golden case when it is deleted or moved, with one of the same verdict and kind. Many of the `MOVE` cases will go as their tests are written, so expect to refill the set after each such change.
+Replace a golden case when it is deleted or moved, with one of the same verdict and kind. The four `MOVE` cases wait on `e2e-move-down`'s tasks 6.4 and 8.4 and go when their tests land. The ledger then holds no `MOVE`, so until an audit gives one again, a run on this set can't count wrong keeps: say so in the record rather than score them as zero.
 
 ## How a run is scored
 
-Exact agreement is the wrong bar: the Opus control scores 22 of 30. Count the two kinds of error that cost something, and treat the rest as differences at a boundary:
+Exact agreement is the wrong bar: the Opus control scored 22 of 30 on the previous set. Count the two kinds of error that cost something, and treat the rest as differences at a boundary:
 
 - **Coverage-losing:** `PARTS` or `DUPLICATE` given to a case the table says is `KEEP`, `MOVE`, or `SPLIT`. The case would be deleted with no test added.
 - **Wrong keep:** `KEEP` given to a case the table says is `MOVE`, `PARTS`, or `SPLIT`. A slow case stays for good. The user's direction (2026-12-05) is that this matters: an audit that keeps what it is unsure of gives a minimal result.
 - **Other:** `MOVE` for `KEEP` or `PARTS`, `SPLIT` for `MOVE`, and the like. These cost effort, not coverage, since a `MOVE` deletes nothing until its test exists.
 
-The Opus control on this set made 1 coverage-losing error (`local-server-manage` given `DUPLICATE`), 3 wrong keeps (`local-server-quit`, `dump-wait-for-timeout`, `settings-preview`), and 4 others. It got 6 of the 7 hard cases.
+On the previous set the Opus control made 1 coverage-losing error, 3 wrong keeps, and 4 others, and got 6 of the 7 hard cases. No run has been scored on this set yet, so the first calibration against it runs the Opus control too (step 2 below). The brief has changed since only in its harness list, which now marks as existing the harnesses `e2e-move-down` built.
 
 ## Calibrating a model
 
@@ -79,7 +73,7 @@ Calibrate again when the brief changes in substance, and before trusting a model
 
 ## Record
 
-Rows above the line were scored against the first golden set (26 cases, taken from the first ledger under the earlier brief), which this file no longer holds. They show Sonnet against Opus on equal terms, and nothing about the current set.
+Rows above the line were scored against the first golden set (26 cases, taken from the first ledger under the earlier brief), which this file no longer holds. They show Sonnet against Opus on equal terms, and nothing about the current set. The last row was scored against the second golden set (30 cases from the ledger of 2026-12-05), which `e2e-move-down` emptied of 20 cases; nothing has been scored against the third set, above.
 
 | Date | Model and effort | Role | Exact | Coverage-losing | Wrong keep | Hard exact | Tokens | Result |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -91,7 +85,7 @@ Rows above the line were scored against the first golden set (26 cases, taken fr
 | 2026-12-05 | Opus, high | second judge, full audit (362 cases, final brief) | n/a | n/a | n/a | n/a | 1,707k | differed from the first judge on 175 |
 | 2026-12-05 | Opus, high | settling the 175 differences | n/a | n/a | n/a | n/a | 1,100k | second judge 155, first 11, neither 9 |
 | 2026-12-05 | Opus, high | refuting pass, 38 `PARTS` and `SPLIT` | n/a | n/a | n/a | n/a | 331k | overturned 1 |
-| 2026-12-05 | Opus, high | judge, this golden set (control) | 22 of 30 | 1 | 3 | 6 of 7 | 347k | the reference |
+| 2026-12-05 | Opus, high | judge, second golden set (control) | 22 of 30 | 1 | 3 | 6 of 7 | 347k | the reference then |
 
 ## Jev (TypeSafe) as a checker
 

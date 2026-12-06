@@ -56,14 +56,14 @@ Be strict in both directions:
   - `workspace-terminal`: the `Workspace` test window with message terminals, as in `notify_outcomes_activate_matching_tabs_and_route_reports` (exists);
   - `zone-tree`: `ZoneTreeView::from_restored` with message terminals (exists);
   - `real-process`: `remote-agent/tests/`, the real holder, core, and relay (exists);
-  - `settings-dialog`: `SettingsDialog` hosted in a modal overlay in a test window (to build);
-  - `workspace-agent`: an agent zone inside a `Workspace` test, which needs `Agent::spawn` to take its connection (to build);
-  - `workspace-session`: starting a session (a new tab, a split) inside a `Workspace` test (to build);
-  - `config-path`: a config path passed in, where `Workspace::open_settings` reads `Config::path()` (to build);
-  - `terminal-feed`: output or channel events fed into a `Terminal` entity, for the OSC routes (to build);
-  - `client-real-core`: Brindle's own client against a real `brindle-remote`, which two `#[ignore]`d tests in `src/server/client` already do but CI doesn't run (to enable);
-  - `clock`: a clock passed in where code reads `Instant::now()` (to build);
-  - `cli-process`: a plain `cargo test` integration test that runs the built `brindle` binary with no display, for what it prints and exits with before any window (to build);
+  - `settings-dialog`: `SettingsDialog` hosted in the `Workspace` test window, `src/workspace/window_tests/settings.rs` (exists);
+  - `workspace-agent`: an agent zone inside a `Workspace` test, `src/workspace/window_tests/agents.rs` (exists);
+  - `workspace-session`: starting a session (a new tab, a split) inside a `Workspace` test through its `Starts`, `src/workspace/window_tests/started.rs` and `live.rs` (exists);
+  - `config-path`: the config path the `Settings` global carries, read once in `main` (exists);
+  - `terminal-feed`: output fed into a `Terminal` through its `server::Sink` (`Terminal::fed`), for the OSC routes, `src/workspace/window_tests/fed.rs` (exists);
+  - `client-real-core`: Brindle's own client against a real `brindle-remote`, the `RealCore` fixture in `src/server/client/real_core.rs`, which plain `cargo test --workspace` runs (exists);
+  - `clock`: a clock or `now` passed in where code reads `Instant::now()` (exists where an earlier move needed it; elsewhere to build);
+  - `cli-process`: `tests/cli.rs`, a plain `cargo test` integration test that runs the built `brindle` binary with no display, for what it prints and exits with before any window (exists);
   - `other: <what>`: anything else, described.
 - `SPLIT`: some assertions need e2e and some don't. List which stay, and for the rest whether they are duplicates, parts (cited as above, with `Join held by`) or moves.
 - `UNSURE`: say exactly what you couldn't determine. Prefer this to a guess.
