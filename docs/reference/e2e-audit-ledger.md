@@ -165,26 +165,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 45d0e40968e7
 
-### agent-first-prompt-before-the-session-runs
-- Asserts: with the session start delayed after the core's answer, a launch's first prompt waits for the session to run, then goes once with no refusal.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join for the start delay in a real run is `agent-prompt-before-the-attached-session-runs`, settled MOVE here, and `agent-first-prompt` runs the first prompt without the delay, the default the race needs widened. The race is in Brindle's client, which a client-real-core test with the delay passed in reaches.
-- Lower tier: a client-real-core test with the start delay passed in (not a process variable), an `Agent` with a first prompt: one prompt sent, no refusal. Not moved in task 3.5: the delay is read from `BRINDLE_TEST_SESSION_START_DELAY` inside the session thread (`client::session::run`), which a test may not set (`testing R7`), and no test-only hook can hold that thread between the core's answer and the running session; it needs the delay as an argument of the session's start, a production seam the `RealCore` fixture doesn't include.
-- Harness: client-real-core, other: the session start delay as an argument
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8bd674c060a5
-
-### agent-prompt-before-the-attached-session-runs
-- Asserts: a relaunch attaching the detached session with its start delayed: the input isn't ready while the replay shows the agent ready; once the session runs, enter sends `hi` once with no refusal.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The relaunch restoring and attaching a detached agent session is held by `agent-first-prompt` and `agent-quit-restore`; what this case adds is the client's set-up window after an attach, widened by the fault switch, which a client-real-core test attaching from a second client reaches.
-- Lower tier: a client-real-core test: start the session from one client, attach from another with the start delay passed in, enter through the view fixture; one `hi` sent, no refusal. Not moved in task 3.5, for `agent-first-prompt-before-the-session-runs`'s reason: the attach's start delay can only come from the process variable today.
-- Harness: client-real-core, view-fixture, other: the session start delay as an argument
-- Join held by: n/a
-- Confidence: low
-- Hash: ef74c490f9c6
-
 ### agent-continue-not-restored
 - Asserts: quitting with an exited, continuable agent leaves no session in the server, and the next launch brings back no agent zone or `Fake` tab.
 - Verdict: KEEP

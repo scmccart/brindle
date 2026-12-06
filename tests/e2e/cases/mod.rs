@@ -158,18 +158,6 @@ fn unix() -> Vec<Case> {
         display("agent-sessions-palette", agent::sessions_palette).needs_fake_agent(),
         display("agent-notify", agent::notify).needs_fake_agent(),
         // The agent profile is only listed: its agent never runs.
-        needing(
-            "agent-first-prompt-before-the-session-runs",
-            &[TestSwitch::SessionStartDelay],
-            agent::first_prompt_before_the_session_runs,
-        )
-        .needs_fake_agent(),
-        needing(
-            "agent-prompt-before-the-attached-session-runs",
-            &[TestSwitch::SessionStartDelay],
-            agent::prompt_before_the_attached_session_runs,
-        )
-        .needs_fake_agent(),
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),

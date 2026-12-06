@@ -209,6 +209,19 @@ impl Session {
         Self::begin(connect, Start::SpawnAgent(Box::new(move || request)), sink, StartDelay::Switch)
     }
 
+    /// [`Session::start_agent_with`], its thread holding the session
+    /// `delay` once the core has answered, before it runs: a test's
+    /// [`StartDelay::Fixed`], with no process variable.
+    #[cfg(test)]
+    pub fn start_agent_delayed(
+        connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
+        request: AgentSpawnRequest,
+        sink: Box<dyn SessionSink>,
+        delay: std::time::Duration,
+    ) -> Self {
+        Self::begin(connect, Start::SpawnAgent(Box::new(move || request)), sink, StartDelay::Fixed(delay))
+    }
+
     /// Attaches a detached session on `host`, through the process's
     /// connection to it; its replay and then its live output go to `sink`.
     pub fn attach(host: Host, request: AttachRequest, sink: Box<dyn SessionSink>) -> Self {
@@ -223,6 +236,18 @@ impl Session {
         sink: Box<dyn SessionSink>,
     ) -> Self {
         Self::begin(connect, Start::Attach(request), sink, StartDelay::Switch)
+    }
+
+    /// [`Session::attach_with`], held `delay` as
+    /// [`Session::start_agent_delayed`] is.
+    #[cfg(test)]
+    pub fn attach_delayed(
+        connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
+        request: AttachRequest,
+        sink: Box<dyn SessionSink>,
+        delay: std::time::Duration,
+    ) -> Self {
+        Self::begin(connect, Start::Attach(request), sink, StartDelay::Fixed(delay))
     }
 
     /// Starts the session's thread, which runs `start` in the connection
@@ -524,6 +549,9 @@ pub enum StartDelay {
     /// as it starts (debug builds only; none in a release build):
     /// Brindle's.
     Switch,
+    /// This long: a test's, with no process variable.
+    #[cfg(test)]
+    Fixed(std::time::Duration),
 }
 
 impl StartDelay {
@@ -534,6 +562,8 @@ impl StartDelay {
             Self::Switch => start_delay(std::env::var(crate::server::SESSION_START_DELAY).ok().as_deref()),
             #[cfg(not(debug_assertions))]
             Self::Switch => None,
+            #[cfg(test)]
+            Self::Fixed(delay) => Some(delay),
         }
     }
 }

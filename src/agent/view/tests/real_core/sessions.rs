@@ -64,6 +64,15 @@ impl Real {
     /// and window of its own, which the test goes on with; returns once
     /// that zone heard the session runs.
     pub(super) fn attach_again(&mut self, token: &str) {
+        self.attach_again_held(token, None);
+        self.until_running();
+    }
+
+    /// As [`Real::attach_again`], the second client's session held `hold`
+    /// in its set-up window once the core has answered
+    /// (`Session::attach_delayed`), and returning at once: the replay
+    /// reaches the zone meanwhile.
+    pub(super) fn attach_again_held(&mut self, token: &str, hold: Option<std::time::Duration>) {
         let agent = self.agent.clone();
         let kept = self.cx.update(|_, cx| agent.read(cx).server_session());
         let (session, key) = kept.expect("the zone keeps its session");
@@ -81,7 +90,10 @@ impl Real {
         let attaching = other.clone();
         // As an agent zone attaches a listed session (`server::agent_link`).
         let request = AttachRequest { session, key, when: Attaching::Now { cols: 0, rows: 0 } };
-        let link = Session::attach_with(move || Ok(attaching), request, Box::new(tap));
+        let link = match hold {
+            Some(hold) => Session::attach_delayed(move || Ok(attaching), request, Box::new(tap), hold),
+            None => Session::attach_with(move || Ok(attaching), request, Box::new(tap)),
+        };
         let mut app = self.cx.cx.clone();
         let agent = app.new(|cx| {
             let requests = Box::new(AgentLink::of(link)) as Box<dyn Requests>;
@@ -89,8 +101,76 @@ impl Real {
         });
         let (view, cx) = Self::window(&mut app, &agent);
         (self.agent, self.view, self.cx, self.connection) = (agent, view, cx, other);
-        self.until_running();
     }
+}
+
+// ---- a session held in its set-up window (OpenSpec change
+// `agents-client-state-fixes`, D-1; e2e `agent-first-prompt-before-the-session-runs`
+// and `agent-prompt-before-the-attached-session-runs`, moved with the
+// start-delay seam in e2e-move-down's group 8) ----
+
+/// How long a test holds a session once the core has answered: long enough
+/// that the agent's `Ready`, which the client's reader folds meanwhile,
+/// comes inside it (the e2e cases held it 3 s too).
+fn hold() -> std::time::Duration {
+    crate::test_support::wait::limit(std::time::Duration::from_secs(3))
+}
+
+/// `agent-first-prompt-before-the-session-runs`: with the session held
+/// after the core's answer, the zone shows the agent ready before the
+/// session runs and sends nothing; once it runs, the launch's first prompt
+/// goes once, with no refusal, and its answer shows.
+#[test]
+fn a_first_prompt_waits_for_a_held_session_and_goes_once() {
+    let Some(core) = RealCore::new("held-first") else { return };
+    let files = Files { work: core.work().to_path_buf() };
+    let mut steps = ready_script(&files);
+    steps.extend(["expect session/prompt".into(), says("Hello!"), stop("end_turn")]);
+    let request = core.agent_request(&core.agent_script(&steps));
+    let setup =
+        Setup { first: Some("one"), agent: None, profile: FAKE_PROFILE.into(), respawns: false, fault: None, hold: Some(hold()) };
+    let mut real = Real::start(core, files, request, setup);
+    let dump = real.until(&["state=ready"]);
+    // Read after the dump: the session hadn't run when the zone showed it.
+    assert!(!real.ran.load(Ordering::SeqCst), "the session ran before the agent showed ready, so the race wasn't reached: {dump}");
+    assert!(entries(&dump).is_empty(), "sent while the session was held: {dump}");
+
+    let dump = real.until(&["agent \"Hello!\"", ENDED]);
+    assert!(!dump.contains("refusal="), "refused: {dump}");
+    assert_eq!(entries(&dump), ["user \"one\"", "agent \"Hello!\""], "{dump}");
+    assert_eq!(real.prompts_sent(), ["one"], "the first prompt went once");
+    real.stop();
+}
+
+/// `agent-prompt-before-the-attached-session-runs`: a second client
+/// attaches the detached session, held in its set-up window: the replay
+/// shows the agent ready while the input isn't; once the session runs the
+/// input is ready, and enter sends `hi` once, with no refusal.
+#[test]
+fn an_attached_zone_held_in_its_set_up_takes_no_prompt_until_it_runs() {
+    let Some(mut real) = Real::new("held-attach", Some("one"), None, |files| {
+        let mut steps = ready_script(files);
+        steps.extend(["expect session/prompt".into(), says("Hello!"), stop("end_turn")]);
+        steps.extend(["expect session/prompt".into(), says("again"), stop("end_turn")]);
+        steps
+    }) else {
+        return;
+    };
+    real.until(&["agent \"Hello!\"", ENDED]);
+    real.attach_again_held(&format!("held-attach-{}", std::process::id()), Some(hold()));
+    let dump = real.until(&["state=ready", "agent \"Hello!\""]);
+    assert!(!real.ran.load(Ordering::SeqCst), "the attached session ran before the replay showed, so the race wasn't reached: {dump}");
+    let input = line(&dump, "--- prompt ").unwrap_or_default();
+    assert!(!input.contains("status=ready"), "the input was ready while the session was held: {input}\n{dump}");
+
+    real.until_running();
+    real.until(&["--- prompt status=ready"]);
+    real.cx.simulate_input("hi");
+    real.cx.simulate_keystrokes("enter");
+    let dump = real.until(&["agent \"again\"", ENDED]);
+    assert!(!dump.contains("refusal="), "refused: {dump}");
+    assert_eq!(real.prompts_sent(), ["one", "hi"], "hi went once");
+    real.stop();
 }
 
 /// `agent-acp-version`: an agent refusing ACP 1, and one answering with
@@ -326,7 +406,8 @@ const SINK_PANIC: &str = "brindle-test-agent-panic";
 /// session, which keeps running on the server, listed with no client.
 #[test]
 fn a_sink_failing_on_an_event_breaks_the_zone_and_leaves_the_session_running() {
-    let setup = Setup { first: Some("hi"), agent: None, profile: FAKE_PROFILE.into(), respawns: false, fault: Some(SINK_PANIC) };
+    let setup =
+        Setup { first: Some("hi"), agent: None, profile: FAKE_PROFILE.into(), respawns: false, fault: Some(SINK_PANIC), hold: None };
     let Some(mut real) = Real::set_up("broken", setup, |files| {
         let mut steps = ready_script(files);
         steps.extend(["expect session/prompt".into(), says(SINK_PANIC), stop("end_turn"), wait_file(&files.gate("never"))]);
