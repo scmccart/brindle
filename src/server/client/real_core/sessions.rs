@@ -137,6 +137,72 @@ fn a_session_whose_holder_is_killed_is_lost_to_its_tab() {
     real.stop();
 }
 
+/// Restores the server directory's mode when the test ends, however it
+/// ends, so the guard can stop the server and remove it.
+#[cfg(unix)]
+struct Unreadable<'a>(&'a std::path::Path);
+
+#[cfg(unix)]
+impl<'a> Unreadable<'a> {
+    fn make(dir: &'a std::path::Path) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(std::fs::read_dir(dir).is_err(), "{} is still readable (running as root?)", dir.display());
+        Self(dir)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700)).ok();
+    }
+}
+
+/// `local-server-no-core-back` (Linux only, as the case was): a session's
+/// core and holder killed while the server directory can't be read, so no
+/// core comes back. The tab is told the session was lost once the
+/// client's `RECONNECT_LIMIT` has passed, on a clock of the test's that
+/// reads 3 s later each time the reconnect loop asks, and the reason names
+/// the error the last attempt met, the system's own. (The words are
+/// `connection::tests::the_last_error_is_named`; the tab's line,
+/// `terminal::server::tests::a_lost_session_says_why_on_screen`.)
+#[cfg(unix)]
+#[test]
+fn a_session_with_no_core_back_is_lost_naming_the_last_error() {
+    let Some(mut real) = RealCore::new("nocore") else { return };
+    let token = "real-nocore";
+    let connected = real.dial(token, OFFER);
+    let start = std::time::Instant::now();
+    let mut reads = 0;
+    let clock = move || {
+        reads += 1;
+        start + std::time::Duration::from_secs(3 * reads)
+    };
+    let connection = crate::server::client::Connection::start_clocked(real.endpoint().clone(), token, connected, clock).unwrap();
+    let script = "echo before-$((1 + 1)); while read line; do :; done";
+    let mut terminal = real.spawn_terminal(&connection, request("/bin/sh", &["-c", script], own_env_with("BRINDLE_RC", "1")));
+    terminal.until_output("before-2");
+    let pid = until("the session's pid", super::HEARD_LIMIT, || terminal.session.pid());
+    let holder = parent(pid).unwrap_or_else(|| panic!("the session {pid} has no parent"));
+    let cores = real.role_pids("serve");
+    let [core] = cores.as_slice() else { panic!("cores: {cores:?}") };
+
+    let unreadable = Unreadable::make(real.dir());
+    // The core first, so none is left to tell the tab its holder ended.
+    real.kill(*core);
+    real.kill(holder);
+    let reason = terminal.until_heard("the session lost", |heard| match heard {
+        Heard::Lost(reason) => Some(reason.clone()),
+        Heard::Note(_) | Heard::Replay(_) | Heard::Exited(_) | Heard::Failed(_) | Heard::Broken(_) => None,
+    });
+    assert!(reason.contains("no terminal server came back within 15 s: "), "{reason}");
+    assert!(reason.contains("Permission denied"), "the system's error isn't named: {reason}");
+    drop(unreadable);
+    real.stop();
+}
+
 /// The fault switch the holder fails on an input with, and its marker.
 #[cfg(unix)]
 const HOLDER_PANIC: &str = "BRINDLE_TEST_HOLDER_PANIC";

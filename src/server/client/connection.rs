@@ -1207,6 +1207,17 @@ impl Connection {
     /// Starts the reader and writer threads on a negotiated local connection.
     /// Its reconnects offer what its first `HELLO` did.
     pub fn start(endpoint: Endpoint, token: &str, connected: Connected) -> Result<Arc<Self>> {
+        Self::start_clocked(endpoint, token, connected, Instant::now)
+    }
+
+    /// [`Connection::start`], its reconnects timed by `now`: the system's
+    /// clock in the app, a test's own in the real-core tests (`fcis R3`).
+    pub(super) fn start_clocked(
+        endpoint: Endpoint,
+        token: &str,
+        connected: Connected,
+        now: impl FnMut() -> Instant + Send + 'static,
+    ) -> Result<Arc<Self>> {
         let protocol = Negotiated::of(&connected.welcome);
         let link = Link::local(connected.stream)?;
         let (this, queue) = Self::made(Transport::Local(endpoint), token, connected.offer, false, None);
@@ -1218,7 +1229,7 @@ impl Connection {
         let reading = this.clone();
         let reader = std::thread::Builder::new()
             .name("server-reader".into())
-            .spawn(move || reading.run_local(link.reader))?;
+            .spawn(move || reading.run_local(link.reader, now))?;
         #[cfg(test)]
         {
             *this.reader.lock() = Some(reader);
@@ -1712,14 +1723,15 @@ impl Connection {
         self.send(ToCore::List(Request { req }));
     }
 
-    /// Reads each local link in turn, reconnecting when one ends.
-    fn run_local(self: Arc<Self>, mut reader: Box<dyn Read + Send>) {
+    /// Reads each local link in turn, reconnecting when one ends, the
+    /// reconnects timed by `now`.
+    fn run_local(self: Arc<Self>, mut reader: Box<dyn Read + Send>, mut now: impl FnMut() -> Instant) {
         let Transport::Local(endpoint) = &self.transport else { unreachable!("a local connection") };
         loop {
             let reason = self.read(&mut BufReader::with_capacity(READ_BUFFER, reader), None).local_text();
             log::warn!("terminal server connection ended ({reason})");
             self.disconnected(&reason);
-            match self.reconnect_local(endpoint, &reason) {
+            match self.reconnect_local(endpoint, &reason, &mut now) {
                 Ok(next) => reader = next,
                 Err(LocalEnd::Unused(reason)) => {
                     log::info!("not reconnecting to the terminal server: nothing uses the connection");
@@ -2477,14 +2489,19 @@ impl Connection {
     /// within [`START_AFTER`], for at most [`RECONNECT_LIMIT`], and only
     /// while anything uses the connection ([`State::reconnect_step`]), the
     /// link having gone down for `why`. Then asks for the session list and
-    /// hands the writer the new stream.
-    fn reconnect_local(&self, endpoint: &Endpoint, why: &str) -> std::result::Result<Box<dyn Read + Send>, LocalEnd> {
-        let started = Instant::now();
+    /// hands the writer the new stream. The time is `now`'s.
+    fn reconnect_local(
+        &self,
+        endpoint: &Endpoint,
+        why: &str,
+        now: &mut impl FnMut() -> Instant,
+    ) -> std::result::Result<Box<dyn Read + Send>, LocalEnd> {
+        let started = now();
         let mut next_start = START_AFTER;
         // The latest error of an attempt, for the line that says it gave up.
         let mut last: Option<String> = None;
         loop {
-            let elapsed = started.elapsed();
+            let elapsed = now().saturating_duration_since(started);
             match self.state.lock().reconnect_step(elapsed, RECONNECT_LIMIT, why) {
                 Reconnect::Attempt => {}
                 Reconnect::Unused(reason) => return Err(LocalEnd::Unused(reason)),

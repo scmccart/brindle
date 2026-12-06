@@ -142,7 +142,6 @@ fn unix() -> Vec<Case> {
         display("instance-unknown-profile", instance::unknown_profile),
         // Unix only: the case makes the server directory unreadable with a mode.
         #[cfg(unix)]
-        display("local-server-no-core-back", local_server::no_core_back),
         display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
         display("agent-first-prompt", agent::first_prompt).needs_fake_agent(),

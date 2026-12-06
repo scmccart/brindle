@@ -892,16 +892,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
 
-### local-server-no-core-back
-- Asserts: with the core and holder killed while the server directory can't be read, the tab's lost line says no server came back within 15 s and names `Permission denied`. Linux only.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The wording is `src/server/client/connection.rs::the_last_error_is_named`. A's "the OS's own error from a real directory" is a `chmod 000` a Linux test can make as well; the 15 s limit is the client's reconnect clock. A client-real-core test with the directory made unreadable and a clock passed in makes the same assertion.
-- Lower tier: client-real-core: a server directory made unreadable, the core and holder killed, the lost reason checked after the reconnect limit on an injected clock.
-- Harness: client-real-core, clock
-- Join held by: n/a
-- Confidence: medium
-- Hash: a31c333415be
-
 ### local-server-no-helper
 - Asserts: Brindle with no helper beside it shows the missing-helper error naming `BRINDLE_SERVER_HELPER`; a tab opened once the helper is installed beside it (on Windows, at the variable's path) runs in the server under a holder. Linux and Windows.
 - Verdict: MOVE
