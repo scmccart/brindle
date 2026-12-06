@@ -1380,26 +1380,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
 
-### local-server-core-restart
-- Asserts: with the core killed while a tab runs a full-screen program (`less`; on Windows a pwsh script), the tab gets its screen back, the program keeps its pid and answers a key, on the alternate screen. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The core's side is tested for real on both platforms in remote-agent/tests/core.rs (a full-screen session rebuilt after a core restart, a client back after a restart getting its replay then live output, each with a Linux and a Windows body). Brindle's client reconnecting to a real restarted core and feeding the replay into its terminal is run by no staying case and is the client-real-core harness, with the replay fed into a `Terminal`. A's reason is that composition, not an inherent e2e need.
-- Lower tier: `src/workspace/window_tests/served.rs::a_full_screen_program_comes_back_after_a_core_restart_and_answers_a_key` (task 5.5; client-real-core with a fed tab, Linux and Windows bodies): the core killed under a full-screen program, the reconnect's replay redraws the tab on the alternate screen, the session listed attached with the program's pid, and a key answered. Linux's registration is gone; `win.rs`'s stays until the Windows job runs the test.
-- Harness: client-real-core, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5bf35e2e8633
-
-### local-server-replay-quiet
-- Asserts: a bell, an OSC 9 and an OSC 7501 `blocked` status notify once live and not again when the core restarts and the tab gets its replay; the status record is back. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The terminal's quieting is `src/terminal/mod.rs::a_replay_raises_no_attention_but_keeps_its_state` (no bell or notice from a replay, the status kept). The earlier adjudication kept it because no test checks that a restarted core rebuilds status records; that is a real-process test not written yet, and the client's reconnect after a restart is client-real-core, which local-server-core-restart (also MOVE) doesn't hold for it in e2e. A missing test is a MOVE.
-- Lower tier: `src/workspace/window_tests/served.rs::a_replay_after_a_core_restart_notifies_nothing_and_brings_the_status_back` (task 5.5; client-real-core with a fed tab, Linux and Windows bodies): the bell, OSC 9, and `blocked` record notify once live, the core killed, the replay notifies nothing and brings the record back (the tab reset at the link's loss, so the record is the restarted core's). The replay is rendered, so it carries no bell or OSC 9; `quiet`'s arms for them are `src/terminal/mod.rs::a_replay_raises_no_attention_but_keeps_its_state`. Linux's registration is gone; `win.rs`'s stays until the Windows job runs the test.
-- Harness: client-real-core, terminal-feed, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 6abe3bcff748
-
 ### local-server-reused-id
 - Asserts: after the holder then the core are killed, the next core gives a new tab's session the lost one's id; input to and closing of the lost tab reach nothing, and the new tab's program runs on, attached. Linux and Windows.
 - Verdict: MOVE
@@ -1409,16 +1389,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 95c61fbdba88
-
-### local-server-sink-panic
-- Asserts: Brindle's emulator panicking on one zone's output leaves that zone open saying it can't show the session and that it can be attached again, the session listed detached with its shell running; the other zone on the same connection keeps working; after the quit the let-go session still runs. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The client's handling is `src/server/client/connection.rs::a_sink_that_panics_is_told_broken_and_its_session_detached` (against a fake link: the broken session detached, the other still fed). A real core's view of the detach and the sibling on one connection need a client-real-core test with a sink that panics; the fault switch is Brindle's own test wiring, which such a test replaces with a panicking sink.
-- Lower tier: `src/workspace/window_tests/served.rs::an_emulator_failing_on_one_tab_lets_its_session_go_and_the_other_runs_on` (task 5.5; client-real-core with two fed tabs on one connection, one sink panicking on its marker, Linux and Windows bodies): the broken line on the failing tab, both tabs open, the core listing it detached with its program's pid, the other tab's input and output, and the let-go session still listed detached after the quit. The two sessions are tabs here, not a split's zones: the broken line is the terminal's, whatever holds it. Linux's registration is gone; `win.rs`'s stays until the Windows job runs the test.
-- Harness: client-real-core, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: eff815f256a6
 
 ### local-server-no-core-back
 - Asserts: with the core and holder killed while the server directory can't be read, the tab's lost line says no server came back within 15 s and names `Permission denied`. Linux only.
@@ -1832,16 +1802,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 ## Batch: windows
 
-### windows-passthrough
-- Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. What only a real ConPTY shows (whether OpenConsole forwards OSC 9, the mode sets and the OSC 11 query, and whether an OSC 11 reply written as input reaches `[Console]::ReadKey` intact) is the holder and its pseudoconsole, which real-process tests run on Windows with the packaged ConPTY (holder.rs and core.rs already drive pwsh and read its output). Brindle's half (answering OSC 11 with the theme background, OSC 9 to a notice, the mode flags) is the `Terminal` fed the server's bytes, platform-free. The path between them (output to the sink, the reply written as session input) is the same one every typed `--send` and every printed line of the staying Windows shell cases take. A's "only a real ConPTY shows what it forwards" is true, and the real-process tier has one.
-- Lower tier: `remote-agent/tests/holder.rs::on_windows::conpty_passes_a_note_mouse_modes_and_a_colour_query_and_its_reply` (task 5.5; Windows, packaged ConPTY): the same script through a holder, the output carrying `ESC]9;e2e-note`, `ESC[?1000h`, `ESC[?1006h` and `ESC]11;?`, then `ESC]11;rgb:1010/1414/1818 BEL` sent as input and `reply=ESC]11;rgb:1010/1414/1818BEL` seen. Brindle's side, on every platform: `src/workspace/window_tests/fed.rs::a_note_mouse_modes_and_a_background_query_are_a_notice_modes_and_a_reply` (the osc9 notice, both modes, and the e2e theme's reply written). The registration in `win.rs` stays until the Windows job runs the holder test; it was type-checked from Linux only.
-- Harness: real-process, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2c0622609d4f
-
 ### windows-close-mid-output
 - Asserts: with a cmd tab flooding, a new tab opened, the flooding tab activated and closed, the window still dumps by its deadline with one tab left (a frozen window gives no dump).
 - Verdict: KEEP
@@ -1931,7 +1891,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 65c41e52c560
+- Hash: 47d2b51070d2
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -1953,7 +1913,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 5e7a47ad2c56
+- Hash: fa2baba6a8f9
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

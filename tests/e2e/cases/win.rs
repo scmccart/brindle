@@ -10,14 +10,12 @@ use std::time::{Duration, Instant};
 use super::local_server;
 use crate::brindle::{Dump, Run, Stdin};
 use crate::common::server::{Isolation, isolate};
-use crate::switches::TestSwitch;
 use crate::{Case, Ctx, Outcome, Result, ensure, winproc};
 
 pub fn all() -> Vec<Case> {
-    let (display, needing) = (Case::display, Case::needing);
+    let display = Case::display;
     vec![
         Case::headless("cli-list-fault-switches", super::cli::list_fault_switches),
-        display("windows-passthrough", passthrough),
         display("windows-close-mid-output", close_mid_output),
         display("windows-flood-responsive", flood_responsive),
         display("windows-title-child", title_child),
@@ -51,10 +49,7 @@ pub fn all() -> Vec<Case> {
         display("local-server-palette-highlight", local_server::palette_highlight),
         display("local-server-palette-unlisted", local_server::palette_unlisted),
         display("local-server-attach-flag", local_server::attach_flag),
-        display("local-server-core-restart", local_server::core_restart),
-        display("local-server-replay-quiet", local_server::replay_quiet),
         display("local-server-reused-id", local_server::reused_id),
-        needing("local-server-sink-panic", &[TestSwitch::SinkPanic], local_server::sink_panic),
         display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
         display("local-server-message-box", local_server::message_box),
@@ -428,44 +423,6 @@ fn brindle_hosts(pid: u32) -> String {
     };
     let hosts = all.into_iter().filter(|p| p.parent == pid).map(|p| p.name);
     hosts.filter(|name| name == "OpenConsole.exe" || name == "conhost.exe").collect::<Vec<_>>().join(",")
-}
-
-fn passthrough(ctx: &Ctx) -> Result<Outcome> {
-    let notes = ctx.dir.join("notify.log");
-    // The reply is read until its terminator (BEL, or ST), for at most 5 s
-    // (stretched).
-    let send = script(
-        ctx,
-        "passthrough.ps1",
-        &format!(
-            r#"$e = [char]27; $b = [char]7
-[Console]::Write("building`n")
-[Console]::Write("$e]9;e2e-note$b")
-[Console]::Write("done`n")
-[Console]::Write("$e[?1000h$e[?1006h")
-[Console]::Write("$e]11;?$b")
-$reply = ''
-$until = (Get-Date).AddSeconds({limit})
-while (-not ($reply.EndsWith($b) -or $reply.EndsWith("$e\")) -and (Get-Date) -lt $until) {{
-    if ([Console]::KeyAvailable) {{ $reply += [Console]::ReadKey($true).KeyChar }} else {{ Start-Sleep -Milliseconds 20 }}
-}}
-"reply=" + ($reply -replace $e, 'ESC' -replace $b, 'BEL')
-"#,
-            limit = ctx.secs(5.0)
-        ),
-    )?;
-    let notes_env = notes.display().to_string();
-    // The reply comes last, after the note and the modes.
-    let args = ["terminal", "pwsh", "--send", &send, "--dump-when", "reply=ESC]11;rgb:1010/1414/1818"];
-    let ran = run(ctx, "passthrough", &args, &[("BRINDLE_NOTIFY_LOG", &notes_env)], 6.0, None)?;
-    let text = screen(&ran.dump);
-    ensure!(text.contains("building") && text.contains("done"), "screen:\n{text}");
-    // Brindle answers OSC 11 with the e2e theme's background (#101418).
-    ensure!(text.contains("reply=ESC]11;rgb:1010/1414/1818"), "screen:\n{text}");
-    ensure!(ran.dump.mode.contains("MOUSE_REPORT_CLICK") && ran.dump.mode.contains("SGR_MOUSE"), "mode: {}", ran.dump.mode);
-    let noted = std::fs::read_to_string(&notes).unwrap_or_default();
-    ensure!(noted.contains("e2e-note"), "notifications: {noted:?}");
-    Ok(Outcome::Pass)
 }
 
 /// Under the console's default title, the program's path, the tab is named
