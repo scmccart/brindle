@@ -621,8 +621,10 @@ fn a_config_whose_themes_isnt_a_table_says_so_in_the_theme_section() {
     w.actions(&["open_settings", "settings_section_next"]);
     let shown = w.shown();
     assert!(shown.starts_with("section=Theme mode=list"), "the dialog: {shown}");
-    let want = format!("themes in {} is not a table", w.config_path().display());
-    assert!(shown.contains(&want), "the error line doesn't say {want:?}: {shown}");
+    // The dump quotes the error, so a Windows path's backslashes read doubled.
+    let want = format!("{:?}", format!("themes in {} is not a table", w.config_path().display()));
+    let want = &want[1..want.len() - 1];
+    assert!(shown.contains(want), "the error line doesn't say {want:?}: {shown}");
     assert!(shown.contains("selected=\"brindle-dark\""), "the built-ins aren't listed: {shown}");
 }
 
