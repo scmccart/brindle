@@ -23,6 +23,9 @@ mod fed;
 mod live;
 /// Fed tabs whose output a real core's sessions send (task 5.5).
 mod served;
+/// The settings dialog over the window's own config file (tasks 7.2 and
+/// 7.3).
+mod settings;
 /// Tabs and splits started through the window's `Starts`, their
 /// terminals fed (tasks 6.1 and 6.2).
 mod started;

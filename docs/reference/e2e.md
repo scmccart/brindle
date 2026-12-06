@@ -53,6 +53,16 @@ assert_eq!(s.zones().as_deref(), Some("count=2 active=2"));
 assert_eq!(s.starts.take_terminals().len(), 2, "the tab's and the split's");
 ```
 
+**The settings dialog** (task 7.2, design D6) is in `src/workspace/window_tests/settings.rs`. The window hosts it as Brindle does: the `open_settings` action runs `Workspace::open_settings`, which builds the dialog's model from the window's own config file (`Window::config_path`) and opens it in the workspace's modal slot (a `brindle_ui::Dialog` in the `Overlay`), so what it reads, previews, and writes is the test's file and never the user's. A test drives it with its actions (`settings_edit`, `settings_next_field`, `settings_section_next`, …, as `--action` does) and with keys through the keymap and focus (`simulate_keystrokes`: tab and shift-tab through its `FocusStops`, ctrl-tab, a list's `e` and `d`, escape), and reads the dump's `--- settings` line (`Window::settings`, `SettingsDialog::describe`), the focused stop from `--- focus settings stop="…"` (`Window::stop`: a field's or button's label, `list`, `sections`, or `close` for the `X`), and the file (`Window::config_text`). For example:
+
+```rust
+let mut w = Window::new(CONFIG);
+w.action("open_settings");
+assert_eq!(w.stop().as_deref(), Some("list"));
+w.keys("escape");
+assert_eq!((w.settings(), w.focus().as_str()), (None, "terminal"));
+```
+
 What it was found to show (task 2.2's spike, `a_test_window_lays_out_the_terminal_and_a_press_reaches_its_cell`):
 
 - **The terminal is laid out.** GPUI's test platform draws a window whenever it is dirty, with `NoopTextSystem`, whose every glyph advances 0.6 em and whose font metrics are fixed. A tab's `TerminalView` is painted at once: the grid's origin is 13,55 (as in a headless e2e run) and its cell 8.4x18 at the default font size, in a 225x56 grid on the test display's maximized window at scale 2, and the terminal is resized to that grid. A zoom lays it out again in wider or narrower cells, so a test can tell which font-size command ran.
