@@ -123,8 +123,8 @@ impl Real {
     }
 }
 
-/// `agent-file-mention` and `windows-agent-file-mention`'s client share
-/// (the latter's registration is in `win.rs`): `read @ma` lists the files
+/// `agent-file-mention` and `windows-agent-file-mention` (deleted, as the
+/// Windows job runs this): `read @ma` lists the files
 /// the core finds in the session's directory, best first; down and enter
 /// take the second as a link and leave `read `; the prompt sends `read now`
 /// and a `resource_link` to the file; `@` alone lists every file, the

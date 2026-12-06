@@ -96,8 +96,7 @@ fn a_plan_shows_again_after_another_client_attaches_mid_turn() {
     real.stop();
 }
 
-/// `windows-agent-plan`'s client share (its registration is in `win.rs`):
-/// a named Markdown plan with a path, through the client, is one plan line
+/// `windows-agent-plan` (deleted, as the Windows job runs this): a named Markdown plan with a path, through the client, is one plan line
 /// with its title (its first heading) and path, closed until Toggle Agent
 /// Plan opens it, with no items; after the agent's `plan_removed`, which
 /// the next prompt's turn sends, there is no plan line.

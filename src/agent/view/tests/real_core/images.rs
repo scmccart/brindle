@@ -108,8 +108,7 @@ impl Real {
 
 }
 
-/// `windows-agent-image-attach`'s client share (its registration is in
-/// `win.rs`): a PNG dropped on the zone is a draft image; sent, it is
+/// `windows-agent-image-attach` (deleted, as the Windows job runs this): a PNG dropped on the zone is a draft image; sent, it is
 /// uploaded through the client, the user entry shows its image reference,
 /// closed, the draft empties, and the agent receives image content with
 /// the file's MIME type and hash, beside the text; the core keeps the file;

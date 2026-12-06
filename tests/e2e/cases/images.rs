@@ -127,59 +127,6 @@ fn kept_hashes(ctx: &Ctx) -> Vec<String> {
     hashes
 }
 
-/// The spec's "An image, for a local agent" and the image's way to the
-/// agent: a PNG attached as if dropped is a draft image, not a link, with
-/// its type and size; sent, the user message shows its image reference,
-/// closed, the draft is empty, and the agent receives image content with
-/// the file's MIME type and hash. The send runs no motion clock: once the
-/// turn has ended the window idles. Only Windows runs it
-/// (`windows-agent-image-attach`): on Linux, `agent-image-attach` moved to
-/// `src/agent/view/tests.rs`'s
-/// `a_send_with_an_image_lets_the_motion_clock_go_at_the_turns_end`, and
-/// its client share is `src/agent/view/tests/real_core/images.rs`'s
-/// `a_dropped_png_goes_to_the_agent_as_image_content`.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn attach(ctx: &Ctx) -> Result<Outcome> {
-    let prompts = ctx.dir.join("prompts.jsonl");
-    let shot = file(ctx, "shot.png", &SHOT)?;
-    let config = profile(ctx, "attach", answering(ready(&prompts, IMAGES), 1))?;
-    let out = Run::new(ctx, "attach")
-        .config(&config)
-        .agent("Fake")
-        .wait_for(READY)
-        .attach_file(&shot)
-        .wait_for(r#"draft index=0 kind=image type=png name="shot.png" bytes=166"#)
-        .send("what is it?")
-        .key("enter")
-        .dump_when(DONE)
-        .dump_at(12.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(out.dump.agent_entry(1) == Some("user attachments=1 \"what is it?\""), "entries {:?}", out.dump.agent);
-    let attached = out.dump.agent_attached(1);
-    ensure!(
-        attached.len() == 1
-            && attached[0].starts_with("index=0 kind=image id=")
-            && attached[0].ends_with(r#"type=png name="shot.png" bytes=166 state=closed"#),
-        "attached {attached:?}"
-    );
-    ensure!(out.dump.agent_draft().is_empty(), "the draft stayed {:?}", out.dump.agent);
-    ensure!(out.dump.agent.iter().all(|line| !line.starts_with("working")), "a working row: {:?}", out.dump.agent);
-    ensure!(out.dump.motion.as_deref() == Some("stopped"), "motion {:?}", out.dump.motion);
-    let sent = summaries(&prompts)?;
-    let [parts] = sent.as_slice() else { return Err(format!("prompts {sent:?}")) };
-    let images = of(parts, "image");
-    let [image] = images.as_slice() else { return Err(format!("parts {parts:?}")) };
-    ensure!(
-        image["mimeType"] == "image/png" && image["bytes"] == SHOT.len() && image["hash"] == hash(&SHOT).as_str(),
-        "image {image}, expected {}",
-        hash(&SHOT)
-    );
-    ensure!(of(parts, "text").len() == 1, "parts {parts:?}");
-    ensure!(kept_hashes(ctx) == [hash(&SHOT)], "kept {:?}", kept_files(ctx));
-    Ok(Outcome::Pass)
-}
-
 /// The spec's image bounds for an agent on this machine: an image over 5
 /// MiB, and a third image bringing the prompt's to more than 8 MiB, are
 /// each refused on the notice line with the attachments before them kept;

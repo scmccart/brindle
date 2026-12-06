@@ -123,8 +123,8 @@ impl Real {
     }
 }
 
-/// `windows-agent-command-completion`'s client share (its registration is
-/// in `win.rs`): the agent's commands, through the client, are the list on
+/// `windows-agent-command-completion` (deleted, as the Windows job runs
+/// this): the agent's commands, through the client, are the list on
 /// `/`, first and before Brindle's; `/co` and down highlight the second,
 /// enter takes it, and the prompt goes as `/context now`. During a turn,
 /// with a prompt waiting, escape closes the list, tab reaches the queue

@@ -64,11 +64,8 @@ pub fn all() -> Vec<Case> {
         display("local-server-elevated", local_server::elevated),
         display("windows-elevated-instances", elevated_instances),
         display("windows-elevation-badge", elevation_badge),
-        display("windows-agent-turn", super::agent::turn).needs_fake_agent(),
         // OpenSpec change `agents-commands`: the completion list.
-        display("windows-agent-command-completion", super::agent_options::command_completion).needs_fake_agent(),
         // OpenSpec change `agents-file-mentions`: an `@` word's files.
-        display("windows-agent-file-mention", super::attach::mention).needs_fake_agent(),
         display("windows-agent-close-confirm", super::agent::close_confirm).needs_fake_agent(),
         // An agent split of a PowerShell zone by its key (`zones-mixed-tabs`).
         display("windows-agent-split", super::mixed::agent_beside_shell).needs_fake_agent(),
@@ -80,7 +77,6 @@ pub fn all() -> Vec<Case> {
         display("windows-agent-attach", agent_attach).needs_fake_agent(),
         // A PNG attached as if dropped, uploaded through the pipe and sent
         // as image content (`agents-prompt-images`).
-        display("windows-agent-image-attach", super::images::attach).needs_fake_agent(),
         // A diff and its permission detail through the holder on Windows.
         display("windows-agent-tool-diff", super::agent::permission_detail).needs_fake_agent(),
         display("windows-agent-continue", agent_continue).needs_fake_agent(),
@@ -94,7 +90,6 @@ pub fn all() -> Vec<Case> {
         display("windows-agent-login-terminal-fails", super::agent::login_terminal_fails).needs_fake_agent(),
         // A named Markdown plan, opened by its action, then removed by the
         // agent (`agents-plans`).
-        display("windows-agent-plan", super::agent_plans::markdown).needs_fake_agent(),
         display("remote-container-exec", super::remote::container_exec),
         display("remote-ssh-container", super::remote::ssh_container),
     ]
