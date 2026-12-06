@@ -1741,13 +1741,17 @@ mod tests {
     fn shows(feed: &mut Feed, what: &str, mut done: impl FnMut(&Transcript) -> bool) -> Vec<AgentEvent> {
         let mut life = Vec::new();
         until(what, Duration::from_secs(10), || {
+            // The state first, then the events: the reader sends an answer
+            // to the feed before it folds what the core sent after it, so
+            // every event before the state seen is in the feed by now.
+            let shown = done(feed.shared.lock().transcript());
             while let Ok(Some(event)) = feed.events.try_next() {
                 feed.took([&event]);
                 if event != AgentEvent::Changed {
                     life.push(event);
                 }
             }
-            done(feed.shared.lock().transcript()).then_some(())
+            shown.then_some(())
         });
         life
     }
