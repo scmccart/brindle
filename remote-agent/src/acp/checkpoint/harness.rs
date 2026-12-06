@@ -239,7 +239,7 @@ pub(super) fn assert_not_restored(adopted: &Adopted) {
     );
     let entries = entries(session);
     assert!(
-        matches!(entries.as_slice(), [Entry::Notice { level: NoticeLevel::Error, text }]
+        matches!(entries.as_slice(), [Entry::Notice { level: NoticeLevel::Error, text, .. }]
             if text.starts_with("the conversation could not be restored: ")),
         "{entries:?}"
     );

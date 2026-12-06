@@ -775,7 +775,7 @@ mod tests {
         assert!(matches!(&entries[0], Entry::User { attachments, .. } if *attachments == [gone]));
         assert!(matches!(
             &entries[1],
-            Entry::Notice { level: NoticeLevel::Warning, text } if text.contains("\"cargo test\" is no longer kept")
+            Entry::Notice { level: NoticeLevel::Warning, text, .. } if text.contains("\"cargo test\" is no longer kept")
         ));
     }
 

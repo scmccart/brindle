@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use brindle_transcript::{
     ContentBudget, Entry, EntryId, Event, Exit, FileChange, FileOp, Location, MAX_LOCATIONS,
-    NoticeLevel, Output as ToolOutputItem, SIGNAL_RESERVE, ToolItem, ToolKind, ToolStatus,
+    NoticeLevel, NoticeWeight, Output as ToolOutputItem, SIGNAL_RESERVE, ToolItem, ToolKind, ToolStatus,
     Transcript, chunks, clean, item_pieces,
 };
 
@@ -664,7 +664,7 @@ impl Step<'_> {
         }
         if unreadable > 0 {
             self.notice(
-                NoticeLevel::Warning,
+                NoticeLevel::Warning, NoticeWeight::Detail,
                 format!("{unreadable} content items of tool call {title} couldn't be read"),
             );
         }

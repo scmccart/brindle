@@ -1,6 +1,6 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    Entry, EntryId, Event, NoticeLevel, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
+    Entry, EntryId, Event, NoticeLevel, NoticeWeight, PermissionOption, PermissionOutcome, ToolKind, ToolStatus,
     TurnState, clean,
 };
 #[cfg(test)]
@@ -57,7 +57,7 @@ impl Step<'_> {
                     option: None,
                 }));
             self.notice(
-                NoticeLevel::Warning,
+                NoticeLevel::Warning, NoticeWeight::Normal,
                 "the agent asked for a permission Brindle couldn't read, which was answered cancelled"
                     .to_owned(),
             );
@@ -127,7 +127,7 @@ impl Step<'_> {
         });
         if !unknown.is_empty() {
             self.notice(
-                NoticeLevel::Info,
+                NoticeLevel::Info, NoticeWeight::Detail,
                 format!(
                     "permission request {entry} also offered options of a kind Brindle doesn't know ({}), which aren't shown",
                     unknown.join(", ")
@@ -136,7 +136,7 @@ impl Step<'_> {
         }
         if left_out > 0 {
             self.notice(
-                NoticeLevel::Info,
+                NoticeLevel::Info, NoticeWeight::Detail,
                 format!(
                     "permission request {entry}: {left_out} of its options were left out, past {MAX_PERMISSION_OPTIONS} or with an id Brindle can't send back"
                 ),
@@ -145,7 +145,7 @@ impl Step<'_> {
         if !shown {
             self.cancel_now(entry, &id);
             self.notice(
-                NoticeLevel::Warning,
+                NoticeLevel::Warning, NoticeWeight::Normal,
                 format!(
                     "permission request {entry} offered no option Brindle can show, so it was answered cancelled"
                 ),
@@ -155,7 +155,7 @@ impl Step<'_> {
         } else if self.s.rpc.hold_permission(entry, id.clone()).is_err() {
             self.cancel_now(entry, &id);
             self.notice(
-                NoticeLevel::Warning,
+                NoticeLevel::Warning, NoticeWeight::Normal,
                 format!(
                     "more than {} permission requests were waiting, so request {entry} was answered cancelled",
                     rpc::MAX_PENDING_PERMISSIONS

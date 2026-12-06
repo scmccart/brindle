@@ -3,7 +3,7 @@
 //! request out and the agent's answer. Pure, as the rest of the reducer.
 
 use brindle_remote_protocol::serde_json::Value;
-use brindle_transcript::{Conversation, Event, NoticeLevel, clean};
+use brindle_transcript::{Conversation, Event, NoticeLevel, NoticeWeight, clean};
 
 use crate::acp::envelope::RpcError;
 
@@ -55,7 +55,7 @@ impl Step<'_> {
             Err(error) => clean(&error.message),
         };
         self.notice(
-            NoticeLevel::Warning,
+            NoticeLevel::Warning, NoticeWeight::Normal,
             format!("the agent didn't rename the conversation to {sent}: {why}"),
         );
     }

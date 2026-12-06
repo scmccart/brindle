@@ -592,13 +592,15 @@ impl Agent {
         if let Some(settings) = cx.try_global::<Settings>() {
             model.set_policy(ToolPolicy::of(&settings.config.agent));
             model.set_plan_policy(settings.config.agent.plan_details);
+            model.set_transcript(settings.config.agent.transcript);
         }
         // A reload applies to the rows on screen at once (decision 10),
         // and to the plan block (`agents-plans` decision 5).
         let settings = cx.observe_global::<Settings>(|this: &mut Self, cx| {
             let agent = &Settings::get(cx).config.agent;
             let (policy, plan_details) = (ToolPolicy::of(agent), agent.plan_details);
-            let splices = this.model.set_policy(policy);
+            let mut splices = this.model.set_policy(policy);
+            splices.extend(this.model.set_transcript(agent.transcript));
             this.splices(splices, cx);
             if this.model.set_plan_policy(plan_details) {
                 cx.notify();
@@ -1487,6 +1489,12 @@ impl Agent {
     /// `toggle_agent_tool_details`.
     pub fn toggle_tool_details(&mut self, cx: &mut Context<Self>) {
         let splices = self.model.toggle_tool_details();
+        self.splices(splices, cx);
+    }
+
+    /// `toggle_detail_notices`.
+    pub fn toggle_detail_notices(&mut self, cx: &mut Context<Self>) {
+        let splices = self.model.toggle_detail_notices();
         self.splices(splices, cx);
     }
 

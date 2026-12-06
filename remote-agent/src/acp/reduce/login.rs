@@ -1,6 +1,6 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    AgentState, HoldReason, LoginKind, LoginMethod, NoticeLevel, TurnState, clean,
+    AgentState, HoldReason, LoginKind, LoginMethod, NoticeLevel, NoticeWeight, TurnState, clean,
 };
 
 use crate::acp::envelope::RpcError;
@@ -49,7 +49,7 @@ impl Step<'_> {
             })
             .collect();
         if let Some(text) = methods_notice(read.dropped, read.cut) {
-            self.notice(NoticeLevel::Warning, text);
+            self.notice(NoticeLevel::Warning, NoticeWeight::Normal, text);
         }
     }
 

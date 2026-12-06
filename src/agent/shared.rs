@@ -342,7 +342,7 @@ mod tests {
             added(3, Entry::Thought { text: "hmm".into() }),
             added(4, tool()),
             added(5, permission()),
-            added(6, Entry::Notice { level: NoticeLevel::Warning, text: "1 line was not an ACP message".into() }),
+            added(6, Entry::Notice { level: NoticeLevel::Warning, weight: crate::agent::transcript::NoticeWeight::Normal, text: "1 line was not an ACP message".into() }),
         ];
         shared.apply(&values(&first)).unwrap();
         let changes = shared.take_changes();

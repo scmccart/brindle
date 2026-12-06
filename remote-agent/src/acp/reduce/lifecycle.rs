@@ -1,7 +1,7 @@
 use brindle_remote_protocol::client::OptionValue;
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, PermissionOutcome,
+    AgentState, Continuation, Conversation, Event, HoldReason, NoticeLevel, NoticeWeight, PermissionOutcome,
     StopReason, TurnState, clean,
 };
 
@@ -290,7 +290,7 @@ impl Step<'_> {
             match &state {
                 AgentState::Exited { stderr, .. } if !stderr.trim().is_empty() => {
                     let text = format!("the agent's standard error:\n{stderr}");
-                    self.notice(NoticeLevel::Warning, text);
+                    self.notice(NoticeLevel::Warning, NoticeWeight::Normal, text);
                 }
                 AgentState::Exited { .. }
                 | AgentState::Lost { .. }
@@ -358,7 +358,7 @@ impl Step<'_> {
             conversation,
             log: Log::Kept,
         });
-        self.notice(NoticeLevel::Info, RESTARTED.to_owned());
+        self.notice(NoticeLevel::Info, NoticeWeight::Normal, RESTARTED.to_owned());
         self.agent(AgentState::Starting);
         Ok(())
     }
@@ -411,7 +411,7 @@ impl Step<'_> {
         // none (a start's demand): nothing to unblock.
         self.close_process(Refused::Restarted.to_string(), Closing::Gone);
         self.clear_lists();
-        self.notice(NoticeLevel::Info, RESTARTED_AFTER_LOGIN.to_owned());
+        self.notice(NoticeLevel::Info, NoticeWeight::Normal, RESTARTED_AFTER_LOGIN.to_owned());
         self.agent(AgentState::Starting);
         self.out.hang_up = true;
         Ok(())
@@ -597,7 +597,7 @@ impl Step<'_> {
             }
             Choice::Load { replay } => {
                 if replay == Replay::Shown {
-                    self.notice(NoticeLevel::Info, REPLAY_SHOWN.to_owned());
+                    self.notice(NoticeLevel::Info, NoticeWeight::Normal, REPLAY_SHOWN.to_owned());
                 }
                 let line = self.s.rpc.load(&conversation.id, &conversation.cwd, &directories);
                 self.s.phase = Phase::Loading {
@@ -872,7 +872,7 @@ impl Step<'_> {
         let compare = if restores { Compare::None } else { Compare::Kept };
         self.offer_options(offered, compare);
         if let Some((level, text)) = notice {
-            self.notice(level, text);
+            self.notice(level, NoticeWeight::Normal, text);
         }
         match opened {
             Opened::New => self.apply_starting(session, greeting),
@@ -1455,7 +1455,7 @@ mod tests {
         );
         assert!(matches!(
             agent.last_entry().1,
-            Entry::Notice { level: NoticeLevel::Warning, text } if text == NOT_REPLAYED
+            Entry::Notice { level: NoticeLevel::Warning, text, .. } if text == NOT_REPLAYED
         ));
         assert_eq!(
             agent.s.transcript().conversation(),
@@ -1524,6 +1524,7 @@ mod tests {
         let mut expected = kept;
         expected.push(Entry::Notice {
             level: NoticeLevel::Info,
+            weight: brindle_transcript::NoticeWeight::Normal,
             text: "conversation continued; the agent's replay of 6 updates wasn't shown".into(),
         });
         assert_eq!(agent.entries(), expected);
@@ -1671,6 +1672,7 @@ mod tests {
             [
                 Entry::Notice {
                     level: NoticeLevel::Info,
+                    weight: brindle_transcript::NoticeWeight::Normal,
                     text: REPLAY_SHOWN.into()
                 },
                 Entry::user("hi"),

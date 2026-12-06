@@ -282,7 +282,16 @@ pub enum Entry {
     },
     /// Something the server says about the session (a line that wasn't
     /// ACP, a stderr tail after a failed start, output lost in a restart).
-    Notice { level: NoticeLevel, text: String },
+    ///
+    /// `weight` says whether it is about the conversation or about Brindle's
+    /// own bookkeeping; it is left out of the encoding when `normal`, so a
+    /// notice from an older core reads as `normal`.
+    Notice {
+        level: NoticeLevel,
+        #[serde(default, skip_serializing_if = "NoticeWeight::is_normal")]
+        weight: NoticeWeight,
+        text: String,
+    },
 }
 
 impl Entry {
@@ -919,6 +928,22 @@ pub enum NoticeLevel {
     Info,
     Warning,
     Error,
+}
+
+/// What a notice is about: the conversation (`Normal`) or the server's own
+/// bookkeeping, such as how many commands it kept (`Detail`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeWeight {
+    #[default]
+    Normal,
+    Detail,
+}
+
+impl NoticeWeight {
+    pub(crate) fn is_normal(&self) -> bool {
+        matches!(self, Self::Normal)
+    }
 }
 
 /// One answer a permission request offers.

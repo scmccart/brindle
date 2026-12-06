@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use brindle_transcript::{AgentState, Entry, EntryId, Event, NoticeLevel};
+use brindle_transcript::{AgentState, Entry, EntryId, Event, NoticeLevel, NoticeWeight};
 
 use crate::acp::reduce::{self, AgentSession, BAD_RUN_QUIET, Input, Output, Phase};
 
@@ -24,6 +24,7 @@ pub fn not_restored(why: &Unreadable, cwd: &str, version: &str) -> AgentSession 
             id: EntryId::FIRST,
             entry: Entry::Notice {
                 level: NoticeLevel::Error,
+                weight: NoticeWeight::Normal,
                 text: format!("{NOT_RESTORED}: {}", brindle_transcript::clean(&why.to_string())),
             },
         },

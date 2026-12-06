@@ -284,7 +284,7 @@ pub(super) fn blocks_of(id: EntryId, entry: &Entry, rendered: &[Part], thought_o
             detail: if outcome.is_none() { draw.detail.into() } else { Arc::from([]) },
             shows: if outcome.is_none() { draw.shows } else { None },
         }),
-        Entry::Notice { level, text } => one(BlockBody::Notice { level: *level, text: text.clone().into() }),
+        Entry::Notice { level, text, .. } => one(BlockBody::Notice { level: *level, text: text.clone().into() }),
     }
 }
 
@@ -555,6 +555,9 @@ impl ChatModel {
 
     /// The blocks entry `id` is drawn as, from its cached parts.
     pub(super) fn draw_entry(&self, id: EntryId, entry: &Entry, thought_open: bool) -> Vec<Block> {
+        if self.notice_hidden(entry) {
+            return Vec::new();
+        }
         let draw = self.tool_draw(id, entry);
         blocks_of(id, entry, self.rendered.get(&id).map_or(&[][..], Vec::as_slice), thought_open, draw)
     }

@@ -347,6 +347,36 @@ impl Shown {
     }
 }
 
+/// How much of Brindle's own notices an agent zone's conversation draws
+/// (`[agent]`'s `transcript`, OpenSpec change `agents-transcript-verbosity`):
+/// `Verbose` every notice, `Normal` all but the server's bookkeeping,
+/// `Quiet` only warnings and errors about the conversation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Transcript {
+    Quiet,
+    #[default]
+    Normal,
+    Verbose,
+}
+
+impl Transcript {
+    fn read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        match value.as_str() {
+            Some("quiet") => Ok(Self::Quiet),
+            Some("normal") => Ok(Self::Normal),
+            Some("verbose") => Ok(Self::Verbose),
+            Some(_) | None => Err(serde::de::Error::custom(format!(
+                "agent.transcript is `quiet`, `normal` or `verbose`, not {value}"
+            ))),
+        }
+    }
+}
+
+fn transcript<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Transcript, D::Error> {
+    Transcript::read(deserializer)
+}
+
 fn tool_details<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Shown, D::Error> {
     Shown::read("tool_details", deserializer)
 }
@@ -373,6 +403,9 @@ pub struct AgentConfig {
     /// change `agents-plans` decision 6).
     #[serde(deserialize_with = "plan_details")]
     pub plan_details: Shown,
+    /// Which of Brindle's own notices the conversation draws.
+    #[serde(deserialize_with = "transcript")]
+    pub transcript: Transcript,
     /// Where a local agent's attached text is kept (OpenSpec change
     /// `agents-prompt-context`, decision 1); `None` is the terminal server's
     /// cache directory. A remote profile's is its remote's
@@ -397,6 +430,7 @@ impl Default for AgentConfig {
             tool_details: Shown::Closed,
             tool_details_when_done: Shown::Closed,
             plan_details: Shown::Closed,
+            transcript: Transcript::Normal,
             attachments_dir: None,
             attachments_keep_days: ATTACHMENTS_KEEP_DAYS,
         }
@@ -1737,6 +1771,7 @@ mod tests {
             tool_details: Shown::Closed,
             tool_details_when_done: Shown::Closed,
             plan_details: Shown::Closed,
+            transcript: Transcript::Normal,
             attachments_dir: None,
             attachments_keep_days: 14,
         };
@@ -1755,6 +1790,22 @@ mod tests {
             let config = parsed(&format!("[agent]\ntool_details_when_done = {word:?}")).unwrap();
             assert_eq!(config.agent.tool_details_when_done, shown);
             assert_eq!(config.agent.tool_details, Shown::Closed);
+        }
+    }
+
+    /// `agents-transcript-verbosity` 3.1: `[agent] transcript` defaults to
+    /// `normal`, takes each of its three values, and names the key and the
+    /// values when given another.
+    #[test]
+    fn agent_transcript_defaults_to_normal_and_takes_its_three_values() {
+        assert_eq!(parsed("[agent]").unwrap().agent.transcript, Transcript::Normal);
+        for (word, level) in [("quiet", Transcript::Quiet), ("normal", Transcript::Normal), ("verbose", Transcript::Verbose)] {
+            let config = parsed(&format!("[agent]\ntranscript = {word:?}")).unwrap();
+            assert_eq!(config.agent.transcript, level);
+        }
+        for bad in ["\"loud\"", "true"] {
+            let err = format!("{:#}", parsed(&format!("[agent]\ntranscript = {bad}")).unwrap_err());
+            assert!(err.contains("agent.transcript") && err.contains("`quiet`, `normal` or `verbose`"), "{err}");
         }
     }
 

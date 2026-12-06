@@ -26,7 +26,7 @@ use std::sync::Once;
 
 use brindle_transcript::{
     AgentState, Attachment, AttachmentId, ImageType, ContextUsage, Continuation, Conversation, DiffLine, Entry, EntryId, Event, Exit, FileChange,
-    FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, OptionCategory,
+    FileOp, HoldReason, Hunk, Location, LoginKind, LoginMethod, NoticeLevel, NoticeWeight, OptionCategory,
     ItemStatus, OptionChoice, OptionControl, Output, PermissionKind, PermissionOption,
     PermissionOutcome, Plan, PlanBody, PlanItem, Priority, SessionOption, SlashCommand, Slot, StopReason, ToolItem, ToolKind, ToolStatus, TurnState,
 };
@@ -79,6 +79,7 @@ forms!(tool_kind_form, TOOL_KIND_FORMS, ToolKind, "ToolKind::":
 forms!(tool_status_form, TOOL_STATUS_FORMS, ToolStatus, "ToolStatus::":
     Pending, InProgress, Completed, Failed);
 forms!(notice_level_form, NOTICE_LEVEL_FORMS, NoticeLevel, "NoticeLevel::": Info, Warning, Error);
+forms!(notice_weight_form, NOTICE_WEIGHT_FORMS, NoticeWeight, "NoticeWeight::": Normal, Detail);
 forms!(permission_kind_form, PERMISSION_KIND_FORMS, PermissionKind, "PermissionKind::":
     AllowOnce, AllowAlways, RejectOnce, RejectAlways);
 forms!(outcome_form, OUTCOME_FORMS, PermissionOutcome, "PermissionOutcome::": Selected, Cancelled);
@@ -113,6 +114,7 @@ fn expected_forms() -> Vec<&'static str> {
         TOOL_KIND_FORMS,
         TOOL_STATUS_FORMS,
         NOTICE_LEVEL_FORMS,
+        NOTICE_WEIGHT_FORMS,
         PERMISSION_KIND_FORMS,
         OUTCOME_FORMS,
         SLOT_FORMS,
@@ -184,7 +186,10 @@ fn entry_forms(entry: &Entry, forms: &mut Vec<&'static str>) {
             );
             forms.extend(outcome.iter().map(outcome_form));
         }
-        Entry::Notice { level, .. } => forms.push(notice_level_form(level)),
+        Entry::Notice { level, weight, .. } => {
+            forms.push(notice_level_form(level));
+            forms.push(notice_weight_form(weight));
+        }
         Entry::User { attachments, .. } => forms.extend(attachments.iter().flat_map(attachment_forms)),
         Entry::Agent { .. } | Entry::Thought { .. } => {}
     }
@@ -467,6 +472,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 7,
                 Entry::Notice {
                     level: NoticeLevel::Info,
+                    weight: NoticeWeight::Normal,
                     text: "2 lines were not ACP messages".into(),
                 },
             ),
@@ -477,6 +483,7 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 8,
                 Entry::Notice {
                     level: NoticeLevel::Warning,
+                    weight: NoticeWeight::Normal,
                     text: "output was lost while the terminal server restarted".into(),
                 },
             ),
@@ -487,7 +494,19 @@ fn fixtures() -> Vec<(&'static str, Event)> {
                 9,
                 Entry::Notice {
                     level: NoticeLevel::Error,
+                    weight: NoticeWeight::Normal,
                     text: "fatal: no model".into(),
+                },
+            ),
+        ),
+        (
+            "added-notice-detail",
+            added(
+                10,
+                Entry::Notice {
+                    level: NoticeLevel::Warning,
+                    weight: NoticeWeight::Detail,
+                    text: "the agent offered 112 commands; 100 are kept".into(),
                 },
             ),
         ),

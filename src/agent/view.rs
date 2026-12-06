@@ -47,7 +47,7 @@ use brindle_ui::{
 
 use crate::actions::{
     AgentAttachFile, AgentCancel, AgentClearAttachments, AgentPasteImage, AgentContinue, AgentConversations, AgentNextMode, AgentOptions, AgentResend, AgentScrollToBottom, AgentSubmit, AgentUnqueue, CopyLastAgentMessage, CopyLastCodeBlock,
-    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleAgentToolDetails,
+    CopyQueuedPrompt, ScrollPageDown, ScrollPageUp, ScrollToBottom, ToggleAgentThoughts, ToggleAgentToolDetails, ToggleDetailNotices,
     AgentDismissPlan, ToggleAgentPlan,
 };
 use brindle_ui::{Plan as UiPlan, PlanItem as UiPlanItem};
@@ -1433,6 +1433,10 @@ impl AgentView {
         self.agent.update(cx, |agent, cx| agent.toggle_thoughts(cx));
     }
 
+    fn toggle_detail_notices(&mut self, _: &ToggleDetailNotices, _: &mut Window, cx: &mut Context<Self>) {
+        self.agent.update(cx, |agent, cx| agent.toggle_detail_notices(cx));
+    }
+
     fn toggle_tool_details(&mut self, _: &ToggleAgentToolDetails, _: &mut Window, cx: &mut Context<Self>) {
         self.agent.update(cx, |agent, cx| agent.toggle_tool_details(cx));
     }
@@ -2096,6 +2100,7 @@ impl Render for AgentView {
             .on_action(cx.listener(Self::copy_last_code))
             .on_action(cx.listener(Self::toggle_thoughts))
             .on_action(cx.listener(Self::toggle_tool_details))
+            .on_action(cx.listener(Self::toggle_detail_notices))
             .on_action(cx.listener(|this, _: &ToggleAgentPlan, _, cx| {
                 this.agent.update(cx, |agent, cx| agent.toggle_plan(cx));
             }))

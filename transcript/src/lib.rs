@@ -59,7 +59,7 @@ pub use event::{
     ENTRY_FRAMING, Entry, EntryId, Event, Exit, FileChange, FileOp, HUNK_FRAMING, HoldReason, Hunk,
     ITEM_LIMIT, ItemStatus, LINE_FRAMING, Location, LoginKind, LoginMethod, MAX_CHOICES,
     MAX_COMMANDS, MAX_EVENT, MAX_ITEMS, MAX_LOCATIONS, MAX_OPTIONS, MAX_PATH, MAX_PLAN_ITEMS,
-    NoticeLevel, OptionCategory, OptionChoice, OptionControl, PLAN_ITEM_TEXT, PLAN_TEXT,
+    NoticeLevel, NoticeWeight, OptionCategory, OptionChoice, OptionControl, PLAN_ITEM_TEXT, PLAN_TEXT,
     PLANS_LIMIT, PermissionKind, PermissionOption, PermissionOutcome, Plan, PlanBody, PlanItem,
     Priority, RAW_LIMIT,
     SIGNAL_RESERVE, SessionDetails, SessionOption, SlashCommand, Slot, StopReason, TEXT_CHUNK, ToolItem, ToolKind,

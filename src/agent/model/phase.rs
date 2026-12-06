@@ -373,7 +373,7 @@ mod tests {
         let message = "the agent supports ACP versions 2; Brindle speaks 1";
         zone.feed(&[
             agent_state(AgentState::Failed { message: message.into() }),
-            added(1, Entry::Notice { level: NoticeLevel::Warning, text: "stderr tail".into() }),
+            added(1, Entry::Notice { level: NoticeLevel::Warning, weight: crate::agent::transcript::NoticeWeight::Normal, text: "stderr tail".into() }),
         ]);
         zone.model.ended();
         assert_eq!(zone.model.phase(), &AgentPhase::Live(AgentState::Failed { message: message.into() }));

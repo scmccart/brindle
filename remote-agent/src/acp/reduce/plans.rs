@@ -8,7 +8,7 @@
 //! reducer.
 
 use brindle_transcript::{
-    Event, ItemStatus, MAX_PATH, MAX_PLAN_ITEMS, NoticeLevel, PLAN_ITEM_TEXT, PLAN_TEXT,
+    Event, ItemStatus, MAX_PATH, MAX_PLAN_ITEMS, NoticeLevel, NoticeWeight, PLAN_ITEM_TEXT, PLAN_TEXT,
     PLANS_LIMIT, Plan, PlanBody, PlanItem, Priority, clean,
 };
 
@@ -27,7 +27,7 @@ impl Step<'_> {
             PlanChange::Unreadable { what } => {
                 if !self.muted() {
                     self.notice(
-                        NoticeLevel::Warning,
+                        NoticeLevel::Warning, NoticeWeight::Normal,
                         format!("the agent sent a plan Brindle can't read: {what}"),
                     );
                 }
@@ -45,7 +45,7 @@ impl Step<'_> {
         if sent.id.len() > MAX_PLAN_ID || sent.id.chars().any(char::is_control) {
             if !self.muted() {
                 self.notice(
-                    NoticeLevel::Warning,
+                    NoticeLevel::Warning, NoticeWeight::Normal,
                     "the agent sent a plan Brindle can't read: its id is too long or holds a control character".into(),
                 );
             }
@@ -68,7 +68,7 @@ impl Step<'_> {
         if others.saturating_add(plan_len(&plan)) > PLANS_LIMIT {
             if !self.muted() {
                 self.notice(
-                    NoticeLevel::Warning,
+                    NoticeLevel::Warning, NoticeWeight::Normal,
                     format!(
                         "the agent's plan wasn't kept: the session's plans are at their limit of {} MiB",
                         PLANS_LIMIT / (1024 * 1024)
@@ -101,7 +101,7 @@ impl Step<'_> {
             said.push(format!("its text is cut at {} KiB", PLAN_TEXT / 1024));
         }
         if !said.is_empty() {
-            self.notice(NoticeLevel::Warning, format!("the agent's plan: {}", said.join("; ")));
+            self.notice(NoticeLevel::Warning, NoticeWeight::Normal, format!("the agent's plan: {}", said.join("; ")));
         }
     }
 

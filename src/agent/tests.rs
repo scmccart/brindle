@@ -244,7 +244,7 @@ fn exited() -> Event {
 }
 
 fn notice(text: &str) -> Entry {
-    Entry::Notice { level: NoticeLevel::Info, text: text.into() }
+    Entry::Notice { level: NoticeLevel::Info, weight: crate::agent::transcript::NoticeWeight::Normal, text: text.into() }
 }
 
 /// A zone of the `Fake` agent profile whose agent ran one turn, with a

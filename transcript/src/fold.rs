@@ -749,6 +749,7 @@ mod tests {
                 4,
                 Entry::Notice {
                     level: NoticeLevel::Info,
+                    weight: NoticeWeight::Normal,
                     text: "n".into(),
                 },
             ),

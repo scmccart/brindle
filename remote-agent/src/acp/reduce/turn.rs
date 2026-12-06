@@ -1,6 +1,6 @@
 use brindle_remote_protocol::serde_json::Value;
 use brindle_transcript::{
-    Attachment, Event, HoldReason, MAX_ATTACHMENTS, NoticeLevel, PermissionOutcome, Slot,
+    Attachment, Event, HoldReason, MAX_ATTACHMENTS, NoticeLevel, NoticeWeight, PermissionOutcome, Slot,
     StopReason, TurnState, clean,
 };
 
@@ -82,7 +82,7 @@ impl Step<'_> {
         self.add_prompt(&text, attachments);
         for what in missing {
             self.notice(
-                NoticeLevel::Warning,
+                NoticeLevel::Warning, NoticeWeight::Normal,
                 format!("{what} is no longer kept, so the prompt went without it"),
             );
         }

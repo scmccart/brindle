@@ -891,7 +891,7 @@ pub struct Grid {
 }
 
 /// The first words of an agent zone's dump lines ([`Dump::agent`]).
-const AGENT_LINES: [&str; 25] = [
+const AGENT_LINES: [&str; 26] = [
     "agent ",
     "attached ",
     "draft ",
@@ -915,6 +915,7 @@ const AGENT_LINES: [&str; 25] = [
     "raw ",
     "working ",
     "queued ",
+    "notices-hidden ",
     "conversation ",
     "prompt ",
 ];
