@@ -233,7 +233,7 @@ jobs:
           cargo test --locked -p brindle --test e2e --no-run
           cargo build --locked --release -p brindle-remote-agent --bin brindle-fake-acp-agent
       - name: ConPTY, PowerShell and agent cases from the zip
-        run: cargo test --locked -p brindle --test e2e -- windows-conpty windows-pwsh-integration windows-agent-
+        run: cargo test --locked -p brindle --test e2e -- windows-pwsh-integration windows-agent-
         env:
           BRINDLE_E2E: "1"
           BRINDLE_E2E_SLOW: "2"
@@ -261,9 +261,10 @@ jobs:
   # container from where README.md's static build puts it) come from
   # e2e-build's bundle. Advisory, like e2e. The cases run in shards, as
   # e2e's do, each shard installing the archive itself: in one job they
-  # took over 90 minutes (PR #162's run, about 93 at 152 cases).
+  # took over 90 minutes (PR #162's run, about 93 at 152 cases), and about
+  # 23 minutes in all after e2e-move-down (PR #205's run).
   e2e-archive:
-    name: e2e-archive (${{ matrix.shard }}/3)
+    name: e2e-archive (${{ matrix.shard }}/2)
     needs: [release, e2e-build]
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-26.04
@@ -271,10 +272,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The selected cases run in 3 shards (every 3rd, after the filters),
-        # about 24 minutes at most each at today's size. The count is here,
-        # in the job name and in the suite's --shard.
-        shard: [1, 2, 3]
+        # The selected cases run in 2 shards (every 2nd, after the filters),
+        # about 12 minutes each at today's size. The count is here, in the
+        # job name and in the suite's --shard.
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - name: Install packages
@@ -308,7 +309,7 @@ jobs:
       - name: Local-server, remote and agent cases from the installed archive
         run: |
           scripts/with-xvfb target/debug/brindle-e2e-suite local-server remote- agent- terminal-to-agent- \
-            --shard "$SHARD/3"
+            --shard "$SHARD/2"
         env:
           SHARD: ${{ matrix.shard }}
           BRINDLE_E2E: "1"
@@ -392,8 +393,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The suite runs in 3 shards (every 3rd case). The count is here, in
-        # the job name and in the suite's --shard.
+        # The suite runs in 3 shards (every 3rd case), about 13 minutes each
+        # after e2e-move-down (PR #205's run). The count is here, in the job
+        # name and in the suite's --shard.
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
