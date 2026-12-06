@@ -70,8 +70,3 @@ pub fn local_click(ctx: &Ctx) -> Result<Outcome> {
     image.expect_none("no underline under another link", cells.rect(1, 2, 2, 1), theme::FOREGROUND)?;
     Ok(Outcome::Pass)
 }
-
-// The rest of this file is `opener_fails`', which only `win.rs` registers
-// now: kept for the Windows session to run its replacement there and
-// delete it (OpenSpec change `e2e-move-down`, task 8.3).
-
