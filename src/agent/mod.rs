@@ -69,7 +69,7 @@ use crate::agent::model::{
     ListFor, Choose, LoginChoice, LoginZoneEnd, NotSent, Offer, OnChoosing, ProfileFound, Replied, Sent, Splice,
     Submit, Unqueue,
 };
-use crate::agent::commands::CompletionKey;
+use crate::agent::commands::{CompletionKey, ZoneCommand};
 use crate::agent::spawn::AgentSpawnRequest;
 use crate::agent::shared::AgentShared;
 use crate::agent::tool::ToolPolicy;
@@ -299,6 +299,10 @@ pub enum AgentAsk {
     /// Ask for a path on the agent's host to attach (OpenSpec change
     /// `agents-prompt-context`, Attach File…).
     AttachFile,
+    /// Close the zone as Close Zone does (OpenSpec change
+    /// `agents-exit-command`, `/exit`): the window asks first when the
+    /// agent is busy.
+    Close,
 }
 
 /// An attachment the zone refused (OpenSpec change `agents-prompt-context`):
@@ -1170,8 +1174,19 @@ impl Agent {
                 cx.emit(AgentUpdate::ClearDraft);
                 self.ask_options(Some(option), cx);
             }
+            Submit::Zone(command) => self.run_zone_command(command, cx),
             Submit::Nothing(_) => cx.notify(),
         }
+    }
+
+    /// A zone command of Brindle's own: the draft emptied, then what it
+    /// asks of the window; nothing reaches the agent.
+    fn run_zone_command(&mut self, command: ZoneCommand, cx: &mut Context<Self>) {
+        cx.emit(AgentUpdate::ClearDraft);
+        match command {
+            ZoneCommand::Exit => cx.emit(AgentAsk::Close),
+        }
+        cx.notify();
     }
 
     /// Sends prompt `text` with the draft's attachments (OpenSpec change
@@ -1386,6 +1401,7 @@ impl Agent {
                 self.set_option(&option, name, value, cx);
             }
             Some(KeyOutcome::Refused(text)) => cx.emit(AttachRefused(text)),
+            Some(KeyOutcome::Zone(command)) => self.run_zone_command(command, cx),
         }
         self.search_due();
         cx.notify();

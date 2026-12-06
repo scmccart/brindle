@@ -9,6 +9,27 @@ fn drained<T>(rx: &mut futures::channel::mpsc::UnboundedReceiver<T>) -> Vec<T> {
     std::iter::from_fn(|| rx.try_next().ok().flatten()).collect()
 }
 
+/// `agents-exit-command` 4.1: `/exit` empties the draft and asks the window
+/// to close the zone, and nothing reaches the agent; `/exit now` does
+/// neither and keeps its reason.
+#[test]
+fn exit_asks_to_close_the_zone_and_sends_nothing() {
+    let mut cx = app();
+    let mut zone = Zone::new(None, &mut cx);
+    let mut updates = cx.events::<AgentUpdate, _>(&zone.agent);
+    let mut asks = cx.events::<AgentAsk, _>(&zone.agent);
+    zone.feed(&[ready()]);
+    settle(&cx);
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/exit", false, cx));
+    assert_eq!(drained(&mut updates), [AgentUpdate::ClearDraft]);
+    assert_eq!(drained(&mut asks), [AgentAsk::Close]);
+    assert!(zone.take_calls().is_empty(), "nothing sent to the agent");
+    zone.agent.update(&mut cx, |agent, cx| agent.prompt("/exit now", false, cx));
+    assert!(drained(&mut updates).is_empty() && drained(&mut asks).is_empty());
+    assert_eq!(zone.agent.read_with(&cx, |agent, _| agent.model().refusal().map(str::to_string)).as_deref(), Some("/exit takes nothing after it"));
+    assert!(zone.take_calls().is_empty());
+}
+
 /// Events fed through the sink reach the model, in order; the entity says
 /// what changed (splices, the status with its notice, the title) and the
 /// first prompt goes once, on the first live `Ready`.

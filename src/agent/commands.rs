@@ -25,6 +25,64 @@ use brindle_remote_protocol::client::OptionValue;
 /// agent's command whose name starts with it).
 pub const LONG_PREFIX: &str = "brindle:";
 
+/// A command of Brindle's own that acts on the zone (OpenSpec change
+/// `agents-exit-command`), typed as `/NAME` or `/brindle:NAME`. Each takes
+/// nothing after its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneCommand {
+    /// Closes the zone and ends its agent, as Close Zone does.
+    Exit,
+}
+
+impl ZoneCommand {
+    pub const ALL: [ZoneCommand; 1] = [ZoneCommand::Exit];
+
+    /// The short name, after the `/`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Exit => "exit",
+        }
+    }
+
+    /// The long name, which is always Brindle's.
+    pub fn long(self) -> &'static str {
+        match self {
+            Self::Exit => "brindle:exit",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Exit => "Close this zone and end its agent",
+        }
+    }
+
+    /// Whether `word` (what follows the `/`) names this command.
+    fn named(self, word: &str) -> bool {
+        word == self.name() || word == self.long()
+    }
+}
+
+/// Whose command a completion row names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandBy {
+    Agent,
+    /// Brindle's own option command.
+    Option,
+    /// Brindle's own zone command.
+    Zone(ZoneCommand),
+}
+
+impl CommandBy {
+    /// Whether the command is Brindle's, which a row marks.
+    pub fn is_brindle(self) -> bool {
+        match self {
+            Self::Agent => false,
+            Self::Option | Self::Zone(_) => true,
+        }
+    }
+}
+
 /// The text a prompt's command starts at: from its first character that
 /// isn't whitespace, when that is `/`; `None` for any other prompt, which
 /// is sent exactly as typed (the user, 2026-11-25: an accidental space
@@ -74,7 +132,7 @@ pub fn command_name(option_name: &str) -> String {
 /// One command per option, in the options' order: an option whose name
 /// gives an empty command name is skipped, a second of the same name gets
 /// `-2` (a third `-3`), and one whose name an agent's command holds is
-/// shadowed.
+/// shadowed. A zone command's name counts as taken.
 pub fn option_commands(options: &[SessionOption], agent: &[SlashCommand]) -> Vec<OptionCommand> {
     let mut out: Vec<OptionCommand> = Vec::new();
     for option in options {
@@ -84,7 +142,7 @@ pub fn option_commands(options: &[SessionOption], agent: &[SlashCommand]) -> Vec
         }
         let mut name = base.clone();
         let mut n = 2;
-        while out.iter().any(|command| command.name == name) {
+        while out.iter().any(|command| command.name == name) || ZoneCommand::ALL.iter().any(|zone| zone.name() == name) {
             name = format!("{base}-{n}");
             n += 1;
         }
@@ -125,8 +183,9 @@ pub enum Stage {
 /// What a row of the list stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
-    /// A command, as its row names it (`brindle:model` included).
-    Command { name: String },
+    /// A command, as its row names it (`brindle:model` included), and whose
+    /// it is.
+    Command { name: String, by: CommandBy },
     /// One of the option's choices.
     Choice { value: OptionValue },
     /// A file, relative to the session's directory with `/`.
@@ -171,8 +230,12 @@ impl Completion {
         }
         out.push('\n');
         for item in &self.items {
+            let mark = match &item.pick {
+                Pick::Command { by, .. } if by.is_brindle() => "  (Brindle)",
+                Pick::Command { .. } | Pick::Choice { .. } | Pick::File { .. } => "",
+            };
             let row = format!(
-                "{}  {}  {}",
+                "{}  {}  {}{mark}",
                 item.label,
                 item.hint.as_deref().unwrap_or(""),
                 item.description.as_deref().unwrap_or("")
@@ -269,7 +332,7 @@ fn current_value(option: &SessionOption) -> OptionValue {
 /// The completion list for `text` with the cursor at byte `cursor`, the
 /// agent's `commands` and the session's `options`: with the cursor in the
 /// command word, the commands matching it (the agent's, then the option
-/// commands, prefix matches first); after an option command and a space on
+/// commands, then Brindle's zone commands, prefix matches first); after an option command and a space on
 /// a one-line text, that option's choices matching the rest of the line,
 /// the current one highlighted while nothing is typed. `None` when no row
 /// matches, or the text isn't a command.
@@ -278,12 +341,14 @@ pub fn completion(text: &str, cursor: usize, commands: &[SlashCommand], options:
     let word = &text[slash + 1..word_end];
     if cursor > slash && cursor <= word_end {
         let long_typed = word.starts_with(LONG_PREFIX);
-        let agent = commands.iter().map(|command| {
+        // Brindle's zone commands win: an agent command of the same name
+        // can't be run by typing it, so it isn't listed.
+        let agent = commands.iter().filter(|command| !ZoneCommand::ALL.iter().any(|zone| zone.name() == command.name)).map(|command| {
             let item = Suggestion {
                 label: format!("/{}", command.name),
                 hint: command.hint.clone(),
                 description: Some(command.description.clone()).filter(|d| !d.is_empty()),
-                pick: Pick::Command { name: command.name.clone() },
+                pick: Pick::Command { name: command.name.clone(), by: CommandBy::Agent },
             };
             (rank(word, [command.name.as_str()]), item)
         });
@@ -302,11 +367,23 @@ pub fn completion(text: &str, cursor: usize, commands: &[SlashCommand], options:
                 label: format!("/{shown}"),
                 hint: Some(hint.to_string()),
                 description: Some(format!("{}: {}", option.name, current_label(option))),
-                pick: Pick::Command { name: shown.clone() },
+                pick: Pick::Command { name: shown.clone(), by: CommandBy::Option },
             };
             Some((rank(word, names), item))
         });
-        let items = ranked(agent.collect::<Vec<_>>().into_iter().chain(own.collect::<Vec<_>>()));
+        let zone = ZoneCommand::ALL.into_iter().map(|command| {
+            let shown = if long_typed { command.long() } else { command.name() };
+            let item = Suggestion {
+                label: format!("/{shown}"),
+                hint: None,
+                description: Some(command.description().to_string()),
+                pick: Pick::Command { name: shown.to_string(), by: CommandBy::Zone(command) },
+            };
+            (rank(word, [shown]), item)
+        });
+        let items = ranked(
+            agent.collect::<Vec<_>>().into_iter().chain(own.collect::<Vec<_>>()).chain(zone.collect::<Vec<_>>()),
+        );
         return (!items.is_empty()).then(|| Completion {
             stage: Stage::Commands,
             query: word.to_string(),
@@ -365,6 +442,8 @@ pub enum CompletionAction {
     Next,
     /// Write the highlighted command's name and a space into the text.
     Accept,
+    /// Run the highlighted zone command, typed in full.
+    Run,
     /// Write the highlighted choice's name into the text.
     Write,
     /// Set the highlighted choice.
@@ -373,11 +452,13 @@ pub enum CompletionAction {
     Dismiss,
 }
 
-/// What `key` does in `stage`: up and down move; enter and tab take a
-/// command's name or a file; for a choice, tab writes its name and enter
+/// What `key` does to `completion`: up and down move; enter and tab take a
+/// command's name or a file, but enter runs a zone command typed in full; for a choice, tab writes its name and enter
 /// sets it; escape dismisses.
-pub fn completion_key(key: CompletionKey, stage: &Stage) -> CompletionAction {
+pub fn completion_key(key: CompletionKey, completion: &Completion) -> CompletionAction {
+    let stage = &completion.stage;
     match (key, stage) {
+        (CompletionKey::Enter, Stage::Commands) if typed_in_full(completion).is_some() => CompletionAction::Run,
         (CompletionKey::Up, _) => CompletionAction::Previous,
         (CompletionKey::Down, _) => CompletionAction::Next,
         (CompletionKey::Escape, _) => CompletionAction::Dismiss,
@@ -385,6 +466,17 @@ pub fn completion_key(key: CompletionKey, stage: &Stage) -> CompletionAction {
         (CompletionKey::Tab, Stage::Choices { .. }) => CompletionAction::Write,
         (CompletionKey::Enter, Stage::Choices { .. }) => CompletionAction::Set,
     }
+}
+
+/// The zone command the highlighted row names when its short or long name
+/// is the word typed.
+pub fn typed_in_full(completion: &Completion) -> Option<ZoneCommand> {
+    let Some(Suggestion { pick: Pick::Command { by: CommandBy::Zone(command), .. }, .. }) =
+        completion.items.get(completion.highlighted)
+    else {
+        return None;
+    };
+    command.named(&completion.query).then_some(*command)
 }
 
 /// The highlight moved by one, wrapping over `len` rows.
@@ -403,7 +495,7 @@ pub fn accept(text: &str, completion: &Completion, item: usize) -> Option<(Strin
     let suggestion = completion.items.get(item)?;
     let range = completion.range.clone();
     let written = match (&completion.stage, &suggestion.pick) {
-        (Stage::Commands, Pick::Command { name }) => {
+        (Stage::Commands, Pick::Command { name, .. }) => {
             let spaced = text[range.end..].starts_with(char::is_whitespace);
             if spaced { format!("/{name}") } else { format!("/{name} ") }
         }
@@ -437,6 +529,10 @@ pub enum Local {
     /// Nothing matched `text` among the choices of the option named
     /// `option`: keep the text, saying so.
     NoSuchChoice { option: String, text: String },
+    /// Run zone command `command`.
+    Zone(ZoneCommand),
+    /// A zone command with text after it: keep the text, saying so.
+    TakesNothing { command: ZoneCommand },
 }
 
 impl Local {
@@ -444,13 +540,15 @@ impl Local {
     pub fn reason(&self) -> Option<String> {
         match self {
             Self::NoSuchChoice { option, text } => Some(format!("{option} has no choice {text:?}")),
-            Self::Set { .. } | Self::Choose { .. } => None,
+            Self::TakesNothing { command } => Some(format!("/{} takes nothing after it", command.name())),
+            Self::Set { .. } | Self::Choose { .. } | Self::Zone(_) => None,
         }
     }
 }
 
-/// What submitting `text` does when it is an option command (`None`: send
-/// it as a prompt): a one-line command text naming an option command
+/// What submitting `text` does when it is a zone command or an option
+/// command (`None`: send it as a prompt): `/exit` alone on its line closes
+/// the zone, whatever the agent offers; a one-line command text naming an option command
 /// (`/mode plan`, ` /brindle:model so`), whose rest picks the best
 /// matching choice; a toggle takes `on` and `off`, and flips alone; a
 /// select alone shows its choices.
@@ -460,6 +558,9 @@ pub fn local_command(text: &str, options: &[SessionOption], agent: &[SlashComman
         return None;
     }
     let (word, rest) = command[1..].split_once(char::is_whitespace).unwrap_or((&command[1..], ""));
+    if let Some(zone) = ZoneCommand::ALL.into_iter().find(|zone| zone.named(word)) {
+        return Some(if rest.trim().is_empty() { Local::Zone(zone) } else { Local::TakesNothing { command: zone } });
+    }
     let (_, option) = named_option(word, options, agent)?;
     let rest = rest.trim();
     let name = option.name.clone();
@@ -767,7 +868,7 @@ mod tests {
 
     #[test]
     fn a_slash_alone_lists_every_command_the_agents_first() {
-        assert_eq!(labels(&at_end("/")), ["/compact", "/context", "/review", "/mode", "/model"]);
+        assert_eq!(labels(&at_end("/")), ["/compact", "/context", "/review", "/mode", "/model", "/exit"]);
         let list = at_end("/").unwrap();
         assert_eq!(list.highlighted, 0);
         assert_eq!(list.items[0].hint.as_deref(), Some("<instructions>"));
@@ -830,7 +931,7 @@ mod tests {
         assert_eq!(labels(&list), ["/model", "/mode", "/brindle:model"]);
         // Listed once: the unshadowed `mode` under its short name.
         let list = completion("/brindle:", 9, &commands, &[mode(), model()]);
-        assert_eq!(labels(&list), ["/brindle:mode", "/brindle:model"]);
+        assert_eq!(labels(&list), ["/brindle:mode", "/brindle:model", "/brindle:exit"]);
         let list = completion("/brindle:mo", 11, &agent(), &[mode(), model()]);
         assert_eq!(labels(&list), ["/brindle:mode", "/brindle:model"], "the long names when typed");
     }
@@ -863,15 +964,16 @@ mod tests {
 
     #[test]
     fn each_key_does_its_action() {
-        let commands = Stage::Commands;
-        let choices = Stage::Choices { command: "mode".into(), option: "mode".into() };
-        let files = Stage::Files { partial: false };
+        let of = |stage: Stage| Completion { stage, query: String::new(), range: 0..0, items: Vec::new(), highlighted: 0 };
+        let commands = of(Stage::Commands);
+        let choices = of(Stage::Choices { command: "mode".into(), option: "mode".into() });
+        let files = of(Stage::Files { partial: false });
         assert_eq!(completion_key(CompletionKey::Enter, &files), CompletionAction::Accept);
         assert_eq!(completion_key(CompletionKey::Tab, &files), CompletionAction::Accept);
-        for stage in [&commands, &choices, &files] {
-            assert_eq!(completion_key(CompletionKey::Up, stage), CompletionAction::Previous);
-            assert_eq!(completion_key(CompletionKey::Down, stage), CompletionAction::Next);
-            assert_eq!(completion_key(CompletionKey::Escape, stage), CompletionAction::Dismiss);
+        for list in [&commands, &choices, &files] {
+            assert_eq!(completion_key(CompletionKey::Up, list), CompletionAction::Previous);
+            assert_eq!(completion_key(CompletionKey::Down, list), CompletionAction::Next);
+            assert_eq!(completion_key(CompletionKey::Escape, list), CompletionAction::Dismiss);
         }
         assert_eq!(completion_key(CompletionKey::Enter, &commands), CompletionAction::Accept);
         assert_eq!(completion_key(CompletionKey::Tab, &commands), CompletionAction::Accept);
@@ -879,6 +981,60 @@ mod tests {
         assert_eq!(completion_key(CompletionKey::Enter, &choices), CompletionAction::Set);
         assert_eq!((moved(0, 3, true), moved(2, 3, true), moved(0, 3, false), moved(1, 3, false)), (1, 0, 2, 0));
         assert_eq!(moved(0, 0, true), 0);
+    }
+
+    /// `agents-exit-command` 1.1 to 1.4: the zone commands.
+    #[test]
+    fn the_exit_command_is_listed_by_its_short_or_long_name_and_marked() {
+        let list = at_end("/e").unwrap();
+        assert_eq!(labels(&Some(list.clone()))[0], "/exit", "the prefix match first");
+        assert_eq!(list.items[0].pick, Pick::Command { name: "exit".into(), by: CommandBy::Zone(ZoneCommand::Exit) });
+        assert_eq!(list.items[0].description.as_deref(), Some("Close this zone and end its agent"));
+        assert!(list.lines().contains("/exit    Close this zone and end its agent  (Brindle)\n"), "{}", list.lines());
+        assert!(!at_end("/co").unwrap().lines().contains("(Brindle)"), "the agent's rows carry no mark");
+        let list = at_end("/mode").unwrap();
+        assert!(list.lines().contains("Mode: Auto  (Brindle)"), "an option command's row too: {}", list.lines());
+        let list = completion("/brindle:e", 10, &[], &[]).unwrap();
+        assert_eq!(labels(&Some(list)), ["/brindle:exit"]);
+    }
+
+    #[test]
+    fn an_agents_exit_is_left_out_and_an_option_called_exit_takes_a_suffix() {
+        let offering = vec![command("exit", "the agent's", None), command("compact", "", None)];
+        let list = completion("/ex", 3, &offering, &[]).unwrap();
+        assert_eq!(labels(&Some(list.clone())), ["/exit"]);
+        assert!(matches!(list.items[0].pick, Pick::Command { by: CommandBy::Zone(_), .. }), "Brindle's, once");
+        let options = [select("e", "Exit", OptionCategory::Other { name: "x".into() }, "", vec![])];
+        assert_eq!(option_commands(&options, &[])[0].name, "exit-2");
+        let list = completion("/exit", 5, &[], &options).unwrap();
+        assert_eq!(labels(&Some(list)), ["/exit-2", "/exit"], "the option's, then Brindle's");
+    }
+
+    #[test]
+    fn enter_runs_a_zone_command_typed_in_full_and_accepts_a_partial_one() {
+        let at = |text: &str| completion(text, text.len(), &agent(), &[mode()]).unwrap();
+        assert_eq!(completion_key(CompletionKey::Enter, &at("/exit")), CompletionAction::Run);
+        assert_eq!(completion_key(CompletionKey::Enter, &at("/brindle:exit")), CompletionAction::Run);
+        assert_eq!(completion_key(CompletionKey::Enter, &at("/ex")), CompletionAction::Accept, "a partial word");
+        assert_eq!(completion_key(CompletionKey::Tab, &at("/exit")), CompletionAction::Accept, "tab never runs");
+        assert_eq!(completion_key(CompletionKey::Enter, &at("/mode")), CompletionAction::Accept, "an option command");
+        assert_eq!(typed_in_full(&at("/exit")), Some(ZoneCommand::Exit));
+        assert_eq!(typed_in_full(&at("/ex")), None);
+    }
+
+    #[test]
+    fn exit_alone_on_its_line_is_a_zone_command_whatever_the_agent_offers() {
+        let none: [SessionOption; 0] = [];
+        for text in ["/exit", " /exit ", "/brindle:exit", "\t/exit\n"] {
+            assert_eq!(local_command(text, &none, &[]), Some(Local::Zone(ZoneCommand::Exit)), "{text:?}");
+        }
+        let offering = vec![command("exit", "the agent's", None)];
+        assert_eq!(local_command("/exit", &none, &offering), Some(Local::Zone(ZoneCommand::Exit)));
+        let refused = local_command("/exit now", &none, &[]).unwrap();
+        assert_eq!(refused, Local::TakesNothing { command: ZoneCommand::Exit });
+        assert_eq!(refused.reason().as_deref(), Some("/exit takes nothing after it"));
+        assert_eq!(local_command("/exit\nand then", &none, &[]), None, "more lines: a prompt");
+        assert_eq!(local_command("/exiting", &none, &[]), None, "another word");
     }
 
     #[test]

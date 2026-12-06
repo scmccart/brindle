@@ -1,7 +1,7 @@
 //! The prompt input: what a submit does, and the launch's first prompt.
 
 use crate::FirstPrompt;
-use crate::agent::commands::{self, Local};
+use crate::agent::commands::{self, Local, ZoneCommand};
 use crate::agent::shared::StatusFrom;
 use crate::agent::transcript::{AgentState, Slot};
 use brindle_remote_protocol::client::OptionValue;
@@ -23,6 +23,9 @@ pub enum Why {
     /// An option command named none of its option's choices (OpenSpec
     /// change `agents-commands`): the text stays, with the reason.
     NoSuchChoice,
+    /// A zone command with text after its name (OpenSpec change
+    /// `agents-exit-command`): the text stays, with the reason.
+    TakesNothing,
 }
 
 /// The words for a prompt kept because one is already queued.
@@ -55,6 +58,9 @@ pub enum Submit {
     /// An option command alone: show option `option`'s choices, the input
     /// emptied.
     Choose { option: String },
+    /// A zone command (`/exit`, OpenSpec change `agents-exit-command`): the
+    /// input emptied, nothing sent to the agent or queued.
+    Zone(ZoneCommand),
     Nothing(Why),
 }
 
@@ -159,9 +165,17 @@ impl ChatModel {
                     self.refusal = None;
                     Submit::Choose { option }
                 }
+                Local::Zone(command) => {
+                    self.refusal = None;
+                    Submit::Zone(command)
+                }
                 Local::NoSuchChoice { .. } => {
                     self.refusal = local.reason();
                     Submit::Nothing(Why::NoSuchChoice)
+                }
+                Local::TakesNothing { .. } => {
+                    self.refusal = local.reason();
+                    Submit::Nothing(Why::TakesNothing)
                 }
             };
         }

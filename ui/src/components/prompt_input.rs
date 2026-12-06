@@ -1,5 +1,7 @@
 //! Follows: https://ui.shadcn.com/docs/ai-elements/radix/prompt-input
 //!
+//! Brindle addition (agents-exit-command): `Suggestion::badge`, a muted outline `Badge` after a suggestion's description.
+//!
 //! `PromptInput`: AI Elements' prompt input, a [`Textarea`] with a submit
 //! button, a queue row above it and a reason line beside the button, which
 //! may end with an owner's action button.
@@ -52,7 +54,7 @@ use crate::actions::{
 };
 use crate::components::menu::{MenuEntry, MenuEvent, MenuItem};
 use crate::components::{
-    Button, ContextUsage, ContextValues, DropdownMenu, HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
+    Badge, Button, ContextUsage, ContextValues, DropdownMenu, HoverCardState, InputGroup, InputGroupAddon, InputGroupAlign, InputGroupText,
     Attachment, AttachmentSize, InputGroupTextarea, Item, ItemSize, ItemVariant, Toggle, Tooltip, TooltipFor, trigger_label,
 };
 use crate::icon::Icon;
@@ -133,13 +135,16 @@ impl Queued {
 }
 
 /// A row of the suggestions above the text area: the owner's key for it,
-/// its label, and an optional hint and description, each cut to one line.
+/// its label, and an optional hint and description, each cut to one line,
+/// and an optional badge after them, an addition to shadcn's command item
+/// (the description is cut before the badge).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
     pub key: SharedString,
     pub label: SharedString,
     pub hint: Option<SharedString>,
     pub description: Option<SharedString>,
+    pub badge: Option<SharedString>,
 }
 
 /// The suggestions the owner holds, and the row it highlights.
@@ -767,6 +772,9 @@ impl PromptInput {
                     .when_some(row.hint.clone(), |d, hint| d.child(trigger_label(hint).flex_initial().text_color(muted)))
                     .when_some(row.description.clone(), |d, description| {
                         d.child(trigger_label(description).min_w(rems(3.)).text_color(muted))
+                    })
+                    .when_some(row.badge.clone(), |d, badge| {
+                        d.child(div().flex_none().child(Badge::new(badge, muted).element(cx)))
                     })
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |_, _, window, cx| {
                         // The text area keeps focus: the press is the owner's.
@@ -1517,6 +1525,7 @@ mod tests {
             label: format!("/{key}").into(),
             hint: hint.map(Into::into),
             description: Some(format!("about {key}").into()),
+            badge: None,
         };
         Suggestions { rows: vec![row("compact", Some("<how>")), row("context", None), row("review", None)], highlighted }
     }

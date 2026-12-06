@@ -67,7 +67,7 @@ pub(super) struct Script(pub(super) Vec<String>);
 impl Script {
     /// An agent that records what it is sent in `received`, names itself
     /// `Fake Agent` and is ready at once.
-    fn ready(received: &Path) -> Self {
+    pub(super) fn ready(received: &Path) -> Self {
         Script(vec![
             format!("record {}", received.display()),
             "expect initialize".into(),

@@ -1,8 +1,8 @@
 //! Whether closing a zone or a tab asks first (design.md decision 12): it
 //! asks only when an agent zone among them is busy, `working` or
 //! `blocked` by the status it shows. Every close path (Close Zone, the
-//! header's ×, its menu, Close Tab, the tab's ×, a middle click, the tab
-//! menu) goes through [`close_plan`]; quitting never does.
+//! header's ×, its menu, `/exit` typed at an agent zone's prompt, Close Tab,
+//! the tab's ×, a middle click, the tab menu) goes through [`close_plan`]; quitting never does.
 //!
 //! Pure: the shell gathers each zone's kind, name and shown status.
 

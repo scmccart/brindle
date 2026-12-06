@@ -859,10 +859,13 @@ impl ZoneTreeView {
                 });
                 // Its conversations palette, which the window opens.
                 // And its options palette (OpenSpec change `agents-commands`).
-                let ask = cx.subscribe(&agent, move |_, _, ask: &AgentAsk, cx| match ask {
+                // And `/exit`, which closes the zone as Close Zone does
+                // (OpenSpec change `agents-exit-command`).
+                let ask = cx.subscribe_in(&agent, window, move |this, _, ask: &AgentAsk, window, cx| match ask {
                     AgentAsk::Conversations => cx.emit(ConversationsAsk { zone: id }),
                     AgentAsk::Options { option } => cx.emit(OptionsAsk { zone: id, option: option.clone() }),
                     AgentAsk::AttachFile => cx.emit(AttachFileAsk { zone: id }),
+                    AgentAsk::Close => this.request_close_zone(id, window, cx),
                 });
                 // A set the server refused, for the notice line.
                 let refused = cx.subscribe(&agent, |_, _, refused: &OptionRefused, cx| cx.emit(refused.clone()));
@@ -2669,6 +2672,40 @@ mod tests {
         settle(tab.cx);
         tab.view.update_in(tab.cx, |view, window, cx| view.close_active_zone(&CloseZone, window, cx));
         assert_eq!(asks.borrow().len(), 2, "nothing more asked");
+        assert!(tab.exited.get(), "the only zone closed, and the tab with it");
+        assert_eq!(zone.take_calls(), vec![Call::Close]);
+    }
+
+    /// `agents-exit-command` 4.3: `/exit` (`AgentAsk::Close`) closes an idle
+    /// agent zone as Close Zone does, ending its session and, as the tab's
+    /// only zone, the tab; on a working one it asks first and closes nothing.
+    #[test]
+    fn exit_closes_an_idle_zone_and_asks_for_a_working_one() {
+        use crate::agent::test_support::{Call, Zone, app, ready, settle};
+        use crate::agent::transcript::{Event, StopReason, TurnState};
+        let mut app = app();
+        let mut zone = Zone::new(None, &mut app);
+        let agent = zone.agent.clone();
+        let tab = Tab::new(&mut app, Profile::default_shell(), |_| ZoneStart::Agent(agent));
+        let asks = Rc::<RefCell<Vec<CloseZoneAsk>>>::default();
+        let _asked = tab.cx.update(|_, cx| {
+            let asks = asks.clone();
+            cx.subscribe(&tab.view, move |_, ask: &CloseZoneAsk, _| asks.borrow_mut().push(ask.clone()))
+        });
+        zone.feed(&[ready(), Event::Turn { state: TurnState::Working }]);
+        settle(tab.cx);
+        zone.agent.update(tab.cx, |agent, cx| agent.prompt("/exit", false, cx));
+        settle(tab.cx);
+        let asked: Vec<_> = asks.borrow().iter().map(|ask| (ask.zone, describe_busy(&ask.busy))).collect();
+        assert_eq!(asked, [(ZoneId(1), "1:working".to_string())]);
+        assert!(!tab.exited.get(), "nothing closed");
+        assert!(zone.take_calls().is_empty(), "no prompt, no close");
+
+        zone.feed(&[Event::Turn { state: TurnState::Ended { stop: StopReason::EndTurn } }]);
+        settle(tab.cx);
+        zone.agent.update(tab.cx, |agent, cx| agent.prompt("/exit", false, cx));
+        settle(tab.cx);
+        assert_eq!(asks.borrow().len(), 1, "nothing more asked");
         assert!(tab.exited.get(), "the only zone closed, and the tab with it");
         assert_eq!(zone.take_calls(), vec![Call::Close]);
     }

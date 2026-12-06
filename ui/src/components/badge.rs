@@ -87,7 +87,7 @@ impl Badge {
     /// The badge as a flex item: a label badge shrinks (its label cut with
     /// an ellipsis) after the title beside it has given way, and an icon
     /// badge keeps its size.
-    fn element(self, cx: &App) -> AnyElement {
+    pub(crate) fn element(self, cx: &App) -> AnyElement {
         let Self { content, color, tooltip } = self;
         let element = match content {
             BadgeContent::Label(label) => {

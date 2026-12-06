@@ -38,7 +38,7 @@ use brindle_ui::{
     TextInputPaste,
 };
 
-use crate::agent::commands::{Completion, CompletionKey, MenuRow, OptionItem};
+use crate::agent::commands::{Completion, CompletionKey, MenuRow, OptionItem, Pick};
 use brindle_ui::MenuEntry;
 use brindle_ui::{Code, CodeBlock, CodeBlockSize, Diff, Sheet};
 use brindle_ui::{
@@ -261,6 +261,10 @@ pub fn suggestions_of(completion: &Completion) -> Suggestions {
             label: item.label.clone().into(),
             hint: item.hint.clone().map(Into::into),
             description: item.description.clone().map(Into::into),
+            badge: match &item.pick {
+                Pick::Command { by, .. } if by.is_brindle() => Some("Brindle".into()),
+                Pick::Command { .. } | Pick::Choice { .. } | Pick::File { .. } => None,
+            },
         })
         .collect();
     Suggestions { rows, highlighted: completion.highlighted }
