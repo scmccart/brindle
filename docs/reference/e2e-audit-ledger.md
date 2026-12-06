@@ -1078,16 +1078,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 0110d12b7b41
 
-### links-notice-expires
-- Asserts: a refused link's notice is gone from the config line after its 10 s lifetime (the log shows it was refused), and nothing was written to the terminal. Linux and Windows.
-- Verdict: MOVE
-- Why: the lifetime is the pure `Notices` model, unit-tested with `now` passed in (`src/workspace/notices.rs::a_notice_shows_until_its_lifetime_has_passed`, `src/workspace/notices.rs::expire_drops_only_the_notices_due_and_gives_the_next_deadline`). The untested part is `Workspace::show_notice` scheduling `expire_notices` on a timer that reads `Instant::now()`; with the clock passed in (or GPUI's test executor advanced past the deadline), a workspace test makes the same assertion without waiting 10 s.
-- Lower tier: `src/workspace.rs` tests: show a link refusal through a simulated ctrl-click (as `src/workspace/window_tests.rs::ctrl_clicks_on_refused_links_say_why_on_the_config_line` does, in a `Window::with_zone_tab`: a message tab lacks the subscription that carries the notice), advance the clock past `NOTICE_LIFETIME`, assert the config line has no `couldn't open`.
-- Harness: workspace-terminal, clock
-- Join held by: n/a
-- Confidence: medium
-- Hash: b48d4b9a453a
-
 ### shell-failed-mark
 - Asserts: with Brindle's bash script, `false` gets a red bar 1 px left of the grid beside its prompt row; `true` gets none; the prompt's first cell has no red.
 - Verdict: KEEP
@@ -1323,7 +1313,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: bd98199bbe48
+- Hash: 069d0d1de8de
 
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -1335,7 +1325,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 29d9804d598c
+- Hash: 9ea55b413985
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

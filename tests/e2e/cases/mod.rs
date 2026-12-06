@@ -86,7 +86,6 @@ fn unix() -> Vec<Case> {
         display("links-local-click", links::local_click),
         display("links-mouse-mode", links::mouse_mode),
         display("links-opener-fails", links::opener_fails),
-        display("links-notice-expires", links::notice_expires),
         display("restore-local-tabs", restore::local_tabs),
         display("restore-no-state-dir", restore::no_state_dir),
         display("restore-forget-on-exit", restore::forget_on_exit),

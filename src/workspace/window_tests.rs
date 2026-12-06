@@ -925,6 +925,33 @@ fn ctrl_clicks_on_refused_links_say_why_on_the_config_line() {
     assert_eq!(after.trim_end(), screen.trim_end(), "the screen's text changed");
 }
 
+/// `links-notice-expires`: a refused link's notice stays on the config
+/// line until its lifetime has passed on the window's clock (GPUI's test
+/// executor's, advanced here), then goes by itself; the click wrote
+/// nothing.
+#[test]
+fn a_refused_links_notice_goes_once_its_lifetime_has_passed() {
+    use crate::workspace::notices::NOTICE_LIFETIME;
+    use std::time::Duration;
+    let mut w = Window::with_zone_tab(SHELL);
+    show_links(&mut w, &[(OTHER_HOST, OTHER_HOST)]);
+    let screen = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    ctrl_click(&mut w, 2, 0);
+    let says = |w: &mut Window| w.line("config").is_some_and(|line| line.contains(OTHER_HOST_SAYS));
+    assert!(says(&mut w), "no notice: {:?}", w.line("config"));
+    w.cx.executor().advance_clock(NOTICE_LIFETIME - Duration::from_millis(1));
+    w.settle();
+    assert!(says(&mut w), "gone before its lifetime: {:?}", w.line("config"));
+    w.cx.executor().advance_clock(Duration::from_millis(1));
+    w.settle();
+    assert!(w.line("config").is_none_or(|line| !line.contains("couldn't open")), "the notice outlived {NOTICE_LIFETIME:?}: {:?}", w.line("config"));
+    assert_eq!(String::from_utf8_lossy(&w.written()), "", "the click wrote");
+    // The config line took a row from the terminal and gave it back, so
+    // the text may sit a row lower: compare it without its blank edges.
+    let after = w.terminal().read_with(w.cx, |t, _| t.screen_text());
+    assert_eq!(after.trim(), screen.trim(), "the screen's text changed");
+}
+
 /// `links-notice-dismissed`: with an unknown theme's finding and a refused
 /// link's notice both on the config line, `dismiss_notices` drops the
 /// notice and keeps the finding; without it both stay.
