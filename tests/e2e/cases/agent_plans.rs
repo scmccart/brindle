@@ -1,11 +1,12 @@
-//! An agent's plans (OpenSpec change `agents-plans`): the plan's line above
-//! the prompt input following the agent, a Markdown plan and its removal,
-//! a dismissal that holds until the agent changes the plan, a relaunch,
-//! and `[agent] plan_details`, each played by the fake ACP agent.
+//! An agent's plans (OpenSpec change `agents-plans`): a Markdown plan and
+//! its removal on Windows, and a dismissal that holds until the agent
+//! changes the plan, across a relaunch, each played by the fake ACP agent.
+//! A plan's progress and its replay to another client are
+//! `src/agent/view/tests/real_core/plans.rs`'s.
 
 use serde_json::{Value, json};
 
-use super::agent::{READY, Script, answered, from_shell, gate, says, stop, touch, waited};
+use super::agent::{Script, answered, says, stop, waited};
 use crate::brindle::{Output, Run};
 use crate::{Ctx, Outcome, Result, ensure};
 
@@ -47,57 +48,12 @@ fn said(text: &str) -> String {
     format!("agent {text:?}")
 }
 
-/// 7.1: the plan's line and its items follow the agent's updates, each
-/// behind a gate, and the line is still there after a reply longer than
-/// the zone.
-pub fn progress(ctx: &Ctx) -> Result<Outcome> {
-    let (one, two) = (gate(ctx, "one"), gate(ctx, "two"));
-    let received = ctx.dir.join("received.jsonl");
-    let long: String = (1..=80).map(|n| format!("Line {n} of the reply.\n\n")).collect();
-    let profile = Script::initialized(&received, "{}")
-        .step("expect session/new")
-        .step(r#"respond {"sessionId":"s1"}"#)
-        .step("expect session/prompt")
-        .step(steps(["in_progress", "pending", "pending"]))
-        .step(format!("wait-file {}", one.display()))
-        .step(steps(["completed", "in_progress", "pending"]))
-        .step(format!("wait-file {}", two.display()))
-        .step(steps(["completed", "completed", "in_progress"]))
-        .step(says(&long))
-        .step(says("Hello!"))
-        .step(stop("end_turn"))
-        .profile(ctx, "progress")?;
-    let run = Run::new(ctx, "progress")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        .wait_for(r#"done=0 total=3 open=no current="Read the test""#);
-    let run = from_shell(run, &touch(&one), true).wait_for(r#"done=1 total=3 open=no current="Fix it""#);
-    // The reply is one message, so the turn's end says it has all come.
-    let out = from_shell(run, &touch(&two), false).dump_when("turn=ended:end_turn").dump_at(16.0).run()?;
-    waited(&out)?;
-    ensure!(
-        plan_lines(&out) == [r#"id="" kind=items done=2 total=3 open=no current="Run the tests""#],
-        "the line after the long reply: {:?}",
-        out.dump.agent
-    );
-    ensure!(
-        plan_items(&out)
-            == [
-                r#"plan="" index=0 status=completed priority=high "Read the test""#,
-                r#"plan="" index=1 status=completed priority=medium "Fix it""#,
-                r#"plan="" index=2 status=in-progress priority=medium "Run the tests""#,
-            ],
-        "the items: {:?}",
-        plan_items(&out)
-    );
-    Ok(Outcome::Pass)
-}
-
 /// 7.2: a named Markdown plan with a path, its title its first heading,
 /// opened by `toggle_agent_plan`; then the agent removes it. Only Windows
 /// runs it (`windows-agent-plan`): on Linux, `agent-plan-markdown` was
-/// covered in parts, its join held by `agent-plan-dismiss`.
+/// covered in parts, its join held by `agent-plan-dismiss`, and the client
+/// share is `src/agent/view/tests/real_core/plans.rs`'s
+/// `a_markdown_plan_opens_by_its_action_and_goes_when_removed`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn markdown(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
@@ -202,37 +158,5 @@ pub fn dismiss(ctx: &Ctx) -> Result<Outcome> {
         "changed, shown again: {:?}",
         out.dump.agent
     );
-    Ok(Outcome::Pass)
-}
-
-/// 7.4: quit mid-plan and relaunch, and the restored zone shows the same
-/// plan.
-pub fn restore(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::initialized(&received, "{}")
-        .step("expect session/new")
-        .step(r#"respond {"sessionId":"s1"}"#)
-        .step("expect session/prompt")
-        .step(steps(["completed", "in_progress", "pending"]))
-        .step(format!("wait-file {}", gate(ctx, "never").display()))
-        .profile(ctx, "restore")?;
-    let line = r#"done=1 total=3 open=no current="Fix it""#;
-    let out = Run::new(ctx, "mid-plan")
-        .config(&profile)
-        .agent("Fake")
-        .keep_detached()
-        .first_prompt("hi")
-        .dump_when(line)
-        .dump_at(5.0)
-        .run()?;
-    waited(&out)?;
-    let (before, items) = (plan_lines(&out).join("\n"), plan_items(&out).join("\n"));
-    ensure!(before.contains(line) && !items.is_empty(), "the plan: {:?}", out.dump.agent);
-
-    let out = Run::new(ctx, "relaunch").config(&profile).restore().wait_for(line).dump_when(READY).dump_at(5.0).run()?;
-    waited(&out)?;
-    ensure!(plan_lines(&out).join("\n") == before, "restored: {:?}, before {before:?}", plan_lines(&out));
-    ensure!(plan_items(&out).join("\n") == items, "its items: {:?}", plan_items(&out));
-    ensure!(out.dump.agent_field("turn") == Some("working"), "mid-turn still: {:?}", out.dump.agent);
     Ok(Outcome::Pass)
 }

@@ -589,16 +589,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: c3d2b897b8f7
 
-### agent-plan-progress
-- Asserts: the unnamed plan's line follows three updates, each behind a gate (`done=0 … current="Read the test"`, `done=1 … "Fix it"`), and after a reply longer than the zone it reads `done=2 total=3 open=no current="Run the tests"`, with three item lines (statuses completed, completed, in-progress; priority high then medium).
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holder, agent-plan-restore, does not stay, and no staying case carries a plan update through the client. Before: each part is tested below: the reducer replaces the plan with each update, real-process carries each update to the client, the zone takes plans from live events, the summary counts and names the current step, and the dump prints the plan and item lines with every status and priority word. The dump is the model's, so the long reply's length changes nothing the case reads. The composed path (v1 `plan` updates through Brindle's client and the real core into the zone's dump) is run by agent-plan-restore, which differs only in the plan's content.
-- Lower tier: `remote-agent/src/acp/reduce/plans.rs::a_plan_is_kept_and_its_next_state_replaces_it`, `remote-agent/tests/agents.rs::a_plan_reaches_the_client_each_update_replacing_it_and_a_later_attach_gets_it`, `src/agent/model/plan.rs::the_zone_takes_the_plans_from_a_live_event_and_a_replay`, `src/agent/model/plan.rs::a_checklists_summary_counts_the_completed_and_names_the_current_step`, `src/agent/model/dump.rs::the_dump_has_a_line_per_plan_and_per_item_after_the_lists`, `src/agent/model/dump.rs::plan_lines_name_every_status_and_priority_and_say_what_was_left_out`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: high
-- Hash: 44cda17af803
-
 ### agent-plan-dismiss
 - Asserts: a finished plan stays after the turn and the next prompt; `agent_dismiss_plan` removes it and the agent sending it unchanged doesn't bring it back; it stays dismissed across a quit and relaunch; sent with a status changed after the relaunch, it shows again (`done=2 total=3 open=no`).
 - Verdict: KEEP
@@ -608,23 +598,13 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: agent-plan-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 9879dc27459a
-
-### agent-plan-restore
-- Asserts: quit mid-plan and mid-turn, relaunch: the restored zone shows the same plan line and items, the turn still working.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because the join is a plan replayed to a relaunched zone mid-turn; agent-quit-restore carries no plan event, so it does not hold this event kind. A second client attached to a real core mid-plan composes it below. Before: Judges: A PARTS, B KEEP. More than one launch, under the brief's exception: the core replays the plans to a later attach (`a_plan_reaches_the_client_…_a_later_attach_gets_it` asserts the later transcript equals the live one and one plan event), the client folds a replay holding a plan with `reset && plans_changed` (`plans_fold_and_replay`), and the zone takes plans from a replay (`the_zone_takes_the_plans_from_a_live_event_and_a_replay` feeds `zone.replay(&[ready(), Plan])`). The quit mid-turn and relaunch restoring the zone, still working, from the core's replay is what `agent-quit-restore` (agreed `KEEP`) runs; the dump lines are compared before and after, so their format adds nothing.
-- Lower tier: `remote-agent/tests/agents.rs::a_plan_reaches_the_client_each_update_replacing_it_and_a_later_attach_gets_it`, `src/agent/shared.rs::plans_fold_and_replay`, `src/agent/model/plan.rs::the_zone_takes_the_plans_from_a_live_event_and_a_replay`
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: e8aa2438235c
+- Hash: 546f12613e09
 
 ### windows-agent-plan
 - Asserts: on Windows, a named Markdown plan shows as one plan line with title and path, opened by `toggle_agent_plan`; after `plan_removed`, no line.
 - Verdict: MOVE
 - Why: Judges: A PARTS, B MOVE. A's join holder `windows-agent-turn` is in neither the agreed table nor this list, and no agreed Windows case (`windows-agent-prompt-stdin`, `windows-agent-attach`) sends a plan event, a different event kind from a turn's messages. A Windows join must be held on Windows, so with no holder it is a `MOVE` to a test the Windows job can run.
-- Lower tier: a `client-real-core` test in the Windows `cargo test` job: a plan and its removal reach the client's fold; the platform-neutral parts A cites stay as they are.
+- Lower tier: the client-real-core test `src/agent/view/tests/real_core/plans.rs::a_markdown_plan_opens_by_its_action_and_goes_when_removed` (the named Markdown plan's line with its title and path, opened by Toggle Agent Plan, gone after `plan_removed`), which isn't platform-gated; the platform-neutral parts A cites stay as they are. Its registration is in `win.rs`, so the move is task 3.8's, which checks the Windows job's output lists that test as run.
 - Harness: client-real-core
 - Join held by: n/a
 - Confidence: medium

@@ -46,6 +46,8 @@ mod continues;
 /// Task 3.6's: the commands and options, typed, stepped, attached again,
 /// continued, and set from a profile's starting values.
 mod options;
+/// Task 3.6's: plans, live, removed, and after an attach.
+mod plans;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;
