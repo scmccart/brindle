@@ -1037,51 +1037,6 @@ pub fn attach_flag(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// The core and the holder of a tab's session killed while the server's
-/// directory can't be read, so no core comes back: the tab's lost line says
-/// why (the error the last attempt met), not only that none came back. The
-/// directory's mode is restored before the case ends.
-#[cfg(unix)]
-pub fn no_core_back(ctx: &Ctx) -> Result<Outcome> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let srv = Server::of(ctx);
-    let dir = ctx.server_dir.clone();
-    let set_mode = move |mode: u32| {
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode))
-            .map_err(|e| format!("chmod {mode:o} {}: {e}", dir.display()))
-    };
-    let lock = set_mode.clone();
-    let unlock = set_mode;
-    let run = Run::new(ctx, "run")
-        // The sessions are gone, and the directory can't be listed.
-        .keep_detached()
-        .prompt()
-        .call_at(later(2.0), move |_| {
-            let listed = srv.attached(10.0)?;
-            let holder = parent(listed.pid)?.filter(|&pid| is_holder(pid)).ok_or("no holder")?;
-            let core = srv.core().ok_or("no core running")?;
-            lock(0o000)?;
-            // The core first, so none is left to tell the tab its holder
-            // ended: the session is lost with no server to come back.
-            kill(core)?;
-            kill(holder)
-        })
-        .wait_for("Session lost:")
-        .dump_at(later(40.0))
-        .run();
-    // Whatever the run did: the harness removes the directory afterwards.
-    let restored = unlock(0o700);
-    let out = run?;
-    restored?;
-    ensure!(out.dump.tabs.len() == 1, "tabs: {:?}", out.dump.tabs);
-    let text = out.dump.screen.join("\n");
-    ensure!(out.dump.wait_timeouts.is_empty(), "waits that gave up: {:?}; screen {text:?}", out.dump.wait_timeouts);
-    ensure!(text.contains("no terminal server came back within 15 s:"), "no cause after the timeout: {text:?}");
-    ensure!(text.contains("Permission denied"), "the lost line doesn't name the system's error: {text:?}");
-    Ok(Outcome::Pass)
-}
-
 /// Brindle with no helper beside it shows the missing-helper error; a tab
 /// opened once the helper is installed beside it runs in the server. On
 /// Windows, `BRINDLE_SERVER_HELPER` names the helper's place while it is

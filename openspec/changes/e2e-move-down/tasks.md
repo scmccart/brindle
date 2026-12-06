@@ -63,7 +63,7 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 ## 8. Groups H, I, and J: the binary, the clock, and single-case seams
 
 - [x] 8.1 Add `tests/cli.rs` (design D7) and move H (7 cases: usage errors, an unknown profile, a removed option with its exit code 2 and stderr, the fault-switch list, the agent launch refusals); verify the tests pass with `DISPLAY` and `WAYLAND_DISPLAY` unset and that `tests/architecture.rs` accepts the file.
-- [ ] 8.2 Pass `now` into the two paths the ledger's `clock` entries name and move I (2 cases); verify with unit tests at fixed instants.
+- [x] 8.2 Pass `now` into the two paths the ledger's `clock` entries name and move I (2 cases); verify with unit tests at fixed instants.
 - [ ] 8.3 Pass the link opener in from `Settings` (read once in `main`) and move the three link cases in J/links.rs; verify a failing opener's message and a click's request with a test opener.
 - [ ] 8.4 Pass the executable's directory into the helper lookup, add the scripted relay link and the two-piece upload fixtures, and move the rest of J (5 cases); verify as the head of this file says.
 
