@@ -17,7 +17,6 @@ mod dump;
 mod fonts;
 mod images;
 mod instance;
-mod launch;
 mod links;
 mod local_server;
 mod mixed;
@@ -53,8 +52,6 @@ pub fn all() -> Vec<Case> {
 fn unix() -> Vec<Case> {
     let (display, needing) = (Case::display, Case::needing);
     vec![
-        Case::headless("cli-usage-errors", cli::usage_errors),
-        Case::headless("cli-list-fault-switches", cli::list_fault_switches),
         display("dump-grid-geometry", dump::grid_geometry),
         display("dump-when-early", dump::dump_when_early),
         display("dump-when-after-steps", dump::dump_when_after_steps),
@@ -92,7 +89,6 @@ fn unix() -> Vec<Case> {
         display("links-mouse-mode", links::mouse_mode),
         display("links-opener-fails", links::opener_fails),
         display("links-notice-expires", links::notice_expires),
-        Case::headless("launch-unknown-profile", launch::unknown_profile),
         display("restore-local-tabs", restore::local_tabs),
         display("restore-no-state-dir", restore::no_state_dir),
         display("restore-forget-on-exit", restore::forget_on_exit),
@@ -146,7 +142,6 @@ fn unix() -> Vec<Case> {
         display("local-server-attach-flag", local_server::attach_flag),
         display("instance-second-launch", instance::second_launch),
         display("instance-attach", instance::attach),
-        display("instance-removed-option", instance::removed_option),
         display("instance-unknown-profile", instance::unknown_profile),
         // Unix only: the case makes the server directory unreadable with a mode.
         #[cfg(unix)]

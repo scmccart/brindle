@@ -900,16 +900,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 8ed2094c4748
 
-### instance-removed-option
-- Asserts: a launch with the removed `-d /tmp` beside a running Brindle exits 2, its first stderr line pointing at `brindle terminal -d /tmp`, and the running window gains no tab.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B DUPLICATE. `parse_args` (src/main.rs) is the first thing `main` does, and its `Err` goes to `usage_error`, which prints `brindle: …` and exits 2, so the running Brindle is never reached. `src/main.rs::the_flat_launch_options_say_what_to_type_instead` asserts the exact text for `-d /srv` through `parse_args_from`, but not the exit status or that the error reaches stderr, so it isn't a DUPLICATE. A's join holder, cli-usage-errors, is neither in the agreed table nor in my list, so it can't hold the join here; no case I can rely on runs `parse_args`'s error branch to exit 2 (instance-unknown-profile's exit 2 is the running Brindle's refusal). The missing check is the binary's exit and stderr before any window: the cli-process harness. If cli-usage-errors is kept, this becomes PARTS with it as the holder.
-- Lower tier: cli-process, a `cargo test` integration test running the built `brindle -d /tmp` with no display: exit 2, first stderr line holds `brindle terminal -d /tmp`.
-- Harness: cli-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0cc7457785d4
-
 ### instance-unknown-profile
 - Asserts: a forwarded `brindle terminal wrk` is refused by the running Brindle listing its profiles, exiting 2; once the running Brindle has reloaded a config adding `Logs`, a forwarded `brindle terminal Logs` opens that profile's tab.
 - Verdict: KEEP
@@ -972,36 +962,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 
 ## Batch: terminal
-
-### cli-usage-errors
-- Asserts: eleven bad command lines (removed `-p`/`-e`, `agent` with no agent profile, a bare word, `--attach` with a subcommand, an unknown profile, a bad `--right-click`, a misspelled `--action`, `--dump-screen-after soon`, `--dump-when` alone and with `--latency-bench`) each exit 2 with no display and print a `brindle: ` line naming the fault.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. Every run goes through `usage_refusal` (read in `tests/e2e/cases/cli.rs`), which spawns the binary with `DISPLAY` and `WAYLAND_DISPLAY` removed and reads its exit and stderr: no window, pixels or other program. A keeps one parse run for `main`'s `parse_args` -> `usage_error` wiring, which a plain integration test spawning `CARGO_BIN_EXE_brindle` makes just as well; that harness is `cli-process`. It also covers the full `--right-click` wording the adjudication found the unit test lacks, and the profile runs' config load.
-- Lower tier: new `tests/cli.rs`, a plain `cargo test` target spawning the built binary with `isolate`'s variables and no display, asserting exit 2 and the `brindle: ` line for each argument list.
-- Harness: cli-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0f2a08464fbb
-
-### cli-list-fault-switches
-- Asserts: `brindle --list-fault-switches` and `brindle-remote --list-fault-switches`, with no display, exit 0 and print only `BRINDLE_TEST_` lines.
-- Verdict: SPLIT
-- Why: the helper half is already made at the process level by a real-process test that runs the helper binary and checks exit status and that every line starts with `BRINDLE_TEST_` (it isn't platform-gated, so it runs on Windows too). The brindle half has a unit test of the list (`fault_switches`) but none of the binary: parse to `Info::FaultSwitches`, `print_info`, exit 0 with no display. That needs no window, so a headless process test would do.
-- Lower tier: helper half DUPLICATE of `remote-agent/tests/manage.rs::the_helper_lists_its_fault_switches`; brindle half MOVE to the same new `tests/cli.rs` as `cli-usage-errors`, running `CARGO_BIN_EXE_brindle --list-fault-switches` headless on both platforms (the list itself is `src/main.rs::fault_switches_are_listed_only_in_debug_builds`).
-- Harness: other: cli-process (a plain integration test spawning the brindle binary headless, no e2e runner)
-- Join held by: n/a
-- Confidence: medium
-- Hash: 38f05753cc4d
-
-### launch-unknown-profile
-- Asserts: `brindle terminal wrk` with a one-profile config exits 2 with `no profile is named "wrk" (the profiles are: Shell)`; with a config that doesn't parse, `brindle terminal Work` exits 2 saying the config has an error and listing the default config's `Shell`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Read `tests/e2e/cases/launch.rs::unknown_profile`: both runs are `usage_refusal`, a headless process run checking exit and stderr. `main`'s `Config::load_or_default` -> `launch_profile` -> `usage_error` is exactly what a `cli-process` test runs, with a good and a broken config file; nothing needs a window.
-- Lower tier: new `tests/cli.rs` (as for `cli-usage-errors`): run the binary with each config and no display, assert exit 2 and the `brindle: ` line.
-- Harness: cli-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: a51b48a3493d
 
 ### dump-grid-geometry
 - Asserts: a red-background cell printed at column 5, row 2 is red in the capture inside the rectangle the dump's grid line gives for that cell, and its four neighbours have no red.
@@ -1371,7 +1331,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 0daf59c6524d
+- Hash: 7b92a8c952f2
 
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -1383,7 +1343,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: a26072287a88
+- Hash: ad9fa2573e1d
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
