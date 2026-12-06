@@ -539,6 +539,23 @@ fn the_tab_menu_and_the_other_overlays_replace_each_other() {
     assert_eq!(w.focus(), "terminal", "command palette, tab menu, escape");
 }
 
+/// `windows-tab-menu-background`: with the second of two tabs active, a
+/// right press and release on the first tab's face, where the strip drew
+/// it, opens the first tab's menu (Move Tab Left disabled) and leaves the
+/// second tab active.
+#[test]
+fn a_right_click_on_a_background_tab_opens_its_menu_without_activating_it() {
+    let mut w = Window::with_tabs(SHELL, 2);
+    assert_eq!(w.tabs(), (2, Some(1)), "before the right-click");
+    let face = w.ws.read_with(w.cx, |ws, _| ws.tab_bounds.borrow().first().copied()).expect("the strip drew the first tab");
+    w.cx.simulate_mouse_down(face.center(), MouseButton::Right, Modifiers::none());
+    w.cx.simulate_mouse_up(face.center(), MouseButton::Right, Modifiers::none());
+    w.settle();
+    assert_eq!(w.tabs(), (2, Some(1)), "after the right-click");
+    let (header, _) = w.block("menu").expect("no menu open after the right-click");
+    assert_eq!(header, "items=Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab highlighted=none", "not the first tab's menu");
+}
+
 // ---- right-click paste (e2e `clipboard-right-click-*`) ----
 
 use crate::terminal::feedback::FeedbackKind;

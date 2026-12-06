@@ -2899,7 +2899,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: real-process, client-real-core
 - Join held by: n/a
 - Confidence: medium
-- Hash: 956f91f25875
+- Hash: 03f3d50ac009
 
 ### windows-passthrough
 - Asserts: a pwsh script's OSC 9 becomes a notification in BRINDLE_NOTIFY_LOG, its `?1000h`/`?1006h` set the mouse modes in the dump, and its OSC 11 query gets Brindle's e2e-theme answer, which the script reads back through the console input (`reply=ESC]11;rgb:1010/1414/1818`).
@@ -2982,16 +2982,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 25c22e348b8a
 
-### windows-tab-menu-background
-- Asserts: with the second of two tabs active, a right-click on the first tab's face opens the first tab's menu (`Rename Tab|[Move Tab Left]|Move Tab Right|-|Close Tab`) and leaves the second tab active.
-- Verdict: MOVE
-- Why: the right-click is a client-area `WM_RBUTTONDOWN`/`UP`, not a caption message, so what it checks is GPUI's hit test reaching the tab face, then TabList's secondary press, then `open_tab_menu_at` for the clicked tab without activating it. A windowless test can make the same press with `simulate_mouse_down(MouseButton::Right)` at the tab's drawn bounds, as `src/zone_view.rs` tests already do for other elements. `ui/src/components/tabs.rs::presses_by_button` covers only the button decision. No other Windows case right-clicks a tab, and on Linux it is a manual check.
-- Lower tier: a `src/workspace.rs` test window with two message-terminal tabs, the second active: right-press at the first tab's face from `debug_bounds`, then assert the active tab is still the second and the open menu's rows are the first tab's (Move Tab Left disabled).
-- Harness: workspace-terminal
-- Join held by: n/a
-- Confidence: medium
-- Hash: 12ebf2594205
-
 ### windows-zones
 - Asserts: split right, split down, focus left gives `count=3 active=1` with the three rects, and session.toml records the split and active leaf; a relaunch restores the same three zones, active 1, the screen reattached, and the palette lists Split Terminal Right and Close Zone with keys; split then close_zone leaves no zones line.
 - Verdict: MOVE
@@ -3010,7 +3000,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 237cd91b0e84
+- Hash: 50b7a17fc26a
 
 ### windows-elevation-badge
 - Asserts: on an elevated runner the tab whose program runs elevated shows `tab=1 kind=privileged label="Administrator" draw=icon`; unelevated, no badge (and the elevated half skips).
@@ -3042,7 +3032,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: 24b09f7773d8
+- Hash: ab2b2a81bf02
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)
