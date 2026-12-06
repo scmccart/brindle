@@ -252,7 +252,14 @@ impl RealCore {
     /// playing `script`, under the profile name `Fake`, with its transcript
     /// going to `sink` (an agent zone's `agent::sink::Sink`, say).
     pub fn spawn_agent(&self, connection: &Arc<Connection>, script: &Path, sink: Box<dyn SessionSink>) -> Session {
-        let request = AgentSpawnRequest {
+        self.spawn_agent_with(connection, self.agent_request(script), sink)
+    }
+
+    /// The request [`RealCore::spawn_agent`] starts the fake agent with:
+    /// playing `script`, profile `Fake`, offered terminals, in the core's
+    /// own directory. A test changes what it needs (the command, say).
+    pub fn agent_request(&self, script: &Path) -> AgentSpawnRequest {
+        AgentSpawnRequest {
             command: self.helpers.fake_agent.display().to_string(),
             args: vec![script.display().to_string()],
             cwd: None,
@@ -263,7 +270,17 @@ impl RealCore {
             keeping: Default::default(),
             options: Vec::new(),
             terminals: true,
-        };
+        }
+    }
+
+    /// Starts an agent session for `request` on `connection`, with its
+    /// transcript going to `sink`.
+    pub fn spawn_agent_with(
+        &self,
+        connection: &Arc<Connection>,
+        request: AgentSpawnRequest,
+        sink: Box<dyn SessionSink>,
+    ) -> Session {
         let connection = connection.clone();
         Session::start_agent_with(move || Ok(connection), request, sink)
     }

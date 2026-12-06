@@ -69,6 +69,13 @@ pub enum AgentLink {}
 
 #[cfg(any(target_os = "linux", windows))]
 impl AgentLink {
+    /// The link over a session a test started itself (the real-core
+    /// fixture's, `client::real_core`), for an agent zone's requests.
+    #[cfg(test)]
+    pub(crate) fn of(session: client::Session) -> Self {
+        Self(session)
+    }
+
     /// Sends a prompt while the session runs; the request's id, which its
     /// answer comes back under (`AgentEvent::Reply`), or why nothing was
     /// sent.

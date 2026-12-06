@@ -38,16 +38,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 077b60bb6cfa
 
-### agent-turn
-- Asserts: launch focus on the new agent tab's prompt; `--send` makes a draft and sends nothing; enter sends it once ready; a reply streamed in three chunks reads as one agent entry; the turn ends `end_turn`, `status=done`, the input empties and keeps focus; one `session/prompt`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. Not needed for the composed path: `agent-first-prompt` and `agent-plan-dismiss` (both KEEP) run a prompt and its reply through the launched app, the latter typed into an idle agent's input, which also needs the launch focus on the prompt. What only this case carries is the three-chunk reply: the server sends `Hel` as `Added` and `lo`, `!` as `Appended`, and no staying case sends a second chunk of one message. That is a missing `client-real-core` harness, not an e2e need: the sink-to-zone half of `Appended` is `src/agent/tests.rs::an_update_emits_its_statuses_in_order_and_its_splices_once_after_them` (a real sink, `Appended` folded into `Hi there`, the draft cleared on the prompt's reply), the typed prompt clearing its draft is `src/agent/tests.rs::prompts_go_through_the_model_and_their_answers_come_back`, and the client sending a prompt and folding its turn is `src/server/client/session.rs::an_agent_session_starts_and_runs_a_turn` (a scripted core).
-- Lower tier: a client-real-core test beside the ignored `src/server/client/session.rs::a_real_core_runs_an_agent_session_and_a_broken_one_stays_listed`, playing the case's three-chunk script, its sink feeding an `Agent` under the `src/agent/view/tests.rs` `Fixture`: type `hi`, enter, assert one agent entry `Hello!`, `done`, the emptied focused input, one prompt recorded.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 58e0671038f0
-
 ### agent-prompt-stdin
 - Asserts: `brindle agent Fake -p -` sends a prompt read from a file and from a pipe (CRLF), one line ending dropped, and the reply shows; stdin over 256 KiB, empty, or not UTF-8 exits 2 with its words before any window.
 - Verdict: SPLIT
@@ -201,16 +191,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: f696db162c17
 
-### agent-thoughts
-- Asserts: a thought before the agent's message shows closed (`thought open=false "pondering"`); Toggle Agent Thoughts opens it.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holder, agent-earlier-page, does not stay, and no staying case was shown to carry a thought chunk live through the client. Before: A thought followed by a message starting closed and `ToggleAgentThoughts` opening it are asserted by the view test; the dump's thought line by the dump test. The thought chunk through the client into the zone, live, is carried by `agent-earlier-page`'s live run (thoughts then messages, content differing).
-- Lower tier: `src/agent/view/tests.rs::the_zones_actions_act_on_the_agent`, `src/agent/model/dump.rs::the_dump_shows_each_part_and_link`
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 9c3490755b4d
-
 ### agent-earlier-page
 - Asserts: after a 400-entry turn left detached, a relaunch restores the zone with only the newest page (its first entry past 1, through the last), `earlier=` counting the entries before it, and the tab titled with the conversation's title.
 - Verdict: MOVE
@@ -232,26 +212,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 67eae0dbc50a
 
-### agent-markdown-render
-- Asserts: an agent message using every block kind dumps one `--- block` line per part in order with its kind and shown text (styles dropped, HTML as written, an image as its text and link), a closed thought's parts, the entry lines keeping the source, and no parts for a user's `**hi**`.
-- Verdict: MOVE
-- Why: Orchestrator: PARTS to MOVE, because its named holder, agent-earlier-page, does not stay, and no staying case was shown to carry thought and message chunks of this shape live through the client. Before: Every kind's part and shown text is unit-tested in the renderer, and the dump's block and link lines, the thought's parts while closed and the user entry's lack of parts in the dump test; the message and thought chunks through the client are carried by `agent-earlier-page`, differing only in their text.
-- Lower tier: `src/agent/markdown.rs::headings_atx_and_setext`, `src/agent/markdown.rs::emphasis_strong_strikethrough_and_inline_code`, `src/agent/markdown.rs::lists_bulleted_numbered_tasks_and_nested`, `src/agent/markdown.rs::quotes_hold_their_blocks`, `src/agent/markdown.rs::rules`, `src/agent/markdown.rs::tables_with_their_alignments`, `src/agent/markdown.rs::html_is_text_as_written`, `src/agent/markdown.rs::images_are_muted_text_linked_to_their_whole_target`, `src/agent/markdown.rs::code_blocks_keep_their_text_and_take_the_info_strings_first_word`, `src/agent/markdown.rs::the_dumps_shown_text`, `src/agent/model/dump.rs::the_dump_shows_each_part_and_link`
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 16a95161dca5
-
-### agent-markdown-stream
-- Asserts: while the agent holds the rest of its reply, an unclosed fence is already a `code:rust` part; the closing fence keeps it one part and the paragraph after it is the next; a reference link shows as written until its definition arrives, then as a link.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The reply's later chunks arrive as `Appended`, and A's join holder, `agent-turn`, is settled MOVE here; no staying case sends a second chunk of one message. The streaming rules themselves are the model's.
-- Lower tier: a client-real-core test playing the case's gated script, asserting the parts at each gate.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 5306ad5a0042
-
 ### agent-markdown-layout
 - Asserts: a message's parts fill the row; in the capture the code block's right border is one column on every row, `px_3` inside the card, nothing of the border colour right of it, and its code starts less than a two-line label's header below its top border.
 - Verdict: KEEP
@@ -261,16 +221,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: ebbc2de74a7c
-
-### agent-markdown-long-table
-- Asserts: a 120-row table, streamed with the agent holding the rest after row 70, and a 120-item list in one reply are one dump block line each, the head once and every row, the list numbered 1 to 120, the paragraph after them `part=3`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. The reply is two chunks of one message across a gate, so its second half arrives as `Appended`, which no staying case carries through the client (A's holder, `agent-turn`, moves).
-- Lower tier: a client-real-core test playing the case's gated script, asserting the four block lines.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 57aa3fcaf28f
 
 ### agent-zone-theme
 - Asserts: an agent zone whose profile theme isn't the window's draws its card, muted and accent in that theme's zone set and none of the window set's, the strip keeping the window's background; split with the zone menu open, the window set's popover is in neither zone and the zone set's is in the active one.

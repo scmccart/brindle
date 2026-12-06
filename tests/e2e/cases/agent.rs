@@ -147,7 +147,10 @@ pub(super) const READY: &str = "state=ready";
 /// has focus at launch, `--send` types the draft (shown in `--- input`),
 /// enter sends it once the agent is ready, and the reply streamed in three
 /// chunks reads as one agent message; the turn ends `done`, the input is
-/// empty and keeps focus.
+/// empty and keeps focus. Only Windows runs it (`windows-agent-turn`): on
+/// Linux, `agent-turn` moved to `src/agent/view/tests/real_core.rs`'s
+/// `a_typed_prompt_goes_once_and_its_streamed_reply_is_one_entry`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn turn(ctx: &Ctx) -> Result<Outcome> {
     let received = ctx.dir.join("received.jsonl");
     let profile = Script::ready(&received)
@@ -781,25 +784,6 @@ pub fn ai_elements(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A thought shows closed; Toggle Agent Thoughts opens it.
-pub fn thoughts(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script::ready(&received)
-        .step("expect session/prompt")
-        .step(update(r#"{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"pondering"}}"#))
-        .step(says(HELLO))
-        .step(stop("end_turn"))
-        .profile(ctx, "thoughts")?;
-    let started = |label| Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = started("closed").dump_when("thought open=false").dump_at(4.0).run()?;
-    waited(&out)?;
-    agent_has(&out, "entry 2 thought open=false \"pondering\"")?;
-    let out = started("open").action("toggle_agent_thoughts").dump_when("thought open=true").dump_at(5.0).run()?;
-    waited(&out)?;
-    agent_has(&out, "entry 2 thought open=true \"pondering\"")?;
-    Ok(Outcome::Pass)
-}
-
 /// The steps of a long conversation's turn (OpenSpec change
 /// `agents-log-paging` task 6.1): after the prompt, the conversation
 /// titled `title` when there is one, then `entries` chunks alternating a
@@ -972,158 +956,6 @@ pub(super) fn answering(ctx: &Ctx, name: &str, text: &str) -> Result<String> {
 /// gives it: `part=P kind=K "TEXT"`.
 pub(super) fn part(part: usize, kind: &str, text: &str) -> String {
     format!("part={part} kind={kind} {text:?}")
-}
-
-/// A link as [`Dump::agent_links`](crate::brindle::Dump::agent_links)
-/// gives it: `part=P target="…" text="…" action=A`.
-pub(super) fn link(part: usize, target: &str, text: &str, action: &str) -> String {
-    format!("part={part} target={target:?} text={text:?} action={action}")
-}
-
-/// An agent message using every block kind and inline style the renderer
-/// knows, for `agent-markdown-render`.
-const EVERY_KIND: &str = "# Title\n\n\
-    Some *em*, **strong**, ~~gone~~ and `code`.\n\n\
-    - one\n- two\n\n\
-    1. first\n2. second\n\n\
-    - [ ] todo\n- [x] done\n\n\
-    > quoted\n\n\
-    ---\n\n\
-    | L | C | R |\n|:--|:-:|--:|\n| a | b | c |\n\n\
-    Inline <b>bold</b> html.\n\n\
-    <div>\nblock\n</div>\n\n\
-    ![chart](https://example.com/c.png)\n\n\
-    ```rust\nfn main() {}\n```\n";
-
-/// An agent message in Markdown (design.md decision 11): the dump prints
-/// a `--- block` line per part after its entry, in order, with its kind
-/// and shown text (every block kind, inline styles dropped, HTML as
-/// written, an image as its text), and a thought's parts while it is
-/// closed; the entry lines keep the source, and a user's `**hi**` has no
-/// parts.
-pub fn markdown_render(ctx: &Ctx) -> Result<Outcome> {
-    let thought = "- a\n- b";
-    let profile = Script::ready(&ctx.dir.join("received.jsonl"))
-        .step("expect session/prompt")
-        .step(says(EVERY_KIND))
-        .step(update(&format!(
-            r#"{{"sessionUpdate":"agent_thought_chunk","content":{{"type":"text","text":"{}"}}}}"#,
-            thought.replace('\n', "\\n")
-        )))
-        .step(stop("end_turn"))
-        .profile(ctx, "render")?;
-    let out = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("**hi**").dump_when(ENDED).dump_at(5.0).run()?;
-    waited(&out)?;
-    let entries = [r#"user "**hi**""#.to_string(), format!("agent {EVERY_KIND:?}"), format!("thought open=false {thought:?}")];
-    ensure!(out.dump.agent_entries() == entries, "entries {:?}", out.dump.agent);
-    ensure!(out.dump.agent_blocks(1).is_empty(), "the user's message has parts: {:?}", out.dump.agent);
-    let image = "[image: chart] https://example.com/c.png";
-    let parts = [
-        part(0, "heading:1", "Title"),
-        part(1, "paragraph", "Some em, strong, gone and code."),
-        part(2, "list", "- one\n- two"),
-        part(3, "list", "1. first\n2. second"),
-        part(4, "list", "- [ ] todo\n- [x] done"),
-        part(5, "quote", "> quoted"),
-        part(6, "rule", ""),
-        part(7, "table", "L | C | R\na | b | c"),
-        part(8, "paragraph", "Inline <b>bold</b> html."),
-        part(9, "paragraph", "<div>\nblock\n</div>"),
-        part(10, "paragraph", image),
-        part(11, "code:rust", "fn main() {}\n"),
-    ];
-    ensure!(out.dump.agent_blocks(2) == parts, "the message's parts {:#?}", out.dump.agent_blocks(2));
-    let links = [link(10, "https://example.com/c.png", image, "open")];
-    ensure!(out.dump.agent_links(2) == links, "the message's links {:?}", out.dump.agent_links(2));
-    ensure!(out.dump.agent_blocks(3) == [part(0, "list", thought)], "the thought's parts {:?}", out.dump.agent);
-    Ok(Outcome::Pass)
-}
-
-/// The fake agent's script for `agent-markdown-stream`'s run `label`: a
-/// paragraph and an opening fence with two lines, then, once the gate
-/// `LABEL-fence` exists, the closing fence and a paragraph using a
-/// reference link not yet defined, then, once `LABEL-definition` exists
-/// (unless `define` is false), its definition and the turn's end.
-fn stream_profile(ctx: &Ctx, label: &str, define: bool) -> Result<String> {
-    let script = Script::ready(&ctx.dir.join(format!("{label}.jsonl")))
-        .step("expect session/prompt")
-        .step(says("Intro.\n\n```rust\nfn a() {}\nfn b() {}\n"))
-        .step(format!("wait-file {}", gate(ctx, &format!("{label}-fence")).display()))
-        .step(says("```\n\nSee [docs][d].\n\n"));
-    let script = if define { script } else { script.step(format!("wait-file {}", gate(ctx, "never").display())) };
-    script.step(says("[d]: https://example.com\n")).step(stop("end_turn")).profile(ctx, label)
-}
-
-/// A message streamed in chunks (design.md decision 5): an unclosed
-/// fence is already a `code:rust` part while the agent holds the rest
-/// (the `--wait-for` before the gate opens); the closing fence keeps it
-/// one part, not cut, and the paragraph after it is the next part; a
-/// reference link shows as written until its definition arrives, and
-/// then as a link.
-pub fn markdown_stream(ctx: &Ctx) -> Result<Outcome> {
-    let code = part(1, "code:rust", "fn a() {}\nfn b() {}\n");
-    for (label, define) in [("held", false), ("defined", true)] {
-        let profile = stream_profile(ctx, label, define)?;
-        let run = Run::new(ctx, label).config(&profile).agent("Fake").first_prompt("hi").wait_for("kind=code:rust");
-        let run = touch_from_shell(run, &gate(ctx, &format!("{label}-fence")), true);
-        let out = if define {
-            run.dump_when(ENDED).dump_at(9.0).run()?
-        } else {
-            run.dump_when(r#"kind=paragraph "See [docs][d].""#).dump_at(9.0).run()?
-        };
-        waited(&out)?;
-        let (paragraph, links) = if define {
-            (part(2, "paragraph", "See docs."), vec![link(2, "https://example.com", "docs", "open")])
-        } else {
-            (part(2, "paragraph", "See [docs][d]."), Vec::new())
-        };
-        let parts = [part(0, "paragraph", "Intro."), code.clone(), paragraph];
-        ensure!(out.dump.agent_blocks(2) == parts, "{label}: parts {:#?}", out.dump.agent_blocks(2));
-        ensure!(out.dump.agent_links(2) == links, "{label}: links {:?}", out.dump.agent_links(2));
-        let turn = if define { "ended:end_turn" } else { "working" };
-        ensure!(out.dump.agent_field("turn") == Some(turn), "{label}: agent {:?}", out.dump.agent);
-    }
-    Ok(Outcome::Pass)
-}
-
-/// `agent-markdown-long-table`'s table: a two-column table of `rows` body
-/// rows, `| N | vN |`, its source and its dump text.
-fn long_table(rows: std::ops::RangeInclusive<usize>) -> (String, Vec<String>) {
-    let source = rows.clone().map(|n| format!("| {n} | v{n} |\n")).collect();
-    (source, rows.map(|n| format!("{n} | v{n}")).collect())
-}
-
-/// A 120-row table and a 120-item numbered list in one reply (OpenSpec
-/// change `agents-markdown-long-blocks`): drawn in parts of 50 rows or
-/// items, they are still one `--- block` line each, the table's head once
-/// and every row, the list numbered 1 to 120, and the paragraph after them
-/// `part=3`. The table streams: the agent holds the rest of the reply
-/// after row 70 (a part boundary passed) until the case's gate opens.
-pub fn markdown_long_table(ctx: &Ctx) -> Result<Outcome> {
-    let (first, mut rows) = long_table(1..=70);
-    let (rest, more) = long_table(71..=120);
-    rows.extend(more);
-    let list: String = (1..=120).map(|n| format!("{n}. item {n}\n")).collect();
-    let items: Vec<String> = (1..=120).map(|n| format!("{n}. item {n}")).collect();
-    let gate_file = gate(ctx, "rest");
-    let profile = Script::ready(&ctx.dir.join("long.jsonl"))
-        .step("expect session/prompt")
-        .step(says(&format!("Rows:\n\n| N | Value |\n| - | - |\n{first}")))
-        .step(format!("wait-file {}", gate_file.display()))
-        .step(says(&format!("{rest}\n{list}\nDone.\n")))
-        .step(stop("end_turn"))
-        .profile(ctx, "long")?;
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for("70 | v70");
-    let out = touch_from_shell(run, &gate_file, true).dump_when(ENDED).dump_at(9.0).run()?;
-    waited(&out)?;
-    let parts = [
-        part(0, "paragraph", "Rows:"),
-        part(1, "table", &format!("N | Value\n{}", rows.join("\n"))),
-        part(2, "list", &items.join("\n")),
-        part(3, "paragraph", "Done."),
-    ];
-    ensure!(out.dump.agent_blocks(2) == parts, "the message's blocks {:#?}", out.dump.agent_blocks(2));
-    Ok(Outcome::Pass)
 }
 
 /// An agent zone's rem in the test config, in logical pixels: the default
