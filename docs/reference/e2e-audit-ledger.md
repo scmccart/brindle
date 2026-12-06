@@ -888,14 +888,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 ## Batch: server
 
 ### remote-container-exec
-- Asserts: a container profile deploys the helper (a planted `/tmp/brindle-remote-<version>` never runs), PTY output with the profile's env, a split in the OSC 7 directory on the remote, the OSC 7501 status record and OSC 9/777 notifications from the remote tab, and the container's core.log saying it started without a scope and with no login warning.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. Stay (Docker): the deploy past a planted file, PTY IO through `docker exec` and the relay, the split's shell in the remote OSC 7 directory, and the container's core.log. Move: the status record and the two notify-log lines. They are output bytes parsed by the same `SessionSink` that parses the IO line the case keeps, and nothing in the notify or status handling looks at the host (src/workspace.rs, src/notify/, src/terminal/mod.rs have no `Host` branch for them); a terminal fed the exercise's bytes in a Workspace fails for the same parse or routing regressions.
-- Lower tier: the status and notification share: view integration in `src/workspace.rs`, feeding the exercise's bytes into a tab's `Terminal` and checking the status record and the notify log lines.
-- Harness: terminal-feed, workspace-terminal
+- Asserts: a container profile deploys the helper (a planted `/tmp/brindle-remote-<version>` never runs), PTY output with the profile's env, a split in the OSC 7 directory on the remote, and the container's core.log saying it started without a scope and with no login warning.
+- Verdict: KEEP
+- Why: Docker: the deploy past a planted file, PTY IO through `docker exec` and the relay, the split's shell in the remote OSC 7 directory, and the container's core.log need a real container. Trimmed in task 5.5 from SPLIT: the OSC 7501 record and the OSC 9 and 777 notify-log lines moved down, since nothing in the status or notification handling looks at the host.
+- Lower tier: the moved share is `src/workspace/window_tests/fed.rs::a_container_tabs_status_record_and_notifications_are_a_local_tabs` (task 5.5): a fed tab on a container profile's host takes the exercise's bytes and gives the status record and the osc9 and osc777 log lines.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 6775f4583e0a
+- Confidence: high
+- Hash: 21522a4c9cd0
 
 ### remote-ssh-container
 - Holds the composed path: a remote endpoint, Linux and Windows (`testing R19`)

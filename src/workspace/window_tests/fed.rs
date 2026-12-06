@@ -211,6 +211,44 @@ fn a_blocked_record_from_a_background_tab_notifies_once() {
     expect_one_status_notice(&mut w, "brew", "Waiting for a login");
 }
 
+/// A container profile, the default, with notifications for every tab:
+/// its tab's `Host` is the container's.
+const CONTAINER: &str = "[[profiles]]\nname = \"Container\"\ncommand = \"/bin/bash\"\n\
+    remote = { type = \"container\", engine = \"docker\", container = \"box\", user = \"remote\" }\n\n\
+    [notifications]\nwhen = \"always\"\n";
+
+/// `remote-container-exec`'s moved share: the exercise's OSC 7501
+/// `working` record and its OSC 9 and 777 notifications, from a container
+/// profile's tab, are the tab's record and notify-log lines as a local
+/// tab's are, since nothing in the status or notification handling looks
+/// at the host. (The helper's deploy, the PTY through `docker exec`, the
+/// split's directory, and the container's core log stay with the case.)
+#[test]
+fn a_container_tabs_status_record_and_notifications_are_a_local_tabs() {
+    let (mut w, mut sink) = Window::with_fed_tab(CONTAINER);
+    w.activate();
+    // The host the fed tab was inserted on (`Window::add_fed_tab`).
+    let remote = w.cx.update(|_, cx| {
+        let config = Workspace::settings(cx);
+        !Host::of(&config.profiles[config.default_profile_index()]).is_local()
+    });
+    assert!(remote, "the tab's host is this machine");
+    let exercise = concat!(
+        "REMOTE_CONTAINER_IO:container-exec\r\n",
+        "\x1b]7501;state=working:id=remote:progress=73:app=remote-build\x1b\\",
+        "\x1b]9;remote osc9\x1b\\",
+        "\x1b]777;notify;Remote build;done\x1b\\",
+        "REMOTE_CONTAINER_STATUS_READY\r\n",
+    );
+    w.output(&mut sink, exercise.as_bytes());
+    assert_eq!(records(&mut w), ["state=working id=\"remote\" progress=73 app=\"remote-build\""]);
+    let got = w.notices.take();
+    assert!(
+        got.len() == 2 && got[0].starts_with("osc9\t") && got[0].ends_with("\tremote osc9") && got[1].starts_with("osc777\tRemote build"),
+        "the notify log: {got:?}"
+    );
+}
+
 // ---- progress (e2e `progress-report`) ----
 
 /// `progress-report`: `ESC ] 9 ; 4 ; 1 ; 3` and `0 ST` in two writes give
