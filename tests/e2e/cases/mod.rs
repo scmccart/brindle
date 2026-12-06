@@ -11,8 +11,6 @@ mod agent_plans;
 mod attach;
 mod cards;
 mod clipboard;
-mod cli;
-mod conversations;
 mod dump;
 mod fonts;
 mod images;
@@ -178,7 +176,6 @@ fn unix() -> Vec<Case> {
         .needs_fake_agent(),
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
-        display("agent-conversations-cli", conversations::cli).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
         display("agent-text-large", images::text_large).needs_fake_agent(),

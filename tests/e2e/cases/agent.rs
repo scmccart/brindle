@@ -123,14 +123,6 @@ pub(super) fn gate(ctx: &Ctx, name: &str) -> PathBuf {
     ctx.dir.join(name)
 }
 
-/// Waits until the case server lists `count` sessions, which shows that
-/// closed agents ended rather than being left detached.
-pub(super) fn sessions_listed(ctx: &Ctx, count: usize) -> Result {
-    ctx.scale().eventually(10.0, &format!("{count} listed sessions"), || {
-        crate::brindle::listed_sessions(ctx).is_ok_and(|listed| listed.len() == count)
-    })
-}
-
 /// What `--wait-for` waits for until the agent is ready.
 pub(super) const READY: &str = "state=ready";
 
@@ -1279,12 +1271,6 @@ pub(super) fn messages(out: &crate::brindle::Output) -> Vec<&str> {
 /// Whether the conversation has a notice containing `text`.
 pub(super) fn has_notice(out: &crate::brindle::Output, text: &str) -> bool {
     out.dump.agent_entries().iter().any(|e| e.starts_with("notice ") && e.contains(text))
-}
-
-/// How many messages with `method` the agent's record holds.
-pub(super) fn recorded_count(received: &Path, method: &str) -> usize {
-    let text = std::fs::read_to_string(received).unwrap_or_default();
-    text.lines().filter(|line| line.contains(&format!("\"method\":\"{method}\""))).count()
 }
 
 /// Quitting with an exited agent that could be continued leaves no session

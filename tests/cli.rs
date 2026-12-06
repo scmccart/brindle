@@ -216,3 +216,12 @@ fn a_prompt_from_standard_input_is_refused_when_long_empty_or_not_utf8() {
         assert!(said.contains(says), "{label}: brindle agent -p - said {said:?}, not {says:?}");
     }
 }
+
+/// `agent-conversations-cli`: `-c` and `-r` together are a usage error.
+#[test]
+fn continue_and_resume_together_are_refused() {
+    let args = ["agent", "Fake", "-c", "-r"];
+    let ran = run(&format!("{SHELL}{FAKE}"), &args);
+    let said = ran.refusal(&args);
+    assert!(said.contains("-c and -r can't be given together"), "{said}");
+}

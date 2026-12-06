@@ -219,16 +219,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d4c66f081a00
 
-### agent-conversations-cli
-- Asserts: `brindle agent Fake -c` continues the first listed conversation with one start; with none listed, the choosing screen with its reason, `actions=conversations,new` and New conversation starting one; `-r` opens the list, a choice taken in the tab, escape leaving the choosing screen's reason; `-c -r` is a usage error; a quit while choosing leaves nothing detached.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. Read `main.rs`: the parsed `choose` goes into the opening `LaunchRequest` by the pure `Args::opening` (`LaunchWith::Agent { …, choose: launch.choose }`), and `Workspace::launch` turns `LaunchPlan::Agent { choose: Some(_) }` into a chooser; so `main`'s share is one field copy a unit test of `opening` reaches, and the rest is `Workspace`/`Agent` wiring plus the client with a real core, missing harnesses. A's `both` part leans on `agent-launch-kinds`, which isn't staying; the usage error is a process exit a `cli-process` test makes. The quit check (`brindle-remote list` after one launch's quit) is the quit path closing a choosing session, `workspace-agent` plus `client-real-core`.
-- Lower tier: a unit test of `Args::opening` carrying `-c`/`-r`; a `Workspace` test opened with a `LaunchRequest` carrying `choose` and a fake-sink chooser (assert `Call::List`, the choosing screen, the palette, quit's close); a `client-real-core` test of `-c`'s list and resume; `-c -r`'s exit 2 in a `cli-process` test.
-- Harness: unit, workspace-agent, client-real-core, cli-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 195978b2f1a6
-
 ### agent-plan-dismiss
 - Asserts: a finished plan stays after the turn and the next prompt; `agent_dismiss_plan` removes it and the agent sending it unchanged doesn't bring it back; it stays dismissed across a quit and relaunch; sent with a status changed after the relaunch, it shows again (`done=2 total=3 open=no`).
 - Verdict: KEEP
