@@ -10,9 +10,13 @@
 use gpui::{Modifiers, MouseButton, VisualTestContext};
 
 use super::*;
+use crate::terminal::Sink;
 
 /// The window's agent zones, over fake requests or a real core (task 4.2).
 mod agents;
+/// The window's fed terminals: program output through a session's sink
+/// (task 5.2).
+mod fed;
 
 /// A window of one message-terminal tab, under a config of its own.
 struct Window {
@@ -89,6 +93,43 @@ impl Window {
         this.settle();
         this.focus_terminal();
         this
+    }
+
+    /// As [`Window::with_zone_tab`], its zone a terminal fed as a session's
+    /// is ([`Terminal::fed`], design D5): what the test writes to the
+    /// returned sink ([`Window::output`]) is scanned and parsed as a
+    /// session's output is, so OSC finds (status, progress, contexts, the
+    /// 133 prompt start) reach the terminal and its tab, and what the
+    /// terminal answers is in [`Window::written`].
+    fn with_fed_tab(toml: &str) -> (Self, Sink) {
+        let mut this = Self::new(toml);
+        let sink = this.add_fed_tab();
+        (this, sink)
+    }
+
+    /// Adds a tab as [`Window::with_fed_tab`] does, active and focused,
+    /// and returns its terminal's sink.
+    fn add_fed_tab(&mut self) -> Sink {
+        let sink = self.ws.update_in(self.cx, |ws, window, cx| {
+            let config = Workspace::settings(cx).clone();
+            let profile = config.profiles[config.default_profile_index()].clone();
+            let (terminal, sink) = Terminal::fed(config.profile_theme(&profile), &config, cx);
+            let host = Host::of(&profile);
+            ws.insert_zone_tab(profile, host, ZoneStart::Terminal(terminal), true, window, cx);
+            sink
+        });
+        self.settle();
+        self.focus_terminal();
+        sink
+    }
+
+    /// Program output into a fed tab's terminal, through its sink as a
+    /// session's connection writes it, then the window until it has taken
+    /// it.
+    fn output(&mut self, sink: &mut Sink, bytes: &[u8]) {
+        use crate::server::SessionSink as _;
+        sink.output(bytes);
+        self.settle();
     }
 
     fn settle(&mut self) {

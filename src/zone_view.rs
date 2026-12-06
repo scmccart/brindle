@@ -3154,4 +3154,80 @@ mod tests {
         assert_eq!(split_items(&rows), vec![true; 6], "the top zone's splits");
         assert_eq!(close_zone(&rows), Some(true), "the top zone's Close Zone");
     }
+
+    /// A tab of two terminal zones side by side, each fed as a session's
+    /// terminal is ([`Terminal::fed`]), the right one active, in a test
+    /// window; and the two zones' sinks, left then right. The chrome's
+    /// theme is set, as the app sets it: a zone header draws a status bar
+    /// in it.
+    fn two_fed_zones(
+        app: &mut gpui::TestAppContext,
+    ) -> (Entity<ZoneTreeView>, &mut gpui::VisualTestContext, [crate::terminal::Sink; 2]) {
+        app.update(|cx| Settings::set_ui_theme(&Theme::default(), cx));
+        let (left, right) = (ZoneId(1), ZoneId(2));
+        let mut tree = ZoneTree::new(left);
+        tree.split(left, SplitAxis::Horizontal, right);
+        let spec = || ZoneSpec { profile: Profile::default_shell(), host: Host::Local, theme: Theme::default(), font_size: None };
+        let [(l, l_sink), (r, r_sink)] = [(); 2].map(|_| {
+            app.update(|cx| {
+                let config = Settings::get(cx).config.clone();
+                Terminal::fed(Theme::default(), &config, cx)
+            })
+        });
+        let zones = vec![(left, spec(), ZoneStart::Terminal(l)), (right, spec(), ZoneStart::Terminal(r))];
+        let (view, cx) = app.add_window_view(|window, cx| ZoneTreeView::from_restored(tree, zones, right, Starts::Server, window, cx));
+        crate::agent::test_support::settle(cx);
+        (view, cx, [l_sink, r_sink])
+    }
+
+    /// Program output into a fed zone, through its sink as a session's
+    /// connection writes it, then the window until it has taken it.
+    fn output(cx: &mut gpui::VisualTestContext, sink: &mut crate::terminal::Sink, bytes: &[u8]) {
+        use crate::server::SessionSink as _;
+        sink.output(bytes);
+        crate::agent::test_support::settle(cx);
+    }
+
+    /// `progress-zones`' moved share: the left zone reports normal at 30%
+    /// and the right, active one paused at 70%: the tab takes the paused
+    /// one, the more pressing, and each zone keeps its own, the active
+    /// zone's line first.
+    #[test]
+    fn a_tabs_progress_is_its_most_pressing_zones_and_each_zone_keeps_its_own() {
+        let mut app = crate::agent::test_support::app();
+        let (view, cx, [mut left, mut right]) = two_fed_zones(&mut app);
+        output(cx, &mut left, b"\x1b]9;4;1;30\x1b\\");
+        output(cx, &mut right, b"\x1b]9;4;4;70\x1b\\");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.progress_summary().map(|p| p.describe()).as_deref(), Some("state=paused percent=70"), "the tab's");
+            assert_eq!(
+                view.describe_progress(),
+                "--- progress zone=2 state=paused percent=70\n--- progress zone=1 state=normal percent=30\n"
+            );
+        });
+    }
+
+    /// `context-zones`' moved share: with the left zone inside `run0`'s
+    /// context and the right, active one in none, the tab shows no badge,
+    /// since its active zone has none, and only the left zone has a badge
+    /// line; once the left zone is active, the tab shows its badge.
+    #[test]
+    fn a_tabs_badge_is_its_active_zones_and_each_zone_keeps_its_own() {
+        let mut app = crate::agent::test_support::app();
+        let (view, cx, [mut left, mut right]) = two_fed_zones(&mut app);
+        output(cx, &mut left, b"\x1b]3008;start=a1;type=elevate;user=me;targetuser=root\x1b\\");
+        output(cx, &mut right, b"$ ");
+        let badge = |view: &ZoneTreeView| view.active_badge().map(describe_badge);
+        view.read_with(cx, |view, _| {
+            assert_eq!(badge(view), None, "the tab's badge, its active zone in no context");
+            assert_eq!(view.describe_badges(), "--- badge zone=1 kind=privileged label=\"root\" draw=icon\n");
+        });
+        let terminal = |id| view.read_with(cx, |view, cx| view.zones[&id].content.terminal(cx)).expect("a terminal zone");
+        let (l, r) = (terminal(ZoneId(1)), terminal(ZoneId(2)));
+        assert_eq!(r.read_with(cx, |t, _| t.contexts().describe()), "", "the active zone's contexts");
+        assert_eq!(l.read_with(cx, |t, _| t.contexts().describe()), "--- context id=\"a1\" type=elevate label=\"root\"\n");
+        view.update_in(cx, |view, window, cx| view.focus_zone(ZoneId(1), window, cx));
+        let tab = view.read_with(cx, |view, _| badge(view));
+        assert_eq!(tab.as_deref(), Some("kind=privileged label=\"root\" draw=icon"), "the tab's badge, the left zone active");
+    }
 }

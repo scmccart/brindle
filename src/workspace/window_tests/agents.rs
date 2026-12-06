@@ -101,7 +101,7 @@ impl Window {
 
     /// Makes the window the focused one, as the user's is, so its active
     /// tab is in front of the user (GPUI's test window starts inactive).
-    fn activate(&mut self) {
+    pub(super) fn activate(&mut self) {
         self.cx.deactivate_window();
         self.cx.update(|window, _| window.activate_window());
         self.settle();

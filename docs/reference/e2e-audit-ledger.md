@@ -1563,16 +1563,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: a51b48a3493d
 
-### commands-rename-tab
-- Asserts: Rename Tab with `  server  ` sets the tab title `server`, which a later OSC 2 title doesn't override; renaming to whitespace clears it so the OSC 2 title `auto-title` shows again.
-- Verdict: MOVE
-- Why: the trimming and the manual-over-automatic rule are pure and unit-tested in `src/workspace.rs::title_refresh_automatic_manual_and_clear`. The rest is in-process wiring: the `rename_tab` action opening the prompt, `picker_confirm` calling the submit closure, `set_manual_title`, and an OSC 2 title reaching the zone's automatic title. A `Workspace` test window can dispatch `RenameTab`, type into the prompt and confirm; the OSC 2 title needs output fed into the tab's `Terminal`, which no test harness does yet.
-- Lower tier: `src/workspace.rs` tests: dispatch `RenameTab`, type `  server  `, dispatch `PickerConfirm`, feed `ESC ] 2 ; osc-title BEL` into the terminal, assert the tab title; then rename to whitespace and assert the OSC title.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: fcf598d632e6
-
 ### dump-grid-geometry
 - Asserts: a red-background cell printed at column 5, row 2 is red in the capture inside the rectangle the dump's grid line gives for that cell, and its four neighbours have no red.
 - Verdict: KEEP
@@ -1765,26 +1755,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: b48d4b9a453a
 
-### shell-prompt-jump
-- Asserts: with Brindle's bash script, two 60-line outputs, then `jump_to_previous_prompt` twice: the view's top line is the first prompt (`$ seq 1 60`, then `1`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The script's prompt marks are held by agreed `KEEP`s that load the same `eval "$(brindle --shell-integration bash)"` (`shell-failed-mark` places its bar by them; `shell-script-line-bash`; `agent-attach-restore` cuts output by them), so the real script isn't what this case alone checks. What it alone runs is `Terminal::jump_to_prompt` turning a target into a display offset for the action, which a zone tree over a terminal fed marked output can dispatch. A's other joins (`shell-633-marks`, `shell-clear-up-down`) move too.
-- Lower tier: `src/zone_view.rs` tests: a message terminal fed two marked 60-line commands (`133;A … B … C … D`), dispatch `JumpToPreviousPrompt` twice, assert the top visible line is the first prompt.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4de6a9a0d847
-
-### shell-no-marks-scroll-line
-- Asserts: with no shell integration, `jump_to_previous_prompt` after `seq 1 60` scrolls the view exactly one line.
-- Verdict: MOVE
-- Why: the fallback is `TerminalView::jump_to_prompt` scrolling `Delta(1)` when `Terminal::jump_to_prompt` finds no prompt mark; neither is tested below, and both are in-process. No shell or pixel is involved beyond producing 62 lines.
-- Lower tier: `src/zone_view.rs` tests: a message terminal fed more lines than it has rows and no marks, dispatch `JumpToPreviousPrompt`, assert the display offset is 1 (top line one up from the bottom).
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: high
-- Hash: 8a11622a0503
-
 ### shell-failed-mark
 - Asserts: with Brindle's bash script, `false` gets a red bar 1 px left of the grid beside its prompt row; `true` gets none; the prompt's first cell has no red.
 - Verdict: KEEP
@@ -1795,36 +1765,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 1984e20831a7
 
-### shell-select-output
-- Asserts: after `printf 'one\ntwo\n'` with Brindle's bash script, `select_last_output` leaves the selection `one\ntwo`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A says no other staying case checks the script's output marks (`C` from preexec, `D` at the prompt); but `agent-attach-restore` (agreed `KEEP`) sends the integrated bash's last output and asserts the kept text `a-1`, which `output_to_send` cuts by exactly those `C`/`D` marks. The span is unit-tested (`the_output_to_send_says_why_there_is_none` gets `one\ntwo` from the same marked bytes); `Terminal::select_last_output` building the `Selection` and the view's action are a fed-terminal test.
-- Lower tier: `src/zone_view.rs` tests: a message terminal fed `133;A $ 133;B printf 133;C one\r\ntwo\r\n 133;D;0 133;A $`, dispatch `SelectLastOutput`, assert the selection text is `one\ntwo`.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: d04f5d4abcbc
-
-### shell-clear-up-down
-- Asserts: after `seq 1 5`, an in-place clear (`CSI H CSI J CSI 3 J`), `seq 1 60` and `false`, previous then next prompt ends at the bottom (`$ false`, `$`).
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. A's entry is the adjudicated `SPLIT` whose staying share is only "until a zone_view test dispatches `JumpToNextPrompt`": a missing test, so a `MOVE`. Its parts' join holder `shell-prompt-jump` moves as well. The erase rule is unit-tested; the next-prompt jump to offset 0 is a fed-terminal test.
-- Lower tier: `src/zone_view.rs` tests: feed the marked sequence of `erase_in_place_forgets_prompts`, dispatch previous then next prompt, assert the display offset is 0.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 26959b9c0429
-
-### shell-633-marks
-- Asserts: a bash prompt marked only with OSC 633 `A`/`B`/`C`/`D` (typed into `PS1`) drives two prompt jumps to the first prompt.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder `shell-prompt-jump` settles as `MOVE`, so the jump-to-offset half has no staying holder. The marks are hand-written, not a shipped script, so a fed terminal reproduces them exactly.
-- Lower tier: `src/zone_view.rs` tests: as for `shell-prompt-jump` with `633;A/B/C/D` in place of 133.
-- Harness: zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 898c9ae9997f
-
 ### shell-633-cwd
 - Asserts: in a Docker container tab, a `633;P;Cwd=/tmp/a\x3bb` report makes a new tab start its shell in `/tmp/a;b`.
 - Verdict: MOVE
@@ -1834,26 +1774,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 2efe39581ac2
-
-### shell-633-palette
-- Asserts: with the palette filtered to `last command`, a bash tab with no prompt mark lists none of Copy Last Command Line, Select Last Command Output and Copy Last Command Output; after a printed `133;A` all three are listed.
-- Verdict: MOVE
-- Why: the rule is the pure `palette_lists`, unit-tested with `prompt_marks` false and true (`src/actions.rs::the_last_command_actions_are_listed_only_after_a_prompt_mark`). The join is `Workspace` gathering `has_prompt_marks()` from the active terminal into `PaletteFacts` when the palette opens; the mark is a printed byte sequence, no shell script. A workspace test with a message tab fed (or not) `133;A`, opening the palette and filtering, makes it.
-- Lower tier: `src/workspace.rs` tests: open the command palette on a message tab, type `last command`, assert the three titles absent; feed `ESC]133;A BEL` into the terminal, reopen, assert all present.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 2324acd50e00
-
-### palette-output-hidden-without-integration
-- Asserts: without integration the palette doesn't list Select/Copy Last Command Output; `copy_last_output` leaves a clipboard set by OSC 52 unchanged (read back by pasting); with Brindle's bash script loaded both are listed.
-- Verdict: MOVE
-- Why: listing: as `shell-633-palette` (pure `palette_lists` unit-tested, join through `PaletteFacts` untested); the script's prompt mark is what `shell-failed-mark` runs. Inertness: `last_output_string` returning `None` without a prompt mark is unit-tested (`src/terminal/mod.rs::the_last_output_is_inert_until_a_prompt_mark`), and `TerminalView::copy_last_output` writes nothing on `None`; a zone-tree test with GPUI's test clipboard set beforehand asserts it is unchanged. The X clipboard round trip itself is what the clipboard cases check, not this case's subject.
-- Lower tier: `src/workspace.rs` tests for the listings (as `shell-633-palette`); `src/zone_view.rs` tests: write a clipboard item, dispatch `CopyLastOutput` to an unmarked terminal fed output, assert the clipboard is unchanged.
-- Harness: workspace-terminal, zone-tree, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: 39abde54e7a7
 
 ### shell-script-line-bash
 - Asserts: with Brindle's bash script, Copy Last Command Line copies `echo "a;b" 'c\d'` (the line the script reports from history), and after `HISTCONTROL=ignoreboth` and a space-prefixed `ls -d /`, the screen's `ls -d /` rather than the earlier `echo make`.
@@ -1987,44 +1907,24 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 8b58d40eb064
 
 ### status-local
-- Asserts: run 1: `OSC 7501;?` gets `]7501;?`; the `working` child and `blocked` root records are in the dump; the blocked one notifies once; the tab's yellow dot sits before its title and not after it (capture). Run 2: a `done` record outlives the program and the prompt after it and notifies once.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The dot's place and colour are pixels and stay (run 1's capture, which also runs the status-to-tab path with a non-default record). The query reply (`Found::Status(Query)` -> `self.write(status::QUERY_REPLY)`, read in `handle_found`), the dump's records, both notifications and run 2 are in-process and buildable as a `Workspace` test with a fed terminal; A's "it could only go as parts of this same case" is answered by moving them to that test, not by keeping them.
-- Lower tier: pixel checks: none. Reply, records and notifications: MOVE to `src/workspace.rs` tests feeding the 7501 sequences (and a 133 `A` for the prompt) into an active message tab with a readable test log, asserting `written()`, the tab's status records and the log lines.
-- Harness: workspace-terminal, terminal-feed
+- Asserts: a running program's `working` child and `blocked` root records are in the dump, and the tab's yellow dot sits before its title and not after it (capture).
+- Verdict: KEEP
+- Why: Re-judged after e2e-move-down trimmed the split: what stays is the dot's place and colour on the tab face, which is pixels (the run also takes the status-to-tab path with a non-default record). The moved share (the `OSC 7501;?` reply, the records, the `blocked` record's one notification, and a `done` record outliving the prompt after it, notifying once) is `src/workspace/window_tests/fed.rs::a_status_query_is_answered_and_records_notify_once`, over a fed terminal.
+- Lower tier: none for the dot. The reply, records and notifications: `src/workspace/window_tests/fed.rs::a_status_query_is_answered_and_records_notify_once`.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: c778778aa72d
-
-### status-background-tab
-- Asserts: with the default `when = "unfocused"`, a `blocked kind=auth app=brew` record from a tab behind a newer active tab notifies once (`Waiting for a login`), and the active tab shows no records.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. A's join holder is `status-local` run 1, whose notification checks move in the `SPLIT` above; and even kept, it runs an active tab with `when = "always"`, where `policy::wanted` ignores focus, so a bug in the `active`/`visible` `on_attention` computes for a background tab would pass it. Not the same join.
-- Lower tier: `src/workspace.rs` tests: two message tabs, the second active; feed the record into the first; assert one log line and no records on the active tab.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: a3d5f9bf1c23
-
-### progress-report
-- Asserts: `OSC 9;4;1;3` and `0 ST` written apart (the shell waits on a file between them) give the tab `normal 30%`, print nothing on screen, and notify nothing with `when = "always"`.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. The scanner's state across `scan` calls is unit-tested at every split, but the client keeps one `Scanner` per `server::Sink` (a field, `self.scanner.scan_positions(bytes)` per write in `src/terminal/server.rs`), and no `Sink` test feeds a report in two writes; `progress-bar-colour` writes its report whole. So the join this case adds, a report split across two reads of the client's sink, has no staying holder. Buildable through a `Sink` into a terminal.
-- Lower tier: `src/workspace.rs` (or `src/terminal/server.rs`) tests: feed the two halves through the client's `Sink` as separate writes into a message tab's terminal, assert the tab's progress is normal 30% and nothing was logged.
-- Harness: workspace-terminal, terminal-feed
-- Join held by: n/a
-- Confidence: medium
-- Hash: a349f0ac6aef
+- Confidence: high
+- Hash: d326c6d81e06
 
 ### progress-zones
-- Asserts: two zones report normal 30% (left) and paused 70% (right); the dump shows the tab taking the paused one and each zone its own; the capture shows the right zone header's bar yellow and none in the left's.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The header bars are pixels and stay. The tab's line is checked only in the dump (the capture samples the zone headers, not the face), and it is `ZoneTreeView::progress_summary` -> `progress::most_pressing` over the zones' cached progress, with the per-zone lines `describe_zone_progress`: a zone tree of two fed terminals makes them.
-- Lower tier: pixel checks: none. Tab and zone progress: MOVE to a `ZoneTreeView::from_restored` test with two message terminals fed `9;4;1;30` and `9;4;4;70`, asserting each zone's progress and the summary (paused 70%).
-- Harness: zone-tree, terminal-feed
+- Asserts: two zones report normal 30% (left) and paused 70% (right); the capture shows the right zone header's bar yellow and none in the left's.
+- Verdict: KEEP
+- Why: Re-judged after e2e-move-down trimmed the split: what stays is the zone headers' bars, which are pixels. The moved share (the tab taking the paused report, `ZoneTreeView::progress_summary`, and each zone's own line, `describe_zone_progress`) is `src/zone_view.rs::a_tabs_progress_is_its_most_pressing_zones_and_each_zone_keeps_its_own`, over two fed terminals; the `Workspace` reading the summary into the tab is `src/workspace/window_tests/fed.rs::a_progress_report_in_two_writes_sets_the_tabs_bar_and_notifies_nothing`.
+- Lower tier: none for the bars. The tab's and the zones' progress: `src/zone_view.rs::a_tabs_progress_is_its_most_pressing_zones_and_each_zone_keeps_its_own`.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 912332b9a1ae
+- Confidence: high
+- Hash: 43fdc51e3d87
 
 ### progress-bar-colour
 - Asserts: an error report at 50% puts a red bar along the bottom of the left half of the tab face, none in the right half and none under the face; the dump shows `state=error percent=50`.
@@ -2049,14 +1949,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: 8e7902150558
 
 ### context-zones
-- Asserts: with the left zone inside `run0` and the right (active) in none, the tab has no badge and only the left zone has a badge line; the capture shows the yellow icon in the left zone's header and none in the right's.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The header icons are pixels and stay. The tab's badge following the active zone (`ZoneTreeView::active_badge`, read by `Workspace` at line 1593) and the zone badge lines are dump checks a zone tree of two fed terminals makes; `context-badge` has one zone, so it doesn't run the active-zone choice.
-- Lower tier: pixel checks: none. Tab and zone badges: MOVE to a `ZoneTreeView::from_restored` test with two message terminals, the left fed `RUN0`'s start, the right active, asserting `active_badge()` is `None` and the badge lines.
-- Harness: zone-tree, terminal-feed
+- Asserts: with the left zone inside `run0` and the right (active) in none, the capture shows the yellow icon in the left zone's header and none in the right's.
+- Verdict: KEEP
+- Why: Re-judged after e2e-move-down trimmed the split: what stays is the zone headers' icons, which are pixels. The moved share (the tab's badge following the active zone, `ZoneTreeView::active_badge`, none while the right zone is active and the left's once it is, the zone badge lines, and the active zone's empty context stack) is `src/zone_view.rs::a_tabs_badge_is_its_active_zones_and_each_zone_keeps_its_own`, over two fed terminals. The `Workspace` reading the active badge into the tab face is held by `context-badge`.
+- Lower tier: none for the icons. The tab's and the zones' badges: `src/zone_view.rs::a_tabs_badge_is_its_active_zones_and_each_zone_keeps_its_own`.
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 533d94b38559
+- Confidence: high
+- Hash: b80f87db99b4
 
 ### pointer-query
 - Asserts: the OSC 22 support query `?pointer,crosshair,no-such-name,wait` gets `1,1,0,0` byte for byte on the tab's PTY.

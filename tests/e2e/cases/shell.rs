@@ -1,8 +1,9 @@
-//! Shell integration (OSC 133): prompt jumps, failed-command marks and
-//! last-output selection, in local tabs. VS Code's OSC 633: its marks and
-//! its directory report (in a container tab, where a new tab starts in the
-//! reported directory); Copy Last Command Line listed in the palette only
-//! after a prompt mark; and each shipped script reporting its command lines.
+//! Shell integration (OSC 133): failed-command marks, in local tabs. VS
+//! Code's OSC 633: its directory report (in a container tab, where a new
+//! tab starts in the reported directory); and each shipped script
+//! reporting its command lines. Prompt jumps, Select Last Command Output,
+//! OSC 633's marks and the last command's palette commands are tested over
+//! a fed terminal in `src/workspace/window_tests/fed.rs`.
 //!
 //! What Copy Last Command Line put on the clipboard is read back by pasting
 //! it into a bash `read` in the tab ([`Clip`]), which saves it to a file.
@@ -17,54 +18,6 @@ use crate::{Ctx, Outcome, Result, ensure};
 /// clean screen so the first marked prompt is on row 0.
 fn setup(ctx: &Ctx) -> String {
     format!("PS1='$ '; eval \"$({} --shell-integration bash)\"; clear\\r", ctx.bin.display())
-}
-
-/// Lines `seq` printed after two jumps up: the earlier prompt is on top.
-fn expect_jumped(out: &Output) -> Result {
-    let screen = &out.dump.screen;
-    ensure!(
-        screen.first().map(String::as_str) == Some("$ seq 1 60") && screen.get(1).map(String::as_str) == Some("1"),
-        "after two jumps the view should start at the first prompt; it starts {:?}",
-        &screen[..screen.len().min(3)]
-    );
-    Ok(())
-}
-
-/// Two long outputs, then ctrl-shift-up twice (as actions): the first
-/// prompt ends up as the top line.
-pub fn prompt_jump(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run")
-        .profile("Shell")
-        .send(&setup(ctx))
-        .send("seq 1 60\\r")
-        .send("seq 61 120\\r")
-        .action("jump_to_previous_prompt")
-        .action("jump_to_previous_prompt")
-        .dump_at(7.0)
-        .run()?;
-    expect_jumped(&out)?;
-    Ok(Outcome::Pass)
-}
-
-/// Without shell integration the jump keys scroll one line, as they did.
-pub fn no_marks_scroll_line(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run")
-        .profile("Shell")
-        .send("PS1='$ '; clear\\r")
-        .send("seq 1 60\\r")
-        .action("jump_to_previous_prompt")
-        .dump_at(4.5)
-        .run()?;
-    let (_, rows) = out.dump.size.ok_or("no size")?;
-    // Lines: "$ seq 1 60", 1..=60, "$ " (62); one line up from the bottom
-    // the top line is line 62 - rows, which shows the number before it.
-    let expected = (61 - rows as i32).to_string();
-    ensure!(
-        out.dump.screen.first() == Some(&expected),
-        "expected the view one line up (top line {expected:?}), got {:?}",
-        out.dump.screen.first()
-    );
-    Ok(Outcome::Pass)
 }
 
 /// `false` gets a red bar in the left padding beside its prompt; `true`
@@ -96,51 +49,6 @@ pub fn failed_mark(ctx: &Ctx) -> Result<Outcome> {
     image.expect_none("gutter beside `true`", gutter(passed), theme::RED)?;
     // Nothing red over the prompt text itself.
     image.expect_none("first cell of the `false` prompt", cells.rect(0, failed, 1, 1), theme::RED)?;
-    Ok(Outcome::Pass)
-}
-
-/// Select Last Command Output selects exactly what `printf` printed.
-/// (Octal newlines: `--send` turns a backslash-n into a real newline.)
-pub fn select_output(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run")
-        .profile("Shell")
-        .send(&setup(ctx))
-        .send("printf 'one\\012two\\012'\\r")
-        .action("select_last_output")
-        .dump_at(4.5)
-        .run()?;
-    ensure!(
-        out.dump.selection.as_deref() == Some("one\ntwo"),
-        "selection {:?}, screen {:?}",
-        out.dump.selection,
-        out.dump.screen
-    );
-    Ok(Outcome::Pass)
-}
-
-/// Up then down after a clear at a marked prompt lower on the screen: down
-/// must reach the `false` prompt (the view's bottom, where it and the
-/// current prompt are), not stop at the erased prompt's leftover mark. The
-/// clear is `CSI H CSI J CSI 3 J` (erase in place), from `printf`.
-pub fn clear_up_down(ctx: &Ctx) -> Result<Outcome> {
-    let out = Run::new(ctx, "run")
-        .send(&setup(ctx))
-        .send(r"seq 1 5\r")
-        .send(r"printf '\033[H\033[J\033[3J'\r")
-        .send(r"seq 1 60\r")
-        .send(r"false\r")
-        .action("jump_to_previous_prompt")
-        .action("jump_to_next_prompt")
-        .dump_at(9.0)
-        .run()?;
-    let screen = &out.dump.screen;
-    let tail: Vec<&str> = screen.iter().rev().take(2).rev().map(String::as_str).collect();
-    ensure!(
-        tail == ["$ false", "$"],
-        "after up then down the view should be back at the bottom showing the `false` prompt; \
-         it ends {tail:?} (starts {:?})",
-        screen.first()
-    );
     Ok(Outcome::Pass)
 }
 
@@ -216,23 +124,6 @@ pub(super) fn fake_633_command(line: &str) -> String {
     format!(
         r"printf '\033]633;A\007$ \033]633;B\007wrong\015\012\033]633;E;{line};n0nce\007\033]633;C\007\033]633;D;0\007'; printf 'fake-%s\012' done\r"
     )
-}
-
-/// A bash prompt that marks itself with OSC 633 only, as VS Code's scripts
-/// do, then the jumps that [`prompt_jump`] makes.
-pub fn marks_633(ctx: &Ctx) -> Result<Outcome> {
-    let setup = r#"PS1='\[\033]633;A\007\]$ \[\033]633;B\007\]'; PS0='\033]633;C\007'; PROMPT_COMMAND='printf "\033]633;D;%s\007" $?'; clear\r"#;
-    let out = Run::new(ctx, "run")
-        .profile("Shell")
-        .send(setup)
-        .send("seq 1 60\\r")
-        .send("seq 61 120\\r")
-        .action("jump_to_previous_prompt")
-        .action("jump_to_previous_prompt")
-        .dump_at(7.0)
-        .run()?;
-    expect_jumped(&out)?;
-    Ok(Outcome::Pass)
 }
 
 /// `633;P;Cwd` sets the directory a new tab on the same endpoint starts
@@ -328,72 +219,5 @@ pub fn script_line_fish(ctx: &Ctx) -> Result<Outcome> {
         .send(r#"echo "a;b"\r"#);
     let out = clip.copy(run).dump_at(12.0).run()?;
     clip.expect(r#"echo "a;b""#, &out)?;
-    Ok(Outcome::Pass)
-}
-
-/// The palette's rows (its header first) for the filter `last command`,
-/// after `line` ran in a bash tab that then printed `gate-ready`. The
-/// marker is printed in pieces, so the line that runs it doesn't show it.
-fn last_command_rows(ctx: &Ctx, label: &'static str, line: &str) -> Result<Vec<String>> {
-    let out = Run::new(ctx, label)
-        .profile("Shell")
-        .send(&format!("{line}printf '%s-%s\\012' gate ready\\r"))
-        .wait_for("gate-ready")
-        .action("open_command_palette")
-        .send("last command")
-        .dump_after_last_step(1.0) // one step interval, Brindle's own
-        .run()?;
-    ensure!(
-        out.dump.wait_timeouts.is_empty() && out.dump.wait_pending.is_empty(),
-        "{label}: waits {:?} {:?}",
-        out.dump.wait_timeouts,
-        out.dump.wait_pending
-    );
-    ensure!(
-        out.dump.palette.first().is_some_and(|l| l.starts_with("list query=\"last command\" ")),
-        "{label}: palette {:?}",
-        out.dump.palette
-    );
-    Ok(out.dump.palette)
-}
-
-/// Whether a palette row starts with `title`.
-fn listed(rows: &[String], title: &str) -> bool {
-    rows.iter().any(|row| row.starts_with(title))
-}
-
-/// The three commands on the last command's line and output are in the
-/// palette only once the terminal has sent a prompt mark: a bash tab with no
-/// integration lists none of them, and the same tab lists them after a
-/// printed `A` mark.
-pub fn palette_gating_633(ctx: &Ctx) -> Result<Outcome> {
-    const TITLES: [&str; 3] = ["Copy Last Command Line", "Select Last Command Output", "Copy Last Command Output"];
-    let rows = last_command_rows(ctx, "plain", "PS1='$ '; clear; ")?;
-    ensure!(!TITLES.iter().any(|title| listed(&rows, title)), "listed with no prompt mark: {rows:?}");
-    let rows = last_command_rows(ctx, "marked", r"PS1='$ '; clear; printf '\033]133;A\007'; ")?;
-    ensure!(TITLES.iter().all(|title| listed(&rows, title)), "not all listed after a prompt mark: {rows:?}");
-    Ok(Outcome::Pass)
-}
-
-/// Without shell integration the output commands aren't in the palette, and
-/// `copy_last_output` does nothing: a clipboard another program set (OSC 52
-/// here) is as it was, read back by pasting it into a script. With
-/// integration loaded, Select and Copy Last Command Output are listed.
-pub fn palette_output_hidden_without_integration(ctx: &Ctx) -> Result<Outcome> {
-    let rows = last_command_rows(ctx, "plain", "PS1='$ '; clear; ")?;
-    for title in ["Select Last Command Output", "Copy Last Command Output"] {
-        ensure!(!listed(&rows, title), "{title} is listed without integration: {rows:?}");
-    }
-
-    let clip = Clip::new(ctx, "clip")?;
-    let set = r"PS1='$ '; clear; printf '\033]52;c;%s\007' $(printf '%s' unchanged-42 | base64); printf '%s-%s\012' set done\r";
-    let run = Run::new(ctx, "inert").profile("Shell").send(set).wait_for("set-done").action("copy_last_output");
-    let out = clip.paste(run).dump_when("clip-saved").dump_at(14.0).run()?;
-    clip.expect("unchanged-42", &out)?;
-
-    let rows = last_command_rows(ctx, "integrated", &format!("{}; ", setup(ctx).trim_end_matches("\\r")))?;
-    for title in ["Select Last Command Output", "Copy Last Command Output"] {
-        ensure!(listed(&rows, title), "{title} isn't listed with integration: {rows:?}");
-    }
     Ok(Outcome::Pass)
 }

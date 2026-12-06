@@ -13,7 +13,6 @@ mod cards;
 mod clipboard;
 mod cli;
 mod colors;
-mod commands;
 mod conversations;
 mod dump;
 mod fonts;
@@ -133,15 +132,8 @@ fn unix() -> Vec<Case> {
         display("restore-forget-on-exit", restore::forget_on_exit),
         display("restore-close-window", restore::close_window),
         display("restore-second-instance", restore::second_instance),
-        display("shell-prompt-jump", shell::prompt_jump),
-        display("shell-no-marks-scroll-line", shell::no_marks_scroll_line),
         display("shell-failed-mark", shell::failed_mark),
-        display("shell-select-output", shell::select_output),
-        display("shell-clear-up-down", shell::clear_up_down),
-        display("shell-633-marks", shell::marks_633),
         display("shell-633-cwd", shell::cwd_633),
-        display("shell-633-palette", shell::palette_gating_633),
-        display("palette-output-hidden-without-integration", shell::palette_output_hidden_without_integration),
         display("shell-script-line-bash", shell::script_line_bash),
         display("shell-script-line-zsh", shell::script_line_zsh),
         display("shell-script-line-fish", shell::script_line_fish),
@@ -156,8 +148,6 @@ fn unix() -> Vec<Case> {
         display("notify-osc99-buttons", notify::osc99_buttons),
         display("notify-osc99-silent", notify::osc99_silent),
         display("status-local", status::local),
-        display("status-background-tab", status::background_tab),
-        display("progress-report", progress::report_split),
         display("progress-zones", progress::zones),
         display("progress-bar-colour", progress::bar_colour),
         display("context-badge", context::badge),
@@ -176,7 +166,6 @@ fn unix() -> Vec<Case> {
         display("palette-zone-action", palette::zone_action),
         display("palette-escape", palette::escape),
         display("palette-fits-window", palette::fits_window),
-        display("commands-rename-tab", commands::rename_tab),
         display("reload-theme-attached", reload::theme_attached),
         display("reload-config-findings", reload::config_findings),
         display("reload-config-editor-local", reload::config_editor_local),

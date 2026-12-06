@@ -1,9 +1,9 @@
 //! Program progress (ConEmu's `OSC 9 ; 4`): the bars in the dump
-//! (`--- progress tab=N …` and `--- progress zone=ID …`), a report split
-//! across writes, no notification, the tab taking its most pressing
-//! zone's, and the bar's colour in a capture.
+//! (`--- progress tab=N …`), and the tab's and the zone headers' bars'
+//! colours in a capture. A report split across writes, its notifying
+//! nothing, and the tab taking its most pressing zone's are tested over
+//! fed terminals (`src/workspace/window_tests/fed.rs`, `src/zone_view.rs`).
 
-use super::Gate;
 use super::tabs::{FACE_HEIGHT, FACE_LEFT, FACE_TOP, FACE_WIDTH, Strip};
 use crate::brindle::{Output, Run, theme};
 use crate::capture::{Image, Rgb};
@@ -24,43 +24,10 @@ fn echo(word: &str, at: usize) -> String {
     format!("echo {}''{}", &word[..at], &word[at..])
 }
 
-fn notifications(ctx: &Ctx) -> Vec<String> {
-    let text = std::fs::read_to_string(ctx.dir.join("notify.log")).unwrap_or_default();
-    text.lines().map(str::to_string).collect()
-}
-
 fn expect_progress(out: &Output, want: &[&str], what: &str) -> Result {
     ensure!(out.dump.wait_timeouts.is_empty(), "{what}: a wait gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
     ensure!(out.dump.progress == want, "{what}: progress {:?}, expected {want:?}; screen {:?}", out.dump.progress, out.dump.screen);
     Ok(())
-}
-
-/// `ESC ] 9 ; 4 ; 1 ; 3` and, once a file the case creates exists, `0 ST`:
-/// the tab's bar is normal at 30%. Notifications are on for every tab
-/// (`when = "always"`), and none is logged; the screen shows only the
-/// echo after the report.
-pub fn report_split(ctx: &Ctx) -> Result<Outcome> {
-    let log = ctx.dir.join("notify.log");
-    let gate = Gate::new(ctx, "second-half");
-    let open = gate.0.clone();
-    let command = format!(r"printf '\033]9;4;1;3'; {}; printf '0\033\\'; {}\r", gate.wait(), echo("reported", 2));
-    let out = Run::new(ctx, "split")
-        .profile("Shell")
-        .config("\n[notifications]\nwhen = \"always\"\n")
-        .env("BRINDLE_NOTIFY_LOG", log.to_str().unwrap())
-        .send(PLAIN)
-        .send(&command)
-        // The shell waits for the file between the two writes.
-        .call_at(5.0, move |_| std::fs::write(&open, b"").map_err(|e| e.to_string()))
-        .wait_for("reported")
-        .dump_at(8.0)
-        .run()?;
-    expect_progress(&out, &["tab=1 state=normal percent=30"], "after a split report")?;
-    let tail: Vec<&str> = out.dump.screen.iter().rev().take(2).rev().map(String::as_str).collect();
-    ensure!(tail == ["reported", "$"], "the report should print nothing; screen ends {tail:?}: {:?}", out.dump.screen);
-    let got = notifications(ctx);
-    ensure!(got.is_empty(), "a progress report notified: {got:?}");
-    Ok(Outcome::Pass)
 }
 
 /// A capture's device rectangle, `w` × `h` logical pixels at `x`,`y` from
@@ -74,9 +41,10 @@ fn window_rect(scale: f32, x: f32, y: f32, w: f32, h: f32) -> crate::capture::Px
 const PADDING: f32 = 6.0;
 
 /// Two zones: the left reports normal at 30%, the right paused at 70%. The
-/// tab shows the paused one, each zone's header its own, and the right
-/// zone's header bar is yellow (the global theme's ANSI 3) where the left
-/// one's isn't.
+/// right zone's header bar is yellow (the global theme's ANSI 3) where the
+/// left one's isn't. The tab's and each zone's progress are
+/// `src/zone_view.rs`'s
+/// `a_tabs_progress_is_its_most_pressing_zones_and_each_zone_keeps_its_own`.
 pub fn zones(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "zones")
         .profile("Shell")
@@ -89,12 +57,8 @@ pub fn zones(ctx: &Ctx) -> Result<Outcome> {
         .capture_at(7.0)
         .dump_at(7.5)
         .run()?;
+    ensure!(out.dump.wait_timeouts.is_empty(), "two zones: a wait gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
     ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
-    expect_progress(
-        &out,
-        &["tab=1 state=paused percent=70", "zone=2 state=paused percent=70", "zone=1 state=normal percent=30"],
-        "two zones",
-    )?;
     let image = out.image.as_ref().ok_or("no capture")?;
     let grid = out.dump.grid()?;
     // The right zone's header ends a padding above its grid, its 1px line

@@ -1,8 +1,8 @@
 //! Program contexts (UAPI.15's `OSC 3008`): the stack in the dump
-//! (`--- context …`), the badges shown (`--- badge tab=N …` and `--- badge
-//! zone=ID …`), a context outliving `ESC c`, the tab
-//! showing only its active zone's badge, and the privileged badge's yellow
-//! warning icon in a capture.
+//! (`--- context …`), the badge shown (`--- badge tab=N …`), a context
+//! outliving `ESC c`, and the privileged badge's yellow warning icon on the
+//! tab face and a zone header in a capture. The tab showing only its active
+//! zone's badge is tested over fed terminals in `src/zone_view.rs`.
 //! The sequences are printed with `printf`, since no runner can rely on
 //! `run0` or `systemd-nspawn`.
 
@@ -78,9 +78,11 @@ pub fn badge(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// Two zones, the left inside `run0`, the right (active) in none: the tab
-/// face shows no badge, since its active zone has none, while the left
+/// Two zones, the left inside `run0`, the right (active) in none: the left
 /// zone's header shows the yellow warning icon and the right one's doesn't.
+/// The tab's badge following its active zone, and each zone's badge, are
+/// `src/zone_view.rs`'s
+/// `a_tabs_badge_is_its_active_zones_and_each_zone_keeps_its_own`.
 pub fn zones(ctx: &Ctx) -> Result<Outcome> {
     let out = Run::new(ctx, "zones")
         .profile("Shell")
@@ -93,8 +95,8 @@ pub fn zones(ctx: &Ctx) -> Result<Outcome> {
         .capture_at(6.0)
         .dump_at(6.5)
         .run()?;
+    ensure!(out.dump.wait_timeouts.is_empty(), "two zones: a wait gave up: {:?}; screen {:?}", out.dump.wait_timeouts, out.dump.screen);
     ensure!(out.dump.zones.as_deref() == Some("count=2 active=2"), "zones {:?}", out.dump.zones);
-    expect(&out, &[], &["zone=1 kind=privileged label=\"root\" draw=icon"], "two zones, the left elevated")?;
     let image = out.image.as_ref().ok_or("no capture")?;
     let grid = out.dump.grid()?;
     let yellow = theme::YELLOW;
