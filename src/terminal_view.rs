@@ -626,7 +626,7 @@ impl TerminalView {
     /// ([`LinkFailed`]), if the view still exists when the opener has
     /// answered: at once for a refusal, later for an opener that failed.
     fn open_link(&mut self, uri: String, cx: &mut Context<Self>) {
-        let failed = links::open_reporting(&uri);
+        let failed = links::open_reporting(&uri, crate::settings::Settings::get(cx).link_opener());
         cx.spawn(async move |this, cx| {
             if let Some(text) = failed.await {
                 this.update(cx, |_, cx| cx.emit(LinkFailed(text))).ok();

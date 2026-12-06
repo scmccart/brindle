@@ -15,6 +15,8 @@ use std::sync::OnceLock;
 
 use brindle_term_core::shell_integration::{PathStyle, is_absolute_path};
 
+pub use crate::settings::LinkOpener as Opener;
+
 /// The schemes Brindle detects in plain text and opens, each with the
 /// separator that must follow it in text. One list for both, so what is
 /// underlined and what a click opens can't drift apart.
@@ -38,6 +40,18 @@ const SCHEMES: &[(&str, &str)] = &[
 pub const OPENER_ENV: &str = "BRINDLE_LINK_OPENER";
 #[cfg(not(windows))]
 const DEFAULT_OPENER: &str = "xdg-open";
+
+/// The opener [`OPENER_ENV`] names (empty counts as unset), else the
+/// desktop's: what a link [`plan`] says to open goes to. `main` reads it
+/// once into `Settings`, and every owner of a link opens with that one (a
+/// test's, a program of its own; OpenSpec change `e2e-move-down`, design
+/// D8).
+pub fn opener_from_env() -> Opener {
+    match std::env::var(OPENER_ENV).ok().filter(|program| !program.is_empty()) {
+        Some(program) => Opener::Program(program),
+        None => Opener::Desktop,
+    }
+}
 
 /// Characters a URL can't contain. Box drawing and block elements end a
 /// URL too, since TUIs draw them right next to text.
@@ -355,26 +369,27 @@ fn answered(result: Result<(), OpenError>) -> Opened {
 /// when the opener has finished, or at once when the link is refused or
 /// the opener can't run.
 ///
-/// A link to open goes to `$BRINDLE_LINK_OPENER`, or else to `xdg-open`
-/// (on Windows, the shell's handler for it). A Windows file is shown in
-/// Explorer whatever the opener: it is never opened.
-pub fn open(uri: &str) -> Opened {
+/// A link to open goes to `opener`: the program it names (`main` reads
+/// `$BRINDLE_LINK_OPENER`), or else `xdg-open` (on Windows, the shell's
+/// handler for it). A Windows file is shown in Explorer whatever the
+/// opener: it is never opened.
+pub fn open(uri: &str, opener: &Opener) -> Opened {
     match plan_here(uri) {
         Plan::Refuse(refusal) => answered(Err(OpenError::Refused(refusal))),
         Plan::Reveal(path) => reveal(path),
-        Plan::Open(link) => match std::env::var(OPENER_ENV).ok().filter(|p| !p.is_empty()) {
-            Some(program) => open_with(program, link),
-            None => open_default(link),
+        Plan::Open(link) => match opener {
+            Opener::Program(program) => open_with(program.clone(), link),
+            Opener::Desktop => open_default(link),
         },
     }
 }
 
-/// Opens `uri` now ([`open`]), and answers, once the opener has finished,
-/// what its failure says ([`failure_text`], logged too), or `None` when it
-/// opened or no answer came. Each owner shows the text where the link was
-/// clicked (a terminal, an agent zone, the link confirmation).
-pub fn open_reporting(uri: &str) -> impl Future<Output = Option<String>> + use<> {
-    let opened = open(uri);
+/// Opens `uri` now with `opener` ([`open`]), and answers, once the opener
+/// has finished, what its failure says ([`failure_text`], logged too), or
+/// `None` when it opened or no answer came. Each owner shows the text where
+/// the link was clicked (a terminal, an agent zone, the link confirmation).
+pub fn open_reporting(uri: &str, opener: &Opener) -> impl Future<Output = Option<String>> + use<> {
+    let opened = open(uri, opener);
     let uri = uri.to_string();
     async move {
         match opened.await {
@@ -1037,7 +1052,7 @@ mod tests {
     /// The refusals a click gets, worded as the tab shows them.
     #[test]
     fn a_refused_link_is_answered_at_once_with_its_refusal() {
-        let refused = |uri: &str| match open(uri).try_recv() {
+        let refused = |uri: &str| match open(uri, &Opener::Desktop).try_recv() {
             Ok(Some(Err(error))) => failure_text(uri, &error),
             other => panic!("{uri} wasn't refused at once: {other:?}"),
         };

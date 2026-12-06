@@ -1981,7 +1981,7 @@ impl Workspace {
         self.link_confirm.close(window, cx);
         self._confirm_subscriptions.clear();
         window.focus(&back);
-        let failed = links::open_reporting(&uri);
+        let failed = links::open_reporting(&uri, Settings::get(cx).link_opener());
         cx.spawn(async move |this, cx| {
             if let Some(text) = failed.await {
                 this.update(cx, |this, cx| this.show_notice(text, cx)).ok();

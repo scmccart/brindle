@@ -1410,7 +1410,7 @@ impl AgentView {
         let Some(action) = link_press(target, &modifiers, links::plan_here) else { return };
         match link_step(target, action) {
             LinkStep::Open => {
-                let failed = links::open_reporting(target);
+                let failed = links::open_reporting(target, crate::settings::Settings::get(cx).link_opener());
                 cx.spawn(async move |this, cx| {
                     if let Some(text) = failed.await {
                         this.update(cx, |_, cx| cx.emit(LinkFailed(text))).ok();

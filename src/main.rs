@@ -1349,7 +1349,8 @@ fn bind_keys(cx: &mut App) {
 fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String)], cx: &mut App) {
     let settings = Settings::get(cx);
     let (zoom, notices, path) = (settings.zoom, settings.notices().to_vec(), settings.config_path().to_path_buf());
-    let mut settings = Settings::from_platform(config, report, path, cx).with_notices(notices);
+    let opener = settings.link_opener().clone();
+    let mut settings = Settings::from_platform(config, report, path, cx).with_notices(notices).with_link_opener(opener);
     settings.zoom = zoom;
     cx.set_global(settings);
     Settings::apply_ui_theme(cx);
@@ -1979,6 +1980,9 @@ fn main() {
     // later takes it from `Settings` (OpenSpec change `e2e-move-down`,
     // design D6).
     let config_path = Config::path();
+    // What opens a clicked link, read once here as the config path is:
+    // every link's owner takes it from `Settings` (design D8).
+    let link_opener = links::opener_from_env();
     let (config, report) = Config::load_or_default(&config_path);
     let profile = launch_profile(&args.asked, &config, report.error.is_some())
         .unwrap_or_else(|refusal| usage_error(&refusal.to_string()));
@@ -2024,7 +2028,8 @@ fn main() {
         // when it started.
         let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let origin: gpui::SharedString = layout::origin_id(std::process::id(), since_epoch).into();
-        let settings = Settings::from_platform(config, report, config_path, cx).with_notices(notices);
+        let settings =
+            Settings::from_platform(config, report, config_path, cx).with_notices(notices).with_link_opener(link_opener);
         cx.set_global(settings);
         Settings::apply_ui_theme(cx);
         notify::Notifier::init(cx);

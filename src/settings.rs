@@ -14,6 +14,12 @@ pub struct Settings {
     /// and the reload worker read and write this one (a test's, in its own
     /// directory; OpenSpec change `e2e-move-down`, design D6).
     config_path: PathBuf,
+    /// What opens a clicked link: `main` reads it once
+    /// ([`LinkOpener`]) and every reload keeps it, so a terminal, an agent
+    /// zone and the link confirmation open with this one (a test's, a
+    /// program of its own; OpenSpec change `e2e-move-down`, design D8). The
+    /// desktop's until it is set.
+    link_opener: LinkOpener,
     /// Error from the last config load, which made the defaults apply.
     config_error: Option<String>,
     /// What the config's file says that Brindle didn't use as written.
@@ -45,6 +51,17 @@ pub struct Settings {
 }
 
 impl Global for Settings {}
+
+/// What opens a clicked link: the desktop's opener, or a program. `main`
+/// reads it once (`links::opener_from_env`, from `BRINDLE_LINK_OPENER`) into
+/// [`Settings`], and `links::open` runs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkOpener {
+    /// `xdg-open`, or on Windows the shell's handler for the link.
+    Desktop,
+    /// This program, run with the link as its one argument.
+    Program(String),
+}
 
 /// A font family the settings dialog chooses: Brindle's built-in list (no
 /// `family` key in the config), or one installed family.
@@ -123,6 +140,7 @@ impl Settings {
         Self {
             config,
             config_path,
+            link_opener: LinkOpener::Desktop,
             config_error: report.error,
             config_findings: report.findings,
             notices: Vec::new(),
@@ -173,6 +191,24 @@ impl Settings {
         self.notices = notices;
         self.reword_config_line();
         self
+    }
+
+    /// These settings with `opener` opening clicked links.
+    pub fn with_link_opener(mut self, opener: LinkOpener) -> Self {
+        self.link_opener = opener;
+        self
+    }
+
+    /// Makes `opener` open clicked links from now on: a test's, set on the
+    /// settings its window runs with.
+    #[cfg(test)]
+    pub fn set_link_opener(&mut self, opener: LinkOpener) {
+        self.link_opener = opener;
+    }
+
+    /// What opens a clicked link ([`Settings::with_link_opener`]).
+    pub fn link_opener(&self) -> &LinkOpener {
+        &self.link_opener
     }
 
     /// The window notices on the config line ([`Settings::with_notices`]).
