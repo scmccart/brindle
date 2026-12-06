@@ -396,6 +396,22 @@ impl RealCore {
         Terminal { session, heard, output: Vec::new(), said: Vec::new() }
     }
 
+    /// The server's processes running the role `role` (`serve`, `hold`):
+    /// those whose command line has it after the program. Only Linux tests
+    /// use it (`agent::view::tests::real_core::continues`).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn role_pids(&self, role: &str) -> Vec<u32> {
+        let processes = sys::server_processes(&self.endpoint).unwrap_or_else(|error| panic!("reading the server's processes: {error}"));
+        let runs = |line: &str| line.split(' ').skip(1).find(|word| !word.starts_with('-')) == Some(role);
+        processes.into_iter().filter(|(_, line)| runs(line)).map(|(pid, _)| pid).collect()
+    }
+
+    /// Kills the process `pid` (one of the server's) at once.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn kill(&self, pid: u32) {
+        sys::kill(pid);
+    }
+
     /// The server's logs, for a failure message.
     pub fn logs(&self) -> String {
         let mut text = String::new();
@@ -586,6 +602,11 @@ impl Terminal {
 
 /// The client protocols Brindle offers (`client::PROTOCOLS`).
 pub const OFFER: VersionRange = client::PROTOCOLS;
+
+/// How long the client goes on reconnecting to a local core it lost before
+/// it gives up, for a test that waits past it (on Linux only).
+#[cfg_attr(not(unix), allow(unused_imports))]
+pub use super::connection::RECONNECT_LIMIT;
 
 #[cfg(test)]
 mod tests {

@@ -40,6 +40,9 @@ use brindle_remote_protocol::RequestId;
 mod sessions;
 /// Task 3.5's: usage and rate limits, live and after an attach.
 mod usage;
+/// Task 3.5's: a conversation continued, after an exit, a lost holder,
+/// or a lost core.
+mod continues;
 
 /// The kinds of the transcript events the client delivered, in order.
 type Kinds = Arc<Mutex<Vec<String>>>;

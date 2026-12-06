@@ -1350,12 +1350,6 @@ pub fn split(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// No queued row in the dump.
-fn no_queued_row(out: &crate::brindle::Output) -> Result {
-    ensure!(!out.dump.agent.iter().any(|l| l.starts_with("queued")), "a queued row: {:?}", out.dump.agent);
-    Ok(())
-}
-
 /// Quitting with an agent waiting on a permission and a prompt waiting
 /// asks nothing; the next launch restores the tab with both, and the
 /// first prompt isn't sent again.
@@ -1922,8 +1916,6 @@ pub fn settings_profiles(ctx: &Ctx) -> Result<Outcome> {
 
 /// `agentCapabilities` offering `session/resume`.
 pub(super) const RESUME: &str = r#"{"sessionCapabilities":{"resume":{}}}"#;
-/// `agentCapabilities` offering `session/load` alone (as Copilot does).
-const LOAD: &str = r#"{"loadSession":true}"#;
 /// `agentCapabilities` offering neither.
 pub(super) const NEITHER: &str = "{}";
 
@@ -1952,22 +1944,6 @@ pub(super) fn turn_then_exit(received: &Path, capabilities: &str, gate: &Path) -
         .step(stop("end_turn"))
         .step(format!("wait-file {}", gate.display()))
         .step("exit 1")
-}
-
-/// A `session/update` step replaying the user's `text`, as `session/load`
-/// does.
-fn user_says(text: &str) -> String {
-    update(&format!(r#"{{"sessionUpdate":"user_message_chunk","content":{{"type":"text","text":"{text}"}}}}"#))
-}
-
-/// The agent continued by `session/load` replaying the first turn
-/// (`hi`, then [`HELLO`]: two updates).
-fn loaded(received: &Path) -> Script {
-    Script::initialized(received, LOAD)
-        .step("expect session/load")
-        .step(user_says("hi"))
-        .step(says(HELLO))
-        .step("respond {}")
 }
 
 /// Writes `first` as the profile's `agent.script` and `next` beside it,
@@ -2002,121 +1978,6 @@ pub(super) fn recorded_count(received: &Path, method: &str) -> usize {
     text.lines().filter(|line| line.contains(&format!("\"method\":\"{method}\""))).count()
 }
 
-/// An agent that offered `session/resume` exits after a turn: the zone
-/// offers Continue conversation one Tab from the prompt, and continues
-/// nothing on its own; enter on the button starts the agent again on the
-/// same session with `session/resume`, the earlier turn stays shown once,
-/// and a new prompt reaches the new agent.
-pub fn continue_resume(ctx: &Ctx) -> Result<Outcome> {
-    let go = gate(ctx, "exit");
-    let next = |second: &Path| {
-        Script::initialized(second, RESUME)
-            .step("expect session/resume")
-            .step("respond {}")
-            .step("expect session/prompt")
-            .step(says("Again"))
-            .step(stop("end_turn"))
-    };
-
-    let (first, second) = records(ctx);
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, RESUME, &go), next(&second), &touch(&go))?;
-    let run = Run::new(ctx, "button").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = from_shell(run, &swap, true).wait_for(EXITED).wait_for("continue=restart").key("tab").dump_at(10.0).run()?;
-    waited(&out)?;
-    ensure!(
-        out.dump.focus.as_deref() == Some("agent") && out.dump.focus_stop.as_deref() == Some("continue"),
-        "Tab from the prompt reaches the button: {:?} {:?}",
-        out.dump.focus,
-        out.dump.focus_stop
-    );
-    ensure!(out.dump.agent_field("state") == Some("exited:1"), "agent: {:?}", out.dump.agent);
-    ensure!(!recorded(&second, "initialize"), "the agent was started again on its own");
-
-    let (first, second) = records(ctx);
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, RESUME, &go), next(&second), &touch(&go))?;
-    let run = Run::new(ctx, "continue").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = from_shell(run, &swap, true)
-        .wait_for(EXITED)
-        .key("tab")
-        .key("enter")
-        .wait_for(READY)
-        .send("again")
-        .key("enter")
-        .dump_when("agent \"Again\"")
-        .dump_at(16.0)
-        .run()?;
-    waited(&out)?;
-    let want = ["user \"hi\"", "agent \"Hello!\"", "user \"again\"", "agent \"Again\""];
-    ensure!(messages(&out) == want, "messages: {:?}", out.dump.agent);
-    ensure!(has_notice(&out, RESTARTED), "no restart notice: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("session") == Some("open"), "agent: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&first)? == ["hi"] && prompts_sent(&second)? == ["again"], "sent: {:?} then {:?}", prompts_sent(&first)?, prompts_sent(&second)?);
-    let resumed = std::fs::read_to_string(&second).unwrap_or_default();
-    ensure!(
-        resumed.lines().any(|l| l.contains("\"session/resume\"") && l.contains("\"sessionId\":\"s1\"")),
-        "no session/resume of s1: {resumed}"
-    );
-    ensure!(recorded_count(&second, "session/new") == 0, "a new conversation was started: {resumed}");
-    Ok(Outcome::Pass)
-}
-
-/// An agent offering `session/load` alone (Copilot-like) is continued by a
-/// load whose replay isn't shown: the earlier turn shows once, then the
-/// notice that the replay of 2 updates wasn't shown.
-pub fn continue_load(ctx: &Ctx) -> Result<Outcome> {
-    let go = gate(ctx, "exit");
-    let (first, second) = records(ctx);
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, LOAD, &go), loaded(&second), &touch(&go))?;
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = from_shell(run, &swap, true).wait_for(EXITED).action("agent_continue").wait_for(READY).dump_at(11.0).run()?;
-    waited(&out)?;
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(has_notice(&out, "replay of 2 updates wasn't shown"), "no muted replay's notice: {:?}", out.dump.agent);
-    ensure!(recorded(&second, "session/load"), "no session/load was sent");
-    Ok(Outcome::Pass)
-}
-
-/// A prompt waiting when the agent exits is held; continued, its
-/// send-again comes back once the agent is ready and sends it to the new
-/// agent, while the turn in flight at the exit failed and is never sent
-/// again.
-pub fn continue_held(ctx: &Ctx) -> Result<Outcome> {
-    let go = gate(ctx, "exit");
-    let (first, second) = records(ctx);
-    let next = Script::initialized(&second, RESUME)
-        .step("expect session/resume")
-        .step("respond {}")
-        .step("expect session/prompt")
-        .step(says("B"))
-        .step(stop("end_turn"));
-    let first_agent = Script::offering(&first, RESUME).prompt_held(&go).step("exit 1");
-    let (profile, swap) = continued(ctx, first_agent, next, &touch(&go))?;
-    let run = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("one")
-        .wait_for(WORKING)
-        .send("two")
-        .key("enter")
-        .wait_for("queued waiting \"two\"");
-    let out = from_shell(run, &swap, true)
-        .wait_for(EXITED)
-        .wait_for("queued held reason=agent-stopped resend=no \"two\"")
-        .action("agent_continue")
-        .wait_for(READY)
-        .wait_for("queued held reason=agent-stopped resend=yes \"two\"")
-        .action("agent_resend")
-        .dump_when("agent \"B\"")
-        .dump_at(20.0)
-        .run()?;
-    waited(&out)?;
-    no_queued_row(&out)?;
-    ensure!(messages(&out) == ["user \"one\"", "user \"two\"", "agent \"B\""], "messages: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&first)? == ["one"], "the first agent was sent {:?}", prompts_sent(&first)?);
-    ensure!(prompts_sent(&second)? == ["two"], "the continued agent was sent {:?}", prompts_sent(&second)?);
-    Ok(Outcome::Pass)
-}
-
 /// Continue This Conversation from the command palette continues the
 /// conversation as the button does.
 pub fn continue_palette(ctx: &Ctx) -> Result<Outcome> {
@@ -2143,7 +2004,10 @@ pub fn continue_palette(ctx: &Ctx) -> Result<Outcome> {
 }
 
 /// The session running the fake agent, from `brindle-remote list --json`:
-/// its pid, `None` while none is listed running.
+/// its pid, `None` while none is listed running. Only `windows-agent-continue`
+/// uses it since `agent-continue-holder-lost` moved to
+/// `src/agent/view/tests/real_core/continues.rs::an_agent_whose_holder_is_killed_is_continued_on_the_same_session`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn agent_pid(helper: &Path, server_dir: &Path) -> Result<Option<u32>> {
     let out = std::process::Command::new(helper)
         .args(["list", "--json"])
@@ -2159,89 +2023,6 @@ pub(super) fn agent_pid(helper: &Path, server_dir: &Path) -> Result<Option<u32>>
         let pid = session["pid"].as_u64()?;
         (command.contains("brindle-fake-acp-agent") && pid != 0).then_some(pid as u32)
     }))
-}
-
-/// The holder running an agent that offered `session/load` is killed: the
-/// zone says the agent was lost with its holder and offers to continue on
-/// the same session, which a muted load does.
-pub fn continue_holder_lost(ctx: &Ctx) -> Result<Outcome> {
-    let (first, second) = records(ctx);
-    let first_agent = Script::offering(&first, LOAD).step("expect session/prompt").step(says(HELLO)).step(stop("end_turn"));
-    let go = gate(ctx, "kill-holder");
-    let (profile, swap) = continued(ctx, first_agent, loaded(&second), &touch(&go))?;
-    let (helper, server_dir, scale) = (ctx.helper.clone(), ctx.server_dir.clone(), ctx.scale());
-    let run = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        // The case's go-ahead comes from its Shell tab, after the turn.
-        .call_at(1.0, move |_| {
-            scale.eventually(60.0, "the Shell tab's go-ahead to kill the holder", || go.exists())?;
-            let agent = agent_pid(&helper, &server_dir)?.ok_or("no running agent session listed")?;
-            let holder = super::local_server::parent(agent)?
-                .filter(|&pid| super::local_server::is_holder(pid))
-                .ok_or_else(|| format!("the agent {agent}'s parent isn't a holder"))?;
-            super::local_server::kill(holder)
-        })
-        .wait_for(&answered());
-    let out = from_shell(run, &swap, true)
-        .wait_for("state=holder-lost")
-        .wait_for("continue=restart")
-        .action("agent_continue")
-        .wait_for(READY)
-        .dump_at(14.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
-    ensure!(has_notice(&out, "replay of 2 updates wasn't shown"), "no muted replay's notice: {:?}", out.dump.agent);
-    ensure!(out.dump.agent_field("session") == Some("open"), "the same session: {:?}", out.dump.agent);
-    ensure!(recorded(&second, "session/load"), "no session/load was sent");
-    Ok(Outcome::Pass)
-}
-
-/// The core killed while the agent has exited loses the ended session: the
-/// zone says the session was lost and offers to continue it in a new one,
-/// whose log is the agent's replay after the notice that it continues an
-/// earlier conversation.
-pub fn continue_lost(ctx: &Ctx) -> Result<Outcome> {
-    let go = gate(ctx, "exit");
-    let (first, second) = records(ctx);
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, LOAD, &go), loaded(&second), &touch(&go))?;
-    let kill_core = gate(ctx, "kill-core");
-    let ask = touch(&kill_core);
-    let (server_dir, scale) = (ctx.server_dir.clone(), ctx.scale());
-    let run = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("hi")
-        // The go-ahead comes from the Shell tab once the agent has exited.
-        .call_at(1.0, move |_| {
-            scale.eventually(60.0, "the Shell tab's go-ahead to kill the core", || kill_core.exists())?;
-            let core = crate::server_processes(&server_dir).into_iter().find(|(_, role)| role == "serve");
-            let (core, _) = core.ok_or("no core running")?;
-            super::local_server::kill(core)
-        })
-        .wait_for(&answered());
-    let run = from_shell(run, &swap, true).wait_for(EXITED);
-    let out = from_shell(run, &ask, false)
-        .wait_for("state=lost")
-        .wait_for("continue=respawn")
-        .action("agent_continue")
-        .wait_for(READY)
-        .dump_at(25.0)
-        .run()?;
-    waited(&out)?;
-    let entries = out.dump.agent_entries();
-    ensure!(
-        entries.len() == 3
-            && entries[0].starts_with("notice ")
-            && entries[0].contains("this continues an earlier conversation")
-            && entries[1..] == ["user \"hi\"", "agent \"Hello!\""],
-        "a fresh log of the replay: {entries:?}"
-    );
-    ensure!(out.dump.agent_field("session") == Some("open"), "agent: {:?}", out.dump.agent);
-    ensure!(recorded(&second, "session/load"), "no session/load was sent");
-    Ok(Outcome::Pass)
 }
 
 /// The zone's agent profile removed from the config after its agent
@@ -2267,32 +2048,6 @@ pub fn continue_profile_gone(ctx: &Ctx) -> Result<Outcome> {
     ensure!(out.dump.focus_stop.as_deref() == Some("prompt"), "no button to Tab to: {:?}", out.dump.focus_stop);
     ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
     ensure!(recorded_count(&first, "initialize") == 1, "the agent was started again");
-    Ok(Outcome::Pass)
-}
-
-/// A continue the agent refuses (`session/resume` answered `no such
-/// session`) leaves the zone saying the agent can't be used, with the
-/// agent's message, its session ended and the earlier turn kept.
-pub fn continue_refused(ctx: &Ctx) -> Result<Outcome> {
-    let go = gate(ctx, "exit");
-    let (first, second) = records(ctx);
-    let next = Script::initialized(&second, RESUME)
-        .step("expect session/resume")
-        .step(r#"respond-error -32603 "no such session""#);
-    let (profile, swap) = continued(ctx, turn_then_exit(&first, RESUME, &go), next, &touch(&go))?;
-    let run = Run::new(ctx, "run").config(&profile).agent("Fake").first_prompt("hi").wait_for(&answered());
-    let out = from_shell(run, &swap, true)
-        .wait_for(EXITED)
-        .action("agent_continue")
-        .wait_for("state=failed")
-        .dump_when("session=ended")
-        .dump_at(12.0)
-        .run()?;
-    waited(&out)?;
-    let line = out.dump.agent.iter().find(|l| l.starts_with("agent ")).cloned().unwrap_or_default();
-    ensure!(line.contains("no such session"), "the agent's message isn't shown: {line}");
-    ensure!(out.dump.agent_field("continue") == Some("none:not-ended"), "offered again: {line}");
-    ensure!(messages(&out) == ["user \"hi\"", "agent \"Hello!\""], "messages: {:?}", out.dump.agent);
     Ok(Outcome::Pass)
 }
 

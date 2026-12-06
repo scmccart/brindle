@@ -334,36 +334,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: low
 - Hash: ef74c490f9c6
 
-### agent-continue-resume
-- Asserts: an agent offering `session/resume` exits after a turn: `state=exited:1`, Continue one Tab from the prompt, nothing restarted on its own; enter restarts it with `session/resume` of `s1`, the earlier turn shown once with the restart notice, the session open, and a new prompt reaches the new agent only.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The restart through the client to a real core is held by no staying case (`agent-continue-not-restored` only exits), but that is a missing harness: the client's half is `src/server/client/session.rs::a_restart_goes_out_as_agent_restart_and_its_answers_come_back` (a scripted core). Nothing here needs a window or a second launch.
-- Lower tier: a client-real-core test with the view fixture: the case's two scripts, tab enter, a second prompt.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 3e445aca8e2f
-
-### agent-continue-load
-- Asserts: an agent offering `session/load` alone is continued by a load whose replay isn't shown: the earlier turn once, then the notice that the replay of 2 updates wasn't shown.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join holders, `agent-continue-holder-lost` and `agent-continue-resume`, are both settled MOVE here, so no staying case restarts an agent through the client.
-- Lower tier: a client-real-core test playing the case's scripts, asserting the entries and the notice.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8c5a5275d7bb
-
-### agent-continue-held
-- Asserts: the agent exits mid-turn with a prompt waiting: held `agent-stopped resend=no`; continued, it turns `resend=yes` once ready and Send Again sends it to the new agent; the turn in flight is never sent again.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's three join holders, `agent-exit`, `agent-continue-resume` and `agent-queue`, are all settled MOVE here.
-- Lower tier: a client-real-core test with the view fixture playing the case's scripts.
-- Harness: client-real-core, view-fixture
-- Join held by: n/a
-- Confidence: medium
-- Hash: 7f2eb0eb25ae
-
 ### agent-continue-palette
 - Asserts: `Continue This Conversation` typed into the command palette and confirmed closes the palette and continues as the button does (`session/resume` sent, restart notice).
 - Verdict: MOVE
@@ -374,26 +344,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 18acbe117296
 
-### agent-continue-holder-lost
-- Asserts: the holder running a load-offering agent is killed: `state=holder-lost`, `continue=restart`; `agent_continue` continues on the same session with a muted load and its notice.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. Killing a holder by its pid needs no window: a test with real processes does it (the case finds the holder through `brindle-remote list --json` and the agent's parent), and the zone's state and the restart through the client are a client-real-core test's. A's reason, no other staying case kills a holder under an agent session, is a missing harness.
-- Lower tier: a client-real-core test: start the session, kill its holder, assert the zone's state, `agent_continue`, assert the load and the notice.
-- Harness: client-real-core, real-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 823651bbbdad
-
-### agent-continue-lost
-- Asserts: the core killed after the agent exited loses the session: `state=lost`, `continue=respawn`; continuing starts a new session whose log is the notice that it continues an earlier conversation, then the agent's replayed turn.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. Brindle's client noticing its core died and the zone respawning the conversation in a new session through a new core is client wiring against real processes, with no window in it; a client-real-core test killing the core makes the assertions.
-- Lower tier: a client-real-core test: kill the core under an exited agent session, assert `lost`, continue, assert the new session's entries.
-- Harness: client-real-core, real-process
-- Join held by: n/a
-- Confidence: low
-- Hash: 30407a4c7c46
-
 ### agent-continue-profile-gone
 - Asserts: the zone's profile removed from the config file after its agent exited, and the config reloaded: `continue=none:profile-gone`, no button to Tab to, the conversation kept, `agent_continue` starts nothing.
 - Verdict: MOVE
@@ -403,16 +353,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: low
 - Hash: 63a24cfba024
-
-### agent-continue-refused
-- Asserts: a continue whose `session/resume` is answered `no such session` leaves `state=failed`, the agent's message, `session=ended`, `continue=none:not-ended`, the earlier turn kept.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. A refused restart and the session's end through the client are a missing client-real-core harness; nothing is inherently e2e.
-- Lower tier: a client-real-core test playing the case's scripts.
-- Harness: client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 1d035f1d809b
 
 ### agent-continue-not-restored
 - Asserts: quitting with an exited, continuable agent leaves no session in the server, and the next launch brings back no agent zone or `Fake` tab.
