@@ -17,6 +17,8 @@ mod agents;
 /// The window's fed terminals: program output through a session's sink
 /// (task 5.2).
 mod fed;
+/// Fed tabs whose output a real core's sessions send (task 5.5).
+mod served;
 
 /// A window of one message-terminal tab, under a config of its own.
 struct Window {

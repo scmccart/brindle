@@ -1384,7 +1384,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: with the core killed while a tab runs a full-screen program (`less`; on Windows a pwsh script), the tab gets its screen back, the program keeps its pid and answers a key, on the alternate screen. Linux and Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The core's side is tested for real on both platforms in remote-agent/tests/core.rs (a full-screen session rebuilt after a core restart, a client back after a restart getting its replay then live output, each with a Linux and a Windows body). Brindle's client reconnecting to a real restarted core and feeding the replay into its terminal is run by no staying case and is the client-real-core harness, with the replay fed into a `Terminal`. A's reason is that composition, not an inherent e2e need.
-- Lower tier: client-real-core in `src/server/client`: attach a full-screen session, kill the core, check the reconnect's replay, fed into a `Terminal`, shows the alternate screen and later input reaches the program.
+- Lower tier: `src/workspace/window_tests/served.rs::a_full_screen_program_comes_back_after_a_core_restart_and_answers_a_key` (task 5.5; client-real-core with a fed tab, Linux and Windows bodies): the core killed under a full-screen program, the reconnect's replay redraws the tab on the alternate screen, the session listed attached with the program's pid, and a key answered. Linux's registration is gone; `win.rs`'s stays until the Windows job runs the test.
 - Harness: client-real-core, terminal-feed
 - Join held by: n/a
 - Confidence: medium
@@ -1394,7 +1394,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: a bell, an OSC 9 and an OSC 7501 `blocked` status notify once live and not again when the core restarts and the tab gets its replay; the status record is back. Linux and Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The terminal's quieting is `src/terminal/mod.rs::a_replay_raises_no_attention_but_keeps_its_state` (no bell or notice from a replay, the status kept). The earlier adjudication kept it because no test checks that a restarted core rebuilds status records; that is a real-process test not written yet, and the client's reconnect after a restart is client-real-core, which local-server-core-restart (also MOVE) doesn't hold for it in e2e. A missing test is a MOVE.
-- Lower tier: client-real-core with terminal-feed: a session printing a bell, OSC 9 and OSC 7501, the core killed, the reconnect's replay fed into a `Terminal` raising no notification and keeping the status; real-process in remote-agent/tests/core.rs: a restarted core's replay carries the status record.
+- Lower tier: `src/workspace/window_tests/served.rs::a_replay_after_a_core_restart_notifies_nothing_and_brings_the_status_back` (task 5.5; client-real-core with a fed tab, Linux and Windows bodies): the bell, OSC 9, and `blocked` record notify once live, the core killed, the replay notifies nothing and brings the record back (the tab reset at the link's loss, so the record is the restarted core's). The replay is rendered, so it carries no bell or OSC 9; `quiet`'s arms for them are `src/terminal/mod.rs::a_replay_raises_no_attention_but_keeps_its_state`. Linux's registration is gone; `win.rs`'s stays until the Windows job runs the test.
 - Harness: client-real-core, terminal-feed, real-process
 - Join held by: n/a
 - Confidence: medium
@@ -1414,7 +1414,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Asserts: Brindle's emulator panicking on one zone's output leaves that zone open saying it can't show the session and that it can be attached again, the session listed detached with its shell running; the other zone on the same connection keeps working; after the quit the let-go session still runs. Linux and Windows.
 - Verdict: MOVE
 - Why: Judges: A KEEP, B MOVE. The client's handling is `src/server/client/connection.rs::a_sink_that_panics_is_told_broken_and_its_session_detached` (against a fake link: the broken session detached, the other still fed). A real core's view of the detach and the sibling on one connection need a client-real-core test with a sink that panics; the fault switch is Brindle's own test wiring, which such a test replaces with a panicking sink.
-- Lower tier: client-real-core: two sessions on one connection, one sink panicking; check the core lists it detached and running, the other keeps its input and output, and the broken line in a `Terminal`.
+- Lower tier: `src/workspace/window_tests/served.rs::an_emulator_failing_on_one_tab_lets_its_session_go_and_the_other_runs_on` (task 5.5; client-real-core with two fed tabs on one connection, one sink panicking on its marker, Linux and Windows bodies): the broken line on the failing tab, both tabs open, the core listing it detached with its program's pid, the other tab's input and output, and the let-go session still listed detached after the quit. The two sessions are tabs here, not a split's zones: the broken line is the terminal's, whatever holds it. Linux's registration is gone; `win.rs`'s stays until the Windows job runs the test.
 - Harness: client-real-core, terminal-feed
 - Join held by: n/a
 - Confidence: medium

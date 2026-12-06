@@ -721,8 +721,7 @@ impl Terminal {
 pub const OFFER: VersionRange = client::PROTOCOLS;
 
 /// How long the client goes on reconnecting to a local core it lost before
-/// it gives up, for a test that waits past it (on Linux only).
-#[cfg_attr(not(unix), allow(unused_imports))]
+/// it gives up, for a test that waits past it.
 pub use super::connection::RECONNECT_LIMIT;
 
 // A terminal session's client against the real core: its environment, its

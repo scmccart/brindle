@@ -1188,6 +1188,11 @@ fn restart_core(srv: &Server, listed: &Listed) -> Result {
 
 /// The core SIGKILLed while the tab runs `less`: the tab gets its screen
 /// back, `less` keeps its pid and answers keys (G shows the end).
+///
+/// Registered by `win.rs` alone: on Linux it is
+/// `workspace::window_tests::served::a_full_screen_program_comes_back_after_a_core_restart_and_answers_a_key`,
+/// which the Windows job runs too (OpenSpec change `e2e-move-down`, 5.5).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn core_restart(ctx: &Ctx) -> Result<Outcome> {
     if cfg!(windows) { core_restart_windows(ctx) } else { core_restart_less(ctx) }
 }
@@ -1296,6 +1301,11 @@ Start-Sleep 600
 /// session is attached again: that output follows the replay on the same
 /// connection, so a dump that shows it was taken after Brindle read the
 /// whole replay, and the log is compared then.
+///
+/// Registered by `win.rs` alone: on Linux it is
+/// `workspace::window_tests::served::a_replay_after_a_core_restart_notifies_nothing_and_brings_the_status_back`,
+/// which the Windows job runs too (OpenSpec change `e2e-move-down`, 5.5).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn replay_quiet(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     let log = ctx.dir.join("notify.log");
@@ -1431,6 +1441,11 @@ const SINK_PANIC: &str = "brindle-test-sink-panic";
 /// running. The other zone, whose session is on the same connection, keeps
 /// showing its program's output and taking input, attached. Quitting then
 /// leaves the let-go session running too.
+///
+/// Registered by `win.rs` alone: on Linux it is
+/// `workspace::window_tests::served::an_emulator_failing_on_one_tab_lets_its_session_go_and_the_other_runs_on`,
+/// which the Windows job runs too (OpenSpec change `e2e-move-down`, 5.5).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn sink_panic(ctx: &Ctx) -> Result<Outcome> {
     let srv = Server::of(ctx);
     let checked = srv.clone();

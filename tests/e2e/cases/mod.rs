@@ -193,10 +193,7 @@ fn unix() -> Vec<Case> {
         display("instance-attach", instance::attach),
         display("instance-removed-option", instance::removed_option),
         display("instance-unknown-profile", instance::unknown_profile),
-        display("local-server-core-restart", local_server::core_restart),
-        display("local-server-replay-quiet", local_server::replay_quiet),
         display("local-server-reused-id", local_server::reused_id),
-        needing("local-server-sink-panic", &[TestSwitch::SinkPanic], local_server::sink_panic),
         // Unix only: the case makes the server directory unreadable with a mode.
         #[cfg(unix)]
         display("local-server-no-core-back", local_server::no_core_back),
