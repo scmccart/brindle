@@ -2298,12 +2298,24 @@ mod tests {
         let (sink, mut feed) = AgentSink::with_fault(Some(b"BRINDLE-FAULT-REAL".to_vec()));
         let session = real.spawn_agent(&connection, &script, Box::new(sink));
         let ready = |log: &Transcript| matches!(log.agent(), AgentState::Ready { .. });
-        shows(&mut feed, "the agent ready", ready);
-        let (id, _) = until("the session running", Duration::from_secs(10), || session.id_and_key());
+        // The agent may be ready before the session is handed over, whose
+        // `SessionRunning` would come amid the turn's events.
+        match shows(&mut feed, "the agent ready", ready).as_slice() {
+            [] => assert_eq!(next_life(&mut feed), AgentEvent::SessionRunning),
+            [AgentEvent::SessionRunning] => {}
+            other => panic!("unexpected life events: {other:?}"),
+        }
+        let (id, _) = session.id_and_key().expect("running");
 
         let req = session.prompt("hi").unwrap();
         let ended = |log: &Transcript| says(log).len() == 2 && *log.turn() == TurnState::Ended { stop: StopReason::EndTurn };
-        assert_eq!(shows(&mut feed, "the turn's end", ended), [reply(req)]);
+        // The fold may show the end before the test took the reply's
+        // event: the reader folds into the shared log and queues events.
+        let mut life = shows(&mut feed, "the turn's end", ended);
+        if life.is_empty() {
+            life.push(next_life(&mut feed));
+        }
+        assert_eq!(life, [reply(req)]);
         assert_eq!(says(feed.shared.lock().transcript()), ["user: hi", "agent: hello back"]);
         let listed = connection.list().unwrap();
         let info = listed.iter().find(|info| info.session == id).expect("listed");
@@ -2508,7 +2520,12 @@ mod tests {
         let (sink, mut feed) = AgentSink::with_fault(None);
         let request = AttachRequest { session: AGENT, key: SessionKey::from_wire("k7"), when: Attaching::Now { cols: 0, rows: 0 } };
         let session = Session::attach_with(move || Ok(connection), request, Box::new(sink));
-        shows(&mut feed, "the page", |log| log.entries().count() == 2 && log.window().is_some());
+        let mut life = shows(&mut feed, "the page", |log| log.entries().count() == 2 && log.window().is_some());
+        // A fetch goes only once the session is handed over, which may come
+        // after its replay was folded.
+        while !life.contains(&AgentEvent::SessionRunning) {
+            life.push(next_life(&mut feed));
+        }
         assert!(matches!(recv(&core), ToCore::Attach(_)));
         feed.shared.lock().take_changes();
 

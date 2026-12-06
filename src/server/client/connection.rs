@@ -5759,7 +5759,8 @@ mod tests {
         let (sink, _tab) = fake::sink();
         let running = connection.spawn(spawn_request(&[]), sink, None).unwrap();
         assert!(matches!(far.next(), ToCore::Spawn(_)));
-        assert!(connection.flush(Instant::now()), "nothing is left to write");
+        // The far end may read the SPAWN before the writer counts it written.
+        assert!(connection.flush(Instant::now() + limit(Duration::from_secs(10))), "nothing is left to write");
 
         // Stalled: the DETACH is queued, not written, by the deadline.
         let detach = ToCore::Detach(Detach { session: running.id(), layout: None });
