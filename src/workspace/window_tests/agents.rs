@@ -1566,6 +1566,93 @@ fn an_agent_launched_to_continue_resumes_the_first_listed_conversation() {
     real.stop();
 }
 
+/// `agent-conversations-cli`: `brindle agent Fake -c` whose agent lists no
+/// conversation of the directory shows the choosing screen with that
+/// reason and its Conversations… and New conversation; tab reaches
+/// Conversations…, and New conversation starts one on the same agent.
+#[test]
+fn an_agent_launched_to_continue_with_none_listed_chooses_and_starts_a_new_one() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-none",
+        |work| {
+            let mut steps = initialized(Some(&work.join("none.jsonl")), LISTS);
+            steps.extend(["expect session/list".into(), listed(work, &[], None)]);
+            steps.extend(["expect session/new".into(), r#"respond {"sessionId":"s9"}"#.into()]);
+            vec![steps]
+        },
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let record = real.core.work().join("none.jsonl");
+    real.w.launch_choosing("Fake", LaunchChoice::Last);
+    let reason = "reason=\"no earlier conversation in ";
+    real.until("the reason", |w| w.line("prompt").is_some_and(|line| line.contains(reason)));
+    assert!(real.w.agent_has("state=choosing"), "choosing: {}", real.w.agent_line());
+    let prompt = real.w.line("prompt").unwrap_or_default();
+    assert!(prompt.ends_with("actions=conversations,new"), "{prompt}");
+    real.w.keys("tab");
+    assert_eq!(real.w.focus(), "agent stop=conversations", "the first stop");
+    real.w.keys("tab enter");
+    real.until_ready();
+    assert_eq!((recorded(&record, "session/new").len(), resumed(&record)), (1, Vec::new()), "New conversation started one");
+    assert_eq!(recorded(&record, "initialize").len(), 1, "on the same agent");
+    real.stop();
+}
+
+/// `agent-conversations-cli`: `brindle agent Fake -r` opens the list on
+/// the zone, and a choice is taken in the tab: no split, no other tab, the
+/// agent resuming it.
+#[test]
+fn an_agent_launched_to_resume_lists_and_takes_the_choice_in_its_tab() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-resume",
+        |work| vec![chooser(&work.join("resume.jsonl"), work, &[("c1", Some("First"))])],
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    let record = real.core.work().join("resume.jsonl");
+    real.w.launch_choosing("Fake", LaunchChoice::List);
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    assert_eq!(real.w.list_rows(), ["First"]);
+    real.w.action("picker_confirm");
+    real.until_ready();
+    assert_eq!((real.w.line("zones"), real.w.tabs()), (None, (2, Some(1))), "taken in the tab");
+    let asked = real.starts.take_agents();
+    assert!(matches!(asked.as_slice(), [NewAgent::Choosing { launch: Some(LaunchChoice::List), .. }]), "one start: {asked:?}");
+    assert_eq!(resumed(&record), [serde_json::json!("c1")], "c1 wasn't resumed");
+    assert_eq!(recorded(&record, "initialize").len(), 1, "one start for the list and the choice");
+    real.stop();
+}
+
+/// `agent-conversations-cli`: escape from the list a `-r` launch opened
+/// leaves the zone on the choosing screen, saying to choose; a quit then
+/// ends its session, leaving nothing detached.
+#[test]
+fn escape_from_a_resume_launchs_list_leaves_it_choosing_and_a_quit_ends_it() {
+    let Some(mut real) = RealAgents::configured(
+        "ws-escape",
+        |work| vec![chooser(&work.join("escape.jsonl"), work, &[("c1", Some("First"))])],
+        |core, scripts| fake_on(core, &scripts[0], Some(core.work())),
+    ) else {
+        return;
+    };
+    real.w.launch_choosing("Fake", LaunchChoice::List);
+    real.until_listed_line("the list", |line| line.ends_with(LISTED));
+    real.w.keys("escape");
+    assert_eq!(real.w.conversations_line(), None, "the list stayed open");
+    assert!(real.w.agent_has("state=choosing"), "choosing: {}", real.w.agent_line());
+    let prompt = real.w.line("prompt").unwrap_or_default();
+    assert!(prompt.contains("reason=\"choose a conversation, or start a new one\""), "{prompt}");
+    real.until_listed("the choosing session", |listed| listed.len() == 1);
+
+    real.w.ws.update_in(real.w.cx, |ws, window, cx| ws.quit(window, cx));
+    real.w.settle();
+    real.until_listed("the choosing session ended", <[SessionInfo]>::is_empty);
+    real.stop();
+}
+
 // ---- the agent's options (e2e `C/agent_options.rs`, task 4.4) ----
 
 /// What the dump shows once the agent's two commands are in.

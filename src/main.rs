@@ -1349,7 +1349,8 @@ fn bind_keys(cx: &mut App) {
 fn apply_config(config: Config, report: ConfigReport, renames: &[(String, String)], cx: &mut App) {
     let settings = Settings::get(cx);
     let (zoom, notices, path) = (settings.zoom, settings.notices().to_vec(), settings.config_path().to_path_buf());
-    let mut settings = Settings::from_platform(config, report, path, cx).with_notices(notices);
+    let opener = settings.link_opener().clone();
+    let mut settings = Settings::from_platform(config, report, path, cx).with_notices(notices).with_link_opener(opener);
     settings.zoom = zoom;
     cx.set_global(settings);
     Settings::apply_ui_theme(cx);
@@ -1670,14 +1671,14 @@ fn merge_renames(batch: Vec<Vec<(String, String)>>) -> Vec<(String, String)> {
     batch.into_iter().flatten().collect()
 }
 
-/// The running terminal server's sessions, attached or not: none when no
-/// server runs (none is started), [`Listing::Failed`] when listing fails
-/// (logged). It blocks (see `server::client::running_sessions`), so it runs
-/// on the `launch-list` thread and the instance listener's, never the UI
-/// thread.
-fn running_sessions() -> Listing {
+/// The running terminal server's (`local`'s) sessions, attached or not:
+/// none when no server runs (none is started), [`Listing::Failed`] when
+/// listing fails (logged). It blocks (see
+/// `server::client::running_sessions`), so it runs on the `launch-list`
+/// thread and the instance listener's, never the UI thread.
+fn running_sessions(local: &server::LocalServer) -> Listing {
     #[cfg(any(target_os = "linux", windows))]
-    match server::client::running_sessions(Duration::from_secs(2)) {
+    match server::client::running_sessions(local, Duration::from_secs(2)) {
         Ok(sessions) => Listing::Listed(sessions),
         Err(why) => {
             log::warn!("not attaching detached sessions: {why:#}");
@@ -1685,7 +1686,10 @@ fn running_sessions() -> Listing {
         }
     }
     #[cfg(not(any(target_os = "linux", windows)))]
-    Listing::Listed(Vec::new())
+    {
+        let _ = local;
+        Listing::Listed(Vec::new())
+    }
 }
 
 /// What a launch reads before its window opens ([`read_launch`]).
@@ -1699,15 +1703,15 @@ struct LaunchReads {
 /// The launch's blocking reads, on the `launch-list` thread: this machine's
 /// sessions when the launch restores or attaches, and the recorded window
 /// when it restores (from the state directory `restore_from` names).
-fn read_launch(restore_from: Option<&Path>, attach: bool) -> LaunchReads {
-    let listing = if restore_from.is_some() || attach { launch_listing() } else { Listing::Skipped };
+fn read_launch(restore_from: Option<&Path>, attach: bool, local: &server::LocalServer) -> LaunchReads {
+    let listing = if restore_from.is_some() || attach { launch_listing(local) } else { Listing::Skipped };
     let recorded = restore_from.and_then(recorded_window);
     LaunchReads { listing, recorded }
 }
 
 /// [`running_sessions`], slowed or failed by `BRINDLE_TEST_LAUNCH_LISTING`
 /// in debug builds.
-fn launch_listing() -> Listing {
+fn launch_listing(local: &server::LocalServer) -> Listing {
     #[cfg(debug_assertions)]
     match test_listing(std::env::var(LAUNCH_LISTING).ok().as_deref()) {
         Some(TestListing::Fail) => {
@@ -1719,7 +1723,7 @@ fn launch_listing() -> Listing {
         Some(TestListing::Delay(delay)) => std::thread::sleep(delay),
         None => {}
     }
-    running_sessions()
+    running_sessions(local)
 }
 
 /// The windows recorded in `state_dir`, merged into the one window Brindle
@@ -1739,18 +1743,22 @@ fn recorded_window(state_dir: &Path) -> Option<WindowState> {
 /// returned channel. When no thread can be started, the reads run here, on
 /// the main thread before GPUI starts, where nothing waits on them yet
 /// (design.md decision 1).
-fn start_launch_reads(restore_from: Option<&Path>, attach: bool) -> futures::channel::oneshot::Receiver<LaunchReads> {
+fn start_launch_reads(
+    restore_from: Option<&Path>,
+    attach: bool,
+    local: &server::LocalServer,
+) -> futures::channel::oneshot::Receiver<LaunchReads> {
     let (answer, answered) = futures::channel::oneshot::channel();
-    let dir = restore_from.map(Path::to_path_buf);
+    let (dir, listed) = (restore_from.map(Path::to_path_buf), local.clone());
     let spawned = std::thread::Builder::new().name("launch-list".into()).spawn(move || {
-        answer.send(read_launch(dir.as_deref(), attach)).ok();
+        answer.send(read_launch(dir.as_deref(), attach, &listed)).ok();
     });
     match spawned {
         Ok(_) => answered,
         Err(error) => {
             log::warn!("no launch-list thread ({error}): listing sessions before the window can start");
             let (answer, answered) = futures::channel::oneshot::channel();
-            answer.send(read_launch(restore_from, attach)).ok();
+            answer.send(read_launch(restore_from, attach, local)).ok();
             answered
         }
     }
@@ -1774,13 +1782,13 @@ fn sweep_launch_hosts(window: gpui::WindowHandle<Workspace>, cx: &mut App) {
         }
         let (listed, mut listings) = futures::channel::mpsc::unbounded();
         for host in hosts {
-            let listed = listed.clone();
+            let (listed, local) = (listed.clone(), server::LocalServer::get(cx).clone());
             let spawned = std::thread::Builder::new().name("launch-connect".into()).spawn(move || {
                 let named = host.clone();
                 let hook: server::client::ListingHook = Box::new(move |sessions| {
                     listed.unbounded_send((named, sessions)).ok();
                 });
-                server::client::when_listed(&host, hook);
+                server::client::when_listed(&host, &local, hook);
             });
             if let Err(error) = spawned {
                 log::warn!("not connecting at launch: {error}");
@@ -1979,6 +1987,15 @@ fn main() {
     // later takes it from `Settings` (OpenSpec change `e2e-move-down`,
     // design D6).
     let config_path = Config::path();
+    // What opens a clicked link, read once here as the config path is:
+    // every link's owner takes it from `Settings` (design D8).
+    let link_opener = links::opener_from_env();
+    // This machine's terminal server, read once here as the config path
+    // is: the helper lookup's inputs (the variables and the executable's
+    // paths) and the server directory. Every start, attach and listing on
+    // this machine takes it from the `LocalServer` global, and the launch's
+    // and the instance listener's listings from here (design D8).
+    let local_server = server::LocalServer::from_env();
     let (config, report) = Config::load_or_default(&config_path);
     let profile = launch_profile(&args.asked, &config, report.error.is_some())
         .unwrap_or_else(|refusal| usage_error(&refusal.to_string()));
@@ -1987,9 +2004,10 @@ fn main() {
     if lock.is_some()
         && let Some(state_dir) = &state_dir
     {
+        let local = local_server.clone();
         let handler = move |request: instance::Request| {
             // Listed here, off the UI thread.
-            let listing = request.attach.map_or(Listing::Skipped, |_| running_sessions());
+            let listing = request.attach.map_or(Listing::Skipped, |_| running_sessions(&local));
             let (reply, answer) = std::sync::mpsc::channel();
             if forwarded.unbounded_send(Forwarded { request, listing, reply }).is_err() {
                 return instance::Answer::Refused("Brindle is quitting".into());
@@ -2013,7 +2031,7 @@ fn main() {
     // the terminal server or the state file (`process R13`).
     let restoring = !args.no_restore && lock.is_some();
     let restore_from = state_dir.clone().filter(|_| restoring);
-    let reads = start_launch_reads(restore_from.as_deref(), args.attach().is_some());
+    let reads = start_launch_reads(restore_from.as_deref(), args.attach().is_some(), &local_server);
 
     // Before any window: windows, shortcuts and toasts share one identity.
     #[cfg(windows)]
@@ -2024,8 +2042,10 @@ fn main() {
         // when it started.
         let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let origin: gpui::SharedString = layout::origin_id(std::process::id(), since_epoch).into();
-        let settings = Settings::from_platform(config, report, config_path, cx).with_notices(notices);
+        let settings =
+            Settings::from_platform(config, report, config_path, cx).with_notices(notices).with_link_opener(link_opener);
         cx.set_global(settings);
+        cx.set_global(local_server);
         Settings::apply_ui_theme(cx);
         notify::Notifier::init(cx);
         // The one stepped clock every spinner and shimmer follows.
@@ -2881,6 +2901,12 @@ mod tests {
             (tab.profile, tab.with, tab.cwd),
             (1, LaunchWith::Agent { launched_in: here(), first, choose: None }, Some("/work/src".into()))
         );
+        // `-c` and `-r` ask the tab to choose its conversation
+        // (`agent-conversations-cli`).
+        for (args, choose) in [(["agent", "-c"], LaunchChoice::Last), (["agent", "-r"], LaunchChoice::List)] {
+            let Some(Opening::Tab(tab)) = parse(&args).opening(0, here()) else { panic!("{args:?} opens a tab") };
+            assert_eq!(tab.with, LaunchWith::Agent { launched_in: here(), first: None, choose: Some(choose) }, "{args:?}");
+        }
         #[cfg(any(target_os = "linux", windows))]
         assert!(matches!(parse(&["--attach", "7"]).opening(0, here()), Some(Opening::Attach(7))));
     }

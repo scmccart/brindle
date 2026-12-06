@@ -574,16 +574,18 @@ impl Terminal {
         let marks = Arc::new(Mutex::new(Marks::default()));
         let laid_out = Arc::new(AtomicBool::new(false));
         let sink = server::Sink::new(term.clone(), parser.clone(), marks.clone(), listener.clone(), doing, laid_out.clone());
+        let local = crate::server::client::LocalServer::get(cx).clone();
         let session = match host {
             Host::Local => crate::server::client::Session::start(
                 host.clone(),
+                local,
                 move || {
                     let is_dir = request.cwd.as_deref().is_some_and(|dir| std::path::Path::new(dir).is_dir());
                     with_checked_dir(request, is_dir)
                 },
                 Box::new(sink),
             ),
-            Host::Remote(_) => crate::server::client::Session::start(host.clone(), move || request, Box::new(sink)),
+            Host::Remote(_) => crate::server::client::Session::start(host.clone(), local, move || request, Box::new(sink)),
         };
         let backend = Backend::Server { session, closing, host: host.clone(), laid_out };
         Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx)
@@ -627,7 +629,8 @@ impl Terminal {
         if !recorded {
             sink = sink.replayed_at(size);
         }
-        let session = crate::server::client::Session::attach(host.clone(), request, Box::new(sink));
+        let local = crate::server::client::LocalServer::get(cx).clone();
+        let session = crate::server::client::Session::attach(host.clone(), local, request, Box::new(sink));
         let backend = Backend::Server { session, closing: Closing::Keeps, host: host.clone(), laid_out };
         let theme = config.profile_theme(profile);
         let mut this = Self::new(term, listener, rx, backend, parser, marks, size, theme, config, cx);
@@ -2929,5 +2932,28 @@ mod tests {
         let Rgb { r, g, b } = background;
         let want = format!("\x1b]11;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x07");
         assert_eq!(String::from_utf8_lossy(&written), want);
+    }
+
+    /// `agent-text-large`: a command's 1 MiB output, 17,477 lines of 60
+    /// bytes, past the default 10,000 lines but inside a 20,000-line
+    /// scrollback, is read whole to send to an agent, with its command line.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_1_mib_output_inside_the_scrollback_is_sent_whole() {
+        let cx = gpui::TestAppContext::single();
+        let mut config = Config::default();
+        config.scrollback_lines = 20_000;
+        let (terminal, mut sink) = cx.update(|cx| Terminal::fed(Theme::default(), &config, cx));
+        let mut cx = cx;
+        let lines = 17_477;
+        let line = format!("{}\r\n", "0".repeat(59));
+        output(&mut cx, &mut sink, b"\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07");
+        output(&mut cx, &mut sink, line.repeat(lines).as_bytes());
+        output(&mut cx, &mut sink, b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+        let (text, command) = terminal.read_with(&cx, |t, _| t.last_output_to_send()).expect("the output to send");
+        assert_eq!(command.as_deref(), Some("make"));
+        assert_eq!(text.len(), lines * 60 - 1, "the output's length (its last newline trimmed)");
+        assert!(text.len() > 1 << 20, "not past 1 MiB");
+        assert!(text.split('\n').all(|got| got == &line[..59]), "a line isn't 59 zeros");
     }
 }

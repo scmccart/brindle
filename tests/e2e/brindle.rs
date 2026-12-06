@@ -193,17 +193,12 @@ pub struct Run<'a> {
     theme: &'static str,
     /// Appended to the test config (after its tables).
     extra_config: String,
-    /// Top-level keys, placed before the test config's tables.
-    top: String,
     /// Brindle should quit by itself (its window closed) before the dump.
     expect_exit: bool,
     /// A timeline call kills Brindle, so it prints no dump.
     expect_killed: bool,
-    /// Another Brindle binary than `ctx.bin`.
-    bin: Option<std::path::PathBuf>,
     steps: Vec<String>,
     env: Vec<(String, String)>,
-    env_remove: Vec<String>,
     timeline: Vec<(f64, Event)>,
     dump_at: f64,
     /// Dump this many seconds, unscaled, after the last step, in place of
@@ -338,13 +333,10 @@ impl<'a> Run<'a> {
             profile: "Shell",
             theme: "e2e",
             extra_config: String::new(),
-            top: String::new(),
             expect_exit: false,
             expect_killed: false,
-            bin: None,
             steps: Vec::new(),
             env: Vec::new(),
-            env_remove: Vec::new(),
             timeline: Vec::new(),
             dump_at: 4.0,
             dump_after_last_step: None,
@@ -453,12 +445,6 @@ impl<'a> Run<'a> {
         self
     }
 
-    /// Removes an environment variable from Brindle's (e.g. `LANG`).
-    pub fn env_remove(mut self, key: &str) -> Self {
-        self.env_remove.push(key.to_string());
-        self
-    }
-
     /// Starts with another profile (default `Shell`, the test config's local
     /// bash; others come from [`Run::config`]).
     pub fn profile(mut self, name: &'static str) -> Self {
@@ -470,12 +456,6 @@ impl<'a> Run<'a> {
     /// (Brindle's `--hover`, which uses no OS input).
     pub fn hover(mut self, pos: &str) -> Self {
         self.steps.extend(["--hover".to_string(), pos.to_string()]);
-        self
-    }
-
-    /// Clicks a cell of the active terminal, e.g. `ctrl-3,0` (`--click`).
-    pub fn click(mut self, pos: &str) -> Self {
-        self.steps.extend(["--click".to_string(), pos.to_string()]);
         self
     }
 
@@ -506,15 +486,6 @@ impl<'a> Run<'a> {
         self
     }
 
-    /// Adds top-level keys to the test config, e.g. `scrollback = 100`.
-    pub fn top(mut self, text: &str) -> Self {
-        self.top.push_str(text);
-        if !text.ends_with('\n') {
-            self.top.push('\n');
-        }
-        self
-    }
-
     /// Expects Brindle to quit by itself before the dump is due (its only
     /// window closed): the run fails if a dump is printed instead. The
     /// returned dump is empty.
@@ -527,12 +498,6 @@ impl<'a> Run<'a> {
     /// fails if Brindle exits successfully instead. The dump is empty.
     pub fn expect_killed(mut self) -> Self {
         self.expect_killed = true;
-        self
-    }
-
-    /// Runs another Brindle binary.
-    pub fn bin(mut self, path: &std::path::Path) -> Self {
-        self.bin = Some(path.to_path_buf());
         self
     }
 
@@ -706,7 +671,7 @@ impl<'a> Run<'a> {
         }
         let dump_secs = self.dump_secs();
         let config_path = ctx.dir.join("config.toml");
-        let mut text = config_with(self.theme, self.default_profile, &self.top);
+        let mut text = config_with(self.theme, self.default_profile, "");
         if let Some(padding) = self.padding {
             text = text.replacen("\npadding = 6\n", &format!("\npadding = {padding}\n"), 1);
         }
@@ -714,7 +679,7 @@ impl<'a> Run<'a> {
         std::fs::write(&config_path, text).map_err(|e| e.to_string())?;
         let log = std::fs::File::create(ctx.dir.join(format!("{}.log", self.label))).map_err(|e| e.to_string())?;
 
-        let mut command = Command::new(self.bin.as_ref().unwrap_or(&ctx.bin));
+        let mut command = Command::new(&ctx.bin);
         // Every run has its own config, state and server directories (every
         // launch records the session, and must never touch the real one);
         // the case's own removals and additions come after.
@@ -737,9 +702,6 @@ impl<'a> Run<'a> {
         // A restoring run with a command still needs the subcommand, which
         // `-e` belongs to.
         let subcommand = if self.restore && !self.command.is_empty() { &["terminal"][..] } else { &[][..] };
-        for key in &self.env_remove {
-            command.env_remove(key);
-        }
         if self.no_state_dir {
             command.env_remove("BRINDLE_STATE_DIR").env_remove("HOME").env_remove("XDG_STATE_HOME").current_dir(&ctx.dir);
         }

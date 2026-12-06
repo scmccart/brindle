@@ -148,7 +148,7 @@ scripts/run-throwaway.ps1 -Config C:/Temp/agents-check.toml -Log
   - It opens with its picture, sized before it decodes, so nothing jumps, and another press closes it.
   - Check it in brindle-light, brindle-dark and solarized-dark.
 - **A large output.**
-  - Covered by `agent-text-large`: a 1 MiB command output is attached whole, and it reaches the agent as a link to its kept file of that size.
+  - Covered by `terminal::tests::a_1_mib_output_inside_the_scrollback_is_sent_whole` (a 1 MiB command output is read whole), `server::client::session::tests::a_text_past_one_piece_goes_out_as_two_pieces_then_the_end` (it goes to the core as two pieces then the end), and `remote-agent/tests/agents.rs::a_3_mib_text_is_kept_exactly_as_sent_and_linked` (the core keeps it exactly and links it to the agent).
   - Covered by `agent::model::attach::tests::a_long_texts_row_shows_its_first_256_kib`: a 3 MiB text's row shows its first 256 KiB, cut at a whole character, and says how long the whole is.
   - Covered by `progress_and_the_long_text_line_read_as_sizes`: the line reads "the first 256 KiB of 3 MiB".
   - Covered by `workspace::window_tests::agents::a_ninth_attachment_and_an_output_over_5_mib_are_refused_on_the_notice_line`: an output over 5 MiB is refused on the notice line with its size and the limit, the terminal keeping focus.

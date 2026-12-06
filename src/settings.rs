@@ -14,6 +14,12 @@ pub struct Settings {
     /// and the reload worker read and write this one (a test's, in its own
     /// directory; OpenSpec change `e2e-move-down`, design D6).
     config_path: PathBuf,
+    /// What opens a clicked link: `main` reads it once
+    /// ([`LinkOpener`]) and every reload keeps it, so a terminal, an agent
+    /// zone and the link confirmation open with this one (a test's, a
+    /// program of its own; OpenSpec change `e2e-move-down`, design D8). The
+    /// desktop's until it is set.
+    link_opener: LinkOpener,
     /// Error from the last config load, which made the defaults apply.
     config_error: Option<String>,
     /// What the config's file says that Brindle didn't use as written.
@@ -45,6 +51,17 @@ pub struct Settings {
 }
 
 impl Global for Settings {}
+
+/// What opens a clicked link: the desktop's opener, or a program. `main`
+/// reads it once (`links::opener_from_env`, from `BRINDLE_LINK_OPENER`) into
+/// [`Settings`], and `links::open` runs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkOpener {
+    /// `xdg-open`, or on Windows the shell's handler for the link.
+    Desktop,
+    /// This program, run with the link as its one argument.
+    Program(String),
+}
 
 /// A font family the settings dialog chooses: Brindle's built-in list (no
 /// `family` key in the config), or one installed family.
@@ -123,6 +140,7 @@ impl Settings {
         Self {
             config,
             config_path,
+            link_opener: LinkOpener::Desktop,
             config_error: report.error,
             config_findings: report.findings,
             notices: Vec::new(),
@@ -173,6 +191,24 @@ impl Settings {
         self.notices = notices;
         self.reword_config_line();
         self
+    }
+
+    /// These settings with `opener` opening clicked links.
+    pub fn with_link_opener(mut self, opener: LinkOpener) -> Self {
+        self.link_opener = opener;
+        self
+    }
+
+    /// Makes `opener` open clicked links from now on: a test's, set on the
+    /// settings its window runs with.
+    #[cfg(test)]
+    pub fn set_link_opener(&mut self, opener: LinkOpener) {
+        self.link_opener = opener;
+    }
+
+    /// What opens a clicked link ([`Settings::with_link_opener`]).
+    pub fn link_opener(&self) -> &LinkOpener {
+        &self.link_opener
     }
 
     /// The window notices on the config line ([`Settings::with_notices`]).
@@ -651,6 +687,43 @@ mod tests {
             Settings::apply_ui_theme(cx);
             assert_eq!(cx.ui_theme(), before);
             assert_eq!(*Settings::chrome_theme(cx), config_theme);
+        });
+    }
+
+    /// `ui-font-config`: in a headless app, whose text system is the
+    /// platform's own (its installed families), the chrome's family with
+    /// no `[ui_font]` is the built-in list's first installed family (Segoe
+    /// UI on Windows), and so it is with a list naming only a missing
+    /// family; a missing family then the terminal's installed one gives
+    /// that one, and the terminal font is unchanged. What the dump's
+    /// `--- fonts` line prints is these two families.
+    #[test]
+    fn the_ui_family_resolves_against_the_platforms_installed_families() {
+        const MISSING: &str = "Nonexistent Brindle Font";
+        in_headless_app(|cx| {
+            let settings = |toml: &str, cx: &App| {
+                let config = Config::parse(toml).expect("the test config").config;
+                Settings::from_platform(config, ConfigReport::default(), Settings::unused_config_path(), cx)
+            };
+            let installed = installed_families(cx);
+            let default = settings("", cx);
+            let (builtin, terminal) = (default.ui_font_family().to_string(), default.font().family.to_string());
+            let first_builtin = BUILTIN_UI_FAMILIES.iter().find(|family| installed.iter().any(|have| have == *family));
+            assert_eq!(builtin, first_builtin.map_or(SYSTEM_UI_FONT, |family| *family), "no [ui_font]; installed {installed:?}");
+            if cfg!(windows) {
+                assert!(builtin.starts_with("Segoe UI"), "no [ui_font] on Windows: {builtin:?}");
+            }
+
+            let missing = settings(&format!("[ui_font]\nfamily = [{MISSING:?}]\n"), cx);
+            assert_eq!(missing.ui_font_family().to_string(), builtin, "a list of only a missing family");
+
+            if terminal == builtin || !installed.contains(&terminal) {
+                eprintln!("not checked: the terminal font {terminal:?} is the built-in UI font or isn't installed");
+                return;
+            }
+            let listed = settings(&format!("[ui_font]\nfamily = [{MISSING:?}, {terminal:?}]\n"), cx);
+            assert_eq!(listed.ui_font_family().to_string(), terminal, "a missing family, then {terminal:?}");
+            assert_eq!(listed.font().family.to_string(), terminal, "the terminal font changed");
         });
     }
 

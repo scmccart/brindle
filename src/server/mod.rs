@@ -343,14 +343,19 @@ const NEEDS_THE_SERVER: Unsupported =
 /// the spawn or attach happen on the session's own thread, and a failure
 /// reaches the sink (`AgentEvent::Failed`).
 #[cfg(any(target_os = "linux", windows))]
-pub fn agent_link(host: Host, start: AgentStart, sink: Box<dyn SessionSink>) -> Result<AgentLink, Unsupported> {
+pub fn agent_link(
+    host: Host,
+    local: LocalServer,
+    start: AgentStart,
+    sink: Box<dyn SessionSink>,
+) -> Result<AgentLink, Unsupported> {
     let session = match start {
-        AgentStart::Spawn(request) => client::Session::start_agent(host, request, sink),
+        AgentStart::Spawn(request) => client::Session::start_agent(host, local, request, sink),
         AgentStart::Attach { session, key, recorded } => {
             // An agent session has no size: the listed 0×0 goes back, and
             // the core ignores it.
             let when = if recorded { client::Attaching::Recorded } else { client::Attaching::Now { cols: 0, rows: 0 } };
-            client::Session::attach(host, client::AttachRequest { session, key, when }, sink)
+            client::Session::attach(host, local, client::AttachRequest { session, key, when }, sink)
         }
     };
     Ok(AgentLink(session))
@@ -358,9 +363,44 @@ pub fn agent_link(host: Host, start: AgentStart, sink: Box<dyn SessionSink>) -> 
 
 /// [`agent_link`] where there is no terminal server: always refused.
 #[cfg(not(any(target_os = "linux", windows)))]
-pub fn agent_link(host: Host, start: AgentStart, sink: Box<dyn SessionSink>) -> Result<AgentLink, Unsupported> {
-    let _ = (host, start, sink);
+pub fn agent_link(
+    host: Host,
+    local: LocalServer,
+    start: AgentStart,
+    sink: Box<dyn SessionSink>,
+) -> Result<AgentLink, Unsupported> {
+    let _ = (host, local, start, sink);
     Err(NEEDS_THE_SERVER)
+}
+
+/// This machine's terminal server, as `main` reads it once at launch
+/// (`client::LocalServer`).
+#[cfg(any(target_os = "linux", windows))]
+pub use client::LocalServer;
+
+/// Where there is no terminal server, nothing to read: `main` keeps one as
+/// it does where there is.
+#[cfg(not(any(target_os = "linux", windows)))]
+#[derive(Clone)]
+pub struct LocalServer;
+
+#[cfg(not(any(target_os = "linux", windows)))]
+impl gpui::Global for LocalServer {}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+impl LocalServer {
+    pub fn from_env() -> Self {
+        Self
+    }
+
+    #[cfg(test)]
+    pub fn unused() -> Self {
+        Self
+    }
+
+    pub fn get(cx: &gpui::App) -> &Self {
+        cx.global::<Self>()
+    }
 }
 
 /// Keeps a process Brindle starts outside a tab from opening a console
@@ -437,23 +477,70 @@ fn find_helper_in(
     Ok(beside_exe(exes, &HELPER_NAMES, is_file))
 }
 
-/// The helper the local terminal server runs: `BRINDLE_SERVER_HELPER`, then on
-/// Linux `BRINDLE_REMOTE_AGENT`, then beside Brindle's executable. On Windows
-/// `BRINDLE_REMOTE_AGENT` names the Linux helper for remote profiles, so it is
-/// ignored and only `brindle-remote.exe` beside `brindle.exe` is looked for.
+/// What the local terminal server's helper lookup reads, read once at
+/// launch ([`ServerHelper::from_env`], which `main` calls through
+/// `client::LocalServer::from_env`): `BRINDLE_SERVER_HELPER`,
+/// `BRINDLE_REMOTE_AGENT` and Brindle's executable paths. The lookup itself
+/// ([`ServerHelper::find`]) asks the file system at each connection, so a
+/// helper installed after a start failed is found by the next start.
+#[derive(Clone, Debug)]
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
-pub(crate) fn find_server_helper() -> Result<Option<PathBuf>> {
-    let exe = std::env::current_exe().context("locating Brindle executable")?;
-    find_server_helper_in(
-        std::env::var_os("BRINDLE_SERVER_HELPER"),
-        std::env::var_os("BRINDLE_REMOTE_AGENT"),
-        &exe_paths(&exe),
-        cfg!(windows),
-        &|path: &Path| path.is_file(),
-    )
+pub(crate) struct ServerHelper {
+    server_variable: Option<OsString>,
+    remote_variable: Option<OsString>,
+    /// Brindle's executable paths ([`exe_paths`]), or why the executable
+    /// couldn't be located.
+    exes: Result<Vec<PathBuf>, String>,
 }
 
-/// [`find_server_helper`]'s choice, from the variables' values, Brindle's
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+impl ServerHelper {
+    /// The variables and the executable's paths of this process, as they
+    /// are now.
+    pub(crate) fn from_env() -> Self {
+        let exes = std::env::current_exe()
+            .map(|exe| exe_paths(&exe))
+            .map_err(|error| format!("{:#}", anyhow::Error::new(error).context("locating Brindle executable")));
+        Self {
+            server_variable: std::env::var_os("BRINDLE_SERVER_HELPER"),
+            remote_variable: std::env::var_os("BRINDLE_REMOTE_AGENT"),
+            exes,
+        }
+    }
+
+    /// A test's lookup: Brindle's executable in `dir` (the helper is looked
+    /// for beside it) and `BRINDLE_SERVER_HELPER` as `server_variable`,
+    /// with no `BRINDLE_REMOTE_AGENT`.
+    #[cfg(test)]
+    pub(crate) fn beside(dir: &Path, server_variable: Option<OsString>) -> Self {
+        Self { server_variable, remote_variable: None, exes: Ok(vec![dir.join("brindle")]) }
+    }
+
+    /// A test's lookup that finds nothing: no variables, and no executable
+    /// to look beside.
+    #[cfg(test)]
+    pub(crate) fn nowhere() -> Self {
+        Self { server_variable: None, remote_variable: None, exes: Ok(Vec::new()) }
+    }
+
+    /// The helper the local terminal server runs: `BRINDLE_SERVER_HELPER`,
+    /// then on Linux `BRINDLE_REMOTE_AGENT`, then beside Brindle's
+    /// executable. On Windows `BRINDLE_REMOTE_AGENT` names the Linux helper
+    /// for remote profiles, so it is ignored and only `brindle-remote.exe`
+    /// beside `brindle.exe` is looked for.
+    pub(crate) fn find(&self) -> Result<Option<PathBuf>> {
+        let exes = self.exes.as_ref().map_err(|why| anyhow::anyhow!("{why}"))?;
+        find_server_helper_in(
+            self.server_variable.clone(),
+            self.remote_variable.clone(),
+            exes,
+            cfg!(windows),
+            &|path: &Path| path.is_file(),
+        )
+    }
+}
+
+/// [`ServerHelper::find`]'s choice, from the variables' values, Brindle's
 /// executable paths (`exe_paths`), the platform and the probe for a file.
 fn find_server_helper_in(
     server_variable: Option<OsString>,
@@ -587,7 +674,7 @@ mod tests {
                 fn broken(&mut self, _: &str) {}
             }
             let start = AgentStart::Attach { session: 1, key: None, recorded: false };
-            assert_eq!(agent_link(Host::Local, start, Box::new(NoSink)).err(), Some(NEEDS_THE_SERVER));
+            assert_eq!(agent_link(Host::Local, LocalServer, start, Box::new(NoSink)).err(), Some(NEEDS_THE_SERVER));
         }
     }
 

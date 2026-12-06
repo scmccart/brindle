@@ -8,7 +8,11 @@
 //! terminal's own backend, as in Brindle, and the test reads what the core
 //! lists. Where Brindle would make a new connection through
 //! `client::shared` once the last one ended, the test's starts keep the one
-//! connection, which a test that loses it doesn't need.
+//! connection, which a test that loses it doesn't need. The window's local
+//! server (design D8) is the core too, so an attach or the sessions
+//! palette, which use the process's connection to this machine's server,
+//! reach it; [`Live::helperless`] opens a window on Brindle's own starts
+//! instead, its helper looked for in a directory of the test's.
 //!
 //! Its shell is `/bin/sh`, or on Windows PowerShell 7; two tests are
 //! Windows's alone (`cfg(windows)`), which run the title tick's look at a
@@ -39,8 +43,11 @@ struct Live {
     w: Window,
     core: RealCore,
     connection: Arc<Connection>,
-    /// Kept for the window's starts, which hold the connection.
-    starts: Rc<TestStarts>,
+    /// Kept for the window's starts, which may hold the connection.
+    starts: Starts,
+    /// The core as the window's local server ([`RealCore::local_server`]),
+    /// whose connection the process keeps until [`Live::stop`] cuts it.
+    local: LocalServer,
     /// Close Window ran: the window is gone, and only the core is read.
     closed: bool,
 }
@@ -65,8 +72,43 @@ impl Live {
             let (profile, host, command, cwd) = (&asked.profile, &asked.host, asked.command.clone(), asked.cwd.clone());
             cx.new(|cx| Terminal::spawn_on(profile, host, command, cwd, config, move || Ok(on), cx))
         });
-        let w = Window::launched(LIVE, launch, starts.starts());
-        Some(Self { w, core, connection, starts, closed: false })
+        // This machine's server, for what the window reaches through the
+        // process's connection to it (an attach, the sessions palette).
+        let local = core.local_server();
+        let starts = starts.starts();
+        let w = Window::launched_on(LIVE, launch, starts.clone(), local.clone());
+        Some(Self { w, core, connection, starts, local, closed: false })
+    }
+
+    /// A window whose starts are Brindle's own (`Starts::Server`: a tab's
+    /// `Terminal::spawn`, its session on the process's connection to this
+    /// machine's server), that server being the core, running already (the
+    /// test's connection started it), with its helper looked for beside a
+    /// Brindle in an empty directory of the test's, which it returns. The
+    /// window opens `Shell`'s tab as a plain launch does.
+    fn helperless(tag: &str) -> Option<(Self, PathBuf)> {
+        let core = RealCore::new(tag)?;
+        let connection = core.connect(&format!("live-{tag}-{}", std::process::id()), OFFER);
+        let bin = core.work().join("bin");
+        std::fs::create_dir_all(&bin).expect("the test's Brindle directory");
+        let local = core.local_server_beside(&bin);
+        let launch = Launch::Request(LaunchRequest::profile(0));
+        let w = Window::launched_on(LIVE, launch, Starts::Server, local.clone());
+        Some((Self { w, core, connection, starts: Starts::Server, local, closed: false }, bin))
+    }
+
+    /// The pids of the server's holders: by their command lines on Linux;
+    /// on Windows, where its processes run one image, every process of the
+    /// server (a session's program is never the core's child).
+    fn holders(&self) -> Vec<u32> {
+        #[cfg(unix)]
+        {
+            self.core.role_pids("hold")
+        }
+        #[cfg(windows)]
+        {
+            self.core.server_pids()
+        }
     }
 
     /// Lets the window take what the client delivered until `done` holds,
@@ -173,16 +215,22 @@ impl Live {
     }
 
     /// Closes the window, if Close Window hasn't, lets go of its terminals
-    /// and the connection, and stops the core: the test fails when a
-    /// process of the server is left.
+    /// and the connection, cuts the process's connection to the window's
+    /// local server, if one was made, so it never reconnects, and stops the
+    /// core: the test fails when a process of the server is left.
     fn stop(self) {
-        let Self { w: Window { ws, cx, .. }, mut core, connection, starts, closed } = self;
+        let Self { w: Window { ws, cx, .. }, mut core, connection, starts, local, closed } = self;
         if !closed {
             cx.update(|window, _| window.remove_window());
         }
         drop(ws);
         cx.run_until_parked();
         drop((starts, connection));
+        if let Some(shared) = local.existing() {
+            let limit = crate::test_support::wait::limit(HEARD_LIMIT);
+            shared.flush(std::time::Instant::now() + limit);
+            shared.sever();
+        }
         core.stop();
     }
 }
@@ -198,6 +246,20 @@ fn running(pid: u32) -> bool {
 #[cfg(windows)]
 fn running(pid: u32) -> bool {
     crate::server::client::real_core::process_exists(pid)
+}
+
+/// The parent of process `pid`, from `/proc`.
+#[cfg(target_os = "linux")]
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `pid (comm) state ppid …`: the name may hold spaces and parentheses.
+    stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The parent of process `pid`, from a process snapshot.
+#[cfg(windows)]
+fn parent_of(pid: u32) -> Option<u32> {
+    crate::server::client::real_core::process_parent(pid)
 }
 
 /// What a tab's shell is typed: `unix` for `/bin/sh`, `pwsh` for PowerShell.
@@ -362,6 +424,181 @@ fn a_lost_tabs_input_and_close_never_reach_the_session_that_reused_its_id() {
         matches!(listed.as_slice(), [info] if info.session == id && info.pid == pid && info.attached),
         "want only the new tab's session {id} (pid {pid}) attached: {listed:?}"
     );
+    s.stop();
+}
+
+/// `local-server-palette-highlight`: the sessions palette keeps its
+/// highlight by identity. Four sessions are left detached on the window's
+/// own server (its `LocalServer`, design D8), each titled and showing its
+/// marker (`mk1` … `mk4`), listed newest first. Down and the kill
+/// (ctrl-shift-delete) end the second row's session, `mk3`, on the core,
+/// and its row goes, the highlight passing to the row that was third,
+/// `mk2`; enter then attaches that session, `mk2`, as a new tab showing its
+/// marker and no other's, the others staying detached.
+#[test]
+fn the_sessions_palette_keeps_its_highlight_through_a_kill_and_attaches_that_session() {
+    let Some(mut s) = Live::new("pal-hl") else { return };
+    let probe = s.core.connect(&format!("pal-hl-probe-{}", std::process::id()), OFFER);
+    let mut detached = Vec::new();
+    for n in 1..=4u32 {
+        let marker = format!("mk{n}-{}", n + 1);
+        let (program, args) = marked(&format!("mk{n}"), &marker);
+        let mut session = s.core.spawn_terminal(&probe, detaching(program, args));
+        session.until_output(&marker);
+        // Its id comes with the core's answer, which its output can pass.
+        let id = crate::test_support::wait::until("the session's id", HEARD_LIMIT, || {
+            session.session.id_and_key().map(|(id, _)| id)
+        });
+        session.session.detach_with(None);
+        detached.push((id, session));
+    }
+    let ids: Vec<SessionId> = detached.iter().map(|(id, _)| *id).collect();
+    s.until("the four sessions listed detached and titled", |s| {
+        ids.iter().all(|&id| s.info(id).is_some_and(|info| !info.attached && info.title.starts_with("mk")))
+    });
+    let labels = |rows: &[String]| -> Vec<String> {
+        rows.iter().map(|row| row.split("  ").next().unwrap_or_default().to_string()).collect()
+    };
+
+    s.w.action("attach_session");
+    let mut palette = None;
+    s.until("the sessions palette open with the four sessions", |s| {
+        palette = s.w.block("palette");
+        palette.as_ref().is_some_and(|(_, rows)| rows.len() == 4)
+    });
+    let (header, rows) = palette.expect("the palette");
+    assert_eq!(labels(&rows), ["mk4", "mk3", "mk2", "mk1"], "newest first: {header} {rows:?}");
+
+    s.w.keys("down");
+    s.w.keys("ctrl-shift-delete");
+    let mut palette = None;
+    s.until("mk3's session ended and its row gone", |s| {
+        palette = s.w.block("palette");
+        s.info(ids[2]).is_none() && palette.as_ref().is_some_and(|(_, rows)| rows.len() == 3)
+    });
+    let (header, rows) = palette.expect("the palette");
+    assert_eq!(labels(&rows), ["mk4", "mk2", "mk1"], "after the kill: {header} {rows:?}");
+    assert!(header.ends_with(" highlighted=1"), "the highlight isn't on the row that was third, mk2: {header} {rows:?}");
+    for (n, id) in [(1, ids[0]), (2, ids[1]), (4, ids[3])] {
+        assert!(s.info(id).is_some(), "mk{n}'s session went with the kill: {:?}", s.listed());
+    }
+
+    s.w.keys("enter");
+    assert_eq!(s.w.block("palette"), None, "the palette is still open");
+    s.until("mk2's session attached", |s| s.info(ids[1]).is_some_and(|info| info.attached));
+    let tab = s.w.terminal();
+    s.until_shown(&tab, "mk2-3");
+    let screen = s.screen(&tab);
+    for other in ["mk1-2", "mk4-5"] {
+        assert!(!screen.contains(other), "the attached tab shows {other}:\n{screen}");
+    }
+    for id in [ids[0], ids[3]] {
+        assert!(s.info(id).is_some_and(|info| !info.attached), "session {id} was attached: {:?}", s.listed());
+    }
+    assert_eq!(s.w.tabs(), (2, Some(1)), "the attached session's tab, after the launch's, active");
+    drop((detached, probe));
+    s.stop();
+}
+
+/// The program a detached session runs: titled `title`, printing `marker`
+/// (`NAME-N`, its number made by the shell, so it shows only as output),
+/// then waiting.
+fn marked(title: &str, marker: &str) -> (&'static str, Vec<String>) {
+    let (name, number) = marker.rsplit_once('-').expect("a marker NAME-N");
+    if cfg!(windows) {
+        let script = format!("[Console]::Title = '{title}'; '{name}-{{0}}' -f {number}; Start-Sleep 1000");
+        ("pwsh", ["-NoLogo", "-NoProfile", "-Command"].into_iter().map(String::from).chain([script]).collect())
+    } else {
+        let script = format!("printf '\\033]0;{title}\\007{name}-%s\\n' {number}; exec sleep 1000");
+        ("/bin/sh", vec!["-c".into(), script])
+    }
+}
+
+/// A request to run `program` with `args` in a session that keeps running
+/// when its client goes, as a profile's does.
+fn detaching(program: &str, args: Vec<String>) -> crate::server::client::SpawnRequest {
+    crate::server::client::SpawnRequest {
+        command: Some(program.into()),
+        args,
+        cwd: None,
+        env: std::env::vars().collect(),
+        cols: 80,
+        rows: 24,
+        cell_w: 8,
+        cell_h: 16,
+        scrollback: 1000,
+        policy: brindle_remote_protocol::client::Policy::Detach,
+        profile: Some("Shell".into()),
+    }
+}
+
+/// `local-server-palette-unlisted`: with `BRINDLE_SERVER_HELPER` naming a
+/// missing file, this machine's server can't be listed: the sessions
+/// palette opens with this machine's row saying it could not list its
+/// sessions, and why (the lookup's error), and no row saying nothing is
+/// detached. The window's local server is one whose lookup reads that
+/// variable (design D8), so the listing fails on this machine's branch,
+/// not a remote endpoint's; no core is started.
+#[test]
+fn the_sessions_palette_says_why_this_machines_sessions_could_not_be_listed() {
+    use crate::server::ServerHelper;
+    use crate::server::client::Endpoint;
+
+    let dir = crate::test_support::TempDir::new("unlisted");
+    let missing = dir.join("no-helper").join("brindle-remote");
+    let helper = ServerHelper::beside(&dir.join("bin"), Some(missing.clone().into_os_string()));
+    let local = LocalServer::serving(&Endpoint::at(PathBuf::new(), dir.join("server")), helper);
+    let launch = Launch::Attach { session: 1, target: Box::new(Err("first".into())) };
+    let mut w = Window::launched_on(LIVE, launch, TestStarts::fed().starts(), local);
+
+    w.action("attach_session");
+    let (header, rows) = w.block("palette").expect("the sessions palette opened");
+    let why = format!("BRINDLE_SERVER_HELPER does not name a file: {}", missing.display());
+    assert!(
+        rows.iter().any(|row| row.starts_with("this machine  could not list sessions: ") && row.contains(&why)),
+        "no row says this machine's sessions could not be listed, and why ({why}): {header} {rows:?}"
+    );
+    assert!(!rows.iter().any(|row| row.starts_with("No detached sessions")), "a row says nothing is detached: {rows:?}");
+}
+
+/// `local-server-no-helper`: with no helper beside Brindle, the launch's
+/// tab shows the missing-helper error naming `BRINDLE_SERVER_HELPER`; once
+/// the helper is put there, a new tab (Brindle's own start, through the
+/// same local server, design D8) finds it, so the lookup isn't kept from
+/// the failed start, and runs in the server: its typed command runs, the
+/// core lists its session attached, and its program's parent is one of
+/// the server's holders.
+#[test]
+fn a_tab_opened_once_the_helper_is_beside_brindle_runs_in_the_server() {
+    let Some((mut s, bin)) = Live::helperless("no-helper") else { return };
+    let first = s.w.terminal();
+    s.until_shown(&first, "terminal server helper not found");
+    let screen = s.screen(&first);
+    assert!(screen.contains("BRINDLE_SERVER_HELPER"), "the error names no variable:\n{screen}");
+
+    let installed = bin.join(format!("brindle-remote{}", std::env::consts::EXE_SUFFIX));
+    std::fs::hard_link(s.core.helper(), &installed)
+        .or_else(|_| std::fs::copy(s.core.helper(), &installed).map(drop))
+        .expect("putting the helper beside Brindle");
+    s.w.action("new_tab");
+    let tab = s.w.terminal();
+    assert_ne!(tab, first, "no new tab");
+    s.w.send(typed("printf 'in-%s\\n' server\r", "'in-{0}' -f 'server'\r"));
+    s.until_shown(&tab, "in-server");
+    let id = s.session(&tab);
+    let info = s.info(id).unwrap_or_else(|| panic!("the new tab's session isn't listed: {:?}", s.listed()));
+    assert!(info.attached, "the new tab's session isn't attached: {info:?}");
+    let (parent, holders) = (parent_of(info.pid), s.holders());
+    assert!(
+        parent.is_some_and(|pid| holders.contains(&pid)),
+        "the program {}'s parent {parent:?} isn't one of the holders {holders:?}",
+        info.pid
+    );
+
+    s.w.action("prev_tab");
+    assert_eq!((s.w.tabs(), s.w.terminal()), ((2, Some(0)), first.clone()), "the failed tab isn't kept, first");
+    let screen = s.screen(&first);
+    assert!(screen.contains("terminal server helper not found"), "the failed tab's screen:\n{screen}");
     s.stop();
 }
 

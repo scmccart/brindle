@@ -50,7 +50,7 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 - [x] 6.1 Extend `Starts` to the four `Terminal::spawn` sites (`src/workspace.rs` twice, `src/zone_view.rs` once, `src/zone_view/login.rs` once), with a test value that records each request and returns a fed terminal; verify no behaviour changes as in 4.1, and that a test asserts the profile, directory, command, and environment of a new tab's and a split's request.
 - [x] 6.2 Move E/zones.rs, E/tabs.rs, E/profile_menu.rs, E/zone_menu.rs, E/palette.rs, E/colors.rs, E/shell.rs, and E/restore.rs (10 cases); verify as the head of this file says.
 - [x] 6.3 Move E/agent.rs and E/mixed.rs (9 cases: terminal logins, mixed zones, splits beside an agent); verify as above.
-- [ ] 6.4 Move E/local_server.rs and E/win.rs (8 cases, with `RealCore` where the ledger names it); verify as above, the Windows cases in the Windows job.
+- [x] 6.4 Move E/local_server.rs and E/win.rs (8 cases, with `RealCore` where the ledger names it); verify as above, the Windows cases in the Windows job.
 
 ## 7. Groups F and G: the settings dialog and the config path
 
@@ -62,10 +62,10 @@ Every group ends when `cargo test --workspace`, `cargo clippy --locked --workspa
 
 ## 8. Groups H, I, and J: the binary, the clock, and single-case seams
 
-- [ ] 8.1 Add `tests/cli.rs` (design D7) and move H (7 cases: usage errors, an unknown profile, a removed option with its exit code 2 and stderr, the fault-switch list, the agent launch refusals); verify the tests pass with `DISPLAY` and `WAYLAND_DISPLAY` unset and that `tests/architecture.rs` accepts the file.
-- [ ] 8.2 Pass `now` into the two paths the ledger's `clock` entries name and move I (2 cases); verify with unit tests at fixed instants.
-- [ ] 8.3 Pass the link opener in from `Settings` (read once in `main`) and move the three link cases in J/links.rs; verify a failing opener's message and a click's request with a test opener.
-- [ ] 8.4 Pass the executable's directory into the helper lookup, add the scripted relay link and the two-piece upload fixtures, and move the rest of J (5 cases); verify as the head of this file says.
+- [x] 8.1 Add `tests/cli.rs` (design D7) and move H (7 cases: usage errors, an unknown profile, a removed option with its exit code 2 and stderr, the fault-switch list, the agent launch refusals); verify the tests pass with `DISPLAY` and `WAYLAND_DISPLAY` unset and that `tests/architecture.rs` accepts the file.
+- [x] 8.2 Pass `now` into the two paths the ledger's `clock` entries name and move I (2 cases); verify with unit tests at fixed instants.
+- [x] 8.3 Pass the link opener in from `Settings` (read once in `main`) and move the three link cases in J/links.rs; verify a failing opener's message and a click's request with a test opener.
+- [x] 8.4 Pass the executable's directory into the helper lookup, add the scripted relay link and the two-piece upload fixtures, and move the rest of J (5 cases); verify as the head of this file says.
 
 ## 9. Closing checks
 

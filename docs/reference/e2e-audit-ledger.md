@@ -18,16 +18,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d48d65749d64
 
-### agent-launch-kinds
-- Asserts: four refusals (unknown profile, `agent Shell`, `terminal Fake`, `agent` with no agent profile) exit 2 with their words before any window when run alone, and the same handed to a running Brindle, whose window gains no tab.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B KEEP. Neither. The alone runs happen before any window: `usage_refusal` checks the exit status and stderr of a Brindle refused in `main` before GPUI starts, which is exactly what the `cli-process` harness is for, so they move there rather than stay. The handed runs need a second process, but every link is tested or held: the refusal decisions and their `usage:` answer lines for a forwarded agent launch are `src/main.rs::a_forwarded_agent_launchs_refusals_are_usage_answers` (all three of this case's handed refusals plus the no-agent-profile one), the alone decisions `src/main.rs::a_launch_that_opens_its_own_tab_checks_its_profile`; a launcher forwarding an `agent` request to a running Brindle is `agent-handoff` (KEEP), and a forwarded launch answered `usage` making the launcher exit 2 with no tab opened is `instance-unknown-profile` (KEEP, `instance.rs::unknown_profile`, `terminal wrk` refused, then the window has only the tab it later asked for). Nothing must stay.
-- Lower tier: the alone runs: a `cli-process` test running the built `brindle` with the case's two configs and the four argument lists, asserting status 2 and each refusal's words. The handed runs: parts, `src/main.rs::a_forwarded_agent_launchs_refusals_are_usage_answers`, `src/main.rs::forwarded_agent_requests_open_agent_tabs`.
-- Harness: cli-process
-- Join held by: the handed runs: instance-unknown-profile (a forwarded launch refused with a `usage` answer, the launcher exiting 2, no tab), agent-handoff (a launcher forwarding an `agent` request to a running Brindle)
-- Confidence: medium
-- Hash: 9005d1ca1470
-
 ### agent-handoff
 - Asserts: `brindle agent Fake -p hi` run from another directory beside a running Brindle is handed to it: a second, active agent tab whose `session/new` carries the launching command's directory, answered.
 - Verdict: KEEP
@@ -35,18 +25,19 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: agent-launch-kinds's handed runs (moved down, e2e-move-down: a launcher forwarding an `agent` request to a running Brindle)
 - Confidence: high
 - Hash: 077b60bb6cfa
 
 ### agent-prompt-stdin
-- Asserts: `brindle agent Fake -p -` sends a prompt read from a file and from a pipe (CRLF), one line ending dropped, and the reply shows; stdin over 256 KiB, empty, or not UTF-8 exits 2 with its words before any window.
-- Verdict: SPLIT
-- Why: Judges: A SPLIT, B KEEP. Neither. Stay: the `file` and `pipe` runs. `read_stdin_prompt` (`src/main.rs`) reads the process's own standard input, then `main` puts the text in place of `-` (`*prompt = PromptArg::Text(text)`) before the window opens: the OS and `main`'s wiring to a window, which only a launch with a window shows. Move: the `long`, `empty` and `not-utf8` refusals, all three before any window, to `cli-process`, which runs the real binary with a real file on stdin, so `take` on a real descriptor (A's reason to keep `long`) is run there too. The decisions and words are `src/main.rs::a_prompt_from_standard_input_is_checked` and `src/main.rs::a_prompt_from_standard_input_is_at_most_256_kib`.
-- Lower tier: a `cli-process` test running `brindle agent Fake -p -` with each refusal's bytes as its standard input, asserting status 2 and the words; the decisions as cited.
-- Harness: cli-process
+- Asserts: `brindle agent Fake -p -` sends a prompt read from a file and from a pipe (CRLF), one line ending dropped, and the reply shows.
+- Verdict: KEEP
+- Why: Trimmed from SPLIT (e2e-move-down task 8.1): the share that stays. `read_stdin_prompt` (`src/main.rs`) reads the process's own standard input, then `main` puts the text in place of `-` (`*prompt = PromptArg::Text(text)`) before the window opens: the OS and `main`'s wiring to a window, which only a launch with a window shows. The `long`, `empty` and `not-utf8` refusals, all before any window, moved to `tests/cli.rs::a_prompt_from_standard_input_is_refused_when_long_empty_or_not_utf8`, which runs the real binary with a real file on standard input; their decisions and words are `src/main.rs::a_prompt_from_standard_input_is_checked` and `src/main.rs::a_prompt_from_standard_input_is_at_most_256_kib`.
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 49d32256e164
+- Confidence: high
+- Hash: acee29c93d72
 
 ### agent-seen
 - Asserts: after a normal turn the agent tab's face shows the green dot (from a Shell tab in front); with a key typed into the prompt first, no dot.
@@ -174,26 +165,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 45d0e40968e7
 
-### agent-first-prompt-before-the-session-runs
-- Asserts: with the session start delayed after the core's answer, a launch's first prompt waits for the session to run, then goes once with no refusal.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B MOVE. B. A's join for the start delay in a real run is `agent-prompt-before-the-attached-session-runs`, settled MOVE here, and `agent-first-prompt` runs the first prompt without the delay, the default the race needs widened. The race is in Brindle's client, which a client-real-core test with the delay passed in reaches.
-- Lower tier: a client-real-core test with the start delay passed in (not a process variable), an `Agent` with a first prompt: one prompt sent, no refusal. Not moved in task 3.5: the delay is read from `BRINDLE_TEST_SESSION_START_DELAY` inside the session thread (`client::session::run`), which a test may not set (`testing R7`), and no test-only hook can hold that thread between the core's answer and the running session; it needs the delay as an argument of the session's start, a production seam the `RealCore` fixture doesn't include.
-- Harness: client-real-core, other: the session start delay as an argument
-- Join held by: n/a
-- Confidence: medium
-- Hash: 8bd674c060a5
-
-### agent-prompt-before-the-attached-session-runs
-- Asserts: a relaunch attaching the detached session with its start delayed: the input isn't ready while the replay shows the agent ready; once the session runs, enter sends `hi` once with no refusal.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. B. The relaunch restoring and attaching a detached agent session is held by `agent-first-prompt` and `agent-quit-restore`; what this case adds is the client's set-up window after an attach, widened by the fault switch, which a client-real-core test attaching from a second client reaches.
-- Lower tier: a client-real-core test: start the session from one client, attach from another with the start delay passed in, enter through the view fixture; one `hi` sent, no refusal. Not moved in task 3.5, for `agent-first-prompt-before-the-session-runs`'s reason: the attach's start delay can only come from the process variable today.
-- Harness: client-real-core, view-fixture, other: the session start delay as an argument
-- Join held by: n/a
-- Confidence: low
-- Hash: ef74c490f9c6
-
 ### agent-continue-not-restored
 - Asserts: quitting with an exited, continuable agent leaves no session in the server, and the next launch brings back no agent zone or `Fake` tab.
 - Verdict: KEEP
@@ -228,16 +199,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: d4c66f081a00
 
-### agent-conversations-cli
-- Asserts: `brindle agent Fake -c` continues the first listed conversation with one start; with none listed, the choosing screen with its reason, `actions=conversations,new` and New conversation starting one; `-r` opens the list, a choice taken in the tab, escape leaving the choosing screen's reason; `-c -r` is a usage error; a quit while choosing leaves nothing detached.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. Read `main.rs`: the parsed `choose` goes into the opening `LaunchRequest` by the pure `Args::opening` (`LaunchWith::Agent { …, choose: launch.choose }`), and `Workspace::launch` turns `LaunchPlan::Agent { choose: Some(_) }` into a chooser; so `main`'s share is one field copy a unit test of `opening` reaches, and the rest is `Workspace`/`Agent` wiring plus the client with a real core, missing harnesses. A's `both` part leans on `agent-launch-kinds`, which isn't staying; the usage error is a process exit a `cli-process` test makes. The quit check (`brindle-remote list` after one launch's quit) is the quit path closing a choosing session, `workspace-agent` plus `client-real-core`.
-- Lower tier: a unit test of `Args::opening` carrying `-c`/`-r`; a `Workspace` test opened with a `LaunchRequest` carrying `choose` and a fake-sink chooser (assert `Call::List`, the choosing screen, the palette, quit's close); a `client-real-core` test of `-c`'s list and resume; `-c -r`'s exit 2 in a `cli-process` test.
-- Harness: unit, workspace-agent, client-real-core, cli-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 195978b2f1a6
-
 ### agent-plan-dismiss
 - Asserts: a finished plan stays after the turn and the next prompt; `agent_dismiss_plan` removes it and the agent sending it unchanged doesn't bring it back; it stays dismissed across a quit and relaunch; sent with a status changed after the relaunch, it shows again (`done=2 total=3 open=no`).
 - Verdict: KEEP
@@ -269,16 +230,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: high
 - Hash: 6c30956bf661
-
-### agent-text-large
-- Asserts: a 1 MiB command output (17,477 lines, scrollback 20,000) is attached whole and reaches the agent as a `resource_link` to a kept file of exactly its size, the attached line's bytes matching.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B PARTS. B's join holder doesn't run this path: `MAX_PIECE` is `MAX_FRAME_PAYLOAD_SIZE` (1 MiB) less a header, so this 1,048,628-byte text takes two pieces, which no agreed staying case's upload does, and the client's `Connection::upload_written` `Written::Piece` arm (send the next piece) runs only then. `agent-attach-restore`'s tiny texts go begin, one piece, end. The piece logic is unit-tested (`an_upload_goes_begin_pieces_one_at_a_time_then_end` with 4-byte pieces) and the client session's fake-core test uploads 3 bytes, so nothing composes a multi-piece upload through the connection. A's `KEEP` is not inherent either: the fake-core harness in `src/server/client/session.rs` exists and could upload past `MAX_PIECE`; the core keeping 3 MiB exactly is real-process. Neither judge.
-- Lower tier: a test in `src/server/client/session.rs`'s fake-core harness uploading more than `MAX_PIECE` bytes and asserting every piece and the end go out in order; a terminal-feed test that a 1 MiB output under a 20,000-line scrollback is read whole; `remote-agent/tests/agents.rs::a_3_mib_text_is_kept_exactly_as_sent_and_linked` already holds the core's side.
-- Harness: terminal-feed, other: a multi-piece upload in `src/server/client/session.rs`'s fake-core tests
-- Join held by: n/a
-- Confidence: medium
-- Hash: 4ad3241eb788
 
 
 ## Batch: chrome
@@ -313,16 +264,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Confidence: medium
 - Hash: 08cedae78fe7
-
-### ui-font-config
-- Asserts: with no `[ui_font]` and with one naming only a missing family, the dump's UI font is the built-in list's first installed family (Segoe UI on Windows); with a missing then an installed family, the installed one, the terminal font unchanged.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The dump reads `Settings` state built by `Settings::from_platform` from the config and the platform's installed families; nothing is drawn. `src/settings.rs`'s test helper `in_headless_app` runs `gpui::Application::headless()`, whose text system is the platform's own (GPUI 0.2.2: `CosmicTextSystem` in the Linux headless client, `WindowsPlatform` on Windows), and already builds `Settings::from_platform` in a test. So a unit test there resolves against the machine's real fonts, which is A's reason to keep. The rule is `src/settings.rs::the_ui_family_is_the_first_installed_of_the_config_list` and its neighbours.
-- Lower tier: unit, `src/settings.rs` tests in `in_headless_app`: build `Settings::from_platform` from configs with no `[ui_font]`, `[MISSING]` and `[MISSING, <terminal family>]`; assert the UI and terminal families (`Segoe UI` first on Windows).
-- Harness: other: headless GPUI app with the platform's fonts (`in_headless_app`, exists in `src/settings.rs` tests)
-- Join held by: n/a
-- Confidence: medium
-- Hash: 544f30bbe483
 
 ### clipboard-copy-to-app
 - Asserts: a drag selection copied with the copy action is read by another program (`xclip -o -selection clipboard`, or `Get-Clipboard` on Windows) as "copy-me".
@@ -617,10 +558,10 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 ### remote-palette-slow-host
 - Asserts: with an eager SSH endpoint gone silent (container paused), Attach Session… opens within the open grace with this machine's detached session and the host's `listing sessions…` row.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Docker and ssh only make a connected endpoint whose listing never answers; the assertion is the Workspace's open grace (a GPUI timer) and the sessions model with one endpoint pending. The pending row is the model's (src/picker/sessions.rs), and a Workspace test with a remote endpoint whose link never answers its listing, on GPUI's test clock, fails for a palette that waits on every endpoint or drops the pending row. As local-server-env's second process, the paused host is a way to make a state a test can make directly.
-- Lower tier: view integration, `src/workspace.rs`: open the sessions palette with this machine listing one session and a remote endpoint whose listing never answers, advance past the grace, check the rows and the highlight.
-- Harness: workspace-terminal, other: a scripted relay link for a remote endpoint that never answers its listing
+- Verdict: KEEP
+- Why: Was MOVE (Judges: A KEEP, B MOVE); kept by e2e-move-down task 8.3 (design D2), as the lower test can't reach the state. `refresh_sessions_palette` runs each endpoint's listing (`listing_of`) on GPUI's background executor, which a GPUI test window runs on the test thread: a listing that never answers blocks that thread until `LIST_LIMIT` (2 s, a real-time wait) and then gives the endpoint as offline, before the test clock can reach `OPEN_GRACE`, so the palette opening with the endpoint pending never shows in a test window. Only the launched app, whose listings run on real threads while its timer fires, shows it. Moving it needs a production change first, such as each listing on a thread of its own that the window's task awaits.
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
 - Confidence: medium
 - Hash: 760508736b97
@@ -848,26 +789,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: medium
 - Hash: 3767958113e1
 
-### local-server-palette-highlight
-- Asserts: the sessions palette keeps its highlight by identity: down and kill removes `mk3` and leaves the highlight on the row that was third; in a later run, down, kill and enter attach `mk2` only. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The model is unit-tested (`src/picker/sessions.rs::a_killed_row_passes_its_highlight_to_the_next_row_else_the_last`). The moved highlight's way through the view's keys to `palette_kill` and the attach is run by no staying case (local-server-palette acts only at the default row, as the earlier adjudication found). The earlier launches only leave detached sessions, which a test makes on a real core directly; A's KEEP rests on the composed path not existing below, the client-real-core harness.
-- Lower tier: view integration in `src/workspace.rs`: open the sessions palette over four detached sessions on a real core, dispatch down, the kill and confirm; check which session was killed, the highlighted row, and which one was attached.
-- Harness: workspace-session, client-real-core
-- Join held by: n/a
-- Confidence: medium
-- Hash: 755bf54f5629
-
-### local-server-palette-unlisted
-- Asserts: with `BRINDLE_SERVER_HELPER` naming a missing file, the sessions palette's "this machine" row says it could not list sessions and why, and no row says nothing is detached. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. A single launch. `src/workspace.rs::this_machines_failure_is_unlisted` turns a local listing error into `Listing::Unlisted`; the rows are the sessions model's; the helper's message is `src/server/mod.rs::the_helper_is_the_variable_or_beside_brindle`'s lookup. The failed listing reaching the palette is run by no staying case (remote-offline is the remote branch). A Workspace test whose local connection fails to start, with the helper path passed in, checks the row.
-- Lower tier: view integration in `src/workspace.rs`: open the sessions palette with this machine's connection failing on a missing helper path; check the row and the absent note.
-- Harness: workspace-terminal, other: the helper path passed in rather than read from `BRINDLE_SERVER_HELPER`
-- Join held by: n/a
-- Confidence: medium
-- Hash: 16326ae77449
-
 ### local-server-attach-flag
 - Asserts: `brindle --attach ID` opens a session an earlier launch left detached, showing its output; `--attach 999` gives a tab saying it could not attach session 999 because there is no session 999.
 - Verdict: KEEP
@@ -900,16 +821,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Confidence: high
 - Hash: 8ed2094c4748
 
-### instance-removed-option
-- Asserts: a launch with the removed `-d /tmp` beside a running Brindle exits 2, its first stderr line pointing at `brindle terminal -d /tmp`, and the running window gains no tab.
-- Verdict: MOVE
-- Why: Judges: A PARTS, B DUPLICATE. `parse_args` (src/main.rs) is the first thing `main` does, and its `Err` goes to `usage_error`, which prints `brindle: …` and exits 2, so the running Brindle is never reached. `src/main.rs::the_flat_launch_options_say_what_to_type_instead` asserts the exact text for `-d /srv` through `parse_args_from`, but not the exit status or that the error reaches stderr, so it isn't a DUPLICATE. A's join holder, cli-usage-errors, is neither in the agreed table nor in my list, so it can't hold the join here; no case I can rely on runs `parse_args`'s error branch to exit 2 (instance-unknown-profile's exit 2 is the running Brindle's refusal). The missing check is the binary's exit and stderr before any window: the cli-process harness. If cli-usage-errors is kept, this becomes PARTS with it as the holder.
-- Lower tier: cli-process, a `cargo test` integration test running the built `brindle -d /tmp` with no display: exit 2, first stderr line holds `brindle terminal -d /tmp`.
-- Harness: cli-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0cc7457785d4
-
 ### instance-unknown-profile
 - Asserts: a forwarded `brindle terminal wrk` is refused by the running Brindle listing its profiles, exiting 2; once the running Brindle has reloaded a config adding `Logs`, a forwarded `brindle terminal Logs` opens that profile's tab.
 - Verdict: KEEP
@@ -917,28 +828,9 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Lower tier: none
 - Harness: n/a
 - Join held by: n/a
+- Holds the join for: agent-launch-kinds's handed runs (moved down, e2e-move-down: a forwarded launch answered `usage`, the launcher exiting 2 with no tab opened; the alone runs are `tests/cli.rs::an_agent_launch_of_the_wrong_kind_is_refused`)
 - Confidence: medium
 - Hash: 6a1e3d2dd3b3
-
-### local-server-no-core-back
-- Asserts: with the core and holder killed while the server directory can't be read, the tab's lost line says no server came back within 15 s and names `Permission denied`. Linux only.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The wording is `src/server/client/connection.rs::the_last_error_is_named`. A's "the OS's own error from a real directory" is a `chmod 000` a Linux test can make as well; the 15 s limit is the client's reconnect clock. A client-real-core test with the directory made unreadable and a clock passed in makes the same assertion.
-- Lower tier: client-real-core: a server directory made unreadable, the core and holder killed, the lost reason checked after the reconnect limit on an injected clock.
-- Harness: client-real-core, clock
-- Join held by: n/a
-- Confidence: medium
-- Hash: a31c333415be
-
-### local-server-no-helper
-- Asserts: Brindle with no helper beside it shows the missing-helper error naming `BRINDLE_SERVER_HELPER`; a tab opened once the helper is installed beside it (on Windows, at the variable's path) runs in the server under a holder. Linux and Windows.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The lookup and its message are `src/server/mod.rs::the_helper_is_the_variable_or_beside_brindle` (variable, then beside the executables, with the files given). What only this case runs is the lookup not being cached, so a tab after the install finds it; that is a Workspace test starting sessions with the executable's directory passed in where the lookup reads `current_exe`, then putting the helper there. A's "the binary's real location" is that one read.
-- Lower tier: view integration in `src/workspace.rs`: a session start with no helper in the given directory shows the error; after the helper is put there, a new tab runs on a real core.
-- Harness: workspace-session, client-real-core, other: the executable's directory passed in where the helper lookup reads `current_exe`
-- Join held by: n/a
-- Confidence: medium
-- Hash: d39413827f5e
 
 ### local-server-upgrade
 - Asserts: a second Brindle with a newer helper upgrades the core: the first Brindle's tab keeps its program (same pid) and answers; `status` shows the new core with the old holder draining.
@@ -972,36 +864,6 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 
 
 ## Batch: terminal
-
-### cli-usage-errors
-- Asserts: eleven bad command lines (removed `-p`/`-e`, `agent` with no agent profile, a bare word, `--attach` with a subcommand, an unknown profile, a bad `--right-click`, a misspelled `--action`, `--dump-screen-after soon`, `--dump-when` alone and with `--latency-bench`) each exit 2 with no display and print a `brindle: ` line naming the fault.
-- Verdict: MOVE
-- Why: Judges: A SPLIT, B MOVE. Every run goes through `usage_refusal` (read in `tests/e2e/cases/cli.rs`), which spawns the binary with `DISPLAY` and `WAYLAND_DISPLAY` removed and reads its exit and stderr: no window, pixels or other program. A keeps one parse run for `main`'s `parse_args` -> `usage_error` wiring, which a plain integration test spawning `CARGO_BIN_EXE_brindle` makes just as well; that harness is `cli-process`. It also covers the full `--right-click` wording the adjudication found the unit test lacks, and the profile runs' config load.
-- Lower tier: new `tests/cli.rs`, a plain `cargo test` target spawning the built binary with `isolate`'s variables and no display, asserting exit 2 and the `brindle: ` line for each argument list.
-- Harness: cli-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0f2a08464fbb
-
-### cli-list-fault-switches
-- Asserts: `brindle --list-fault-switches` and `brindle-remote --list-fault-switches`, with no display, exit 0 and print only `BRINDLE_TEST_` lines.
-- Verdict: SPLIT
-- Why: the helper half is already made at the process level by a real-process test that runs the helper binary and checks exit status and that every line starts with `BRINDLE_TEST_` (it isn't platform-gated, so it runs on Windows too). The brindle half has a unit test of the list (`fault_switches`) but none of the binary: parse to `Info::FaultSwitches`, `print_info`, exit 0 with no display. That needs no window, so a headless process test would do.
-- Lower tier: helper half DUPLICATE of `remote-agent/tests/manage.rs::the_helper_lists_its_fault_switches`; brindle half MOVE to the same new `tests/cli.rs` as `cli-usage-errors`, running `CARGO_BIN_EXE_brindle --list-fault-switches` headless on both platforms (the list itself is `src/main.rs::fault_switches_are_listed_only_in_debug_builds`).
-- Harness: other: cli-process (a plain integration test spawning the brindle binary headless, no e2e runner)
-- Join held by: n/a
-- Confidence: medium
-- Hash: 38f05753cc4d
-
-### launch-unknown-profile
-- Asserts: `brindle terminal wrk` with a one-profile config exits 2 with `no profile is named "wrk" (the profiles are: Shell)`; with a config that doesn't parse, `brindle terminal Work` exits 2 saying the config has an error and listing the default config's `Shell`.
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. Read `tests/e2e/cases/launch.rs::unknown_profile`: both runs are `usage_refusal`, a headless process run checking exit and stderr. `main`'s `Config::load_or_default` -> `launch_profile` -> `usage_error` is exactly what a `cli-process` test runs, with a good and a broken config file; nothing needs a window.
-- Lower tier: new `tests/cli.rs` (as for `cli-usage-errors`): run the binary with each config and no display, assert exit 2 and the `brindle: ` line.
-- Harness: cli-process
-- Join held by: n/a
-- Confidence: medium
-- Hash: a51b48a3493d
 
 ### dump-grid-geometry
 - Asserts: a red-background cell printed at column 5, row 2 is red in the capture inside the rectangle the dump's grid line gives for that cell, and its four neighbours have no red.
@@ -1097,44 +959,14 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Hash: d11770c40744
 
 ### links-local-click
-- Asserts: ctrl-clicks hand a plain URL (without its full stop), an OSC 8 link and a wrapped URL to the opener; a plain click opens nothing; ctrl-hover reports the OSC 8 link and the capture shows an underline under the hovered link's blank cells and none under another link's.
-- Verdict: SPLIT
-- Why: Judges: A KEEP, B SPLIT. The underline is pixels and stays, with the ctrl-hover that draws it. The opened list and the hovered link are in-process: `Workspace::debug_pointer` already drives the terminal's own mouse handlers per cell, and a zone-tree window over a message terminal can make the same clicks. The opener is read from `BRINDLE_LINK_OPENER` inside `links::open`, so it must be passed in; passed as a program path, the lower test still runs a real opener and keeps A's "real program from a click" covered.
-- Lower tier: underline: none. Opened links and hover: `src/zone_view.rs` tests: a message terminal holding the three links in a window sized so the long URL wraps, simulated ctrl-clicks at the cells, assert the URLs an opener passed in received, none for a plain click, and the hovered link.
-- Harness: zone-tree, other: opener passed in (`links::open` reads `BRINDLE_LINK_OPENER` from the environment)
+- Asserts: in a local shell, ctrl-hover over an OSC 8 link reports it (`--- link`) and the capture shows an underline under the hovered link's blank cells and none under another link's.
+- Verdict: KEEP
+- Why: Trimmed from SPLIT (e2e-move-down task 8.3): the share that stays. The underline is pixels, drawn by the terminal element for the hovered link, which only a capture of the launched app shows; the ctrl-hover that draws it stays with it, and the hovered link is checked so the capture is known to be of the hover. The ctrl-clicks that hand a plain URL (without its full stop), an OSC 8 link and a wrapped URL to the opener, a plain click that opens nothing, and the hovered link moved to `src/workspace/window_tests.rs::ctrl_clicks_hand_plain_osc8_and_wrapped_links_to_the_opener`, which runs a real opener program the settings name (`Settings::link_opener`, read once in `main` from `BRINDLE_LINK_OPENER`).
+- Lower tier: none
+- Harness: n/a
 - Join held by: n/a
-- Confidence: medium
-- Hash: 933f134794bb
-
-### links-mouse-mode
-- Asserts: with SGR mouse reporting on and `cat -v` reading, a ctrl-click on a link opens it and isn't reported, while a plain click and a ctrl-click off the link are reported (`[<0;6;2M`, `[<16;6;3M`).
-- Verdict: MOVE
-- Why: Judges: A KEEP, B MOVE. The reports reach `cat` through `Terminal::write` -> `session.input`, the input path every terminal case runs; the decision (link first, else `mouse::report`) is `TerminalView::mouse_down`'s, and a message terminal put in mouse mode by its own text records what it writes. `cat -v` echoing the bytes adds nothing Brindle does.
-- Lower tier: `src/zone_view.rs` tests: a message terminal with a URL row and `ESC[?1000h ESC[?1006h`; simulate the three clicks; assert `written()` holds exactly the two SGR reports and the opener passed in got the URL.
-- Harness: zone-tree, terminal-feed, other: opener passed in (`links::open` reads `BRINDLE_LINK_OPENER` from the environment)
-- Join held by: n/a
-- Confidence: medium
-- Hash: b542da826072
-
-### links-opener-fails
-- Asserts: with `BRINDLE_LINK_OPENER` naming a missing program, a ctrl-click on a URL puts `couldn't open https://example.com/fails` and the opener's path on the window's config line, and nothing in the terminal. Runs on Linux and Windows.
-- Verdict: MOVE
-- Why: the failure text is unit-tested (`src/links.rs::a_missing_program_names_it_and_the_error`) and the missing-program error from `run_opener` only on unix (`src/links.rs::a_failing_opener_answers_with_its_status` is `#[cfg(unix)]`). The rest is in-process wiring: view `open_link` → `LinkFailed` → zone tree re-emits → `Workspace::show_notice` → the config line. No lower test subscribes the workspace to a failed link. A workspace test window over a message tab with a link, a simulated ctrl-click and an opener passed in makes it on both platforms.
-- Lower tier: `src/workspace.rs` tests: a message tab showing the URL, simulate ctrl-click with an opener path that doesn't exist passed in, run until parked, assert the config line names the link and the opener and the terminal text is unchanged.
-- Harness: workspace-terminal, other: opener passed in (`links::open` reads `BRINDLE_LINK_OPENER` from the environment)
-- Join held by: n/a
-- Confidence: medium
-- Hash: 0110d12b7b41
-
-### links-notice-expires
-- Asserts: a refused link's notice is gone from the config line after its 10 s lifetime (the log shows it was refused), and nothing was written to the terminal. Linux and Windows.
-- Verdict: MOVE
-- Why: the lifetime is the pure `Notices` model, unit-tested with `now` passed in (`src/workspace/notices.rs::a_notice_shows_until_its_lifetime_has_passed`, `src/workspace/notices.rs::expire_drops_only_the_notices_due_and_gives_the_next_deadline`). The untested part is `Workspace::show_notice` scheduling `expire_notices` on a timer that reads `Instant::now()`; with the clock passed in (or GPUI's test executor advanced past the deadline), a workspace test makes the same assertion without waiting 10 s.
-- Lower tier: `src/workspace.rs` tests: show a link refusal through a simulated ctrl-click (as `src/workspace/window_tests.rs::ctrl_clicks_on_refused_links_say_why_on_the_config_line` does, in a `Window::with_zone_tab`: a message tab lacks the subscription that carries the notice), advance the clock past `NOTICE_LIFETIME`, assert the config line has no `couldn't open`.
-- Harness: workspace-terminal, clock
-- Join held by: n/a
-- Confidence: medium
-- Hash: b48d4b9a453a
+- Confidence: high
+- Hash: d4b4782387e2
 
 ### shell-failed-mark
 - Asserts: with Brindle's bash script, `false` gets a red bar 1 px left of the grid beside its prompt row; `true` gets none; the prompt's first cell has no red.
@@ -1371,7 +1203,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Harness: n/a
 - Join held by: n/a
 - Confidence: high
-- Hash: 0daf59c6524d
+- Hash: 534faf2bce97
 
 ### windows-agent-prompt-stdin
 - Holds the composed path: an agent zone, Windows (`testing R19`)
@@ -1383,7 +1215,7 @@ Last full audit: 2026-12-05, on Opus at high effort. Every case was judged twice
 - Join held by: n/a
 - Holds the join for: windows-agent-markdown (deleted as covered in parts, e2e-move-down)
 - Confidence: high
-- Hash: a26072287a88
+- Hash: 18820f2a608f
 
 ### windows-agent-attach
 - Holds the composed path: an agent zone, Windows (`testing R19`)

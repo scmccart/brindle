@@ -111,7 +111,7 @@ fn fake_profile_on(fake: &Path, script: &Path) -> String {
 /// the launch's first prompt `first`, a continue in a new session started
 /// when `respawns`.
 pub(super) fn continues(first: &str, respawns: bool) -> Setup<'_> {
-    Setup { first: Some(first), agent: None, profile: String::new(), respawns, fault: None }
+    Setup { first: Some(first), agent: None, profile: String::new(), respawns, fault: None, hold: None }
 }
 
 impl Real {

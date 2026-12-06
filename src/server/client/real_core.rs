@@ -46,7 +46,10 @@ use std::time::{Duration, SystemTime};
 
 use brindle_remote_protocol::client::{self, VersionRange};
 
-use super::{Connected, Connection, Endpoint, Session, SessionSink, SpawnRequest, connect_offering_within, sys};
+use super::{
+    Connected, Connection, Endpoint, LocalServer, Session, SessionSink, SpawnRequest, connect_offering_within, sys,
+};
+use crate::server::ServerHelper;
 use crate::server::agent::AgentSpawnRequest;
 use crate::test_support::TempDir;
 use crate::test_support::capability::{Capability, skip};
@@ -400,6 +403,22 @@ impl RealCore {
     /// directory, with the helper link and the test's cache.
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    /// This server as `main` would hand it to a window ([`LocalServer`],
+    /// design D8): the window's own starts, attaches and listings on this
+    /// machine reach it through `client::shared`, its helper looked for
+    /// beside a Brindle in the directory of the dial's helper link.
+    pub fn local_server(&self) -> LocalServer {
+        let bin = self.endpoint.helper.parent().expect("the helper link's directory");
+        self.local_server_beside(bin)
+    }
+
+    /// As [`RealCore::local_server`], its helper looked for beside a
+    /// Brindle in `dir`, at each connection: where a test puts the helper,
+    /// or doesn't.
+    pub fn local_server_beside(&self, dir: &Path) -> LocalServer {
+        LocalServer::serving(&self.endpoint, ServerHelper::beside(dir, None))
     }
 
     /// The server directory.

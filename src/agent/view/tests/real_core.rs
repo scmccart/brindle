@@ -159,6 +159,11 @@ struct Setup<'a> {
     /// The marker whose arrival in an event panics the zone's sink, as the
     /// fault switch `BRINDLE_TEST_SINK_PANIC` makes it.
     fault: Option<&'a str>,
+    /// How long the session's thread holds the session once the core has
+    /// answered, before it runs (`Session::start_agent_delayed`): the
+    /// set-up window the fault switch `BRINDLE_TEST_SESSION_START_DELAY`
+    /// widens in a launched Brindle. `None`: no hold.
+    hold: Option<std::time::Duration>,
 }
 
 /// What a script's agent records it was sent, and where its gates are:
@@ -272,7 +277,7 @@ impl Real {
         first: Option<&str>,
         agent: Option<&str>,
     ) -> Self {
-        let zone = Setup { first, agent, profile: FAKE_PROFILE.to_string(), respawns: false, fault: None };
+        let zone = Setup { first, agent, profile: FAKE_PROFILE.to_string(), respawns: false, fault: None, hold: None };
         Self::start(core, files, request, zone)
     }
 
@@ -288,7 +293,13 @@ impl Real {
         let (sink, feed) = Sink::with_fault(zone.fault.map(|marker| marker.as_bytes().to_vec()));
         let (kinds, ran) = (Kinds::default(), Arc::new(AtomicBool::new(false)));
         let tap = Tap { sink, kinds: kinds.clone(), ran: ran.clone() };
-        let session = core.spawn_agent_with(&connection, request, Box::new(tap));
+        let session = match zone.hold {
+            Some(hold) => {
+                let on = connection.clone();
+                crate::server::client::Session::start_agent_delayed(move || Ok(on), request, Box::new(tap), hold)
+            }
+            None => core.spawn_agent_with(&connection, request, Box::new(tap)),
+        };
         let first = zone.first.map(|text| crate::FirstPrompt::new(text.to_string()).unwrap());
         let connect = match zone.respawns {
             true => connect_on(connection.clone(), kinds.clone(), ran.clone()),

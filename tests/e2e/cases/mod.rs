@@ -11,13 +11,9 @@ mod agent_plans;
 mod attach;
 mod cards;
 mod clipboard;
-mod cli;
-mod conversations;
 mod dump;
-mod fonts;
 mod images;
 mod instance;
-mod launch;
 mod links;
 mod local_server;
 mod mixed;
@@ -53,8 +49,6 @@ pub fn all() -> Vec<Case> {
 fn unix() -> Vec<Case> {
     let (display, needing) = (Case::display, Case::needing);
     vec![
-        Case::headless("cli-usage-errors", cli::usage_errors),
-        Case::headless("cli-list-fault-switches", cli::list_fault_switches),
         display("dump-grid-geometry", dump::grid_geometry),
         display("dump-when-early", dump::dump_when_early),
         display("dump-when-after-steps", dump::dump_when_after_steps),
@@ -80,7 +74,6 @@ fn unix() -> Vec<Case> {
         display("settings-focus-rings", settings::focus_rings),
         display("settings-editor-select-ring", settings::editor_select_ring),
         display("settings-section-list", settings::section_list),
-        display("ui-font-config", fonts::ui_font_config),
         display("multi-process-local", multi_window::second_process_local),
         display("clipboard-copy-to-app", clipboard::copy_to_app),
         display("clipboard-paste-from-app", clipboard::paste_from_app),
@@ -89,10 +82,6 @@ fn unix() -> Vec<Case> {
         display("clipboard-image-pastes-nothing", clipboard::image_pastes_nothing),
         display("clipboard-multiline-line-ends", clipboard::multiline_line_ends),
         display("links-local-click", links::local_click),
-        display("links-mouse-mode", links::mouse_mode),
-        display("links-opener-fails", links::opener_fails),
-        display("links-notice-expires", links::notice_expires),
-        Case::headless("launch-unknown-profile", launch::unknown_profile),
         display("restore-local-tabs", restore::local_tabs),
         display("restore-no-state-dir", restore::no_state_dir),
         display("restore-forget-on-exit", restore::forget_on_exit),
@@ -141,20 +130,14 @@ fn unix() -> Vec<Case> {
         display("local-server-reattach-second", local_server::reattach_second),
         display("local-server-layout", local_server::layout),
         display("local-server-palette", local_server::palette),
-        display("local-server-palette-highlight", local_server::palette_highlight),
-        display("local-server-palette-unlisted", local_server::palette_unlisted),
         display("local-server-attach-flag", local_server::attach_flag),
         display("instance-second-launch", instance::second_launch),
         display("instance-attach", instance::attach),
-        display("instance-removed-option", instance::removed_option),
         display("instance-unknown-profile", instance::unknown_profile),
         // Unix only: the case makes the server directory unreadable with a mode.
         #[cfg(unix)]
-        display("local-server-no-core-back", local_server::no_core_back),
-        display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
         display("agent-first-prompt", agent::first_prompt).needs_fake_agent(),
-        display("agent-launch-kinds", agent::launch_kinds).needs_fake_agent(),
         display("agent-handoff", agent::handoff).needs_fake_agent(),
         display("agent-prompt-stdin", agent::prompt_stdin).needs_fake_agent(),
         display("agent-seen", agent::seen).needs_fake_agent(),
@@ -170,24 +153,10 @@ fn unix() -> Vec<Case> {
         display("agent-sessions-palette", agent::sessions_palette).needs_fake_agent(),
         display("agent-notify", agent::notify).needs_fake_agent(),
         // The agent profile is only listed: its agent never runs.
-        needing(
-            "agent-first-prompt-before-the-session-runs",
-            &[TestSwitch::SessionStartDelay],
-            agent::first_prompt_before_the_session_runs,
-        )
-        .needs_fake_agent(),
-        needing(
-            "agent-prompt-before-the-attached-session-runs",
-            &[TestSwitch::SessionStartDelay],
-            agent::prompt_before_the_attached_session_runs,
-        )
-        .needs_fake_agent(),
         display("agent-continue-not-restored", agent::continue_not_restored).needs_fake_agent(),
         display("agent-plan-dismiss", agent_plans::dismiss).needs_fake_agent(),
-        display("agent-conversations-cli", conversations::cli).needs_fake_agent(),
         display("agent-attach-restore", attach::restore).needs_fake_agent(),
         display("agent-image-restore", images::restore).needs_fake_agent(),
-        display("agent-text-large", images::text_large).needs_fake_agent(),
     ]
 }
 

@@ -15,7 +15,6 @@ use crate::{Case, Ctx, Outcome, Result, ensure, winproc};
 pub fn all() -> Vec<Case> {
     let display = Case::display;
     vec![
-        Case::headless("cli-list-fault-switches", super::cli::list_fault_switches),
         display("windows-close-mid-output", close_mid_output),
         display("windows-flood-responsive", flood_responsive),
         display("windows-pwsh-integration", pwsh_integration),
@@ -27,9 +26,6 @@ pub fn all() -> Vec<Case> {
         display("clipboard-osc52-to-app", super::clipboard::osc52_to_app),
         display("clipboard-image-pastes-nothing", super::clipboard::image_pastes_nothing),
         display("clipboard-multiline-line-ends", super::clipboard::multiline_line_ends),
-        display("links-opener-fails", super::links::opener_fails),
-        display("links-notice-expires", super::links::notice_expires),
-        display("ui-font-config", super::fonts::ui_font_config),
         display("local-server-close-window", local_server::close_window),
         display("local-server-reattach-quit", local_server::reattach_quit),
         display("local-server-reattach-crash", local_server::reattach_crash),
@@ -40,10 +36,7 @@ pub fn all() -> Vec<Case> {
         display("local-server-reattach-second", local_server::reattach_second),
         display("local-server-layout", local_server::layout),
         display("local-server-palette", local_server::palette),
-        display("local-server-palette-highlight", local_server::palette_highlight),
-        display("local-server-palette-unlisted", local_server::palette_unlisted),
         display("local-server-attach-flag", local_server::attach_flag),
-        display("local-server-no-helper", local_server::no_helper),
         display("local-server-upgrade", local_server::upgrade),
         display("local-server-message-box", local_server::message_box),
         display("local-server-elevated", local_server::elevated),

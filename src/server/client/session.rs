@@ -18,7 +18,7 @@ use anyhow::Result;
 use parking_lot::Mutex;
 
 use super::connection::{Abandon, Budget, Running, Sink};
-use super::{AttachRequest, Connection, Foreground, Host, SessionSink, SpawnRequest};
+use super::{AttachRequest, Connection, Foreground, Host, LocalServer, SessionSink, SpawnRequest};
 use crate::server::SessionKey;
 use crate::server::agent::{AgentRestartRequest, AgentSpawnRequest, NotSent, StartFailure};
 use crate::server::budget::{Delivery, Offer};
@@ -151,16 +151,17 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts a session on `host`, through the process's connection to it.
-    /// `request` says what to spawn, and is called on the session's own
-    /// thread, once it is connected: what it has to look at on this
-    /// machine never holds up the caller.
+    /// Starts a session on `host`, through the process's connection to it
+    /// (this machine's being `local`'s). `request` says what to spawn, and
+    /// is called on the session's own thread, once it is connected: what it
+    /// has to look at on this machine never holds up the caller.
     pub fn start(
         host: Host,
+        local: LocalServer,
         request: impl FnOnce() -> SpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::start_deciding(move || super::shared(&host), request, sink)
+        Self::start_deciding(move || super::shared(&host, &local), request, sink)
     }
 
     /// Starts a session for `request` in the connection `connect` gives,
@@ -182,7 +183,7 @@ impl Session {
         request: impl FnOnce() -> SpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(connect, Start::Spawn(Box::new(request)), sink)
+        Self::begin(connect, Start::Spawn(Box::new(request)), sink, StartDelay::Switch)
     }
 
     /// Starts an agent session on `host`, through the process's connection
@@ -192,10 +193,11 @@ impl Session {
     /// [`StartFailure`] ([`SessionSink::failed`]'s error downcasts to it).
     pub fn start_agent(
         host: Host,
+        local: LocalServer,
         request: impl FnOnce() -> AgentSpawnRequest + Send + 'static,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(move || super::shared(&host), Start::SpawnAgent(Box::new(request)), sink)
+        Self::begin(move || super::shared(&host, &local), Start::SpawnAgent(Box::new(request)), sink, StartDelay::Switch)
     }
 
     /// [`Session::start_agent`] in the connection `connect` gives: the
@@ -206,13 +208,27 @@ impl Session {
         request: AgentSpawnRequest,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(connect, Start::SpawnAgent(Box::new(move || request)), sink)
+        Self::begin(connect, Start::SpawnAgent(Box::new(move || request)), sink, StartDelay::Switch)
+    }
+
+    /// [`Session::start_agent_with`], its thread holding the session
+    /// `delay` once the core has answered, before it runs: a test's
+    /// [`StartDelay::Fixed`], with no process variable.
+    #[cfg(test)]
+    pub fn start_agent_delayed(
+        connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
+        request: AgentSpawnRequest,
+        sink: Box<dyn SessionSink>,
+        delay: std::time::Duration,
+    ) -> Self {
+        Self::begin(connect, Start::SpawnAgent(Box::new(move || request)), sink, StartDelay::Fixed(delay))
     }
 
     /// Attaches a detached session on `host`, through the process's
-    /// connection to it; its replay and then its live output go to `sink`.
-    pub fn attach(host: Host, request: AttachRequest, sink: Box<dyn SessionSink>) -> Self {
-        Self::attach_with(move || super::shared(&host), request, sink)
+    /// connection to it (this machine's being `local`'s); its replay and
+    /// then its live output go to `sink`.
+    pub fn attach(host: Host, local: LocalServer, request: AttachRequest, sink: Box<dyn SessionSink>) -> Self {
+        Self::attach_with(move || super::shared(&host, &local), request, sink)
     }
 
     /// Attaches a session in the connection `connect` gives, on a thread of
@@ -222,13 +238,29 @@ impl Session {
         request: AttachRequest,
         sink: Box<dyn SessionSink>,
     ) -> Self {
-        Self::begin(connect, Start::Attach(request), sink)
+        Self::begin(connect, Start::Attach(request), sink, StartDelay::Switch)
     }
 
+    /// [`Session::attach_with`], held `delay` as
+    /// [`Session::start_agent_delayed`] is.
+    #[cfg(test)]
+    pub fn attach_delayed(
+        connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
+        request: AttachRequest,
+        sink: Box<dyn SessionSink>,
+        delay: std::time::Duration,
+    ) -> Self {
+        Self::begin(connect, Start::Attach(request), sink, StartDelay::Fixed(delay))
+    }
+
+    /// Starts the session's thread, which runs `start` in the connection
+    /// `connect` gives, holding the session `delay` once the core has
+    /// answered ([`run`]).
     fn begin(
         connect: impl FnOnce() -> Result<Arc<Connection>> + Send + 'static,
         start: Start,
         sink: Box<dyn SessionSink>,
+        delay: StartDelay,
     ) -> Self {
         let requested = match &start {
             Start::Attach(request) => Some((request.session, request.key.clone())),
@@ -242,7 +274,7 @@ impl Session {
         let failing = sink.clone();
         let spawned = std::thread::Builder::new()
             .name("server-spawn".into())
-            .spawn(move || run(connect, start, sink, &starting, &abandoning, counting));
+            .spawn(move || run(connect, start, sink, &starting, &abandoning, counting, delay));
         if let Err(error) = spawned {
             *phase.lock() = Phase::Gone;
             failing.lock().failed(&anyhow::Error::from(error).context("starting a thread"));
@@ -511,8 +543,36 @@ impl Session {
     }
 }
 
+/// How long a session's thread holds a session the core has answered for
+/// before it runs: the fault injector that widens the set-up window
+/// (`process R20`), passed to [`run`] (OpenSpec change `e2e-move-down`).
+#[derive(Clone, Copy, Debug)]
+pub enum StartDelay {
+    /// `BRINDLE_TEST_SESSION_START_DELAY`'s, read on the session's thread
+    /// as it starts (debug builds only; none in a release build):
+    /// Brindle's.
+    Switch,
+    /// This long: a test's, with no process variable.
+    #[cfg(test)]
+    Fixed(std::time::Duration),
+}
+
+impl StartDelay {
+    /// The delay, if any: [`StartDelay::Switch`] reads the variable now.
+    fn read(self) -> Option<std::time::Duration> {
+        match self {
+            #[cfg(debug_assertions)]
+            Self::Switch => start_delay(std::env::var(crate::server::SESSION_START_DELAY).ok().as_deref()),
+            #[cfg(not(debug_assertions))]
+            Self::Switch => None,
+            #[cfg(test)]
+            Self::Fixed(delay) => Some(delay),
+        }
+    }
+}
+
 /// Connects, spawns or attaches, and hands the session what was queued
-/// meanwhile.
+/// meanwhile, holding it `delay` first once the core has answered.
 fn run(
     connect: impl FnOnce() -> Result<Arc<Connection>>,
     start: Start,
@@ -520,9 +580,9 @@ fn run(
     phase: &Mutex<Phase>,
     abandon: &Abandon,
     budget: Budget,
+    delay: StartDelay,
 ) {
-    #[cfg(debug_assertions)]
-    let delay = start_delay(std::env::var(crate::server::SESSION_START_DELAY).ok().as_deref());
+    let delay = delay.read();
     let left = || matches!(&*phase.lock(), Phase::Left(_));
     let started = match connect() {
         // An agent zone tells a server it couldn't reach from one that
@@ -546,8 +606,8 @@ fn run(
     };
     // The fault injector's delay, not a wait for a condition: the core has
     // answered and the reader goes on folding, but the session isn't
-    // running yet (`BRINDLE_TEST_SESSION_START_DELAY`, debug builds only).
-    #[cfg(debug_assertions)]
+    // running yet (`BRINDLE_TEST_SESSION_START_DELAY`, debug builds only:
+    // [`StartDelay`]).
     if let (Ok(_), Some(delay)) = (&started, delay) {
         std::thread::sleep(delay);
     }
@@ -1922,6 +1982,38 @@ mod tests {
         recv(&agent.core);
         let refused = AgentEvent::Reply { request: gone, outcome: Err(ReplyError::Failed("attachment 9 is no longer kept".into())) };
         assert_eq!(next_life(&mut agent.feed), refused);
+    }
+
+    /// `agent-text-large`: a text past one piece ([`client::MAX_PIECE`],
+    /// 1 MiB less a header) goes out through the connection as the begin,
+    /// a full piece, the rest, then the end, in that order and whole; the
+    /// zone sees the bytes sent after each piece and the end's `OK` as the
+    /// reply.
+    #[test]
+    fn a_text_past_one_piece_goes_out_as_two_pieces_then_the_end() {
+        let mut agent = agent_session_with("agent-two-pieces", None, move |message, stream| match message {
+            ToCore::AgentUploadBegin(begin) => ok(stream, begin.req),
+            ToCore::AgentUploadChunk(_) => {}
+            ToCore::AgentUploadEnd(end) => ok(stream, end.req),
+            other => MiniAgent::default().answer(other, stream),
+        });
+        let total = client::MAX_PIECE + 5;
+        let text: Vec<u8> = (0..total).map(|at| b'0' + (at % 10) as u8).collect();
+        let upload = agent.session.upload(client::UploadKind::Text, "make", text.clone().into()).unwrap();
+        let ToCore::AgentUploadBegin(begin) = recv(&agent.core) else { panic!("no begin first") };
+        assert_eq!((begin.upload, begin.bytes), (upload, total as u64));
+        let mut sent = Vec::new();
+        for (piece, want) in [client::MAX_PIECE, 5].into_iter().enumerate() {
+            let ToCore::AgentUploadChunk(chunk) = recv(&agent.core) else { panic!("piece {piece} isn't next") };
+            assert_eq!((chunk.upload, chunk.data.len()), (upload, want), "piece {piece}");
+            sent.extend(chunk.data);
+        }
+        assert!(sent == text, "the pieces aren't the text");
+        assert_eq!(recv(&agent.core), ToCore::AgentUploadEnd(client::AgentUploadEnd { req: upload, session: AGENT, upload }));
+        let progress = [next_life(&mut agent.feed), next_life(&mut agent.feed)];
+        let sent = [client::MAX_PIECE as u64, total as u64].map(|sent| AgentEvent::UploadProgress { request: upload, sent });
+        assert_eq!(progress, sent);
+        assert_eq!(next_life(&mut agent.feed), AgentEvent::Reply { request: upload, outcome: Ok(()) });
     }
 
     /// `agents-session-recovery` 4.2: an ended agent's restart goes out as

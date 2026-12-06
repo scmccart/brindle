@@ -1,7 +1,10 @@
 //! A prompt's images and large texts (OpenSpec change `agents-prompt-images`):
 //! a PNG attached as if dropped (`--attach-file`, the debug hooks can't
 //! paste or drop), sent to the agent as image content, on Windows; a
-//! restore; and a 1 MiB output kept whole. An image waiting with its
+//! restore. A 1 MiB output kept whole is three lower-tier tests now
+//! (`src/terminal/mod.rs`'s read, `src/server/client/session.rs`'s two
+//! pieces, and `remote-agent/tests/agents.rs`'s 3 MiB text kept and
+//! linked: e2e-move-down task 8.4). An image waiting with its
 //! prompt, and the Linux image send's client share, are
 //! `src/agent/view/tests/real_core/images.rs`'s, and the image bounds
 //! `src/workspace/window_tests/agents.rs`'s. The agent zones run the
@@ -13,8 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::agent::{READY, Script, gate, says, stop, waited};
-use super::attach::{EMBEDS, send_output};
+use super::agent::{READY, Script, gate, waited};
 use crate::brindle::Run;
 use crate::{Ctx, Outcome, Result, ensure};
 
@@ -31,8 +33,6 @@ const SHOT: [u8; 166] = [
     21, 151, 235, 95, 78, 105, 249, 0, 222, 168, 96, 1, 180, 155, 180, 109, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
     130,
 ];
-
-const MIB: usize = 1024 * 1024;
 
 /// The fake agent's hash of bytes (`script::hash`): 64-bit FNV-1a, as 16
 /// hex digits.
@@ -78,14 +78,6 @@ fn ready(prompts: &Path, capabilities: &str) -> Script {
     ])
 }
 
-/// What the agent's turn ends with: `Done.`, its wait.
-const DONE: &str = "agent \"Done.\"";
-
-/// `script`'s agent answering each of `turns` prompts with `Done.`.
-fn answering(script: Script, turns: usize) -> Script {
-    (0..turns).fold(script, |script, _| script.step("expect session/prompt").step(says("Done.")).step(stop("end_turn")))
-}
-
 /// The prompts the agent summed up in `prompts`, each its parts.
 fn summaries(prompts: &Path) -> Result<Vec<Vec<Value>>> {
     let text = std::fs::read_to_string(prompts).unwrap_or_default();
@@ -95,11 +87,6 @@ fn summaries(prompts: &Path) -> Result<Vec<Vec<Value>>> {
             Ok(value["parts"].as_array().cloned().unwrap_or_default())
         })
         .collect()
-}
-
-/// The parts of `kind` among `parts`.
-fn of<'a>(parts: &'a [Value], kind: &str) -> Vec<&'a Value> {
-    parts.iter().filter(|part| part["type"] == kind).collect()
 }
 
 /// The agent profile `Fake` running `script`.
@@ -169,46 +156,6 @@ pub fn restore(ctx: &Ctx) -> Result<Outcome> {
     expected.sort();
     ensure!(kept_hashes(ctx) == expected, "restored: kept {:?}", kept_files(ctx));
     ensure!(summaries(&prompts)?.len() == 1, "restored: prompts {:?}", summaries(&prompts)?);
-    Ok(Outcome::Pass)
-}
-
-/// A command printing `lines` lines of 59 zeros, each 60 bytes with its
-/// newline, then `gen-done`, which its own line doesn't show.
-fn zeros(lines: usize) -> String {
-    format!("yes $(printf '%059d' 0) | head -n {lines}; printf '%s-%s\\012' gen done")
-}
-
-/// The spec's "Output that used to be too long": a 1 MiB command output,
-/// four times what one used to take, is attached whole and reaches the
-/// agent as a link to its kept file, of that size.
-pub fn text_large(ctx: &Ctx) -> Result<Outcome> {
-    let prompts = ctx.dir.join("large.jsonl");
-    let config = profile(ctx, "large", answering(ready(&prompts, EMBEDS), 1))?;
-    // 17,477 lines of 60 bytes are a little over 1 MiB, past the default
-    // 10,000 lines of scrollback.
-    let run = Run::new(ctx, "large").top("scrollback_lines = 20000").config(&config).agent("Fake").wait_for(READY);
-    let lines = 17_477;
-    let out = send_output(ctx, run, true, 2, &zeros(lines), "gen-done")
-        .wait_for("draft index=0 kind=text")
-        .send("look")
-        .key("enter")
-        .dump_when(DONE)
-        .dump_at(24.0)
-        .run()?;
-    waited(&out)?;
-    let sent = summaries(&prompts)?;
-    let [parts] = sent.as_slice() else { return Err(format!("prompts {sent:?}")) };
-    ensure!(of(parts, "resource").is_empty(), "embedded {parts:?}");
-    let links = of(parts, "resource_link");
-    let [link] = links.as_slice() else { return Err(format!("parts {parts:?}")) };
-    let path = link["uri"].as_str().and_then(|uri| uri.strip_prefix("file://")).ok_or_else(|| format!("link {link}"))?;
-    let size = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.len();
-    // The zeros, then `gen-done` (8 bytes), its newline left out or not by
-    // the grid's text.
-    let whole = (lines * 60 + 8) as u64;
-    ensure!((whole..=whole + 1).contains(&size) && size > MIB as u64, "kept {size} bytes at {path}, expected {whole}");
-    let attached = out.dump.agent_attached(1);
-    ensure!(attached.len() == 1 && attached[0].contains(&format!(" bytes={size} ")), "attached {attached:?} for {size} bytes");
     Ok(Outcome::Pass)
 }
 

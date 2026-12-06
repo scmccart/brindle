@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-use super::cli::{usage_refusal, usage_refusal_from};
 use super::instance::Launcher;
 use crate::brindle::{Run, Stdin};
 use crate::{Ctx, Outcome, Result, ensure};
@@ -124,21 +123,14 @@ pub(super) fn gate(ctx: &Ctx, name: &str) -> PathBuf {
     ctx.dir.join(name)
 }
 
-/// Waits until the case server lists `count` sessions, which shows that
-/// closed agents ended rather than being left detached.
-pub(super) fn sessions_listed(ctx: &Ctx, count: usize) -> Result {
-    ctx.scale().eventually(10.0, &format!("{count} listed sessions"), || {
-        crate::brindle::listed_sessions(ctx).is_ok_and(|listed| listed.len() == count)
-    })
-}
-
 /// What `--wait-for` waits for until the agent is ready.
 pub(super) const READY: &str = "state=ready";
 
 /// `brindle agent Fake -p -` reads its first prompt from standard input,
 /// a file or a pipe, one trailing line break dropped, and sends it once
-/// the agent is ready. Over 256 KiB, empty and not UTF-8 are usage errors
-/// (status 2) before any window.
+/// the agent is ready. (Over 256 KiB, empty and not UTF-8 are usage errors
+/// before any window: `tests/cli.rs`'s
+/// `a_prompt_from_standard_input_is_refused_when_long_empty_or_not_utf8`.)
 pub fn prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
     let (profile, _) = hello_agent(ctx)?;
     let file = ctx.dir.join("prompt.txt");
@@ -158,21 +150,6 @@ pub fn prompt_stdin(ctx: &Ctx) -> Result<Outcome> {
         ensure!(out.dump.wait_timeouts.is_empty(), "{label}: waits that gave up: {:?}", out.dump.wait_timeouts);
         let user = format!("user {text:?}");
         ensure!(out.dump.agent_entries() == [user.as_str(), "agent \"Hello!\""], "{label}: entries {:?}", out.dump.agent);
-    }
-
-    let config = ctx.dir.join("config.toml");
-    std::fs::write(&config, crate::brindle::config("e2e") + &profile).map_err(|e| format!("writing the config: {e}"))?;
-    let refusals: [(&str, Vec<u8>, &str); 3] = [
-        ("long", vec![b'a'; 256 * 1024 + 1], "the prompt is over the 256 KiB limit"),
-        ("empty", Vec::new(), "the prompt is blank"),
-        ("not-utf8", b"\xff\xfe hi".to_vec(), "the prompt isn't UTF-8"),
-    ];
-    for (label, bytes, says) in refusals {
-        let path = ctx.dir.join(format!("{label}.txt"));
-        std::fs::write(&path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))?;
-        let stdin = std::fs::File::open(&path).map_err(|e| format!("opening {}: {e}", path.display()))?;
-        let said = usage_refusal_from(ctx, label, &config, &["agent", "Fake", "-p", "-"], stdin.into())?;
-        ensure!(said.contains(says), "{label}: brindle agent -p - said {said:?}, not {says:?}");
     }
     Ok(Outcome::Pass)
 }
@@ -237,61 +214,10 @@ pub fn first_prompt(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-/// A launch naming an unknown profile, an agent launch naming a terminal
-/// profile, a terminal launch naming an agent profile, and an agent launch
-/// with no agent profile in the config are usage errors at status 2: alone,
-/// before any window opens, and handed to a running Brindle, whose window
-/// gains no tab.
-pub fn launch_kinds(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, _) = hello_agent(ctx)?;
-    let refusals: [(&[&str], &str); 3] = [
-        (&["agent", "wrk"], "no profile is named \"wrk\" (the profiles are: Shell, Fake)"),
-        (&["agent", "Shell"], "\"Shell\" is a terminal profile: open it with brindle terminal Shell"),
-        (&["terminal", "Fake"], "\"Fake\" is an agent profile: open it with brindle agent Fake"),
-    ];
-    // Alone: the config the runs below use.
-    let config = ctx.dir.join("config.toml");
-    std::fs::write(&config, crate::brindle::config("e2e") + &profile).map_err(|e| format!("writing the config: {e}"))?;
-    for (ix, (args, says)) in refusals.iter().enumerate() {
-        let said = usage_refusal(ctx, ["alone-0", "alone-1", "alone-2"][ix], &config, args)?;
-        ensure!(said.contains(says), "brindle {args:?} said {said:?}, not {says:?}");
-    }
-    let shells = ctx.dir.join("shells.toml");
-    std::fs::write(&shells, crate::brindle::config("e2e")).map_err(|e| format!("writing the config: {e}"))?;
-    let said = usage_refusal(ctx, "alone-none", &shells, &["agent"])?;
-    ensure!(said.contains("the config has no agent profile"), "brindle agent said {said:?}");
-
-    // Handed off.
-    let (launcher, cwd) = (Launcher::of(ctx), ctx.dir.clone());
-    let out = Run::new(ctx, "handed")
-        .config(&profile)
-        .call_at(2.0, move |_| {
-            for (args, says) in refusals {
-                let said = launcher.refused(&cwd, args)?;
-                ensure!(said.contains(says), "a handed-off brindle {args:?} said {said:?}, not {says:?}");
-            }
-            Ok(())
-        })
-        .dump_at(5.0)
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "the window gained a tab: {:?}", out.dump.tabs);
-
-    let (launcher, cwd) = (Launcher::of(ctx), ctx.dir.clone());
-    let out = Run::new(ctx, "handed-none")
-        .call_at(2.0, move |_| {
-            let said = launcher.refused(&cwd, &["agent"])?;
-            ensure!(said.contains("the config has no agent profile"), "a handed-off brindle agent said {said:?}");
-            Ok(())
-        })
-        .dump_at(4.0)
-        .run()?;
-    ensure!(out.dump.tabs.len() == 1, "the window gained a tab: {:?}", out.dump.tabs);
-    Ok(Outcome::Pass)
-}
-
 /// `brindle agent Fake -p hi`, run from another directory beside a running
 /// Brindle, is handed to it: its window gains an active agent tab whose
 /// agent starts in the launching command's directory and is sent `hi`.
+// Holds the join for: agent-launch-kinds's handed runs (docs/reference/e2e-audit-ledger.md).
 pub fn handoff(ctx: &Ctx) -> Result<Outcome> {
     let (profile, received) = hello_agent(ctx)?;
     let elsewhere = ctx.dir.join("elsewhere");
@@ -1347,12 +1273,6 @@ pub(super) fn has_notice(out: &crate::brindle::Output, text: &str) -> bool {
     out.dump.agent_entries().iter().any(|e| e.starts_with("notice ") && e.contains(text))
 }
 
-/// How many messages with `method` the agent's record holds.
-pub(super) fn recorded_count(received: &Path, method: &str) -> usize {
-    let text = std::fs::read_to_string(received).unwrap_or_default();
-    text.lines().filter(|line| line.contains(&format!("\"method\":\"{method}\""))).count()
-}
-
 /// Quitting with an exited agent that could be continued leaves no session
 /// on the server, and the next launch doesn't bring the zone back.
 // Holds the join for: agent-continue-none (docs/reference/e2e-audit-ledger.md).
@@ -1589,76 +1509,9 @@ pub fn tool_theme(ctx: &Ctx) -> Result<Outcome> {
     Ok(Outcome::Pass)
 }
 
-// A session being set up (OpenSpec change `agents-client-state-fixes`, D-1):
-// `BRINDLE_TEST_SESSION_START_DELAY` holds the session's thread between the
-// core's answer and the running session, while the reader folds the agent's
-// `Ready`, so the zone shows the agent ready before it can send.
-
-/// The session start delay, in milliseconds: long enough that the steps
-/// after the agent shows ready fall inside it, stretched with the other
-/// delays.
-fn start_delay(ctx: &Ctx) -> String {
-    format!("{:.0}", ctx.scale().secs(3.0) * 1000.0)
-}
-
-/// The agent lines that show a refusal beside the prompt input.
-fn refusals(out: &crate::brindle::Output) -> Vec<&String> {
-    out.dump.agent.iter().filter(|line| line.contains("refusal=")).collect()
-}
-
-/// A launch's first prompt waits for the session to run, then goes once:
-/// never refused because the session was still being set up.
-pub fn first_prompt_before_the_session_runs(ctx: &Ctx) -> Result<Outcome> {
-    let (profile, received) = hello_agent(ctx)?;
-    let out = Run::new(ctx, "run")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("one")
-        .env("BRINDLE_TEST_SESSION_START_DELAY", &start_delay(ctx))
-        .dump_when(&answered())
-        .dump_at(8.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(refusals(&out).is_empty(), "refused: {:?}", refusals(&out));
-    ensure!(out.dump.agent_entries() == ["user \"one\"", "agent \"Hello!\""], "entries: {:?}", out.dump.agent);
-    ensure!(prompts_sent(&received)? == ["one"], "sent: {:?}", prompts_sent(&received)?);
-    Ok(Outcome::Pass)
-}
-
-/// An attached zone whose replay shows the agent ready, while its session
-/// is still being set up, takes no prompt: the input says it is
-/// connecting. Once the session runs it is ready, and enter sends the
-/// prompt, once, with no refusal. (Before the fix the input was ready
-/// during the delay, and enter was refused.)
-pub fn prompt_before_the_attached_session_runs(ctx: &Ctx) -> Result<Outcome> {
-    let received = ctx.dir.join("received.jsonl");
-    let profile = Script(hello_script(&received).lines().map(str::to_string).collect())
-        .step("expect session/prompt")
-        .step(says("again"))
-        .step(stop("end_turn"))
-        .profile(ctx, "attach")?;
-    let out = Run::new(ctx, "first")
-        .config(&profile)
-        .agent("Fake")
-        .first_prompt("one")
-        .keep_detached()
-        .dump_when(&answered())
-        .dump_at(4.0)
-        .run()?;
-    waited(&out)?;
-    let out = Run::new(ctx, "attached")
-        .config(&profile)
-        .restore()
-        .step_interval(0.25)
-        .env("BRINDLE_TEST_SESSION_START_DELAY", &start_delay(ctx))
-        .wait_for("prompt status=ready")
-        .send("hi")
-        .key("enter")
-        .wait_for("user \"hi\"")
-        .dump_at(10.0)
-        .run()?;
-    waited(&out)?;
-    ensure!(refusals(&out).is_empty(), "refused: {:?}", refusals(&out));
-    ensure!(prompts_sent(&received)? == ["one", "hi"], "sent: {:?}", prompts_sent(&received)?);
-    Ok(Outcome::Pass)
-}
+// A session being set up (OpenSpec change `agents-client-state-fixes`,
+// D-1), its start held with the fault switch: the cases moved to the
+// real-core tests `a_first_prompt_waits_for_a_held_session_and_goes_once`
+// and `an_attached_zone_held_in_its_set_up_takes_no_prompt_until_it_runs`
+// (`src/agent/view/tests/real_core/sessions.rs`), which hold it with a
+// delay passed to the session's thread (OpenSpec change `e2e-move-down`).
